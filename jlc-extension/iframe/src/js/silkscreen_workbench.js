@@ -276,7 +276,18 @@
     function closeExtLinkModal() {
       pendingExtLink = null;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.close(modal);
+        } else {
+          if (typeof modal.close === 'function' && modal.open) {
+            try { modal.close(); } catch (_e) {}
+          } else if (typeof modal.removeAttribute === 'function') {
+            modal.removeAttribute('open');
+          }
+          modal.hidden = true;
+        }
+      }
     }
 
     function openExtLinkModal(url, label) {
@@ -290,7 +301,20 @@
       if ($('silkExtHost')) $('silkExtHost').textContent = check.hostname;
       if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = false;
+      if (modal) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.open(modal);
+        } else {
+          modal.hidden = false;
+          if (typeof modal.showModal === 'function' && !modal.open) {
+            try {
+              modal.showModal();
+            } catch (_e) {
+              modal.setAttribute?.('open', 'open');
+            }
+          }
+        }
+      }
     }
 
     function confirmOpenExtLink() {
@@ -526,15 +550,24 @@
       // Image import is a mode, not a library of marks.
       const cats = (SilkscreenCatalog.CATEGORIES || []).filter(c => c.id !== 'custom');
       const catHtml = [
-        '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '">全部</button>',
+        '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '" tabindex="' + (sState.category === 'all' ? '0' : '-1') + '">全部</button>',
       ].concat(
         cats.map((c) =>
           '<button type="button" class="silk-cat-pill" role="tab" data-cat="' + esc(c.id) +
           '" aria-selected="' + String(sState.category === c.id) +
+          '" tabindex="' + (sState.category === c.id ? '0' : '-1') +
           '" title="' + esc(c.description || c.label) + '">' + esc(c.label) + '</button>'
         )
       ).join('');
-      $('silkCatTabs').innerHTML = catHtml;
+      const catTabsEl = $('silkCatTabs');
+      catTabsEl.innerHTML = catHtml;
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        EDS.attachTablist(catTabsEl, {
+          tabSelector: '[data-cat]',
+          activeClass: '',
+          isSelected: (b) => b.getAttribute('data-cat') === sState.category,
+        });
+      }
 
       const presets = SilkscreenCatalog.PRESETS || [];
       $('silkPresetSelect').innerHTML = '<option value="">选择常用标识组合…</option>' +
@@ -548,7 +581,7 @@
 
     function renderMarkGrid() {
       if (!catalogReady()) {
-        $('silkMarkGrid').innerHTML = '<div class="silk-muted">标识库未加载</div>';
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted" role="listitem">标识库未加载</div>';
         return;
       }
       let list = sState.search.trim()
@@ -562,7 +595,7 @@
       const showCustom = sState.category === 'all' &&
         '自定义图片 图像 导入 png jpg jpeg svg'.includes(sState.search.trim().toLowerCase());
       if (!list.length && !showCustom) {
-        $('silkMarkGrid').innerHTML = '<div class="silk-muted">未找到匹配的丝印标识</div>';
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted" role="listitem">未找到匹配的丝印标识</div>';
         return;
       }
 
@@ -583,7 +616,7 @@
       });
       if (showCustom) {
         const selected = sState.mode === 'custom';
-        cards.push('<button type="button" class="silk-mark-card' + (selected ? ' selected' : '') +
+        cards.push('<div class="silk-mark-item" role="listitem"><button type="button" class="silk-mark-card' + (selected ? ' selected' : '') +
           '" data-custom-image aria-pressed="' + selected + '" title="打开自定义图片模式">' +
           '<span class="silk-mark-add" aria-hidden="true">+</span>' +
           '<span class="silk-mark-thumb" aria-hidden="true">' +
@@ -591,7 +624,7 @@
           '<rect x="2" y="2" width="44" height="32" rx="3"/><circle cx="14" cy="12" r="4"/>' +
           '<path d="M2 29l12-9 7 5 12-13 13 14"/></svg></span>' +
           '<span class="silk-mark-name">自定义图片</span>' +
-          '<span class="silk-mark-std">PNG / JPG / SVG</span></button>');
+          '<span class="silk-mark-std">PNG / JPG / SVG</span></button></div>');
       }
       $('silkMarkGrid').innerHTML = cards.join('');
     }
@@ -1457,56 +1490,27 @@
         if (!handle) return;
         const minW = 180;
         const maxW = 420;
-        try {
-          const saved = Number(window.localStorage.getItem(storageKey));
-          if (Number.isFinite(saved) && saved >= minW && saved <= maxW) {
-            workarea.style.setProperty(cssVar, saved + 'px');
-          }
-        } catch (_e) { /* ignore */ }
+        const paneEl = /** @type {HTMLElement | null} */ (
+          workarea.querySelector(isRight ? '.silk-inspector' : '.silk-library')
+        );
+        const defaultW = isRight ? 268 : 236;
 
         if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
           EDS.attachSplitter(handle, {
             direction: 'horizontal',
             min: minW,
             max: maxW,
+            defaultSize: defaultW,
             storageKey,
-            reverse: isRight,
+            invert: isRight,
             targetEl: workarea,
+            sizeEl: paneEl || workarea,
             cssVar,
             onResize: () => {
               if (shouldShowBoardPreview()) renderBoardPreview();
             },
           });
-          return;
         }
-
-        handle.addEventListener('pointerdown', (ev) => {
-          ev.preventDefault();
-          handle.classList.add('dragging');
-          if (handle.setPointerCapture) handle.setPointerCapture(ev.pointerId);
-          const startX = ev.clientX;
-          const startW = isRight
-            ? workarea.querySelector('.silk-inspector').getBoundingClientRect().width
-            : workarea.querySelector('.silk-library').getBoundingClientRect().width;
-
-          const onMove = (mev) => {
-            const delta = isRight ? (startX - mev.clientX) : (mev.clientX - startX);
-            const next = Math.max(minW, Math.min(maxW, Math.round(startW + delta)));
-            workarea.style.setProperty(cssVar, next + 'px');
-            if (shouldShowBoardPreview()) renderBoardPreview();
-          };
-          const onUp = () => {
-            handle.classList.remove('dragging');
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-            try {
-              const cur = parseInt(workarea.style.getPropertyValue(cssVar), 10);
-              if (Number.isFinite(cur)) window.localStorage.setItem(storageKey, String(cur));
-            } catch (_e) { /* ignore */ }
-          };
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup', onUp);
-        });
       }
 
       attachColSplitter('silkSplitLeft', '--silk-left-w', 'eprjphys.silk.leftW', false);
@@ -2388,7 +2392,7 @@
       if (rail) {
         rail.querySelectorAll('[data-ws]').forEach((b) => {
           b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
+          b.removeAttribute('aria-current');
         });
       }
       syncEdaAvailability();
@@ -2492,6 +2496,8 @@
       $('silkCatTabs').addEventListener('click', (ev) => {
         const btn = closestControl(ev, '[data-cat]');
         if (!btn) return;
+        const catTabsEl = $('silkCatTabs');
+        const hadFocus = Boolean(document.activeElement && catTabsEl && catTabsEl.contains(document.activeElement));
         sState.category = btn.dataset.cat;
         if (sState.mode === 'custom') {
           sState.mode = 'single';
@@ -2500,6 +2506,9 @@
         renderCategoriesAndPresets();
         renderMarkGrid();
         renderPreview();
+        if (hadFocus && catTabsEl) {
+          /** @type {HTMLElement|null} */ (catTabsEl.querySelector('[data-cat="' + sState.category + '"]'))?.focus();
+        }
       });
 
       $('silkMarkGrid').addEventListener('click', (ev) => {
@@ -2953,12 +2962,19 @@
       if ($('btnSilkExtCopy')) $('btnSilkExtCopy').addEventListener('click', copyPendingExtLink);
       if ($('btnSilkExtConfirm')) $('btnSilkExtConfirm').addEventListener('click', confirmOpenExtLink);
       if ($('silkExtLinkModal')) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.configure($('silkExtLinkModal'), 'btnSilkExtCancel', 'btnSilkSourceLink', closeExtLinkModal, { visibility: 'hidden' });
+        }
         $('silkExtLinkModal').addEventListener('click', (ev) => {
           if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
         });
+        $('silkExtLinkModal').addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          closeExtLinkModal();
+        });
       }
       document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
+        if (ev.key === 'Escape' && !ev.defaultPrevented && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
           ev.preventDefault();
           closeExtLinkModal();
           return;

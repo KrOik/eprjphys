@@ -716,7 +716,7 @@
       toggle(true);
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
-        b.setAttribute('aria-selected','false');
+        b.removeAttribute('aria-current');
       });
       if (data && currentToken !== state.boardToken) invalidate();
       graph.fit();
@@ -771,12 +771,14 @@
         handle.id = 'topoSplitHandle';
         handle.className = 'eds-splitter eds-splitter-h';
         handle.title = '拖动调整拓扑画布与检查器宽度（双击恢复默认）';
+        handle.setAttribute('aria-label', '调整拓扑画布与检查器宽度');
         workarea.insertBefore(handle, topoIns);
         EDS.attachSplitter(handle, {
           direction: 'horizontal',
           targetEl: workarea,
           sizeEl: topoIns,
           cssVar: '--topo-inspector-w',
+          label: '调整拓扑画布与检查器宽度',
           invert: true,
           min: 220,
           max: () => Math.max(320, Math.floor((workarea.clientWidth || 900) * 0.58)),
@@ -794,6 +796,7 @@
           targetEl: pathsEl,
           sizeEl: pathsEl,
           cssVar: '--topo-paths-h',
+          label: '调整通路列表高度',
           activeClass: 'is-resized',
           min: 80,
           max: () => Math.max(180, Math.floor((topoIns.clientHeight || 500) * 0.72)),

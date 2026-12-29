@@ -616,10 +616,16 @@
         const n = typeof val === 'function' ? Number(val()) : Number(val);
         return Number.isFinite(n) ? n : fallback;
       };
+      const getBounds = () => {
+        const lo = Math.round(readBound(cfg.min, 120));
+        const hi = Math.round(Math.max(lo, readBound(cfg.max, 960)));
+        return { lo, hi };
+      };
       const clampSize = (px) => {
-        const lo = readBound(cfg.min, 120);
-        const hi = Math.max(lo, readBound(cfg.max, 960));
-        return Math.round(Math.max(lo, Math.min(hi, px)));
+        const { lo, hi } = getBounds();
+        const num = Number(px);
+        const safe = Number.isFinite(num) ? num : lo;
+        return Math.round(Math.max(lo, Math.min(hi, safe)));
       };
 
       handleEl.classList.add('eds-splitter', dir === 'horizontal' ? 'eds-splitter-h' : 'eds-splitter-v');
@@ -627,7 +633,20 @@
       handleEl.setAttribute('aria-orientation', dir === 'horizontal' ? 'vertical' : 'horizontal');
       if (!handleEl.hasAttribute('tabindex')) handleEl.setAttribute('tabindex', '0');
 
+      const existingLabel = (handleEl.getAttribute('aria-label') || '').trim();
+      if (!existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const rawTitle = (handleEl.getAttribute('title') || '').trim();
+        const cleanedTitle = rawTitle
+          .replace(/[（(][^）)]*[）)]/g, '')
+          .replace(/^拖动/, '')
+          .trim();
+        const resolvedLabel = optLabel || cleanedTitle || (dir === 'horizontal' ? '调整面板宽度' : '调整面板高度');
+        handleEl.setAttribute('aria-label', resolvedLabel);
+      }
+
       let rafId = 0;
+      let lastAppliedSize = null;
       const notifyResize = (sz) => {
         if (!onResize) return;
         if (rafId) cancelAnimationFrame(rafId);
@@ -635,6 +654,41 @@
           rafId = 0;
           onResize(sz);
         });
+      };
+
+      const getVisualSize = () => {
+        const rect = sizeEl.getBoundingClientRect();
+        return dir === 'horizontal' ? rect.width : rect.height;
+      };
+      // Layout CSS sizes are unscaled. Pointer coordinates and bounding boxes
+      // include the workbench's UI scale (and any enclosing transforms).
+      const getCurrentSize = () => (dir === 'horizontal' ? sizeEl.offsetWidth : sizeEl.offsetHeight) || getVisualSize();
+
+      const getFallbackSize = () => {
+        const { lo } = getBounds();
+        if (cfg.defaultSize != null && Number.isFinite(Number(cfg.defaultSize))) {
+          return clampSize(cfg.defaultSize);
+        }
+        return clampSize(lo);
+      };
+
+      const getEffectiveSize = () => {
+        const cur = getCurrentSize();
+        if (Number.isFinite(cur) && cur > 0) return clampSize(cur);
+        if (lastAppliedSize != null) return clampSize(lastAppliedSize);
+        return getFallbackSize();
+      };
+
+      const syncAria = (explicitSize) => {
+        const { lo, hi } = getBounds();
+        const raw = explicitSize != null && Number.isFinite(Number(explicitSize))
+          ? Number(explicitSize)
+          : getEffectiveSize();
+        const now = Math.round(Math.max(lo, Math.min(hi, raw)));
+        handleEl.setAttribute('aria-valuemin', String(lo));
+        handleEl.setAttribute('aria-valuemax', String(hi));
+        handleEl.setAttribute('aria-valuenow', String(now));
+        return now;
       };
 
       const applySize = (px, persist) => {
@@ -645,7 +699,8 @@
           targetEl.style[styleProp] = clamped + 'px';
         }
         if (cfg.activeClass) targetEl.classList.add(cfg.activeClass);
-        handleEl.setAttribute('aria-valuenow', String(clamped));
+        lastAppliedSize = clamped;
+        syncAria(clamped);
         if (persist && storageKey) {
           try { localStorage.setItem(storageKey, String(clamped)); } catch (_) {}
         }
@@ -663,26 +718,25 @@
         if (storageKey) {
           try { localStorage.removeItem(storageKey); } catch (_) {}
         }
+        lastAppliedSize = null;
+        syncAria();
         if (onReset) onReset();
         notifyResize(null);
       };
 
-      const getVisualSize = () => {
-        const rect = sizeEl.getBoundingClientRect();
-        return dir === 'horizontal' ? rect.width : rect.height;
-      };
-      // Layout CSS sizes are unscaled. Pointer coordinates and bounding boxes
-      // include the workbench's UI scale (and any enclosing transforms).
-      const getCurrentSize = () => (dir === 'horizontal' ? sizeEl.offsetWidth : sizeEl.offsetHeight) || getVisualSize();
-
       // Restore persisted size on attach
+      let restored = false;
       if (storageKey) {
         try {
           const saved = Number(localStorage.getItem(storageKey));
           if (Number.isFinite(saved) && saved > 0) {
             applySize(saved, false);
+            restored = true;
           }
         } catch (_) {}
+      }
+      if (!restored) {
+        syncAria();
       }
 
       let dragPointer = null;
@@ -739,6 +793,21 @@
       };
 
       const onKeyDown = (ev) => {
+        if (ev.key === 'Home') {
+          ev.preventDefault();
+          applySize(getBounds().lo, true);
+          return;
+        }
+        if (ev.key === 'End') {
+          ev.preventDefault();
+          applySize(getBounds().hi, true);
+          return;
+        }
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          onDblClick();
+          return;
+        }
         const step = ev.shiftKey ? 40 : 16;
         let delta = 0;
         if (dir === 'horizontal') {
@@ -750,7 +819,7 @@
         }
         if (!delta) return;
         ev.preventDefault();
-        applySize(getCurrentSize() + delta, true);
+        applySize(getEffectiveSize() + delta, true);
       };
 
       handleEl.addEventListener('pointerdown', onPointerDown);
@@ -783,11 +852,13 @@
       handle.id = 'edsInspectorSplitter';
       handle.className = 'eds-splitter eds-splitter-h eds-inspector-splitter';
       handle.title = '拖动调整检查器宽度（双击恢复默认）';
+      handle.setAttribute('aria-label', '调整检查器宽度');
       inspector.parentElement.insertBefore(handle, inspector);
       attachSplitter(handle, {
         direction: 'horizontal',
         targetEl: inspector,
         cssVar: '--inspector-w-custom',
+        label: '调整检查器宽度',
         invert: true,
         min: 220,
         max: () => Math.max(320, Math.floor(window.innerWidth * 0.55)),
@@ -961,9 +1032,305 @@
       }
     }
 
+    const TABLIST_CONTROLLERS = new WeakMap();
+
+    /**
+     * Attach accessible tablist keyboard navigation (Arrow, Home, End),
+     * aria-selected state, and roving tabindex to a role="tablist" container.
+     * Safe to call multiple times on the same element.
+     *
+     * @param {Element|null|undefined} tablistEl
+     * @param {{
+     *   tabSelector?: string,
+     *   orientation?: 'horizontal' | 'vertical',
+     *   activeClass?: string,
+     *   isSelected?: (tab: HTMLElement) => boolean,
+     *   onSelect?: (tab: HTMLElement, ev: Event) => void,
+     *   activateOnFocus?: boolean,
+     * }} [opts]
+     */
+    function attachTablist(tablistEl, opts) {
+      if (!tablistEl || typeof tablistEl.querySelectorAll !== 'function') {
+        return { sync() {}, activate() {}, destroy() {} };
+      }
+      const prev = TABLIST_CONTROLLERS.get(tablistEl);
+      if (prev) prev.destroy();
+
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const tabSelector = cfg.tabSelector || '[role="tab"]';
+      const activeClass = cfg.activeClass === undefined ? 'active' : String(cfg.activeClass || '');
+      const activateOnFocus = cfg.activateOnFocus !== false;
+
+      const getOrientation = () => {
+        if (cfg.orientation === 'vertical' || cfg.orientation === 'horizontal') return cfg.orientation;
+        return tablistEl.getAttribute('aria-orientation') === 'vertical' ? 'vertical' : 'horizontal';
+      };
+
+      const getAllTabs = () => /** @type {HTMLElement[]} */ (
+        Array.from(tablistEl.querySelectorAll(tabSelector))
+      );
+
+      const isEnabledTab = (tab) => {
+        if (!tab || tab.hidden) return false;
+        if ('disabled' in tab && /** @type {HTMLButtonElement} */ (tab).disabled) return false;
+        if (tab.getAttribute('aria-disabled') === 'true') return false;
+        return true;
+      };
+
+      const defaultIsSelected = (tab) => (
+        tab.getAttribute('aria-selected') === 'true'
+        || (Boolean(activeClass) && tab.classList.contains(activeClass))
+      );
+
+      const sync = (activeTarget) => {
+        const tabs = getAllTabs();
+        if (!tabs.length) return null;
+        let selected = null;
+        if (activeTarget && typeof activeTarget === 'object' && 'nodeType' in activeTarget) {
+          selected = tabs.find((t) => t === activeTarget) || null;
+        } else if (typeof activeTarget === 'function') {
+          selected = tabs.find((t) => Boolean(activeTarget(t))) || null;
+        } else {
+          const check = typeof cfg.isSelected === 'function' ? cfg.isSelected : defaultIsSelected;
+          selected = tabs.find((t) => check(t)) || null;
+        }
+        if (!selected || !isEnabledTab(selected)) {
+          selected = tabs.find(isEnabledTab) || tabs[0];
+        }
+        tabs.forEach((tab) => {
+          const isAct = tab === selected;
+          if (tab.getAttribute('role') !== 'tab') tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', isAct ? 'true' : 'false');
+          tab.setAttribute('tabindex', isAct ? '0' : '-1');
+          if (activeClass) tab.classList.toggle(activeClass, isAct);
+        });
+        return selected;
+      };
+
+      const activate = (tab, ev) => {
+        if (!tab || !isEnabledTab(tab)) return;
+        sync(tab);
+        if (typeof tab.focus === 'function') tab.focus();
+        if (activateOnFocus) {
+          if (typeof cfg.onSelect === 'function') {
+            cfg.onSelect(tab, ev);
+          } else if (typeof tab.click === 'function') {
+            tab.click();
+          }
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        const target = ev.target && typeof ev.target.closest === 'function'
+          ? /** @type {HTMLElement|null} */ (ev.target.closest(tabSelector))
+          : null;
+        if (!target || !tablistEl.contains(target)) return;
+
+        const enabledTabs = getAllTabs().filter(isEnabledTab);
+        if (enabledTabs.length < 2) return;
+        const idx = enabledTabs.indexOf(target);
+        if (idx < 0) return;
+
+        const vertical = getOrientation() === 'vertical';
+        let nextIdx = -1;
+        if (ev.key === 'Home') {
+          nextIdx = 0;
+        } else if (ev.key === 'End') {
+          nextIdx = enabledTabs.length - 1;
+        } else if ((!vertical && ev.key === 'ArrowRight') || (vertical && ev.key === 'ArrowDown')) {
+          nextIdx = (idx + 1) % enabledTabs.length;
+        } else if ((!vertical && ev.key === 'ArrowLeft') || (vertical && ev.key === 'ArrowUp')) {
+          nextIdx = (idx - 1 + enabledTabs.length) % enabledTabs.length;
+        }
+        if (nextIdx < 0) return;
+
+        ev.preventDefault();
+        activate(enabledTabs[nextIdx], ev);
+      };
+
+      tablistEl.addEventListener('keydown', onKeyDown);
+      sync();
+
+      const controller = {
+        sync,
+        activate,
+        destroy() {
+          tablistEl.removeEventListener('keydown', onKeyDown);
+          if (TABLIST_CONTROLLERS.get(tablistEl) === controller) {
+            TABLIST_CONTROLLERS.delete(tablistEl);
+          }
+        },
+      };
+      TABLIST_CONTROLLERS.set(tablistEl, controller);
+      return controller;
+    }
+
+    let formFieldUid = 0;
+
+    function renderHtmlAttrs(attrs) {
+      if (!attrs || typeof attrs !== 'object') return '';
+      let out = '';
+      for (const [key, val] of Object.entries(attrs)) {
+        if (val === undefined || val === null || val === false) continue;
+        if (val === true) {
+          out += ' ' + key;
+        } else {
+          out += ' ' + key + '="' + escapeHtml(String(val)) + '"';
+        }
+      }
+      return out;
+    }
+
+    function renderFormControlElement(opts, extraAttrs) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const tag = o.tag === 'select' || o.tag === 'textarea' ? o.tag : 'input';
+      const attrs = Object.assign({}, o.attrs || {}, extraAttrs || {});
+      if (o.id != null && String(o.id).trim() !== '') attrs.id = String(o.id).trim();
+      if (tag === 'input' && attrs.type == null) attrs.type = o.type || 'text';
+      if (o.className) attrs.class = o.className;
+      if (o.placeholder != null && o.placeholder !== '') attrs.placeholder = o.placeholder;
+      if (o.step != null && o.step !== '') attrs.step = o.step;
+      if (o.min != null && o.min !== '') attrs.min = o.min;
+      if (o.max != null && o.max !== '') attrs.max = o.max;
+      if (o.list != null && o.list !== '') attrs.list = o.list;
+      if (o.style != null && o.style !== '') attrs.style = o.style;
+      if (o.title != null && o.title !== '') attrs.title = o.title;
+      if (o.disabled) attrs.disabled = true;
+      if (o.required) attrs.required = true;
+      if (o.spellcheck != null) attrs.spellcheck = String(o.spellcheck);
+      if (tag === 'input' && o.value !== undefined && o.value !== null) {
+        attrs.value = String(o.value);
+      }
+      const attrStr = renderHtmlAttrs(attrs);
+      if (tag === 'select') {
+        return '<select' + attrStr + '>' + (o.optionsHtml || '') + '</select>';
+      }
+      if (tag === 'textarea') {
+        const body = o.content != null ? escapeHtml(String(o.content)) : (o.value != null ? escapeHtml(String(o.value)) : '');
+        return '<textarea' + attrStr + '>' + body + '</textarea>';
+      }
+      return '<input' + attrStr + ' />';
+    }
+
+    // FormField: enforces explicit accessible labeling via <label for> (H44), aria-label (ARIA14), or aria-labelledby (ARIA16).
+    function FormField(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const label = typeof o.label === 'string' ? o.label.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      if (!label && !labelledBy) {
+        throw new Error('EDS.FormField requires a non-empty label or labelledBy');
+      }
+      const mode = o.mode || (labelledBy ? 'labelledby' : 'label');
+      const suffixHtml = o.suffixHtml || '';
+      if (mode === 'aria') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-label': label });
+        return ctrl + suffixHtml;
+      }
+      if (mode === 'labelledby') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-labelledby': labelledBy });
+        return ctrl + suffixHtml;
+      }
+      const fieldId = (o.id != null && String(o.id).trim() !== '')
+        ? String(o.id).trim()
+        : ('eds-field-' + (++formFieldUid));
+      const labelClasses = [];
+      if (o.srOnly) labelClasses.push('sr-only');
+      if (o.labelClass) labelClasses.push(String(o.labelClass).trim());
+      const clsAttr = labelClasses.length ? ' class="' + escapeHtml(labelClasses.join(' ')) + '"' : '';
+      const titleAttr = o.labelTitle ? ' title="' + escapeHtml(String(o.labelTitle)) + '"' : '';
+      const labelHtml = '<label' + clsAttr + ' for="' + escapeHtml(fieldId) + '"' + titleAttr + '>' + escapeHtml(label) + '</label>';
+      const ctrl = o.controlHtml != null
+        ? o.controlHtml
+        : renderFormControlElement(Object.assign({}, o, { id: fieldId }));
+      const inner = labelHtml + ctrl + suffixHtml;
+      if (o.wrapperClass) {
+        const wTag = o.wrapperTag || 'span';
+        return '<' + wTag + ' class="' + escapeHtml(o.wrapperClass) + '">' + inner + '</' + wTag + '>';
+      }
+      return inner;
+    }
+
+    // TableControl: accessible form control for table cells using row/column context (ARIA14) or aria-labelledby (ARIA16).
+    function TableControl(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const explicitLabel = typeof o.label === 'string' ? o.label.trim() : '';
+      const rowLabel = typeof o.rowLabel === 'string' ? o.rowLabel.trim() : '';
+      const colLabel = typeof o.colLabel === 'string' ? o.colLabel.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      const computedLabel = explicitLabel || [rowLabel, colLabel].filter(Boolean).join(' - ');
+      if (!computedLabel && !labelledBy) {
+        throw new Error('EDS.TableControl requires a non-empty label, rowLabel/colLabel, or labelledBy');
+      }
+      const ariaAttrs = labelledBy
+        ? { 'aria-labelledby': labelledBy }
+        : { 'aria-label': computedLabel };
+      return renderFormControlElement(o, ariaAttrs) + (o.suffixHtml || '');
+    }
+
+    const INTERACTIVE_DESCENDANT_SELECTOR = 'button, a, input, select, textarea, summary, details, [contenteditable]';
+
+    function bindKeyboardRow(el, onActivate, opts) {
+      if (!el || typeof el.addEventListener !== 'function' || typeof onActivate !== 'function') return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const ignoreSelector = o.ignoreSelector || INTERACTIVE_DESCENDANT_SELECTOR;
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+      }
+      if (o.selected != null) {
+        el.setAttribute('aria-selected', String(Boolean(o.selected)));
+      }
+      const isIgnoredTarget = (target) => {
+        if (!target || target === el || typeof target.closest !== 'function') return false;
+        const hit = target.closest(ignoreSelector);
+        return Boolean(hit && hit !== el && el.contains(hit));
+      };
+      const updateSelection = () => {
+        if (o.selectGroup) {
+          const peers = typeof o.selectGroup === 'function'
+            ? o.selectGroup(el)
+            : (typeof o.selectGroup === 'string' && el.parentElement
+                ? el.parentElement.querySelectorAll(o.selectGroup)
+                : o.selectGroup);
+          if (peers && typeof peers.forEach === 'function') {
+            peers.forEach((peer) => peer.setAttribute('aria-selected', String(peer === el)));
+            return;
+          }
+        }
+        if (o.updateAriaSelected !== false) {
+          el.setAttribute('aria-selected', 'true');
+        }
+      };
+      const trigger = (ev) => {
+        updateSelection();
+        onActivate(ev, el);
+      };
+      if (o.bindClick !== false) {
+        el.addEventListener('click', (ev) => {
+          if (isIgnoredTarget(ev.target)) return;
+          trigger(ev);
+        });
+      }
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+        if (isIgnoredTarget(ev.target)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) trigger(ev);
+      });
+    }
+
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      FormField,
+      TableControl,
+      bindKeyboardRow,
       MetricAtom,
       VerdictBadge,
       StageCard,
@@ -979,6 +1346,7 @@
       attachSplitter,
       isAsyncActionBusy,
       runAsyncAction,
+      attachTablist,
       formatDuration,
       formatRelativeTime,
       formatOwnerShort,

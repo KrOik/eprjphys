@@ -1,43 +1,43 @@
 <div class="eds-app" id="edsApp">
   <!-- Zone 1: Left Navigation Rail (48px, workspaces 1-5 only) -->
   <nav class="eds-rail" id="edsRail" aria-label="工作空间导航">
-    <div class="eds-rail-nav" role="tablist" aria-orientation="vertical">
-      <button class="eds-rail-item active" type="button" role="tab" aria-selected="true" data-ws="physics" title="物理分析（Alt+1）" aria-label="物理分析">
+    <div class="eds-rail-nav">
+      <button class="eds-rail-item active" type="button" aria-current="page" data-ws="physics" title="物理分析（Alt+1）" aria-label="物理分析">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="thermal" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 13.5V5a3 3 0 0 0-6 0v8.5a5 5 0 1 0 6 0ZM10 8v9m7-12h3m-3 4h2m-2 4h3M9 17a1 1 0 1 0 2 0 1 1 0 1 0-2 0"/></svg>
         </span>
         <span class="eds-rail-label">物理</span>
         <span class="eds-rail-badge" id="railBadgePhysics"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="review" title="设计审查（Alt+2）" aria-label="设计审查">
+      <button class="eds-rail-item" type="button" data-ws="review" title="设计审查（Alt+2）" aria-label="设计审查">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="review" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M12 2v20M7 9v5m10-4v5"/></svg>
         </span>
         <span class="eds-rail-label">审查</span>
         <span class="eds-rail-badge" id="railBadgeReview"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="signoff" title="硬件签核（Alt+3）" aria-label="硬件签核">
+      <button class="eds-rail-item" type="button" data-ws="signoff" title="硬件签核（Alt+3）" aria-label="硬件签核">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg>
         </span>
         <span class="eds-rail-label">签核</span>
         <span class="eds-rail-badge" id="railBadgeSignoff"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="versions" title="版本管理 (Git)（Alt+4）" aria-label="版本管理 (Git)">
+      <button class="eds-rail-item" type="button" data-ws="versions" title="版本管理 (Git)（Alt+4）" aria-label="版本管理 (Git)">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="versions" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8v8m3 3q9 0 9-10M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>
         </span>
         <span class="eds-rail-label">版本</span>
         <span class="eds-rail-badge" id="railBadgeVersions"></span>
       </button>
-      <button class="eds-rail-item" type="button" role="tab" aria-selected="false" data-ws="analytics" title="质量趋势（Alt+5）" aria-label="质量趋势">
+      <button class="eds-rail-item" type="button" data-ws="analytics" title="质量趋势（Alt+5）" aria-label="质量趋势">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="analytics" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v17h18M6 14l5-6 4 3 6-7m-5 0h5v5"/></svg>
         </span>
         <span class="eds-rail-label">趋势</span>
         <span class="eds-rail-badge" id="railBadgeAnalytics"></span>
       </button>
-      <div class="eds-rail-divider" role="separator"></div>
+      <div class="eds-rail-divider" aria-hidden="true"></div>
       <button class="eds-rail-item" id="btnRailGndReturn" type="button" aria-pressed="false" title="铜层 GND 地回流与噪声扫描独立面板（Alt+6）" aria-label="地回流分析">
         <span class="eds-rail-icon" aria-hidden="true">
           <svg data-icon="return" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M3 9h12M5 12h8M7 15h4M15 4a8 8 0 0 1-1 16H5m3-3-3 3 3 3"/></svg>
@@ -100,7 +100,10 @@
     </div>
     <div class="eds-ctx-right">
       <span class="eds-ctx-chip" id="ctxLockChip" title="二进制文件锁状态">未加锁</span>
-      <span class="eds-ctx-chip stale" id="ctxStaleChip" style="display:none" title="画布已修改，请重新同步并检查">⚠ 画布已变更</span>
+      <span class="eds-ctx-chip stale" id="ctxStaleChip" hidden role="status" title="画布已修改，请重新同步并检查">
+        <span id="ctxStaleText">⚠ 画布已变更</span>
+        <button type="button" class="btn btn-xs eds-ctx-resync-btn" id="btnCtxResync" title="重新同步当前 PCB 画布">重新同步</button>
+      </span>
       <button type="button" class="eds-ctx-chip clickable" id="btnReturnToPcb" hidden
         title="隐藏工作台并保留当前进度，从顶栏 EprjPhys 菜单恢复">返回 PCB</button>
     </div>
@@ -179,7 +182,7 @@
 @@include html/about_workbench.html
   </div>
 
-  <!-- Zone 5: Bottom StatusBar (22px, Meta 11px only) -->
+  <!-- Zone 5: Bottom StatusBar (26px, Meta 11px only) -->
   <footer class="eds-statusbar" id="edsStatusBar" aria-label="系统运行状态">
     <span id="connPill" class="pill">引擎未检测</span>
     <span id="buildChannelPill" class="pill warn" style="display:none"></span>
@@ -196,7 +199,7 @@
     </div>
     <span class="eds-ui-zoom" role="group" aria-label="界面缩放" style="display:inline-flex;align-items:center;gap:2px;margin-right:var(--sp-1);">
       <button id="btnUiZoomOut" class="eds-status-btn" type="button" title="缩小界面（Ctrl+-）" aria-label="缩小界面">−</button>
-      <button id="btnUiZoomReset" class="eds-status-btn mono" type="button" title="重置界面缩放至 100%（Ctrl+0）" aria-label="重置界面缩放">100%</button>
+      <button id="btnUiZoomReset" class="eds-status-btn mono" type="button" title="重置界面缩放至 100%（Ctrl+0）" aria-label="100% 重置界面缩放">100%</button>
       <button id="btnUiZoomIn" class="eds-status-btn" type="button" title="放大界面（Ctrl++）" aria-label="放大界面">+</button>
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
@@ -205,7 +208,7 @@
 </div>
 
 <!-- Connect Project & Engine Settings Drawer (moves engineering directory / board file / owner / engine URL out of main UI) -->
-<div class="eds-drawer-backdrop" id="edsConnectBackdrop" role="dialog" aria-modal="true" aria-labelledby="edsConnectTitle">
+<dialog class="eds-dialog eds-drawer-dialog" id="edsConnectBackdrop" aria-labelledby="edsConnectTitle">
   <div class="eds-drawer">
     <div class="eds-drawer-head">
       <h2 id="edsConnectTitle">连接工程与求解器引擎</h2>
@@ -384,18 +387,22 @@
       <button type="button" class="btn btn-primary" id="btnSaveConnectDrawer">保存并连接</button>
     </div>
   </div>
-</div>
-<!-- Reusable Secondary Confirmation Modal for Settings Actions -->
-<div class="eds-drawer-backdrop" id="edsConfirmBackdrop" role="alertdialog" aria-modal="true" aria-labelledby="edsConfirmTitle" aria-describedby="edsConfirmBody" style="z-index:1200;align-items:center;justify-content:center;">
-  <div class="eds-drawer" style="width:min(420px,92vw);height:auto;max-height:80vh;border-radius:var(--radius);border:1px solid var(--border-control);">
+</dialog>
+<!-- Reusable Secondary Confirmation & Prompt Modal for Settings / Rules Actions -->
+<dialog class="eds-dialog eds-confirm-dialog" id="edsConfirmBackdrop" role="alertdialog" aria-labelledby="edsConfirmTitle" aria-describedby="edsConfirmBody">
+  <div class="eds-drawer">
     <div class="eds-drawer-head">
       <h2 id="edsConfirmTitle">确认操作</h2>
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConfirmModal" aria-label="关闭">✕</button>
     </div>
-    <div class="eds-drawer-body" style="padding:var(--sp-3);">
-      <p id="edsConfirmBody" style="margin:0;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--text-primary);white-space:pre-line;"></p>
-      <label id="edsConfirmCheckboxRow" style="display:none;margin-top:var(--sp-2);padding-top:var(--sp-2);border-top:1px solid var(--border-subtle);gap:var(--sp-1);align-items:flex-start;font-size:var(--fs-body);line-height:var(--lh-body);color:var(--text-primary);cursor:pointer;">
-        <input type="checkbox" id="edsConfirmCheckbox" style="margin-top:3px;flex:0 0 auto;" />
+    <div class="eds-drawer-body">
+      <p id="edsConfirmBody" class="eds-confirm-body-text"></p>
+      <div id="edsConfirmInputRow" class="eds-form-row eds-confirm-input-row" hidden>
+        <input type="text" id="edsConfirmInput" autocomplete="off" spellcheck="false" />
+        <span id="edsConfirmInputError" class="eds-confirm-input-error" role="alert" hidden></span>
+      </div>
+      <label id="edsConfirmCheckboxRow" class="eds-confirm-checkbox-row" hidden>
+        <input type="checkbox" id="edsConfirmCheckbox" />
         <span id="edsConfirmCheckboxLabel"></span>
       </label>
     </div>
@@ -405,9 +412,9 @@
       <button type="button" class="btn btn-primary" id="btnConfirmOk">确认</button>
     </div>
   </div>
-</div>
-<!-- Large Project Secondary Confirmation Modal (strict two-option native top-layer dialog) -->
-<dialog id="edsPerfConfirmDialog" class="eds-perf-dialog" aria-labelledby="edsPerfConfirmTitle" aria-describedby="edsPerfConfirmDesc">
+</dialog>
+<!-- Large Project Secondary Confirmation Modal (native top-layer dialog with coarse-grid preview) -->
+<dialog id="edsPerfConfirmDialog" class="eds-dialog eds-perf-dialog" aria-labelledby="edsPerfConfirmTitle" aria-describedby="edsPerfConfirmDesc">
   <div class="eds-perf-dialog-head">
     <div class="eds-perf-dialog-title-wrap">
       <span class="eds-perf-warn-badge" aria-hidden="true">!</span>
@@ -434,6 +441,7 @@
   </div>
   <div class="eds-perf-dialog-foot">
     <button type="button" class="btn" id="btnPerfDeferSolve">暂缓求解</button>
+    <button type="button" class="btn" id="btnPerfCoarsePreview">粗网格预览</button>
     <button type="button" class="btn btn-primary" id="btnPerfConfirm95">开启性能模式</button>
   </div>
 </dialog>

@@ -293,7 +293,7 @@
         if (gndState.open) {
           rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((b) => {
             b.classList.remove('active');
-            b.setAttribute('aria-selected', 'false');
+            b.removeAttribute('aria-current');
           });
         }
       }
@@ -2142,15 +2142,38 @@
       scheduleField();
     }
 
+    let gndConsoleTablist = null;
+    let gndViewTablist = null;
+
+    function syncGndConsoleTabs() {
+      const cTabs = $('gndConsoleTabs');
+      if (!cTabs) return;
+      if (gndConsoleTablist) {
+        gndConsoleTablist.sync((x) => x.getAttribute('data-gtab') === gndState.consoleTab);
+        return;
+      }
+      cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
+        const act = x.getAttribute('data-gtab') === gndState.consoleTab;
+        x.classList.toggle('active', act);
+        x.setAttribute('aria-selected', act ? 'true' : 'false');
+        x.setAttribute('tabindex', act ? '0' : '-1');
+      });
+    }
+
     function setViewMode(mode) {
       gndState.viewMode = mode || 'grid';
       const tabs = $('gndViewTabs');
       if (tabs) {
-        tabs.querySelectorAll('[data-gview]').forEach((b) => {
-          const act = b.getAttribute('data-gview') === gndState.viewMode;
-          b.classList.toggle('active', act);
-          b.setAttribute('aria-selected', act ? 'true' : 'false');
-        });
+        if (gndViewTablist) {
+          gndViewTablist.sync((b) => b.getAttribute('data-gview') === gndState.viewMode);
+        } else {
+          tabs.querySelectorAll('[data-gview]').forEach((b) => {
+            const act = b.getAttribute('data-gview') === gndState.viewMode;
+            b.classList.toggle('active', act);
+            b.setAttribute('aria-selected', act ? 'true' : 'false');
+            b.setAttribute('tabindex', act ? '0' : '-1');
+          });
+        }
       }
       renderCurveCards();
     }
@@ -2447,14 +2470,7 @@
         expandField(false);
         setConsoleCollapsed(false);
         gndState.consoleTab = 'aggressors';
-        const cTabs = $('gndConsoleTabs');
-        if (cTabs) {
-          cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
-            const act = x.getAttribute('data-gtab') === 'aggressors';
-            x.classList.toggle('active', act);
-            x.setAttribute('aria-selected', act ? 'true' : 'false');
-          });
-        }
+        syncGndConsoleTabs();
         renderPortList();
         if (o.triggerSource !== 'auto') {
           showBanner('请至少启用一个噪声注入源。', 'warn', {
@@ -2687,11 +2703,13 @@
         handle.id = 'gndSplitHandle';
         handle.className = 'eds-splitter eds-splitter-h';
         handle.title = '拖动调整控制台与曲线区宽度（双击恢复默认）';
+        handle.setAttribute('aria-label', '调整控制台与曲线区宽度');
         wbLeft.insertAdjacentElement('afterend', handle);
         EDS.attachSplitter(handle, {
           direction: 'horizontal',
           targetEl: wbLeft,
           cssVar: '--gnd-left-w',
+          label: '调整控制台与曲线区宽度',
           min: 240,
           max: () => Math.max(320, Math.floor((wbBody.clientWidth || 960) * 0.58)),
           storageKey: 'eds.split.gndLeft',
@@ -2706,11 +2724,13 @@
         vHandle.id = 'gndLeftSplitHandle';
         vHandle.className = 'eds-splitter eds-splitter-v';
         vHandle.title = '拖动调整端口列表与回流场预览高度（双击恢复默认）';
+        vHandle.setAttribute('aria-label', '调整端口列表与回流场预览高度');
         consolePane.insertAdjacentElement('afterend', vHandle);
         EDS.attachSplitter(vHandle, {
           direction: 'vertical',
           targetEl: consolePane,
           cssVar: '--gnd-console-h',
+          label: '调整端口列表与回流场预览高度',
           min: 96,
           max: () => Math.max(160, Math.floor((wbLeft.clientHeight || 480) - 148)),
           storageKey: 'eds.split.gndConsoleH',
@@ -2801,17 +2821,20 @@
       }
       const cTabs = $('gndConsoleTabs');
       if (cTabs) {
+        gndConsoleTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+          ? EDS.attachTablist(cTabs, {
+            tabSelector: '[data-gtab]',
+            isSelected: (x) => x.getAttribute('data-gtab') === gndState.consoleTab,
+          })
+          : null;
         cTabs.querySelectorAll('[data-gtab]').forEach((b) => {
           b.addEventListener('click', () => {
             gndState.consoleTab = b.getAttribute('data-gtab') || 'aggressors';
-            cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
-              const act = x === b;
-              x.classList.toggle('active', act);
-              x.setAttribute('aria-selected', act ? 'true' : 'false');
-            });
+            syncGndConsoleTabs();
             renderPortList();
           });
         });
+        syncGndConsoleTabs();
       }
       /** @type {NodeListOf<HTMLButtonElement>} */ ($('gndPortSummary')?.querySelectorAll('[data-port-tab]'))?.forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2825,6 +2848,12 @@
       });
       const vTabs = $('gndViewTabs');
       if (vTabs) {
+        gndViewTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+          ? EDS.attachTablist(vTabs, {
+            tabSelector: '[data-gview]',
+            isSelected: (b) => b.getAttribute('data-gview') === gndState.viewMode,
+          })
+          : null;
         vTabs.querySelectorAll('[data-gview]').forEach((b) => {
           b.addEventListener('click', () => setViewMode(b.getAttribute('data-gview') || 'grid'));
         });
