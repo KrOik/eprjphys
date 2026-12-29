@@ -1,35 +1,21 @@
 """Transport-agnostic power integrity, DC IR-drop, electro-thermal, PDN, and via services."""
 
-import inspect
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.mcp.project_cache import Project
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.server import build_info as build_info_mod
 from eprjphys.server.board_studies import file_study
 from eprjphys.services.board_service import run_probe, validate_output_path
-
-
-def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` forwarding only keyword arguments accepted by its signature."""
-    sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    if accepts_varkw:
-        filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
-        return fn(*args, **filtered)
-    allowed = set(sig.parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
-    return fn(*args, **filtered)
+from eprjphys.services.pipeline_dispatch import call_supported
 
 
 def run_power_solve(
@@ -67,7 +53,7 @@ def run_power_solve(
     **limits: float,
 ) -> dict[str, Any]:
     """Solve 2.5D DC IR drop, via current sharing, coupled electro-thermal, and return paths."""
-    return _call_supported(
+    return call_supported(
         pipeline.run_analyze,
         board_path,
         surface=surface,
@@ -150,7 +136,7 @@ def run_power_heatmap(
         if validate_path
         else Path(output_html)
     )
-    return _call_supported(
+    return call_supported(
         pipeline.run_report,
         board_path,
         out_html_path,
@@ -262,7 +248,7 @@ def run_power_triage(
     **limits: float,
 ) -> dict[str, Any]:
     """Scan all candidate power rails on a board and rank them worst-first."""
-    report = _call_supported(
+    report = call_supported(
         pipeline.scan_all_rails,
         board_path,
         **screening_options(limits),
@@ -274,7 +260,7 @@ def run_power_triage(
         max_rails=max_rails,
     )
     if hasattr(report, "to_dict"):
-        return _call_supported(report.to_dict, surface=surface)
+        return call_supported(report.to_dict, surface=surface)
     return dict(report)
 
 
