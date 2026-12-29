@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from email.parser import BytesParser
 from pathlib import Path
@@ -67,6 +67,30 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_WHEEL_FILENAME_RE = re.compile(r"^eprjphys-[0-9A-Za-z._+-]+\.whl$")
 _MIN_WHEEL_BYTES: int = 1024
 _MAX_WHEEL_BYTES: int = 64 * 1024 * 1024  # 64 MiB
+_ALLOWED_DIST_INFO_FILES: frozenset[str] = frozenset(
+    {
+        "METADATA",
+        "WHEEL",
+        "RECORD",
+        "entry_points.txt",
+        "top_level.txt",
+    }
+)
+_DISALLOWED_WHEEL_SUFFIXES: tuple[str, ...] = (".pyc", ".pyo", ".pth")
+_DISALLOWED_LICENSE_SUFFIXES: tuple[str, ...] = (
+    ".py",
+    ".pyc",
+    ".pyo",
+    ".pth",
+    ".pyd",
+    ".so",
+    ".dll",
+    ".exe",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".sh",
+)
 
 
 class UpgradePackageInvalidError(EngineUpgradeError):
@@ -223,9 +247,88 @@ def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
 def _validate_zip_member_path(name: str) -> None:
     if not name or "\\" in name or name.startswith("/") or ":" in name:
         raise UpgradePackageInvalidError(f"Unsafe archive entry path in wheel: {name!r}")
-    parts = name.split("/")
-    if any(p in ("..", ".") for p in parts):
+    norm = name.rstrip("/")
+    parts = norm.split("/") if norm else []
+    if not parts or any(p in ("", "..", ".") for p in parts):
         raise UpgradePackageInvalidError(f"Path traversal entry in wheel: {name!r}")
+
+
+def _validate_wheel_archive_members(namelist: Sequence[str]) -> str:
+    """Validate that every archive member obeys the strict wheel prefix & file-type allowlist.
+
+    Returns the single validated `eprjphys-*.dist-info` directory name.
+    """
+    for member in namelist:
+        _validate_zip_member_path(member)
+
+    dist_infos = sorted(
+        {
+            n.split("/", 1)[0]
+            for n in namelist
+            if "/" in n and n.split("/", 1)[0].endswith(".dist-info")
+        }
+    )
+    if len(dist_infos) != 1 or not dist_infos[0].startswith("eprjphys-"):
+        raise UpgradePackageInvalidError(
+            f"Expected exactly one eprjphys-*.dist-info directory, found {dist_infos!r}."
+        )
+    dist_info = dist_infos[0]
+
+    for member in namelist:
+        is_dir = member.endswith("/")
+        norm = member.rstrip("/")
+        parts = norm.split("/")
+        lower_parts = [p.lower() for p in parts]
+        lower_name = norm.lower()
+
+        if "__pycache__" in lower_parts:
+            raise UpgradePackageInvalidError(
+                f"Disallowed bytecode cache entry in wheel: {member!r}."
+            )
+        if not is_dir and lower_name.endswith(_DISALLOWED_WHEEL_SUFFIXES):
+            raise UpgradePackageInvalidError(
+                f"Disallowed bytecode or .pth entry in wheel: {member!r}."
+            )
+
+        top = parts[0]
+        if top.lower().endswith(".data"):
+            raise UpgradePackageInvalidError(
+                f"Disallowed .data entry in wheel: {member!r}."
+            )
+        if top not in ("eprjphys", dist_info):
+            raise UpgradePackageInvalidError(
+                f"Disallowed top-level wheel entry outside eprjphys/ and {dist_info}/: {member!r}."
+            )
+        if len(parts) == 1:
+            if not is_dir:
+                raise UpgradePackageInvalidError(
+                    f"Disallowed top-level file in wheel: {member!r}."
+                )
+            continue
+
+        if top == dist_info:
+            if len(parts) == 2:
+                if is_dir:
+                    if parts[1] != "licenses":
+                        raise UpgradePackageInvalidError(
+                            f"Disallowed directory inside {dist_info}/: {member!r}."
+                        )
+                elif parts[1] not in _ALLOWED_DIST_INFO_FILES:
+                    raise UpgradePackageInvalidError(
+                        f"Disallowed metadata file inside {dist_info}/: {member!r}."
+                    )
+            else:
+                if parts[1] != "licenses":
+                    raise UpgradePackageInvalidError(
+                        f"Disallowed nested entry inside {dist_info}/: {member!r}."
+                    )
+                if not is_dir and lower_name.endswith(_DISALLOWED_LICENSE_SUFFIXES):
+                    raise UpgradePackageInvalidError(
+                        f"Disallowed executable or script payload inside {dist_info}/licenses/: "
+                        f"{member!r}."
+                    )
+
+    return dist_info
 
 
 def compute_wheel_abi_fingerprint(
@@ -331,25 +434,12 @@ def verify_wheel_bytes(
         if bad_member is not None:
             raise UpgradePackageInvalidError(f"CRC check failed on wheel entry {bad_member!r}.")
         namelist = zf.namelist()
-        for member in namelist:
-            _validate_zip_member_path(member)
+        dist_info = _validate_wheel_archive_members(namelist)
 
         names_set = set(namelist)
         if "eprjphys/__init__.py" not in names_set or "eprjphys/server/daemon.py" not in names_set:
             raise UpgradePackageInvalidError("Wheel is missing required eprjphys server modules.")
 
-        dist_infos = sorted(
-            {
-                n.split("/", 1)[0]
-                for n in namelist
-                if "/" in n and n.split("/", 1)[0].endswith(".dist-info")
-            }
-        )
-        if len(dist_infos) != 1 or not dist_infos[0].startswith("eprjphys-"):
-            raise UpgradePackageInvalidError(
-                f"Expected exactly one eprjphys-*.dist-info directory, found {dist_infos!r}."
-            )
-        dist_info = dist_infos[0]
         for req_meta in ("METADATA", "WHEEL", "RECORD"):
             if f"{dist_info}/{req_meta}" not in names_set:
                 raise UpgradePackageInvalidError(f"Wheel missing {dist_info}/{req_meta}.")
@@ -578,17 +668,11 @@ def unpack_verified_wheel_to_site_packages(
     try:
         stage_root.mkdir(parents=True, exist_ok=False)
         with zipfile.ZipFile(wheel_path, "r") as zf:
+            dist_info = _validate_wheel_archive_members(zf.namelist())
             for member in zf.infolist():
-                _validate_zip_member_path(member.filename)
                 if member.is_dir() or member.filename.endswith("/"):
                     continue
                 rel = member.filename
-                parts = rel.split("/")
-                if parts[0].endswith(".data"):
-                    if len(parts) >= 3 and parts[1] in ("purelib", "platlib"):
-                        rel = "/".join(parts[2:])
-                    else:
-                        continue
                 dest = (stage_root / rel).resolve()
                 if stage_root.resolve() not in dest.parents:
                     raise UpgradePackageInvalidError(f"Invalid wheel target path: {rel!r}")
@@ -596,8 +680,13 @@ def unpack_verified_wheel_to_site_packages(
                 dest.write_bytes(zf.read(member.filename))
 
         staged_pkg = stage_root / "eprjphys"
+        staged_dist = stage_root / dist_info
         if not staged_pkg.is_dir():
             raise UpgradePackageInvalidError("Staged wheel did not produce an eprjphys/ package.")
+        if not staged_dist.is_dir():
+            raise UpgradePackageInvalidError(
+                f"Staged wheel did not produce expected metadata directory {dist_info!r}."
+            )
 
         marker_payload = {
             "sha256": wheel_sha256.lower(),
@@ -607,10 +696,18 @@ def unpack_verified_wheel_to_site_packages(
         }
         # Store marker inside `.dist-info/` (never inside `eprjphys/`) so Ed25519
         # `release-attestation.json` exact-set package verification remains 100% intact.
-        for dist_dir in sorted(stage_root.glob("eprjphys-*.dist-info")):
-            _atomic_write_json(dist_dir / INSTALLED_WHEEL_MARKER, marker_payload)
+        _atomic_write_json(staged_dist / INSTALLED_WHEEL_MARKER, marker_payload)
 
-        for item in sorted(stage_root.iterdir()):
+        staged_items = sorted(stage_root.iterdir())
+        staged_names = {item.name for item in staged_items}
+        if staged_names != {"eprjphys", dist_info} or not all(
+            item.is_dir() for item in staged_items
+        ):
+            raise UpgradePackageInvalidError(
+                f"Staged wheel contains disallowed top-level entries: {sorted(staged_names)!r}."
+            )
+
+        for item in staged_items:
             final_dest = site_packages_dir / item.name
             if final_dest.exists():
                 if final_dest.is_dir():
@@ -1063,43 +1160,100 @@ def _restore_pkg(site_dir, backup_dir):
 
 
 def _unpack_wheel(wheel_path, site_dir, sha256_hex, target_ver, runtime_dir):
+    allowed_dist_files = {"METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt"}
+    bad_wheel_suffixes = (".pyc", ".pyo", ".pth")
+    bad_license_suffixes = (
+        ".py", ".pyc", ".pyo", ".pth", ".pyd", ".so", ".dll",
+        ".exe", ".bat", ".cmd", ".ps1", ".sh",
+    )
     stage = site_dir / f".eprjphys_stage_{os.getpid()}_{secrets.token_hex(6)}"
     try:
         stage.mkdir(parents=True, exist_ok=False)
         with zipfile.ZipFile(wheel_path, "r") as zf:
-            for member in zf.infolist():
-                name = member.filename
+            namelist = zf.namelist()
+            for name in namelist:
+                norm = name.rstrip("/")
+                parts = norm.split("/") if norm else []
                 bad_name = (
                     not name
                     or "\\\\" in name
                     or name.startswith("/")
                     or ":" in name
-                    or ".." in name.split("/")
+                    or not parts
+                    or any(p in ("", "..", ".") for p in parts)
                 )
                 if bad_name:
                     raise ValueError(f"Unsafe wheel path: {name!r}")
-                if member.is_dir() or name.endswith("/"):
+            dist_infos = sorted(
+                {
+                    n.split("/", 1)[0]
+                    for n in namelist
+                    if "/" in n and n.split("/", 1)[0].endswith(".dist-info")
+                }
+            )
+            if len(dist_infos) != 1 or not dist_infos[0].startswith("eprjphys-"):
+                raise ValueError(f"Invalid dist-info directories in wheel: {dist_infos!r}")
+            dist_info = dist_infos[0]
+            for name in namelist:
+                is_dir = name.endswith("/")
+                norm = name.rstrip("/")
+                parts = norm.split("/")
+                lower_parts = [p.lower() for p in parts]
+                lower_name = norm.lower()
+                if "__pycache__" in lower_parts:
+                    raise ValueError(f"Disallowed bytecode cache entry in wheel: {name!r}")
+                if not is_dir and lower_name.endswith(bad_wheel_suffixes):
+                    raise ValueError(f"Disallowed bytecode or .pth entry in wheel: {name!r}")
+                top = parts[0]
+                if top.lower().endswith(".data"):
+                    raise ValueError(f"Disallowed .data entry in wheel: {name!r}")
+                if top not in ("eprjphys", dist_info):
+                    raise ValueError(f"Disallowed top-level wheel entry: {name!r}")
+                if len(parts) == 1:
+                    if not is_dir:
+                        raise ValueError(f"Disallowed top-level file in wheel: {name!r}")
                     continue
-                parts = name.split("/")
-                if parts[0].endswith(".data"):
-                    if len(parts) >= 3 and parts[1] in ("purelib", "platlib"):
-                        name = "/".join(parts[2:])
+                if top == dist_info:
+                    if len(parts) == 2:
+                        if is_dir:
+                            if parts[1] != "licenses":
+                                raise ValueError(f"Disallowed dist-info directory: {name!r}")
+                        elif parts[1] not in allowed_dist_files:
+                            raise ValueError(f"Disallowed dist-info file: {name!r}")
                     else:
-                        continue
+                        if parts[1] != "licenses":
+                            raise ValueError(f"Disallowed nested dist-info entry: {name!r}")
+                        if not is_dir and lower_name.endswith(bad_license_suffixes):
+                            raise ValueError(f"Disallowed dist-info license payload: {name!r}")
+            for member in zf.infolist():
+                if member.is_dir() or member.filename.endswith("/"):
+                    continue
+                name = member.filename
                 dest = (stage / name).resolve()
                 if stage.resolve() not in dest.parents:
                     raise ValueError(f"Traversal wheel target: {name!r}")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(zf.read(member.filename))
+        staged_pkg = stage / "eprjphys"
+        staged_dist = stage / dist_info
+        if not staged_pkg.is_dir() or not staged_dist.is_dir():
+            raise ValueError("Staged wheel missing eprjphys/ or dist-info directory")
         marker = {
             "sha256": sha256_hex.lower(),
             "version": target_ver,
             "pkg_dir": str((site_dir / "eprjphys").resolve()),
             "installed_at": round(time.time(), 3),
         }
-        for dist_dir in sorted(stage.glob("eprjphys-*.dist-info")):
-            _atomic_json(dist_dir / "_installed_wheel.json", marker)
-        for item in sorted(stage.iterdir()):
+        _atomic_json(staged_dist / "_installed_wheel.json", marker)
+        staged_items = sorted(stage.iterdir())
+        staged_names = {item.name for item in staged_items}
+        if staged_names != {"eprjphys", dist_info} or not all(
+            item.is_dir() for item in staged_items
+        ):
+            raise ValueError(
+                f"Staged wheel contains disallowed top-level entries: {sorted(staged_names)!r}"
+            )
+        for item in staged_items:
             final = site_dir / item.name
             if final.exists():
                 if final.is_dir():

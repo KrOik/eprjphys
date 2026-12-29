@@ -469,12 +469,6 @@ def _anchor_expanded_rect(anchor: Component3DAnchor, expand_mm: float) -> BBox:
     return (x0 - expand_mm, y0 - expand_mm, x1 + expand_mm, y1 + expand_mm)
 
 
-def _point_to_rect_distance(px: float, py: float, rect: BBox) -> float:
-    dx = max(rect[0] - px, 0.0, px - rect[2])
-    dy = max(rect[1] - py, 0.0, py - rect[3])
-    return math.hypot(dx, dy)
-
-
 def attribute_solids(
     component_solids: Sequence[Solid3D],
     anchors: Sequence[Component3DAnchor],

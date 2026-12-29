@@ -44,11 +44,7 @@ from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
 from eprjphys.core.component_catalog import (
     ComponentSpecMatch,
-    lookup_aggressor_spec,
-    lookup_load_spec,
     lookup_passive_spec,
-    lookup_regulator_spec,
-    lookup_victim_spec,
     match_component_spec,
 )
 from eprjphys.core.intent import (
@@ -67,6 +63,7 @@ from eprjphys.core.net_classification import (
     guess_voltage_from_net_name,
     is_config_or_control_net,
     is_ground_like_net,
+    is_ground_net,
     is_switching_power_node_name,
     is_unassigned_net_name,
     require_assigned_net,
@@ -77,7 +74,10 @@ from eprjphys.core.passive_fields import (
     _size as _passive_cap_package_size,
     capacitor_fields,
     package_cap_rl,
+    reactive as _parse_passive_reactive,
+    resistance as _parse_passive_resistance,
 )
+from eprjphys.core.payload import crossing_sort_key
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.progressive import current_progressive_tracker
@@ -200,7 +200,6 @@ _POWER_INDUCTOR_REF_RE = re.compile(r"^L(?:\d+|\?|$)", re.I)
 _FERRITE_BEAD_REF_RE = re.compile(r"^(?:FB|BL|BEAD)(?:\d+|\?|$)", re.I)
 _TACTILE_SWITCH_REF_RE = re.compile(r"^(?:SW|KEY|BTN|K|S|RLY|RELAY)(?:\d+|\?|$)", re.I)
 _LED_REF_RE = re.compile(r"^(?:LED|DS)(?:\d+|\?|$)", re.I)
-_INDUCTOR_REF_RE = re.compile(r"^(?:L|FB|BL)(?:\d+|\?)", re.I)
 _MOSFET_REF_RE = re.compile(r"^(?:Q|M)(?:\d+|\?)", re.I)
 _LETTERED_MOSFET_REF_RE = re.compile(r"^Q[A-Z]{1,4}\d*$", re.I)
 _MOSFET_FP_RE = re.compile(
@@ -268,12 +267,6 @@ _ANALOG_DIFF_NET_RE = re.compile(
 )
 _NET_TIE_REF_RE = re.compile(r"^(?:NT|JP|R)(?:\d+|\?)", re.I)
 _JUMPER_FUSE_REF_RE = re.compile(r"^(?:NT|JP|F|PTC)(?:\d+|\?|$)", re.I)
-_RES_VALUE_RE = re.compile(
-    r"^\s*(?:"
-    r"(\d+(?:\.\d+)?)\s*(m|k|meg|M)?\s*(?:r|R|Ω|ω|ohm|ohms)?|"
-    r"(\d+)\s*(r|R|k|K|m|M)\s*(\d+)"
-    r")\s*$"
-)
 _MECHANICAL_REF_RE = re.compile(
     r"^(?:H|MH|FID|PAD|SH|SHIELD|MECH|MTG)(?:\d+|\?|$)|铜柱|安装孔|螺柱|STANDOFF|MOUNT|FIDUCIAL|M\d+\*",
     re.I,
@@ -505,34 +498,9 @@ def _is_dc_supply_rail_net(
 
 def parse_resistance_ohms(value_text: str) -> float | None:
     """Parse a resistor value string (e.g. ``'10k'``, ``'10kΩ'``, ``'4k7'``) into Ohms."""
-    text = (value_text or "").strip()
-    if not text:
+    if not value_text:
         return None
-    m = _RES_VALUE_RE.match(text)
-    if not m:
-        return None
-    scale_map = {"m": 1.0e-3, "k": 1.0e3, "meg": 1.0e6}
-    if m.group(1) is not None:
-        num = float(m.group(1))
-        raw_prefix = m.group(2) or ""
-        if raw_prefix == "M" or raw_prefix.lower() == "meg":
-            mult = 1.0e6
-        elif raw_prefix.lower() in scale_map:
-            mult = scale_map[raw_prefix.lower()]
-        else:
-            mult = 1.0
-        return num * mult
-    whole = m.group(3) or "0"
-    sep = m.group(4) or "R"
-    frac = m.group(5) or "0"
-    val = float(f"{whole}.{frac}")
-    if sep in ("k", "K"):
-        return val * 1.0e3
-    if sep == "M":
-        return val * 1.0e6
-    if sep == "m":
-        return val * 1.0e-3
-    return val
+    return _parse_passive_resistance(value_text)
 
 
 def _confidence_level_from_score(score: float) -> ConfidenceLevel:
@@ -542,10 +510,6 @@ def _confidence_level_from_score(score: float) -> ConfidenceLevel:
         return "medium"
     return "low"
 
-_CAP_VALUE_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)?\s*f?\b|(\d+)\s*(p|n|u|µ|μ)\s*(\d+)",
-    re.I,
-)
 _BULK_CAP_PACKAGES: frozenset[str] = frozenset(
     k for k in PACKAGE_CAP_RL if not k.isdigit()
 )
@@ -1103,45 +1067,13 @@ def parse_capacitance_farads(value_text: str, footprint: str = "") -> tuple[floa
     is_bulk = bool(pkg and pkg in _BULK_CAP_PACKAGES)
     text = (value_text or "").strip()
     if text:
-        m = _CAP_VALUE_RE.search(text)
-        if m:
-            unit_scale = {
-                "p": 1.0e-12,
-                "n": 1.0e-9,
-                "u": 1.0e-6,
-                "µ": 1.0e-6,
-                "μ": 1.0e-6,
-                "m": 1.0e-3,
-            }
-            if m.group(1) is not None:
-                num = float(m.group(1))
-                prefix = (m.group(2) or "").lower()
-                if prefix in unit_scale:
-                    c_val = num * unit_scale[prefix]
-                elif "f" in text.lower():
-                    c_val = num
-                else:
-                    c_val = fallback_c
-            else:
-                whole = m.group(3) or "0"
-                prefix = (m.group(4) or "n").lower()
-                frac = m.group(5) or "0"
-                c_val = float(f"{whole}.{frac}") * unit_scale.get(prefix, 1.0e-9)
-            if 1.0e-13 <= c_val <= 1.0:
-                if not is_bulk and c_val <= 10.0e-9:
-                    esr_ohm = max(esr_ohm, 0.035)
-                return c_val, esl_nh * 1.0e-9, esr_ohm
+        c_val = _parse_passive_reactive(text)
+        if c_val is not None and 1.0e-13 <= c_val <= 1.0:
+            if not is_bulk and c_val <= 10.0e-9:
+                esr_ohm = max(esr_ohm, 0.035)
+            return c_val, esl_nh * 1.0e-9, esr_ohm
 
     return fallback_c, esl_nh * 1.0e-9, esr_ohm
-
-
-_GROUND_ALIAS_RE = re.compile(
-    r"(?:(?:^|[_.\-])(?:[ADPSCEFHI]?GND|GND[A-Z]?|VSS[A-Z]?|RTN|RETURN|0V|EARTH|CHASSIS)"
-    r"(?:\d+|_[A-Z0-9]+)*$)|^(?:COM\d*|PE)$",
-    re.I,
-)
-# Battery / pack negative terminals act as the return domain of BMS and charger boards.
-_PACK_NEGATIVE_RE = re.compile(r"^(?:P|B|PB|BAT|BATT|PACK|CELL)\d*-$", re.I)
 
 
 def _is_plausible_ground_net(board: BoardGeometry, net: str) -> bool:
@@ -1150,14 +1082,7 @@ def _is_plausible_ground_net(board: BoardGeometry, net: str) -> bool:
     Drafted power intents can list Hall, encoder, current-sense, USB data or SMBus nets
     as grounds. Meshing those as a return plane creates spurious multi-ground domains.
     """
-    if not net or is_unassigned_net_name(net):
-        return False
-    info = board.nets.get(net)
-    if info is not None and info.is_ground:
-        return True
-    if is_ground_net_name(net) or is_ground_like_net(net):
-        return True
-    return bool(_GROUND_ALIAS_RE.search(net) or _PACK_NEGATIVE_RE.match(net))
+    return is_ground_net(net, board, include_aliases=True, include_pack_negative=True)
 
 
 def _detect_gnd_nets(board: BoardGeometry, intent: PowerIntent | None = None) -> list[str]:
@@ -2729,7 +2654,7 @@ def auto_identify_gnd_noise_setup(
         prev = best_by_phase.get(spec.associated_net)
         if prev is None or rank_key < prev[0]:
             best_by_phase[spec.associated_net] = (rank_key, spec)
-    for rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
+    for _rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
         spec.enabled = sum(1 for a in aggressors if a.enabled) < 3
         aggressors.append(spec)
         used_agg_refs.add(spec.refdes)
@@ -2982,7 +2907,7 @@ def auto_identify_gnd_noise_setup(
     #     through primary_gnd (never teleporting a half-bridge on another ground domain).
     shunt_nets: set[str] = set(primary_shunt_nets)
     driver_fsw_hz: float | None = None
-    for d_ref, d_comp in comp_map.items():
+    for d_ref, _d_comp in comp_map.items():
         d_spec = catalog_spec_by_ref.get(d_ref)
         if d_spec is not None and d_spec.category == "motor_gate_driver":
             parsed_pwm, _ = _parse_fsw_hz(d_spec.params.get("fsw_khz"))
@@ -6544,7 +6469,7 @@ def _prepare_scan(
     # For each (victim j, aggressor m), store driver reference node g_m when victim j IS the
     # signal receiver of balanced loop m (else -1 => zero-mean island gauge).
     vic_ref_mat = np.full((len(active_vics), len(active_aggs)), -1, dtype=np.int32)
-    for m, agg in enumerate(active_aggs):
+    for m, _agg in enumerate(active_aggs):
         r_idx = agg_ret_nodes_l[m]
         if r_idx < 0:
             continue
@@ -8186,20 +8111,33 @@ def solve_gnd_return_noise_scan(
         if tracker is not None:
             tracker.update_subprogress("gnd_scan_full", 0.4, "检查跨分割与换层回流路径")
         # Local 1 A probes are independent of the driver/supply ports used for Z21.
-        geometry = return_geometry
-        if geometry is None:
-            active_nets = {
-                a.associated_net
-                for a in active_aggs
-                if a.associated_net
-                and a.associated_net != gnd_net
-                and not is_config_or_control_net(a.associated_net)
-                and not _is_dc_supply_rail_net(board, a.associated_net)
-            }
-            high_speed = board_high_speed_nets(
-                board, {item.net for group in (board.traces, board.vias) for item in group}
-            )
-            geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
+        active_nets = {
+            a.associated_net
+            for a in active_aggs
+            if a.associated_net
+            and a.associated_net != gnd_net
+            and not is_config_or_control_net(a.associated_net)
+            and not _is_dc_supply_rail_net(board, a.associated_net)
+        }
+        high_speed = board_high_speed_nets(
+            board, {item.net for group in (board.traces, board.vias) for item in group}
+        )
+        required_nets = {n for n in (active_nets | high_speed) if not is_unassigned_net_name(n)}
+        if return_geometry is None:
+            crossings = scan_return_geometry(board, sorted(required_nets)).crossings
+        else:
+            scanned_nets = getattr(return_geometry, "scanned_nets", None)
+            if scanned_nets is None:
+                crossings = list(return_geometry.crossings)
+            else:
+                missing_nets = sorted(required_nets - set(scanned_nets))
+                crossings = [c for c in return_geometry.crossings if c.net in required_nets]
+                if missing_nets:
+                    delta = scan_return_geometry(board, missing_nets)
+                    crossings.extend(delta.crossings)
+                    crossings.sort(key=crossing_sort_key)
+        # Avoid evaluating high-speed return crossings at DC or 10 kHz unless requested.
+        if cfg.cursor_freq_hz is not None and cfg.cursor_freq_hz > 0.0:
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
         elif frequencies_hz[-1] >= 1.0e6:
             target_lf = min(100.0e6, float(frequencies_hz[-1]))
@@ -8207,7 +8145,7 @@ def solve_gnd_return_noise_scan(
             local_freq = min(ac_fs, key=lambda f: abs(f - target_lf))
         else:
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
-        selected = geometry.crossings[:12]
+        selected = crossings[:12]
         check_solver_cancelled()
         if tracker is not None:
             tracker.update_subprogress("gnd_scan_full", 0.85, "核对局部回流阻抗")
