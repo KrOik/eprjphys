@@ -74,7 +74,7 @@ const html = require('./tests/physics_browser_fixture.cjs')({ mockBridge: true }
     const setMode = async(mode,save=true)=>{
       await page.click('#btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
-      await page.click(save?'#btnSaveConnectDrawer':'#btnCancelConnectDrawer');
+      await page.click(save?'#btnSaveSettingsDrawer':'#btnCancelSettingsDrawer');
     };
     const visible = s=>page.locator(s).isVisible();
     await page.waitForSelector('#btnPhyGuideDemo');

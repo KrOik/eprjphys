@@ -291,6 +291,24 @@
         btn.textContent = pathsCollapsed ? '展开 ▾' : '收起 ▴';
       }
     }
+    function syncEmptyState() {
+      const host = $('topoEmptyState');
+      if (!host) return;
+      const showEmpty = !state.boardToken && !data;
+      host.hidden = !showEmpty;
+      if (!showEmpty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可解析电源树、数据流级联与器件通路。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
       const match = text => !search || text.toUpperCase().includes(search);
@@ -307,7 +325,7 @@
       $('topoTech').textContent = data ? [data.source_kind, ...data.parse_warnings].join(' · ') : '';
       let edges = [], nodes = [];
       rows = [];
-      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '先同步 PCB 或打开本地工程。';
+      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '';
       if (data) {
         const queryIds = new Set(results.flatMap(p => p.edge_ids));
         edges = data.edges.filter(e => layers.accept(e) && (mode!=='query' || queryIds.has(e.edge_id)) &&
@@ -368,6 +386,7 @@
         }
       }
       $('topoMessage').textContent = message;
+      syncEmptyState();
       $('topoListCount').textContent = String(rows.length);
       $('topoPaths').innerHTML = rows.map((r,i) => '<button type="button" class="topo-row" data-index="'+i+'"><span>' +
         (r.node ? esc(r.node.supplier_part) : r.refs.length + ' 颗') + '</span><strong>' + esc(r.title) + '</strong><small>' + esc(r.info) +
@@ -545,7 +564,7 @@
         results = reply.query_paths;
         render();
       } catch (err) {
-        if (ticket === generation) showErrorBanner(err,'寻路失败');
+        if (ticket === generation) showErrorBanner(err, '寻路失败', { onRetry: () => find() });
       } finally {
         if (pendingFind === ticket) {
           pendingFind = null;
@@ -570,7 +589,7 @@
         updateExport();
       };
       const onError = (err) => {
-        if (ticket === generation) showErrorBanner(err,'导出失败');
+        if (ticket === generation) showErrorBanner(err, '导出失败', { onRetry: () => download(ext) });
       };
       if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
         await EDS.runAsyncAction(EXPORT_GUARD_KEY, run, {
@@ -721,6 +740,7 @@
         b.removeAttribute('aria-current');
       });
       if (data && currentToken !== state.boardToken) invalidate();
+      else syncEmptyState();
       graph.fit();
       if (state.autoAnalyzeOnLoad && state.boardToken && (!data || currentToken !== state.boardToken) && !$('btnTopoExtract').disabled) {
         extract({ triggerSource: 'auto' });
@@ -981,6 +1001,10 @@
       });
       Bus.on('context',() => {
         if (data && currentToken !== state.boardToken) invalidate();
+        else if (!data) {
+          $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
+          render();
+        }
         if (opened && state.autoAnalyzeOnLoad && state.boardToken && currentToken !== state.boardToken && !$('btnTopoExtract').disabled) {
           extract({ triggerSource: 'auto' });
         }

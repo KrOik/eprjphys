@@ -123,10 +123,3 @@
   padding: var(--sp-1);
 }
 #topoColorPicker > button:hover { background: var(--int-hover-bg); }
-@media (max-width: 820px) {
-  .jlc-rules-tree { width: 178px; }
-  .jlc-rules-foot, .jlc-rules-foot-left, .jlc-rules-foot-right { flex-wrap: wrap; }
-  .jlc-rules-foot-right { margin-left: auto; }
-  .jlc-rules-tabs { overflow-x: auto; white-space: nowrap; }
-  .jlc-rules-tab { flex-shrink: 0; }
-}

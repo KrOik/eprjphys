@@ -88,13 +88,13 @@ describe('UI preferences split & contextual workspace drawers', () => {
     mod.closeDesignRulesModal();
   });
 
-  test('Canvas control bindings in #edsConnectBackdrop update getCanvasControls() immediately and persist across reloads', async () => {
+  test('Canvas control bindings in #edsSettingsBackdrop update getCanvasControls() immediately and persist across reloads', async () => {
     const mod = await import('panel:ui-prefs');
     mod.bindShellChrome();
 
     const trigger = byId('btnOpenSettings');
     trigger.focus();
-    mod.openConnectDrawer();
+    mod.openSettingsDrawer();
 
     const controls = document.querySelectorAll('#cfgCanvasControlsBody [data-ckey]');
     expect(controls.length).toBe(11);
@@ -106,9 +106,9 @@ describe('UI preferences split & contextual workspace drawers', () => {
 
     expect(mod.getCanvasControls().middleClick).toBe('zoom_in');
 
-    // Escape closes #edsConnectBackdrop and returns focus to trigger
+    // Escape closes #edsSettingsBackdrop and returns focus to trigger
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+    expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
     // Reload module to verify localStorage persistence

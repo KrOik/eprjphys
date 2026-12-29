@@ -40,6 +40,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
           findings:[{rule_id:'padcheck',stage:'S4',severity:'error',message:'焊盘净距不足',blocking:true}]},
       });
       window.clearBoard=()=>{state.boardToken=null;state.autoAnalyzeOnLoad=false;};
+      window.restoreBoard=()=>{state.boardToken='demo';};
       window.singleRevision=()=>{state.vcs.ledger=ledger.slice(-1);Router.refreshActive();};
       window.refreshPanel=()=>Router.refreshActive();
       window.runComparison=()=>vcsRunDiff({baseRef:commits.at(-2).commit_id,headRef:commits.at(-1).commit_id});
@@ -90,7 +91,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
-      await click('btnSaveConnectDrawer');
+      await click('btnSaveSettingsDrawer');
       assert.deepEqual(await railIcons(), initialIcons);
     };
     assert.deepEqual(await page.evaluate(()=>checkManifest()),['阻断策略','review','review.epro2']);
@@ -120,6 +121,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.equal(await page.locator('#mfRefs option').first().getAttribute('value'),'U1');
     assert.equal(await page.locator('#mfNets option').first().getAttribute('value'),'VDD');
     await click('btnRulesCloseX');
+    await click('btnConfirmOk');
     assert.deepEqual(errors,[]);
     assert.equal((await page.evaluate(()=>runComparison())).summary.total_changes,1);
     await workspace('review');
@@ -210,6 +212,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#topoInspector',false);
     await click('wbTopoList');
     await visible('#topoInspector');
+    await page.evaluate(()=>restoreBoard());
     await click('btnRailGndReturn');
     await visible('#gndDxSelect',false);
     await click('wbGndOptions');

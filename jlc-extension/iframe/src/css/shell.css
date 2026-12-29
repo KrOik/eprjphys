@@ -1061,7 +1061,7 @@ select:disabled {
   max-height: 96px;
   overflow: auto;
 }
-.banner-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.banner-actions { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-1); flex-shrink: 0; }
 .banner .banner-actions .btn-ghost {
   color: var(--text-primary);
   background: var(--bg-control);
@@ -1310,6 +1310,25 @@ dialog.eds-confirm-dialog {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+}
+
+.eds-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.eds-settings-section + .eds-settings-section {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-seam);
+}
+
+.eds-settings-section-title {
+  margin: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
 }
 
 .eds-form-row label {
