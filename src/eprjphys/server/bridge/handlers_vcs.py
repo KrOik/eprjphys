@@ -29,8 +29,11 @@ from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
+    _compute_path_sha256,
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
@@ -47,6 +50,7 @@ from eprjphys.vcs.manifest import (
     generate_ci_workflow_templates,
     generate_starter_manifest,
     load_manifest,
+    normalize_stage_ref,
     parse_manifest_dict,
     save_manifest,
     validate_manifest,
@@ -374,6 +378,8 @@ class _VcsHandlersMixin:
                 message=str(exc),
             )
             return "failed", None, exc, "bad_request"
+        except SolverWorkerError:
+            raise
         except Exception as exc:
             self._send_vcs_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -1025,6 +1031,7 @@ class _VcsHandlersMixin:
         return {"ok": True, "action": action, "lock_count": len(locks)}
 
     def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
+        check_solver_cancelled()
         data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         include_geometry = bool(data.get("include_geometry", False))
         top_k: int | None = None
@@ -1074,6 +1081,7 @@ class _VcsHandlersMixin:
         if include_geometry:
             payload["base_geometry"] = diff_result["base_geometry"]
             payload["head_geometry"] = diff_result["head_geometry"]
+        check_solver_cancelled()
         payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
 
         self._send_json(HTTPStatus.OK, payload)
@@ -1308,6 +1316,21 @@ class _VcsHandlersMixin:
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
+        raw_stages = data.get("stages")
+        requested_stages: list[str] | None = None
+        if raw_stages is not None:
+            if not isinstance(raw_stages, list) or not all(isinstance(s, str) for s in raw_stages):
+                raise BridgeValidationError("'stages' must be a list of stage names.")
+            normalized_stages: list[str] = []
+            for s in raw_stages:
+                norm = normalize_stage_ref(s)
+                if norm is None:
+                    raise BridgeValidationError(f"Unknown stage reference '{s}'.")
+                if norm not in normalized_stages:
+                    normalized_stages.append(norm)
+            if normalized_stages:
+                requested_stages = normalized_stages
+        base_job_id = _vcs_opt_str(data, "base_job_id")
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
@@ -1378,12 +1401,47 @@ class _VcsHandlersMixin:
                     inspected_board = ci_cached.source_sha256, ci_cached.board
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, ci_board_for_gate)
 
+        base_report: dict[str, Any] | None = None
+        if requested_stages is not None:
+            if base_job_id:
+                with self.server._ci_jobs_lock:
+                    base_entry = self.server.ci_jobs.get(base_job_id)
+                    if (
+                        isinstance(base_entry, dict)
+                        and base_entry.get("vault") == vault_key_fingerprint()
+                        and base_entry.get("status") == "done"
+                        and isinstance(base_entry.get("report"), Mapping)
+                    ):
+                        base_report = copy.deepcopy(dict(base_entry["report"]))
+            current_sha = ""
+            if board_p.exists():
+                with contextlib.suppress(Exception):
+                    current_sha = _compute_path_sha256(board_p)
+            base_matches = (
+                base_report is not None
+                and bool(base_report.get("source_integrity_verified", False))
+                and str(base_report.get("target") or "") == target
+                and bool(current_sha)
+                and str(base_report.get("source_sha256") or "") == current_sha
+            )
+            if not base_matches:
+                if require_full_signoff:
+                    raise BridgeValidationError(
+                        "Partial stage rerun with require_full_signoff=True requires a completed "
+                        "base_job_id matching the current board SHA-256 and target.",
+                        error_code="PARTIAL_RERUN_BASE_REQUIRED",
+                    )
+                requested_stages = None
+                base_report = None
+                base_job_id = None
+
         if async_job:
             job_id = f"ci_{uuid.uuid4().hex[:12]}"
+            cancel_event = threading.Event()
             initial_progress: dict[str, Any] = {
                 "state": "queued",
                 "current_stage_index": 0,
-                "total_stages": 0,
+                "total_stages": len(requested_stages) if requested_stages else 0,
                 "current_stage": "",
                 "current_stage_id": "",
                 "completed_stages": 0,
@@ -1394,6 +1452,7 @@ class _VcsHandlersMixin:
                 "vault": vault_key_fingerprint(),
                 "job_id": job_id,
                 "status": "running",
+                "cancel_event": cancel_event,
                 "progress": dict(initial_progress),
                 "report": None,
                 "provenance": None,
@@ -1407,14 +1466,37 @@ class _VcsHandlersMixin:
                 while len(server_ref.ci_jobs) > 64:
                     server_ref.ci_jobs.popitem(last=False)
 
+            def _mark_cancelled() -> None:
+                with server_ref._ci_jobs_lock:
+                    job_entry["status"] = "cancelled"
+                    job_entry["error"] = None
+                    if isinstance(job_entry["progress"], dict):
+                        job_entry["progress"] = {
+                            **job_entry["progress"],
+                            "state": "cancelled",
+                        }
+
             def _on_progress(prog: dict[str, Any]) -> None:
+                if cancel_event.is_set():
+                    return
                 cloned_prog = copy.deepcopy(prog)
                 with server_ref._ci_jobs_lock:
+                    if job_entry.get("status") != "running":
+                        return
                     job_entry["progress"] = cloned_prog
 
             def _run_async_ci() -> None:
+                if cancel_event.is_set():
+                    _mark_cancelled()
+                    return
                 try:
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref.solve_semaphore:
+                        if cancel_event.is_set():
+                            _mark_cancelled()
+                            return
                         report_async = run_ci_pipeline(
                             board_p,
                             _inspected_board=inspected_board,
@@ -1433,7 +1515,14 @@ class _VcsHandlersMixin:
                             intent_override=intent_override,
                             rule_overrides=rule_overrides,
                             layout_limit_overrides=layout_limit_overrides,
+                            stages=requested_stages,
+                            base_report=base_report,
+                            base_job_id=base_job_id,
+                            cancel_event=cancel_event,
                         )
+                    if cancel_event.is_set() or report_async.get("status") == "cancelled":
+                        _mark_cancelled()
+                        return
                     if commit_id is not None:
                         ci_rev_async: dict[str, Any] = {
                             "kind": "commit",
@@ -1462,6 +1551,16 @@ class _VcsHandlersMixin:
                         else None
                     )
                     with server_ref._ci_jobs_lock:
+                        if cancel_event.is_set() or job_entry.get("status") == "cancelled":
+                            job_entry["status"] = "cancelled"
+                            job_entry["report"] = None
+                            job_entry["error"] = None
+                            if isinstance(job_entry["progress"], dict):
+                                job_entry["progress"] = {
+                                    **job_entry["progress"],
+                                    "state": "cancelled",
+                                }
+                            return
                         job_entry["status"] = "done"
                         job_entry["report"] = report_async
                         job_entry["provenance"] = prov_async
@@ -1472,8 +1571,25 @@ class _VcsHandlersMixin:
                                 "state": "done",
                                 "percent": 100,
                             }
-                except Exception as exc:
+                except SolverWorkerError as exc:
+                    if exc.error_code == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "error"
+                        job_entry["error"] = sanitize_error_text(str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "error",
+                            }
+                except Exception as exc:
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
+                    with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry["status"] = "error"
                         job_entry["error"] = sanitize_error_text(str(exc))
                         if isinstance(job_entry["progress"], dict):
@@ -1487,9 +1603,21 @@ class _VcsHandlersMixin:
             def _queued_ci() -> None:
                 try:
                     lane = "write" if out_p or write_visual_diff else "background"
-                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, lane)
+                    server_ref.scheduler.run(
+                        async_owner,
+                        "签核",
+                        _run_async_ci,
+                        lane,
+                        job_id=job_id,
+                        cancel_event=cancel_event,
+                    )
                 except JobRejectedError as exc:
+                    if str(exc) == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry.update(status="error", error=str(exc))
                         if isinstance(job_entry["progress"], dict):
                             job_entry["progress"] = {
@@ -1541,6 +1669,9 @@ class _VcsHandlersMixin:
                 intent_override=intent_override,
                 rule_overrides=rule_overrides,
                 layout_limit_overrides=layout_limit_overrides,
+                stages=requested_stages,
+                base_report=base_report,
+                base_job_id=base_job_id,
             )
 
         if commit_id is not None:

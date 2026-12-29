@@ -123,6 +123,7 @@
       menuOpen: false,
       lastReportRef: null,
       inspectorView: null,
+      inspectorFingerprint: null,
       collision3dBusy: false,
       collision3dResult: null,
       collision3dError: null,
@@ -133,6 +134,65 @@
       s6DiagCollapsed: false,
       gateSelectedId: null,
     };
+
+    const delegatedPanels = new WeakSet();
+    const liveState = {
+      /** @type {HTMLElement | null} */
+      panel: null,
+      mountedLive: false,
+      mountedLoading: false,
+      /** @type {string | null} */
+      boardToken: null,
+      /** @type {string | null} */
+      target: null,
+      /** @type {string | null} */
+      stageFilter: null,
+      /** @type {any} */
+      currentReport: null,
+      /** @type {Map<string, any>} */
+      byFindingId: new Map(),
+      /** @type {Map<string, any>} */
+      stageById: new Map(),
+      /** @type {Map<string, string>} */
+      stageFingerprints: new Map(),
+      /** @type {Map<string, Element>} */
+      stageNodes: new Map(),
+      stageSummaryText: '',
+      metricsFingerprint: '',
+      filterBarFingerprint: '',
+      /** @type {Set<string>} */
+      renderedFindingIds: new Set(),
+      /** @type {Map<string, Element>} */
+      findingNodes: new Map(),
+      /** @type {'empty' | 'filtered-empty' | 'list' | null} */
+      findingsMode: null,
+      /** @type {string | null} */
+      selectedFindingId: null,
+      /** @type {string | null} */
+      selectedStageId: null,
+    };
+
+    function resetLivePatchState() {
+      liveState.mountedLive = false;
+      liveState.mountedLoading = false;
+      liveState.boardToken = null;
+      liveState.target = null;
+      liveState.stageFilter = null;
+      liveState.currentReport = null;
+      liveState.byFindingId = new Map();
+      liveState.stageById = new Map();
+      liveState.stageFingerprints = new Map();
+      liveState.stageNodes = new Map();
+      liveState.stageSummaryText = '';
+      liveState.metricsFingerprint = '';
+      liveState.filterBarFingerprint = '';
+      liveState.renderedFindingIds = new Set();
+      liveState.findingNodes = new Map();
+      liveState.findingsMode = null;
+      liveState.selectedFindingId = null;
+      liveState.selectedStageId = null;
+      ui.inspectorFingerprint = null;
+    }
 
     function extractFindingRefdesList(f) {
       if (!f || typeof f !== 'object') return [];
@@ -907,60 +967,78 @@
       return st && st.status !== 'running' && st.status !== 'pending';
     }
 
+    function renderSingleStageCardHtml(st, selStageId, groups, stepIdx) {
+      const sid = String(st.id || st.stage_id || st.name || '');
+      const executed = st.executed !== undefined ? Boolean(st.executed) : String(st.status || '').toLowerCase() !== 'skipped';
+      const rawStatus = String(st.status || (executed ? 'pass' : 'skipped')).toLowerCase();
+      const fCnt = groups.activeByStage.get(sid) || 0;
+      const stepLabel = typeof stepIdx === 'number' && stepIdx >= 0 ? ('步骤 ' + (stepIdx + 1)) : stageShortCode(sid);
+      const cardData = {
+        id: stepLabel,
+        stage_id: sid,
+        label_zh: stageCardName(st),
+        required: st.required !== undefined ? Boolean(st.required) : true,
+        executed,
+        status: rawStatus,
+        duration_ms: st.duration_ms,
+        findings_count: fCnt,
+      };
+      // StageCard interprets executed=false as skipped. Pending/running
+      // stages have no verdict yet and are deliberately not interactive.
+      if (!stageIsReady(st)) {
+        const running = rawStatus === 'running';
+        return '<div class="eds-stage-card ' + (running ? 'is-running' : 'is-pending') + '" data-stage-id="' + escapeHtml(sid) + '" aria-disabled="true">' +
+          '<div class="eds-stage-top">' +
+            '<span class="eds-stage-id">' + escapeHtml(cardData.id) + '</span>' +
+            '<span class="eds-stage-req' + (cardData.required ? ' is-required' : '') + '">' + (cardData.required ? '必选' : '可选') + '</span>' +
+          '</div>' +
+          '<div class="eds-stage-name">' + escapeHtml(cardData.label_zh) + '</div>' +
+          '<div class="eds-stage-meta">' +
+            (running ? '<span class="so-progress-dot" aria-hidden="true"></span>运行中' : '待执行') +
+          '</div>' +
+        '</div>';
+      }
+      let cardHtml = EDS.StageCard(cardData, { selected: selStageId === sid });
+      const statusCls = !executed ? ' is-skipped' : (rawStatus === 'fail' || rawStatus === 'error' ? ' is-fail' : (rawStatus === 'warn' ? ' is-warn' : ''));
+      if (statusCls) {
+        cardHtml = cardHtml.replace('class="eds-stage-card', 'class="eds-stage-card' + statusCls);
+      }
+      // Keep sequential step label in the top-left badge while preserving full stage id on data-stage-id
+      cardHtml = cardHtml.replace(
+        '<span class="eds-stage-id">' + escapeHtml(sid) + '</span>',
+        '<span class="eds-stage-id">' + escapeHtml(stepLabel) + '</span>'
+      );
+      return cardHtml;
+    }
+
+    function computeStageFingerprint(st, fCnt, isSelected) {
+      const sid = String(st.id || st.stage_id || st.name || '');
+      const executed = st.executed !== undefined ? Boolean(st.executed) : String(st.status || '').toLowerCase() !== 'skipped';
+      const rawStatus = String(st.status || (executed ? 'pass' : 'skipped')).toLowerCase();
+      return [
+        sid,
+        rawStatus,
+        executed ? '1' : '0',
+        st.required !== false ? '1' : '0',
+        st.duration_ms != null ? String(st.duration_ms) : '',
+        String(fCnt || 0),
+        isSelected ? '1' : '0',
+        stageCardName(st),
+      ].join('|');
+    }
+
     function renderStagePipeline(stages, sel, groups) {
       const selStageId = sel && sel.kind === 'stage' ? sel.id : null;
       const executedCount = stages.filter((s) =>
         stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
       ).length;
 
-      const cardsHtml = stages.map((st, idx) => {
-        const sid = String(st.id || st.stage_id || st.name || '');
-        const executed = st.executed !== undefined ? Boolean(st.executed) : String(st.status || '').toLowerCase() !== 'skipped';
-        const rawStatus = String(st.status || (executed ? 'pass' : 'skipped')).toLowerCase();
-        const fCnt = groups.activeByStage.get(sid) || 0;
-        const stepLabel = '步骤 ' + (idx + 1);
-        const cardData = {
-          id: stepLabel,
-          stage_id: sid,
-          label_zh: stageCardName(st),
-          required: st.required !== undefined ? Boolean(st.required) : true,
-          executed,
-          status: rawStatus,
-          duration_ms: st.duration_ms,
-          findings_count: fCnt,
-        };
-        // StageCard interprets executed=false as skipped. Pending/running
-        // stages have no verdict yet and are deliberately not interactive.
-        if (!stageIsReady(st)) {
-          const running = rawStatus === 'running';
-          return '<div class="eds-stage-card ' + (running ? 'is-running' : 'is-pending') + '" data-stage-id="' + escapeHtml(sid) + '" aria-disabled="true">' +
-            '<div class="eds-stage-top">' +
-              '<span class="eds-stage-id">' + escapeHtml(cardData.id) + '</span>' +
-              '<span class="eds-stage-req' + (cardData.required ? ' is-required' : '') + '">' + (cardData.required ? '必选' : '可选') + '</span>' +
-            '</div>' +
-            '<div class="eds-stage-name">' + escapeHtml(cardData.label_zh) + '</div>' +
-            '<div class="eds-stage-meta">' +
-              (running ? '<span class="so-progress-dot" aria-hidden="true"></span>运行中' : '待执行') +
-            '</div>' +
-          '</div>';
-        }
-        let cardHtml = EDS.StageCard(cardData, { selected: selStageId === sid });
-        const statusCls = !executed ? ' is-skipped' : (rawStatus === 'fail' || rawStatus === 'error' ? ' is-fail' : (rawStatus === 'warn' ? ' is-warn' : ''));
-        if (statusCls) {
-          cardHtml = cardHtml.replace('class="eds-stage-card', 'class="eds-stage-card' + statusCls);
-        }
-        // Keep sequential step label in the top-left badge while preserving full stage id on data-stage-id
-        cardHtml = cardHtml.replace(
-          '<span class="eds-stage-id">' + escapeHtml(sid) + '</span>',
-          '<span class="eds-stage-id">' + escapeHtml(stepLabel) + '</span>'
-        );
-        return cardHtml;
-      }).join('');
+      const cardsHtml = stages.map((st, idx) => renderSingleStageCardHtml(st, selStageId, groups, idx)).join('');
 
-      return '<section class="so-section">' +
+      return '<section class="so-section" data-so-section="stages">' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">流水线阶段</h3>' +
-          '<span class="so-section-sub">已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现</span>' +
+          '<span class="so-section-sub" data-so-stage-summary="1">已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现</span>' +
         '</div>' +
         '<div class="so-stage-grid">' + cardsHtml + '</div>' +
       '</section>';
@@ -1027,7 +1105,7 @@
         }));
       }
       if (atoms.length === 0) return '';
-      return '<section class="so-section">' +
+      return '<section class="so-section" data-so-section="metrics">' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">签核关键指标</h3>' +
           '<span class="so-section-sub">全板汇总 · 来源与工况随指标绑定</span>' +
@@ -1105,6 +1183,24 @@
       '</div>';
     }
 
+    function renderFindingsFilterPillsHtml(stages, groups) {
+      return '<button type="button" class="so-filter-pill' + (!ui.stageFilter ? ' active' : '') + '" data-stage-filter="">全部阶段（' + groups.all.length + '）</button>' +
+        stages.map((st) => {
+          const sid = String(st.id || st.stage_id || st.name || '');
+          const cnt = groups.activeByStage.get(sid) || 0;
+          if (cnt === 0 && ui.stageFilter !== sid) return '';
+          return '<button type="button" class="so-filter-pill' + (ui.stageFilter === sid ? ' active' : '') + '" data-stage-filter="' + escapeHtml(sid) + '">' +
+            escapeHtml(stageDisplayName(sid)) + '（' + cnt + '）</button>';
+        }).join('');
+    }
+
+    function computeFilterBarFingerprint(stages, groups) {
+      return String(groups.all.length) + '|' + String(ui.stageFilter || '') + '|' + stages.map((st) => {
+        const sid = String(st.id || st.stage_id || st.name || '');
+        return sid + ':' + (groups.activeByStage.get(sid) || 0);
+      }).join(',');
+    }
+
     function renderFindingsSection(report, groups, sel) {
       const stages = Array.isArray(report.stages) ? report.stages : [];
       const targetName = report.target || state.vcs.ciTarget || 'pr-fast';
@@ -1116,14 +1212,7 @@
       const totalFiltered = blockers.length + nonBlockers.length;
 
       const filterBar = '<div class="so-findings-controls">' +
-        '<button type="button" class="so-filter-pill' + (!ui.stageFilter ? ' active' : '') + '" data-stage-filter="">全部阶段（' + groups.all.length + '）</button>' +
-        stages.map((st) => {
-          const sid = String(st.id || st.stage_id || st.name || '');
-          const cnt = groups.activeByStage.get(sid) || 0;
-          if (cnt === 0 && ui.stageFilter !== sid) return '';
-          return '<button type="button" class="so-filter-pill' + (ui.stageFilter === sid ? ' active' : '') + '" data-stage-filter="' + escapeHtml(sid) + '">' +
-            escapeHtml(stageDisplayName(sid)) + '（' + cnt + '）</button>';
-        }).join('') +
+        renderFindingsFilterPillsHtml(stages, groups) +
       '</div>';
 
       const signoffInfo = deriveSignoffInfo(report);
@@ -1133,7 +1222,7 @@
 
       let bodyHtml = '';
       if (report._live && groups.all.length === 0) {
-        bodyHtml = '<div class="so-section-sub">暂未收到发现项，其他检查仍在进行。</div>';
+        bodyHtml = '<div class="so-section-sub" data-so-findings-empty="1">暂未收到发现项，其他检查仍在进行。</div>';
       } else if (groups.all.length === 0 && reqSkippedNames) {
         bodyHtml = '<div class="so-caveat-notice">' +
           '<span>⚠ 已执行的阶段暂未报告违规项，但必选阶段（' + escapeHtml(reqSkippedNames) + '）尚未执行，当前签核未通过（请按上方诊断指引补齐后复检）。</span>' +
@@ -1145,30 +1234,30 @@
           '<span class="mono">0 阻断 · 0 警告</span>' +
         '</div>';
       } else if (totalFiltered === 0) {
-        bodyHtml = EDS.EmptyState({
+        bodyHtml = '<div data-so-findings-filtered-empty="1">' + EDS.EmptyState({
           title: '当前阶段筛选无发现',
           description: stageDisplayName(ui.stageFilter) + ' 未报告违规或警告项。',
           actionHtml: '<button type="button" class="btn btn-xs" id="btnSoClearFilter">显示全部发现</button>',
-        });
+        }) + '</div>';
       } else {
         if (blockers.length > 0) {
-          bodyHtml += '<div class="so-finding-group">' +
+          bodyHtml += '<div class="so-finding-group" data-so-finding-group="blockers">' +
             '<div class="so-group-label is-blocking">' +
               '<span>阻断项（必须修复）</span>' +
-              '<span class="mono">' + blockers.length + ' 项</span>' +
+              '<span class="mono" data-so-group-count="blockers">' + blockers.length + ' 项</span>' +
             '</div>' +
-            '<div class="so-finding-list">' +
+            '<div class="so-finding-list" data-so-finding-list="blockers">' +
               blockers.map((f) => renderFindingRow(f, targetName, selFid === f._fid)).join('') +
             '</div>' +
           '</div>';
         }
         if (nonBlockers.length > 0) {
-          bodyHtml += '<div class="so-finding-group">' +
+          bodyHtml += '<div class="so-finding-group" data-so-finding-group="nonBlockers">' +
             '<div class="so-group-label is-nonblocking">' +
               '<span>非阻断发现</span>' +
-              '<span class="mono">' + nonBlockers.length + ' 项</span>' +
+              '<span class="mono" data-so-group-count="nonBlockers">' + nonBlockers.length + ' 项</span>' +
             '</div>' +
-            '<div class="so-finding-list">' +
+            '<div class="so-finding-list" data-so-finding-list="nonBlockers">' +
               nonBlockers.map((f) => renderFindingRow(f, targetName, selFid === f._fid)).join('') +
             '</div>' +
           '</div>';
@@ -1177,15 +1266,17 @@
 
       const waived = groups.waived.filter(filterFn);
       if (waived.length) {
-        bodyHtml += '<details class="so-finding-group"><summary>已豁免（' + waived.length +
-          '）</summary>' + waived.map(f => renderFindingRow(f, targetName, selFid === f._fid)).join('') + '</details>';
+        bodyHtml += '<details class="so-finding-group" data-so-finding-group="waived"><summary data-so-group-count="waived">已豁免（' + waived.length +
+          '）</summary><div class="so-finding-list" data-so-finding-list="waived">' +
+          waived.map(f => renderFindingRow(f, targetName, selFid === f._fid)).join('') +
+          '</div></details>';
       }
-      return '<section class="so-section">' +
+      return '<section class="so-section" data-so-section="findings">' +
         '<div class="so-section-head">' +
           '<h3 class="so-section-title">发现与阻断项清单</h3>' +
           filterBar +
         '</div>' +
-        bodyHtml +
+        '<div data-so-findings-body="1">' + bodyHtml + '</div>' +
       '</section>';
     }
 
@@ -1244,23 +1335,69 @@
         '</span>';
       }).join('');
 
+      const activeJobId = (state.vcs && state.vcs.ciJobId) ? String(state.vcs.ciJobId) : '';
+      const cancelBtnHtml = '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci="' + escapeHtml(activeJobId) + '"' +
+        (activeJobId ? '' : ' disabled') +
+        ' title="取消当前正在运行的签核任务">取消签核</button>';
+
       return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
         '<div class="so-progress-head">' +
           '<div class="so-progress-title">' +
             '<span class="so-progress-dot" aria-hidden="true"></span>' +
-            '<span>正在执行签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）· 当前阶段：' + escapeHtml(curLabel) + '</span>' +
+            '<span id="soProgressStageLabel">正在执行签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）· 当前阶段：' + escapeHtml(curLabel) + '</span>' +
           '</div>' +
-          '<span class="so-progress-pct mono">' + done + '/' + total + ' · ' + pct + '%</span>' +
+          '<div class="so-progress-actions">' +
+            '<span class="so-progress-pct mono" id="soProgressPct">' + done + '/' + total + ' · ' + pct + '%</span>' +
+            cancelBtnHtml +
+          '</div>' +
         '</div>' +
-        '<div class="so-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
-          '<div class="so-progress-fill" style="width:' + Math.max(pct, 4) + '%"></div>' +
+        '<div class="so-progress-track" id="soProgressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
+          '<div class="so-progress-fill" id="soProgressFill" style="width:' + Math.max(pct, 4) + '%"></div>' +
         '</div>' +
         '<div class="so-progress-meta">' +
-          '<span>' + escapeHtml(detail) + '</span>' +
+          '<span id="soProgressDetail">' + escapeHtml(detail) + '</span>' +
           '<span class="mono" id="soProgressClock">' + formatCiClock(prog) + '</span>' +
         '</div>' +
         (stepsHtml ? '<div class="so-progress-stages">' + stepsHtml + '</div>' : '') +
       '</section>';
+    }
+
+    function bindLiveCancelButton(panel) {
+      const btnCancel = panel.querySelector('#btnSoCancelCi');
+      if (!btnCancel) return;
+      btnCancel.addEventListener('click', async () => {
+        const jid = (state.vcs && state.vcs.ciJobId) || btnCancel.getAttribute('data-so-cancel-ci') || '';
+        if (!jid) return;
+        btnCancel.disabled = true;
+        btnCancel.textContent = '正在取消…';
+        if (typeof vcsCancelCiPipeline === 'function') {
+          await vcsCancelCiPipeline();
+        } else if (typeof bridgeRequest === 'function') {
+          try {
+            await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
+          } catch (_cancelErr) { /* ignore */ }
+        }
+      });
+    }
+
+    function canonicalStageName(stageOrId) {
+      const rawName = (stageOrId && typeof stageOrId === 'object')
+        ? String(stageOrId.name || stageOrId.id || '').trim()
+        : String(stageOrId || '').trim();
+      if (!rawName) return '';
+      const stripped = rawName.includes(':') ? rawName.split(':').slice(1).join(':') : rawName;
+      const valid = ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc', 'netcheck'];
+      if (valid.includes(stripped)) return stripped;
+      const byCode = {
+        S0: 'integrity',
+        S1: 'bom_netlist',
+        S2: 'semantic_diff',
+        S3: 'physics',
+        S4: 'constraints',
+        S5: 'native_drc',
+        S6: 'netcheck',
+      };
+      return byCode[rawName.toUpperCase()] || '';
     }
 
     const PIPELINE_FLOW_STEPS = [
@@ -1506,10 +1643,15 @@
         }
       }
 
+      const stageKey = canonicalStageName(stage);
+      const canRerunStage = Boolean(stageKey) && !(state.vcs && state.vcs.ciBusy);
       const actionsHtml = EDS.InspectorSection('阶段操作',
         '<div class="eds-ins-actions">' +
           (!executed && isS6Netcheck
             ? '<button type="button" class="btn btn-xs btn-primary" data-so-rerun-s6' + (state.vcs && state.vcs.ciBusy ? ' disabled' : '') + '>重新读取原理图并复检</button>'
+            : '') +
+          (stageKey
+            ? '<button type="button" class="btn btn-xs' + (executed || !isS6Netcheck ? ' btn-primary' : '') + '" id="btnInsSoRerunStage" data-so-rerun-stage="' + escapeHtml(stageKey) + '"' + (!canRerunStage ? ' disabled' : '') + '>仅复检此阶段</button>'
             : '') +
           '<button type="button" class="btn btn-xs" id="btnInsSoFilterStage">' +
             (ui.stageFilter === sid ? '显示全部阶段发现' : '仅筛选此阶段发现') +
@@ -1788,11 +1930,582 @@
       if (node) node.textContent = formatCiClock(prog);
     });
 
+    function createElementFromHtml(html) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = html.trim();
+      return tpl.content.firstElementChild;
+    }
+
+    function safeJsonFingerprint(val) {
+      try {
+        return JSON.stringify(val);
+      } catch (_e) {
+        return '';
+      }
+    }
+
+    function computeMetricsFingerprint(report, ctx) {
+      const m = report && report.metrics && typeof report.metrics === 'object' ? report.metrics : null;
+      if (!m) return 'none';
+      return safeJsonFingerprint(m) + '|' + String((ctx && ctx.revision && ctx.revision.sha) || '') + '|' + String(Boolean(state.boardDirty));
+    }
+
+    function computeInspectorKeyAndFingerprint(sel, rep) {
+      const hasSel = Boolean(sel && sel.ws === 'signoff' && sel.item);
+      if (state.vcs.ciBusy && (!hasSel || (sel.kind !== 'check_finding' && !rep))) {
+        return { key: 'live-empty', fingerprint: 'live-empty' };
+      }
+      if (hasSel && (sel.kind === 'finding' || sel.kind === 'check_finding')) {
+        const key = sel.kind + ':' + sel.id;
+        const fp = key + '|' + safeJsonFingerprint(sel.item) + '|' + String((rep && rep.conditions_hash) || '') + '|' + String(Boolean(state.boardDirty));
+        return { key, fingerprint: fp };
+      }
+      if (hasSel && sel.kind === 'stage') {
+        const key = sel.kind + ':' + sel.id;
+        const sid = String((sel.item && (sel.item.id || sel.item.name)) || sel.id || '');
+        const groups = collectFindings(rep);
+        const stageFids = groups.all.filter((f) => String(f.stage || '') === sid).map((f) => f._fid);
+        const fp = key + '|' + safeJsonFingerprint(sel.item) + '|' + stageFids.length + ':' + stageFids.slice(0, 5).join(',') + '|' + String(ui.stageFilter || '') + '|' + String(Boolean(state.vcs && state.vcs.ciBusy)) + '|' + String(Boolean(state.boardDirty));
+        return { key, fingerprint: fp };
+      }
+      const key = 'default';
+      const fp = 'default|' + safeJsonFingerprint(rep ? {
+        status: rep.status,
+        target: rep.target,
+        duration_ms: rep.duration_ms,
+        signoff: rep.signoff,
+        metrics: rep.metrics,
+        source_sha256: rep.source_sha256,
+        conditions_hash: rep.conditions_hash,
+      } : null) + '|' + String(Boolean(state.boardDirty));
+      return { key, fingerprint: fp };
+    }
+
+    function getSignoffPanel() {
+      const byId = (typeof $ === 'function' ? $('wsPanelSignoff') : null)
+        || (typeof document !== 'undefined' && typeof document.getElementById === 'function' ? document.getElementById('wsPanelSignoff') : null);
+      return /** @type {HTMLElement | null} */ (byId || liveState.panel || null);
+    }
+
+    function updatePanelSelectionClasses(panel, nextKind, nextId) {
+      const prevSelected = panel.querySelectorAll('.so-stage-grid .eds-stage-card.selected, .so-finding-row.selected');
+      prevSelected.forEach((el) => el.classList.remove('selected'));
+      if (nextKind === 'stage' && nextId) {
+        const node = liveState.stageNodes.get(nextId)
+          || Array.from(panel.querySelectorAll('.so-stage-grid .eds-stage-card[data-stage-id]'))
+            .find((c) => c.getAttribute('data-stage-id') === nextId);
+        if (node) node.classList.add('selected');
+      } else if (nextKind === 'finding' && nextId) {
+        const node = liveState.findingNodes.get(nextId)
+          || Array.from(panel.querySelectorAll('.so-finding-row[data-fid]'))
+            .find((r) => r.getAttribute('data-fid') === nextId);
+        if (node) node.classList.add('selected');
+      }
+      // Keep stage fingerprints aligned with selection so live patches don't rebuild selected cards.
+      if (liveState.stageFingerprints.size > 0 && liveState.currentReport) {
+        const prevSid = liveState.selectedStageId;
+        const nextSid = nextKind === 'stage' ? nextId : null;
+        if (prevSid !== nextSid) {
+          const rep = liveState.currentReport;
+          const groups = collectFindings(rep);
+          for (const sid of [prevSid, nextSid]) {
+            if (!sid) continue;
+            const st = liveState.stageById.get(sid);
+            if (st) {
+              liveState.stageFingerprints.set(
+                sid,
+                computeStageFingerprint(st, groups.activeByStage.get(sid) || 0, nextSid === sid)
+              );
+            }
+          }
+        }
+      }
+      liveState.selectedStageId = nextKind === 'stage' ? nextId : null;
+      liveState.selectedFindingId = nextKind === 'finding' ? nextId : null;
+    }
+
+    function pickStageInPanel(panel, sid, st) {
+      updatePanelSelectionClasses(panel, 'stage', sid);
+      AppStore.select({ ws: 'signoff', kind: 'stage', id: sid, item: st, label: stageDisplayName(st) });
+    }
+
+    function pickFindingInPanel(panel, fid, finding) {
+      updatePanelSelectionClasses(panel, 'finding', fid);
+      AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
+    }
+
+    function handlePanelClick(panel, ev) {
+      const target = /** @type {Element | null} */ (ev.target && typeof /** @type {any} */ (ev.target).closest === 'function' ? ev.target : null);
+      if (!target) return;
+
+      const btnEmptyRun = target.closest('#btnSoEmptyRun');
+      if (btnEmptyRun && panel.contains(btnEmptyRun)) {
+        vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
+        return;
+      }
+      const btnEmptyConn = target.closest('#btnSoEmptyConnect');
+      if (btnEmptyConn && panel.contains(btnEmptyConn)) {
+        EDS.openConnectWizard();
+        return;
+      }
+
+      const locateBtn = target.closest('.so-locate-btn[data-fid]');
+      if (locateBtn && panel.contains(locateBtn)) {
+        ev.stopPropagation();
+        const fid = locateBtn.getAttribute('data-fid') || '';
+        const finding = liveState.byFindingId.get(fid);
+        if (!finding) return;
+        pickFindingInPanel(panel, fid, finding);
+        locateSignoffFindingInEda(finding);
+        return;
+      }
+
+      const jumpBtn = target.closest('.so-jump-btn[data-fid]');
+      if (jumpBtn && panel.contains(jumpBtn)) {
+        ev.stopPropagation();
+        const fid = jumpBtn.getAttribute('data-fid') || '';
+        const finding = liveState.byFindingId.get(fid);
+        if (finding) navigateToFinding(finding);
+        return;
+      }
+
+      const findingRow = target.closest('.so-finding-row[data-fid]');
+      if (findingRow && panel.contains(findingRow)) {
+        const fid = findingRow.getAttribute('data-fid') || '';
+        const finding = liveState.byFindingId.get(fid);
+        if (finding) pickFindingInPanel(panel, fid, finding);
+        return;
+      }
+
+      const stageCard = target.closest('.so-stage-grid .eds-stage-card[data-stage-id]');
+      if (stageCard && panel.contains(stageCard)) {
+        const sid = stageCard.getAttribute('data-stage-id') || '';
+        const st = liveState.stageById.get(sid);
+        if (stageIsReady(st)) pickStageInPanel(panel, sid, st);
+        return;
+      }
+
+      const filterPill = target.closest('.so-filter-pill[data-stage-filter]');
+      if (filterPill && panel.contains(filterPill)) {
+        const v = filterPill.getAttribute('data-stage-filter') || '';
+        ui.stageFilter = v || null;
+        Router.refreshActive();
+        return;
+      }
+
+      const btnClearFilter = target.closest('#btnSoClearFilter');
+      if (btnClearFilter && panel.contains(btnClearFilter)) {
+        ui.stageFilter = null;
+        Router.refreshActive();
+        return;
+      }
+
+      const btnRerunS6 = target.closest('[data-so-rerun-s6]');
+      if (btnRerunS6 && panel.contains(btnRerunS6)) {
+        rerunS6WithSchematicRefresh(liveState.currentReport || currentSignoffReport());
+        return;
+      }
+
+      const btnToggleS6 = target.closest('[data-so-toggle-s6-diag]');
+      if (btnToggleS6 && panel.contains(btnToggleS6)) {
+        ui.s6DiagCollapsed = !ui.s6DiagCollapsed;
+        const card = btnToggleS6.closest('[data-so-s6-diag]') || panel.querySelector('[data-so-s6-diag]');
+        if (card && card.classList) card.classList.toggle('is-collapsed', ui.s6DiagCollapsed);
+        btnToggleS6.setAttribute('aria-expanded', String(!ui.s6DiagCollapsed));
+        btnToggleS6.textContent = ui.s6DiagCollapsed ? '展开 ▾' : '收起 ▴';
+      }
+    }
+
+    function handlePanelKeydown(panel, ev) {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const target = /** @type {Element | null} */ (ev.target && typeof /** @type {any} */ (ev.target).closest === 'function' ? ev.target : null);
+      if (!target) return;
+
+      const stageCard = target.closest('.so-stage-grid .eds-stage-card[data-stage-id]');
+      if (stageCard && panel.contains(stageCard)) {
+        const sid = stageCard.getAttribute('data-stage-id') || '';
+        const st = liveState.stageById.get(sid);
+        if (!stageIsReady(st)) return;
+        ev.preventDefault();
+        pickStageInPanel(panel, sid, st);
+        return;
+      }
+
+      if (target.matches('.so-finding-row[data-fid]') && panel.contains(target)) {
+        const fid = target.getAttribute('data-fid') || '';
+        const finding = liveState.byFindingId.get(fid);
+        if (!finding) return;
+        ev.preventDefault();
+        pickFindingInPanel(panel, fid, finding);
+      }
+    }
+
+    function ensurePanelDelegation(panel) {
+      if (!panel || delegatedPanels.has(panel)) return;
+      delegatedPanels.add(panel);
+      panel.addEventListener('click', (ev) => handlePanelClick(panel, ev));
+      panel.addEventListener('keydown', (ev) => handlePanelKeydown(panel, ev));
+    }
+
+    function patchLiveProgressBanner(panel) {
+      const banner = panel.querySelector('#soLiveProgress');
+      if (!banner) return false;
+      const prog = (state.vcs && state.vcs.ciProgress && typeof state.vcs.ciProgress === 'object')
+        ? state.vcs.ciProgress
+        : {};
+      const pct = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+      const pendingStages = selectedCheckStages().map(name =>
+        PROGRESS_STAGES.find(stage => stage.name === name)).filter(Boolean);
+      const total = Number(prog.total_stages) || pendingStages.length;
+      const done = Math.min(total, Math.max(0, Number(prog.completed_stages) || 0));
+      const curStageId = prog.current_stage_id || prog.current_stage || '';
+      const curLabel = pct >= 100 ? '整理签核报告' : (curStageId ? stageDisplayName(curStageId) : '准备中');
+      const detail = sanitizeSignoffCopy(prog.current_detail_zh);
+
+      const stageLabelEl = banner.querySelector('#soProgressStageLabel');
+      const nextStageLabel = '正在执行签核（' + checkTargetLabel(state.vcs.ciTarget) + '）· 当前阶段：' + curLabel;
+      if (stageLabelEl && stageLabelEl.textContent !== nextStageLabel) {
+        stageLabelEl.textContent = nextStageLabel;
+      }
+
+      const pctEl = banner.querySelector('#soProgressPct');
+      const nextPct = done + '/' + total + ' · ' + pct + '%';
+      if (pctEl && pctEl.textContent !== nextPct) {
+        pctEl.textContent = nextPct;
+      }
+
+      const trackEl = banner.querySelector('#soProgressTrack');
+      if (trackEl && trackEl.getAttribute('aria-valuenow') !== String(pct)) {
+        trackEl.setAttribute('aria-valuenow', String(pct));
+      }
+
+      const fillEl = /** @type {HTMLElement | null} */ (banner.querySelector('#soProgressFill'));
+      const nextWidth = Math.max(pct, 4) + '%';
+      if (fillEl && fillEl.style.width !== nextWidth) {
+        fillEl.style.width = nextWidth;
+      }
+
+      const detailEl = banner.querySelector('#soProgressDetail');
+      if (detailEl && detailEl.textContent !== detail) {
+        detailEl.textContent = detail;
+      }
+
+      const clockEl = banner.querySelector('#soProgressClock');
+      const nextClock = formatCiClock(prog);
+      if (clockEl && clockEl.textContent !== nextClock) {
+        clockEl.textContent = nextClock;
+      }
+      return true;
+    }
+
+    function patchLiveStages(panel, stages, sel, groups) {
+      const stagesSection = panel.querySelector('[data-so-section="stages"]');
+      const grid = stagesSection && stagesSection.querySelector('.so-stage-grid');
+      if (!stagesSection || !grid) return false;
+
+      const selStageId = sel && sel.kind === 'stage' ? sel.id : null;
+      const executedCount = stages.filter((s) =>
+        stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
+      ).length;
+      const summaryText = '已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现';
+      if (summaryText !== liveState.stageSummaryText) {
+        const subEl = stagesSection.querySelector('[data-so-stage-summary]');
+        if (subEl) subEl.textContent = summaryText;
+        liveState.stageSummaryText = summaryText;
+      }
+
+      const seenStageIds = new Set();
+      for (let idx = 0; idx < stages.length; idx++) {
+        const st = stages[idx];
+        const sid = String(st.id || st.stage_id || st.name || '');
+        seenStageIds.add(sid);
+        const fCnt = groups.activeByStage.get(sid) || 0;
+        const fp = computeStageFingerprint(st, fCnt, selStageId === sid);
+        const existingNode = liveState.stageNodes.get(sid) || null;
+        if (existingNode && existingNode.parentNode === grid && liveState.stageFingerprints.get(sid) === fp) {
+          continue;
+        }
+        const nextCard = createElementFromHtml(renderSingleStageCardHtml(st, selStageId, groups, idx));
+        if (!nextCard) continue;
+        if (existingNode && existingNode.parentNode === grid) {
+          existingNode.replaceWith(nextCard);
+        } else {
+          grid.appendChild(nextCard);
+        }
+        liveState.stageNodes.set(sid, nextCard);
+        liveState.stageFingerprints.set(sid, fp);
+      }
+
+      for (const [sid, node] of Array.from(liveState.stageNodes.entries())) {
+        if (!seenStageIds.has(sid)) {
+          if (node.parentNode === grid) node.remove();
+          liveState.stageNodes.delete(sid);
+          liveState.stageFingerprints.delete(sid);
+        }
+      }
+      return true;
+    }
+
+    function patchLiveMetrics(panel, rep, ctx) {
+      const nextFp = computeMetricsFingerprint(rep, ctx);
+      if (nextFp === liveState.metricsFingerprint) return;
+      liveState.metricsFingerprint = nextFp;
+
+      const existing = panel.querySelector('[data-so-section="metrics"]');
+      const html = renderReportMetricsStrip(rep, ctx);
+      if (!html) {
+        if (existing) existing.remove();
+        return;
+      }
+      const nextSection = createElementFromHtml(html);
+      if (!nextSection) return;
+      if (existing) {
+        existing.replaceWith(nextSection);
+      } else {
+        const stagesSection = panel.querySelector('[data-so-section="stages"]');
+        if (stagesSection && stagesSection.parentNode) {
+          stagesSection.insertAdjacentElement('afterend', nextSection);
+        }
+      }
+    }
+
+    function ensureFindingGroupNode(bodyEl, groupKey, count) {
+      let groupEl = bodyEl.querySelector('[data-so-finding-group="' + groupKey + '"]');
+      if (groupEl) {
+        const countEl = groupEl.querySelector('[data-so-group-count="' + groupKey + '"]');
+        const nextCountText = groupKey === 'waived' ? ('已豁免（' + count + '）') : (count + ' 项');
+        if (countEl && countEl.textContent !== nextCountText) {
+          countEl.textContent = nextCountText;
+        }
+        return groupEl;
+      }
+      let html = '';
+      if (groupKey === 'blockers') {
+        html = '<div class="so-finding-group" data-so-finding-group="blockers">' +
+          '<div class="so-group-label is-blocking">' +
+            '<span>阻断项（必须修复）</span>' +
+            '<span class="mono" data-so-group-count="blockers">' + count + ' 项</span>' +
+          '</div>' +
+          '<div class="so-finding-list" data-so-finding-list="blockers"></div>' +
+        '</div>';
+      } else if (groupKey === 'nonBlockers') {
+        html = '<div class="so-finding-group" data-so-finding-group="nonBlockers">' +
+          '<div class="so-group-label is-nonblocking">' +
+            '<span>非阻断发现</span>' +
+            '<span class="mono" data-so-group-count="nonBlockers">' + count + ' 项</span>' +
+          '</div>' +
+          '<div class="so-finding-list" data-so-finding-list="nonBlockers"></div>' +
+        '</div>';
+      } else {
+        html = '<details class="so-finding-group" data-so-finding-group="waived">' +
+          '<summary data-so-group-count="waived">已豁免（' + count + '）</summary>' +
+          '<div class="so-finding-list" data-so-finding-list="waived"></div>' +
+        '</details>';
+      }
+      groupEl = createElementFromHtml(html);
+      if (!groupEl) return null;
+      if (groupKey === 'blockers') {
+        const before = bodyEl.querySelector('[data-so-finding-group="nonBlockers"]')
+          || bodyEl.querySelector('[data-so-finding-group="waived"]');
+        if (before) bodyEl.insertBefore(groupEl, before);
+        else bodyEl.appendChild(groupEl);
+      } else if (groupKey === 'nonBlockers') {
+        const waivedEl = bodyEl.querySelector('[data-so-finding-group="waived"]');
+        if (waivedEl) bodyEl.insertBefore(groupEl, waivedEl);
+        else bodyEl.appendChild(groupEl);
+      } else {
+        bodyEl.appendChild(groupEl);
+      }
+      return groupEl;
+    }
+
+    function patchLiveFindings(panel, rep, stages, groups, sel) {
+      const findingsSection = panel.querySelector('[data-so-section="findings"]');
+      const bodyEl = findingsSection && findingsSection.querySelector('[data-so-findings-body]');
+      if (!findingsSection || !bodyEl) return false;
+
+      const nextFilterFp = computeFilterBarFingerprint(stages, groups);
+      if (nextFilterFp !== liveState.filterBarFingerprint) {
+        const controls = findingsSection.querySelector('.so-findings-controls');
+        if (controls) {
+          controls.innerHTML = renderFindingsFilterPillsHtml(stages, groups);
+        }
+        liveState.filterBarFingerprint = nextFilterFp;
+      }
+
+      const targetName = rep.target || state.vcs.ciTarget || 'pr-fast';
+      const selFid = sel && sel.kind === 'finding' ? sel.id : null;
+      const filterFn = (f) => !ui.stageFilter || String(f.stage || '') === ui.stageFilter;
+      const blockers = groups.blockers.filter(filterFn);
+      const nonBlockers = groups.nonBlockers.filter(filterFn);
+      const waived = groups.waived.filter(filterFn);
+      const totalFiltered = blockers.length + nonBlockers.length;
+
+      if (groups.all.length === 0) {
+        if (liveState.findingsMode !== 'empty') {
+          bodyEl.innerHTML = '<div class="so-section-sub" data-so-findings-empty="1">暂未收到发现项，其他检查仍在进行。</div>';
+          liveState.renderedFindingIds.clear();
+          liveState.findingNodes.clear();
+          liveState.findingsMode = 'empty';
+        }
+      } else if (totalFiltered === 0) {
+        if (liveState.findingsMode !== 'filtered-empty') {
+          bodyEl.innerHTML = '<div data-so-findings-filtered-empty="1">' + EDS.EmptyState({
+            title: '当前阶段筛选无发现',
+            description: stageDisplayName(ui.stageFilter) + ' 未报告违规或警告项。',
+            actionHtml: '<button type="button" class="btn btn-xs" id="btnSoClearFilter">显示全部发现</button>',
+          }) + '</div>';
+          liveState.renderedFindingIds.clear();
+          liveState.findingNodes.clear();
+          liveState.findingsMode = 'filtered-empty';
+        }
+      } else {
+        if (liveState.findingsMode !== 'list') {
+          const emptyNode = bodyEl.querySelector('[data-so-findings-empty], [data-so-findings-filtered-empty]');
+          if (emptyNode) emptyNode.remove();
+          liveState.findingsMode = 'list';
+        }
+      }
+
+      const activeFids = new Set();
+      /** @type {Array<['blockers' | 'nonBlockers' | 'waived', any[]]>} */
+      const groupEntries = [
+        ['blockers', blockers],
+        ['nonBlockers', nonBlockers],
+        ['waived', waived],
+      ];
+
+      for (const [groupKey, items] of groupEntries) {
+        if (items.length === 0) {
+          const existingGroup = bodyEl.querySelector('[data-so-finding-group="' + groupKey + '"]');
+          if (existingGroup) existingGroup.remove();
+          continue;
+        }
+        const groupEl = ensureFindingGroupNode(bodyEl, groupKey, items.length);
+        const listEl = groupEl && groupEl.querySelector('[data-so-finding-list="' + groupKey + '"]');
+        if (!listEl) continue;
+
+        const frag = document.createDocumentFragment();
+        let added = 0;
+        for (const f of items) {
+          const fid = f._fid;
+          activeFids.add(fid);
+          if (liveState.renderedFindingIds.has(fid)) {
+            const existingRow = liveState.findingNodes.get(fid);
+            if (existingRow && existingRow.parentNode === listEl) {
+              continue;
+            }
+          }
+          const rowEl = createElementFromHtml(renderFindingRow(f, targetName, selFid === fid));
+          if (!rowEl) continue;
+          liveState.renderedFindingIds.add(fid);
+          liveState.findingNodes.set(fid, rowEl);
+          frag.appendChild(rowEl);
+          added += 1;
+        }
+        if (added > 0) {
+          listEl.appendChild(frag);
+        }
+      }
+
+      // Prune any previously rendered rows that are no longer in the filtered list
+      for (const fid of Array.from(liveState.renderedFindingIds)) {
+        if (!activeFids.has(fid)) {
+          const node = liveState.findingNodes.get(fid);
+          if (node && node.parentNode) node.remove();
+          liveState.renderedFindingIds.delete(fid);
+          liveState.findingNodes.delete(fid);
+        }
+      }
+
+      if (selFid !== liveState.selectedFindingId) {
+        if (liveState.selectedFindingId) {
+          const prevNode = liveState.findingNodes.get(liveState.selectedFindingId);
+          if (prevNode) prevNode.classList.remove('selected');
+        }
+        if (selFid) {
+          const nextNode = liveState.findingNodes.get(selFid);
+          if (nextNode) nextNode.classList.add('selected');
+        }
+        liveState.selectedFindingId = selFid;
+      }
+
+      return true;
+    }
+
+    function canPatchLiveSignoff(panel) {
+      if (!panel || !state.vcs.ciBusy) return false;
+      const curToken = state.boardToken || null;
+      const curTarget = state.vcs.ciTarget || 'pr-fast';
+      const curFilter = ui.stageFilter || null;
+      if (liveState.panel !== panel) return false;
+      if (liveState.boardToken !== curToken) return false;
+      if (liveState.target !== curTarget) return false;
+      if (liveState.stageFilter !== curFilter) return false;
+
+      const rep = currentSignoffReport();
+      if (!rep) {
+        return liveState.mountedLoading && Boolean(panel.querySelector('.so-root #soLiveProgress'));
+      }
+      if (!rep._live) return false;
+      return liveState.mountedLive
+        && Boolean(panel.querySelector('.so-root'))
+        && Boolean(panel.querySelector('#soLiveProgress'))
+        && Boolean(panel.querySelector('.so-stage-grid'))
+        && Boolean(panel.querySelector('[data-so-section="findings"]'));
+    }
+
+    function patchLiveSignoffView(panel) {
+      const rep = currentSignoffReport();
+      if (!rep) {
+        return liveState.mountedLoading && patchLiveProgressBanner(panel);
+      }
+      if (!rep._live) return false;
+
+      const ctx = typeof AppStore !== 'undefined' && typeof AppStore.get === 'function'
+        ? AppStore.get()
+        : { board: {}, revision: {} };
+      const groups = collectFindings(rep);
+      const byFindingId = new Map(groups.all.concat(groups.waived).map((f) => [f._fid, f]));
+      const stages = Array.isArray(rep.stages) ? rep.stages : [];
+      const stageById = new Map();
+      for (const stage of stages) {
+        const id = String(stage.id || stage.name || '');
+        if (!stageById.has(id)) stageById.set(id, stage);
+      }
+
+      liveState.currentReport = rep;
+      liveState.byFindingId = byFindingId;
+      liveState.stageById = stageById;
+      ui.lastReportRef = rep;
+
+      const previous = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
+      if (previous && previous.kind !== 'check_finding') {
+        const item = previous.kind === 'finding'
+          ? byFindingId.get(previous.id)
+          : stages.find((s) => stageIsReady(s) && String(s.id || s.name) === previous.id);
+        AppStore.selection = item ? Object.assign({}, previous, { item }) : null;
+      }
+      const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
+
+      if (!patchLiveProgressBanner(panel)) return false;
+      if (!patchLiveStages(panel, stages, sel, groups)) return false;
+      patchLiveMetrics(panel, rep, ctx);
+      if (!patchLiveFindings(panel, rep, stages, groups, sel)) return false;
+
+      const nextIns = computeInspectorKeyAndFingerprint(sel, rep);
+      if (nextIns.fingerprint !== ui.inspectorFingerprint && typeof Router.renderInspector === 'function') {
+        Router.renderInspector();
+      }
+      return true;
+    }
+
     let lastSignoffBoardToken = state.boardToken || null;
     Bus.on('context', () => {
       const nextToken = state.boardToken || null;
       if (nextToken !== lastSignoffBoardToken) {
         lastSignoffBoardToken = nextToken;
+        resetLivePatchState();
         dfmMod()?.abortPending?.();
         c3dMod()?.resetForBoardChange?.(buildSubmoduleDeps());
       }
@@ -1802,9 +2515,16 @@
       if (event && event.reason === 'ci-start') {
         ui.stageFilter = null;
         ui.lastReportRef = null;
+        resetLivePatchState();
         if (AppStore.selection && AppStore.selection.ws === 'signoff') AppStore.selection = null;
       }
       if (Router.current() === 'signoff') {
+        if (event && event.reason === 'ci-progress') {
+          const panel = getSignoffPanel();
+          if (panel && canPatchLiveSignoff(panel) && patchLiveSignoffView(panel)) {
+            return;
+          }
+        }
         Router.refreshActive();
       } else {
         Router.updateBadges();
@@ -1812,11 +2532,32 @@
     });
 
     if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
-      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], () => {
+      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], (ev) => {
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-        if (hasBoard && completedSignoffReport() && !state.vcs.ciBusy) {
-          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
+        const rep = completedSignoffReport();
+        if (hasBoard && rep && !state.vcs.ciBusy) {
+          const target = state.vcs.ciTarget || 'pr-fast';
+          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+          const hasManifest = domains.includes('manifest');
+          const stages = [];
+          if (!hasManifest && domains.length > 0) {
+            if (domains.includes('design_rules') || domains.includes('layout_limits')) {
+              stages.push('constraints');
+            }
+            if (domains.includes('power_intent')) {
+              stages.push('physics');
+            }
+          }
+          const baseJobId = (!state.boardDirty && state.vcs.ciLastJobId && (!rep.target || rep.target === target))
+            ? state.vcs.ciLastJobId
+            : undefined;
+          const runOpts = { target };
+          if (stages.length > 0 && baseJobId) {
+            runOpts.stages = stages;
+            runOpts.baseJobId = baseJobId;
+          }
+          vcsRunCiPipeline(runOpts);
         } else if (Router.current() === 'signoff') {
           Router.refreshActive();
         }
@@ -2030,12 +2771,35 @@
         }
       },
       render(panel, ctx) {
+        ensurePanelDelegation(panel);
+        lastSignoffBoardToken = state.boardToken || null;
+        const prevCancelBtn = panel.querySelector('[data-so-cancel-ci]');
+        const refocusCancel = Boolean(prevCancelBtn && prevCancelBtn === document.activeElement);
+        const bindLiveCancel = () => {
+          const btn = panel.querySelector('[data-so-cancel-ci]');
+          if (!btn) return;
+          btn.addEventListener('click', () => {
+            if (typeof vcsCancelCiPipeline === 'function') vcsCancelCiPipeline();
+          });
+          if (refocusCancel && typeof btn.focus === 'function') {
+            btn.focus({ preventScroll: true });
+          }
+        };
         const rep = currentSignoffReport();
         if (state.vcs.ciBusy && !rep) {
+          resetLivePatchState();
+          liveState.panel = panel;
+          liveState.mountedLoading = true;
+          liveState.boardToken = state.boardToken || null;
+          liveState.target = state.vcs.ciTarget || 'pr-fast';
+          liveState.stageFilter = ui.stageFilter || null;
           panel.innerHTML = renderLoadingState();
+          bindLiveCancelButton(panel);
           return;
         }
         if (!rep) {
+          resetLivePatchState();
+          liveState.panel = panel;
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
@@ -2055,10 +2819,6 @@
             renderTemplatesDrawer() +
           '</div>';
 
-          const btnRun = panel.querySelector('#btnSoEmptyRun');
-          if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }));
-          const btnConn = panel.querySelector('#btnSoEmptyConnect');
-          if (btnConn) btnConn.addEventListener('click', () => EDS.openConnectWizard());
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
@@ -2118,119 +2878,90 @@
           if (root) root.scrollTop = rootTop;
           panel.scrollTop = panelTop;
         }
+        if (rep._live) bindLiveCancel();
 
-        // StageCard selection (click & keyboard)
         const stageById = new Map();
         for (const stage of stages) {
           const id = String(stage.id || stage.name || '');
           if (!stageById.has(id)) stageById.set(id, stage);
         }
+
+        // Populate module state for delegated handlers and incremental live patches.
+        liveState.panel = panel;
+        liveState.mountedLive = Boolean(rep._live);
+        liveState.mountedLoading = false;
+        liveState.boardToken = state.boardToken || null;
+        liveState.target = rep.target || state.vcs.ciTarget || 'pr-fast';
+        liveState.stageFilter = ui.stageFilter || null;
+        liveState.currentReport = rep;
+        liveState.byFindingId = byFindingId;
+        liveState.stageById = stageById;
+        liveState.selectedStageId = sel && sel.kind === 'stage' ? sel.id : null;
+        liveState.selectedFindingId = sel && sel.kind === 'finding' ? sel.id : null;
+
+        liveState.stageFingerprints = new Map();
+        liveState.stageNodes = new Map();
+        const selStageId = liveState.selectedStageId;
+        const executedCount = stages.filter((s) =>
+          stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
+        ).length;
+        liveState.stageSummaryText = '已执行 ' + executedCount + ' / ' + stages.length + ' · 点击阶段卡查看指标与发现';
         panel.querySelectorAll('.so-stage-grid .eds-stage-card[data-stage-id]').forEach((card) => {
-          const sid = card.getAttribute('data-stage-id');
+          const sid = card.getAttribute('data-stage-id') || '';
           const st = stageById.get(sid);
-          if (!stageIsReady(st)) return;
-          const pick = () => {
-            AppStore.select({ ws: 'signoff', kind: 'stage', id: sid, item: st, label: stageDisplayName(st) });
-            panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach((c) => c.classList.toggle('selected', c === card));
-            panel.querySelectorAll('.so-finding-row').forEach((r) => r.classList.remove('selected'));
-          };
-          card.addEventListener('click', pick);
-          card.addEventListener('keydown', (ev) => {
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              pick();
-            }
-          });
+          if (st) {
+            liveState.stageNodes.set(sid, card);
+            liveState.stageFingerprints.set(
+              sid,
+              computeStageFingerprint(st, groups.activeByStage.get(sid) || 0, selStageId === sid)
+            );
+          }
         });
 
-        // Stage filter pills
-        panel.querySelectorAll('.so-filter-pill[data-stage-filter]').forEach((pill) => {
-          pill.addEventListener('click', () => {
-            const v = pill.getAttribute('data-stage-filter') || '';
-            ui.stageFilter = v || null;
-            Router.refreshActive();
-          });
-        });
-        const btnClearFilter = panel.querySelector('#btnSoClearFilter');
-        if (btnClearFilter) {
-          btnClearFilter.addEventListener('click', () => {
-            ui.stageFilter = null;
-            Router.refreshActive();
-          });
-        }
-
-        function pickFinding(fid, finding) {
-          AppStore.select({ ws: 'signoff', kind: 'finding', id: fid, item: finding, label: findingRuleName(finding) });
-          panel.querySelectorAll('.so-finding-row').forEach(r => r.classList.toggle('selected', r.getAttribute('data-fid') === fid));
-          panel.querySelectorAll('.so-stage-grid .eds-stage-card').forEach(c => c.classList.remove('selected'));
-        }
-        // Finding row selection + deep-link button
+        liveState.metricsFingerprint = computeMetricsFingerprint(rep, ctx);
+        liveState.filterBarFingerprint = computeFilterBarFingerprint(stages, groups);
+        liveState.renderedFindingIds = new Set();
+        liveState.findingNodes = new Map();
         panel.querySelectorAll('.so-finding-row[data-fid]').forEach((row) => {
-          const fid = row.getAttribute('data-fid');
-          const finding = byFindingId.get(fid);
-          if (!finding) return;
-          const pick = () => pickFinding(fid, finding);
-          row.addEventListener('click', (ev) => {
-            if (ev.target && ev.target.closest('.so-jump-btn, .so-locate-btn')) return;
-            pick();
-          });
-          row.addEventListener('keydown', (ev) => {
-            if (ev.target !== row) return;
-            if (ev.key === 'Enter' || ev.key === ' ') {
-              ev.preventDefault();
-              pick();
-            }
-          });
+          const fid = row.getAttribute('data-fid') || '';
+          if (fid) {
+            liveState.renderedFindingIds.add(fid);
+            liveState.findingNodes.set(fid, row);
+          }
         });
+        if (groups.all.length === 0) {
+          liveState.findingsMode = 'empty';
+        } else {
+          const filterFn = (f) => !ui.stageFilter || String(f.stage || '') === ui.stageFilter;
+          const totalFiltered = groups.blockers.filter(filterFn).length + groups.nonBlockers.filter(filterFn).length;
+          liveState.findingsMode = totalFiltered === 0 ? 'filtered-empty' : 'list';
+        }
 
-        panel.querySelectorAll('.so-locate-btn[data-fid]').forEach((btn) => {
-          btn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            const fid = btn.getAttribute('data-fid');
-            const finding = byFindingId.get(fid);
-            if (!finding) return;
-            pickFinding(fid, finding);
-            locateSignoffFindingInEda(finding);
-          });
-        });
-
-        panel.querySelectorAll('.so-jump-btn[data-fid]').forEach((btn) => {
-          btn.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            const fid = btn.getAttribute('data-fid');
-            const finding = byFindingId.get(fid);
-            if (finding) navigateToFinding(finding);
-          });
-        });
-
-        panel.querySelectorAll('[data-so-rerun-s6]').forEach((btn) => {
-          btn.addEventListener('click', () => rerunS6WithSchematicRefresh(rep));
-        });
-        panel.querySelectorAll('[data-so-toggle-s6-diag]').forEach((btn) => {
-          btn.addEventListener('click', () => {
-            ui.s6DiagCollapsed = !ui.s6DiagCollapsed;
-            const card = btn.closest ? btn.closest('[data-so-s6-diag]') : panel.querySelector('[data-so-s6-diag]');
-            if (card && card.classList) card.classList.toggle('is-collapsed', ui.s6DiagCollapsed);
-            btn.setAttribute('aria-expanded', String(!ui.s6DiagCollapsed));
-            btn.textContent = ui.s6DiagCollapsed ? '展开 ▾' : '收起 ▴';
-          });
-        });
-
-        bindCollision3DEvents(panel);
-        bindTemplateDrawerEvents(panel);
+        if (rep._live) {
+          bindLiveCancelButton(panel);
+        } else {
+          bindCollision3DEvents(panel);
+          bindTemplateDrawerEvents(panel);
+        }
       },
       renderInspector(sel, ctx) {
         const rep = currentSignoffReport();
+        const body = document.getElementById?.('edsInspectorBody');
+        const insMeta = computeInspectorKeyAndFingerprint(sel, rep);
+        const firstChild = /** @type {HTMLElement | null} */ (body?.firstElementChild || null);
+        if (state.vcs.ciBusy && firstChild && firstChild.dataset.soInspectorKey === insMeta.key && ui.inspectorFingerprint === insMeta.fingerprint) {
+          return { __edsKeepInspector: true };
+        }
         // Router also replaces the inspector on the queued context refresh,
         // separately from the workspace render. Snapshot each replacement.
-        const body = document.getElementById?.('edsInspectorBody');
         const key = sel && sel.ws === 'signoff' && sel.item ? sel.kind + ':' + sel.id : null;
-        ui.inspectorView = key && /** @type {HTMLElement} */ (body?.firstElementChild)?.dataset.soSelection === key
+        ui.inspectorView = key && firstChild?.dataset.soSelection === key
           ? {
               top: body.scrollTop,
               open: Array.from(body.querySelectorAll('details'), (node) => node.open),
             }
           : null;
+        ui.inspectorFingerprint = insMeta.fingerprint;
         if (state.vcs.ciBusy && (!sel || sel.ws !== 'signoff' || !sel.item || (sel.kind !== 'check_finding' && !rep))) {
           return EDS.EmptyState({
             title: '签核进行中',
@@ -2246,9 +2977,23 @@
         return renderDefaultSignoffInspector(rep, deriveSignoffInfo(rep), ctx);
       },
       bindInspector(body, sel) {
-        if (body.firstElementChild && sel && sel.ws === 'signoff' && sel.item) {
-          body.firstElementChild.dataset.soSelection = sel.kind + ':' + sel.id;
+        const rep = currentSignoffReport();
+        const insMeta = computeInspectorKeyAndFingerprint(sel, rep);
+        if (body.firstElementChild) {
+          const el = /** @type {HTMLElement} */ (body.firstElementChild);
+          el.dataset.soInspectorKey = insMeta.key;
+          if (sel && sel.ws === 'signoff' && sel.item) {
+            el.dataset.soSelection = sel.kind + ':' + sel.id;
+          }
         }
+        ui.inspectorFingerprint = insMeta.fingerprint;
+        const resolveSelectedItem = () => {
+          if (AppStore.selection && AppStore.selection.ws === 'signoff' && sel
+            && AppStore.selection.kind === sel.kind && AppStore.selection.id === sel.id && AppStore.selection.item) {
+            return AppStore.selection.item;
+          }
+          return sel && sel.item;
+        };
         const view = ui.inspectorView;
         ui.inspectorView = null;
         if (view) {
@@ -2260,16 +3005,16 @@
         }
         const btnLocateEda = body.querySelector('#btnInsSoLocateEda');
         if (btnLocateEda && sel && sel.item) {
-          btnLocateEda.addEventListener('click', () => locateSignoffFindingInEda(sel.item));
+          btnLocateEda.addEventListener('click', () => locateSignoffFindingInEda(resolveSelectedItem()));
         }
         const btnJump = body.querySelector('#btnInsSoJump');
         if (btnJump && sel && sel.item) {
-          btnJump.addEventListener('click', () => navigateToFinding(sel.item));
+          btnJump.addEventListener('click', () => navigateToFinding(resolveSelectedItem()));
         }
         const btnWaive = body.querySelector('#btnInsSoWaiveFinding');
         if (btnWaive && sel && sel.item) {
           btnWaive.addEventListener('click', () => {
-            const f = sel.item;
+            const f = resolveSelectedItem();
             const parsedLoc = parseFindingMessageAndLocation(f);
             if (typeof openDesignRulesModal === 'function') {
               openDesignRulesModal('mf_waivers', {
@@ -2285,7 +3030,8 @@
         const btnEditRule = body.querySelector('#btnInsSoEditRuleFromFinding');
         if (btnEditRule && sel && sel.item) {
           btnEditRule.addEventListener('click', () => {
-            const rid = String((sel.item && sel.item.rule_id) || '');
+            const f = resolveSelectedItem();
+            const rid = String((f && f.rule_id) || '');
             if (typeof openDesignRulesModal === 'function') {
               /** @type {Array<[RegExp, string]>} */
               const routes = [
@@ -2327,6 +3073,25 @@
         const btnRev = body.querySelector('#btnInsSoOpenReview');
         if (btnRev) {
           btnRev.addEventListener('click', () => Router.navigate('review'));
+        }
+        const btnRerunStage = body.querySelector('[data-so-rerun-stage]');
+        if (btnRerunStage) {
+          btnRerunStage.addEventListener('click', () => {
+            const stageName = btnRerunStage.getAttribute('data-so-rerun-stage');
+            if (!stageName || (state.vcs && state.vcs.ciBusy)) return;
+            const rep = currentSignoffReport();
+            if (stageName === 'netcheck') {
+              rerunS6WithSchematicRefresh(rep);
+              return;
+            }
+            const target = (rep && rep.target) || (state.vcs && state.vcs.ciTarget) || 'pr-fast';
+            const baseJobId = (!state.boardDirty && state.vcs && state.vcs.ciLastJobId && (!rep || !rep.target || rep.target === target))
+              ? state.vcs.ciLastJobId
+              : undefined;
+            const runOpts = { target, stages: [stageName], triggerSource: 'manual' };
+            if (baseJobId) runOpts.baseJobId = baseJobId;
+            vcsRunCiPipeline(runOpts);
+          });
         }
         const s6RerunBtns = body.querySelectorAll('[data-so-rerun-s6]');
         if (s6RerunBtns && s6RerunBtns.length > 0) {
