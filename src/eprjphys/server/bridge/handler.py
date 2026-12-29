@@ -1010,6 +1010,7 @@ class _BridgeRequestHandler(
                 path in {
                     "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
                     "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
+                    "/api/v1/gate/collision", "/api/v1/vcs/diff",
                 } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
             ) else None
             request_token = current_request_id.set(ticket)
@@ -1220,6 +1221,11 @@ class _BridgeRequestHandler(
                         if ev is not None and hasattr(ev, "set"):
                             ev.set()
                         ci_entry["status"] = "cancelled"
+                        if isinstance(ci_entry.get("progress"), dict):
+                            ci_entry["progress"] = {
+                                **ci_entry["progress"],
+                                "state": "cancelled",
+                            }
                         cancelled = True
                 self.server.scheduler.enforce_deadlines()
                 self._send_json(200, {"ok": cancelled, "id": jid})

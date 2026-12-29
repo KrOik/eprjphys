@@ -135,9 +135,9 @@
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+      vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-      confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+      confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
       resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
     };
@@ -147,9 +147,9 @@
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+    vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-    confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+    confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
     resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
   } = createWorkspaceModule();
@@ -244,17 +244,20 @@
   function createCanvasModule() {
 @@include js/pcb_canvas_palette.js
 @@include js/pcb_canvas_field.js
+@@include js/pcb_canvas_field_worker.js
 @@include js/pcb_canvas_render.js
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
     return {
       PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+      formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
     PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+    formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();
   function createTaskBundle() {
 @@task-module
@@ -266,6 +269,7 @@
 @@stitch-canvas
 
   function createRenderingModule() {
+@@include js/canvas_scale_popover.js
 @@include js/physics_heatmap_overlays.js
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
@@ -283,7 +287,7 @@
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-      canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
@@ -299,7 +303,7 @@
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-    canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,

@@ -216,11 +216,13 @@
           </div>
           <button id="btnClearHighlight" class="btn btn-xs" type="button" title="清除嘉立创 EDA 画布上所有网络高亮及当前选中标记">清除高亮</button>
           <button class="std-only btn btn-xs" data-std-menu="display" aria-expanded="false" type="button">显示设置 ▾</button>
+          <button class="std-only btn btn-xs" id="btnStdCanvasProbe" data-std-click="btnCanvasProbe" aria-pressed="false" type="button" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针</button>
           <button class="std-only btn btn-xs" data-std-click="btnCanvasFit" type="button">适配视图</button>
         </div>
       </div>
       <div class="canvas-toolbar" id="pcbCanvasToolbar">
         <button id="btnCanvasFit" class="btn btn-xs" type="button" title="重置缩放并适配整板视图">适配视图</button>
+        <button id="btnCanvasProbe" class="btn btn-xs" type="button" aria-pressed="false" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针 (M)</button>
         <span class="v-sep v-sep-sm" aria-hidden="true"></span>
         <label class="check-wrap" title="叠加显示电热物理场分布">
           <input id="chkShowHeatmapOverlay" type="checkbox" checked />
@@ -231,6 +233,7 @@
           <input id="chkFieldContours" type="checkbox" checked />
           <span>等值线</span>
         </label>
+        <button id="btnPhyScale" class="btn btn-xs scale-pop-btn" type="button" aria-haspopup="dialog" aria-expanded="false" title="色阶范围、对数刻度、不透明度与配色方案">色阶<span class="scale-pop-badge" hidden></span></button>
         <label class="check-wrap" title="仅显示热点精算范围和编号，不改变求解精度">
           <input id="chkRefinementOverlay" type="checkbox" />
           <span>精算区标注</span>
@@ -266,6 +269,13 @@
       </div>
       <div class="canvas-foot field-foot" id="dropFoot">
         <span id="hoverReadout">悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮</span>
+        <div id="dropProbeReadout" class="probe-readout" hidden>
+          <span class="probe-readout-metrics" id="dropProbeMetrics"></span>
+          <span class="probe-readout-actions">
+            <button id="btnDropProbeCopy" class="btn btn-xs probe-action-btn" type="button" title="复制探针测量读数">复制</button>
+            <button id="btnDropProbeClear" class="btn btn-xs probe-action-btn" type="button" title="清除探针标记 (Esc)">清除</button>
+          </span>
+        </div>
         <span class="legend-bar" id="dropScale">
           <span id="legendMin">0</span>
           <span class="legend-grad"><span id="legendPointer" aria-hidden="true" hidden></span></span>
