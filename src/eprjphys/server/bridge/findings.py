@@ -18,7 +18,7 @@ import numpy as np
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, TraceSegment
-from eprjphys.core.payload import PREC_J, PREC_MM, PREC_MV, PREC_PCT, PREC_TEMP_C
+from eprjphys.core.payload import PREC_J, PREC_MM, PREC_MV, PREC_PCT, PREC_TEMP_C, quantize_float
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.demo import DEMO_PCB_UUID, DEMO_PROJECT_KEY_SEED
 from eprjphys.patching.generator import PatchConstraints, PatchGenerationResult
@@ -50,12 +50,14 @@ from eprjphys.report.summary import (
     layer_display_name,
     make_finding_id,
 )
+from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.return_path import BoardReturnPathCrossing
 from eprjphys.solvers.thermal_25d import CoupledElectroThermal25DResult
 
-from .cache import CachedBoardEntry, _ReturnPathCache
+from .cache import CachedBoardEntry, _LayoutAuditCache, _ReturnPathCache
 from .common import (
     _NATIVE_VIA_PATCH_KINDS,
+    CACHE_ITEM_CAP,
     MM_TO_MIL,
     BridgeValidationError,
     _mm_to_mil,
@@ -696,6 +698,69 @@ def _run_layout_audit_with_overrides(
     return run_layout_audit(board, intent, top_n=top_n)
 
 
+def _lookup_cached_layout_audit(
+    board: BoardGeometry,
+    entry: CachedBoardEntry,
+    *,
+    geometry_hash: str,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
+    layout_audit_cache: _LayoutAuditCache | None = None,
+    force_refresh: bool = False,
+) -> tuple[str, str, dict[str, Any] | None]:
+    layout_hash = _layout_input_hash(board, entry.intent)
+    overrides_fp = canonical_json_fingerprint(dict(layout_limit_overrides or {}))
+    cached = (
+        layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
+        if (layout_audit_cache is not None and not force_refresh)
+        else None
+    )
+    return layout_hash, overrides_fp, cached
+
+
+def _run_or_get_cached_layout_audit(
+    board: BoardGeometry,
+    entry: CachedBoardEntry,
+    *,
+    geometry_hash: str,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
+    layout_audit_cache: _LayoutAuditCache | None = None,
+    force_refresh: bool = False,
+    top_n: int = CACHE_ITEM_CAP,
+    enrich_mil: bool = False,
+    precomputed: dict[str, Any] | None = None,
+    cache_keys: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    if cache_keys is None:
+        layout_hash, overrides_fp, cached = _lookup_cached_layout_audit(
+            board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+        )
+        if cached is not None:
+            return cached
+    else:
+        layout_hash, overrides_fp = cache_keys
+
+    computed_layout = precomputed
+    if computed_layout is None:
+        review = LayoutCache() if force_refresh else entry.layout_review
+        with review.scope(board), entry.mountings.inputs.scope(board):
+            computed_layout = _run_layout_audit_with_overrides(
+                board,
+                entry.intent,
+                top_n=top_n,
+                layout_limit_overrides=layout_limit_overrides,
+            )
+    if enrich_mil:
+        _enrich_layout_findings_mil(computed_layout)
+    if layout_audit_cache is not None:
+        layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, computed_layout)
+    return computed_layout
+
+
 def _get_layout_limits_catalog() -> list[dict[str, Any]]:
     try:
         from eprjphys.core.layout_limits import serialize_layout_limits_catalog
@@ -848,6 +913,228 @@ def _resolve_device_xy_mm(
     return (0.0, 0.0)
 
 
+def _field_get(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _build_device_junctions_summary(
+    raw_dev_results: Sequence[Any] | None,
+) -> tuple[list[dict[str, Any]], float | None, int]:
+    rows = list(raw_dev_results or ())
+    payload: list[dict[str, Any]] = []
+    junc_temps: list[float] = []
+    over_temp_devices = 0
+    for dr in rows:
+        junc = _field_get(dr, "junction_temp_c")
+        tj_max = _field_get(dr, "tj_max_c")
+        margin = _field_get(dr, "margin_c")
+        is_over = bool(_field_get(dr, "over_temp", False))
+        if junc is not None:
+            junc_temps.append(float(junc))
+        if is_over:
+            over_temp_devices += 1
+        payload.append(
+            {
+                "refdes": str(_field_get(dr, "refdes")),
+                "layer": str(_field_get(dr, "layer") or ""),
+                "power_w": _q0(float(_field_get(dr, "power_w")), 4),
+                "board_temp_c": quantize_float(float(_field_get(dr, "board_temp_c")), PREC_TEMP_C),
+                "junction_temp_c": (
+                    quantize_float(float(junc), PREC_TEMP_C) if junc is not None else None
+                ),
+                "tj_max_c": (
+                    quantize_float(float(tj_max), PREC_TEMP_C) if tj_max is not None else None
+                ),
+                "margin_c": (
+                    quantize_float(float(margin), PREC_TEMP_C) if margin is not None else None
+                ),
+                "over_temp": is_over,
+                "heat_to_board_w": _q0(float(_field_get(dr, "heat_to_board_w") or 0.0), 4),
+                "heat_to_top_w": _q0(float(_field_get(dr, "heat_to_top_w") or 0.0), 4),
+                "heat_to_board_ratio": _q0(float(_field_get(dr, "heat_to_board_ratio") or 0.0), 4),
+                "model_kind": str(_field_get(dr, "model_kind") or "2r"),
+            }
+        )
+    max_junction_temp_c = (
+        quantize_float(max(junc_temps), PREC_TEMP_C) if junc_temps else None
+    )
+    return payload, max_junction_temp_c, over_temp_devices
+
+
+def _build_thermal_findings(
+    *,
+    target_net: str,
+    peak_temp_c: float | None,
+    ambient_temp_c: float,
+    thermal_runaway_risk: bool,
+    hotspots: Sequence[Any] | None = None,
+    layer_names: Sequence[str] | None = None,
+    thresholds: Any | None = None,
+) -> list[dict[str, Any]]:
+    if peak_temp_c is None:
+        return []
+    th_peak = float(peak_temp_c)
+    t_sev = _call_with_thresholds(
+        grade_temperature,
+        th_peak,
+        ambient_temp_c,
+        thresholds=thresholds,
+        thermal_runaway_risk=thermal_runaway_risk,
+    )
+    if not thermal_runaway_risk and t_sev == "ok":
+        return []
+    default_layer = str(layer_names[0]) if layer_names else ""
+    top_th = hotspots[0] if hotspots else None
+    tx = float(_field_get(top_th, "x_mm", 0.0)) if top_th is not None else 0.0
+    ty = float(_field_get(top_th, "y_mm", 0.0)) if top_th is not None else 0.0
+    tlayer = (
+        str(_field_get(top_th, "layer") or default_layer)
+        if top_th is not None
+        else default_layer
+    )
+    tlayer_cn = layer_display_name(tlayer)
+    # Match grade_temperature, including cases where only the rise trips the rule.
+    rise = th_peak - float(ambient_temp_c)
+    error = t_sev == "error"
+    absolute_limit = TEMP_ERROR_C if error else TEMP_WARN_C
+    rise_limit = TEMP_RISE_ERROR_C if error else TEMP_RISE_WARN_C
+    if thresholds is not None:
+        absolute_limit = thresholds.temp_error_c if error else thresholds.temp_warn_c
+        rise_limit = thresholds.temp_rise_error_c if error else thresholds.temp_rise_warn_c
+    by_rise = th_peak < absolute_limit and rise >= rise_limit
+    if thermal_runaway_risk:
+        title = f"存在热失控风险（峰值 {th_peak:.1f}°C）"
+        explanation = (
+            f"网络 {target_net} 在电热耦合迭代中温升持续发散或超过安全上限"
+            f"（峰值 {th_peak:.1f}°C，温升 +{rise:.1f} K），"
+            "铜阻随温度升高引发恶性发热循环。"
+        )
+        fix = (
+            "请立即核对工作电流是否超出预期，"
+            "并大幅加宽主干铜皮、增厚铜箔或并联多颗载流/散热过孔。"
+        )
+        headline = f"{target_net} 有热失控风险：越热电阻越大、越大越热"
+    else:
+        title = f"局部温升偏高（{th_peak:.1f}°C / +{rise:.1f} K）"
+        explanation = (
+            f"网络 {target_net} 在{tlayer_cn} ({tx:.2f}, {ty:.2f}) mm 附近稳态温度约 "
+            f"{th_peak:.1f}°C"
+            f"（相对环境 {ambient_temp_c:.0f}°C 温升 +{rise:.1f} K）。"
+        )
+        fix = "建议在高温区域扩大散热铺铜并增加散热过孔，将热量导通到其他铜层。"
+        headline = f"{target_net} 附近会热到约 {th_peak:.0f} °C"
+    sev_th = "error" if thermal_runaway_risk else t_sev
+    pos_txt = f"({tx:.1f}, {ty:.1f}) mm"
+    th_steps = [
+        f"在{tlayer_cn} {pos_txt} 附近扩大 {target_net} 铺铜面积，帮助散热",
+        "在发热区域加几个散热过孔，把热量导到其他铜层",
+        "核对面板里填写的工作电流是否偏大",
+    ]
+    return [
+        {
+            "id": make_finding_id("thermal", target_net, tlayer, tx, ty),
+            "category": "thermal",
+            "rule": "温升检查",
+            "rule_code": "PHY_TEMP",
+            "headline": headline,
+            "measured": round(rise if by_rise else th_peak, 2),
+            "limit": rise_limit if by_rise else absolute_limit,
+            "unit": "K" if by_rise else "°C",
+            "measured_text": (
+                f"最高约 {th_peak:.2f} °C"
+                f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.2f} K）"
+            ),
+            "limit_text": _call_with_thresholds(
+                rule_limit_text, "PHY_TEMP", thresholds=thresholds
+            ),
+            "why": rule_why("PHY_TEMP"),
+            "fix_steps": th_steps,
+            "severity_level": sev_th,
+            "title": title,
+            "net": target_net,
+            "layer": tlayer,
+            "layer_display": tlayer_cn,
+            "explanation": explanation,
+            "fix_suggestion": fix,
+            "x_mm": _q0(tx, PREC_MM),
+            "y_mm": _q0(ty, PREC_MM),
+            "x_mil": _mm_to_mil(tx),
+            "y_mil": _mm_to_mil(ty),
+            "zoom_box_mil": _zoom_box_mil(tx, ty),
+        }
+    ]
+
+
+def _build_device_tj_findings(
+    *,
+    target_net: str,
+    device_results: Sequence[Any] | None,
+    board: BoardGeometry | None = None,
+    default_layer: str = "",
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    for dr in device_results or ():
+        if not bool(_field_get(dr, "over_temp", False)):
+            continue
+        ref = str(_field_get(dr, "refdes", ""))
+        dx_x, dx_y = _resolve_device_xy_mm(board, ref)
+        dlayer = str(_field_get(dr, "layer") or default_layer)
+        dlayer_cn = layer_display_name(dlayer)
+        junc = _field_get(dr, "junction_temp_c")
+        t_board = float(_field_get(dr, "board_temp_c"))
+        t_meas = float(junc if junc is not None else t_board)
+        tj_max = _field_get(dr, "tj_max_c")
+        t_lim = float(tj_max) if tj_max is not None else float(TEMP_ERROR_C)
+        p_w = float(_field_get(dr, "power_w"))
+        temp_label = "结温" if junc is not None else "表面温度"
+        findings.append(
+            {
+                "id": make_finding_id("thermal", f"{target_net}:{ref}", dlayer, dx_x, dx_y),
+                "category": "thermal",
+                "rule": "器件结温超限",
+                "rule_code": "PHY_DEVICE_TJ",
+                "refdes": ref,
+                "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
+                "measured": round(t_meas, 2),
+                "limit": round(t_lim, 2),
+                "unit": "°C",
+                "measured_text": (
+                    f"{ref} {temp_label}约 {t_meas:.2f} °C"
+                    f"（板温 {t_board:.2f} °C，功耗 {p_w:.3f} W）"
+                ),
+                "limit_text": f"器件允许工作{temp_label} ≤ {t_lim:g} °C",
+                "why": "半导体结温超过额定工作上限会加速老化、引发热关断甚至导致永久失效。",
+                "fix_steps": [
+                    f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，将热量导通至内层/底层完整地平面",
+                    f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm 附近散热铺铜或加装顶部散热片",
+                    f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，必要时降低压差或分担负载电流",
+                ],
+                "severity_level": "error",
+                "title": f"器件 {ref} {temp_label}超限（{t_meas:.1f}°C > {t_lim:g}°C）",
+                "net": target_net,
+                "layer": dlayer,
+                "layer_display": dlayer_cn,
+                "explanation": (
+                    f"器件 {ref} 在功耗 {p_w:.3f} W 与当前散热条件下，"
+                    f"预测{temp_label}达到 {t_meas:.1f}°C（焊盘板温 {t_board:.1f}°C），"
+                    f"超过允许上限 {t_lim:g}°C。"
+                ),
+                "fix_suggestion": (
+                    f"建议在 {ref} 热焊盘下方增加散热过孔、扩大多层散热铜皮，"
+                    "或加装散热片/增强风冷以降低结温。"
+                ),
+                "x_mm": _q0(dx_x, PREC_MM),
+                "y_mm": _q0(dx_y, PREC_MM),
+                "x_mil": _mm_to_mil(dx_x),
+                "y_mil": _mm_to_mil(dx_y),
+                "zoom_box_mil": _zoom_box_mil(dx_x, dx_y),
+            }
+        )
+    return findings
+
+
 def _build_findings_list(
     *,
     target_net: str,
@@ -866,154 +1153,26 @@ def _build_findings_list(
 
     if coupled_res is not None:
         th = coupled_res.thermal_result
-        t_sev = _call_with_thresholds(
-            grade_temperature,
-            th.peak_temp_c,
-            ambient_temp_c,
-            thresholds=thresholds,
-            thermal_runaway_risk=coupled_res.thermal_runaway_risk,
+        default_th_layer = th.layer_names[0] if th.layer_names else ""
+        findings.extend(
+            _build_thermal_findings(
+                target_net=target_net,
+                peak_temp_c=th.peak_temp_c,
+                ambient_temp_c=ambient_temp_c,
+                thermal_runaway_risk=bool(coupled_res.thermal_runaway_risk),
+                hotspots=th.hotspots,
+                layer_names=th.layer_names,
+                thresholds=thresholds,
+            )
         )
-        if coupled_res.thermal_runaway_risk or t_sev != "ok":
-            top_th = th.hotspots[0] if th.hotspots else None
-            tx = float(top_th.x_mm) if top_th is not None else 0.0
-            ty = float(top_th.y_mm) if top_th is not None else 0.0
-            tlayer = (
-                top_th.layer
-                if top_th is not None
-                else (th.layer_names[0] if th.layer_names else "")
+        findings.extend(
+            _build_device_tj_findings(
+                target_net=target_net,
+                device_results=getattr(th, "device_results", None),
+                board=board,
+                default_layer=default_th_layer,
             )
-            tlayer_cn = layer_display_name(tlayer)
-            # Match grade_temperature, including cases where only the rise trips the rule.
-            rise = float(th.peak_temp_c) - float(ambient_temp_c)
-            error = t_sev == "error"
-            absolute_limit = TEMP_ERROR_C if error else TEMP_WARN_C
-            rise_limit = TEMP_RISE_ERROR_C if error else TEMP_RISE_WARN_C
-            if thresholds is not None:
-                absolute_limit = thresholds.temp_error_c if error else thresholds.temp_warn_c
-                rise_limit = thresholds.temp_rise_error_c if error else thresholds.temp_rise_warn_c
-            by_rise = th.peak_temp_c < absolute_limit and rise >= rise_limit
-            if coupled_res.thermal_runaway_risk:
-                title = f"存在热失控风险（峰值 {th.peak_temp_c:.1f}°C）"
-                explanation = (
-                    f"网络 {target_net} 在电热耦合迭代中温升持续发散或超过安全上限"
-                    f"（峰值 {th.peak_temp_c:.1f}°C，温升 +{rise:.1f} K），"
-                    "铜阻随温度升高引发恶性发热循环。"
-                )
-                fix = (
-                    "请立即核对工作电流是否超出预期，"
-                    "并大幅加宽主干铜皮、增厚铜箔或并联多颗载流/散热过孔。"
-                )
-            else:
-                title = f"局部温升偏高（{th.peak_temp_c:.1f}°C / +{rise:.1f} K）"
-                explanation = (
-                    f"网络 {target_net} 在{tlayer_cn} ({tx:.2f}, {ty:.2f}) mm 附近稳态温度约 "
-                    f"{th.peak_temp_c:.1f}°C"
-                    f"（相对环境 {ambient_temp_c:.0f}°C 温升 +{rise:.1f} K）。"
-                )
-                fix = "建议在高温区域扩大散热铺铜并增加散热过孔，将热量导通到其他铜层。"
-            sev_th = "error" if coupled_res.thermal_runaway_risk else t_sev
-            if coupled_res.thermal_runaway_risk:
-                headline = f"{target_net} 有热失控风险：越热电阻越大、越大越热"
-            else:
-                headline = f"{target_net} 附近会热到约 {th.peak_temp_c:.0f} °C"
-            pos_txt = f"({tx:.1f}, {ty:.1f}) mm"
-            th_steps = [
-                f"在{tlayer_cn} {pos_txt} 附近扩大 {target_net} 铺铜面积，帮助散热",
-                "在发热区域加几个散热过孔，把热量导到其他铜层",
-                "核对面板里填写的工作电流是否偏大",
-            ]
-            findings.append(
-                {
-                    "id": make_finding_id("thermal", target_net, tlayer, tx, ty),
-                    "category": "thermal",
-                    "rule": "温升检查",
-                    "rule_code": "PHY_TEMP",
-                    "headline": headline,
-                    "measured": round(rise if by_rise else float(th.peak_temp_c), 2),
-                    "limit": rise_limit if by_rise else absolute_limit,
-                    "unit": "K" if by_rise else "°C",
-                    "measured_text": (
-                        f"最高约 {th.peak_temp_c:.2f} °C"
-                        f"（比环境 {ambient_temp_c:.0f} °C 高 {rise:.2f} K）"
-                    ),
-                    "limit_text": _call_with_thresholds(
-                        rule_limit_text, "PHY_TEMP", thresholds=thresholds
-                    ),
-                    "why": rule_why("PHY_TEMP"),
-                    "fix_steps": th_steps,
-                    "severity_level": sev_th,
-                    "title": title,
-                    "net": target_net,
-                    "layer": tlayer,
-                    "layer_display": tlayer_cn,
-                    "explanation": explanation,
-                    "fix_suggestion": fix,
-                    "x_mm": _q0(tx, PREC_MM),
-                    "y_mm": _q0(ty, PREC_MM),
-                    "x_mil": _mm_to_mil(tx),
-                    "y_mil": _mm_to_mil(ty),
-                    "zoom_box_mil": _zoom_box_mil(tx, ty),
-                }
-            )
-
-        for dr in getattr(th, "device_results", None) or ():
-            if not bool(getattr(dr, "over_temp", False)):
-                continue
-            ref = str(dr.refdes)
-            dx_x, dx_y = _resolve_device_xy_mm(board, ref)
-            dlayer = str(dr.layer or (th.layer_names[0] if th.layer_names else ""))
-            dlayer_cn = layer_display_name(dlayer)
-            t_meas = float(
-                dr.junction_temp_c if dr.junction_temp_c is not None else dr.board_temp_c
-            )
-            t_lim = float(dr.tj_max_c) if dr.tj_max_c is not None else float(TEMP_ERROR_C)
-            t_board = float(dr.board_temp_c)
-            p_w = float(dr.power_w)
-            is_junc = dr.junction_temp_c is not None
-            temp_label = "结温" if is_junc else "表面温度"
-            findings.append(
-                {
-                    "id": make_finding_id("thermal", f"{target_net}:{ref}", dlayer, dx_x, dx_y),
-                    "category": "thermal",
-                    "rule": "器件结温超限",
-                    "rule_code": "PHY_DEVICE_TJ",
-                    "refdes": ref,
-                    "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
-                    "measured": round(t_meas, 2),
-                    "limit": round(t_lim, 2),
-                    "unit": "°C",
-                    "measured_text": (
-                        f"{ref} {temp_label}约 {t_meas:.2f} °C"
-                        f"（板温 {t_board:.2f} °C，功耗 {p_w:.3f} W）"
-                    ),
-                    "limit_text": f"器件允许工作{temp_label} ≤ {t_lim:g} °C",
-                    "why": "半导体结温超过额定工作上限会加速老化、引发热关断甚至导致永久失效。",
-                    "fix_steps": [
-                        f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，将热量导通至内层/底层完整地平面",
-                        f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm 附近散热铺铜或加装顶部散热片",
-                        f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，必要时降低压差或分担负载电流",
-                    ],
-                    "severity_level": "error",
-                    "title": f"器件 {ref} {temp_label}超限（{t_meas:.1f}°C > {t_lim:g}°C）",
-                    "net": target_net,
-                    "layer": dlayer,
-                    "layer_display": dlayer_cn,
-                    "explanation": (
-                        f"器件 {ref} 在功耗 {p_w:.3f} W 与当前散热条件下，"
-                        f"预测{temp_label}达到 {t_meas:.1f}°C（焊盘板温 {t_board:.1f}°C），"
-                        f"超过允许上限 {t_lim:g}°C。"
-                    ),
-                    "fix_suggestion": (
-                        f"建议在 {ref} 热焊盘下方增加散热过孔、扩大多层散热铜皮，"
-                        "或加装散热片/增强风冷以降低结温。"
-                    ),
-                    "x_mm": _q0(dx_x, PREC_MM),
-                    "y_mm": _q0(dx_y, PREC_MM),
-                    "x_mil": _mm_to_mil(dx_x),
-                    "y_mil": _mm_to_mil(dx_y),
-                    "zoom_box_mil": _zoom_box_mil(dx_x, dx_y),
-                }
-            )
+        )
 
     for v in vias:
         if v["status"] not in {"OVERLOAD", "WARNING"}:
