@@ -470,7 +470,7 @@ assert.match(clock.textContent, /即将完成/);
 cards[0].click();
 const info = ws.renderInspector(store.selection, ctx);
 assert.match(info, /51 ms/);
-assert.match(info, /EARLY/);
+assert.match(info, /自定义检查规则 · early/);
 assert.match(info, /阶段指标components=2/);
 const skipped = {id:'S5:native_drc', status:'skipped', executed:false, required:true};
 const inspectSkipped = () => ws.renderInspector({

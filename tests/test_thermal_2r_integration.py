@@ -382,7 +382,7 @@ def test_demo_board_2r_pipeline_html_cli_and_mcp(
     assert Path(rep["output_html"]).is_file()
     html_text = out_html.read_text(encoding="utf-8")
     assert 'id="device-junction-panel"' in html_text
-    assert "Device Junction Temperatures (2-Resistor Thermal Model)" in html_text
+    assert "器件结温分析（双热阻模型）" in html_text
     assert "U1" in html_text
 
     # CLI power solve --coupled --intent surfaces device_junctions

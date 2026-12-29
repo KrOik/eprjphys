@@ -266,7 +266,7 @@
   }
 
   const WIDEN_SKIP_REASON_LABELS = {
-    PRIMITIVE_LINE_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveLine 接口',
+    PRIMITIVE_LINE_API_UNAVAILABLE: '当前 EDA 版本不支持自动修改走线',
     INVALID_TARGET_WIDTH: '缺少有效目标线宽',
     INVALID_WIDEN_TRACE_PATCH: '缺少走线坐标或网络',
     INVALID_SHOVE_TRACE_PATCH: '缺少偏心让位路径或图层信息',
@@ -278,12 +278,12 @@
     SHOVE_SEGMENT_CREATE_FAILED: '创建让位过渡段失败',
     SHOVE_TRACE_MODIFY_FAILED: '更新让位主线段失败',
     STRAP_CREATE_FAILED: '创建咽喉补铜线段失败',
-    PRIMITIVE_ARC_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveArc 圆弧接口',
+    PRIMITIVE_ARC_API_UNAVAILABLE: '当前 EDA 版本不支持自动创建圆弧走线',
     INVALID_MEANDER_TRACE_PATCH: '缺少等长蛇形几何或图层信息',
     MEANDER_DELETE_FAILED: '删除原始走线段失败',
     MEANDER_LINE_CREATE_FAILED: '创建等长蛇形直线段失败',
     MEANDER_ARC_CREATE_FAILED: '创建等长蛇形圆弧段失败',
-    PRIMITIVE_VIA_API_UNAVAILABLE: '宿主缺少 pcb_PrimitiveVia 过孔查询接口',
+    PRIMITIVE_VIA_API_UNAVAILABLE: '当前 EDA 版本不支持自动查询过孔',
     INVALID_MOVE_VIA_PATCH: '缺少缝合地孔原坐标或目标坐标',
     STITCHING_VIA_NOT_FOUND: '未在画布上匹配到对应 GND 缝合过孔',
     PRIMITIVE_VIA_DELETE_UNAVAILABLE: '宿主缺少过孔删除接口',
@@ -294,7 +294,7 @@
     ESD_BYPASS_TRACE_NOT_FOUND: '未在画布上匹配到直通式 ESD 内部旁路走线',
     INVALID_TEARDROP_POUR_PATCH: '缺少泪滴铺铜几何或图层信息',
     TEARDROP_POUR_API_UNAVAILABLE: '当前宿主未提供泪滴铺铜接口',
-    CHAMFER_FILL_UNAVAILABLE: '当前宿主缺少 pcb_PrimitiveFill / pcb_MathPolygon 实心铜区接口',
+    CHAMFER_FILL_UNAVAILABLE: '当前 EDA 版本不支持自动创建泪滴实心铜区',
     CHAMFER_POLYGON_FAILED: '构造焊盘泪滴铜区多边形失败',
     CHAMFER_FILL_FAILED: '创建焊盘泪滴实心铜区失败或回读不一致',
   };

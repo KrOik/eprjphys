@@ -280,12 +280,12 @@
           newName = 'custom-check-' + idx;
         }
         const entered = typeof window !== 'undefined' && typeof window.prompt === 'function'
-          ? window.prompt('请输入新CI 调用名称（仅限字母、数字、连字符）：', newName)
+          ? window.prompt('请输入新的检查方案名称（仅限字母、数字和连字符）：', newName)
           : newName;
         if (!entered) return;
         const clean = entered.trim().replace(/[^a-zA-Z0-9_-]/g, '-');
         if (!clean || cur.targets[clean]) {
-          notifyBanner('CI 调用名称无效或已存在。', 'warn');
+          notifyBanner('检查方案名称无效或已存在。', 'warn');
           return;
         }
         cur.targets[clean] = Object.assign({

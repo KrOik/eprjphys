@@ -423,10 +423,10 @@ HTML_REPORT_APP_JS: str = r"""
       "use strict";
       const data = JSON.parse(document.getElementById("eprjphys-data").textContent);
       const MODES = [
-        { key: "ir_drop_mv", label: "DC IR-Drop", unit: "mV" },
-        { key: "current_density_a_per_mm2", label: "Current Density |J|", unit: "A/mm^2" },
-        { key: "temp_rise_c", label: "Temp Rise dT", unit: "C" },
-        { key: "return_path_splits", label: "Return-Path Splits", unit: "mm" }
+        { key: "ir_drop_mv", label: "直流压降", unit: "mV" },
+        { key: "current_density_a_per_mm2", label: "电流密度 |J|", unit: "A/mm²" },
+        { key: "temp_rise_c", label: "温升 ΔT", unit: "°C" },
+        { key: "return_path_splits", label: "回流跨分割", unit: "mm" }
       ];
 
       // Precompute 256-entry little-endian RGBA LUT matching EDS Inferno heat ramp.
@@ -789,14 +789,14 @@ HTML_REPORT_APP_JS: str = r"""
         ctx.fillStyle = "#070d1a";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        document.getElementById("ro-layer").textContent = layerObj ? layerObj.layer : "None";
+        document.getElementById("ro-layer").textContent = layerObj ? layerObj.layer : "无";
         document.getElementById("ro-mode").textContent = modeMeta.label;
         document.getElementById("cb-unit").textContent = modeMeta.unit;
 
         if (!layerObj) {
           ctx.fillStyle = "#94a3b8";
           ctx.font = "14px sans-serif";
-          ctx.fillText("No copper layer field maps provided.", 24, 40);
+          ctx.fillText("未提供铜层物理场图。", 24, 40);
           return;
         }
 
@@ -873,7 +873,7 @@ HTML_REPORT_APP_JS: str = r"""
           const val = rowArr && col < rowArr.length ? rowArr[col] : null;
           document.getElementById("ro-val").textContent =
             val === null || val === undefined || !Number.isFinite(val)
-              ? "No copper"
+              ? "无铜皮"
               : val.toFixed(3) + " " + modeMeta.unit;
         } else {
           let nearest = null;
@@ -889,7 +889,7 @@ HTML_REPORT_APP_JS: str = r"""
           });
           document.getElementById("ro-val").textContent = nearest
             ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
-            : "No crossing near cursor";
+            : "附近无跨分割";
         }
       }
 
@@ -1015,7 +1015,7 @@ HTML_REPORT_APP_JS: str = r"""
           const root = document.documentElement;
           const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
           root.setAttribute("data-theme", next);
-          btnTheme.textContent = next === "light" ? "Dark Theme" : "Light Theme";
+          btnTheme.textContent = next === "light" ? "深色主题" : "浅色主题";
         });
       }
       const btnPrint = document.getElementById("btn-print-report");
@@ -1061,7 +1061,7 @@ HTML_REPORT_APP_JS: str = r"""
             r.hidden = !vis;
             if (vis) shown++;
           }
-          if (countEl) countEl.textContent = shown + " / " + rows.length + " rows";
+          if (countEl) countEl.textContent = shown + " / " + rows.length + " 行";
         };
         if (input) input.addEventListener("input", applyFilter);
         if (failOnly) failOnly.addEventListener("change", applyFilter);

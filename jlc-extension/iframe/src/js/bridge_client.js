@@ -757,7 +757,7 @@
       const msg409 = (err.user_message && String(err.user_message).trim()) ||
         (err.technical_detail && String(err.technical_detail).trim()) ||
         (err.message && String(err.message).trim()) ||
-        '操作因签核校验、保护标签或版本冲突被拦截 (HTTP 409)。';
+        '操作因签核校验、保护标签或版本冲突被拦截，请检查后重试。';
       return {
         title: truncateErrorText(err.user_title || context || '操作已被签核校验拦截', MAX_ERROR_TITLE_CHARS),
         message: truncateErrorText(msg409, MAX_ERROR_MESSAGE_CHARS),

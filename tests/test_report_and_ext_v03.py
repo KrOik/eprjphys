@@ -100,12 +100,15 @@ def _si_report_data(*, reverse: bool = False) -> HtmlReportData:
 def test_report_si_section_and_parse_warnings_render() -> None:
     doc = render_interactive_html_report(_si_report_data())
 
+    assert '<html lang="zh-CN" data-theme="dark"' in doc
     assert 'id="si-impedance-panel"' in doc
-    assert "高速阻抗与差分等长预检 (SI Impedance &amp; Diff-Pair Skew)" in doc
+    assert "高速阻抗与差分等长预检" in doc
+    assert "SI Impedance &amp; Diff-Pair Skew" not in doc
     assert 'id="si-impedance-table"' in doc
     assert 'id="si-diffpair-table"' in doc
     assert 'id="parse-warnings-panel"' in doc
-    assert "解析告警 (Parse Warnings)" in doc
+    assert "<strong>解析告警</strong>" in doc
+    assert "Parse Warnings" not in doc
     assert '<span class="badge warn">2</span>' in doc
 
     # Z0 / Zdiff vs target, deviation, skew
@@ -117,10 +120,10 @@ def test_report_si_section_and_parse_warnings_render() -> None:
     assert "4.000 mm" in doc
     assert '<span class="badge bad">24.0 ps</span>' in doc
     assert '<span class="badge good">0.8 ps</span>' in doc
-    assert "Single-ended: 1/2 pass" in doc
-    assert "Diff pairs: 1/2 pass" in doc
-    assert doc.count('<span class="badge good">PASS</span>') == 2
-    assert doc.count('<span class="badge bad">FAIL</span>') == 2
+    assert "单端：1/2 通过" in doc
+    assert "差分对：1/2 通过" in doc
+    assert doc.count('<span class="badge good">通过</span>') == 2
+    assert doc.count('<span class="badge bad">超差</span>') == 2
 
     # Parse warning banner sits above the heatmap panel
     assert doc.index('id="parse-warnings-panel"') < doc.index('id="heatmap-panel"')
@@ -172,7 +175,7 @@ def test_report_non_finite_si_values_render_na() -> None:
     doc = render_interactive_html_report(HtmlReportData(board_name="b", impedance_rows=[row]))
     assert "<strong>N/A</strong> / 50.0 &Omega;" in doc
     assert "N/A%" in doc
-    assert "No differential pairs detected." in doc
+    assert "未检测到差分对。" in doc
     assert "nan" not in doc.split('id="si-impedance-panel"')[1].split("</section>")[0].lower()
 
 
@@ -431,3 +434,43 @@ def test_report_script_escaping_canvas_edges_and_diff_float_units() -> None:
     )
     md = render_board_diff_markdown(diff)
     assert "0.452" in md and "0.318" in md and "1.250" in md and "2.750" in md
+
+
+def test_extension_ui_copy_has_no_raw_jargon_and_plain_fallbacks() -> None:
+    src_root = REPO_ROOT / "jlc-extension" / "iframe" / "src"
+
+    shell_html = (src_root / "html" / "shell_body.html").read_text(encoding="utf-8")
+    for token in ("repo_root", "board_path", "TTL"):
+        assert token not in shell_html, f"Raw backend key {token!r} leaked into shell_body.html"
+
+    bridge_js = (src_root / "js" / "bridge_client.js").read_text(encoding="utf-8")
+    assert "(HTTP 409)" not in bridge_js
+    assert "'CONFLICT_409'" in bridge_js
+
+    widen_js = (src_root / "js" / "physics_widen.js").read_text(encoding="utf-8")
+    labels_block = widen_js.split("const WIDEN_SKIP_REASON_LABELS = {", 1)[1].split("};", 1)[0]
+    for api_name in (
+        "pcb_PrimitiveLine",
+        "pcb_PrimitiveArc",
+        "pcb_PrimitiveVia",
+        "pcb_PrimitiveFill",
+        "pcb_MathPolygon",
+    ):
+        assert api_name not in labels_block, (
+            f"Raw host API {api_name!r} in WIDEN_SKIP_REASON_LABELS"
+        )
+
+    manifest_js = (src_root / "js" / "manifest_rules_views.js").read_text(encoding="utf-8")
+    assert "新CI 调用名称" not in manifest_js
+    assert "CI 调用名称无效" not in manifest_js
+    assert "请输入新的检查方案名称" in manifest_js
+
+    signoff_js = (src_root / "js" / "ws_signoff.js").read_text(encoding="utf-8")
+    short_titles_block = signoff_js.split("const STAGE_SHORT_TITLES = {", 1)[1].split("};", 1)[0]
+    for prefix in ("'S0 ", "'S1 ", "'S2 ", "'S3 ", "'S4 ", "'S5 ", "'S6 "):
+        assert prefix not in short_titles_block, (
+            f"Raw stage prefix {prefix!r} in STAGE_SHORT_TITLES"
+        )
+    assert "'工程文件格式异常'" in signoff_js
+    assert "'自定义检查规则'" in signoff_js
+

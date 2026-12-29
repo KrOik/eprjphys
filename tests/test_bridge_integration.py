@@ -1176,7 +1176,7 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         assert "text/html" in hdrs_html.get("content-type", "")
         assert "attachment" in hdrs_html.get("content-disposition", "")
         html_str = body_html.decode("utf-8")
-        assert "Before vs After Patch Comparison" in html_str
+        assert "优化前后对比" in html_str
         assert "http://" not in html_str and "https://" not in html_str
 
         st_rjson, _, body_rjson = _http(

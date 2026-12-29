@@ -4,23 +4,23 @@
   // state machine (运行签核 -> 定位首个阻断项 -> 导出签核报告), and secondary menu for CI templates.
   (() => {
     const STAGE_LABELS = {
-      'S0:integrity': '完整性校验',
       'S6:netcheck': '原理图到 PCB 网络一致性',
+      'S0:integrity': '完整性校验',
       'S1:bom_netlist': '物料审核',
-      'S2:semantic_diff': '语义 Diff',
+      'S2:semantic_diff': '版图变更对比',
       'S3:physics': '物理签核',
       'S4:constraints': '项目规则校验',
       'S5:native_drc': '原生 DRC',
     };
 
     const STAGE_SHORT_TITLES = {
-      'S0:integrity': 'S0 完整性',
-      'S6:netcheck': '原理图到 PCB 网络一致性',
-      'S1:bom_netlist': 'S1 BOM/网表',
-      'S2:semantic_diff': 'S2 语义 Diff',
-      'S3:physics': 'S3 物理签核',
-      'S4:constraints': 'S4 项目规则校验',
-      'S5:native_drc': 'S5 原生 DRC',
+      'S6:netcheck': '网络一致性',
+      'S0:integrity': '完整性校验',
+      'S1:bom_netlist': '物料审核',
+      'S2:semantic_diff': '版图变更对比',
+      'S3:physics': '物理签核',
+      'S4:constraints': '项目规则校验',
+      'S5:native_drc': '原生 DRC',
     };
 
     function getDynamicTargetOptions() {
@@ -62,9 +62,9 @@
       if (rawName && rawName !== PLACEHOLDER_RULE_NAME) return rawName;
       if (rule && rule.name && rule.name !== PLACEHOLDER_RULE_NAME) return rule.name;
       if (rid) {
-        if (S0_RULE_LABELS[rid]) return S0_RULE_LABELS[rid] + ' (' + rid + ')';
-        if (rid.startsWith('FORMAT_')) return '格式审计 · ' + rid;
-        return rid;
+        if (S0_RULE_LABELS[rid]) return S0_RULE_LABELS[rid];
+        if (rid.startsWith('FORMAT_')) return '工程文件格式异常';
+        return '自定义检查规则';
       }
       return PLACEHOLDER_RULE_NAME;
     }
@@ -913,13 +913,14 @@
         stageIsReady(s) && (s.executed !== undefined ? Boolean(s.executed) : String(s.status || '').toLowerCase() !== 'skipped')
       ).length;
 
-      const cardsHtml = stages.map((st) => {
+      const cardsHtml = stages.map((st, idx) => {
         const sid = String(st.id || st.stage_id || st.name || '');
         const executed = st.executed !== undefined ? Boolean(st.executed) : String(st.status || '').toLowerCase() !== 'skipped';
         const rawStatus = String(st.status || (executed ? 'pass' : 'skipped')).toLowerCase();
         const fCnt = groups.activeByStage.get(sid) || 0;
+        const stepLabel = '步骤 ' + (idx + 1);
         const cardData = {
-          id: stageShortCode(sid),
+          id: stepLabel,
           stage_id: sid,
           label_zh: stageCardName(st),
           required: st.required !== undefined ? Boolean(st.required) : true,
@@ -948,10 +949,10 @@
         if (statusCls) {
           cardHtml = cardHtml.replace('class="eds-stage-card', 'class="eds-stage-card' + statusCls);
         }
-        // Keep short code in the top-left label while preserving full stage id on data-stage-id
+        // Keep sequential step label in the top-left badge while preserving full stage id on data-stage-id
         cardHtml = cardHtml.replace(
           '<span class="eds-stage-id">' + escapeHtml(sid) + '</span>',
-          '<span class="eds-stage-id">' + escapeHtml(stageShortCode(sid)) + '</span>'
+          '<span class="eds-stage-id">' + escapeHtml(stepLabel) + '</span>'
         );
         return cardHtml;
       }).join('');
@@ -1084,7 +1085,7 @@
       ].filter(Boolean).join(' · ');
       const link = getFindingDeepLink(f);
 
-      return '<div class="so-finding-row ' + rowCls + (isSelected ? ' selected' : '') + '" data-fid="' + escapeHtml(f._fid) + '" tabindex="0" role="button">' +
+      return '<div class="so-finding-row ' + rowCls + (isSelected ? ' selected' : '') + '" data-fid="' + escapeHtml(f._fid) + '" data-rule-id="' + escapeHtml(findingCode(f)) + '" tabindex="0" role="button">' +
         '<div class="so-finding-head">' +
           '<div class="so-finding-title">' +
             EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
@@ -1121,7 +1122,7 @@
           const cnt = groups.activeByStage.get(sid) || 0;
           if (cnt === 0 && ui.stageFilter !== sid) return '';
           return '<button type="button" class="so-filter-pill' + (ui.stageFilter === sid ? ' active' : '') + '" data-stage-filter="' + escapeHtml(sid) + '">' +
-            escapeHtml(stageShortCode(sid)) + '（' + cnt + '）</button>';
+            escapeHtml(stageDisplayName(sid)) + '（' + cnt + '）</button>';
         }).join('') +
       '</div>';
 
@@ -1289,7 +1290,7 @@
       const nodesHtml = steps.map((step, idx) =>
         '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
           '<div class="so-flow-node-top">' +
-            '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
+            '<span class="so-flow-code">步骤 ' + (idx + 1) + '</span>' +
             '<span class="so-flow-opt">' + (step.optional ? '可选' : '必选') + '</span>' +
           '</div>' +
           '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
