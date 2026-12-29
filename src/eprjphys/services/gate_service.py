@@ -377,8 +377,8 @@ def run_gate_collision(
 
     def _export_with_cli(project_path: Path) -> Path:
         out_dir = (
-            project_path.parent if project_path.is_file() else project_path
-        ) / ".tmp" / "audit3d"
+            (project_path.parent if project_path.is_file() else project_path) / ".tmp" / "audit3d"
+        )
         out_file = out_dir / "board.obj"
         client = LcedaCliClient()
         res = client.export_3d_component_obj(project_path, None, out_file)

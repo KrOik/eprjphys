@@ -652,9 +652,10 @@ def _pad_on_layer(pad: Pad, layer: str) -> bool:
 def _pad_geom(pad: Pad, layer: str | None = None) -> Any:
     if pad.copper_polygons:
         parts: list[Any] = []
-        layered = layer is not None and len({
-            getattr(p, "layer", pad.layer) for p in pad.copper_polygons
-        }) > 1
+        layered = (
+            layer is not None
+            and len({getattr(p, "layer", pad.layer) for p in pad.copper_polygons}) > 1
+        )
         for item in pad.copper_polygons:
             if layered and not _layers_match(
                 getattr(item, "layer", pad.layer), layer, wildcard_all=True
@@ -1554,9 +1555,7 @@ def _detect_non_arc_meanders_on_chain(
                 continue
             if any(logical[k][2] for k in range(i + 1, j)):
                 continue
-            bridge_corners = [
-                k for k in range(i + 1, j + 1) if turns[k][3] and turns[k][1] >= 30.0
-            ]
+            bridge_corners = [k for k in range(i + 1, j + 1) if turns[k][3] and turns[k][1] >= 30.0]
             if not bridge_corners:
                 continue
             if all(_segment_in_pad_fanout(s, net_pads, pad_exempt_mm) for s in segs_i) and all(
@@ -2340,7 +2339,9 @@ def _check_xtal_proximity(
         src_desc = (
             f"网络 {src_net} 的焊盘 {src_pin}"
             if src_pin
-            else f"网络 {src_net}" if src_net else f"器件 {src_ref}"
+            else f"网络 {src_net}"
+            if src_net
+            else f"器件 {src_ref}"
         )
         best[key] = DiffGeometryFinding(
             rule_id=SI_XTAL_PROXIMITY,
@@ -2390,7 +2391,14 @@ def _check_xtal_proximity(
         for s_idx in src_tree.query(v_geom, predicate="dwithin", distance=xtal_clearance_mm):
             src_label, src_ref, src_net, src_pin, src_geom = sources[int(s_idx)]
             _record_victim(
-                src_label, src_ref, src_net, src_geom, t.net, t.layer, v_geom, "走线",
+                src_label,
+                src_ref,
+                src_net,
+                src_geom,
+                t.net,
+                t.layer,
+                v_geom,
+                "走线",
                 src_pin=src_pin,
             )
 
@@ -4686,11 +4694,13 @@ def _check_same_net_redundant_loop(
             _pad_geoms: list[Any] = pad_geoms,
             _net_pads: list[Pad] = net_pads,
             _net_vias: list[Via] = net_vias,
-            _pads=pad_index, _vias=via_index, _radius=via_radius,
+            _pads=pad_index,
+            _vias=via_index,
+            _radius=via_radius,
         ) -> tuple[str, float, float]:
             p_obj = Point(pt)
             # Preserve the original first-match order, even for coincident lands.
-            for idx_p in (sorted(_pads.query(p_obj)) if _pads else range(len(_pad_geoms))):
+            for idx_p in sorted(_pads.query(p_obj)) if _pads else range(len(_pad_geoms)):
                 if _pad_geoms[idx_p].covers(p_obj):
                     return (
                         f"pad_{idx_p}",
@@ -4699,7 +4709,8 @@ def _check_same_net_redundant_loop(
                     )
             for idx_v in (
                 sorted(_vias.query(p_obj, predicate="dwithin", distance=_radius + 1e-12))
-                if _vias else range(len(_net_vias))
+                if _vias
+                else range(len(_net_vias))
             ):
                 v = _net_vias[idx_v]
                 if (
@@ -5205,9 +5216,7 @@ def evaluate_diff_geometry_rules(
         if pairs is not None
         else _detect_all_diff_pairs(board)
     )
-    effective_meander_ratio = (
-        3.0 if meander_spacing_ratio is None else float(meander_spacing_ratio)
-    )
+    effective_meander_ratio = 3.0 if meander_spacing_ratio is None else float(meander_spacing_ratio)
     fast_nets = _fast_and_paired_nets(board, resolved_pairs)
     layer_geom: dict[str, LayerTransmissionGeometry] = {}
 
@@ -5215,9 +5224,7 @@ def evaluate_diff_geometry_rules(
     xtal_comps: tuple[str, ...] = ()
     xtal_nets: tuple[str, ...] = ()
     esd_pairs = (
-        tuple(detect_flow_through_esd_pairs(board))
-        if SI_ESD_BYPASS_TRACE in active_rules
-        else ()
+        tuple(detect_flow_through_esd_pairs(board)) if SI_ESD_BYPASS_TRACE in active_rules else ()
     )
 
     if SI_DIFF_WIDTH_UNIFORMITY in active_rules:

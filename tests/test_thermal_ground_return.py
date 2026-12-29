@@ -25,7 +25,12 @@ def thermal_bridge(tmp_path, monkeypatch):
     [("+5V", 5, "USB1", "LDO1", 0.3), ("3V3", 3.3, "LDO1", "U1", 0.004)],
 )
 def test_demo_return_copper_heats_at_default_and_finer_spacing(
-    thermal_bridge, net, voltage, source, load, amps,
+    thermal_bridge,
+    net,
+    voltage,
+    source,
+    load,
+    amps,
 ):
     _, url = thermal_bridge
     status, inspected = _post_json(url + "/api/v1/inspect", {"sample": "builtin"})
@@ -91,8 +96,15 @@ def test_subcell_ground_gap_rejects_a_load_with_no_return(thermal_bridge, loads)
 
     endpoint = url + "/api/v1/board/thermal"
     request = dict(
-        board_token="open", stage="temperature", devices=[], dx_mm=0.5, joule=True,
-        current_a=0.3, net="3V3", source_refs=["J1"], sink_refs=loads,
+        board_token="open",
+        stage="temperature",
+        devices=[],
+        dx_mm=0.5,
+        joule=True,
+        current_a=0.3,
+        net="3V3",
+        source_refs=["J1"],
+        sink_refs=loads,
     )
     status, supply_only = _post_json(endpoint, dict(request, include_loop_gnd=False))
     assert status == 200, supply_only

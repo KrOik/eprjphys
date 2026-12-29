@@ -229,7 +229,8 @@ def prepare_execution(
                 (f for f in out.get("rule_check_findings") or () if f.get("blocking")), {}
             )
             out["blocked_reason"] = finding.get("rule_id") or (
-                "Route rule check failed." if not out.get("rule_check_passed")
+                "Route rule check failed."
+                if not out.get("rule_check_passed")
                 else "No complete executable route."
             )
         out["rule_check_passed"] = False

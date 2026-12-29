@@ -197,9 +197,7 @@ def test_conditional_etag_304_skips_full_pack_download(tmp_path: Path):
     seen_etags: list[str | None] = []
     pack_downloads = [0]
 
-    def cond_fetch(
-        url: str, _t: float, _m: int, if_none_match: str | None
-    ) -> HttpFetchResult:
+    def cond_fetch(url: str, _t: float, _m: int, if_none_match: str | None) -> HttpFetchResult:
         if "manifest" in url:
             seen_etags.append(if_none_match)
             if if_none_match == '"rev-2026.08.1"':

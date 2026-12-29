@@ -493,6 +493,7 @@ const html = require('./tests/physics_browser_fixture.cjs')({ trackLocate: true 
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
 
+
 def test_envelope_branch_canvas_focus():
     _run_browser_probe(r"""
 const assert = require('node:assert/strict');

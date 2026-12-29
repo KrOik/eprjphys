@@ -396,9 +396,7 @@ def audit_layout(
                     for fn, codes in _CHECK_RULE_CODES.items()
                     if any(
                         (
-                            active_limits[c]
-                            if effective_limits is not None
-                            else LAYOUT_LIMITS[c]
+                            active_limits[c] if effective_limits is not None else LAYOUT_LIMITS[c]
                         ).enabled
                         for c in codes
                     )

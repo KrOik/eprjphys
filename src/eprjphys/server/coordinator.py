@@ -334,9 +334,7 @@ class RequestCoordinator:
             return False, None
         return True, entry.value
 
-    def _cache_put_snapshot_locked(
-        self, key: str, snapshot: Any, ttl_ms: int, now: float
-    ) -> None:
+    def _cache_put_snapshot_locked(self, key: str, snapshot: Any, ttl_ms: int, now: float) -> None:
         if ttl_ms <= 0:
             return
         self._sweep_expired_locked(now)

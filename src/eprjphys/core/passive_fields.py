@@ -249,8 +249,10 @@ def reactive(text, *, inductor=False):
         if prefix == "r":
             prefix = "u" if inductor else "p"
         v = float((m[1] or "0") + ("." + m[3] if m[3] else "")) * _scale(prefix)
-    if v is None and inductor and (
-        m := re.fullmatch(r"(\d+)[Rr](\d+)(?:[FfGgJjKkMm]|\s*u[Hh])?", s)
+    if (
+        v is None
+        and inductor
+        and (m := re.fullmatch(r"(\d+)[Rr](\d+)(?:[FfGgJjKkMm]|\s*u[Hh])?", s))
     ):
         v = float(m[1] + "." + m[2]) * 1e-6
     if not inductor and v is None and (m := re.fullmatch(r"(\d\d)([0-8])[FfGgJjKkMmZz]?", s)):
@@ -366,9 +368,7 @@ def _bulk_package_from_text(text: str) -> str | None:
         if 3.5 <= diam <= 18.0 and 3.5 <= height <= 25.0:
             return _snap_can_diameter(diam, smd=True)
     # Molded tantalum LxW footprint dimensions (e.g. CAP-SMD_L3.5-W2.8-FD -> CASE-B)
-    if m := re.search(
-        r"(?<![0-9.])L(\d+(?:\.\d+)?)\s*[-x×*]\s*W(\d+(?:\.\d+)?)(?![\d.])", s, re.I
-    ):
+    if m := re.search(r"(?<![0-9.])L(\d+(?:\.\d+)?)\s*[-x×*]\s*W(\d+(?:\.\d+)?)(?![\d.])", s, re.I):
         pair = (f"{float(m[1]):.1f}", f"{float(m[2]):.1f}")
         if pair in _MOLDED_TANT_DIM_MAP:
             return _MOLDED_TANT_DIM_MAP[pair]
@@ -773,10 +773,7 @@ class CapFields:
                 kind = "TANTALUM"
             elif self.package.startswith("POLYMER-"):
                 kind = "POLYMER"
-            elif (
-                self.package.startswith(("SMD-D", "RADIAL"))
-                or self.package == "CAP-TH"
-            ):
+            elif self.package.startswith(("SMD-D", "RADIAL")) or self.package == "CAP-TH":
                 kind = "AL_ELEC"
             elif self.package == "unknown" or self.nominal > 100e-6:
                 # Do not mislabel an unidentified bulk capacitor as a ceramic.
@@ -922,9 +919,7 @@ def capacitor_fields(comp: Component) -> CapFields:
     )
 
     title_text = get("title", "name")
-    product_no_tol = re.sub(
-        r"(?:±|\+/-)\s*\d+(?:\.\d+)?\s*[pnuµμ]?F\b", " ", product, flags=re.I
-    )
+    product_no_tol = re.sub(r"(?:±|\+/-)\s*\d+(?:\.\d+)?\s*[pnuµμ]?F\b", " ", product, flags=re.I)
     nominal = reactive(primary) or reactive(product_no_tol)
     if not nominal and primary:
         for tok in re.split(r"[\s_,/]+", primary):
@@ -1236,21 +1231,18 @@ def inductor_fields(comp: Component) -> InductorSpec | None:
     """Resolve power inductor parameters from ``component_catalog`` or MPN/value/attributes."""
     attrs, mpn, desc = _component_attr_lookup(comp)
     text = " ".join(p for p in (comp.value, mpn, desc, comp.part_class) if p)
-    pkg = (
-        _size(
-            " ".join(
-                p
-                for p in (
-                    attrs.get("package", ""),
-                    attrs.get("封装", ""),
-                    comp.footprint_name,
-                    comp.footprint,
-                )
-                if p
+    pkg = _size(
+        " ".join(
+            p
+            for p in (
+                attrs.get("package", ""),
+                attrs.get("封装", ""),
+                comp.footprint_name,
+                comp.footprint,
             )
+            if p
         )
-        or (comp.footprint_name or comp.footprint or "unknown")
-    )
+    ) or (comp.footprint_name or comp.footprint or "unknown")
     dcr_raw = attrs.get("dcr", "") or attrs.get("dcrohm", "") or attrs.get("直流电阻", "")
     dcr_attr = resistance(dcr_raw, milli_m=True)
     val_h = reactive(comp.value, inductor=True) or reactive(desc, inductor=True)

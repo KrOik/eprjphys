@@ -502,4 +502,3 @@ const thermalApi = vm.runInContext('ThermalStudy', thCtx);
         timeout=20,
     )
     assert result.returncode == 0 and "preserve-ok" in result.stdout, result.stderr
-

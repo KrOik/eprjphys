@@ -17,8 +17,12 @@ def test_exhausted_projection_releases_inactive_factors(monkeypatch):
     # A capacitive island needs multiple expansion points. Force misses
     # without tying the test to a particular solver's roundoff.
     pattern = ReturnPattern(
-        4, np.array([0, 2, 1]), np.array([1, 3, 2]),
-        np.array([True, False, False, False]), 2, [True],
+        4,
+        np.array([0, 2, 1]),
+        np.array([1, 3, 2]),
+        np.array([True, False, False, False]),
+        2,
+        [True],
     )
     sweep = KrylovSweep(pattern)
     monkeypatch.setattr(sweep, "_extend", lambda _: False)

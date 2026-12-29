@@ -956,5 +956,3 @@ def test_kicad_graceful_degradation_diagnostics_and_sexpr_error_location(tmp_pat
     bom_path.write_bytes(b"\xef\xbb\xbf" + noisy_pcb.encode("utf-8"))
     bom_board = load_kicad_board(bom_path)
     assert len(bom_board.traces_on_net("VDD")) == 1
-
-

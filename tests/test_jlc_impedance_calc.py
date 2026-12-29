@@ -56,9 +56,7 @@ def test_etch_trapezoid_widths_by_copper_weight() -> None:
 # ---------------------------------------------------------------------------
 def test_coated_microstrip_soldermask_effect_and_limits() -> None:
     z_bare, eps_bare = microstrip_z0_ohm(0.30, 0.2104, T_1OZ, 4.4)
-    z_coated, eps_coated = coated_microstrip_z0_ohm(
-        0.30, 0.2104, T_1OZ, 4.4, etch_factor=None
-    )
+    z_coated, eps_coated = coated_microstrip_z0_ohm(0.30, 0.2104, T_1OZ, 4.4, etch_factor=None)
     # Solder mask (Er=3.8) replaces air above the trace -> higher eps_eff, lower Z0 (1-5 ohm).
     assert eps_coated > eps_bare
     assert 1.0 < (z_bare - z_coated) < 5.0
@@ -142,9 +140,7 @@ def test_surface_cpwg_monotonic_and_microstrip_limit(include_soldermask: bool) -
 
     prev_z = 0.0
     for g in (0.10, 0.15, 0.20, 0.30, 0.50, 1.0, 3.0):
-        z_cpwg, eps_cpwg = cpwg_z0_ohm(
-            w, g, h, t, er, include_soldermask=include_soldermask
-        )
+        z_cpwg, eps_cpwg = cpwg_z0_ohm(w, g, h, t, er, include_soldermask=include_soldermask)
         assert z_cpwg > prev_z
         assert z_cpwg < z_ms
         assert eps_cpwg > 1.0
@@ -220,9 +216,7 @@ def test_cpwg_diff_impedance_bounds_and_limit() -> None:
     )
     prev_zd = 0.0
     for g in (0.12, 0.20, 0.40, 1.0, 10.0):
-        z_even, z_odd, z_diff, _ = cpwg_diff_impedance(
-            w, s, g, h, t, er, include_soldermask=True
-        )
+        z_even, z_odd, z_diff, _ = cpwg_diff_impedance(w, s, g, h, t, er, include_soldermask=True)
         assert z_odd < z_even
         assert z_diff == pytest.approx(2.0 * z_odd)
         assert z_diff > prev_zd

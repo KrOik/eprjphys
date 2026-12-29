@@ -731,7 +731,9 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
         geoms = np.asarray([copper[i].geom for i in ids], dtype=object)
         tree = STRtree(geoms)
         for first in checked(range(0, len(ids), 512)):
-            rows, cols = tree.query(geoms[first:first+512], predicate="dwithin", distance=margin)
+            rows, cols = tree.query(
+                geoms[first : first + 512], predicate="dwithin", distance=margin
+            )
             rows += first
             mask = rows < cols
             rows, cols = rows[mask], cols[mask]
@@ -1027,7 +1029,9 @@ def _check_d004(
         geoms = np.asarray([item.geom for item in items], dtype=object)
         tree = STRtree(geoms)
         for first in checked(range(0, n_items, 512)):
-            rows, cols = tree.query(geoms[first:first+512], predicate="dwithin", distance=_TOUCH_MM)
+            rows, cols = tree.query(
+                geoms[first : first + 512], predicate="dwithin", distance=_TOUCH_MM
+            )
             rows += first
             mask = rows < cols
             for i, j in zip(rows[mask].tolist(), cols[mask].tolist(), strict=True):
@@ -1816,12 +1820,15 @@ def run_copper_dfm(
     traces = board.traces
     trace_geoms = []
     for first in checked(range(0, len(traces), 1024)):
-        batch = traces[first:first + 1024]
+        batch = traces[first : first + 1024]
         lines = shp.linestrings([(t.start_mm, t.end_mm) for t in batch])
         trace_geoms.extend(shp.buffer(lines, [t.width_mm / 2 for t in batch], quad_segs=8))
     for ti, trace in enumerate(checked(traces), 1):
-        geom = (trace_geoms[ti-1] if trace.width_mm > 0 and trace.start_mm != trace.end_mm
-                else trace_polygon(trace))
+        geom = (
+            trace_geoms[ti - 1]
+            if trace.width_mm > 0 and trace.start_mm != trace.end_mm
+            else trace_polygon(trace)
+        )
         if geom is not None:
             layer = canonical_layer(trace.layer)
             copper.append(

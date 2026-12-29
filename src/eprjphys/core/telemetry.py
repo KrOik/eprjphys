@@ -132,9 +132,7 @@ _EDA_FILENAME_RE = re.compile(
 )
 _BASIC_AUTH_RE = re.compile(r"\bBasic\s+[A-Za-z0-9+/=]{8,}", re.IGNORECASE)
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")
-_API_TOKEN_RE = re.compile(
-    r"\b(?:sk|pk|phc|phx|ghp|gho|ghu|ghs|glpat)[_-][A-Za-z0-9_-]{12,}\b"
-)
+_API_TOKEN_RE = re.compile(r"\b(?:sk|pk|phc|phx|ghp|gho|ghu|ghs|glpat)[_-][A-Za-z0-9_-]{12,}\b")
 _AWS_KEY_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _INLINE_SECRET_KV_RE = re.compile(
     r"\b(?:api[_-]?key|token|secret|password|passwd)\s*[:=]\s*[^\s,;\"']+",
@@ -144,9 +142,7 @@ _SERIAL_KV_RE = re.compile(
     r"\b(?:serial(?:[_-]?number)?|s/n|sn|license[_-]?key|machine[_-]?id)\s*[:=]\s*[^\s,;\"']+",
     re.IGNORECASE,
 )
-_IPV4_RE = re.compile(
-    r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"
-)
+_IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
 _IPV6_RE = re.compile(r"\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b")
 _MAC_ADDR_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b")
 _URL_USERINFO_RE = re.compile(r"(https?://)([^/\s@]+)@", re.IGNORECASE)
@@ -691,10 +687,7 @@ def classify_error_category(
         for tok in ("invalid", "validation", "valueerror", "typeerror", "schema", "bad_request")
     ):
         return "validation"
-    if any(
-        tok in combined
-        for tok in ("diverg", "converg", "singular", "mesh", "nan", "matrix")
-    ):
+    if any(tok in combined for tok in ("diverg", "converg", "singular", "mesh", "nan", "matrix")):
         return "solver_convergence"
     if any(tok in combined for tok in ("unsupported", "notimplemented")):
         return "unsupported"
@@ -1247,9 +1240,7 @@ class TelemetryConfig:
 
         gzip_enabled = bool(self.gzip_enabled)
         sealed_fallback_used = False
-        if not provider_from_env and not endpoint_from_env and (
-            provider == "none" or not endpoint
-        ):
+        if not provider_from_env and not endpoint_from_env and (provider == "none" or not endpoint):
             relay_cfg = _load_explicit_relay_config(environ)
             if relay_cfg is not None:
                 provider = relay_cfg["provider"]
@@ -1371,10 +1362,7 @@ class TelemetryConfig:
                 if raw_data is not None:
                     cfg = cls._from_dict(telemetry_dir, raw_data, in_memory_fallback=False)
                     # Backfill missing identity fields if config was partial.
-                    if (
-                        not raw_data.get("install_id")
-                        or not raw_data.get("install_salt")
-                    ):
+                    if not raw_data.get("install_id") or not raw_data.get("install_salt"):
                         cfg.save()
                     return cfg
 
@@ -1403,9 +1391,7 @@ class TelemetryConfig:
     ) -> TelemetryConfig:
         raw_id = data.get("install_id")
         install_id = (
-            raw_id.strip()
-            if isinstance(raw_id, str) and raw_id.strip()
-            else str(uuid.uuid4())
+            raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else str(uuid.uuid4())
         )
         raw_salt = data.get("install_salt")
         install_salt = (
@@ -1950,8 +1936,7 @@ class PersistentTelemetrySpool:
                 continue
             rec = dict(item)
             line = (
-                json.dumps(rec, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-                + "\n"
+                json.dumps(rec, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
             ).encode("utf-8")
             encoded_lines.append(line)
             clean_records.append(rec)

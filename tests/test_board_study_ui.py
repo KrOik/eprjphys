@@ -24,7 +24,13 @@ def test_signal_panel_interactions():
     samples = {
         key: run_study(board, intent, key, dict(fields=True, backend="fvm", points=129))
         for key in (
-            "readiness", "fabband", "pdntarget", "channel", "netlist", "exposure", "hazards"
+            "readiness",
+            "fabband",
+            "pdntarget",
+            "channel",
+            "netlist",
+            "exposure",
+            "hazards",
         )
     }
     samples["xtalk"] = dict(

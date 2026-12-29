@@ -296,7 +296,7 @@ def test_fallback_four_classes_and_strict_collision_screening():
             0,
             fab="",
             other=(
-                '(attr exclude_from_pos_files) '
+                "(attr exclude_from_pos_files) "
                 '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste"))'
             ),
         )

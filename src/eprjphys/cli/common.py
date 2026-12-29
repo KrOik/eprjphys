@@ -245,9 +245,7 @@ def add_engine_args(parser: argparse.ArgumentParser, *, live: bool = False) -> N
         default="auto",
         help=f"{auto} Explicit --host or --port requires the daemon.",
     )
-    parser.add_argument(
-        "--host", help=f"Loopback daemon host (default {DEFAULT_DAEMON_HOST})."
-    )
+    parser.add_argument("--host", help=f"Loopback daemon host (default {DEFAULT_DAEMON_HOST}).")
     parser.add_argument(
         "--port", type=int, help=f"Loopback daemon port (default {DEFAULT_DAEMON_PORT})."
     )

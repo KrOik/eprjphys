@@ -55,12 +55,30 @@ def test_datasheet_overrides_and_catalog_corrections():
 
 
 def test_package_mapping_corrections():
-    assert match_package_template("QFN-8_L2.0-W2.0-P0.50-TL-EP1.2", pad_count=9).package_family == "QFN-2x2-EP"
-    assert match_package_template("LFCSP-8_L3.0-W2.0-P0.50-BL-EP1.6", pad_count=9).package_family == "DFN-3x2-EP"
-    assert match_package_template("TSSOP-8_L3.0-W4.4-P0.65-LS6.4-BL", pad_count=8).package_family == "TSSOP-8"
-    assert match_package_template("TSSOP-14_L5.0-W4.4-P0.65-LS6.4-BL", pad_count=14).package_family == "TSSOP-14"
-    assert match_package_template("SOIC-14_L8.7-W3.9-P1.27-LS6.0-BL", pad_count=14).package_family == "SOIC-14"
-    assert match_package_template("SOD-523_L1.2-W0.8-LS1.6-RD", pad_count=2).package_family == "SOD-523"
+    assert (
+        match_package_template("QFN-8_L2.0-W2.0-P0.50-TL-EP1.2", pad_count=9).package_family
+        == "QFN-2x2-EP"
+    )
+    assert (
+        match_package_template("LFCSP-8_L3.0-W2.0-P0.50-BL-EP1.6", pad_count=9).package_family
+        == "DFN-3x2-EP"
+    )
+    assert (
+        match_package_template("TSSOP-8_L3.0-W4.4-P0.65-LS6.4-BL", pad_count=8).package_family
+        == "TSSOP-8"
+    )
+    assert (
+        match_package_template("TSSOP-14_L5.0-W4.4-P0.65-LS6.4-BL", pad_count=14).package_family
+        == "TSSOP-14"
+    )
+    assert (
+        match_package_template("SOIC-14_L8.7-W3.9-P1.27-LS6.0-BL", pad_count=14).package_family
+        == "SOIC-14"
+    )
+    assert (
+        match_package_template("SOD-523_L1.2-W0.8-LS1.6-RD", pad_count=2).package_family
+        == "SOD-523"
+    )
     sma = match_package_template("SMA_L4.3-W2.6-LS5.2-RD", pad_count=2)
     assert sma.package_family == "DO-214AC"
     assert sma.has_exposed_pad is False
@@ -72,15 +90,35 @@ def test_role_classification_and_v3_passive_no_junction():
         stackup=[StackupLayer("Top", 0, "copper", 35e-6)],
         nets={"GND": NetInfo("GND", is_ground=True), "5V": NetInfo("5V")},
         components=[
-            Component("J1", "RJ45-TH_HR911130A", "Top", 5, 5, value="HR911130A", footprint_name="RJ45-TH_HR911130A"),
+            Component(
+                "J1",
+                "RJ45-TH_HR911130A",
+                "Top",
+                5,
+                5,
+                value="HR911130A",
+                footprint_name="RJ45-TH_HR911130A",
+            ),
             Component("H1", "M3_HOLE", "Top", 2, 2, value="M3", footprint_name="M3_HOLE"),
-            Component("TP1", "TESTPOINT_1MM", "Top", 3, 3, value="TP", footprint_name="TESTPOINT_1MM"),
+            Component(
+                "TP1", "TESTPOINT_1MM", "Top", 3, 3, value="TP", footprint_name="TESTPOINT_1MM"
+            ),
             Component("Q1", "SOT-23-3", "Top", 6, 6, value="SS8050", footprint_name="SOT-23-3"),
             Component("D1", "SMA", "Top", 8, 8, value="SS34", footprint_name="SMA"),
             Component("U1", "SOT-23-6", "Top", 10, 10, value="BL9342", footprint_name="SOT-23-6"),
             Component("U2", "SOT-23-6", "Top", 12, 12, value="RY8411", footprint_name="SOT-23-6"),
-            Component("U3", "SOT-23-6", "Top", 14, 14, value="SGM6623YN6G/TR", footprint_name="SOT-23-6"),
-            Component("U4", "QFN-24_L4.0-W4.0-P0.50-TL-EP", "Top", 16, 16, value="", footprint_name="QFN-24_L4.0-W4.0-P0.50-TL-EP"),
+            Component(
+                "U3", "SOT-23-6", "Top", 14, 14, value="SGM6623YN6G/TR", footprint_name="SOT-23-6"
+            ),
+            Component(
+                "U4",
+                "QFN-24_L4.0-W4.0-P0.50-TL-EP",
+                "Top",
+                16,
+                16,
+                value="",
+                footprint_name="QFN-24_L4.0-W4.0-P0.50-TL-EP",
+            ),
         ],
         pads=[
             Pad("D1", "1", "5V", "Top", 7.5, 8, 1.5, 1.5),
@@ -250,7 +288,9 @@ def test_f3_regressions_v5_suffix_bjt_and_power_prior():
     # 1. Family-matched part without exact MPN/suffix must NOT claim suffix_verified_operating
     c_fam = Component("Q1", "DFN-5x6", "Top", 0, 0, value="BSC059N04", footprint_name="DFN-5x6")
     spec = match_component_spec(component=c_fam)
-    resolved = resolve_component_thermal_spec(c_fam.footprint_name, spec_match=spec, component=c_fam)
+    resolved = resolve_component_thermal_spec(
+        c_fam.footprint_name, spec_match=spec, component=c_fam
+    )
     assert resolved is not None
     assert resolved.identity_status != "exact_mpn_verified"
     assert resolved.temp_limit_status != "suffix_verified_operating"

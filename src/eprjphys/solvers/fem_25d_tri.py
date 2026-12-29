@@ -169,9 +169,7 @@ class TriangleBlock:
         for k, spec, mapping in self.sheets:
             alpha = spec.tcr_per_c if spec.tcr_per_c is not None else 0.00393
             g_nodes = (
-                spec.thickness_m
-                / copper_resistivity(20)
-                / (1.0 + alpha * (local[mapping] - 20.0))
+                spec.thickness_m / copper_resistivity(20) / (1.0 + alpha * (local[mapping] - 20.0))
             )
             kc = k.tocoo()
             off = kc.row != kc.col

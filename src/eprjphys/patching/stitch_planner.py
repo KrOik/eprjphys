@@ -270,9 +270,7 @@ class _Placement:
         solid_meta: list[tuple[str, str, str | None, str | None]] = [
             (
                 "pad",
-                f"{p.refdes}.{p.pin}"
-                if (p.refdes and p.pin)
-                else (p.refdes or p.net or "焊盘"),
+                f"{p.refdes}.{p.pin}" if (p.refdes and p.pin) else (p.refdes or p.net or "焊盘"),
                 p.net,
                 p.layer,
             )
@@ -565,11 +563,7 @@ def _diagnose_site_conflict(place: _Placement, net: str, xy: tuple[float, float]
     scene = place.scene
 
     if scene.outline is not None and not scene.outline.covers(disc):
-        edge_dist = (
-            float(scene.outline.boundary.distance(pt))
-            if scene.outline.covers(pt)
-            else 0.0
-        )
+        edge_dist = float(scene.outline.boundary.distance(pt)) if scene.outline.covers(pt) else 0.0
         deficit = max(0.005, req_r - edge_dist)
         return (
             "board_edge_clearance",
@@ -711,9 +705,7 @@ def _diagnose_pour_stitch_block(
         )
 
     order = np.argsort(reach[tuple(eligible_in_reach.T)], kind="stable")
-    probe_rcs = [
-        tuple(eligible_in_reach[idx] + [s.start for s in sl]) for idx in order[:8]
-    ]
+    probe_rcs = [tuple(eligible_in_reach[idx] + [s.start for s in sl]) for idx in order[:8]]
 
     narrow_sliver = False
     best_conflict = None
@@ -756,8 +748,7 @@ def _diagnose_pour_stitch_block(
             spacing_deficit_mm=None,
             reason_zh=f"双层 {net} 重叠铜皮过窄或位于挖空边缘，焊盘环宽不足",
             remedy_zh=(
-                f"建议扩大双层 {net} 铺铜重叠宽度，"
-                f"或减小缝合过孔外径（当前 {min_size[0]:.2f} mm）"
+                f"建议扩大双层 {net} 铺铜重叠宽度，或减小缝合过孔外径（当前 {min_size[0]:.2f} mm）"
             ),
         )
 
@@ -769,8 +760,7 @@ def _diagnose_pour_stitch_block(
         spacing_deficit_mm=None,
         reason_zh=f"{layer_zh}周边 {limit_mm:.1f} mm 内无满足安全间距的合法缝合孔位",
         remedy_zh=(
-            f"建议适当增大缝合间距、减小过孔外径（当前 {min_size[0]:.2f} mm）"
-            "或清理邻近走线净空"
+            f"建议适当增大缝合间距、减小过孔外径（当前 {min_size[0]:.2f} mm）或清理邻近走线净空"
         ),
     )
 
@@ -819,8 +809,7 @@ def _diagnose_pad_fanout_block(place: _Placement, pad, domains: dict, width_mm: 
         spacing_deficit_mm=None,
         reason_zh=f"焊盘 {pad_label} 周围器件/走线密集，扇出短线或过孔净空不足",
         remedy_zh=(
-            f"建议减小扇出过孔外径（当前 {min_size[0]:.2f} mm）或线宽，"
-            "或在 EDA 中微调周边走线"
+            f"建议减小扇出过孔外径（当前 {min_size[0]:.2f} mm）或线宽，或在 EDA 中微调周边走线"
         ),
     )
 
@@ -837,8 +826,7 @@ def _diagnose_outside_ground_block(target) -> dict:
         spacing_deficit_mm=None,
         reason_zh=f"信号孔 {v.net}（{layers_txt}）位于参考地铺铜范围外，无法就近建立回流地孔",
         remedy_zh=(
-            "建议扩展相邻参考层的 GND 铺铜边界以覆盖该换层过孔区域，"
-            "或将信号过孔移入地平面覆盖区"
+            "建议扩展相邻参考层的 GND 铺铜边界以覆盖该换层过孔区域，或将信号过孔移入地平面覆盖区"
         ),
     )
 

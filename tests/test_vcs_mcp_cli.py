@@ -398,7 +398,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "lock",
+                "vcs",
+                "lock",
                 "mini.epro2",
                 "--owner",
                 "alice",
@@ -423,7 +424,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "commit",
+                "vcs",
+                "commit",
                 str(board),
                 "-m",
                 "initial jlc mini board",
@@ -447,7 +449,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "unlock",
+                "vcs",
+                "unlock",
                 "mini.epro2",
                 "--owner",
                 "alice",
@@ -470,9 +473,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
 
     # branch create + switch + list
     assert (
-        cli_main(
-            ["vcs", "branch", "exp/pdn", "--switch", "--repo-root", str(repo_dir), "--json"]
-        )
+        cli_main(["vcs", "branch", "exp/pdn", "--switch", "--repo-root", str(repo_dir), "--json"])
         == 0
     )
     br_sw = json.loads(capsys.readouterr().out)
@@ -486,7 +487,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "tag",
+                "vcs",
+                "tag",
                 "v0.1.0",
                 "--require-checks",
                 "--repo-root",
@@ -502,7 +504,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "tag",
+                "vcs",
+                "tag",
                 "v0.1.0",
                 "--require-checks",
                 "--waiver-reason",
@@ -531,7 +534,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "checkout",
+                "vcs",
+                "checkout",
                 "v0.1.0",
                 "--out",
                 str(restored),
@@ -549,7 +553,13 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     # retrieve refuses to overwrite an existing file without --force
     restored.write_bytes(b"user edits that must not be clobbered")
     retrieve_again = [
-        "vcs", "checkout", "v0.1.0", "--out", str(restored), "--repo-root", str(repo_dir),
+        "vcs",
+        "checkout",
+        "v0.1.0",
+        "--out",
+        str(restored),
+        "--repo-root",
+        str(repo_dir),
         "--json",
     ]
     assert cli_main(retrieve_again) == 1
@@ -568,7 +578,8 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert (
         cli_main(
             [
-                "vcs", "diff",
+                "vcs",
+                "diff",
                 str(board),
                 str(restored),
                 "--repo-root",
@@ -596,9 +607,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert ledger_data["count"] == 0
 
 
-def test_cli_ci_init_and_run_exit_codes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cli_ci_init_and_run_exit_codes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     proj_dir = tmp_path / "ci_proj"
     proj_dir.mkdir()
     base_board = _write_board(proj_dir / "base.kicad_pcb", _KICAD_BASE)
@@ -612,7 +621,8 @@ def test_cli_ci_init_and_run_exit_codes(
     assert (
         cli_main(
             [
-                "ci", "init",
+                "ci",
+                "init",
                 "--board-path",
                 "board.kicad_pcb",
                 "--name",
@@ -639,7 +649,8 @@ def test_cli_ci_init_and_run_exit_codes(
     assert (
         cli_main(
             [
-                "ci", "init",
+                "ci",
+                "init",
                 "--board-path",
                 "board.kicad_pcb",
                 "--provider",
@@ -675,7 +686,8 @@ def test_cli_ci_init_and_run_exit_codes(
 
     rc_pass = cli_main(
         [
-            "ci", "run",
+            "ci",
+            "run",
             "--manifest",
             str(pass_manifest),
             "--target",
@@ -746,7 +758,8 @@ def test_cli_ci_init_and_run_exit_codes(
     # 4. Configuration error (unknown target -> exit code 2)
     rc_err = cli_main(
         [
-            "ci", "run",
+            "ci",
+            "run",
             str(head_board),
             "--manifest",
             str(pass_manifest),
@@ -787,9 +800,7 @@ def test_vcs_service_and_cli_security_and_ref_edge_cases(
     repo_dir = tmp_path / "diff_repo"
     repo_dir.mkdir()
     board = _write_board(repo_dir / "board.kicad_pcb", _KICAD_BASE)
-    vcs_service.run_vcs_commit(
-        board, "v1", repo_root=repo_dir, auto_init=True
-    )
+    vcs_service.run_vcs_commit(board, "v1", repo_root=repo_dir, auto_init=True)
     _write_board(board, _KICAD_HEAD)
 
     cwd_dir = tmp_path / "other_cwd"
@@ -814,9 +825,13 @@ def test_vcs_service_and_cli_security_and_ref_edge_cases(
     assert (
         cli_main(
             [
-                "vcs", "checkout", "HEAD",
-                "--out", str(repo_dir / ".git" / "hooks" / "evil.kicad_pcb"),
-                "--repo-root", str(repo_dir),
+                "vcs",
+                "checkout",
+                "HEAD",
+                "--out",
+                str(repo_dir / ".git" / "hooks" / "evil.kicad_pcb"),
+                "--repo-root",
+                str(repo_dir),
                 "--json",
             ]
         )
@@ -836,4 +851,3 @@ def test_vcs_service_and_cli_security_and_ref_edge_cases(
     )
     sw_payload = json.loads(capsys.readouterr().out)
     assert sw_payload["branch"] == "main"
-

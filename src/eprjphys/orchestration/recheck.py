@@ -168,8 +168,11 @@ def run_recheck(
         )
         if isinstance(before_bundle_or_summary, BoardAnalysisBundle)
         else dict(
-            evaluation_kind="actual_board_recheck", board_modified_on_disk=False,
-            board_changed=None, geometry_changed=None, bom_changed=None,
+            evaluation_kind="actual_board_recheck",
+            board_modified_on_disk=False,
+            board_changed=None,
+            geometry_changed=None,
+            bom_changed=None,
             before_board_fingerprint=before_bundle_or_summary.get("board_fingerprint"),
             after_board_fingerprint=compute_board_revision_fingerprint(
                 after_bundle.source_board or after_bundle.board
@@ -178,14 +181,20 @@ def run_recheck(
         )
     )
     conditions = _trial_conditions(
-        before_bundle_or_summary if isinstance(before_bundle_or_summary, BoardAnalysisBundle)
-        else after_bundle, dx_mm, kind="actual_board_recheck",
+        before_bundle_or_summary
+        if isinstance(before_bundle_or_summary, BoardAnalysisBundle)
+        else after_bundle,
+        dx_mm,
+        kind="actual_board_recheck",
     )
     revision.update(conditions)
     if expected_prediction is not None:
         revision["prediction_vs_actual"] = prediction_vs_actual(
-            expected_prediction, revision, net=after_bundle.target_net,
-            actual_mv=delta_m["max_drop_mv"], baseline_mv=before_m["max_drop_mv"],
+            expected_prediction,
+            revision,
+            net=after_bundle.target_net,
+            actual_mv=delta_m["max_drop_mv"],
+            baseline_mv=before_m["max_drop_mv"],
             conditions=conditions["trial_conditions"],
             after_conditions=_trial_values(after_bundle),
         )

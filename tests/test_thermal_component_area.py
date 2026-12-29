@@ -43,7 +43,13 @@ def test_uniform_block_on_bottom_no_pads_clips_only_once():
     frac, edge = compute_board_outline_and_edge(board, x, y, 1, 1)
     model = CachedThermalModel.from_specs(
         [ThermalLayerSpec("Top", 35e-6, 0), ThermalLayerSpec("Bot", 35e-6, 0)],
-        x, y, 1, 1, heat_sources=sources, board_area_fraction=frac, edge_perimeter_m=edge,
+        x,
+        y,
+        1,
+        1,
+        heat_sources=sources,
+        board_area_fraction=frac,
+        edge_perimeter_m=edge,
     )
     # First column is already clipped by x = 0.25 mm. Masking twice would
     # change its 0.75 share to 0.5625 and violate uniform flux density.
@@ -84,10 +90,22 @@ def test_footprint_via_is_not_a_solder_filled_lead(also_via):
 def test_unplated_hole_and_rim_conserve_material_and_outline(pitch):
     board = _board()
     hole = ((3, 2), (4, 2), (4, 3), (3, 3))
-    board.pads.append(Pad(
-        "M1", "", "", "Multi", 3.5, 2.5, 0, 0,
-        drill_mm=1, plated=False, drill_outline_mm=hole, is_footprint_via=True,
-    ))
+    board.pads.append(
+        Pad(
+            "M1",
+            "",
+            "",
+            "Multi",
+            3.5,
+            2.5,
+            0,
+            0,
+            drill_mm=1,
+            plated=False,
+            drill_outline_mm=hole,
+            is_footprint_via=True,
+        )
+    )
     x = np.arange(pitch / 2, 8, pitch)
     y = np.arange(pitch / 2, 6, pitch)
     for already_in_outline in (False, True):
@@ -106,17 +124,24 @@ def test_isothermal_plate_matches_exact_radiation_and_convection(emissivity):
     ambient, rise, h = 35, 20, 8
     area = 20e-6
     conv = h * area * rise
-    rad = emissivity * 5.670374419e-8 * area * ((328.15 ** 4) - (308.15 ** 4))
+    rad = emissivity * 5.670374419e-8 * area * ((328.15**4) - (308.15**4))
     layers = [ThermalLayerSpec(name, 35e-6, 1.0) for name in ("T", "B")]
     sources = [
         HeatSourceSpec(layer.name, layer.name, (2.5, 2, 5, 4), conv + rad) for layer in layers
     ]
     model = CachedThermalModel.from_specs(
-        layers, np.arange(5) + 0.5, np.arange(4) + 0.5, 1, 1,
-        heat_sources=sources, ambient_temp_c=ambient,
+        layers,
+        np.arange(5) + 0.5,
+        np.arange(4) + 0.5,
+        1,
+        1,
+        heat_sources=sources,
+        ambient_temp_c=ambient,
         materials=ThermalMaterialProps(
-            h_conv_top_w_per_m2k=h, h_conv_bottom_w_per_m2k=h,
-            emissivity=emissivity, include_radiation=bool(emissivity),
+            h_conv_top_w_per_m2k=h,
+            h_conv_bottom_w_per_m2k=h,
+            emissivity=emissivity,
+            include_radiation=bool(emissivity),
         ),
     )
     result = model.solve_with_joule(rad_tol_c=1e-8, rad_max_iter=30)
@@ -130,12 +155,19 @@ def test_isothermal_plate_matches_exact_radiation_and_convection(emissivity):
 def test_template_does_not_enable_junction_or_heatsink():
     board = _board()
     dev = dict(
-        refdes="U1", dissipation_w=0.05, package_family="LQFP-48", footprint_size_mm=[2, 2],
-        theta_jb_c_per_w=26, theta_jc_c_per_w=15,
+        refdes="U1",
+        dissipation_w=0.05,
+        package_family="LQFP-48",
+        footprint_size_mm=[2, 2],
+        theta_jb_c_per_w=26,
+        theta_jc_c_per_w=15,
         thermal_model_source="theta_jb, theta_jc_top: package template LQFP-48",
-        use_package_model=True, power_source="assumed_scenario", power_basis="fixture",
+        use_package_model=True,
+        power_source="assumed_scenario",
+        power_basis="fixture",
     )
     grid = BoardDiscretization(board, 0.5)
+
     def run(d):
         return thermal_trial(board, dict(devices=[d], ambient_temp_c=35), lambda _: grid)
 
@@ -158,9 +190,13 @@ def test_template_does_not_enable_junction_or_heatsink():
 
 def test_unselected_estimates_do_not_become_heat_sources():
     board = _board()
-    intent = PowerIntent(devices=[
-        DevicePowerIntent("U1", 0.5, power_source="assumed_scenario", estimated_dissipation_w=0.5)
-    ])
+    intent = PowerIntent(
+        devices=[
+            DevicePowerIntent(
+                "U1", 0.5, power_source="assumed_scenario", estimated_dissipation_w=0.5
+            )
+        ]
+    )
     assert extract_device_heat_sources_from_board(board, intent=intent) == []
     sources = extract_device_heat_sources_from_board(
         board, intent=intent, device_powers={"U1": 0.1}
@@ -187,8 +223,11 @@ def test_placement_rotates_block_without_spreading_over_empty_corners():
 def test_catalog_2r_requires_two_verified_legs_and_a_request():
     dev = DevicePowerIntent("U1", 0.1, footprint_size_mm=(2, 2))
     meta = dict(
-        theta_jb=22, theta_jc=8, theta_jb_source="datasheet_catalog",
-        theta_jc_source="datasheet_catalog", role="ic",
+        theta_jb=22,
+        theta_jc=8,
+        theta_jb_source="datasheet_catalog",
+        theta_jc_source="datasheet_catalog",
+        role="ic",
     )
     board = _board()
 
@@ -229,9 +268,12 @@ def test_fast_foil_subdivision_preserves_the_exact_face_graph():
     cut = shapely.box(2.1, 8.2, 67.2, 8.63)
     traces = [shapely.box(2.2, 8.29, 67.1, 8.48), shapely.box(1.9, 1.8, 66.1, 1.93)]
     drills = shapely.buffer(shapely.points([(i + 0.5, 22) for i in range(3, 65, 3)]), 0.44)
-    copper = shapely.union_all([
-        plane.difference(cut).difference(shapely.union_all(drills)), *traces,
-    ])
+    copper = shapely.union_all(
+        [
+            plane.difference(cut).difference(shapely.union_all(drills)),
+            *traces,
+        ]
+    )
 
     def graph(rows):
         x = np.arange(70) + 0.5

@@ -294,8 +294,12 @@ def test_editor_build_and_active_layer_change_after_restoring_older_export():
 
     def upload(raw, source, tx=None):
         return bridge._sync_managed_workspace(
-            raw, "PCB.epro2", project_uuid="p", document_uuid="pcb_mini2",
-            editor_text=source, restore_transaction_id=tx,
+            raw,
+            "PCB.epro2",
+            project_uuid="p",
+            document_uuid="pcb_mini2",
+            editor_text=source,
+            restore_transaction_id=tx,
         )
 
     ws = upload(target, src)
@@ -303,11 +307,19 @@ def test_editor_build_and_active_layer_change_after_restoring_older_export():
     board = Path(ws["board_path"])
     head = repo.get_commit()
     # Pending transaction created by a build which treated the two exports as different.
-    fence_path(repo).write_text(json.dumps(dict(
-        board=board.name, transaction_id="restore",
-        from_sha=hashlib.sha256(current).hexdigest(), to_sha=head["source_sha256"],
-        from_editor_blob=repo.put_blob(live.encode()), to_editor_blob=head["editor_source_blob"],
-    )), encoding="utf8")
+    fence_path(repo).write_text(
+        json.dumps(
+            dict(
+                board=board.name,
+                transaction_id="restore",
+                from_sha=hashlib.sha256(current).hexdigest(),
+                to_sha=head["source_sha256"],
+                from_editor_blob=repo.put_blob(live.encode()),
+                to_editor_blob=head["editor_source_blob"],
+            )
+        ),
+        encoding="utf8",
+    )
     assert upload(current, live).get("workspace_error")
     assert upload(current, live, "wrong").get("workspace_error")
     assert upload(current, live.replace('"type":"LINE"', '"type":"VIA"', 1), "restore").get(
@@ -338,13 +350,14 @@ def test_native_export_matches_pinned_rules_and_rebuilt_copper():
 
     header = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-1"}|'
     rule = '{"type":"RULE_SELECTOR","id":"r1"}||{"ruleKeyValue":{"SAFE":"clearance1"}}|'
-    copper = ('{"type":"POURED","id":"c1"}||{"pourFill":['
-              '{"path":[[1,2,3]],"id":"1234567812345678"}]}')
-    rebuilt = copper.replace('1234567812345678', '0123456789abcdef').replace(
-        '[1,2,3]', '[1,2.0000000001,3]'
+    copper = (
+        '{"type":"POURED","id":"c1"}||{"pourFill":[{"path":[[1,2,3]],"id":"1234567812345678"}]}'
+    )
+    rebuilt = copper.replace("1234567812345678", "0123456789abcdef").replace(
+        "[1,2,3]", "[1,2.0000000001,3]"
     )
     original = "\n".join([header, rule, copper])
-    live = "\n".join([header, rebuilt + '|', rule])
+    live = "\n".join([header, rebuilt + "|", rule])
     saved = live + '\n{"type":"RULE_SELECTOR","id":"r2","firstTicket":42}|||'
     assert same_pcb_source(original, live)
     assert not same_pcb_source(original, live.replace("clearance1", "other"))
@@ -379,7 +392,9 @@ def test_rebuilt_pour_dedup_requires_confirmation_and_identical_copper():
     assert fingerprint(region, fill) != target
     assert fingerprint(region, fill, confirmed=True) == target
     for change in (
-        dict(net="VCC"), dict(layer="Top"), dict(holes=[ring]),
+        dict(net="VCC"),
+        dict(layer="Top"),
+        dict(holes=[ring]),
         dict(points=[*ring[:-1], [0, 2.001]]),
     ):
         assert fingerprint(region, fill | change, confirmed=True) != target
@@ -405,18 +420,30 @@ def test_confirmed_copper_rebuild_survives_refresh_without_dirty_snapshot(tmp_pa
     target = extract_pcb_document_source(_make_epro2_bytes(original))
     live = extract_pcb_document_source(_make_epro2_bytes(rebuilt))
     assert not same_pcb_source(target, live)
-    for change in (live.replace("100.001", "101"), live.replace("100.001", "100.1"),
-                   live.replace('"strokeWidth":0', '"strokeWidth":1'),
-                   live.replace('"L",100', '"X",100'), live.replace("GND", "VCC"),
-                   live.replace("pcb_mini2", "other"), live.replace("POURED", "REMOVED")):
+    for change in (
+        live.replace("100.001", "101"),
+        live.replace("100.001", "100.1"),
+        live.replace('"strokeWidth":0', '"strokeWidth":1'),
+        live.replace('"L",100', '"X",100'),
+        live.replace("GND", "VCC"),
+        live.replace("pcb_mini2", "other"),
+        live.replace("POURED", "REMOVED"),
+    ):
         assert not rebuilt_copper_summary(target, change)
     binding = dict(project_uuid="project", document_uuid="pcb_mini2")
 
     def inspect(data, text, **extra):
-        code, _, payload = _post_json(url, "/api/v1/inspect", dict(
-            **binding, filename="PCB.epro2", editor_source=text,
-            content_base64=base64.b64encode(_make_epro2_bytes(data)).decode(), **extra,
-        ))
+        code, _, payload = _post_json(
+            url,
+            "/api/v1/inspect",
+            dict(
+                **binding,
+                filename="PCB.epro2",
+                editor_source=text,
+                content_base64=base64.b64encode(_make_epro2_bytes(data)).decode(),
+                **extra,
+            ),
+        )
         assert code == 200, payload
         return payload
 
@@ -424,13 +451,29 @@ def test_confirmed_copper_rebuild_survives_refresh_without_dirty_snapshot(tmp_pa
         ws = inspect(original, target)["workspace"]
         repo = HardwareRepo(ws["repo_root"])
         head = repo.get_commit()
-        fence_path(repo).write_text(json.dumps(dict(
-            board="PCB.epro2", transaction_id="tx", from_sha="0" * 64,
-            to_sha=head["source_sha256"], to_editor_blob=head["editor_source_blob"],
-        )), encoding="utf8")
-        req = dict(**binding, action="preview_copper", repo_root=ws["repo_root"],
-                   board_path=ws["board_path"], branch="main", ref=head["commit_id"],
-                   expected_head=head["commit_id"], restore_transaction_id="tx", editor_source=live)
+        fence_path(repo).write_text(
+            json.dumps(
+                dict(
+                    board="PCB.epro2",
+                    transaction_id="tx",
+                    from_sha="0" * 64,
+                    to_sha=head["source_sha256"],
+                    to_editor_blob=head["editor_source_blob"],
+                )
+            ),
+            encoding="utf8",
+        )
+        req = dict(
+            **binding,
+            action="preview_copper",
+            repo_root=ws["repo_root"],
+            board_path=ws["board_path"],
+            branch="main",
+            ref=head["commit_id"],
+            expected_head=head["commit_id"],
+            restore_transaction_id="tx",
+            editor_source=live,
+        )
         for wrong in (dict(restore_transaction_id="old"), dict(project_uuid="elsewhere")):
             assert _post_json(url, "/api/v1/vcs/revision", req | wrong)[0] >= 400
         status, _, preview = _post_json(url, "/api/v1/vcs/revision", req)
@@ -477,8 +520,10 @@ def test_restore_after_repacking_and_restart(tmp_path):
 
     def source(width, seq):
         header = dict(docType="PCB", uuid="pcb_mini2", client=f"id-{seq}", version=str(seq))
-        return ('{"type":"DOCHEAD"}||' + json.dumps(header) + '|\n'
-                '{"type":"LINE","id":"l"}||{"width":' + str(width) + ',"version":1}|')
+        return (
+            '{"type":"DOCHEAD"}||' + json.dumps(header) + "|\n"
+            '{"type":"LINE","id":"l"}||{"width":' + str(width) + ',"version":1}|'
+        )
 
     assert same_pcb_source(source(2, 1), source(2, 2))
     assert not same_pcb_source(source(2, 1), source(3, 2))
@@ -493,8 +538,12 @@ def test_restore_after_repacking_and_restart(tmp_path):
     def inspect(raw, width, seq, **extra):
         data = _make_epro2_bytes(raw, update_time=seq, thumb=str(seq).encode())
         return post(
-            "inspect", **binding, filename="pcb.epro2", editor_source=source(width, seq),
-            content_base64=base64.b64encode(data).decode(), **extra,
+            "inspect",
+            **binding,
+            filename="pcb.epro2",
+            editor_source=source(width, seq),
+            content_base64=base64.b64encode(data).decode(),
+            **extra,
         )
 
     with _running_bridge(tmp_path) as url:
@@ -509,8 +558,15 @@ def test_restore_after_repacking_and_restart(tmp_path):
         assert fresh["workspace"]["source_sha256"] == second["source_sha256"]
         assert post("vcs/status", **args)["board_status"]["state"] == "clean"
         restored = post(
-            "vcs/revision", **binding, **args, board_token=token, branch="main", action="restore",
-            confirmed=True, ref=original["commit_id"], expected_head=second["commit_id"],
+            "vcs/revision",
+            **binding,
+            **args,
+            board_token=token,
+            branch="main",
+            action="restore",
+            confirmed=True,
+            ref=original["commit_id"],
+            expected_head=second["commit_id"],
             expected_source=second["source_sha256"],
         )
         assert not restored["backup_id"]
@@ -530,12 +586,23 @@ def test_restore_after_repacking_and_restart(tmp_path):
 
     with _running_bridge(tmp_path) as url:
         req = dict(
-            **binding, **args, board_token=token, branch="main", action="resume",
-            confirmed=True, overwrite_confirmed=True, force_editor_sync=True,
-            ref=restored["commit_id"], expected_head=restored["commit_id"],
+            **binding,
+            **args,
+            board_token=token,
+            branch="main",
+            action="resume",
+            confirmed=True,
+            overwrite_confirmed=True,
+            force_editor_sync=True,
+            ref=restored["commit_id"],
+            expected_head=restored["commit_id"],
         )
-        for wrong in (dict(project_uuid="other"), dict(document_uuid="other"),
-                      dict(overwrite_confirmed=False), dict(force_editor_sync=False)):
+        for wrong in (
+            dict(project_uuid="other"),
+            dict(document_uuid="other"),
+            dict(overwrite_confirmed=False),
+            dict(force_editor_sync=False),
+        ):
             assert _post_json(url, "/api/v1/vcs/revision", {**req, **wrong})[0] >= 400
         reply = post("vcs/revision", **req)
         assert reply["editor"]["force"] is True
@@ -546,9 +613,13 @@ def test_restore_after_repacking_and_restart(tmp_path):
         assert not post("vcs/status", **args)["editor_pending"]
         assert len(repo.log()) == 3
         changed = inspect(b, 3, 6)
-        final = post("vcs/commit", **args, message="after restore",
-                     expected_source=changed["workspace"]["source_sha256"],
-                     board_token=changed["board_token"])["commit"]
+        final = post(
+            "vcs/commit",
+            **args,
+            message="after restore",
+            expected_source=changed["workspace"]["source_sha256"],
+            board_token=changed["board_token"],
+        )["commit"]
         assert final["message"] == "after restore"
         assert final["parent_ids"] == [restored["commit_id"]]
         assert not final["checks"]
@@ -563,7 +634,11 @@ def test_pending_restore_buttons(tmp_path, legacy):
 
     with _running_bridge(tmp_path) as url:
         setup = dict(url=url, a=KICAD_BASE_BOARD, b=KICAD_HEAD_BOARD, legacy=legacy)
-        _run_playwright("const setup = " + json.dumps(setup) + ";\n" + r"""
+        _run_playwright(
+            "const setup = "
+            + json.dumps(setup)
+            + ";\n"
+            + r"""
 const { chromium } = require(process.env.PW_MODULE);
 const assert = require('node:assert/strict');
 const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 'utf8');
@@ -690,4 +765,5 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
-""")
+"""
+        )

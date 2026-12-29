@@ -352,13 +352,11 @@ def _rail_results(
                 ret = network.ports[j]
                 gnd_ext = (
                     min(
-                        float(ground.voltage_v[layer, mask].min())
-                        for _, layer, mask in ret.entries
+                        float(ground.voltage_v[layer, mask].min()) for _, layer, mask in ret.entries
                     )
                     if sgn > 0
                     else max(
-                        float(ground.voltage_v[layer, mask].max())
-                        for _, layer, mask in ret.entries
+                        float(ground.voltage_v[layer, mask].max()) for _, layer, mask in ret.entries
                     )
                 )
                 drop -= sgn * gnd_ext

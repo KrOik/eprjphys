@@ -785,9 +785,7 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
     if not manifest.project.board.strip():
         errors.append("project.board must be a non-empty string.")
     if manifest.project.backend not in VALID_BACKENDS:
-        errors.append(
-            "project.backend must be auto or jlc."
-        )
+        errors.append("project.backend must be auto or jlc.")
     if not manifest.project.default_branch.strip():
         errors.append("project.default_branch must be a non-empty string.")
 
@@ -936,9 +934,7 @@ def validate_manifest(manifest: ProjectManifest) -> list[str]:
                             f"layout_limits.{l_key}.value must be a finite number >= 0 or null."
                         )
             else:
-                errors.append(
-                    f"layout_limits.{l_key} must be a number, boolean, or mapping."
-                )
+                errors.append(f"layout_limits.{l_key} must be a number, boolean, or mapping.")
 
     return errors
 
@@ -1066,7 +1062,7 @@ def generate_starter_manifest(
         f"  default_branch: main\n"
         f"  protected_branches:\n"
         f"    - main\n"
-        f"    - \"release/*\"\n\n"
+        f'    - "release/*"\n\n'
         f"targets:\n"
         f"{target_yaml}\n"
         f"gates:\n"

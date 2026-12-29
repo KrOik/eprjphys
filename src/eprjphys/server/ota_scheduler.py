@@ -157,9 +157,7 @@ def _read_windows_system_times() -> tuple[int, int, int] | None:
         idle = _FileTime()
         kernel = _FileTime()
         user = _FileTime()
-        ok = kernel32.GetSystemTimes(
-            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
-        )
+        ok = kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
         if not ok:
             return None
         return idle.to_int(), kernel.to_int(), user.to_int()

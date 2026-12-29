@@ -1245,7 +1245,8 @@ def _parse_jlc_schematic_documents(
                         if meta and meta[2] and meta[2].get("board"):
                             pcb_owners[doc_uuid] = str(meta[2]["board"])
                     elif (
-                        layout_out is not None and doc_uuid not in populated_pcbs
+                        layout_out is not None
+                        and doc_uuid not in populated_pcbs
                         and b'"COMPONENT"' in raw_line
                     ):
                         part = parse_record(raw_line, frozenset({"COMPONENT"}))
@@ -1463,9 +1464,7 @@ def _parse_jlc_schematic_documents(
 
     # A short on one page can join two remote labels on other pages. Never
     # propagate that relationship into an unrelated board or schematic.
-    owners = {
-        schematic_owners.get(p.get("schematic"), p.get("schematic", "")) for p in pages_data
-    }
+    owners = {schematic_owners.get(p.get("schematic"), p.get("schematic", "")) for p in pages_data}
     if short_groups and len(owners) == 1:
         aliases = _short_aliases(short_groups)
         if net_aliases is not None:

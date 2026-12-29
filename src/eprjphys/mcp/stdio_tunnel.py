@@ -50,13 +50,17 @@ from eprjphys.server.build_info import get_abi_fingerprint
 DEFAULT_HEARTBEAT_INTERVAL_S: float = 15.0
 DEFAULT_HTTP_CONNECT_TIMEOUT_S: float = 30.0
 DEFAULT_HTTP_SSE_READ_TIMEOUT_S: float = 300.0
+
+
 def stdio_server(*args, **kwargs):
     from mcp.server.stdio import stdio_server as create
+
     return create(*args, **kwargs)
 
 
 def streamable_http_client(*args, **kwargs):
     from mcp.client.streamable_http import streamable_http_client as create
+
     return create(*args, **kwargs)
 
 
@@ -205,6 +209,7 @@ async def _cancellable_process_stdin(
             with anyio.CancelScope(shield=True):
                 await recv_stream.aclose()
                 await portal.stop(cancel_remaining=True)
+
 
 _CLIENT_RELATIVE_PATH_KEYS: frozenset[str] = frozenset(
     {
@@ -544,18 +549,15 @@ async def run_stdio_tunnel_async(
                                             init_request_ids.add(rpc_msg.id)
                                             outbound = SessionMessage(rpc_msg)
                                         else:
-                                            ver = (
-                                                negotiated_version[0]
-                                                or _extract_envelope_protocol_version(rpc_msg)
-                                            )
+                                            ver = negotiated_version[
+                                                0
+                                            ] or _extract_envelope_protocol_version(rpc_msg)
                                             if ver:
                                                 req_headers = {MCP_PROTOCOL_VERSION_HEADER: ver}
                                                 if isinstance(rpc_msg, JSONRPCRequest):
                                                     req_headers[MCP_METHOD_HEADER] = rpc_msg.method
                                                     key = NAME_BEARING_METHODS.get(rpc_msg.method)
-                                                    if key and isinstance(
-                                                        rpc_msg.params, Mapping
-                                                    ):
+                                                    if key and isinstance(rpc_msg.params, Mapping):
                                                         name = rpc_msg.params.get(key)
                                                         if isinstance(name, str):
                                                             req_headers[MCP_NAME_HEADER] = (

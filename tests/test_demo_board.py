@@ -68,9 +68,16 @@ def test_demo_board_package_data_parses_official_stm32_board() -> None:
 def test_demo_3v3_impedance_closes_physical_return_at_requested_pitch(dx_mm):
     config = _integrity_sweep_config(
         dict(
-            net="3V3", source_ref="LDO1", load_ref="U1", dx_mm=dx_mm,
-            f_min_hz=1_000, f_max_hz=1_250_000, n_points=101,
-            step_a=0.1, slew_a_per_us=0.1, loop_bandwidth_hz=12_500,
+            net="3V3",
+            source_ref="LDO1",
+            load_ref="U1",
+            dx_mm=dx_mm,
+            f_min_hz=1_000,
+            f_max_hz=1_250_000,
+            n_points=101,
+            step_a=0.1,
+            slew_a_per_us=0.1,
+            loop_bandwidth_hz=12_500,
         )
     )
     result = run_integrity(demo_board_path(), "zprofile", config=config)

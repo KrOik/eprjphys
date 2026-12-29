@@ -116,7 +116,9 @@ def evaluate(ctx):
                         if clipped.intersection(contact).area < 1e-8:
                             continue
                         fill_area = areas[island_id]
-                        if fill_area <= max(1.0, 2 * math.pi * (max(v.pad_mm, v.drill_mm) / 2) ** 2):
+                        if fill_area <= max(
+                            1.0, 2 * math.pi * (max(v.pad_mm, v.drill_mm) / 2) ** 2
+                        ):
                             continue
                         length = abs(atlas.z[layer] - atlas.z[p.layer])
                         model = _barrel(v.drill_mm, v.plating_m, length)

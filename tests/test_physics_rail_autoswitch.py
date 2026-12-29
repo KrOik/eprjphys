@@ -136,7 +136,9 @@ def _run_js(source: str, *, support: str = "") -> None:
     script = (
         "'use strict';\n"
         + code
-        + "\n" + support + "\n"
+        + "\n"
+        + support
+        + "\n"
         + _HARNESS
         + "\n(async () => {\n"
         + source
@@ -404,7 +406,11 @@ assert.equal(livePhysicsIntent(25).rails[0].max_current_a,0.7);
 edits.get('A').inputCurrent='';
 assert.equal(livePhysicsIntent(25,edits).rails[0].max_current_a,undefined);
 """,
-        support=intent[intent.index("function setTrialCurrent(") : intent.index("function buildIntentPayloadForSave(")],
+        support=intent[
+            intent.index("function setTrialCurrent(") : intent.index(
+                "function buildIntentPayloadForSave("
+            )
+        ],
     )
 
 

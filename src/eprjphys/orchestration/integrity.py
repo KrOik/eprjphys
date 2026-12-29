@@ -67,9 +67,7 @@ def _merge_missing_autofill(base: PowerIntent, fresh: PowerIntent) -> PowerInten
             merged.rails.append(deepcopy(r))
             rail_nets.add(r.net)
 
-    fresh_caps = (
-        fresh.models.get("capacitors") if isinstance(fresh.models, Mapping) else None
-    )
+    fresh_caps = fresh.models.get("capacitors") if isinstance(fresh.models, Mapping) else None
     if isinstance(fresh_caps, Mapping) and fresh_caps:
         merged_models = dict(merged.models) if isinstance(merged.models, Mapping) else {}
         cur_caps = (

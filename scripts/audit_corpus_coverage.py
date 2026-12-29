@@ -123,9 +123,7 @@ def _audit_single_board(
         raise RuntimeError(f"Board geometry could not be loaded for {board_id}: {board_path}")
 
     topology = extract_board_topology(pinout, board)
-    intent = (
-        draft_power_intent_from_board(board, pinout=pinout) if include_draft_intent else None
-    )
+    intent = draft_power_intent_from_board(board, pinout=pinout) if include_draft_intent else None
 
     # Precompute pad counts & center-pad hints per component from board geometry
     pads_by_ref: dict[str, list[Any]] = {}
@@ -255,9 +253,7 @@ def _audit_single_board(
     power_net_total = len(power_nets)
     power_net_inferred = sum(1 for n in power_nets if guess_voltage_from_net_name(n) is not None)
     power_net_misses = [
-        {"board": board_id, "net": n}
-        for n in power_nets
-        if guess_voltage_from_net_name(n) is None
+        {"board": board_id, "net": n} for n in power_nets if guess_voltage_from_net_name(n) is None
     ]
 
     reg_total = len(intent.regulators) if intent is not None else 0

@@ -341,9 +341,11 @@ class DevicePowerIntent:
         # estimates. Accepting a suggestion now removes the preview field
         # and retains its original source with an explicit confirmation.
         if self.estimated_dissipation_w is not None:
-            return None if math.isclose(
-                value, self.estimated_dissipation_w, rel_tol=1e-6, abs_tol=1e-9
-            ) else value
+            return (
+                None
+                if math.isclose(value, self.estimated_dissipation_w, rel_tol=1e-6, abs_tol=1e-9)
+                else value
+            )
         # Older hand-written intents only contained dissipation_w. Imported
         # automatic estimates may have lost their optional estimated_* field.
         return value if self.confirmed or not source else None
@@ -753,8 +755,7 @@ class ThermalEnvironmentIntent:
             out["h_conv_bottom_w_per_m2k"] = round(float(self.h_conv_bottom_w_per_m2k), 4)
         if self.connector_conductance_w_per_k:
             out["connector_conductance_w_per_k"] = {
-                k: round(float(v), 6)
-                for k, v in sorted(self.connector_conductance_w_per_k.items())
+                k: round(float(v), 6) for k, v in sorted(self.connector_conductance_w_per_k.items())
             }
         return out
 
@@ -1163,9 +1164,7 @@ def _derive_rail_ir_budget_mv(
 def _apply_calibrated_rail_ir_budgets(intent: PowerIntent) -> None:
     """Populate calibrated ``max_ir_drop_mv`` and provenance on unconfirmed drafted rails."""
     inference = intent.analysis.get("inference", {}) if isinstance(intent.analysis, Mapping) else {}
-    load_prov_map = (
-        inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
-    )
+    load_prov_map = inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
     for rail in intent.rails:
         if rail.confirmed or rail.budget_explicit:
             continue
@@ -1361,9 +1360,7 @@ def draft_power_intent_from_board(
             )
 
     comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
-    load_prov_map = (
-        inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
-    )
+    load_prov_map = inference.get("load_provenance", {}) if isinstance(inference, Mapping) else {}
     drafted_devices: list[DevicePowerIntent] = []
     for ref in sorted(power_attached_refs):
         if not (_ACTIVE_DEVICE_REF_RE.match(ref) or ref in inferred_diss):

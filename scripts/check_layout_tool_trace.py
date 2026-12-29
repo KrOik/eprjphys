@@ -183,8 +183,8 @@ def audit_trace(path: Path, *, required=(), board=None, pair=None, source_sha256
                 action = command[1]
                 source = row.get("source_fingerprint")
                 # A project stamp can include more files than the selected PCB.
-                single_file = (_value(argv, "--board-path") or "").lower().endswith(
-                    (".epro2", ".epcb2")
+                single_file = (
+                    (_value(argv, "--board-path") or "").lower().endswith((".epro2", ".epcb2"))
                 )
                 if single_file:
                     source = source or row.get("source_sha256")

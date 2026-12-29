@@ -133,9 +133,7 @@ def _tessellate_rect_mm(
     else:
         # Four quarter-circle rounded corners in CW order around local box [0..w] x [-h..0].
         local_pts = [(r, 0.0), (w_mm - r, 0.0)]
-        local_pts.extend(
-            _tessellate_arc_mm((w_mm - r, 0.0), (w_mm, -r), -90.0, max_chord_error_mm)
-        )
+        local_pts.extend(_tessellate_arc_mm((w_mm - r, 0.0), (w_mm, -r), -90.0, max_chord_error_mm))
         local_pts.append((w_mm, -(h_mm - r)))
         local_pts.extend(
             _tessellate_arc_mm((w_mm, -(h_mm - r)), (w_mm - r, -h_mm), -90.0, max_chord_error_mm)
@@ -236,9 +234,7 @@ def _decode_subpath(
             else:
                 i += 1
         elif (
-            isinstance(tok, (int, float))
-            and i + 1 < n
-            and isinstance(tokens[i + 1], (int, float))
+            isinstance(tok, (int, float)) and i + 1 < n and isinstance(tokens[i + 1], (int, float))
         ):
             pt = (_contour_number(tok) * scale, _contour_number(tokens[i + 1]) * scale)
             if not pts or abs(pt[0] - pts[-1][0]) > 1.0e-9 or abs(pt[1] - pts[-1][1]) > 1.0e-9:
@@ -251,7 +247,10 @@ def _decode_subpath(
 
 
 def _parse_single_subpath(
-    tokens: list[Any], unit_mil: float, max_chord_error_mm: float, arc_angle_scale: float,
+    tokens: list[Any],
+    unit_mil: float,
+    max_chord_error_mm: float,
+    arc_angle_scale: float,
 ) -> tuple[Point2D, ...]:
     try:
         points = _decode_subpath(tokens, unit_mil, max_chord_error_mm, arc_angle_scale)
@@ -343,9 +342,7 @@ def _contour(
     if poly.is_empty or poly.area <= 1.0e-9:
         return []
     # A valid polygon keeps its input vertices, so share them instead of copying them back.
-    return [
-        CopperPolygon(net=net, layer=layer, exterior_mm=rings[0], holes_mm=tuple(rings[1:]))
-    ]
+    return [CopperPolygon(net=net, layer=layer, exterior_mm=rings[0], holes_mm=tuple(rings[1:]))]
 
 
 def _rings_to_copper_polygons(
@@ -441,9 +438,9 @@ def _innermost_parents(flat: list[Polygon]) -> list[int | None]:
     parents: list[int | None] = [None] * len(flat)
     for i, poly in enumerate(flat):
         # Covering implies bounding-box containment, which rules out nearly every pair.
-        inside = (boxes[:i, :2] <= boxes[i, :2]).all(axis=1) & (
-            boxes[:i, 2:] >= boxes[i, 2:]
-        ).all(axis=1)
+        inside = (boxes[:i, :2] <= boxes[i, :2]).all(axis=1) & (boxes[:i, 2:] >= boxes[i, 2:]).all(
+            axis=1
+        )
         for j in np.flatnonzero(inside)[::-1].tolist():
             if flat[j].covers(poly):
                 parents[i] = j

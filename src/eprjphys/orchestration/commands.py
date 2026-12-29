@@ -403,9 +403,7 @@ def run_analyze(
 ) -> dict[str, Any]:
     bundle = run_board_analysis(
         board_path,
-        **forward_arguments(
-            locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS, *SCREENING_ARGUMENTS
-        ),
+        **forward_arguments(locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS, *SCREENING_ARGUMENTS),
         convection=convection,
         airflow_m_per_s=airflow_m_per_s,
         thermal_env=thermal_env,
@@ -462,9 +460,7 @@ def run_report(
     )
     patch_res = generate_patches_for_bundle(bundle)
     imp_report = (
-        None
-        if skip_return_path
-        else scan_board_impedance(bundle.board, top_n=max(int(top_n), 20))
+        None if skip_return_path else scan_board_impedance(bundle.board, top_n=max(int(top_n), 20))
     )
     report_data = build_html_report_data(
         bundle,
@@ -787,9 +783,9 @@ def run_patch(
         from eprjphys.patching.semantic_candidates import describe_patch
 
         if not effective_apply:
-            result.update(_trial_conditions(
-                bundle, dx_mm, geometry="pass" if kept_patches else "skipped"
-            ))
+            result.update(
+                _trial_conditions(bundle, dx_mm, geometry="pass" if kept_patches else "skipped")
+            )
         result["patches"] = [describe_patch(bundle.board, p) for p in kept_patches]
     elif routed:
         result["patches"] = [p.to_compact_dict() for p in kept_patches]

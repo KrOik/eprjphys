@@ -201,8 +201,14 @@ def test_shared_symbol_origin_precedes_rotation_and_mirror_for_each_part():
             _row("WIRE", "w", dots=[120, 210, 130, 210], net="A"),
             _doc("SCH_PAGE", "second"),
             _row(
-                "COMPONENT", "b", partId="chip.2", designator="U1", x=100, y=200,
-                rotation=90, isMirror=True,
+                "COMPONENT",
+                "b",
+                partId="chip.2",
+                designator="U1",
+                x=100,
+                y=200,
+                rotation=90,
+                isMirror=True,
             ),
             _row("WIRE", "w", dots=[90, 180, 80, 180], net="B"),
         ]

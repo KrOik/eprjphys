@@ -22,9 +22,7 @@ from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_classification import signal_pin_roles
 from eprjphys.orchestration.common import _q0
 
-_RING_PACKERS: dict[int, Any] = {
-    n: struct.Struct(f"<{2 * n}q").pack for n in range(1, 17)
-}
+_RING_PACKERS: dict[int, Any] = {n: struct.Struct(f"<{2 * n}q").pack for n in range(1, 17)}
 _PACK_5Q = struct.Struct("<5q").pack
 
 
@@ -196,9 +194,7 @@ def _geometry_digest(board: BoardGeometry) -> str:
                 sorted(
                     (
                         _rb(poly.exterior_mm),
-                        tuple(sorted(_rb(hole) for hole in poly.holes_mm))
-                        if poly.holes_mm
-                        else (),
+                        tuple(sorted(_rb(hole) for hole in poly.holes_mm)) if poly.holes_mm else (),
                     )
                     for poly in p.copper_polygons
                 )
@@ -226,10 +222,7 @@ def _geometry_digest(board: BoardGeometry) -> str:
         else None
     )
     pours = (
-        sorted(
-            (p.net, p.layer, int(p.order), _rb(p.exterior_mm))
-            for p in board.pours
-        )
+        sorted((p.net, p.layer, int(p.order), _rb(p.exterior_mm)) for p in board.pours)
         if board.pours
         else None
     )
@@ -268,8 +261,17 @@ def _geometry_digest(board: BoardGeometry) -> str:
     # A missing footprint and a non-plated drill cannot serve as copper. Extend
     # only affected cache entries. A slot can change shape at a fixed diameter.
     special_pads = sorted(
-        (p.refdes, p.pin, p.layer, p.net, p.x_mm, p.y_mm, p.is_placeholder,
-         p.is_conductive, _rb(p.drill_outline_mm))
+        (
+            p.refdes,
+            p.pin,
+            p.layer,
+            p.net,
+            p.x_mm,
+            p.y_mm,
+            p.is_placeholder,
+            p.is_conductive,
+            _rb(p.drill_outline_mm),
+        )
         for p in board.pads
         if p.drill_outline_mm or not p.is_conductive
     )
@@ -286,9 +288,9 @@ def _geometry_digest(board: BoardGeometry) -> str:
         _feed_canonical_hash(h.update, ("signal_roles", signals))
     if board.vias and board.design_rules:
         rules = board.design_rules
-        _feed_canonical_hash(h.update, (
-            "via_clearance", rules.min_clearance_mm, rules.hole_clearance_mm
-        ))
+        _feed_canonical_hash(
+            h.update, ("via_clearance", rules.min_clearance_mm, rules.hole_clearance_mm)
+        )
     arc_traces = sorted(
         (
             t.layer,
@@ -320,25 +322,46 @@ def _geometry_digest(board: BoardGeometry) -> str:
 def _revision_parts(board: BoardGeometry) -> tuple[str, str]:
     """Include exact, ordered LINE anchors because public trace indexes are positional."""
     geometry = hashlib.sha256(compute_geometry_hash(board).encode("ascii"))
-    _feed_canonical_hash(geometry.update, [
-        (t.net, t.layer, t.start_mm, t.end_mm, t.width_mm, t.editable, t.is_arc)
-        for t in board.traces
-    ])
-    _feed_canonical_hash(geometry.update, sorted(
-        (c.refdes, c.component_id, c.layer, c.x_mm, c.y_mm, c.angle_deg) for c in board.components
-    ))
+    _feed_canonical_hash(
+        geometry.update,
+        [
+            (t.net, t.layer, t.start_mm, t.end_mm, t.width_mm, t.editable, t.is_arc)
+            for t in board.traces
+        ],
+    )
+    _feed_canonical_hash(
+        geometry.update,
+        sorted(
+            (c.refdes, c.component_id, c.layer, c.x_mm, c.y_mm, c.angle_deg)
+            for c in board.components
+        ),
+    )
     _feed_canonical_hash(geometry.update, board.design_rules)
     # A changed part envelope invalidates neighborhood measurements.
     for c in board.components:
         if c.footprint_graphics:
             _feed_canonical_hash(geometry.update, (c.component_id, c.footprint_graphics))
     bom = hashlib.sha256(b"eprjphys:bom:v1")
-    _feed_canonical_hash(bom.update, sorted(
-        (c.refdes, c.component_id, c.layer, c.footprint, c.footprint_name, c.value, c.dnp,
-         tuple(sorted((str(k).strip().casefold(), str(v).strip())
-                      for k, v in c.attributes.items())))
-        for c in board.components
-    ))
+    _feed_canonical_hash(
+        bom.update,
+        sorted(
+            (
+                c.refdes,
+                c.component_id,
+                c.layer,
+                c.footprint,
+                c.footprint_name,
+                c.value,
+                c.dnp,
+                tuple(
+                    sorted(
+                        (str(k).strip().casefold(), str(v).strip()) for k, v in c.attributes.items()
+                    )
+                ),
+            )
+            for c in board.components
+        ),
+    )
     return geometry.hexdigest(), bom.hexdigest()
 
 
@@ -354,9 +377,13 @@ def compute_board_revision_fingerprint(board: BoardGeometry) -> str:
 def _revision_comparison(before, after):
     a, b = _revision_parts(before), _revision_parts(after)
     data = dict(
-        evaluation_kind="actual_board_recheck", board_modified_on_disk=False,
-        before_board_fingerprint=_revision_digest(a), after_board_fingerprint=_revision_digest(b),
-        board_changed=a != b, geometry_changed=a[0] != b[0], bom_changed=a[1] != b[1],
+        evaluation_kind="actual_board_recheck",
+        board_modified_on_disk=False,
+        before_board_fingerprint=_revision_digest(a),
+        after_board_fingerprint=_revision_digest(b),
+        board_changed=a != b,
+        geometry_changed=a[0] != b[0],
+        bom_changed=a[1] != b[1],
     )
     if a == b:
         data["recheck_notice"] = "unchanged_board_snapshot"
@@ -377,7 +404,8 @@ def _path_signature(board_path: Path) -> tuple[str, int | str, int, int]:
             parts = [resolved]
             if resolved.suffix.lower() == ".kicad_pcb":
                 parts.extend(
-                    p for ext in (".kicad_pro", ".kicad_sch")
+                    p
+                    for ext in (".kicad_pro", ".kicad_sch")
                     if (p := resolved.with_suffix(ext)).is_file()
                 )
             stamp = "|".join(f"{p.suffix}:{compute_file_sha256(p)}" for p in parts)
@@ -639,9 +667,11 @@ def load_board_cached(
     t0_ns = time.perf_counter_ns()
     p = Path(board_path)
     raw_ext = p.suffix.lower().lstrip(".") if p.suffix else ("dir" if p.is_dir() else "unknown")
-    safe_fmt = raw_ext if raw_ext in {
-        "epro2", "eprj3", "eprj", "epcb2", "epcb", "kicad_pcb", "json", "dir"
-    } else "other"
+    safe_fmt = (
+        raw_ext
+        if raw_ext in {"epro2", "eprj3", "eprj", "epcb2", "epcb", "kicad_pcb", "json", "dir"}
+        else "other"
+    )
     if force_refresh:
         _INTENT_DRAFT_CACHE.invalidate(p)
     try:

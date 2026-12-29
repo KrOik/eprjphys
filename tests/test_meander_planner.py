@@ -1212,7 +1212,7 @@ def _make_synthetic_kicad_4layer_diff_project(
     Exact initial skew = (2.24 - 2.00) * pi = 0.753982 mm (LANE_N shorter).
     """
     target_segment_line = (
-        '      (segment (start 5.0 10.24) (end 25.0 10.24) '
+        "      (segment (start 5.0 10.24) (end 25.0 10.24) "
         '(width 0.12) (layer "F.Cu") (net "LANE_N"))'
     )
     pcb_text = f"""(kicad_pcb (version 20260101) (generator "pcbnew") (generator_version "10.0")
@@ -1428,15 +1428,15 @@ def test_kicad_offline_cli_arc_meander_closed_loop(
     emitted_sexprs: list[str] = []
     for s in kp["segments"]:
         emitted_sexprs.append(
-            f'      (segment (start {s["start_mm"][0]:.12f} {s["start_mm"][1]:.12f}) '
-            f'(end {s["end_mm"][0]:.12f} {s["end_mm"][1]:.12f}) '
+            f"      (segment (start {s['start_mm'][0]:.12f} {s['start_mm'][1]:.12f}) "
+            f"(end {s['end_mm'][0]:.12f} {s['end_mm'][1]:.12f}) "
             f'(width {s["width_mm"]:.6f}) (layer "{kp["layer"]}") (net "{kp["net"]}"))'
         )
     for a in kp["arcs"]:
         emitted_sexprs.append(
-            f'      (arc (start {a["start_mm"][0]:.12f} {a["start_mm"][1]:.12f}) '
-            f'(mid {a["mid_mm"][0]:.12f} {a["mid_mm"][1]:.12f}) '
-            f'(end {a["end_mm"][0]:.12f} {a["end_mm"][1]:.12f}) '
+            f"      (arc (start {a['start_mm'][0]:.12f} {a['start_mm'][1]:.12f}) "
+            f"(mid {a['mid_mm'][0]:.12f} {a['mid_mm'][1]:.12f}) "
+            f"(end {a['end_mm'][0]:.12f} {a['end_mm'][1]:.12f}) "
             f'(width {a["width_mm"]:.6f}) (layer "{kp["layer"]}") (net "{kp["net"]}"))'
         )
 
@@ -1527,15 +1527,15 @@ def test_kicad_arc_length_match_closed_loop_layout_audit(
     emitted_sexprs: list[str] = []
     for s in kp["segments"]:
         emitted_sexprs.append(
-            f'      (segment (start {s["start_mm"][0]:.12f} {s["start_mm"][1]:.12f}) '
-            f'(end {s["end_mm"][0]:.12f} {s["end_mm"][1]:.12f}) '
+            f"      (segment (start {s['start_mm'][0]:.12f} {s['start_mm'][1]:.12f}) "
+            f"(end {s['end_mm'][0]:.12f} {s['end_mm'][1]:.12f}) "
             f'(width {s["width_mm"]:.6f}) (layer "{kp["layer"]}") (net "{kp["net"]}"))'
         )
     for a in kp["arcs"]:
         emitted_sexprs.append(
-            f'      (arc (start {a["start_mm"][0]:.12f} {a["start_mm"][1]:.12f}) '
-            f'(mid {a["mid_mm"][0]:.12f} {a["mid_mm"][1]:.12f}) '
-            f'(end {a["end_mm"][0]:.12f} {a["end_mm"][1]:.12f}) '
+            f"      (arc (start {a['start_mm'][0]:.12f} {a['start_mm'][1]:.12f}) "
+            f"(mid {a['mid_mm'][0]:.12f} {a['mid_mm'][1]:.12f}) "
+            f"(end {a['end_mm'][0]:.12f} {a['end_mm'][1]:.12f}) "
             f'(width {a["width_mm"]:.6f}) (layer "{kp["layer"]}") (net "{kp["net"]}"))'
         )
 

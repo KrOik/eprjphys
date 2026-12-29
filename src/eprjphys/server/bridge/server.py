@@ -232,7 +232,9 @@ class BridgeServer(ThreadingHTTPServer):
         board_timeout_ms = int(self.scheduler.default_run_timeout_s * 1000)
         self._owns_solver_runner: bool = solver_runner is None
         self.solver_runner: TerminableSolverRunner = (
-            solver_runner if solver_runner is not None else TerminableSolverRunner(
+            solver_runner
+            if solver_runner is not None
+            else TerminableSolverRunner(
                 # Scheduler owns live admission, including mixed-mode requests.
                 max_workers=MAX_SOLVE_SLOTS,
                 default_timeout_ms=board_timeout_ms,
@@ -265,7 +267,7 @@ class BridgeServer(ThreadingHTTPServer):
         self._shutdown_scheduled: bool = False
         self._recent_timings: deque[dict[str, Any]] = deque(maxlen=MAX_RECENT_TIMINGS)
 
-        self.life = Lifecycle(os.environ.get("EPRJPHYS_MANAGED")=="1")
+        self.life = Lifecycle(os.environ.get("EPRJPHYS_MANAGED") == "1")
         self.progressive_jobs = ProgressiveJobRegistry()
         self.result_pages = ResultPages()
         self._gnd_frame_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -275,7 +277,7 @@ class BridgeServer(ThreadingHTTPServer):
         self._total_requests_handled: int = 0
         self._shutdown_event_emitted: bool = False
         super().__init__(server_address, _BridgeRequestHandler)
-        self.runtime=Runtime(self)
+        self.runtime = Runtime(self)
         self.upgrade_coordinator = EngineUpgradeCoordinator(self)
         with contextlib.suppress(Exception):
             self.telemetry_tracker.set_build_context(
@@ -532,10 +534,14 @@ class BridgeServer(ThreadingHTTPServer):
             return None
 
         raw_frame = frames[idx]
-        freq_val = freqs[idx] if idx < len(freqs) else (
-            float(raw_frame["freq_hz"])
-            if isinstance(raw_frame, Mapping) and raw_frame.get("freq_hz") is not None
-            else None
+        freq_val = (
+            freqs[idx]
+            if idx < len(freqs)
+            else (
+                float(raw_frame["freq_hz"])
+                if isinstance(raw_frame, Mapping) and raw_frame.get("freq_hz") is not None
+                else None
+            )
         )
         frame_out = dict(raw_frame) if isinstance(raw_frame, Mapping) else {}
         frame_out["freq_index"] = idx

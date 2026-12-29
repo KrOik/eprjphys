@@ -15,50 +15,26 @@ class PadRules(McpRequestModel):
     same_net_gap_warn_mm: NonNegativeFloat | None = Field(
         None, description="Same-net gap warn (mm)."
     )
-    short_error_mm: NonNegativeFloat | None = Field(
-        None, description="Short error (mm)."
-    )
-    short_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Short warn (mm)."
-    )
-    pad_via_error_mm: NonNegativeFloat | None = Field(
-        None, description="Min pad-via gap (mm)."
-    )
-    hole_pad_error_mm: NonNegativeFloat | None = Field(
-        None, description="Min hole-pad gap (mm)."
-    )
-    hole_hole_error_mm: NonNegativeFloat | None = Field(
-        None, description="Min hole-hole gap (mm)."
-    )
-    mask_dam_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Mask dam warn (mm)."
-    )
-    edge_error_mm: NonNegativeFloat | None = Field(
-        None, description="Edge error (mm)."
-    )
-    edge_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Edge warn (mm)."
-    )
+    short_error_mm: NonNegativeFloat | None = Field(None, description="Short error (mm).")
+    short_warn_mm: NonNegativeFloat | None = Field(None, description="Short warn (mm).")
+    pad_via_error_mm: NonNegativeFloat | None = Field(None, description="Min pad-via gap (mm).")
+    hole_pad_error_mm: NonNegativeFloat | None = Field(None, description="Min hole-pad gap (mm).")
+    hole_hole_error_mm: NonNegativeFloat | None = Field(None, description="Min hole-hole gap (mm).")
+    mask_dam_warn_mm: NonNegativeFloat | None = Field(None, description="Mask dam warn (mm).")
+    edge_error_mm: NonNegativeFloat | None = Field(None, description="Edge error (mm).")
+    edge_warn_mm: NonNegativeFloat | None = Field(None, description="Edge warn (mm).")
     track_clear_error_mm: NonNegativeFloat | None = Field(
         None, description="Track clear error (mm)."
     )
-    track_clear_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Track clear warn (mm)."
-    )
-    intra_error_mm: NonNegativeFloat | None = Field(
-        None, description="Intra-part error (mm)."
-    )
-    intra_warn_mm: NonNegativeFloat | None = Field(
-        None, description="Intra-part warn (mm)."
-    )
+    track_clear_warn_mm: NonNegativeFloat | None = Field(None, description="Track clear warn (mm).")
+    intra_error_mm: NonNegativeFloat | None = Field(None, description="Intra-part error (mm).")
+    intra_warn_mm: NonNegativeFloat | None = Field(None, description="Intra-part warn (mm).")
 
 
 class DfmRules(McpRequestModel):
     clearance_mm: NonNegativeFloat | None = Field(None, description="Clearance (mm).")
     track_width_mm: NonNegativeFloat | None = Field(None, description="Min track (mm).")
-    edge_clearance_mm: NonNegativeFloat | None = Field(
-        None, description="Edge clearance (mm)."
-    )
+    edge_clearance_mm: NonNegativeFloat | None = Field(None, description="Edge clearance (mm).")
     min_drill_mm: NonNegativeFloat | None = Field(None, description="Min drill (mm).")
     min_ring_mm: NonNegativeFloat | None = Field(None, description="Min annular ring (mm).")
     via_min_mm: NonNegativeFloat | None = Field(None, description="Min via pad (mm).")
@@ -81,15 +57,9 @@ class DfmRules(McpRequestModel):
     min_drill: NonNegativeFloat | None = Field(
         None, alias="minDrill", description="Min drill (mil)."
     )
-    min_ring: NonNegativeFloat | None = Field(
-        None, alias="minRing", description="Min ring (mil)."
-    )
-    via_min: NonNegativeFloat | None = Field(
-        None, alias="viaMin", description="Min via pad (mil)."
-    )
-    via_max: PositiveFloat | None = Field(
-        None, alias="viaMax", description="Max via pad (mil)."
-    )
+    min_ring: NonNegativeFloat | None = Field(None, alias="minRing", description="Min ring (mil).")
+    via_min: NonNegativeFloat | None = Field(None, alias="viaMin", description="Min via pad (mil).")
+    via_max: PositiveFloat | None = Field(None, alias="viaMax", description="Max via pad (mil).")
     min_angle: NonNegativeFloat | None = Field(
         None, alias="minAngle", le=180, description="Min angle (deg)."
     )
@@ -104,19 +74,13 @@ class Row(McpRequestModel):
 
 
 class Position(McpRequestModel):
-    pose_mm: Pose | None = Field(
-        None, description="Pose [x, y, deg] (mm)."
-    )
-    pose_mil: Pose | None = Field(
-        None, description="Pose [x, y, deg] (mil)."
-    )
+    pose_mm: Pose | None = Field(None, description="Pose [x, y, deg] (mm).")
+    pose_mil: Pose | None = Field(None, description="Pose [x, y, deg] (mil).")
     x_mm: float | None = Field(None, description="X (mm).")
     y_mm: float | None = Field(None, description="Y (mm).")
     angle_deg: float | None = Field(None, description="Angle (deg).")
     tolerance_mm: NonNegativeFloat | None = Field(None, description="Pos tolerance (mm).")
-    angle_tolerance_deg: NonNegativeFloat | None = Field(
-        None, description="Angle tolerance (deg)."
-    )
+    angle_tolerance_deg: NonNegativeFloat | None = Field(None, description="Angle tolerance (deg).")
 
 
 class FixedPosition(Position):
@@ -158,9 +122,7 @@ class PlacementReview(McpRequestModel):
     services: list[Service] | None = Field(None, description="Proximity checks.")
     edges: list[Edge] | None = Field(None, description="Edge checks.")
     length_groups: list[LengthGroup] | None = Field(None, description="Length groups.")
-    pair_max_skew_mm: NonNegativeFloat | None = Field(
-        None, description="Max pair skew (mm)."
-    )
+    pair_max_skew_mm: NonNegativeFloat | None = Field(None, description="Max pair skew (mm).")
     pairs: list[Pair] | None = Field(None, description="Diff net pairs.")
 
 

@@ -355,9 +355,9 @@ def test_boost_converter_explicit_input_paths():
 def test_multipad_equipotential_terminal_and_inner_pth_only():
     b = board()
     # Multi-pad SMD terminal M1.3 (4 same-net pads) to single-pad J1.1 with local heating.
-    b.pads = [
-        Pad("M1", "3", "bus_a", "top", 0, y, 1.5, 0.7) for y in (-1.5, -0.5, 0.5, 1.5)
-    ] + [Pad("J1", "1", "bus_a", "top", 10, 0, 2.0, 4.0)]
+    b.pads = [Pad("M1", "3", "bus_a", "top", 0, y, 1.5, 0.7) for y in (-1.5, -0.5, 0.5, 1.5)] + [
+        Pad("J1", "1", "bus_a", "top", 10, 0, 2.0, 4.0)
+    ]
     b.polygons = [CopperPolygon("bus_a", "top", ((-1, -2.2), (11, -2.2), (11, 2.2), (-1, 2.2)))]
     report = screen_board(b, paths=[("M1.3", "J1.1", 3.0)], heating=True)
     row = report["paths"][0]

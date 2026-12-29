@@ -810,9 +810,10 @@ def test_exported_page_attributes_before_rotated_component_and_pin_nc() -> None:
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("symbol/mcu.esym2", symbol)
-        zf.writestr("sheet/page.esch2", "\n".join(
-            _jlc_line({"type": kind, "id": rid}, body) for kind, rid, body in records
-        ))
+        zf.writestr(
+            "sheet/page.esch2",
+            "\n".join(_jlc_line({"type": kind, "id": rid}, body) for kind, rid, body in records),
+        )
     nl = extract_project_pinout(archive.getvalue(), filename="early.epro2")
     dp = next(n for n in nl.nets if n.net == "DP")
     assert {ep.token() for ep in dp.pins} == {"U3.10"}

@@ -296,8 +296,7 @@ def test_execution_history_ring_buffer_redaction_and_ok_false_normalization() ->
         result={
             "ok": False,
             "error": (
-                "DRC_BLOCKED: clearance failure at "
-                + _synthetic_win_path("alice", "board.epcb2")
+                "DRC_BLOCKED: clearance failure at " + _synthetic_win_path("alice", "board.epcb2")
             ),
             "applied_indices": [0],
         },

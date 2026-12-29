@@ -42,6 +42,7 @@ def _build_diff_watermark_payload() -> WatermarkPayload:
         build_stamp=__version__,
     )
 
+
 __all__ = [
     "BoardDiffReport",
     "MetricDelta",
@@ -412,13 +413,9 @@ def _compare_rail(
     if before.overloaded_vias is not None and after.overloaded_vias is not None:
         dv = after.overloaded_vias - before.overloaded_vias
         if dv > 0:
-            worse.append(
-                f"overloaded vias {before.overloaded_vias} -> {after.overloaded_vias}"
-            )
+            worse.append(f"overloaded vias {before.overloaded_vias} -> {after.overloaded_vias}")
         elif dv < 0:
-            better.append(
-                f"overloaded vias {before.overloaded_vias} -> {after.overloaded_vias}"
-            )
+            better.append(f"overloaded vias {before.overloaded_vias} -> {after.overloaded_vias}")
 
     d_temp = _delta(before.peak_temp_c, after.peak_temp_c, PREC_TEMP_C)
     if before.peak_temp_c is not None and after.peak_temp_c is not None:
@@ -484,9 +481,7 @@ def _one_sided_entry(rail: _RailMetrics, *, status: str) -> RailDiffEntry:
         before_health=None if is_after else rail.health,
         after_health=rail.health if is_after else None,
         note=(
-            "rail only present in after revision"
-            if is_after
-            else "rail missing in after revision"
+            "rail only present in after revision" if is_after else "rail missing in after revision"
         ),
     )
 

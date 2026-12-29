@@ -2103,12 +2103,20 @@ def resolve_component_thermal_spec(
         identity_status = "family_matched_suffix_unknown"
 
     is_passive_ev = bool(ev.get("is_passive")) if ev is not None else False
-    temp_type = str(ev.get("temp_type") or ("body" if is_passive_ev else "junction")) if ev is not None else "junction"
+    temp_type = (
+        str(ev.get("temp_type") or ("body" if is_passive_ev else "junction"))
+        if ev is not None
+        else "junction"
+    )
     operating_max_c: float | None = None
     abs_max_c: float | None = None
-    ev_sources: tuple[dict[str, Any], ...] = tuple(ev.get("sources") or ()) if ev is not None else ()
-    adoption_conds: tuple[str, ...] = tuple(ev.get("adoption_conditions") or ()) if ev is not None else ()
-    fallback_reason: str | None = (ev.get("fallback_reason") if ev is not None else None)
+    ev_sources: tuple[dict[str, Any], ...] = (
+        tuple(ev.get("sources") or ()) if ev is not None else ()
+    )
+    adoption_conds: tuple[str, ...] = (
+        tuple(ev.get("adoption_conditions") or ()) if ev is not None else ()
+    )
+    fallback_reason: str | None = ev.get("fallback_reason") if ev is not None else None
     theta_ja_only_v1 = False
 
     ev_pad_heat_only = False
@@ -2217,12 +2225,22 @@ def resolve_component_thermal_spec(
             "use pad_heat_only for board temperature evaluation."
         )
 
-    if tpl is None and ds_theta_ja is None and ds_tj_max is None and operating_max_c is None and abs_max_c is None:
+    if (
+        tpl is None
+        and ds_theta_ja is None
+        and ds_tj_max is None
+        and operating_max_c is None
+        and abs_max_c is None
+    ):
         return None
 
     cite = f"{spec_name} ({spec_ref})" if spec_ref else (spec_name or "datasheet catalog")
     if rating.get("rating_source"):
-        cite = f"{rating['rating_source']} ({rating['rating_url']})" if rating.get("rating_url") else str(rating["rating_source"])
+        cite = (
+            f"{rating['rating_source']} ({rating['rating_url']})"
+            if rating.get("rating_url")
+            else str(rating["rating_source"])
+        )
 
     if ds_theta_ja is not None:
         theta_ja = float(ds_theta_ja)
@@ -2265,7 +2283,9 @@ def resolve_component_thermal_spec(
         )
         if ev is not None and ev.get("temp_limit_status"):
             temp_limit_status = str(ev.get("temp_limit_status"))
-        elif rating.get("tj_operating_max_c") is not None and identity_status == "exact_mpn_verified":
+        elif (
+            rating.get("tj_operating_max_c") is not None and identity_status == "exact_mpn_verified"
+        ):
             temp_limit_status = "suffix_verified_operating"
         else:
             # V5/V6: family-matched or unknown-suffix parts must never claim
@@ -2323,7 +2343,11 @@ def resolve_component_thermal_spec(
             else (float(tpl.theta_jc_top_c_per_w) if tpl is not None else None)
         )
         pad_heat_only = theta_jb is None or theta_jc_top is None
-        thermal_model_status = "template_estimate" if (theta_jb is not None and theta_jc_top is not None) else "pad_heat_only"
+        thermal_model_status = (
+            "template_estimate"
+            if (theta_jb is not None and theta_jc_top is not None)
+            else "pad_heat_only"
+        )
         if thermal_model_status == "template_estimate" and fallback_reason is None:
             fallback_reason = (
                 "No manufacturer 2R model; using generic JEDEC "
@@ -2350,8 +2374,14 @@ def resolve_component_thermal_spec(
     jc_prov = resistance_provenance(theta_jc_top, ds_theta_jc is not None, "theta_jc_top")
     # Preserve the legacy summary source for theta_ja; 2R fields have independent origins.
     summary = theta_ja_prov or tj_max_prov
-    summary_source = summary["source"] if summary is not None else ("datasheet_catalog" if ev is not None else "package_template")
-    summary_conf = summary["confidence"] if summary is not None else ("high" if ev is not None else "medium")
+    summary_source = (
+        summary["source"]
+        if summary is not None
+        else ("datasheet_catalog" if ev is not None else "package_template")
+    )
+    summary_conf = (
+        summary["confidence"] if summary is not None else ("high" if ev is not None else "medium")
+    )
     origins: dict[str, list[str]] = {}
     for label, prov in (
         ("theta_ja", theta_ja_prov),
@@ -2371,7 +2401,9 @@ def resolve_component_thermal_spec(
         basis_parts.append(fallback_reason)
 
     return ResolvedThermalSpec(
-        package_family=tpl.package_family if tpl is not None else (ev.get("canonical_package") if ev else None),
+        package_family=tpl.package_family
+        if tpl is not None
+        else (ev.get("canonical_package") if ev else None),
         theta_ja_c_per_w=theta_ja,
         theta_jb_c_per_w=theta_jb,
         theta_jc_top_c_per_w=theta_jc_top,

@@ -227,9 +227,7 @@ def _decisions(path: Path, gate):
                     raise ValueError(
                         "missing component references or mechanical clearance evidence"
                     )
-        verified.append(
-            {k: row[k] for k in (*fields, "boundary", "fallback_envelope") if k in row}
-        )
+        verified.append({k: row[k] for k in (*fields, "boundary", "fallback_envelope") if k in row})
     return verified
 
 

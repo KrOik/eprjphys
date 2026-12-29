@@ -729,9 +729,7 @@ def _verify_compiled_wheel_attestation(
         )
 
     att_path = (
-        Path(attestation_path)
-        if attestation_path is not None
-        else pkg_dir / ATTESTATION_FILENAME
+        Path(attestation_path) if attestation_path is not None else pkg_dir / ATTESTATION_FILENAME
     )
     has_compiled = _has_compiled_extensions(pkg_dir)
     if not att_path.is_file():

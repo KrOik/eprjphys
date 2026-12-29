@@ -233,7 +233,7 @@ def translate_blocking_reason(reason: str) -> str:
 
 
 def _fmt_num(value: float, digits: int = 2) -> str:
-    if 0 < abs(value) < 10 ** -digits:
+    if 0 < abs(value) < 10**-digits:
         return f"{value:.3g}"
     text = f"{float(value):.{digits}f}"
     if "." in text:
@@ -339,18 +339,16 @@ def describe_layout_issue(
     elif code == "LAY_CRYSTAL_VIA":
         subject = f"{layer_display_name(ev['device_layer'])}晶振 {name}（{net}）"
         via_nets = "、".join(ev.get("via_nets") or [])
-        context = (
-            f"晶振本体投影区内检测到 {ev['via_count']} 个过孔"
-            + (f"（涉及网络：{via_nets}）" if via_nets else "")
+        context = f"晶振本体投影区内检测到 {ev['via_count']} 个过孔" + (
+            f"（涉及网络：{via_nets}）" if via_nets else ""
         )
     elif code == "LAY_CRYSTAL_NEXT_LAYER_VOID":
         next_zh = layer_display_name(ev["next_layer"])
         subject = f"{layer_display_name(ev['device_layer'])}晶振 {name} 下方{next_zh}（{net}）"
         ratio_pct = float(ev.get("overlap_ratio", 0.0)) * 100.0
         overlap_nets = "、".join(ev.get("overlap_nets") or [])
-        context = (
-            f"晶振投影区在{next_zh}仍有覆铜/走线覆盖（约占投影面积 {ratio_pct:.1f}%）"
-            + (f"，涉及网络：{overlap_nets}" if overlap_nets else "")
+        context = f"晶振投影区在{next_zh}仍有覆铜/走线覆盖（约占投影面积 {ratio_pct:.1f}%）" + (
+            f"，涉及网络：{overlap_nets}" if overlap_nets else ""
         )
     elif code == "LAY_CRYSTAL_THIN_POUR":
         subject = f"{layer_display_name(ev['device_layer'])}晶振 {name} 内部铺铜（{net}）"
@@ -369,9 +367,7 @@ def describe_layout_issue(
         if ev.get("inside_pad"):
             context = f"未塞孔/未盖油过孔（{via_net}）直接落入贴片焊盘内"
         else:
-            context = (
-                f"焊盘边缘距最近未塞孔/未盖油过孔（{via_net}）仅 {issue.measured:.3f} mm"
-            )
+            context = f"焊盘边缘距最近未塞孔/未盖油过孔（{via_net}）仅 {issue.measured:.3f} mm"
     elif code == "LAY_COPPER_EDGE_CLEARANCE":
         feat_map = {"trace": "走线", "polygon": "铺铜", "pad": "焊盘"}
         feat_zh = feat_map.get(ev.get("feature", ""), "铜图形")
@@ -777,15 +773,11 @@ def describe_via(
             rule_code="PHY_VIA_LOAD",
             measured=pct,
             unit="%",
-            measured_text=(
-                f"负载率 {pct:.0f}%（流过 {actual}，单孔安全值 {rated}）"
-            ),
+            measured_text=(f"负载率 {pct:.0f}%（流过 {actual}，单孔安全值 {rated}）"),
             limit=(
                 (thresholds.via_error_util_pct if thresholds is not None else VIA_LOAD_ERROR_PCT)
                 if sev == "error"
-                else (
-                    thresholds.via_warn_util_pct if thresholds is not None else VIA_LOAD_WARN_PCT
-                )
+                else (thresholds.via_warn_util_pct if thresholds is not None else VIA_LOAD_WARN_PCT)
             ),
             thresholds=thresholds,
         ),
@@ -861,7 +853,8 @@ def describe_return_path(
         ),
         **(
             {"limit_text": f"换层回流路径 ≤ {distance_mm:g} mm"}
-            if kind == "layer_transition" else {}
+            if kind == "layer_transition"
+            else {}
         ),
     }
 
@@ -884,16 +877,12 @@ def describe_patch(
         width = _fmt_num(float(params["target_width_mm"]))
         offset = float(params.get("max_offset_mm", 0.0))
         routes = params.get("routes_mm") or ()
-        has_teardrop_fills = any(
-            isinstance(r, dict) and bool(r.get("chamfers")) for r in routes
-        )
+        has_teardrop_fills = any(isinstance(r, dict) and bool(r.get("chamfers")) for r in routes)
         if kind == "shove_trace":
             if has_teardrop_fills:
                 kind_label = "泪滴铺铜加宽"
                 shift = f"避让偏移最多 {offset:.4f} mm，" if offset > 1e-6 else ""
-                action = (
-                    f"保留焊盘边界，以同网络实心铜区泪滴过渡，{shift}等效加宽至 {width} mm"
-                )
+                action = f"保留焊盘边界，以同网络实心铜区泪滴过渡，{shift}等效加宽至 {width} mm"
             else:
                 kind_label = "平滑加宽"
                 shift = f"向空闲侧偏移最多 {offset:.4f} mm，" if offset > 1e-6 else ""
@@ -1196,10 +1185,7 @@ def translate_bridge_error(
     if code == "GRID_LIMIT_EXCEEDED" and not msg:
         counts = re.search(r"=(\d+)\s+exceeds max_grid_cells=(\d+)", low)
         if counts:
-            msg = (
-                f"当前网格共 {counts[1]} 格，超出上限 {counts[2]} 格。"
-                "请增大网格步长后重算。"
-            )
+            msg = f"当前网格共 {counts[1]} 格，超出上限 {counts[2]} 格。请增大网格步长后重算。"
 
     defaults: dict[str, tuple[str, str, list[str], bool]] = {
         "PI_AC_MEMORY_PRESSURE": (
@@ -1423,9 +1409,7 @@ def build_executive_summary(
         + int(diff_fail_count)
         + int(over_temp_junction_count)
     )
-    attention_count = (
-        int(warning_via_count) + int(return_path_count) + int(parse_warning_count)
-    )
+    attention_count = int(warning_via_count) + int(return_path_count) + int(parse_warning_count)
     if critical_count > 0:
         verdict = "error"
         verdict_label = "ACTION REQUIRED"
@@ -1496,10 +1480,13 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
     }
     verdict_text, verdict_cls = verdict_map[overall_sev]
 
-    items = "".join(
-        f'<li><span class="finding-idx">#{idx}</span><span>{html.escape(f)}</span></li>'
-        for idx, f in enumerate(summary.top_findings, start=1)
-    ) or '<li class="empty">未发现明显压降、过孔载流或地平面跨分割风险。</li>'
+    items = (
+        "".join(
+            f'<li><span class="finding-idx">#{idx}</span><span>{html.escape(f)}</span></li>'
+            for idx, f in enumerate(summary.top_findings, start=1)
+        )
+        or '<li class="empty">未发现明显压降、过孔载流或地平面跨分割风险。</li>'
+    )
 
     temp_str = f"{summary.steady_temp_c:.2f} °C" if summary.steady_temp_c is not None else "未启用"
     overview_html = (
@@ -1537,7 +1524,7 @@ def render_offline_html_summary(summary: HotspotSummary, out_path: Path) -> Path
                 '<div class="table-wrap"><table>'
                 "<thead><tr><th>位号</th><th>铜层</th><th>功耗</th>"
                 "<th>结温 Tj</th><th>状态</th></tr></thead>"
-                f'<tbody>{"".join(j_rows)}</tbody></table></div></section>'
+                f"<tbody>{''.join(j_rows)}</tbody></table></div></section>"
             )
 
     drop_card_cls = "bad" if drop_sev == "error" else ("warn" if drop_sev == "warn" else "good")

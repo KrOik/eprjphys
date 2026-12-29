@@ -122,9 +122,7 @@ def _footprint_meta(root):
         locked = "locked" in k._atoms(fp) or (
             lock is not None and k._child_str(fp, "locked") not in ("no", "0")
         )
-        pad_types = {
-            atoms[1] for pad in k._children(fp, "pad") if len(atoms := k._atoms(pad)) >= 2
-        }
+        pad_types = {atoms[1] for pad in k._children(fp, "pad") if len(atoms := k._atoms(pad)) >= 2}
         meta = dict(
             ref=ref or None,
             locked=bool(locked),

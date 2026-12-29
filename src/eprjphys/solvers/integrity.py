@@ -405,9 +405,8 @@ def build_autofill_context(board, intent, cfg=None, *, _index=None):
 
     af: dict[str, dict] = {}
     lp = load_prov_map.get(f"{load.refdes}.{load.net}", {}) if load is not None else {}
-    rp = (
-        (reg.field_provenance if reg is not None and reg.field_provenance else None)
-        or (reg_prov_map.get(reg.refdes, {}) if reg is not None else {})
+    rp = (reg.field_provenance if reg is not None and reg.field_provenance else None) or (
+        reg_prov_map.get(reg.refdes, {}) if reg is not None else {}
     )
 
     # Step & slew
@@ -534,9 +533,7 @@ def build_autofill_context(board, intent, cfg=None, *, _index=None):
                     af[k] = sw_fp[k]
 
     rail_voltages = {
-        r.net: float(r.nominal_voltage_v)
-        for r in intent.rails
-        if r.nominal_voltage_v is not None
+        r.net: float(r.nominal_voltage_v) for r in intent.rails if r.nominal_voltage_v is not None
     }
     for r in intent.regulators:
         if r.output_net and r.voltage_v:
@@ -657,8 +654,10 @@ def analyze(board, action, intent=None, config=None):
             # unrelated switching nodes can reject the request on a different
             # rail's loop or grid limit without contributing to the budget.
             cfg["switchers"] = [
-                sw for sw in cfg["switchers"]
-                if sw.get("ripple_net") == cfg["net"] and sw.get("ripple_ref")
+                sw
+                for sw in cfg["switchers"]
+                if sw.get("ripple_net") == cfg["net"]
+                and sw.get("ripple_ref")
                 and (not cfg.get("load_ref") or sw["ripple_ref"] == cfg["load_ref"])
             ]
             if not cfg["switchers"]:
@@ -1071,9 +1070,7 @@ def analyze(board, action, intent=None, config=None):
         accuracy = reg.accuracy_mv()
         total = limits(load.total_tolerance, reg.voltage_v)
         if load.load_step:
-            profile.update(
-                step_a=load.load_step.step_a, slew_a_per_us=load.load_step.slew_a_per_us
-            )
+            profile.update(step_a=load.load_step.step_a, slew_a_per_us=load.load_step.slew_a_per_us)
             _track("pdn_transient")
             if accuracy is not None and total:
                 target, upper_f = smith_target(

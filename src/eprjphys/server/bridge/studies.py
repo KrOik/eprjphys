@@ -202,11 +202,7 @@ def _translate_dc_preview_rebuild_zh(
     patches: Sequence[Mapping[str, Any]] = (),
 ) -> str:
     low = (raw_error or "").lower()
-    kinds = {
-        str(p.get("kind") or "").strip().lower()
-        for p in patches
-        if isinstance(p, Mapping)
-    }
+    kinds = {str(p.get("kind") or "").strip().lower() for p in patches if isinstance(p, Mapping)}
     if "add_copper_strap" in kinds and "cannot bind widening" in low:
         return (
             "细颈并联补铜会新增跨网格铜皮连接，超出固定晶格增量预览范围，"
@@ -223,8 +219,7 @@ def _translate_dc_preview_rebuild_zh(
         return "新增过孔连接了原网格外的铜皮或焊盘区域，请使用「先试算」执行完整网格重算。"
     if "active island set" in low:
         return (
-            "新增过孔桥接了原先独立的铜皮孤岛，拓扑连通域已改变，"
-            "请使用「先试算」执行完整网格重算。"
+            "新增过孔桥接了原先独立的铜皮孤岛，拓扑连通域已改变，请使用「先试算」执行完整网格重算。"
         )
     if "complete dc load case" in low:
         return (
@@ -233,8 +228,7 @@ def _translate_dc_preview_rebuild_zh(
         )
     if "circular contact projections" in low:
         return (
-            "启用圆形端口接触校准时修改铜皮几何需重建接触投影，"
-            "请使用「先试算」执行完整网格重算。"
+            "启用圆形端口接触校准时修改铜皮几何需重建接触投影，请使用「先试算」执行完整网格重算。"
         )
     return raw_error or "当前修改超出固定晶格增量预览范围，请使用「先试算」执行完整重算。"
 
@@ -423,12 +417,25 @@ def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, A
     cfg.setdefault("temp_c", data.get("ambient_temp_c", 25.0))
     cfg.setdefault("gnd_net", data.get("gnd_net", "GND"))
     ac = {
-        key: data[key] for key in (
-            "frequency_hz", "frequencies_hz", "f_min_hz", "f_max_hz", "n_points",
-            "reference_point", "aggressors", "victims", "include_inductance",
-            "include_skin_effect", "include_plane_capacitance", "include_decaps",
-            "include_trace_mutual", "sweep_solver", "max_ac_cells",
-        ) if key in data
+        key: data[key]
+        for key in (
+            "frequency_hz",
+            "frequencies_hz",
+            "f_min_hz",
+            "f_max_hz",
+            "n_points",
+            "reference_point",
+            "aggressors",
+            "victims",
+            "include_inductance",
+            "include_skin_effect",
+            "include_plane_capacitance",
+            "include_decaps",
+            "include_trace_mutual",
+            "sweep_solver",
+            "max_ac_cells",
+        )
+        if key in data
     }
     if ac:
         if not isinstance(cfg.get("ac", {}), dict):
@@ -440,15 +447,23 @@ def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, A
             # CLI/MCP load_board joins schematic BOM fields. Match that here without
             # mutating the legacy cached board, its study operators or its identity.
             board = _study_board(entry)
-            if (board.components and Path(entry.filename).suffix.lower() in {".epro2", ".zip"}
-                    and (raw := entry.raw_bytes)):
+            if (
+                board.components
+                and Path(entry.filename).suffix.lower() in {".epro2", ".zip"}
+                and (raw := entry.raw_bytes)
+            ):
                 board = replace(board)
                 enrich_component_fields(board, raw)
             plan = plan_joint_synthesis(board, terminals, cfg, intent=entry.intent)
     except RebuildRequiredError as exc:
-        return dict(ok=False, rebuild_required=True, error_code="REBUILD_REQUIRED",
-                    error=str(exc), **common,
-                    **field_evidence(origins, cfg["dx_mm"], {}, rebuild=True))
+        return dict(
+            ok=False,
+            rebuild_required=True,
+            error_code="REBUILD_REQUIRED",
+            error=str(exc),
+            **common,
+            **field_evidence(origins, cfg["dx_mm"], {}, rebuild=True),
+        )
     except (TypeError, KeyError, ValueError, OverflowError) as exc:
         raise BridgeValidationError(f"Invalid joint study: {exc}") from exc
     result = {**plan.report, **common, "rebuild_required": False}
@@ -519,9 +534,15 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         "stackup": board.stackup_preset,
     }
     conditions = dict(
-        source_refs=srcs, sink_refs=snks, voltage_v=voltage_v, current_a=current_a, dx_mm=dx_mm,
-        ambient_temp_c=ambient_temp_c, stackup_preset=board.stackup_preset,
-        sink_currents=options.get("sink_currents"), sink_weights=options.get("sink_weights"),
+        source_refs=srcs,
+        sink_refs=snks,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        dx_mm=dx_mm,
+        ambient_temp_c=ambient_temp_c,
+        stackup_preset=board.stackup_preset,
+        sink_currents=options.get("sink_currents"),
+        sink_weights=options.get("sink_weights"),
     )
     if port_radius_mm is not None:
         key_obj["port_radius_mm"] = conditions["port_radius_mm"] = port_radius_mm
@@ -625,7 +646,10 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         "rebuild_required": False,
         "model_scope": strict_scope,
         **field_evidence(
-            origins, dx_mm, conditions, residual=float(trial.residual),
+            origins,
+            dx_mm,
+            conditions,
+            residual=float(trial.residual),
             effective_dx_mm=study._model.dx_mm,
         ),
         "board_token": entry.board_token,
@@ -693,8 +717,12 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
     board = _study_board(entry)
     origins = return_inputs(board, entry.intent, entry.intent_source, data, cfg)
-    conditions = dict(dx_mm=cfg.dx_mm, ambient_temp_c=cfg.ambient_temp_c,
-                      gnd_net=cfg.gnd_net, stackup_preset=board.stackup_preset)
+    conditions = dict(
+        dx_mm=cfg.dx_mm,
+        ambient_temp_c=cfg.ambient_temp_c,
+        gnd_net=cfg.gnd_net,
+        stackup_preset=board.stackup_preset,
+    )
     if "full_sweep" in data and not isinstance(data["full_sweep"], bool):
         raise BridgeValidationError("full_sweep must be a boolean.")
     full_sweep = bool(data.get("full_sweep", data.get("frequency_hz") is None))
@@ -750,7 +778,8 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
                 study_cache_hit = True
             else:
                 grid = entry.get_discretization(
-                    cfg.dx_mm, cfg.max_ac_cells,
+                    cfg.dx_mm,
+                    cfg.max_ac_cells,
                     preset=entry.intent.stackup_preset if entry.intent else None,
                 )
                 if full_sweep:
@@ -915,8 +944,13 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         }
 
     conditions["gnd_net"] = study.gnd_net
-    payload.update(field_evidence(
-        origins, cfg.dx_mm, conditions, residual=payload["max_residual"],
-        effective_dx_mm=study._setup.mesh.dx_mm,
-    ))
+    payload.update(
+        field_evidence(
+            origins,
+            cfg.dx_mm,
+            conditions,
+            residual=payload["max_residual"],
+            effective_dx_mm=study._setup.mesh.dx_mm,
+        )
+    )
     return payload

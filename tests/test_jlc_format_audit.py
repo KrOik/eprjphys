@@ -26,8 +26,16 @@ def test_via_enum_checks_only_live_pcb_values(tmp_path: Path) -> None:
     path = tmp_path / "drawn.epcb2"
     rows = [_rec({"type": "DOCHEAD", "ticket": 1}, {"docType": "PCB", "uuid": "a" * 32})]
     for ticket, (rid, kind) in enumerate(
-        [("a", "NORMAL"), ("b", "BLIND"), ("c", "SUTURE"), ("bad", "THROUGH"),
-         ("fixed", "THROUGH"), ("fixed", "NORMAL"), ("old", "THROUGH"), ("old", None)],
+        [
+            ("a", "NORMAL"),
+            ("b", "BLIND"),
+            ("c", "SUTURE"),
+            ("bad", "THROUGH"),
+            ("fixed", "THROUGH"),
+            ("fixed", "NORMAL"),
+            ("old", "THROUGH"),
+            ("old", None),
+        ],
         2,
     ):
         body = {"viaType": kind} if kind else None

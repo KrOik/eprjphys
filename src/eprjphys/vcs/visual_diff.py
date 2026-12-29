@@ -68,11 +68,7 @@ def _build_visual_diff_watermark_payload() -> WatermarkPayload:
 def _safe_json_for_script(obj: Any) -> str:
     """Serialize JSON safely for embedding inside an HTML ``<script>`` element."""
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return (
-        raw.replace("<", "\\u003c")
-        .replace("\u2028", "\\u2028")
-        .replace("\u2029", "\\u2029")
-    )
+    return raw.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def _strip_external_urls(text: str) -> str:

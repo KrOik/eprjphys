@@ -101,9 +101,7 @@ _SHIELD = re.compile(r"(?:SHIELD|SHLD|SH|CASE|NC)_?\d*", re.I)
 
 def inductor_terminals(pins: tuple[PinRecord, ...]) -> tuple[PinRecord, ...]:
     """Allow explicit shield/NC lands, never collapse arbitrary IC pins by net."""
-    return tuple(
-        p for p in pins if not p.no_connect and not _SHIELD.fullmatch(p.pin_name.strip())
-    )
+    return tuple(p for p in pins if not p.no_connect and not _SHIELD.fullmatch(p.pin_name.strip()))
 
 
 @dataclass(frozen=True, slots=True)

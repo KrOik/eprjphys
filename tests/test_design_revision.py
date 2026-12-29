@@ -236,7 +236,9 @@ def test_release_evidence_distinguishes_ci_success_from_incomplete_review():
     status = _release_review(report)
     assert not status["ready"] and status["warning_count"] == 1
     assert set(status["gaps"]) == {
-        "schematic_erc_or_netcheck_missing", "impedance_violations", "physical_review_incomplete"
+        "schematic_erc_or_netcheck_missing",
+        "impedance_violations",
+        "physical_review_incomplete",
     }
     for budget, severity in ((0, "error"), (4, None)):
         rows, _ = _evaluate_impedance_gates(

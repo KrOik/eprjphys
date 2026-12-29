@@ -293,6 +293,7 @@ def test_ensure_daemon_graceful_drain_and_hot_rollover_with_inflight_request(
             srv.server_close()
             thr.join(timeout=5.0)
 
+
 def test_deferred_handoff_waits_for_queue_and_reuses_port_once(tmp_path, monkeypatch):
     from eprjphys.core.vault_crypto import vault_key_scope
     from eprjphys.server import daemon
@@ -321,9 +322,11 @@ def test_deferred_handoff_waits_for_queue_and_reuses_port_once(tmp_path, monkeyp
     def spawn(*_):
         old_thread.join(3)
         assert not old_thread.is_alive()
-        new_servers.append(_spawn_inproc_bridge_daemon(
-            port=port, abi_fingerprint="fresh", cache_dir=tmp_path / "fresh"
-        ))
+        new_servers.append(
+            _spawn_inproc_bridge_daemon(
+                port=port, abi_fingerprint="fresh", cache_dir=tmp_path / "fresh"
+            )
+        )
 
     workers = [threading.Thread(target=solve, args=(i,), daemon=True) for i in range(2)]
     try:
@@ -352,8 +355,12 @@ def test_deferred_handoff_waits_for_queue_and_reuses_port_once(tmp_path, monkeyp
 
         monkeypatch.setattr(daemon, "stop", race)
         watcher = daemon.schedule_deferred_rollover(
-            cfg, expected_abi="fresh", expected_instance=old_instance,
-            runtime_dir=tmp_path / "runtime", spawner=spawn, poll_interval_s=0.03,
+            cfg,
+            expected_abi="fresh",
+            expected_instance=old_instance,
+            runtime_dir=tmp_path / "runtime",
+            spawner=spawn,
+            poll_interval_s=0.03,
             in_thread=True,
         )
         assert status(cfg).payload["lifecycle_state"] == "READY"

@@ -57,10 +57,13 @@ class Candidate:
             # Two different strap widths at one throat spend the same slot.
             if self.slot == other.slot == "W":
                 return any(
-                    same_line(p, q) or (
-                        PatchKind.ADD_COPPER_STRAP in (self.patch.kind,other.patch.kind)
-                        and LineString((p.start_mm,p.end_mm)).distance(
-                            LineString((q.start_mm,q.end_mm))) < (p.width_mm+q.width_mm)/2
+                    same_line(p, q)
+                    or (
+                        PatchKind.ADD_COPPER_STRAP in (self.patch.kind, other.patch.kind)
+                        and LineString((p.start_mm, p.end_mm)).distance(
+                            LineString((q.start_mm, q.end_mm))
+                        )
+                        < (p.width_mm + q.width_mm) / 2
                     )
                     for _, p in line_edits(self.patch)
                     for _, q in line_edits(other.patch)
@@ -77,7 +80,7 @@ class Candidate:
                     yield Polygon(poly.exterior_mm), 0.0
 
         return any(
-            a.distance(b) < r+s+clearance for a,r in bodies(self) for b,s in bodies(other)
+            a.distance(b) < r + s + clearance for a, r in bodies(self) for b, s in bodies(other)
         )
 
 
@@ -171,7 +174,7 @@ def _auto_straps(fields):
             seen = set()
             for j in np.argsort(-slope[rr, cc], kind="stable")[:256]:
                 x, y = float(mesh.x_coords_mm[cc[j]]), float(mesh.y_coords_mm[rr[j]])
-                key = round(x*2), round(y*2)
+                key = round(x * 2), round(y * 2)
                 if key not in seen:
                     seen.add(key)
                     yield dict(net=net, layer=layer, x_mm=x, y_mm=y, target_width_mm=0.6)
@@ -287,9 +290,7 @@ class GeometryCandidates:
         ):
             return None, "inner_antipad"
         via = ViaSpec(*xy, drill, layers[0], layers[-1], pad_mm=pad, net=net, via_id=ident)
-        kind = (
-            PatchKind.ADD_STITCHING_VIA if net == self.ground else PatchKind.ADD_CURRENT_VIA
-        )
+        kind = PatchKind.ADD_STITCHING_VIA if net == self.ground else PatchKind.ADD_CURRENT_VIA
         patch = AdditivePatch(
             ident,
             kind,
@@ -327,8 +328,11 @@ class GeometryCandidates:
         return Candidate("W", patch, trace=t), None
 
     def _strap(self, item, ident):
-        _keys(item, ("net", "layer", "x_mm", "y_mm", "target_width_mm"),
-              ("layer", "x_mm", "y_mm", "target_width_mm"))
+        _keys(
+            item,
+            ("net", "layer", "x_mm", "y_mm", "target_width_mm"),
+            ("layer", "x_mm", "y_mm", "target_width_mm"),
+        )
         net = item.get("net", self.net)
         layer = item["layer"]
         if net not in self.nets or layer not in self.scene.layers:
@@ -389,9 +393,7 @@ class GeometryCandidates:
         ):
             return None, "same_mpn"
         try:
-            part = series_model(
-                item["mpn"], catalog, component, volts, temp
-            )
+            part = series_model(item["mpn"], catalog, component, volts, temp)
         except ValueError as exc:
             if str(exc).startswith("Missing MLCC model:"):
                 return None, "missing_mlcc_model"
@@ -402,9 +404,9 @@ class GeometryCandidates:
         patch = AdditivePatch(
             ident, PatchKind.FIT_MLCC, site.power_net, site.layer, part, fallback_advice=""
         )
-        return Candidate("M", patch, evidence_meta=mounting_review(
-            site, model_source=part["model_source"]
-        )), None
+        return Candidate(
+            "M", patch, evidence_meta=mounting_review(site, model_source=part["model_source"])
+        ), None
 
 
 class CandidatePool(GeometryCandidates):
@@ -487,20 +489,32 @@ class CandidatePool(GeometryCandidates):
                     if candidate is None:
                         self.blocked[reason] += 1
                         if len(self.blocked_details) < 32:
-                            self.blocked_details.append(dict(
-                                slot=slot, family=name, index=index, input=dict(item),
-                                explicit=name in raw, reason=reason,
-                            ))
+                            self.blocked_details.append(
+                                dict(
+                                    slot=slot,
+                                    family=name,
+                                    index=index,
+                                    input=dict(item),
+                                    explicit=name in raw,
+                                    reason=reason,
+                                )
+                            )
                         continue
                     p = candidate.patch
                     key = (p.kind, p.net, p.layer, repr(p.params))
                     if key in seen:
                         self.blocked["duplicate"] += 1
                         if len(self.blocked_details) < 32:
-                            self.blocked_details.append(dict(
-                                slot=slot, family=name, index=index, input=dict(item),
-                                explicit=name in raw, reason="duplicate",
-                            ))
+                            self.blocked_details.append(
+                                dict(
+                                    slot=slot,
+                                    family=name,
+                                    index=index,
+                                    input=dict(item),
+                                    explicit=name in raw,
+                                    reason="duplicate",
+                                )
+                            )
                         continue
                     seen.add(key)
                     self.items.append(candidate)
@@ -508,6 +522,10 @@ class CandidatePool(GeometryCandidates):
 
     def _cap(self, item, ident):
         return self.mlcc(
-            item, ident, caps=self.fields.caps, catalog=self.catalog,
-            volts=self.fields.volts, temp=self.fields.temp,
+            item,
+            ident,
+            caps=self.fields.caps,
+            catalog=self.catalog,
+            volts=self.fields.volts,
+            temp=self.fields.temp,
         )

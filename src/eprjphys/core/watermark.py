@@ -489,8 +489,10 @@ def _unfilter_scanlines(raw_bytes: bytes, width: int, height: int, bpp: int) -> 
             prev_ba = bytearray(cur_np.tobytes())
         elif ftype == 1:
             row_arr = np.frombuffer(row_slice, dtype=np.uint8).reshape(width, bpp)
-            cur_np = (np.cumsum(row_arr, axis=0, dtype=np.uint32) & 0xFF).astype(np.uint8).reshape(
-                row_bytes
+            cur_np = (
+                (np.cumsum(row_arr, axis=0, dtype=np.uint32) & 0xFF)
+                .astype(np.uint8)
+                .reshape(row_bytes)
             )
             out[y] = cur_np
             prev_np = cur_np
@@ -1265,9 +1267,7 @@ def _haar_dwt2(channel: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray,
     return ll, lh, hl, hh
 
 
-def _haar_idwt2(
-    ll: np.ndarray, lh: np.ndarray, hl: np.ndarray, hh: np.ndarray
-) -> np.ndarray:
+def _haar_idwt2(ll: np.ndarray, lh: np.ndarray, hl: np.ndarray, hh: np.ndarray) -> np.ndarray:
     h2, w2 = ll.shape
     out = np.empty((h2 * 2, w2 * 2), dtype=np.float32)
     out[0::2, 0::2] = 0.5 * (ll + lh + hl + hh)
@@ -1800,6 +1800,7 @@ def embed_html_watermark(
 
     out = _HTML_WM_SCRIPT_RE.sub("", html_text)
     if _HTML_TAG_OPEN_RE.search(out):
+
         def _inject_attr(match: re.Match[str]) -> str:
             attrs = _HTML_SEAL_ATTR_RE.sub("", match.group(1)).strip()
             prefix = f" {attrs}" if attrs else ""

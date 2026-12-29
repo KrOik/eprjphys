@@ -178,7 +178,9 @@ async def test_all_phys_tools_register_schemas_annotations_and_pcb_probes_profil
             assert tool.output_schema is not None
             assert tool.annotations is not None
             if name in {
-                "eprjphys_power_heatmap", "eprjphys_board_pinout", "eprjphys_board_diff",
+                "eprjphys_power_heatmap",
+                "eprjphys_board_pinout",
+                "eprjphys_board_diff",
                 "eprjphys_board_layout_copy",
             }:
                 assert tool.annotations.read_only_hint is False

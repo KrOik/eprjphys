@@ -192,9 +192,7 @@ def test_hygiene_catches_non_ascii_forbidden_files_under_quotepath(tmp_path: Pat
     assert "[SENSITIVE_CONTENT] 敏感文档.txt" in joined
 
 
-def test_hygiene_missing_git_fails_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hygiene_missing_git_fails_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hygiene = _load_script_module("check_repo_hygiene_test", "scripts/check_repo_hygiene.py")
 
     def _raise_missing(*_args: Any, **_kwargs: Any) -> Any:

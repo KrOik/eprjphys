@@ -139,9 +139,7 @@ class _FallbackTracker:
             self._end = time.monotonic()
             self._state = "error"
 
-    def emit_delta(
-        self, item_key, patch, *, stage_id=None, mark_stage_done=False, immutable=False
-    ):
+    def emit_delta(self, item_key, patch, *, stage_id=None, mark_stage_done=False, immutable=False):
         # Take ownership before locking: copying a large field must not stall cancellation.
         if immutable:
             owned = dict(patch) if isinstance(patch, dict) else patch
@@ -654,8 +652,11 @@ class ProgressiveJobRegistry:
                 for job in self._jobs.values()
                 if job.ended is None and job.last_polled <= cutoff
             ]
-        return [cancelled for job in candidates
-                if (cancelled := self._cancel_job(job, stale_before=cutoff)) is not None]
+        return [
+            cancelled
+            for job in candidates
+            if (cancelled := self._cancel_job(job, stale_before=cutoff)) is not None
+        ]
 
     def cancel_all(self):
         """Signal all unfinished work on server shutdown."""

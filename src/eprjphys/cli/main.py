@@ -688,10 +688,13 @@ def main(argv: list[str] | None = None) -> int:
             or getattr(args, "host", None) is not None
             or getattr(args, "port", None) is not None
         )
-        use_local_vault = (
-            not explicit_daemon
-            and args.domain not in {"daemon", "engine", "kit", "mcp", "telemetry"}
-        )
+        use_local_vault = not explicit_daemon and args.domain not in {
+            "daemon",
+            "engine",
+            "kit",
+            "mcp",
+            "telemetry",
+        }
         if use_local_vault:
             from eprjphys.core.vault_crypto import local_client_scope
 

@@ -158,9 +158,7 @@ class AnchorNodeModel(McpRequestModel):
     y_mm: StrictFloat = Field(description="Y (mm).")
     layer: str = Field(..., min_length=1, description="Copper layer.")
     kind: AnchorKind | None = Field(None, description="Anchor kind.")
-    heading_deg: StrictFloat | None = Field(
-        None, description="Heading (deg)."
-    )
+    heading_deg: StrictFloat | None = Field(None, description="Heading (deg).")
     via_to_layer: str | None = Field(
         default=None, min_length=1, description="Target layer for via_pair."
     )
@@ -174,12 +172,8 @@ class SpanConstraintModel(McpRequestModel):
     target_impedance_ohm: StrictFloat | None = Field(
         default=None, gt=0.0, description="Target Z (ohm)."
     )
-    width_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Fixed width (mm)."
-    )
-    gap_mm: StrictFloat | None = Field(
-        default=None, gt=0.0, description="Fixed P/N gap (mm)."
-    )
+    width_mm: StrictFloat | None = Field(default=None, gt=0.0, description="Fixed width (mm).")
+    gap_mm: StrictFloat | None = Field(default=None, gt=0.0, description="Fixed P/N gap (mm).")
     coplanar_gap_mm: StrictFloat | None = Field(
         default=None, gt=0.0, description="CPWG ground gap (mm)."
     )
@@ -201,17 +195,11 @@ class SpanSpecModel(McpRequestModel):
         min_length=1,
         description="Start anchor, REF, or REF.P,REF.N.",
     )
-    end_endpoint: str = Field(
-        min_length=1, description="End anchor, REF, or REF.P,REF.N."
-    )
+    end_endpoint: str = Field(min_length=1, description="End anchor, REF, or REF.P,REF.N.")
     via_anchors: list[Name] | None = Field(None, description="Ordered waypoint IDs.")
-    pair: str | None = Field(
-        default=None, min_length=1, description="Diff pair name/prefix."
-    )
+    pair: str | None = Field(default=None, min_length=1, description="Diff pair name/prefix.")
     nets: list[Name] | None = Field(None, description="Span nets.")
-    constraints: SpanConstraintModel | None = Field(
-        None, description="Span constraints."
-    )
+    constraints: SpanConstraintModel | None = Field(None, description="Span constraints.")
 
 
 class AnchorOptions(RouteOptions):
@@ -238,9 +226,7 @@ class AnchorOptions(RouteOptions):
         default=None,
         description="Constrained route spans.",
     )
-    match_scope: AnchorMatchScope | None = Field(
-        None, description="Length match scope."
-    )
+    match_scope: AnchorMatchScope | None = Field(None, description="Length match scope.")
     dsn_input_path: str | None = Field(
         default=None,
         min_length=1,

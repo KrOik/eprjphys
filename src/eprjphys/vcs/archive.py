@@ -167,8 +167,9 @@ def _normalize_angle_deg(angle: float) -> float:
 
 def _short_id(prefix: str, key_payload: Any, seen: dict[str, int]) -> str:
     # Geometry rows contain only quantized numbers and fixed string keys.
-    encoded = json.dumps(key_payload, sort_keys=True, ensure_ascii=False,
-                         allow_nan=False, separators=(",", ":"))
+    encoded = json.dumps(
+        key_payload, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    )
     if "-0.0" in encoded:
         encoded = canonical_json(key_payload)
     digest = hashlib.sha256(encoded.encode()).hexdigest()[:10]
@@ -562,9 +563,7 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
             ext = _q_ring(cp.exterior_mm)
             if not ext:
                 continue
-            holes = sorted(
-                [hr for hr in (_q_ring(h) for h in (cp.holes_mm or ())) if hr]
-            )
+            holes = sorted([hr for hr in (_q_ring(h) for h in (cp.holes_mm or ())) if hr])
             poly_entry: dict[str, Any] = {"points": ext}
             if holes:
                 poly_entry["holes"] = holes
@@ -617,9 +616,7 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         pts = _q_ring(poly.exterior_mm)
         if not pts:
             continue
-        holes = sorted(
-            [hr for hr in (_q_ring(h) for h in (poly.holes_mm or ())) if hr]
-        )
+        holes = sorted([hr for hr in (_q_ring(h) for h in (poly.holes_mm or ())) if hr])
         pour_entry: dict[str, Any] = {
             "net": poly.net,
             "layer": poly.layer,

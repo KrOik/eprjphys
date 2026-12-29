@@ -266,7 +266,9 @@ class CachedDiscretization(BoardDiscretization):
                 # Bound clipping by this net's geometry and sampled perimeter, not
                 # stack depth alone. Keep the cheap path for board-wide planes.
                 polygons = [
-                    g for spec in layers for g in spec.polygons
+                    g
+                    for spec in layers
+                    for g in spec.polygons
                     if isinstance(g, BaseGeometry) and not g.is_empty
                 ]
                 parts = shapely.get_parts(polygons)

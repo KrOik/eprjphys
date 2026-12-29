@@ -196,7 +196,8 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "power", "solve",
+                "power",
+                "solve",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -225,7 +226,8 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "patch", "propose",
+                "patch",
+                "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -252,7 +254,8 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     assert (
         cli_main(
             [
-                "power", "heatmap",
+                "power",
+                "heatmap",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -382,7 +385,8 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert (
         cli_main(
             [
-                "patch", "propose",
+                "patch",
+                "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -414,7 +418,8 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
     assert (
         cli_main(
             [
-                "patch", "propose",
+                "patch",
+                "propose",
                 str(fixture),
                 "--net",
                 "+3V3",
@@ -455,9 +460,7 @@ def test_cli_mcp_scan_rails_and_patch_apply_boundaries(
         cli_mod, "run_standalone_stdio", _fake_standalone_stdio
     )
     assert cli_main(["mcp", "standalone", "--enable-unsafe", "--dynamic-toolsets"]) == 0
-    assert called == [
-        {"profile": "standard", "enable_unsafe": True, "dynamic_toolsets": True}
-    ]
+    assert called == [{"profile": "standard", "enable_unsafe": True, "dynamic_toolsets": True}]
 
     # 5. Standalone MCP v2 NDJSON stdio round-trip over `run_standalone_stdio_async`.
     req_lines = [

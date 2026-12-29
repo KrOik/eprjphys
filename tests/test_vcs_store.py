@@ -800,8 +800,16 @@ def test_ref_name_validation_and_hierarchical_conflicts(tmp_path: Path) -> None:
 
     # Reject leading dash, leading dot segment, .lock suffix, @, and Windows illegal chars.
     bad_names = (
-        "-evil", "--force", ".hidden", "feat/.hidden", "feat.lock",
-        "a/b.lock", "@", "a<b", 'a"b', "a|b",
+        "-evil",
+        "--force",
+        ".hidden",
+        "feat/.hidden",
+        "feat.lock",
+        "a/b.lock",
+        "@",
+        "a<b",
+        'a"b',
+        "a|b",
     )
     for bad_name in bad_names:
         with pytest.raises(VcsError) as exc_info:
@@ -1068,9 +1076,7 @@ def test_guard_upload_accepts_reexported_board_with_section_inventory_churn(tmp_
         zip_dt=(2026, 5, 6, 7, 8, 12),
     )
     with pytest.raises(ValueError, match="EDITOR_SYNC_PENDING"):
-        guard_upload(
-            repo, board, stale_v2_path.read_bytes(), lambda b: hashlib.sha256(b).digest()
-        )
+        guard_upload(repo, board, stale_v2_path.read_bytes(), lambda b: hashlib.sha256(b).digest())
 
 
 def test_store_read_ledger_streaming_tail_utf8_and_config_cache(tmp_path: Path) -> None:
@@ -1191,9 +1197,3 @@ def test_store_jsonl_reverse_multibyte_bom_crlf_corrupt_tail_and_same_mtime_conf
     assert st_after.st_mtime_ns == st_before.st_mtime_ns
 
     assert repo._read_config()["default_branch"] == "dev1"
-
-
-
-
-
-

@@ -48,7 +48,7 @@ def _arc_sexpr(
     net_tok = f'"{net}"' if isinstance(net, str) else str(net)
     sexpr = (
         f"(arc (start {sx:.12f} {sy:.12f}) (mid {mx:.12f} {my:.12f}) "
-        f"(end {ex:.12f} {ey:.12f}) (width {width:.6f}) (layer \"{layer}\") (net {net_tok}))"
+        f'(end {ex:.12f} {ey:.12f}) (width {width:.6f}) (layer "{layer}") (net {net_tok}))'
     )
     return sexpr, (mx, 0.0 - my)
 
@@ -440,9 +440,7 @@ def test_kicad_pro_design_rules_loaded_without_hardcoded_overrides(tmp_path: Pat
         json.dumps(
             {
                 "board": {
-                    "design_settings": {
-                        "rules": {"min_track_width": 0.10, "min_clearance": 0.10}
-                    }
+                    "design_settings": {"rules": {"min_track_width": 0.10, "min_clearance": 0.10}}
                 }
             }
         ),
@@ -514,9 +512,11 @@ def test_jlc_arc_virtual_apply_and_pipeline_fingerprint(tmp_path: Path) -> None:
     )
     base = BoardGeometry(
         name="meander_arc_meta",
-        stackup=[StackupLayer("F.Cu", 1, "copper", oz_to_m(1.0)),
-                 StackupLayer("Core", 2, "dielectric", mm_to_m(1.5)),
-                 StackupLayer("B.Cu", 3, "copper", oz_to_m(1.0))],
+        stackup=[
+            StackupLayer("F.Cu", 1, "copper", oz_to_m(1.0)),
+            StackupLayer("Core", 2, "dielectric", mm_to_m(1.5)),
+            StackupLayer("B.Cu", 3, "copper", oz_to_m(1.0)),
+        ],
         traces=[
             existing_arc,
             TraceSegment("NET_A", "F.Cu", (0.0, 0.0), (10.0, 0.0), 0.15),
@@ -545,8 +545,7 @@ def test_jlc_arc_virtual_apply_and_pipeline_fingerprint(tmp_path: Path) -> None:
     arc_segs = [t for t in net_a if t.is_arc]
     assert len(line_segs) == 2
     assert all(
-        t.arc_id is None and t.arc_mid_mm is None and t.arc_length_mm is None
-        for t in line_segs
+        t.arc_id is None and t.arc_mid_mm is None and t.arc_length_mm is None for t in line_segs
     )
     assert len(arc_segs) == 8
     assert {t.arc_id for t in arc_segs} == {5}

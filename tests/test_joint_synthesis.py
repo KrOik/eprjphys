@@ -463,9 +463,17 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
     # Solve independently on the same board grid as the joint DC/AC model.
     board = load_board(DEMO_BOARD)
     dc = CachedDCIRModel.from_board(
-        board, "3V3", source_refs=["LDO1"], sink_refs=["U1"], v_source=3.3,
-        total_current_a=1.0, dx_mm=0.5, dy_mm=0.5, use_cut_cells=False,
-        discretization=BoardDiscretization(board, 0.5), solver="spsolve",
+        board,
+        "3V3",
+        source_refs=["LDO1"],
+        sink_refs=["U1"],
+        v_source=3.3,
+        total_current_a=1.0,
+        dx_mm=0.5,
+        dy_mm=0.5,
+        use_cut_cells=False,
+        discretization=BoardDiscretization(board, 0.5),
+        solver="spsolve",
     )
     baseline_mv = dc.solve_with_temperature(temp_c=25.0).max_ir_drop_v * 1000
     assert cli["baseline"]["drop_mv"] == pytest.approx(baseline_mv, rel=1e-7)

@@ -52,6 +52,7 @@ class LoadGroupIntent:
         if self.current_a < 0 or any(p.current_a < 0 for p in self.pin_groups):
             raise ValueError("Specify positive load magnitudes, including on negative rails")
 
+
 # Lower temperature, upper temperature, cold/hot C ratio, aging % per decade
 _DIELECTRICS = {
     "C0G": (-55, 125, 1, 1, 0),
@@ -124,7 +125,9 @@ class CapacitorModelSpec:
             raise ValueError("Rated voltage must be positive")
         if self.nominal_f <= 0 or not 0 <= float(tol) < 1 or min(self.esl_h, self.esr_ohm) < 0:
             raise ValueError("Invalid capacitor rating or tolerance")
-        if (self.bias_curve or (self.kappa_rated is not None and self.kappa_rated != 1)) and not self.rated_v:
+        if (
+            self.bias_curve or (self.kappa_rated is not None and self.kappa_rated != 1)
+        ) and not self.rated_v:
             raise ValueError("Bias curve requires rated_v")
         pkg = package
         if not pkg and self.part:
@@ -132,7 +135,13 @@ class CapacitorModelSpec:
                 Component("C", "", "T", 0.0, 0.0, attributes={"MPN": self.part})
             ).package
         eff_rated = self.rated_v
-        if eff_rated is None and abs(voltage_v) > 0 and key != "C0G" and not self.bias_curve and self.kappa_rated is None:
+        if (
+            eff_rated is None
+            and abs(voltage_v) > 0
+            and key != "C0G"
+            and not self.bias_curve
+            and self.kappa_rated is None
+        ):
             eff_rated = _assumed_mlcc_rating_v(abs(float(voltage_v)), float(self.nominal_f), pkg)
         bias = abs(voltage_v) / eff_rated if eff_rated else 0
 

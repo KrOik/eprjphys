@@ -73,7 +73,9 @@ def test_solver_streamwise_length_and_still_air(length: float | None) -> None:
     expected = pcb_forced_convection_h(2, length or 0.01)
     assert result.mean_h_conv_top_w_per_m2k == pytest.approx(expected)
     r_sub_1l = 1.6e-3 / 0.3
-    dt_bot = (result.temperature_c[-1] - 25) / (1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l)
+    dt_bot = (result.temperature_c[-1] - 25) / (
+        1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l
+    )
     bottom = pcb_natural_convection_h(
         dt_bot,
         0.01 * 0.004 / 0.028,
@@ -103,7 +105,9 @@ def test_natural_plate_uses_occupied_short_side() -> None:
         joule_power_map_w=fraction[None, :, :] * 1e-4,
     )
     r_sub_1l = 1.6e-3 / 0.3
-    dt_bot = (result.temperature_c[-1] - 25) / (1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l)
+    dt_bot = (result.temperature_c[-1] - 25) / (
+        1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l
+    )
     expected = pcb_natural_convection_h(
         dt_bot,
         0.01 * 0.003 / 0.026,

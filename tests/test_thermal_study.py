@@ -91,9 +91,17 @@ def test_package_fallback_and_empty_junction():
 def test_dc_losses_and_boundary_switches():
     board = _make_board_with_ic_footprints()
     grid = BoardDiscretization(board, 0.5)
-    payload = dict(devices=[dict(
-        refdes="U1", dissipation_w=0.5, tj_max_c=30, theta_jb_c_per_w=26, theta_jc_c_per_w=10
-    )])
+    payload = dict(
+        devices=[
+            dict(
+                refdes="U1",
+                dissipation_w=0.5,
+                tj_max_c=30,
+                theta_jb_c_per_w=26,
+                theta_jc_c_per_w=10,
+            )
+        ]
+    )
     dc = dict(net="VDD_3V3", source_refs=["U1"], sink_refs=["Q1"], total_current_a=2)
     base = thermal_trial(board, payload, lambda dx: grid)
     assert base["devices"][0]["over_temp"]
@@ -178,14 +186,65 @@ def _make_compact_usb_probe_board() -> BoardGeometry:
         )
     ]
     components = [
-        Component("USB1", "c_usb", "Top Layer", 4.2, 9.85, footprint="u1", footprint_name="USB-SMD_AM180"),
-        Component("P1", "c_p1", "Top Layer", 47.8, 9.85, footprint="u2", footprint_name="IDC-TH_10P-P2.54"),
-        Component("U4", "c_u4", "Top Layer", 14.06, 4.57, angle_deg=90.0, footprint="u3", footprint_name="SOT-89-3L_L4.5-W2.5-P1.50", value="ME6211C33"),
-        Component("U1", "c_u1", "Top Layer", 24.0, 10.0, footprint="u4", footprint_name="LQFP-48_L7.0-W7.0-P0.50", value="STM32F103CBT6"),
-        Component("D1", "c_d1", "Top Layer", 10.8, 9.9, footprint="u5", footprint_name="SOT-23-6_L2.9-W1.6-P0.95", value="USBLC6-2SC6"),
-        Component("D2", "c_d2", "Top Layer", 38.3, 10.7, footprint="u6", footprint_name="SOT-143_L2.9-W1.3-P1.92"),
-        Component("D4", "c_d4", "Top Layer", 39.0, 3.05, footprint="u7", footprint_name="SOD-123_L2.8-W1.8", value="B5819W"),
-        Component("LED1", "c_led", "Top Layer", 7.2, 2.0, footprint="u8", footprint_name="LED-SMD_0603"),
+        Component(
+            "USB1", "c_usb", "Top Layer", 4.2, 9.85, footprint="u1", footprint_name="USB-SMD_AM180"
+        ),
+        Component(
+            "P1", "c_p1", "Top Layer", 47.8, 9.85, footprint="u2", footprint_name="IDC-TH_10P-P2.54"
+        ),
+        Component(
+            "U4",
+            "c_u4",
+            "Top Layer",
+            14.06,
+            4.57,
+            angle_deg=90.0,
+            footprint="u3",
+            footprint_name="SOT-89-3L_L4.5-W2.5-P1.50",
+            value="ME6211C33",
+        ),
+        Component(
+            "U1",
+            "c_u1",
+            "Top Layer",
+            24.0,
+            10.0,
+            footprint="u4",
+            footprint_name="LQFP-48_L7.0-W7.0-P0.50",
+            value="STM32F103CBT6",
+        ),
+        Component(
+            "D1",
+            "c_d1",
+            "Top Layer",
+            10.8,
+            9.9,
+            footprint="u5",
+            footprint_name="SOT-23-6_L2.9-W1.6-P0.95",
+            value="USBLC6-2SC6",
+        ),
+        Component(
+            "D2",
+            "c_d2",
+            "Top Layer",
+            38.3,
+            10.7,
+            footprint="u6",
+            footprint_name="SOT-143_L2.9-W1.3-P1.92",
+        ),
+        Component(
+            "D4",
+            "c_d4",
+            "Top Layer",
+            39.0,
+            3.05,
+            footprint="u7",
+            footprint_name="SOD-123_L2.8-W1.8",
+            value="B5819W",
+        ),
+        Component(
+            "LED1", "c_led", "Top Layer", 7.2, 2.0, footprint="u8", footprint_name="LED-SMD_0603"
+        ),
     ]
     pads = [
         # USB1 Type-A blades + 2 Multi-Layer shield lugs
@@ -200,8 +259,32 @@ def _make_compact_usb_probe_board() -> BoardGeometry:
         Pad("U4", "2", "+3V3", "Top Layer", 14.05, 3.22, 1.90, 5.38),
         Pad("U4", "3", "+5V0", "Top Layer", 12.56, 5.93, 0.67, 1.58),
         # D1 (6 pads), D2 (4 pads), D4 (2 pads), LED1 (2 pads)
-        *[Pad("D1", str(i + 1), "SIG", "Top Layer", 10.0 + (i % 3) * 0.95, 9.2 + (i // 3) * 1.4, 0.6, 0.7) for i in range(6)],
-        *[Pad("D2", str(i + 1), "SIG", "Top Layer", 37.8 + (i % 2) * 1.0, 10.1 + (i // 2) * 1.2, 0.6, 0.7) for i in range(4)],
+        *[
+            Pad(
+                "D1",
+                str(i + 1),
+                "SIG",
+                "Top Layer",
+                10.0 + (i % 3) * 0.95,
+                9.2 + (i // 3) * 1.4,
+                0.6,
+                0.7,
+            )
+            for i in range(6)
+        ],
+        *[
+            Pad(
+                "D2",
+                str(i + 1),
+                "SIG",
+                "Top Layer",
+                37.8 + (i % 2) * 1.0,
+                10.1 + (i // 2) * 1.2,
+                0.6,
+                0.7,
+            )
+            for i in range(4)
+        ],
         Pad("D4", "1", "+5V0", "Top Layer", 38.2, 3.05, 0.9, 1.2),
         Pad("D4", "2", "OUT_5V", "Top Layer", 39.8, 3.05, 0.9, 1.2),
         Pad("LED1", "1", "+3V3", "Top Layer", 6.7, 2.0, 0.8, 0.8),
@@ -210,14 +293,40 @@ def _make_compact_usb_probe_board() -> BoardGeometry:
     # P1 10-pin 2.54mm THT IDC header
     for row in range(5):
         y_p = 4.76 + row * 2.54
-        pads.append(Pad("P1", str(2 * row + 1), "SWD", "Multi-Layer", 46.54, y_p, 1.80, 1.80, drill_mm=1.10))
-        pads.append(Pad("P1", str(2 * row + 2), "GND", "Multi-Layer", 49.08, y_p, 1.80, 1.80, drill_mm=1.10))
+        pads.append(
+            Pad("P1", str(2 * row + 1), "SWD", "Multi-Layer", 46.54, y_p, 1.80, 1.80, drill_mm=1.10)
+        )
+        pads.append(
+            Pad("P1", str(2 * row + 2), "GND", "Multi-Layer", 49.08, y_p, 1.80, 1.80, drill_mm=1.10)
+        )
     # U1 LQFP-48 perimeter leads (9x9mm span)
     for side_idx in range(12):
         off = -2.75 + side_idx * 0.50
-        pads.append(Pad("U1", str(side_idx + 1), "+3V3" if side_idx == 0 else "IO", "Top Layer", 28.25, 10.0 + off, 1.50, 0.27))
+        pads.append(
+            Pad(
+                "U1",
+                str(side_idx + 1),
+                "+3V3" if side_idx == 0 else "IO",
+                "Top Layer",
+                28.25,
+                10.0 + off,
+                1.50,
+                0.27,
+            )
+        )
         pads.append(Pad("U1", str(side_idx + 13), "IO", "Top Layer", 24.0 - off, 14.25, 0.27, 1.50))
-        pads.append(Pad("U1", str(side_idx + 25), "GND" if side_idx == 0 else "IO", "Top Layer", 19.75, 10.0 - off, 1.50, 0.27))
+        pads.append(
+            Pad(
+                "U1",
+                str(side_idx + 25),
+                "GND" if side_idx == 0 else "IO",
+                "Top Layer",
+                19.75,
+                10.0 - off,
+                1.50,
+                0.27,
+            )
+        )
         pads.append(Pad("U1", str(side_idx + 37), "IO", "Top Layer", 24.0 + off, 5.75, 0.27, 1.50))
 
     vias = [
@@ -251,12 +360,19 @@ def _probe_2r_sources(ldo_w, mcu_w, **ldo_options):
     # part recognition. Package names alone are insufficient to request Tj.
     return [
         dict(
-            refdes="U4", dissipation_w=ldo_w, package_family="SOT-89",
-            theta_jb_c_per_w=15.2, theta_jc_c_per_w=38.0, **ldo_options,
+            refdes="U4",
+            dissipation_w=ldo_w,
+            package_family="SOT-89",
+            theta_jb_c_per_w=15.2,
+            theta_jc_c_per_w=38.0,
+            **ldo_options,
         ),
         dict(
-            refdes="U1", dissipation_w=mcu_w, package_family="LQFP-48",
-            theta_jb_c_per_w=26.0, theta_jc_c_per_w=15.0,
+            refdes="U1",
+            dissipation_w=mcu_w,
+            package_family="LQFP-48",
+            theta_jb_c_per_w=26.0,
+            theta_jc_c_per_w=15.0,
         ),
     ]
 
@@ -282,7 +398,11 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     # 2. Normal 50 mA debug load (~27-32 C) across 1.0 / 0.5 / 0.25 mm
     debug_devs = _probe_2r_sources(0.085, 0.099)
     debug_runs = [
-        thermal_trial(board, dict(connector_cooling=True, devices=debug_devs, dx_mm=dx), lambda d: BoardDiscretization(board, d))
+        thermal_trial(
+            board,
+            dict(connector_cooling=True, devices=debug_devs, dx_mm=dx),
+            lambda d: BoardDiscretization(board, d),
+        )
         for dx in (1.0, 0.5, 0.25)
     ]
     for r in debug_runs:
@@ -299,7 +419,11 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     # 3. Compare full 300 mA stress to the lighter load at each pitch.
     stress_devs = _probe_2r_sources(0.510, 0.150)
     stress_runs = [
-        thermal_trial(board, dict(connector_cooling=True, devices=stress_devs, dx_mm=dx), lambda d: BoardDiscretization(board, d))
+        thermal_trial(
+            board,
+            dict(connector_cooling=True, devices=stress_devs, dx_mm=dx),
+            lambda d: BoardDiscretization(board, d),
+        )
         for dx in (1.0, 0.5, 0.25)
     ]
     u4_tbs = []
@@ -307,7 +431,11 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     u1_tjs = []
     for r, light in zip(stress_runs, debug_runs, strict=True):
         assert r["boundary_converged"] is True
-        assert light["peak_temp_c"] < r["peak_temp_c"] < max(d["junction_temp_c"] for d in r["devices"])
+        assert (
+            light["peak_temp_c"]
+            < r["peak_temp_c"]
+            < max(d["junction_temp_c"] for d in r["devices"])
+        )
         assert r["ambient_heat_w"] == pytest.approx(0.660, abs=1e-4)
         assert r["board_sink_heat_w"] > 0.15
         # Same exposed rim at both loads. The integrated film law and
@@ -317,7 +445,10 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
         dmap = {d["refdes"]: d for d in r["devices"]}
         u4 = dmap["U4"]
         assert u4["junction_temp_c"] > u4["board_temp_c"]
-        assert abs(u4["junction_temp_c"] - u4["board_temp_c"] - u4["heat_to_board_w"] * u4["theta_jb"]) < 1e-5
+        assert (
+            abs(u4["junction_temp_c"] - u4["board_temp_c"] - u4["heat_to_board_w"] * u4["theta_jb"])
+            < 1e-5
+        )
         u4_tbs.append(dmap["U4"]["board_temp_c"])
         u4_tjs.append(dmap["U4"]["junction_temp_c"])
         u1_tjs.append(dmap["U1"]["junction_temp_c"])
@@ -336,8 +467,10 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
 
     def grid_fn(d):
         return BoardDiscretization(board, d)
+
     stress = dict(
-        board_end_cooling=True, dx_mm=0.5,
+        board_end_cooling=True,
+        dx_mm=0.5,
         devices=_probe_2r_sources(0.510, 0.150),
     )
     base = thermal_trial(board, stress, grid_fn)
@@ -358,7 +491,8 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
     with_sink = thermal_trial(
         board,
         dict(
-            board_end_cooling=True, dx_mm=0.5,
+            board_end_cooling=True,
+            dx_mm=0.5,
             devices=_probe_2r_sources(0.510, 0.150, heatsink_rth_c_per_w=10.0),
         ),
         grid_fn,
@@ -392,6 +526,7 @@ def test_forced_air_adjustable_parameters_and_validation():
 
     def grid_fn(d):
         return BoardDiscretization(board, d)
+
     stress = dict(
         dx_mm=0.5,
         devices=[
@@ -399,9 +534,15 @@ def test_forced_air_adjustable_parameters_and_validation():
             dict(refdes="U1", dissipation_w=0.150, package_family="LQFP-48"),
         ],
     )
-    both = thermal_trial(board, stress | dict(convection="forced", airflow=2.0, airflow_side="both"), grid_fn)
-    top_only = thermal_trial(board, stress | dict(convection="forced", airflow=2.0, airflow_side="top"), grid_fn)
-    bot_only = thermal_trial(board, stress | dict(convection="forced", airflow=2.0, airflow_side="bottom"), grid_fn)
+    both = thermal_trial(
+        board, stress | dict(convection="forced", airflow=2.0, airflow_side="both"), grid_fn
+    )
+    top_only = thermal_trial(
+        board, stress | dict(convection="forced", airflow=2.0, airflow_side="top"), grid_fn
+    )
+    bot_only = thermal_trial(
+        board, stress | dict(convection="forced", airflow=2.0, airflow_side="bottom"), grid_fn
+    )
     assert both["h_conv_top_w_per_m2k"] == pytest.approx(both["h_conv_bottom_w_per_m2k"], abs=0.05)
     assert top_only["h_conv_top_w_per_m2k"] > top_only["h_conv_bottom_w_per_m2k"] + 5.0
     assert bot_only["h_conv_bottom_w_per_m2k"] > bot_only["h_conv_top_w_per_m2k"] + 5.0
@@ -545,11 +686,7 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
         )
         assert status == 200, meta
         token = meta["board_token"]
-        target_net = (
-            meta.get("default_net")
-            or (meta.get("rails") or [{}])[0].get("net")
-            or "+5V"
-        )
+        target_net = meta.get("default_net") or (meta.get("rails") or [{}])[0].get("net") or "+5V"
 
         common = dict(
             board_token=token,

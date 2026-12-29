@@ -124,8 +124,7 @@ def _evacuate(ctx, placement, band, side, hits):
         fixed.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if face in placement_faces(k.layer)
-            and k.blocks_placement
+            if face in placement_faces(k.layer) and k.blocks_placement
         )
         if face == side:
             fixed.append(band)
@@ -282,10 +281,7 @@ def _guard_nets(ctx):
 def _is_chassis_guard(ctx, net):
     if _CHASSIS_GUARD.search(net.upper()):
         return True
-    return any(
-        p.net == net and _CHASSIS_GUARD.search(ctx.function(p).upper())
-        for p in ctx.pads
-    )
+    return any(p.net == net and _CHASSIS_GUARD.search(ctx.function(p).upper()) for p in ctx.pads)
 
 
 def _is_barrier_part(ctx, part):
@@ -314,9 +310,7 @@ def _is_barrier_part(ctx, part):
 
 def _galvanic_domains(ctx, nets):
     """Partition board nets across isolation barriers using non-barrier netlist BFS."""
-    part_nets = {
-        ref: {p.net for p in ctx.pads_for(ref) if p.net in nets} for ref in ctx.parts
-    }
+    part_nets = {ref: {p.net for p in ctx.pads_for(ref) if p.net in nets} for ref in ctx.parts}
     barriers = {ref for ref, part in ctx.parts.items() if _is_barrier_part(ctx, part)}
     chassis_nets = {n for n in nets if _is_chassis_guard(ctx, n)}
     guards = set(_guard_nets(ctx)) & nets
@@ -459,9 +453,7 @@ def _galvanic_domains(ctx, nets):
                 cross_pairs.add(tuple(sorted((a, b))))
 
     same_domain = {
-        tuple(sorted((a, b)))
-        for dom in domains
-        for a, b in combinations(sorted(dom), 2)
+        tuple(sorted((a, b))) for dom in domains for a, b in combinations(sorted(dom), 2)
     }
     cross_pairs.difference_update(same_domain)
     return domains, cross_pairs, same_domain

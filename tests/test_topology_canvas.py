@@ -20,18 +20,22 @@ def test_topology_canvas_gestures():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.set_content((src / "html/topology_workbench.html").read_text(encoding="utf8"))
         page.add_style_tag(path=src / "css/topology_workbench.css")
-        page.add_style_tag(content="""
+        page.add_style_tag(
+            content="""
           .topo-panel { display:block; --fs-meta:12px; --font-ui:sans-serif }
           .topo-viewport { position:fixed; inset:0; width:800px; height:500px }
           #topoTools, #topoMessage { display:none }
-        """)
-        page.add_script_tag(content="""
+        """
+        )
+        page.add_script_tag(
+            content="""
           const $ = id => document.getElementById(id);
           const EpTelemetry = {recordCanvasInteraction(){}}, EpWatermark = {stampCanvasTile(){}};
           const events = [], canvas = $('topoGraphCanvas');
           let leftDrag = 'pan';
           const getCanvasControls = () => ({leftDrag});
-        """)
+        """
+        )
         for name in ("styles", "blocks", "layout", "graph"):
             page.add_script_tag(path=src / f"js/topology_{name}.js")
         page.evaluate("""() => {

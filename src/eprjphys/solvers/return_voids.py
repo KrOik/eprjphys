@@ -225,9 +225,7 @@ class _ViaOpenings:
         distance = center.distance(hole.exterior)
         if distance < pad - _EPS or distance > self.limits[k] + _EPS:
             return None
-        if any(
-            p != parent and center.distance(copper.geometries[p]) < pad - _EPS for p in nearby
-        ):
+        if any(p != parent and center.distance(copper.geometries[p]) < pad - _EPS for p in nearby):
             return None
         local = _local_opening(hole, center, self.limits[k])
         return (idx, local) if local is not None else None

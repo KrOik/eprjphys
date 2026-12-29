@@ -20,9 +20,7 @@ from typing import Any
 
 from eprjphys.core.payload import compact_value, sanitize_error_text
 
-INSTALL_RENDER_PACKAGE_HINT: str = (
-    'pip install "eprjphys[render]" && playwright install chromium'
-)
+INSTALL_RENDER_PACKAGE_HINT: str = 'pip install "eprjphys[render]" && playwright install chromium'
 INSTALL_BROWSER_HINT: str = "playwright install chromium"
 
 _PLAYWRIGHT_HEADLESS_RELPATHS: tuple[str, ...] = (

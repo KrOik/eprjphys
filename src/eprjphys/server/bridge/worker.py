@@ -326,9 +326,7 @@ class _LargeBoardWorker:
             self._terminate_proc(proc, guard_to_close, force=bool(aborted))
             if aborted:
                 code = aborted[0]
-                raise SolverWorkerError(
-                    "Large-board worker aborted", error_code=code
-                ) from None
+                raise SolverWorkerError("Large-board worker aborted", error_code=code) from None
             raise
         finally:
             done.set()

@@ -260,7 +260,10 @@ def via_from_board(
         ((lvl, name) for name, lvl in z.items() if a <= lvl <= b),
         key=lambda item: item[0],
     )
-    lengths = tuple(float(np.diff([lvl for lvl, _ in ordered_levels])[i]) for i in range(len(ordered_levels) - 1))
+    lengths = tuple(
+        float(np.diff([lvl for lvl, _ in ordered_levels])[i])
+        for i in range(len(ordered_levels) - 1)
+    )
     ers = [s.permittivity for s in board.stackup if s.kind == "dielectric" and s.permittivity]
     losses = [
         s.loss_tangent
@@ -275,9 +278,7 @@ def via_from_board(
     if board.polygons and returns._references().has_any():
         ring = Point(via.x_mm, via.y_mm).buffer(antipad / 2 + via.plating_m * 1e3).boundary
         ref_idx = returns._references()
-        crossings = tuple(
-            bool(ref_idx.covering_by_net(name, ring)) for _, name in ordered_levels
-        )
+        crossings = tuple(bool(ref_idx.covering_by_net(name, ring)) for _, name in ordered_levels)
     radii = returns.radii(via, a, b, antipad)
     left_planes = returns.stub_planes(via, a, start, antipad)
     right_planes = returns.stub_planes(via, b, end, antipad)
@@ -361,8 +362,13 @@ def _stub_parameters(spec, entry, coupling=0.0):
 
     def half(height):
         return _fringe_half(
-            spec.drill_mm / 2, spec.pad_mm / 2, aperture, max(aperture, round(radius, 10)), spec.er,
-            round(height, 9), tip_er if height == 0 else spec.er,
+            spec.drill_mm / 2,
+            spec.pad_mm / 2,
+            aperture,
+            max(aperture, round(radius, 10)),
+            spec.er,
+            round(height, 9),
+            tip_er if height == 0 else spec.er,
         )
 
     loads = []
@@ -507,6 +513,11 @@ def via_summary(spec):
 
 def backdrill(spec):
     return replace(
-        spec, stub_mm=0, entry_stub_mm=0, stub_planes_mm=(), entry_stub_planes_mm=(),
-        stub_return_radius_mm=None, entry_stub_return_radius_mm=None,
+        spec,
+        stub_mm=0,
+        entry_stub_mm=0,
+        stub_planes_mm=(),
+        entry_stub_planes_mm=(),
+        stub_return_radius_mm=None,
+        entry_stub_return_radius_mm=None,
     )

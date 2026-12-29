@@ -27,9 +27,7 @@ def _run_node(script: str) -> dict:
         check=False,
         timeout=20,
     )
-    assert proc.returncode == 0, (
-        f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    )
+    assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     return json.loads(proc.stdout.strip())
 
 
@@ -288,9 +286,7 @@ def test_defect3_all_four_workbenches_hide_banner_on_open_and_close() -> None:
         text = (SRC_JS / fname).read_text(encoding="utf-8")
         open_m = re.search(r"function open\([^)]*\)\s*\{(.{0,500})", text, re.S)
         close_m = re.search(r"function close\([^)]*\)\s*\{(.{0,300})", text, re.S)
-        assert open_m and "hideBanner()" in open_m.group(1), (
-            f"{fname} open() missing hideBanner()"
-        )
+        assert open_m and "hideBanner()" in open_m.group(1), f"{fname} open() missing hideBanner()"
         assert close_m and "hideBanner()" in close_m.group(1), (
             f"{fname} close() missing hideBanner()"
         )

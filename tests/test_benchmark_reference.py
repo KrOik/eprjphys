@@ -334,4 +334,3 @@ def test_load_reference_json_layouts_and_validation(tmp_path: Path) -> None:
     empty_report = evaluate_calibration_suite([], {})
     assert empty_report.passed is False
     assert empty_report.total_cases == 0
-

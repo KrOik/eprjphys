@@ -200,9 +200,7 @@ def enrich_component_fields(board: BoardGeometry, source: Path | bytes) -> None:
     )
     if inferred_board and not pins and not devices and len(_pinout_documents(source)) == 1:
         devices = {}
-        pins, _, _ = _parse_jlc_schematic_documents(
-            _iter_archive_record_streams(source), devices
-        )
+        pins, _, _ = _parse_jlc_schematic_documents(_iter_archive_record_streams(source), devices)
     _apply_component_fields(board, pins, devices)
 
 
@@ -236,8 +234,10 @@ def with_pcb_parity(netlist: ProjectPinNetlist, board: BoardGeometry) -> Project
         return replace(
             netlist,
             pcb_parity=_compute_pcb_parity(
-                netlist.iter_pins(include_duplicates=True), pins,
-                net_aliases=netlist.net_aliases, pcb_aliases=board.net_aliases,
+                netlist.iter_pins(include_duplicates=True),
+                pins,
+                net_aliases=netlist.net_aliases,
+                pcb_aliases=board.net_aliases,
             ),
         )
     return netlist
@@ -295,7 +295,8 @@ def extract_project_pinout(
         inferred_board = _infer_schematic_board_id(board, src_obj)
         effective_board = inferred_board
     streams = (
-        iter(()) if effective_board == ""
+        iter(())
+        if effective_board == ""
         else _iter_archive_record_streams(src_obj, filename=filename)
     )
     devices: dict[str, dict[str, str]] = {}
@@ -401,11 +402,7 @@ def extract_schematic_layout_snapshot(
         target = Path(path)
         if not target.exists():
             raise FileNotFoundError(f"Schematic source path does not exist: {target}")
-        if (
-            target.is_file()
-            and target.suffix.lower() == ".eprj3"
-            and not _is_jlc_zip_file(target)
-        ):
+        if target.is_file() and target.suffix.lower() == ".eprj3" and not _is_jlc_zip_file(target):
             target = target.parent
         src_obj = target
         resolved_name = project_name or target.stem
@@ -414,8 +411,12 @@ def extract_schematic_layout_snapshot(
     streams = _iter_archive_record_streams(src_obj, filename=filename)
     devices: dict[str, dict[str, str]] = {}
     _parse_jlc_schematic_documents(
-        streams, devices, layout_out=snapshot, unique_labels=True,
-        schematic_board=schematic_board, infer_single_board=True,
+        streams,
+        devices,
+        layout_out=snapshot,
+        unique_labels=True,
+        schematic_board=schematic_board,
+        infer_single_board=True,
     )
     return snapshot
 
@@ -619,7 +620,10 @@ def extract_schematic_snapshot_from_host_payload(
                 if src_streams:
                     snap_sheets = SchematicLayoutSnapshot(name=resolved_proj)
                     _parse_jlc_schematic_documents(
-                        src_streams, {}, layout_out=snap_sheets, unique_labels=True,
+                        src_streams,
+                        {},
+                        layout_out=snap_sheets,
+                        unique_labels=True,
                         infer_single_board=True,
                         schematic_board=schematic_board,
                     )

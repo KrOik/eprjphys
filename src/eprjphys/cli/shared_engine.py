@@ -191,9 +191,7 @@ def run_daemon(
                 status.error or "Daemon is offline.", code="BRIDGE_OFFLINE"
             )
         try:
-            daemon_mod.require_compatible(
-                status, cfg, expected_abi=target_abi, check_mcp=False
-            )
+            daemon_mod.require_compatible(status, cfg, expected_abi=target_abi, check_mcp=False)
         except daemon_mod.DaemonError as compat_exc:
             can_auto_switch = (
                 compat_exc.code in {"DAEMON_ABI_MISMATCH", "DAEMON_DRAINING"}
@@ -210,9 +208,7 @@ def run_daemon(
                 drain_timeout_s=5.0,
                 defer_if_busy=True,
             )
-            daemon_mod.require_compatible(
-                status, cfg, expected_abi=target_abi, check_mcp=False
-            )
+            daemon_mod.require_compatible(status, cfg, expected_abi=target_abi, check_mcp=False)
         payload = status.payload or {}
         if not payload.get("mcp_enabled") or payload.get("protocol_version") != 1:
             raise daemon_mod.DaemonError("Daemon requires MCP and lifecycle protocol 1.")

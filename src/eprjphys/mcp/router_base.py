@@ -331,14 +331,20 @@ class DomainRouter:
         resolved_output_schema = (
             dict(output_schema)
             if output_schema is not None
-            else _LazySchema(lambda: build_tool_output_schema(
-                response_model, allow_artifact_spill=allow_artifact_spill_in_schema,
-            ))
+            else _LazySchema(
+                lambda: build_tool_output_schema(
+                    response_model,
+                    allow_artifact_spill=allow_artifact_spill_in_schema,
+                )
+            )
         )
 
         for key in offline_fields:
-            schema = (resolved_input_schema.value if isinstance(resolved_input_schema, _LazySchema)
-                      else resolved_input_schema)
+            schema = (
+                resolved_input_schema.value
+                if isinstance(resolved_input_schema, _LazySchema)
+                else resolved_input_schema
+            )
             if key not in schema.get("properties", {}):
                 raise ValueError(f"{full_name}: unknown offline selector {key!r}")
 
@@ -356,8 +362,11 @@ class DomainRouter:
             request_model=request_model,
             response_model=response_model,
             input_schema=resolved_input_schema,
-            catalog_schema=(resolved_input_schema if isinstance(resolved_input_schema, _LazySchema)
-                            else catalog_input_schema(resolved_input_schema)),
+            catalog_schema=(
+                resolved_input_schema
+                if isinstance(resolved_input_schema, _LazySchema)
+                else catalog_input_schema(resolved_input_schema)
+            ),
             output_schema=resolved_output_schema,
             is_async=is_async,
             handler_arity=arity,

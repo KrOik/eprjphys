@@ -127,12 +127,8 @@ def test_mcp_manifest_is_deep_frozen_canonical_and_bounded() -> None:
     assert len(tools2) == len(STANDARD_TOOL_NAMES)
 
     # Canonical serialization is single-line, compact, sorted, and byte-identical across calls.
-    raw1 = dumps_canonical(
-        [t.model_dump(by_alias=True, exclude_none=True) for t in tools1]
-    )
-    raw2 = dumps_canonical(
-        [t.model_dump(by_alias=True, exclude_none=True) for t in tools2]
-    )
+    raw1 = dumps_canonical([t.model_dump(by_alias=True, exclude_none=True) for t in tools1])
+    raw2 = dumps_canonical([t.model_dump(by_alias=True, exclude_none=True) for t in tools2])
     assert raw1 == raw2
     assert "\n" not in raw1
     parsed = json.loads(raw1)
@@ -216,9 +212,11 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
 
     # analyze: compact, R1 == R2, gated residual_norm, no dy_mm when square, no rank in lists.
     ana_args = [
-        "power", "solve",
+        "power",
+        "solve",
         str(fixture),
-        "--engine", "local",
+        "--engine",
+        "local",
         "--net",
         "+3V3",
         "--source-refs",
@@ -262,7 +260,8 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     # report: compact headline KPIs only (no duplicated top_hotspots / top_crossings arrays).
     out_html = tmp_path / "rep.html"
     rep_args = [
-        "power", "heatmap",
+        "power",
+        "heatmap",
         str(fixture),
         "--net",
         "+3V3",
@@ -291,7 +290,8 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
 
     # patch --limit bounds patches and emits patches_omitted when truncated.
     patch_args = [
-        "patch", "propose",
+        "patch",
+        "propose",
         str(fixture),
         "--net",
         "+3V3",
@@ -325,7 +325,8 @@ def test_cli_compact_default_pretty_opt_in_and_determinism(
     assert full["patches"][:1] == pt["patches"]
     assert sorted(
         [p["params"][k] for k in ("x_mm", "y_mm")]
-        for p in full["patches"] if p["kind"] == "add_stitching_via"
+        for p in full["patches"]
+        if p["kind"] == "add_stitching_via"
     ) == sorted(c["suggested_stitching_via_mm"] for c in transitions)
 
     # CLI error envelope is compact single-line JSON and sanitizes temp prefix.

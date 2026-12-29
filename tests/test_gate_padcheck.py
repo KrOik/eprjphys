@@ -138,7 +138,13 @@ def test_explicit_body_outlines_and_side_filtering() -> None:
         vias=[
             Via("GND", 13.0, 13.0, 0.3, 0.6, "Top Layer", "Bottom Layer"),  # tented default
             Via(
-                "GND", 11.0, 13.0, 0.3, 0.6, "Top Layer", "Bottom Layer",
+                "GND",
+                11.0,
+                13.0,
+                0.3,
+                0.6,
+                "Top Layer",
+                "Bottom Layer",
                 solder_mask_expansion_mm=0.05,
             ),
         ],

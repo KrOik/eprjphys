@@ -138,11 +138,7 @@ def promote_strict(
     """Promote warnings to errors when ``strict``; ``codes=None`` promotes every warning."""
     out: list[GateFinding] = []
     for finding in findings:
-        if (
-            strict
-            and finding.severity == "warning"
-            and (codes is None or finding.code in codes)
-        ):
+        if strict and finding.severity == "warning" and (codes is None or finding.code in codes):
             finding = replace(finding, severity="error", strict_promoted=True)
         out.append(finding)
     return out

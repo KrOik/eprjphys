@@ -744,9 +744,7 @@ def test_semantic_diff_noise_suppression_ring_rotation_and_summary() -> None:
 
     # Add a real trace change and verify headline + category_counts + markdown summary line.
     head_changed = copy.deepcopy(base_board)
-    head_changed.traces.append(
-        TraceSegment("SIG_TX", "TopLayer", (2.0, 2.0), (12.0, 2.0), 0.25)
-    )
+    head_changed.traces.append(TraceSegment("SIG_TX", "TopLayer", (2.0, 2.0), (12.0, 2.0), 0.25))
     diff_real = compute_semantic_diff(
         snapshot_from_board_geometry(base_board),
         snapshot_from_board_geometry(head_changed),
@@ -789,9 +787,7 @@ def test_semantic_diff_large_board_spatial_matching_and_visual_culling() -> None
         t = head.traces[idx]
         head.traces[idx] = TraceSegment(t.net, t.layer, t.start_mm, t.end_mm, 0.35)
     head.traces.pop(50)
-    head.traces.append(
-        TraceSegment("SIG_NEW_A", "TopLayer", (150.0, 150.0), (160.0, 150.0), 0.2)
-    )
+    head.traces.append(TraceSegment("SIG_NEW_A", "TopLayer", (150.0, 150.0), (160.0, 150.0), 0.2))
     head.traces.append(
         TraceSegment("SIG_NEW_B", "BottomLayer", (165.0, 150.0), (175.0, 150.0), 0.2)
     )
@@ -889,25 +885,53 @@ def test_semantic_diff_ring_key_spatial_boundaries_and_multipad_tiebreak() -> No
     #    their nearest shifted counterpart even when head list order is reversed.
     base_pads = [
         {
-            "id": "p1", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
-            "x_mm": 10.0, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "id": "p1",
+            "refdes": "U1",
+            "pin": "EP",
+            "net": "GND",
+            "layer": "TopLayer",
+            "x_mm": 10.0,
+            "y_mm": 10.0,
+            "w_mm": 1.0,
+            "h_mm": 1.0,
             "bbox_mm": [9.5, 9.5, 10.5, 10.5],
         },
         {
-            "id": "p2", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
-            "x_mm": 20.0, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "id": "p2",
+            "refdes": "U1",
+            "pin": "EP",
+            "net": "GND",
+            "layer": "TopLayer",
+            "x_mm": 20.0,
+            "y_mm": 10.0,
+            "w_mm": 1.0,
+            "h_mm": 1.0,
             "bbox_mm": [19.5, 9.5, 20.5, 10.5],
         },
     ]
     head_pads_reversed = [
         {
-            "id": "p2h", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
-            "x_mm": 20.1, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "id": "p2h",
+            "refdes": "U1",
+            "pin": "EP",
+            "net": "GND",
+            "layer": "TopLayer",
+            "x_mm": 20.1,
+            "y_mm": 10.0,
+            "w_mm": 1.0,
+            "h_mm": 1.0,
             "bbox_mm": [19.6, 9.5, 20.6, 10.5],
         },
         {
-            "id": "p1h", "refdes": "U1", "pin": "EP", "net": "GND", "layer": "TopLayer",
-            "x_mm": 10.1, "y_mm": 10.0, "w_mm": 1.0, "h_mm": 1.0,
+            "id": "p1h",
+            "refdes": "U1",
+            "pin": "EP",
+            "net": "GND",
+            "layer": "TopLayer",
+            "x_mm": 10.1,
+            "y_mm": 10.0,
+            "w_mm": 1.0,
+            "h_mm": 1.0,
             "bbox_mm": [9.6, 9.5, 10.6, 10.5],
         },
     ]
@@ -1056,6 +1080,3 @@ console.log("JS_EDGE_OK");
     )
     assert proc.returncode == 0, f"Node harness failed: {proc.stderr}\n{proc.stdout}"
     assert "JS_EDGE_OK" in proc.stdout
-
-
-

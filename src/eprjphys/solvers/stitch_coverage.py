@@ -235,8 +235,7 @@ class CopperScene:
         pour_clear = getattr(self, "_pour_clear", 0.2)
         new_vias = board.vias[len(self.board.vias) :]
         dirty_fill_keys = (
-            _cut_foreign_vias(scene.fill, new_vias, self.layers, pour_clear)
-            if new_vias else set()
+            _cut_foreign_vias(scene.fill, new_vias, self.layers, pour_clear) if new_vias else set()
         )
         for key in dirty_fill_keys:
             scene._masks.pop(key, None)
@@ -260,9 +259,11 @@ class CopperScene:
                         dirty_fill_keys.add(key)
 
         for key in dirty_fill_keys:
-            other_geoms = [
-                g for g in self.contacts[key].geometries if g != self.fill.get(key)
-            ] if key in self.contacts else []
+            other_geoms = (
+                [g for g in self.contacts[key].geometries if g != self.fill.get(key)]
+                if key in self.contacts
+                else []
+            )
             other_geoms.append(scene.fill[key])
             other_geoms.extend(added.pop(key, ()))
             scene.contacts[key] = shp.STRtree(other_geoms)
@@ -363,7 +364,8 @@ class CopperScene:
             before = getattr(self, "_precut_fill", {}).get(key)
             center_point = Point(v.x_mm, v.y_mm)
             if (
-                before is not None and before.covers(center_point)
+                before is not None
+                and before.covers(center_point)
                 and not self.fill[key].covers(center_point)
             ):
                 # Crossing the synthetic antipad is permitted; crossing an old slot is not.
@@ -468,7 +470,8 @@ def measure_board_return_vias(
                 fields[key] = scene.distances(key)
     fast = (
         board_high_speed_nets(board, {v.net for v in scene.connected})
-        if scope == "high_speed_only" else None
+        if scope == "high_speed_only"
+        else None
     )
     for i, (v, connected) in enumerate(scene.connected.items()):
         if i % 32 == 0:

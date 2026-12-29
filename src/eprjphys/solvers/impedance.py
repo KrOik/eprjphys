@@ -292,9 +292,7 @@ def microstrip_z0_ohm(
     u = u_air = w_nominal / h_mm
     if t_mm > 1e-9:
         tau = t_mm / h_mm
-        du = tau / math.pi * math.log1p(
-            4.0 * math.e / tau * math.tanh(math.sqrt(6.517 * u)) ** 2
-        )
+        du = tau / math.pi * math.log1p(4.0 * math.e / tau * math.tanh(math.sqrt(6.517 * u)) ** 2)
         u_air += du
         q = math.exp(-math.sqrt(er - 1))
         u += du / 2 * (1 + 2 * q / (1 + q * q))
@@ -900,9 +898,7 @@ def calculate_jlc_impedance(
         if h2_val is not None:
             h_lo, h_hi = min(h_val, h2_val), max(h_val, h2_val)
             base_topo = (
-                "stripline"
-                if (h_hi - h_lo) <= _SYMMETRY_REL_TOL * h_hi
-                else "asymmetric_stripline"
+                "stripline" if (h_hi - h_lo) <= _SYMMETRY_REL_TOL * h_hi else "asymmetric_stripline"
             )
         else:
             base_topo = "microstrip"
@@ -1118,9 +1114,7 @@ def solve_jlc_trace_width(
             return res.z_diff_ohm
         return res.z0_ohm
 
-    solved_w = solve_width_for_impedance(
-        _eval, target_ohm, w_min_mm=w_min_mm, w_max_mm=w_max_mm
-    )
+    solved_w = solve_width_for_impedance(_eval, target_ohm, w_min_mm=w_min_mm, w_max_mm=w_max_mm)
     if solved_w is None:
         return None
     return calculate_jlc_impedance(
@@ -1507,9 +1501,7 @@ def _usb_ref_hint(refdes: str, pads: Iterable[Any]) -> bool:
     )
 
 
-def _shared_components_for_pair(
-    board: BoardGeometry, pos_net: str, neg_net: str
-) -> list[Any]:
+def _shared_components_for_pair(board: BoardGeometry, pos_net: str, neg_net: str) -> list[Any]:
     pos_refs = {p.refdes for p in board.pads if p.net == pos_net and p.refdes}
     neg_refs = {p.refdes for p in board.pads if p.net == neg_net and p.refdes}
     shared = pos_refs & neg_refs
@@ -1887,9 +1879,7 @@ class BoardImpedanceReport:
         compacted = compact_value(
             payload,
             omit_defaults={"single_ended_omitted": 0, "diff_pairs_omitted": 0},
-            keep_keys=frozenset(
-                {"passed", "violations_count", "single_ended", "diff_pairs"}
-            ),
+            keep_keys=frozenset({"passed", "violations_count", "single_ended", "diff_pairs"}),
         )
         assert isinstance(compacted, dict)
         return compacted
@@ -1939,7 +1929,9 @@ def _scan_field_section(xs, backend, resolution):
         return {
             "available": False,
             "reason": str(exc),
-            "warnings": ["overlapping_coplanar_pour_omitted"] if xs.ignored_overlapping_pour else [],
+            "warnings": ["overlapping_coplanar_pour_omitted"]
+            if xs.ignored_overlapping_pour
+            else [],
         }
 
 
@@ -2104,9 +2096,7 @@ class _ScanContext:
             return
         if len(pending) == 1:
             xs = pending[0]
-            self.sections[xs] = _scan_field_section(
-                xs, self.field_backend, self.field_resolution
-            )
+            self.sections[xs] = _scan_field_section(xs, self.field_backend, self.field_resolution)
             return
         budget = current_performance_budget()
         if budget is not None:
@@ -2132,9 +2122,7 @@ class _ScanContext:
         if xs is None:
             return None
         if xs not in self.sections:
-            self.sections[xs] = _scan_field_section(
-                xs, self.field_backend, self.field_resolution
-            )
+            self.sections[xs] = _scan_field_section(xs, self.field_backend, self.field_resolution)
         result = self.sections[xs]
         if result.get("available") is False:
             from .xs_field_2d import NoReferenceGround
@@ -2333,8 +2321,11 @@ def _build_se_check(
     eps_mean = float((np.asarray(stats.eps) * lengths).sum() / total)
 
     dom = stats.dominant_layer
-    dom_w = [s.width_mm * ln for s, ln in zip(stats.segments, stats.lengths, strict=True)
-             if s.layer == dom]
+    dom_w = [
+        s.width_mm * ln
+        for s, ln in zip(stats.segments, stats.lengths, strict=True)
+        if s.layer == dom
+    ]
     width = sum(dom_w) / stats.layer_lengths[dom]
     geom = ctx.geometry(dom)
 
@@ -2385,9 +2376,7 @@ def _build_se_check(
                 f"阻抗可接近 {target:.0f} Ω"
             )
         else:
-            fixes.append(
-                f"仅靠调整线宽达不到 {target:.0f} Ω，请调整到参考平面的介质厚度（叠层）"
-            )
+            fixes.append(f"仅靠调整线宽达不到 {target:.0f} Ω，请调整到参考平面的介质厚度（叠层）")
     if step_bad:
         fixes.append("按实际端点检查过渡段的电长度、反射和回流连续性。")
     if incomplete_diff_member:
@@ -2427,8 +2416,7 @@ def _sample_segment(seg: TraceSegment, length: float) -> list[tuple[float, float
     piece = length / n
     (x0, y0), (x1, y1) = seg.start_mm, seg.end_mm
     return [
-        (x0 + (x1 - x0) * (i + 0.5) / n, y0 + (y1 - y0) * (i + 0.5) / n, piece)
-        for i in range(n)
+        (x0 + (x1 - x0) * (i + 0.5) / n, y0 + (y1 - y0) * (i + 0.5) / n, piece) for i in range(n)
     ]
 
 
@@ -2665,12 +2653,19 @@ def _build_diff_check(
         note="；".join(notes),
         suggested_width_mm=suggested_dw,
         section_stats=dict(
-            sampled_mm=round(total_w, 4), outside_mm=round(outside_mm, 4),
-            min_ohm=round(z_min, 3), max_ohm=round(z_max, 3), worst_ohm=round(worst_z, 3),
-            width_range_mm=[min(s.width_mm for s in (*pos.segments, *neg.segments)),
-                            max(s.width_mm for s in (*pos.segments, *neg.segments))],
-            scope="shorter_leg_samples", solver=ctx.solver,
-            skew_scope="total_net_copper", pad_counts=pad_counts,
+            sampled_mm=round(total_w, 4),
+            outside_mm=round(outside_mm, 4),
+            min_ohm=round(z_min, 3),
+            max_ohm=round(z_max, 3),
+            worst_ohm=round(worst_z, 3),
+            width_range_mm=[
+                min(s.width_mm for s in (*pos.segments, *neg.segments)),
+                max(s.width_mm for s in (*pos.segments, *neg.segments)),
+            ],
+            scope="shorter_leg_samples",
+            solver=ctx.solver,
+            skew_scope="total_net_copper",
+            pad_counts=pad_counts,
             endpoint_review_required=multi_endpoint,
             uncoupled_mm=round(max(0.0, total_w - coupled_w), 4),
         ),
@@ -2802,9 +2797,7 @@ def scan_board_impedance(
         candidates = sorted({n for n in requested if n in traces_by_net})
         pairs = detect_differential_pairs(candidates, explicit=True)
         routed_pair_members = {n for _, p, q in pairs for n in (p, q)}
-        remaining_nets = sorted(
-            (set(all_board_nets) | set(requested)) - routed_pair_members
-        )
+        remaining_nets = sorted((set(all_board_nets) | set(requested)) - routed_pair_members)
         unrouted_mate_pairs = detect_differential_pairs(remaining_nets)
     else:
         pairs = detect_differential_pairs(routed)
@@ -2886,9 +2879,7 @@ def scan_board_impedance(
         if st is not None:
             stats_by_net[net] = st
 
-    active_pairs = [
-        (name, p, q) for name, p, q in pairs if p in stats_by_net and q in stats_by_net
-    ]
+    active_pairs = [(name, p, q) for name, p, q in pairs if p in stats_by_net and q in stats_by_net]
     diff_members = {n for _, p, q in active_pairs for n in (p, q)}
 
     incomplete_diff_members: set[str] = set()
@@ -2938,9 +2929,7 @@ def scan_board_impedance(
             continue
 
     se_ranked.sort(key=lambda it: (it[0].passed, -round(it[1], 6), it[0].net, it[0].layer))
-    dp_ranked.sort(
-        key=lambda it: (it[0].passed, -round(it[1], 6), it[0].pair_name, it[0].pos_net)
-    )
+    dp_ranked.sort(key=lambda it: (it[0].passed, -round(it[1], 6), it[0].pair_name, it[0].pos_net))
     se_all = [c for c, _ in se_ranked]
     dp_all = [c for c, _ in dp_ranked]
     violations = sum(1 for c in se_all if not c.passed) + sum(1 for c in dp_all if not c.passed)

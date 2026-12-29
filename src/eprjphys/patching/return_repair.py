@@ -81,9 +81,7 @@ def _fast_return_sites(via: Via, distance: float, snap) -> list[Point2D]:
     return list(dict.fromkeys(snap(x, y) for x, y in zip(xs.tolist(), ys.tolist(), strict=True)))
 
 
-def _ranked_sites(
-    place, net, goals, distance, size, border, snap, clear_fn=None, allowed_xy=None
-):
+def _ranked_sites(place, net, goals, distance, size, border, snap, clear_fn=None, allowed_xy=None):
     """Group by the exact set of independently resolved transitions at each site."""
     scene = place.scene
     limit = distance + scene.grid.pixel_mm
@@ -244,7 +242,9 @@ def iter_joint_return_sites(scene, net, *, distance=1.5):
             continue
         missing = sorted({(net, e.ref_layer) for e in target.ends if not e.served})
         goals[_target_id(target)] = _Goal(
-            target.via, None, tuple(sorted(layer for _, layer in refs)),
+            target.via,
+            None,
+            tuple(sorted(layer for _, layer in refs)),
             _return_distance(scene, target.via, missing, distance),
         )
     if not goals:
@@ -285,14 +285,11 @@ def _verify_return_trial(
         return False
 
     valid_added = [
-        v
-        for v in added_vias
-        if v.drill_mm > 0 and v.pad_mm >= v.drill_mm and v.plating_m > 0
+        v for v in added_vias if v.drill_mm > 0 and v.pad_mm >= v.drill_mm and v.plating_m > 0
     ]
     trial_holes = [*scene.holes, *valid_added]
     trial_connected = {
-        v: (scene.connected[v] if v in scene.connected else scene._ends(v))
-        for v in valid_added
+        v: (scene.connected[v] if v in scene.connected else scene._ends(v)) for v in valid_added
     }
 
     patch_pts = [(float(p.params["x_mm"]), float(p.params["y_mm"])) for p in patches]
@@ -301,9 +298,7 @@ def _verify_return_trial(
     unserved_before = {_target_id(t) for t in audit.unserved}
 
     targets_to_check: list[tuple[str, ReturnTarget]] = [
-        (tid, t)
-        for t in audit.targets
-        if not t.exempt and (tid := _target_id(t)) in resolved
+        (tid, t) for t in audit.targets if not t.exempt and (tid := _target_id(t)) in resolved
     ]
     _ = (patch_pts, check_r2, unserved_before)
 
@@ -393,9 +388,7 @@ def _verify_return_trial(
                     initial_offsets=np.concatenate(seed_costs),
                     limit_mm=distance + 2.0 * px,
                 )
-                d_end = float(
-                    np.min(d_win[rc[:, 0] - r0, rc[:, 1] - c0] + cost, initial=np.inf)
-                )
+                d_end = float(np.min(d_win[rc[:, 0] - r0, rc[:, 1] - c0] + cost, initial=np.inf))
                 if d_end > limit_tol:
                     t_served = False
                     break
@@ -617,10 +610,7 @@ def plan_verified_returns(
 
         if board.pads:
             goal_r_p = (
-                distance
-                + max(t_g.via.drill_mm for t_g, *_ in eligible) * 0.5
-                + 0.40
-                + site_reach
+                distance + max(t_g.via.drill_mm for t_g, *_ in eligible) * 0.5 + 0.40 + site_reach
             )
             px_all = np.asarray([pd.x_mm for pd in board.pads], dtype=float)
             py_all = np.asarray([pd.y_mm for pd in board.pads], dtype=float)
@@ -664,10 +654,7 @@ def plan_verified_returns(
 
         if scene.holes and hx is not None and hy is not None and hr is not None:
             goal_r_h = (
-                distance
-                + max(t_g.via.drill_mm for t_g, *_ in eligible) * 0.5
-                + 0.40
-                + site_reach
+                distance + max(t_g.via.drill_mm for t_g, *_ in eligible) * 0.5 + 0.40 + site_reach
             )
             near_h = np.zeros(len(scene.holes), dtype=bool)
             for t_g, *_ in eligible:
@@ -678,9 +665,7 @@ def plan_verified_returns(
             if len(cand_h_ids):
                 shx, shy, shr = hx[cand_h_ids], hy[cand_h_ids], hr[cand_h_ids]
                 h_q, _ = stree.query(shp.box(shx - shr, shy - shr, shx + shr, shy + shr))
-                local_holes = [
-                    scene.holes[int(cand_h_ids[i])] for i in np.unique(h_q).tolist()
-                ]
+                local_holes = [scene.holes[int(cand_h_ids[i])] for i in np.unique(h_q).tolist()]
             else:
                 local_holes = []
         else:
@@ -803,8 +788,4 @@ def plan_verified_returns(
         return []
     # Only GND barrels change: the reference polygons and signal traces are
     # immutable. Replay the actual batch once using the detector's forward solve.
-    return (
-        patches
-        if _verify_return_trial(board, patches, audit, resolved, distance, size)
-        else []
-    )
+    return patches if _verify_return_trial(board, patches, audit, resolved, distance, size) else []

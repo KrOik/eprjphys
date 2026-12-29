@@ -161,9 +161,7 @@ def _solve_spd_system(
     amg_threshold: int,
 ) -> tuple[np.ndarray, str, float]:
     """One-shot solve with the same backend selection as a cached DC model."""
-    return _CachedSpdFactorSolver().solve(
-        mat_csr, rhs, solver=solver, amg_threshold=amg_threshold
-    )
+    return _CachedSpdFactorSolver().solve(mat_csr, rhs, solver=solver, amg_threshold=amg_threshold)
 
 
 def resolve_board_terminals(
@@ -676,7 +674,9 @@ class CachedDCIRModel:
         # Load specifications are magnitudes relative to the rail, not conventional current.
         polarity = -1.0 if max(source_voltages) < 0 else 1.0
         for term, nodes, weights in bound:
-            np.add.at(cell_current_inj, nodes, -polarity * float(term.current_a) * current_scale * weights)
+            np.add.at(
+                cell_current_inj, nodes, -polarity * float(term.current_a) * current_scale * weights
+            )
 
         unknown_mask_1d = active_copper_flags & (~is_dirichlet_cell)
         unknown_cell_ids = np.flatnonzero(unknown_mask_1d)
@@ -892,8 +892,11 @@ class CachedDCIRModel:
                     self._adaptive_rail_view = native
                 native = self._adaptive_rail_view
             adaptive = self._adaptive_dc
-            if (adaptive is None or adaptive.config != coupled_roi
-                    or adaptive.calibration != contact_calibration):
+            if (
+                adaptive is None
+                or adaptive.config != coupled_roi
+                or adaptive.calibration != contact_calibration
+            ):
                 adaptive = self._adaptive_dc = AdaptiveDC(native, coupled_roi, contact_calibration)
             result = adaptive.solve(native, temp_field, top_n_hotspots)
             # Convert the trace solver's legacy result contract at this public boundary.
@@ -1069,7 +1072,7 @@ class CachedDCIRModel:
 
         j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         if self.has_cut_cells:
-            j_mag = self._piece_current_density(cell_voltage, eg[:len(self.eu_in)])
+            j_mag = self._piece_current_density(cell_voltage, eg[: len(self.eu_in)])
         else:
             j_mag = self._lattice_current_density(voltage_v, sigma_field)
 
@@ -1370,9 +1373,7 @@ class CachedDCIRModel:
         # A split face can include a zero-width endpoint alongside an open
         # interval. Its flux fraction is zero. Do not turn 0/0 into NaN and
         # discard the finite density of both adjacent copper pieces.
-        face_density = np.divide(
-            np.abs(flux), area, out=np.zeros_like(flux), where=area > 0
-        )
+        face_density = np.divide(np.abs(flux), area, out=np.zeros_like(flux), where=area > 0)
         for nodes in (u, v):
             np.maximum.at(throat, nodes, face_density)
         for d in (0, 1):
@@ -1471,5 +1472,7 @@ def solve_dc_ir_25d(
         use_cut_cells=use_cut_cells,
     )
     return model.solve_with_temperature(
-        temp_c=temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+        temp_c=temp_c,
+        coupled_roi=coupled_roi,
+        contact_calibration=contact_calibration,
     )

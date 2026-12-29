@@ -783,6 +783,7 @@ async def execute_tool_pipeline(
 
                         def _run_sync_in_scheduler() -> Any:
                             if scheduler is not None:
+
                                 def dispatch(fn: Callable[[], Any]) -> Any:
                                     return scheduler.run(
                                         owner,
@@ -795,9 +796,8 @@ async def execute_tool_pipeline(
 
                                 # A live mirror waits for the host's /inspect parse job.
                                 # Holding the write barrier here would block that very job.
-                                if (
-                                    tool_name == "eprjphys_workbench_sync"
-                                    and meta.needs_live_eda(args_dict)
+                                if tool_name == "eprjphys_workbench_sync" and meta.needs_live_eda(
+                                    args_dict
                                 ):
                                     call_ctx.schedule_mirror_commit = dispatch
                                 else:

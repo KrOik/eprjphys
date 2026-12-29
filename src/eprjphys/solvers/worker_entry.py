@@ -96,9 +96,7 @@ def _encode_envelope(envelope: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
-def _make_error_envelope(
-    error: str, error_code: str, *, fatal_worker: bool = False
-) -> bytes:
+def _make_error_envelope(error: str, error_code: str, *, fatal_worker: bool = False) -> bytes:
     msg = error.strip() if isinstance(error, str) and error.strip() else "Solver worker failed."
     code = (
         error_code.strip()
@@ -242,9 +240,7 @@ def _run_persistent_loop(
                 with contextlib.redirect_stdout(sys.stderr):
                     _load_extra_plugins(registry, plugin_modules)
             except PluginError as exc:
-                plugin_err_bytes = _make_error_envelope(
-                    str(exc), exc.error_code, fatal_worker=True
-                )
+                plugin_err_bytes = _make_error_envelope(str(exc), exc.error_code, fatal_worker=True)
             except Exception as exc:
                 plugin_err_bytes = _make_error_envelope(
                     f"{type(exc).__name__}: {exc}",

@@ -342,7 +342,8 @@ def connected_mini(tmp_path: Path) -> Path:
     # Replace the disconnected trace, via and edge-touching pour with parallel
     # supply and return paths. Align both footprint pad pairs with their paths.
     board = "\n".join(
-        row for row in board.splitlines()
+        row
+        for row in board.splitlines()
         if json.loads(row.split("||", 1)[0])["ticket"] not in {21, 22, 23, 24}
     )
     board = board.replace('"centerX":-20,"centerY":0', '"centerX":0,"centerY":-20')

@@ -598,9 +598,12 @@ class _VcsHandlersMixin:
                 )
             if token and repo.is_initialized() and repo._encryption_key():
                 entry = self.server.board_cache.get(token)
-                if (not entry or not entry.managed_board_path
-                        or Path(entry.managed_board_path).resolve() != board_p.resolve()
-                        or not _matches_managed_upload(entry, read_board_bytes(board_p))):
+                if (
+                    not entry
+                    or not entry.managed_board_path
+                    or Path(entry.managed_board_path).resolve() != board_p.resolve()
+                    or not _matches_managed_upload(entry, read_board_bytes(board_p))
+                ):
                     raise ValueError("画布或工作区已变化，请重新同步后提交。")
                 expected = expected or entry.managed_source_sha256
             commit = repo.commit(
@@ -708,40 +711,53 @@ class _VcsHandlersMixin:
                 name += ".zip"
             elif hashlib.sha256(raw).hexdigest() != target["source_sha256"]:
                 raise ValueError("历史文件校验失败。")
-            self._send_json(HTTPStatus.OK, {
-                "ok": True, "filename": f"{Path(name).stem}-{cid[:8]}{Path(name).suffix}",
-                "content_base64": base64.b64encode(raw).decode("ascii"),
-            })
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "filename": f"{Path(name).stem}-{cid[:8]}{Path(name).suffix}",
+                    "content_base64": base64.b64encode(raw).decode("ascii"),
+                },
+            )
             return {"ok": True, "commit_id": cid}
 
         preview = action == "preview_copper"
-        if not preview and (action not in ("restore", "overwrite", "resume")
-                            or data.get("confirmed") is not True):
+        if not preview and (
+            action not in ("restore", "overwrite", "resume") or data.get("confirmed") is not True
+        ):
             raise ValueError("请确认要恢复的版本。")
         force_editor_sync = action == "resume" and data.get("force_editor_sync") is True
-        if ((action == "overwrite" or force_editor_sync)
-                and data.get("overwrite_confirmed") is not True):
+        if (action == "overwrite" or force_editor_sync) and data.get(
+            "overwrite_confirmed"
+        ) is not True:
             raise ValueError("覆盖工作区需要再次确认。")
         board = _vcs_resolve_path(_vcs_require_str(data, "board_path"), repo.root_dir)
-        if (board.is_symlink() or not board.is_file()
-                or not board.resolve().is_relative_to(repo.root_dir)
-                or repo.config_file.parent in board.resolve().parents):
+        if (
+            board.is_symlink()
+            or not board.is_file()
+            or not board.resolve().is_relative_to(repo.root_dir)
+            or repo.config_file.parent in board.resolve().parents
+        ):
             raise ValueError("请选择仓库内的 PCB 文件。")
         board = board.resolve()
         status = repo.status(board)
         head = _vcs_require_str(data, "expected_head")
         if head != status["head_commit_id"] or status["branch"] != _vcs_require_str(data, "branch"):
             raise ValueError("分支或最新版本已变化，请刷新后重试。")
-        if (target["summary"]["raw_kind"] != "file"
-                or target["board_relpath"] != status["board_relpath"]
-                or repo.get_commit(head)["board_relpath"] != status["board_relpath"]):
+        if (
+            target["summary"]["raw_kind"] != "file"
+            or target["board_relpath"] != status["board_relpath"]
+            or repo.get_commit(head)["board_relpath"] != status["board_relpath"]
+        ):
             raise ValueError("只能恢复同一 PCB 文件的历史版本。")
         managed = bool(repo._encryption_key())
         pending = read_fence(repo)
         if pending and action != "resume" and not preview:
             raise ValueError("上次恢复尚未同步至编辑器，请先继续同步。")
         if (action == "resume" or preview) and (
-            not pending or cid != head or pending["board"] != name
+            not pending
+            or cid != head
+            or pending["board"] != name
             or pending["to_sha"] != target["source_sha256"]
             or status["source_sha256"] != pending["to_sha"]
         ):
@@ -754,8 +770,12 @@ class _VcsHandlersMixin:
             seed = _workspace_seed(name, project, document, None)
             key = _managed_project_key(seed, name, document)
             tx = _vcs_require_str(data, "restore_transaction_id")
-            if (not managed or board != _managed_workspaces_root() / key / name
-                    or tx != pending["transaction_id"] or not pending.get("to_editor_blob")):
+            if (
+                not managed
+                or board != _managed_workspaces_root() / key / name
+                or tx != pending["transaction_id"]
+                or not pending.get("to_editor_blob")
+            ):
                 raise ValueError("覆铜核对的工程或恢复目标已变化。")
             summary = rebuilt_copper_summary(
                 repo.get_blob(pending["to_editor_blob"]).decode(),
@@ -764,8 +784,11 @@ class _VcsHandlersMixin:
             self._send_json(HTTPStatus.OK, {**response, "transaction_id": tx, "copper": summary})
             return response
         if managed:
-            token = (_vcs_opt_str(data, "board_token") if force_editor_sync
-                     else _vcs_require_str(data, "board_token"))
+            token = (
+                _vcs_opt_str(data, "board_token")
+                if force_editor_sync
+                else _vcs_require_str(data, "board_token")
+            )
             entry = self.server.board_cache.get(token) if token else None
             if entry is None:
                 if not force_editor_sync or not pending:
@@ -795,8 +818,11 @@ class _VcsHandlersMixin:
                     raise ValueError("画布与工作区内容不一致，请重新同步。")
                 project_uuid, document_uuid = entry.project_uuid, entry.document_uuid
             if document_uuid:
-                if (not project_uuid or project_uuid != data.get("project_uuid")
-                        or document_uuid != data.get("document_uuid")):
+                if (
+                    not project_uuid
+                    or project_uuid != data.get("project_uuid")
+                    or document_uuid != data.get("document_uuid")
+                ):
                     raise ValueError("当前编辑器与目标板卡不匹配。")
                 try:
                     board_bytes = read_board_bytes(board)
@@ -812,7 +838,8 @@ class _VcsHandlersMixin:
                     )
                     target_digest = _canonical_upload_digest(target_raw)
                     expected_blob = (
-                        pending.get("from_editor_blob") if pending
+                        pending.get("from_editor_blob")
+                        if pending
                         else repo.editor_blob(expected_sha, working=True)
                     )
                     try:
@@ -829,7 +856,9 @@ class _VcsHandlersMixin:
                             raise
                         resolved_expected_source = ""
                     editor_payload = dict(
-                        action="restore", board_token=token, project_uuid=project_uuid,
+                        action="restore",
+                        board_token=token,
+                        project_uuid=project_uuid,
                         document_uuid=document_uuid,
                         expected_source=resolved_expected_source,
                         restore_source=editor_source(
@@ -847,9 +876,12 @@ class _VcsHandlersMixin:
                 except (FileNotFoundError, ValueError) as exc:
                     raise ValueError("缺少编辑器源码，请先同步当前 PCB 或另存历史副本。") from exc
             else:
-                response.update(filename=name, content_base64=base64.b64encode(
-                    repo.get_blob(target["raw_blob"])
-                ).decode("ascii"))
+                response.update(
+                    filename=name,
+                    content_base64=base64.b64encode(repo.get_blob(target["raw_blob"])).decode(
+                        "ascii"
+                    ),
+                )
 
         if pending and "editor" in response:
             response["editor"]["transaction_id"] = pending["transaction_id"]
@@ -859,29 +891,40 @@ class _VcsHandlersMixin:
 
             def stage_editor_request(repo, board, fence):
                 # The panel writes only after this response. Keep the fence until re-export.
-                if (fence["from_sha"] != status["source_sha256"]
-                        or fence["to_sha"] != target["source_sha256"]):
+                if (
+                    fence["from_sha"] != status["source_sha256"]
+                    or fence["to_sha"] != target["source_sha256"]
+                ):
                     raise ValueError("恢复内容已变化。")
                 response["editor"]["transaction_id"] = fence["transaction_id"]
 
             req_owner = _vcs_opt_str(data, "owner") or "human:engineer"
-            result = savepoint(dict(
-                action="revert", repo_root=repo.root_dir, board_path=board, ref=cid,
-                expected_head=head, expected_branch=status["branch"],
-                expected_source=status["source_sha256"],
-                snapshot_before_restore=action == "overwrite",
-                document_uuid=data.get("document_uuid"),
-                author=req_owner,
-                owner=req_owner,
-                revalidate=bool(data.get("revalidate", False)),
-                editor_restore=stage_editor_request if "editor" in response else None,
-            ))
+            result = savepoint(
+                dict(
+                    action="revert",
+                    repo_root=repo.root_dir,
+                    board_path=board,
+                    ref=cid,
+                    expected_head=head,
+                    expected_branch=status["branch"],
+                    expected_source=status["source_sha256"],
+                    snapshot_before_restore=action == "overwrite",
+                    document_uuid=data.get("document_uuid"),
+                    author=req_owner,
+                    owner=req_owner,
+                    revalidate=bool(data.get("revalidate", False)),
+                    editor_restore=stage_editor_request if "editor" in response else None,
+                )
+            )
             if not result.get("commit_id") or result.get("restored_from") != cid:
                 raise ValueError(result.get("error") or "恢复失败，请刷新版本记录。")
             if result.get("editor_error"):
                 raise ValueError(result["editor_error"])
-            response.update(commit_id=result["commit_id"], backup_id=result.get("backup_id"),
-                            revalidation=result.get("revalidation"))
+            response.update(
+                commit_id=result["commit_id"],
+                backup_id=result.get("backup_id"),
+                revalidation=result.get("revalidation"),
+            )
         self._send_json(HTTPStatus.OK, response)
         return {"ok": True, "commit_id": response["commit_id"]}
 
@@ -1070,7 +1113,9 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=vdiff_conditions,
             intent_override=(
-                intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
+                intent_from_dict(data["intent"])[0]
+                if isinstance(data.get("intent"), Mapping)
+                else None
             ),
         )
 
@@ -1281,7 +1326,8 @@ class _VcsHandlersMixin:
         if data.get("dx_mm") is not None or data.get("coupled") is not None:
             if manifest_obj is None:
                 manifest_obj = (
-                    load_manifest(manifest_p) if manifest_p is not None
+                    load_manifest(manifest_p)
+                    if manifest_p is not None
                     else default_manifest(board_path=board_p.name)
                 )
             profile = manifest_obj.targets.get(target)
@@ -1652,9 +1698,11 @@ class _VcsHandlersMixin:
             )
             return {"ok": False, "error_code": "MANIFEST_INVALID"}
 
-        mode = str(
-            data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")
-        ).strip().lower()
+        mode = (
+            str(data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured"))
+            .strip()
+            .lower()
+        )
         val_errors: list[str] = []
         parsed_manifest = None
         raw_yaml_to_save: str | None = None

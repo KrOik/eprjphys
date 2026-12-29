@@ -260,12 +260,20 @@ def test_windows_engine_staging_seal_injection_and_zip_watermark(tmp_path: Path)
     # Import the staged package as a unit, without the development checkout.
     assert _sha256(staged.staged_pkg / "server/build_info.py") == orig_build_info_hash
     result = subprocess.run(
-        [sys.executable, "-I", "-c", (
-            "import sys, json; sys.path.insert(0, sys.argv[1]); "
-            "from eprjphys.server.build_info import get_build_info; "
-            "print(json.dumps(get_build_info()))"
-        ), str(staged.engine_src_root)],
-        check=True, capture_output=True, encoding="utf-8",
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            (
+                "import sys, json; sys.path.insert(0, sys.argv[1]); "
+                "from eprjphys.server.build_info import get_build_info; "
+                "print(json.dumps(get_build_info()))"
+            ),
+            str(staged.engine_src_root),
+        ],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
     )
     staged_info = json.loads(result.stdout)
     assert staged_info["version"] == "0.1.0"

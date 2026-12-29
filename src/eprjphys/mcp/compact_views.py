@@ -45,11 +45,18 @@ def compact_error(data):
     return result
 
 
-_AUDIT_KEYS = frozenset({
-    "board_fingerprint", "before_board_fingerprint", "after_board_fingerprint",
-    "geometry_hash", "before_geometry_hash", "after_geometry_hash",
-    "content_hash", "pinout_ref",
-})
+_AUDIT_KEYS = frozenset(
+    {
+        "board_fingerprint",
+        "before_board_fingerprint",
+        "after_board_fingerprint",
+        "geometry_hash",
+        "before_geometry_hash",
+        "after_geometry_hash",
+        "content_hash",
+        "pinout_ref",
+    }
+)
 
 
 def model_view(result):
@@ -57,8 +64,7 @@ def model_view(result):
     first = _pick(result, "ok board_name project_name evaluation_kind board_modified_on_disk")
     last = _pick(result, "board_ref patch_ref page_ref result_ref")
     body = {
-        k: v for k, v in result.items()
-        if k not in _AUDIT_KEYS and k not in first and k not in last
+        k: v for k, v in result.items() if k not in _AUDIT_KEYS and k not in first and k not in last
     }
     if isinstance(body.get("project_digest"), dict):
         body["project_digest"] = {
@@ -227,8 +233,7 @@ def compact_gate(data, *, result_ref=None, cli=False, budget=4096):
         out["board_name"] = data["board_name"]
         compact_titles(out)
     out["summary"] = {
-        k: v for k, v in data["summary"].items()
-        if type(v) in (int, float, bool) or k == "mode"
+        k: v for k, v in data["summary"].items() if type(v) in (int, float, bool) or k == "mode"
     }
     findings = data["findings"]
     out["finding_count"] = len(findings)
@@ -240,7 +245,8 @@ def compact_gate(data, *, result_ref=None, cli=False, budget=4096):
     else:
         out["details_omitted"] = True
         out["next_action"] = (
-            "Omit --summary for the full report." if cli
+            "Omit --summary for the full report."
+            if cli
             else "Report exceeds storage capacity. Use CLI or response_detail=full."
         )
     if missing := data.get("unresolved_pads"):
@@ -261,7 +267,8 @@ def compact_gate(data, *, result_ref=None, cli=False, budget=4096):
     samples = []
     for index in examples:
         finding = _pick(
-            findings[index], "code severity refdes nets layer at_mm message fix",
+            findings[index],
+            "code severity refdes nets layer at_mm message fix",
         )
         entry = {"index": index, **finding}
         if _size({**out, "examples": [*samples, entry]}) > budget:
@@ -278,7 +285,8 @@ def compact_gate(data, *, result_ref=None, cli=False, budget=4096):
 
 def _probe_component(part, limit):
     row = _pick(
-        part, "refdes layer xy_mm angle_deg hull_bounds_mm edge hull_overlaps",
+        part,
+        "refdes layer xy_mm angle_deg hull_bounds_mm edge hull_overlaps",
     )
     row["pad_count"] = len(part["pads"])
     row["pads"] = [[p["pad"], p["net"], *p["xy_mm"]] for p in part["pads"][:limit]]
@@ -287,7 +295,7 @@ def _probe_component(part, limit):
     for kind in ("neighbors", "copper_flags", "keepout_intersections"):
         group = part[kind]
         if group["count"]:
-            row[kind] = {"count": group["count"], "items": group["items"][:min(limit, 2)]}
+            row[kind] = {"count": group["count"], "items": group["items"][: min(limit, 2)]}
     return row
 
 
@@ -328,7 +336,8 @@ def _probe_phase(phase, limit, *, minimal=False):
             )
             if "copper_path" in pair:
                 row["copper_path"] = _pick(
-                    pair["copper_path"], "status length_mm layer_changes sparse",
+                    pair["copper_path"],
+                    "status length_mm layer_changes sparse",
                 )
             view["pairs"].append(row)
     if "components" in phase:
@@ -387,7 +396,7 @@ def _probe_delta(delta, limit):
             continue
         records = delta[key]
         # A detached track can be important even if many fills also touched this pad.
-        view[key] = [_pick(r, "pad kind index other_pad") for r in records[:min(2, limit)]]
+        view[key] = [_pick(r, "pad kind index other_pad") for r in records[: min(2, limit)]]
         view[key + "_count"] = len(records)
         view.pop(key + "_omitted", None)
     return view
@@ -432,7 +441,8 @@ def _pose_brief(check, limit):
     parts = check["parts"]
     columns = ["refdes", "dxy_mm", "angle_error_deg", "max_pad_error_mm"]
     brief = dict(
-        basis=check["basis"], columns=columns,
+        basis=check["basis"],
+        columns=columns,
         rows=[[row[k] for k in columns] for row in parts[:limit]],
     )
     if len(parts) > limit:
@@ -459,8 +469,8 @@ def _reuse_pair_keys(view, budget):
     # Preserve the requested and observed changes. Exact component
     # positions remain available under after.components in the evidence.
     if "after" in view and "components" in target:
-        target["components_omitted"] = (
-            len(target.pop("components")) + target.get("components_omitted", 0)
+        target["components_omitted"] = len(target.pop("components")) + target.get(
+            "components_omitted", 0
         )
         target.pop("component_details_omitted", None)
         return _size(view) <= budget

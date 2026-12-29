@@ -10,13 +10,9 @@ from .study_inputs import StudyOptions
 
 
 class TargetOptions(StudyOptions):
-    ripple_pct: PositiveFloat | None = Field(
-        None, description="Allowed ripple (%)."
-    )
+    ripple_pct: PositiveFloat | None = Field(None, description="Allowed ripple (%).")
     step_a: PositiveFloat | None = Field(None, description="Load step (A).")
-    points: int | None = Field(
-        None, ge=3, le=32769, description="Log sweep points."
-    )
+    points: int | None = Field(None, ge=3, le=32769, description="Log sweep points.")
     f_min_hz: PositiveFloat | None = Field(None, description="Min freq (Hz).")
     f_max_hz: PositiveFloat | None = Field(None, description="Max freq (Hz).")
     mask: Mask | None = Field(None, description="Ascending [Hz, ohm] mask.")
@@ -53,20 +49,14 @@ class Switcher(McpRequestModel):
     inductance_h: PositiveFloat | None = Field(None, description="Inductance (H).")
     phases: PositiveInt | None = Field(None, le=128, description="Phases.")
     coss_pf: NonNegativeFloat | None = Field(None, description="Coss (pF).")
-    copper_pf: NonNegativeFloat | None = Field(
-        None, description="Copper C (pF)."
-    )
+    copper_pf: NonNegativeFloat | None = Field(None, description="Copper C (pF).")
     qrr_nc: NonNegativeFloat | None = Field(None, description="Qrr (nC).")
     dead_ns: NonNegativeFloat | None = Field(None, description="Dead time (ns).")
     loop_nh: PositiveFloat | None = Field(None, description="Loop L (nH).")
     loop_ohm: NonNegativeFloat | None = Field(None, description="Loop R (ohm).")
-    shared_ohm: NonNegativeFloat | None = Field(
-        None, description="Shared return R (ohm)."
-    )
+    shared_ohm: NonNegativeFloat | None = Field(None, description="Shared return R (ohm).")
     shielded: bool | None = Field(None, description="Shielded inductor.")
-    plane_images: bool | None = Field(
-        None, description="Model ground-plane magnetic images."
-    )
+    plane_images: bool | None = Field(None, description="Model ground-plane magnetic images.")
     turns: PositiveInt | None = Field(None, description="Turns.")
     coil_radius_mm: PositiveFloat | None = Field(None, description="Coil radius (mm).")
     winding_axis: tuple[float, float, float] | None = Field(
@@ -97,9 +87,7 @@ class Receiver(McpRequestModel):
     low_ohm: PositiveFloat | None = Field(None, description="Low drive R (ohm).")
     termination_ohm: PositiveFloat | None = Field(None, description="Termination (ohm).")
     input_pf: NonNegativeFloat | None = Field(None, description="Input C (pF).")
-    driver_ohm: PositiveFloat | None = Field(
-        None, description="Fallback drive R (ohm)."
-    )
+    driver_ohm: PositiveFloat | None = Field(None, description="Fallback drive R (ohm).")
     receiver_ohm: PositiveFloat | None = Field(None, description="Alias for termination_ohm.")
     receiver_pf: NonNegativeFloat | None = Field(None, description="Alias for input_pf.")
     height_mm: PositiveFloat | None = Field(None, description="Height over reference (mm).")
@@ -112,36 +100,24 @@ class Plating(McpRequestModel):
     drill_max_mm: PositiveFloat | None = Field(None, description="Max drill (mm).")
     plating_m: PositiveFloat | None = Field(None, description="Plating thickness (m).")
     hole_type: str | None = Field(None, description="Via type.")
-    fill_sigma_s_per_m: NonNegativeFloat | None = Field(
-        None, description="Fill sigma (S/m)."
-    )
-    fill_k_w_per_mk: NonNegativeFloat | None = Field(
-        None, description="Fill k (W/mK)."
-    )
+    fill_sigma_s_per_m: NonNegativeFloat | None = Field(None, description="Fill sigma (S/m).")
+    fill_k_w_per_mk: NonNegativeFloat | None = Field(None, description="Fill k (W/mK).")
 
 
 class LayerOverride(McpRequestModel):
     thickness_m: PositiveFloat | None = Field(None, description="Thickness (m).")
     material: str | None = Field(None, description="Material.")
     permittivity: PositiveFloat | None = Field(None, description="Er.")
-    thermal_k_xy_w_per_mk: PositiveFloat | None = Field(
-        None, description="In-plane k (W/mK)."
-    )
-    thermal_k_z_w_per_mk: PositiveFloat | None = Field(
-        None, description="Through-plane k (W/mK)."
-    )
+    thermal_k_xy_w_per_mk: PositiveFloat | None = Field(None, description="In-plane k (W/mK).")
+    thermal_k_z_w_per_mk: PositiveFloat | None = Field(None, description="Through-plane k (W/mK).")
     loss_tangent: NonNegativeFloat | None = Field(None, description="Loss tangent.")
-    tcr_per_c: float | None = Field(
-        None, description="TCR (1/C)."
-    )
+    tcr_per_c: float | None = Field(None, description="TCR (1/C).")
     coverage: NonNegativeFloat | None = Field(None, le=1, description="Coverage fraction.")
 
 
 class MaterialOptions(McpRequestModel):
     via_rules: list[Plating] | None = Field(None, description="Via plating rules.")
-    layers: dict[str, LayerOverride] | None = Field(
-        None, description="Layer material overrides."
-    )
+    layers: dict[str, LayerOverride] | None = Field(None, description="Layer material overrides.")
     dx_mm: PositiveFloat | None = Field(None, description="Mesh pitch (mm).")
     scope_20mhz: bool | None = Field(None, description="Limit BW to 20 MHz.")
 
@@ -158,12 +134,8 @@ class NoiseOptions(MaterialOptions):
         serialization_alias="top_k",
         description="Auto victim net limit.",
     )
-    receivers: dict[str, Receiver] | None = Field(
-        None, description="Receivers by victim net."
-    )
-    field_height_mm: PositiveFloat | None = Field(
-        None, description="Sample height (mm)."
-    )
+    receivers: dict[str, Receiver] | None = Field(None, description="Receivers by victim net.")
+    field_height_mm: PositiveFloat | None = Field(None, description="Sample height (mm).")
 
 
 class ProfileOptions(MaterialOptions):
@@ -180,17 +152,11 @@ class ProfileOptions(MaterialOptions):
     )
     ac_tolerance: float | list[float] | str | None = Field(None, description="AC tolerance.")
     dc_tolerance: float | list[float] | str | None = Field(None, description="DC tolerance.")
-    loop_bandwidth_hz: PositiveFloat | None = Field(
-        None, description="VRM loop BW (Hz)."
-    )
+    loop_bandwidth_hz: PositiveFloat | None = Field(None, description="VRM loop BW (Hz).")
     load_line_ohm: NonNegativeFloat | None = Field(None, description="Load line (ohm).")
-    dc_accuracy_pct_or_v: float | str | None = Field(
-        None, description="DC accuracy (% or V)."
-    )
+    dc_accuracy_pct_or_v: float | str | None = Field(None, description="DC accuracy (% or V).")
     ideal_return: bool | None = Field(None, description="Ideal ground return.")
-    large_pad_as_copper: bool | None = Field(
-        None, description="Mesh large pads as copper."
-    )
+    large_pad_as_copper: bool | None = Field(None, description="Mesh large pads as copper.")
     mesh_backend: str | None = Field(None, description="Mesh backend.")
     via_grading: NonNegativeInt | None = Field(None, description="Via mesh grading.")
     solver: str | None = Field(None, description="DC linear solver.")
@@ -208,9 +174,7 @@ class ProfileOptions(MaterialOptions):
     near_rail: bool | None = Field(None, description="Coarse near-rail mode.")
     phase_margin_deg: float | None = Field(None, description="Phase margin (deg).")
     mask: Mask | None = Field(None, description="Ascending [Hz, ohm] mask.")
-    mask_upper_hz: PositiveFloat | None = Field(
-        None, description="Max mask freq (Hz)."
-    )
+    mask_upper_hz: PositiveFloat | None = Field(None, description="Max mask freq (Hz).")
 
 
 class Ripple(McpRequestModel):

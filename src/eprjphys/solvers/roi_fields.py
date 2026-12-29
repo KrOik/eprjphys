@@ -195,7 +195,7 @@ def _recover(
     ]
     thickness_mm = 1e3 * model.thicknesses_m[grid.coords[:, 0]]
     density = np.hypot(*components) / (mesh.areas * thickness_mm)
-    node_heat = cell_w + (net.node_heat @ power[n:])[:net.n]
+    node_heat = cell_w + (net.node_heat @ power[n:])[: net.n]
     return _Fields(v[: net.n].copy(), density, heat, ledger, node_heat)
 
 
@@ -377,8 +377,13 @@ def recover_result(
     op = base.op
     net = op.network
     coarse = _to_result(
-        model, net, _recover(model, op, base.voltage), temp, top_n,
-        local=False, solver=f"trace_{base.backend}",
+        model,
+        net,
+        _recover(model, op, base.voltage),
+        temp,
+        top_n,
+        local=False,
+        solver=f"trace_{base.backend}",
     )
     if reason is None:
         return coarse

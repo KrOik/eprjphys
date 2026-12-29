@@ -171,9 +171,7 @@ def _coerce_what_if_patch(
     except ValueError as exc:
         raise ValueError(f"Unsupported candidate patch kind: {raw_kind!r}") from exc
 
-    params: dict[str, Any] = (
-        dict(item["params"]) if isinstance(item.get("params"), Mapping) else {}
-    )
+    params: dict[str, Any] = dict(item["params"]) if isinstance(item.get("params"), Mapping) else {}
     for key in (
         "routes_mm",
         "trace_index",
@@ -287,11 +285,15 @@ class WhatIfResult:
             out["complete"] = not skipped and (
                 self.applied_patches_count == self.preview["requested"]
             )
-            out["status"] = "complete" if out["complete"] else (
-                "partial" if self.applied_patches_count else "blocked"
+            out["status"] = (
+                "complete"
+                if out["complete"]
+                else ("partial" if self.applied_patches_count else "blocked")
             )
             out["whatif_status"] = {
-                "complete": "all_applied", "partial": "partial_applied", "blocked": "none_applied",
+                "complete": "all_applied",
+                "partial": "partial_applied",
+                "blocked": "none_applied",
             }[out["status"]]
             out.update(compare_metrics(self.before_metrics, self.after_metrics))
             if self.pdn_preview:
@@ -312,9 +314,9 @@ class WhatIfResult:
                 geometry = "skipped" if not self.preview["patches"] else "partial"
             evidence["evidence_levels"]["geometric_check"] = geometry
             evidence["skipped_or_blocked"] = {"skipped_count": len(skipped)}
-            evidence["unconfirmed_assumptions"] = list(dict.fromkeys(
-                [*evidence["unconfirmed_assumptions"], *reasons]
-            ))
+            evidence["unconfirmed_assumptions"] = list(
+                dict.fromkeys([*evidence["unconfirmed_assumptions"], *reasons])
+            )
             if reasons or evidence["review_items"]:
                 evidence.update(
                     requires_engineering_review=True, physical_confidence="review_required"
@@ -382,11 +384,8 @@ def run_what_if(
     legacy_lines: list[AdditivePatch] = []
     patches_to_apply: list[AdditivePatch] = []
     for idx, item in enumerate(candidate_vias):
-        is_widen_patch = (
-            isinstance(item, AdditivePatch) and item.kind in LINE_KINDS
-        ) or (
-            isinstance(item, Mapping)
-            and str(item.get("kind") or "").strip().lower() in LINE_KINDS
+        is_widen_patch = (isinstance(item, AdditivePatch) and item.kind in LINE_KINDS) or (
+            isinstance(item, Mapping) and str(item.get("kind") or "").strip().lower() in LINE_KINDS
         )
         if is_widen_patch:
             assert isinstance(item, (AdditivePatch, Mapping))
@@ -408,8 +407,12 @@ def run_what_if(
     if geometry_requests is None and candidate_patches:
         # Preserve the internal AdditivePatch and legacy endpoint-based interfaces.
         semantic = [
-            p for p in candidate_patches if isinstance(p, Mapping) and (
-                "trace_index" in p or p.get("kind") == PatchKind.FIT_MLCC
+            p
+            for p in candidate_patches
+            if isinstance(p, Mapping)
+            and (
+                "trace_index" in p
+                or p.get("kind") == PatchKind.FIT_MLCC
                 or ("params" not in p and "start_mm" not in p and "start_mil" not in p)
             )
         ]
@@ -443,11 +446,15 @@ def run_what_if(
         applied_patches_count += len(injected)
 
     preview = None
-    ground = gnd_net or (
-        before_bundle.layout_intent and before_bundle.layout_intent.primary_ground_net()
-    ) or "GND"
-    temp_c = ambient_temp_c if ambient_temp_c is not None else (
-        before_bundle.layout_intent.ambient_temp_c if before_bundle.layout_intent else 25.0
+    ground = (
+        gnd_net
+        or (before_bundle.layout_intent and before_bundle.layout_intent.primary_ground_net())
+        or "GND"
+    )
+    temp_c = (
+        ambient_temp_c
+        if ambient_temp_c is not None
+        else (before_bundle.layout_intent.ambient_temp_c if before_bundle.layout_intent else 25.0)
     )
     if geometry_requests is None and (
         include_pdn_preview or any(p.kind == PatchKind.FIT_MLCC for p in patches_to_apply)
@@ -461,10 +468,15 @@ def run_what_if(
 
         requested = len(candidate_vias) + len(candidate_patches or []) + len(geometry_requests)
         patches_to_apply, rejected = compile_semantic_candidates(
-            work_board, [*legacy_lines, *geometry_requests],
-            default_net=before_bundle.target_net, default_gnd_net=ground,
-            voltage_v=before_bundle.voltage_v, temp_c=temp_c, existing=patches_to_apply,
-            intent=before_bundle.layout_intent, catalog=catalog,
+            work_board,
+            [*legacy_lines, *geometry_requests],
+            default_net=before_bundle.target_net,
+            default_gnd_net=ground,
+            voltage_v=before_bundle.voltage_v,
+            temp_c=temp_c,
+            existing=patches_to_apply,
+            intent=before_bundle.layout_intent,
+            catalog=catalog,
         )
         preview = {
             "requested": requested,
@@ -484,7 +496,8 @@ def run_what_if(
         applied_patches_count += len(patch_summary.applied_patch_ids)
 
     applied = [
-        p for p in patches_to_apply
+        p
+        for p in patches_to_apply
         if patch_summary and p.patch_id in patch_summary.applied_patch_ids
     ]
     after_intent = before_bundle.layout_intent or intent
@@ -519,8 +532,12 @@ def run_what_if(
         from eprjphys.patching.semantic_candidates import compare_pdn
 
         pdn_preview, reviews = compare_pdn(
-            before_bundle, after_bundle, ground=ground, temp_c=temp_c,
-            options=dict(pdn or {}), applied=applied,
+            before_bundle,
+            after_bundle,
+            ground=ground,
+            temp_c=temp_c,
+            options=dict(pdn or {}),
+            applied=applied,
         )
         assert conditions is not None
         conditions["evidence_summary"]["review_items"] = reviews

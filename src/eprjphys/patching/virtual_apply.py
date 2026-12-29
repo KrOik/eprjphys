@@ -219,9 +219,7 @@ def _repour_foreign_polygons(
         parts = (
             [merged]
             if isinstance(merged, Polygon)
-            else [
-                p for p in shp.get_parts(merged) if isinstance(p, Polygon) and not p.is_empty
-            ]
+            else [p for p in shp.get_parts(merged) if isinstance(p, Polygon) and not p.is_empty]
         )
         for part in parts:
             nxt: list[CopperPolygon] = []
@@ -1117,14 +1115,11 @@ def _clone_board_for_patch(board: BoardGeometry) -> BoardGeometry:
         layer_id_to_name=dict(board.layer_id_to_name),
         parse_warnings=list(board.parse_warnings),
         stackup_detection=(
-            copy.deepcopy(board.stackup_detection)
-            if board.stackup_detection is not None
-            else None
+            copy.deepcopy(board.stackup_detection) if board.stackup_detection is not None else None
         ),
         net_classes=list(board.net_classes),
         variants=[
-            replace(v, fields={k: dict(fv) for k, fv in v.fields.items()})
-            for v in board.variants
+            replace(v, fields={k: dict(fv) for k, fv in v.fields.items()}) for v in board.variants
         ]
         if board.variants
         else [],
@@ -1182,9 +1177,7 @@ def apply_patches_to_geometry(
                         widened += 1
                     edited_lines.append(line)
                 if patch.kind != PatchKind.ADD_COPPER_STRAP:
-                    _repour_foreign_polygons(
-                        patched, traces=edited_lines, polygons=added_chamfers
-                    )
+                    _repour_foreign_polygons(patched, traces=edited_lines, polygons=added_chamfers)
                 straps += int(patch.kind == PatchKind.ADD_COPPER_STRAP)
                 reason = None
         elif patch.kind == PatchKind.MEANDER_TRACE:

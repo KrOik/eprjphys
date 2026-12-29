@@ -121,9 +121,7 @@ class GateOutcome:
         if self.new_drc_errors:
             out["new_drc_errors"] = int(self.new_drc_errors)
         if self.blocking_issues:
-            kept, omitted = truncate_top_n(
-                self.blocking_issues, top_n, sort_key=drc_issue_sort_key
-            )
+            kept, omitted = truncate_top_n(self.blocking_issues, top_n, sort_key=drc_issue_sort_key)
             out["blocking_issues"] = [_compact_drc_issue(i) for i in kept]
             if omitted:
                 out["blocking_issues_omitted"] = omitted
@@ -177,7 +175,9 @@ class PatchGate:
                     raise ValueError("Unsafe route geometry")
             except ValueError as exc:
                 return GateOutcome(
-                    patch.patch_id, "blocked", advice=str(exc),
+                    patch.patch_id,
+                    "blocked",
+                    advice=str(exc),
                     evidence=EvidenceReport.from_statuses(geometric_model=EvidenceStatus.FAIL),
                 )
         if dry_run:
@@ -440,7 +440,8 @@ class PatchGate:
             clean = report.passed and report.error_count == 0
             if drc_baseline is not None:
                 clean = clean and (
-                    same_drc(drc_baseline, report) if restoring
+                    same_drc(drc_baseline, report)
+                    if restoring
                     else complete_drc(report) and not diff_drc_reports(drc_baseline, report)
                 )
             if clean:

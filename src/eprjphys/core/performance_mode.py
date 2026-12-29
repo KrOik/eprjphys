@@ -295,9 +295,7 @@ def assess_large_project(
             f"铜层数为 {copper_layers} 层（≥ {LARGE_COPPER_LAYERS_THRESHOLD} 层复杂多层板）"
         )
     if total_primitives >= LARGE_PRIMITIVES_THRESHOLD:
-        reasons.append(
-            f"板卡图元总数 {total_primitives:,}（≥ {LARGE_PRIMITIVES_THRESHOLD:,}）"
-        )
+        reasons.append(f"板卡图元总数 {total_primitives:,}（≥ {LARGE_PRIMITIVES_THRESHOLD:,}）")
     if nets >= LARGE_NETS_THRESHOLD:
         reasons.append(f"网络总数 {nets:,}（≥ {LARGE_NETS_THRESHOLD:,}）")
 

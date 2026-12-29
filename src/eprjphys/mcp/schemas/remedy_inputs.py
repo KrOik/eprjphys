@@ -22,13 +22,9 @@ class PdnOptions(McpRequestModel):
     band_hz: list[Annotated[Positive, Field(le=1e12)]] | None = Field(
         None, min_length=2, max_length=2, description="Ascending [f_min, f_max] (Hz)."
     )
-    points: StrictInt | None = Field(
-        None, ge=3, le=8193, description="Sweep points."
-    )
+    points: StrictInt | None = Field(None, ge=3, le=8193, description="Sweep points.")
     source_r_ohm: Positive | None = Field(None, description="Source R (ohm).")
-    source_l_nh: Annotated[Number, Field(ge=0)] | None = Field(
-        None, description="Source L (nH)."
-    )
+    source_l_nh: Annotated[Number, Field(ge=0)] | None = Field(None, description="Source L (nH).")
 
     @field_validator("band_hz")
     @classmethod
@@ -47,12 +43,8 @@ class CapacitorModel(McpRequestModel):
     esl_h: Positive = Field(description="ESL (H).")
     dielectric: Name = Field(description="Dielectric.")
     tolerance: Number | str | None = Field(None, description="Tolerance.")
-    bias_curve: list[Point] | None = Field(
-        None, description="[V_frac, C_ratio] points."
-    )
-    temperature_curve: list[Point] | None = Field(
-        None, description="[C, C_ratio] points."
-    )
+    bias_curve: list[Point] | None = Field(None, description="[V_frac, C_ratio] points.")
+    temperature_curve: list[Point] | None = Field(None, description="[C, C_ratio] points.")
     kappa_rated: Number | None = Field(None, description="C ratio at rated V.")
     aging_pct_decade: Number | None = Field(None, description="Aging (%/decade).")
     hours: Positive | None = Field(None, description="Aging hours.")
@@ -180,9 +172,7 @@ class ExpectedDelta(DropMetrics, TrialConditions):
     baseline_drop_mv: Number | None = Field(None, description="Via study before (mV).")
     updated_drop_mv: Number | None = Field(None, description="Via study after (mV).")
     whatif_status: str | None = Field(None, description="What-if status.")
-    trial_conditions: TrialConditions | None = Field(
-        None, description="Trial conditions."
-    )
+    trial_conditions: TrialConditions | None = Field(None, description="Trial conditions.")
 
     @model_validator(mode="after")
     def check_prediction(self):

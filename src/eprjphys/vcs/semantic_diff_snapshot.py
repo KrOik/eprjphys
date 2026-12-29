@@ -67,9 +67,7 @@ def snapshot_from_board_geometry(
             if not ext:
                 continue
             poly_pts_flat.extend(ext)
-            holes = sorted(
-                [[_q_pt(pt) for pt in h] for h in (cp.holes_mm or ()) if len(h) >= 3]
-            )
+            holes = sorted([[_q_pt(pt) for pt in h] for h in (cp.holes_mm or ()) if len(h) >= 3])
             entry_cp: dict[str, Any] = {"points": ext}
             if holes:
                 entry_cp["holes"] = holes
@@ -190,7 +188,9 @@ def snapshot_from_board_geometry(
 
     pours_out: list[dict[str, Any]] = []
     seen_pours: set[
-        tuple[str, str, tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]]
+        tuple[
+            str, str, tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]
+        ]
     ] = set()
     raw_pours: list[
         tuple[

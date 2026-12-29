@@ -38,9 +38,7 @@ def test_setup_versions_and_bundled_guide(capsys: pytest.CaptureFixture[str]) ->
 
 
 @pytest.mark.parametrize("mode", ["dev", "release"])
-def test_panel_commands_round_trip(
-    mode: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_panel_commands_round_trip(mode: str, capsys: pytest.CaptureFixture[str]) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js required for the extension setup commands")

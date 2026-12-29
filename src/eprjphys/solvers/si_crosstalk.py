@@ -313,8 +313,10 @@ def _infer_aggressor_swing_v(
             if v_guess is None or not (0.8 <= v_guess <= 5.5):
                 continue
             # Prefer IO logic supply rails (1.8/2.5/3.3/5.0 V) over sub-1.3V core rails.
-            io_rank = 0 if (v_guess >= 1.5 and _IO_RAIL_HINT_RE.search(pnet)) else (
-                1 if v_guess >= 1.5 else 2
+            io_rank = (
+                0
+                if (v_guess >= 1.5 and _IO_RAIL_HINT_RE.search(pnet))
+                else (1 if v_guess >= 1.5 else 2)
             )
             rail_candidates.append((io_rank, float(v_guess), pnet))
         if rail_candidates:
@@ -728,9 +730,16 @@ def scan_crosstalk(
                 lo, hi = sorted(float((p - neighbors.start[j]) @ unit) for p in (start, end))
                 rates = sorted(loss_cache[line, knee] for line in lines)
                 loss_pair = (rates[0], rates[-1]) if rates else (0.0, 0.0)
-                corridors[j, a.layer, a.net].append((
-                    rows[-1], lo, hi, 25 * (kl + kc), 50 * (kc - kl), loss_pair,
-                ))
+                corridors[j, a.layer, a.net].append(
+                    (
+                        rows[-1],
+                        lo,
+                        hi,
+                        25 * (kl + kc),
+                        50 * (kc - kl),
+                        loss_pair,
+                    )
+                )
 
     for (j, layer, victim), pieces in corridors.items():
         partners = corridors.get((j, layer, mates[victim]), ())

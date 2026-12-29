@@ -265,9 +265,7 @@ def test_packaged_eprj3_upload_and_inspect_succeeds(tmp_path: Path) -> None:
     try:
         url = f"http://127.0.0.1:{srv.server_port}/api/v1/inspect"
         b64 = base64.b64encode(packaged_bytes).decode("ascii")
-        code, body = _http_post_json(
-            url, {"filename": "mini_4layer.eprj3", "content_base64": b64}
-        )
+        code, body = _http_post_json(url, {"filename": "mini_4layer.eprj3", "content_base64": b64})
         assert code == 200, body
         assert body["ok"] is True
         assert body["board_token"]
@@ -334,11 +332,7 @@ def test_version_and_abi_fingerprint_independent_of_import_order() -> None:
     after = json.loads(p_after.stdout)
 
     assert (
-        before["ver"]
-        == after["pkg_ver"]
-        == after["ver"]
-        == before["info_ver"]
-        == after["info_ver"]
+        before["ver"] == after["pkg_ver"] == after["ver"] == before["info_ver"] == after["info_ver"]
     )
     assert before["abi"] == after["abi"]
     assert build_info._resolve_package_version() == after["pkg_ver"]

@@ -93,9 +93,9 @@ def test_unconfirmed_draft_intent_current_fallback_and_grounded_filter() -> None
     )
 
     assert res["ok"] is True
-    assert any(
-        "草稿电源轨 +3V3 未指定负载电流" in w and "1 A" in w for w in res["warnings"]
-    ), res["warnings"]
+    assert any("草稿电源轨 +3V3 未指定负载电流" in w and "1 A" in w for w in res["warnings"]), res[
+        "warnings"
+    ]
     assert res["dc"]["ideal_return"] is False
     assert len(res["profiles"]) == 1
     profile = res["profiles"][0]
@@ -194,20 +194,28 @@ def probe_case():
         analysis={"inference": {"method": "auto_power_v1", "primary_probe": ["+3V3", "U2"]}},
     )
     config = dict(
-        net="+3V3", source_ref="U1", load_ref="U2", step_a=0.01, slew_a_per_us=1,
-        dx_mm=0.25, points_per_decade=6, anchors_per_decade=1,
+        net="+3V3",
+        source_ref="U1",
+        load_ref="U2",
+        step_a=0.01,
+        slew_a_per_us=1,
+        dx_mm=0.25,
+        points_per_decade=6,
+        anchors_per_decade=1,
     )
     return board, intent, config
 
 
 def test_disconnected_draft_branches_leave_healthy_probe_and_dc_bias(probe_case):
     board, intent, cfg = probe_case
-    board.pads.extend([
-        Pad("LED1", "1", "LED_ANODE", "Top", 3.0, 4.0, 0.6, 0.6),
-        Pad("U3", "1", "+3V3", "Top", 5.0, 4.0, 0.6, 0.6),
-        Pad("U4", "1", "+3V3", "Top", 3.0, 0.0, 0.6, 0.6),
-        Pad("U4", "2", "GND", "Bottom", 3.0, 0.0, 0.6, 0.6),
-    ])
+    board.pads.extend(
+        [
+            Pad("LED1", "1", "LED_ANODE", "Top", 3.0, 4.0, 0.6, 0.6),
+            Pad("U3", "1", "+3V3", "Top", 5.0, 4.0, 0.6, 0.6),
+            Pad("U4", "1", "+3V3", "Top", 3.0, 0.0, 0.6, 0.6),
+            Pad("U4", "2", "GND", "Bottom", 3.0, 0.0, 0.6, 0.6),
+        ]
+    )
     # LED1 sits downstream of a resistor and has no direct supply contact.
     # R1 lacks a return pad. U3 has a same-name supply pad on an isolated island.
     intent.loads.extend(LoadGroupIntent(ref, "+3V3", 0.02) for ref in ("LED1", "R1", "U3", "U4"))
@@ -216,7 +224,9 @@ def test_disconnected_draft_branches_leave_healthy_probe_and_dc_bias(probe_case)
     assert not result["metrics"]
     assert result["dc"]["ideal_return"] is False
     assert {(row["refdes"], row["path"]) for row in result["dc"]["excluded_loads"]} == {
-        ("LED1", "supply"), ("R1", "return"), ("U3", "supply")
+        ("LED1", "supply"),
+        ("R1", "return"),
+        ("U3", "supply"),
     }
     assert {row["refdes"] for row in result["dc"]["loads"]} == {"U2", "U4"}
     assert any("禁止用于签核" in warning for warning in result["warnings"])
@@ -259,11 +269,13 @@ def test_confirmed_mask_study_and_ideal_return_preview_have_different_scope(prob
 
 def test_confirmed_ldo_without_operating_limits_cannot_pass(probe_case):
     board, intent, cfg = probe_case
-    board.pads.extend([
-        Pad("J1", "1", "5V", "Top", 1.0, 3.0, 0.6, 0.6),
-        Pad("U1", "3", "5V", "Top", 3.0, 3.0, 0.6, 0.6),
-        Pad("J1", "2", "GND", "Bottom", 4.0, 0.0, 0.6, 0.6),
-    ])
+    board.pads.extend(
+        [
+            Pad("J1", "1", "5V", "Top", 1.0, 3.0, 0.6, 0.6),
+            Pad("U1", "3", "5V", "Top", 3.0, 3.0, 0.6, 0.6),
+            Pad("J1", "2", "GND", "Bottom", 4.0, 0.0, 0.6, 0.6),
+        ]
+    )
     board.traces.append(TraceSegment("5V", "Top", (1.0, 3.0), (3.0, 3.0), 0.6))
     intent.loads[0].confirmed = True
     intent.regulators = [
@@ -314,8 +326,13 @@ def test_commutation_routes_replay_with_only_closed_capacitors(monkeypatch):
     # the clipped routing region even for the working capacitor C1.
     board.pads.append(Pad("C2", "1", "+3V3", "Top", -5.0, 0.0, 0.5, 0.5))
     stage = SimpleNamespace(
-        kind="buck", high_side="U1", low_side="U1", src="+3V3",
-        dst="OUT", terminal="L1", ground_in="GND",
+        kind="buck",
+        high_side="U1",
+        low_side="U1",
+        src="+3V3",
+        dst="OUT",
+        terminal="L1",
+        ground_in="GND",
     )
     rails = [dict(net="+3V3", decoupling_cap_refs=["C1", "C2"])]
 
@@ -332,5 +349,6 @@ def test_commutation_routes_replay_with_only_closed_capacitors(monkeypatch):
     monkeypatch.setattr(commutation, "CopperPaths", RegionPath)
     legs, _ = commutation.commutation_paths(board, stage, rails, {})
     assert [(leg["branch"], leg["length_mm"], leg["weight"]) for leg in legs] == [
-        ("C1", 2, 1.0), ("C1", 2, 1.0)
+        ("C1", 2, 1.0),
+        ("C1", 2, 1.0),
     ]

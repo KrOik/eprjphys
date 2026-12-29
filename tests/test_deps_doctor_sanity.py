@@ -226,7 +226,7 @@ assert main(["kit", "doctor"]) == 0
     assert render["package_installed"] is False
     assert render["browser_available"] is False
     assert render["status"] == "playwright_missing"
-    assert 'eprjphys[render]' in render["install_hint"]
+    assert "eprjphys[render]" in render["install_hint"]
     assert "playwright install chromium" in render["install_hint"]
 
 
@@ -407,7 +407,7 @@ async def test_mcp_kit_doctor_and_board_sanity_diagnostic_surfacing(
         assert sc_no_pw["layout_status"] == "playwright_missing"
         assert sc_no_pw["layout_diagnostics"]["status"] == "playwright_missing"
         assert sc_no_pw["layout_diagnostics"]["stage"] == "playwright_import"
-        assert 'eprjphys[render]' in sc_no_pw["layout_diagnostics"]["install_hint"]
+        assert "eprjphys[render]" in sc_no_pw["layout_diagnostics"]["install_hint"]
         assert "playwright_missing" in sc_no_pw["layout_unavailable"]
         assert "Request view=layout" not in sc_no_pw["layout_unavailable"]
 

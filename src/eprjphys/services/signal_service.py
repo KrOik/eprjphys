@@ -29,9 +29,7 @@ from eprjphys.solvers.impedance import (
 def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Invoke `fn` forwarding only keyword arguments accepted by its signature."""
     sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
+    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
     if accepts_varkw:
         filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
         return fn(*args, **filtered)
@@ -309,13 +307,9 @@ def run_impedance(
     if not math.isfinite(default_er) or default_er <= 0.0:
         raise ValueError(f"default_er must be a finite positive number, got {default_er!r}.")
     if not math.isfinite(se_target_ohm) or se_target_ohm <= 0.0:
-        raise ValueError(
-            f"se_target_ohm must be a finite positive number, got {se_target_ohm!r}."
-        )
+        raise ValueError(f"se_target_ohm must be a finite positive number, got {se_target_ohm!r}.")
     if not math.isfinite(tolerance_pct) or tolerance_pct <= 0.0:
-        raise ValueError(
-            f"tolerance_pct must be a finite positive number, got {tolerance_pct!r}."
-        )
+        raise ValueError(f"tolerance_pct must be a finite positive number, got {tolerance_pct!r}.")
     if not math.isfinite(max_skew_ps) or max_skew_ps < 0.0:
         raise ValueError(f"max_skew_ps must be finite and >= 0, got {max_skew_ps!r}.")
     if top_n < 1:

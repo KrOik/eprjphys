@@ -88,9 +88,7 @@ def _gnd_scan_cache_key(
     if discretization is not None:
         discretization.check_board(board)
         if not isinstance(discretization, CachedDiscretization):
-            lattice = (
-                discretization.bounds_mm, discretization.dx_mm, discretization.use_cut_cells
-            )
+            lattice = (discretization.bounds_mm, discretization.dx_mm, discretization.use_cut_cells)
     # Hash the complete dataclass, not the rounded display fields of each
     # port. Also distinguish BOM/derating changes that do not move copper.
     cfg_fingerprint = canonical_digest(
@@ -198,7 +196,11 @@ def run_gnd_noise_scan(
         # The active context reaches the solver directly. Only its complete,
         # successful result enters this cache, never the request's replay log.
         result: GndReturnScanResult = solve_gnd_return_noise_scan(
-            board, scan_cfg, intent=eff_intent, pinout=pinout, discretization=discretization,
+            board,
+            scan_cfg,
+            intent=eff_intent,
+            pinout=pinout,
+            discretization=discretization,
             port_cache=port_cache,
         )
         check_solver_cancelled()

@@ -115,9 +115,7 @@ _LOAD = re.compile(
     r"3V3|5V0?|1V[01258]|2V5|V5|V3|[+-]?VS[+-]?|V[+-])"
     r"[A-Z0-9]*$"
 )
-_ISOLATED = re.compile(
-    r"ISOLAT(?:ED|ION)|ISO(?:LATED)?DC|[BF]\d{4}S|MIE1W\d{4}|隔离电源|隔离型"
-)
+_ISOLATED = re.compile(r"ISOLAT(?:ED|ION)|ISO(?:LATED)?DC|[BF]\d{4}S|MIE1W\d{4}|隔离电源|隔离型")
 _LDO = re.compile(
     r"LDO|1117|(?:LM|L|CJ|UA|MC)?78(?:M|L)?\d\d|(?:LM|L|CJ|UA|MC)?79(?:M|L)?\d\d|"
     r"LM317|LM337|TPS7A\d\d|TPS763\d\d|MP2005[16]|MG6145|ME621[127]|ME620[369]|ME623\d|"
@@ -227,9 +225,9 @@ def _channel(pin):
 
 def _switch_inputs(live, sw, inputs):
     """Prefer matching VINn/VCCn over common bias pins such as VDC."""
-    channels = {
-        _channel(p) for p in live if p.net == sw and _SWITCH.fullmatch(normalized(p))
-    } - {""}
+    channels = {_channel(p) for p in live if p.net == sw and _SWITCH.fullmatch(normalized(p))} - {
+        ""
+    }
     supplies = [
         p for p in live if _BUCK_INPUT.fullmatch(normalized(p)) or _INPUT.fullmatch(normalized(p))
     ]
@@ -349,7 +347,10 @@ def physical_parts(board, parts):
                 "(" in n1
                 or "(" in n2
                 or re.match(r"^[AB]\d+$", n1, re.I)
-                or any((p.pin_name or "").strip().upper() in {"INB+", "RX-", "SSTXP1"} for p in part.pins)
+                or any(
+                    (p.pin_name or "").strip().upper() in {"INB+", "RX-", "SSTXP1"}
+                    for p in part.pins
+                )
             )
         ):
             sig_refs[(n1.upper(), n2.upper())].append(ref)
@@ -428,9 +429,7 @@ def ground_nets(parts, board):
         n
         for part in parts.values()
         for n in nets(part)
-        if (
-            is_ground_like_net(n) or re.search(r"(?:^|[_/])(?:[APD]?GND|VSS)\d*$", n, re.I)
-        )
+        if (is_ground_like_net(n) or re.search(r"(?:^|[_/])(?:[APD]?GND|VSS)\d*$", n, re.I))
         and signed_voltage_from_net_name(n, all_net_names) is None
     }
     if board is not None:
@@ -543,9 +542,7 @@ def parse_fixed_ldo_voltage(desc: str) -> float | None:
 def _part_to_component(part) -> Component:
     comp = part.placement or Component(part.ref, "", "", 0.0, 0.0)
     attrs = {**part.device, **comp.attributes}
-    if part.model and not any(
-        k.lower() in {"mpn", "model", "manufacturerpart"} for k in attrs
-    ):
+    if part.model and not any(k.lower() in {"mpn", "model", "manufacturerpart"} for k in attrs):
         attrs["model"] = part.model
     return replace(
         comp,
@@ -775,9 +772,7 @@ def series_model_with_provenance(part) -> tuple[str, float, float, dict[str, Any
             if dcr_attr is not None
             else None
         )
-        esl_val: float | None = (
-            esl_attr if (esl_attr is not None and 0 < esl_attr < 1) else None
-        )
+        esl_val: float | None = esl_attr if (esl_attr is not None and 0 < esl_attr < 1) else None
         esl_prov: dict[str, Any] | None = (
             make_provenance(
                 esl_val,
@@ -839,8 +834,7 @@ def series_model_with_provenance(part) -> tuple[str, float, float, dict[str, Any
                         "dcr_mohm" if dcr_mohm is not None else "rds_on_mohm",
                         value=dcr_val,
                         basis=(
-                            f"{cat.canonical_name} ({cat.datasheet_ref}): "
-                            f"R={float(r_mohm):g} mOhm"
+                            f"{cat.canonical_name} ({cat.datasheet_ref}): R={float(r_mohm):g} mOhm"
                         ),
                     )
 
@@ -902,8 +896,7 @@ def series_model_with_provenance(part) -> tuple[str, float, float, dict[str, Any
                     "rds_on_mohm",
                     value=r_val,
                     basis=(
-                        f"{cat.canonical_name} ({cat.datasheet_ref}): "
-                        f"Rs={float(rds_mohm):g} mOhm"
+                        f"{cat.canonical_name} ({cat.datasheet_ref}): Rs={float(rds_mohm):g} mOhm"
                     ),
                 )
         esl_val = sd.get("diode", {}).get("esl_h", 0.6e-9)
@@ -970,9 +963,7 @@ def _returns(part, grounds):
     return pgnd, pgnd
 
 
-def _is_power_coil(
-    comp, sw_net: str, grounds: set[str], *, allow_ground_far: bool = False
-) -> bool:
+def _is_power_coil(comp, sw_net: str, grounds: set[str], *, allow_ground_far: bool = False) -> bool:
     if comp.kind != "inductor_bead":
         return False
     far = other(comp, sw_net)
@@ -1051,8 +1042,7 @@ def identify_converter(part, attached, grounds):
             outputs = ordered(
                 p.net
                 for p in live
-                if normalized(p) in {"BAT", "VBAT", "VSYS", "SYS", "VOUT"}
-                and p.net not in inputs
+                if normalized(p) in {"BAT", "VBAT", "VSYS", "SYS", "VOUT"} and p.net not in inputs
             )
     # PoE PSE/PD controllers (MAX5980, TPS2372) use VDD/VPORT/RTN/OUT pins.
     if reg_spec is not None and spec_topo in {"poe_pd", "poe_pse"}:
@@ -1064,8 +1054,7 @@ def identify_converter(part, attached, grounds):
             outputs = ordered(
                 p.net
                 for p in live
-                if normalized(p) in {"OUT", "VOUT", "OUT1", "RTN", "APD"}
-                and p.net not in inputs
+                if normalized(p) in {"OUT", "VOUT", "OUT1", "RTN", "APD"} and p.net not in inputs
             )
 
     hint = (
@@ -1164,7 +1153,10 @@ def identify_converter(part, attached, grounds):
             len(outputs) == 1
             and bool(ports(_FB))
             and outputs[0].startswith("$")
-            and any(_is_power_coil(c, outputs[0], grounds, allow_ground_far=False) for c in attached[outputs[0]])
+            and any(
+                _is_power_coil(c, outputs[0], grounds, allow_ground_far=False)
+                for c in attached[outputs[0]]
+            )
         )
     ):
         switches = ordered(
@@ -1174,9 +1166,13 @@ def identify_converter(part, attached, grounds):
         if not switches and not spec_is_module and chip not in _effective_integrated_modules():
             if chip == "LM2596":
                 switches = outputs or ordered(p.net for p in live if normalized(p) == "OUTPUT")
-            elif outputs and len(outputs) == 1 and any(
-                _is_power_coil(c, outputs[0], grounds, allow_ground_far=True)
-                for c in attached[outputs[0]]
+            elif (
+                outputs
+                and len(outputs) == 1
+                and any(
+                    _is_power_coil(c, outputs[0], grounds, allow_ground_far=True)
+                    for c in attached[outputs[0]]
+                )
             ):
                 switches = outputs
                 outputs = ()
@@ -1254,9 +1250,8 @@ def identify_converter(part, attached, grounds):
                 coil.ref,
                 rect,
                 part.ref,
-                rect or (
-                    "" if (chip in _effective_async_buck_chips() or spec_is_async) else part.ref
-                ),
+                rect
+                or ("" if (chip in _effective_async_buck_chips() or spec_is_async) else part.ref),
                 inverting=True,
             )
 
@@ -1302,10 +1297,16 @@ def identify_converter(part, attached, grounds):
             and not _EXCLUDE.search(text(c))
         ]
         mos = [c for c in attached[sw] if c.ref.upper().startswith("Q")]
-        chip_topo = chips[chip][2] if chip else (
-            "boost" if spec_topo in {"boost", "boost_charger"} else (
-                "buck_boost" if spec_topo == "buck_boost" else (
-                    "buck" if spec_topo in {"buck", "buck_async", "buck_module"} else None
+        chip_topo = (
+            chips[chip][2]
+            if chip
+            else (
+                "boost"
+                if spec_topo in {"boost", "boost_charger"}
+                else (
+                    "buck_boost"
+                    if spec_topo == "buck_boost"
+                    else ("buck" if spec_topo in {"buck", "buck_async", "buck_module"} else None)
                 )
             )
         )
@@ -1446,9 +1447,7 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
     if is_switch and len(inputs) >= 2 and len(outputs) == 1:
         dst = outputs[0]
         return [
-            Converter(part.ref, inp, dst, "power_switch", gi, go)
-            for inp in inputs
-            if inp != dst
+            Converter(part.ref, inp, dst, "power_switch", gi, go) for inp in inputs if inp != dst
         ]
 
     # 2. PMICs can expose a bias VDC alongside the real VCCn/SWn or VINn/LXn
@@ -1478,7 +1477,11 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
             return stages_out
 
     # 3. Dual +/- output regulator (e.g. LM27762 with IN -> OUT+ and OUT-).
-    if len(inputs) == 1 and len(outputs) == 2 and (_chip(part) == "LM27762" or reg_spec is not None):
+    if (
+        len(inputs) == 1
+        and len(outputs) == 2
+        and (_chip(part) == "LM27762" or reg_spec is not None)
+    ):
         src = inputs[0]
         dual_stages: list[Converter] = []
         for out_n in outputs:
@@ -1507,7 +1510,11 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
             sec_gnd = sec_gnds[0]
             for w_net in ordered(xfmr_nets - {sw, src} - grounds):
                 for rect in attached[w_net]:
-                    if rect.kind == "diode_esd" and rect.ref.upper().startswith("D") and not _EXCLUDE.search(text(rect)):
+                    if (
+                        rect.kind == "diode_esd"
+                        and rect.ref.upper().startswith("D")
+                        and not _EXCLUDE.search(text(rect))
+                    ):
                         sec_out = other(rect, w_net)
                         if sec_out and sec_out not in grounds and is_power_or_supply_net(sec_out):
                             return [
@@ -1543,7 +1550,9 @@ def _select_stage_fb_nets(part, stage, attached) -> list[str]:
         return ordered(p.net for p in fb_pins)
     # Match channel index (e.g. LX1 -> FB1, LX2 -> FB2) or polarity (OUT+ -> FB+, OUT- -> FB-).
     if stage.switch:
-        sw_pins = [p for p in part.pins if p.net == stage.switch and _SWITCH.fullmatch(normalized(p))]
+        sw_pins = [
+            p for p in part.pins if p.net == stage.switch and _SWITCH.fullmatch(normalized(p))
+        ]
         for sp in sw_pins:
             if ch := _channel(sp):
                 ch_fbs = ordered(p.net for p in fb_pins if _channel(p) == ch)
@@ -1563,9 +1572,7 @@ def _select_stage_fb_nets(part, stage, attached) -> list[str]:
     matching_fbs: list[str] = []
     for fb_net in ordered(p.net for p in fb_pins):
         arm_nets = {
-            other(c, fb_net)
-            for c in attached[fb_net]
-            if c.kind == "resistor" and other(c, fb_net)
+            other(c, fb_net) for c in attached[fb_net] if c.kind == "resistor" and other(c, fb_net)
         }
         if stage.ground_out in arm_nets and (arm_nets & valid_targets):
             matching_fbs.append(fb_net)
@@ -1873,8 +1880,7 @@ def converter_catalog_details(part) -> dict[str, Any]:
                     "vin_range_v",
                     value=[lo, hi],
                     basis=(
-                        f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): "
-                        f"Vin={lo:g}~{hi:g} V"
+                        f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): Vin={lo:g}~{hi:g} V"
                     ),
                 )
         if params.get("iq_operating_a") is not None:
@@ -1884,8 +1890,7 @@ def converter_catalog_details(part) -> dict[str, Any]:
                 "iq_operating_a",
                 value=iq_val,
                 basis=(
-                    f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): "
-                    f"Iq={iq_val * 1e3:g} mA"
+                    f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): Iq={iq_val * 1e3:g} mA"
                 ),
             )
         if params.get("vtol_pct") is not None:
@@ -1907,8 +1912,7 @@ def converter_catalog_details(part) -> dict[str, Any]:
                 "iout_max_a",
                 value=imax,
                 basis=(
-                    f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): "
-                    f"Iout_max={imax:g} A"
+                    f"{reg_spec.canonical_name} ({reg_spec.datasheet_ref}): Iout_max={imax:g} A"
                 ),
             )
         if params.get("rds_on_mohm") is not None:

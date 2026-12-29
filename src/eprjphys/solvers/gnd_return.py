@@ -256,9 +256,13 @@ _CONNECTOR_FP_RE = re.compile(
     r"SSD1306|OLED|\d+\.\d+寸?TFT|TFT-?LCD)(?:$|[_.\-])",
     re.I,
 )
-_IND_FP_RE = re.compile(r"(?:^|[_.\-])(?:IND-(?:SMD|TH)|L(?:0402|0603|0805|1206))(?:$|[_.\-])", re.I)
+_IND_FP_RE = re.compile(
+    r"(?:^|[_.\-])(?:IND-(?:SMD|TH)|L(?:0402|0603|0805|1206))(?:$|[_.\-])", re.I
+)
 _IND_VAL_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*[nuµμm]H\b", re.I)
-_MAGNETICS_HINT_RE = re.compile(r"(?:QG2439|HR911105|H1102|HX1188|XFMR|MAGNETIC|变压器|网络变压器)", re.I)
+_MAGNETICS_HINT_RE = re.compile(
+    r"(?:QG2439|HR911105|H1102|HX1188|XFMR|MAGNETIC|变压器|网络变压器)", re.I
+)
 _ANALOG_DIFF_NET_RE = re.compile(
     r"(?:^|[_.\-])(?:ADC_?IN|DAC[LR]|AIN\d*|AOUT\d*|ISNS\d*|VSNS\d*|MIC\d*|SPK\d*|"
     r"LINE_?[LR]|OUT_?[LR]|TS\d*|BAD|BT|VREF|AREF|SHUNT)(?:[_.\-]?[PN\d]|[+-])?$",
@@ -539,13 +543,12 @@ def _confidence_level_from_score(score: float) -> ConfidenceLevel:
         return "medium"
     return "low"
 
+
 _CAP_VALUE_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(p|n|u|µ|μ|m)?\s*f?\b|(\d+)\s*(p|n|u|µ|μ)\s*(\d+)",
     re.I,
 )
-_BULK_CAP_PACKAGES: frozenset[str] = frozenset(
-    k for k in PACKAGE_CAP_RL if not k.isdigit()
-)
+_BULK_CAP_PACKAGES: frozenset[str] = frozenset(k for k in PACKAGE_CAP_RL if not k.isdigit())
 _FALLBACK_CAP_BY_PACKAGE: dict[str, float] = {
     "0201": 100.0e-9,
     "0402": 100.0e-9,
@@ -1240,13 +1243,8 @@ def _layer_effective_return_heights_m(
             if not g.is_empty:
                 poly_area[p.layer] += float(g.area)
     max_area = max(poly_area.values(), default=0.0)
-    is_plane = {
-        n: (max_area <= 0.0 or poly_area[n] >= 0.05 * max_area)
-        for n in names
-    }
-    unbacked_h_m = mm_to_m(
-        max(0.8, min(6.0, math.sqrt(max(max_area, 16.0)) / (2.0 * math.pi)))
-    )
+    is_plane = {n: (max_area <= 0.0 or poly_area[n] >= 0.05 * max_area) for n in names}
+    unbacked_h_m = mm_to_m(max(0.8, min(6.0, math.sqrt(max(max_area, 16.0)) / (2.0 * math.pi))))
 
     heights: dict[str, float] = {}
     for i, name in enumerate(names):
@@ -1857,9 +1855,7 @@ def auto_identify_gnd_noise_setup(
         if sw_net:
             draft_switchers_by_net[sw_net] = sw_obj
     inf_dict = (
-        eff_intent.analysis.get("inference", {})
-        if isinstance(eff_intent.analysis, dict)
-        else {}
+        eff_intent.analysis.get("inference", {}) if isinstance(eff_intent.analysis, dict) else {}
     )
     if isinstance(inf_dict, dict):
         raw_lf = inf_dict.get("load_flow_a") or {}
@@ -1885,9 +1881,7 @@ def auto_identify_gnd_noise_setup(
         if rail.nominal_voltage_v is not None and rail.nominal_voltage_v != 0:
             rail_voltage_by_net[rail.net] = abs(float(rail.nominal_voltage_v))
     intent_loads = (
-        getattr(eff_intent, "load_groups", None)
-        or getattr(eff_intent, "loads", None)
-        or ()
+        getattr(eff_intent, "load_groups", None) or getattr(eff_intent, "loads", None) or ()
     )
     for lg in intent_loads:
         if getattr(lg, "refdes", ""):
@@ -1980,8 +1974,7 @@ def auto_identify_gnd_noise_setup(
             [
                 sr
                 for sr in source_refs_ordered
-                if sr in gnd_pads_by_ref
-                and not _is_passive_by_footprint(sr, comp_map.get(sr))
+                if sr in gnd_pads_by_ref and not _is_passive_by_footprint(sr, comp_map.get(sr))
             ]
         )
     if ref_anchor_pad is None:
@@ -2165,7 +2158,9 @@ def auto_identify_gnd_noise_setup(
 
     def _cached_agg_spec(ref: str) -> ComponentSpecMatch | None:
         s = catalog_spec_by_ref.get(ref)
-        if s is not None and ("aggressor" in s.roles or "clock" in s.roles or s.category in agg_cats):
+        if s is not None and (
+            "aggressor" in s.roles or "clock" in s.roles or s.category in agg_cats
+        ):
             return s
         return None
 
@@ -2293,9 +2288,13 @@ def auto_identify_gnd_noise_setup(
         other_n = next((p.net for p in r_pads if p.net != primary_gnd), "")
         if not other_n or other_n in gnd_nets or is_unassigned_net_name(other_n):
             continue
-        if ohms is not None or sum(
-            1 for r in refs_by_net.get(other_n, ()) if _is_mosfet_component(r, comp_map.get(r))
-        ) >= 2:
+        if (
+            ohms is not None
+            or sum(
+                1 for r in refs_by_net.get(other_n, ()) if _is_mosfet_component(r, comp_map.get(r))
+            )
+            >= 2
+        ):
             primary_shunt_nets.add(other_n)
             shunt_gnd_pads_by_net.setdefault(other_n, []).append(pg_pads[0])
 
@@ -2315,10 +2314,7 @@ def auto_identify_gnd_noise_setup(
 
         # Prefer a connected low-ohm shunt resistor's primary_gnd pad first.
         shunt_cands = [
-            p
-            for n in preferred_nets
-            for p in shunt_gnd_pads_by_net.get(n, ())
-            if not _is_anchor(p)
+            p for n in preferred_nets for p in shunt_gnd_pads_by_net.get(n, ()) if not _is_anchor(p)
         ]
         if shunt_cands:
             return min(shunt_cands, key=lambda p: (p.x_mm - cx) ** 2 + (p.y_mm - cy) ** 2)
@@ -2461,10 +2457,7 @@ def auto_identify_gnd_noise_setup(
                 for lr in inductor_refs_by_net.get(n, ())
             }
             ind_gnd_nets = {
-                p.net
-                for lr in ind_refs_here
-                for p in pads_by_ref.get(lr, ())
-                if p.net in gnd_nets
+                p.net for lr in ind_refs_here for p in pads_by_ref.get(lr, ()) if p.net in gnd_nets
             }
             if ind_gnd_nets and primary_gnd not in ind_gnd_nets:
                 continue
@@ -2619,14 +2612,16 @@ def auto_identify_gnd_noise_setup(
             wf_source: WaveformSource = "user"
             wf_conf: ConfidenceLevel = "high"
             wf_assumed = False
-            wf_basis = f"confirmed intent switcher ({ref}): f_sw={fsw_hz*1e-3:g} kHz, D={duty:.2f}"
+            wf_basis = (
+                f"confirmed intent switcher ({ref}): f_sw={fsw_hz * 1e-3:g} kHz, D={duty:.2f}"
+            )
         elif sw_spec is not None and (fsw_from_catalog or "iout_max_a" in sw_spec.params):
             wf_source = "datasheet_catalog"
             wf_conf = sw_spec.confidence if vin_in_spec else "medium"  # type: ignore[assignment]
             wf_assumed = not vin_in_spec
             wf_basis = (
                 f"{sw_spec.canonical_name} ({sw_spec.datasheet_ref}): "
-                f"f_sw={fsw_note or f'{fsw_hz*1e-3:g} kHz'}, t_r={tr_ns:g} ns, "
+                f"f_sw={fsw_note or f'{fsw_hz * 1e-3:g} kHz'}, t_r={tr_ns:g} ns, "
                 f"D={duty:.2f} ({duty_note}), I_pk={i_est:.3g} A ({i_note})"
             )
         elif duty_from_rails or (draft_sw is not None and getattr(draft_sw, "frequency_hz", None)):
@@ -2634,7 +2629,7 @@ def auto_identify_gnd_noise_setup(
             wf_conf = "medium"
             wf_assumed = False
             wf_basis = (
-                f"power tree ({ref}): f_sw={fsw_hz*1e-3:g} kHz, D={duty:.2f} ({duty_note}), "
+                f"power tree ({ref}): f_sw={fsw_hz * 1e-3:g} kHz, D={duty:.2f} ({duty_note}), "
                 f"I_pk={i_est:.3g} A"
             )
         else:
@@ -2733,7 +2728,9 @@ def auto_identify_gnd_noise_setup(
         prev = best_by_phase.get(spec.associated_net)
         if prev is None or rank_key < prev[0]:
             best_by_phase[spec.associated_net] = (rank_key, spec)
-    for _rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
+    for _rank_key, spec in sorted(
+        best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))
+    ):
         spec.enabled = sum(1 for a in aggressors if a.enabled) < 3
         aggressors.append(spec)
         used_agg_refs.add(spec.refdes)
@@ -2972,7 +2969,9 @@ def auto_identify_gnd_noise_setup(
                     confidence=0.86 if f_clk is not None else 0.78,
                     confidence_level="high" if f_clk is not None else "medium",
                     waveform_assumed=f_clk is None,
-                    waveform_source="interface_profile" if f_clk is not None else "heuristic_default",
+                    waveform_source="interface_profile"
+                    if f_clk is not None
+                    else "heuristic_default",
                     waveform_confidence="medium" if f_clk is not None else "low",
                     waveform_basis=(
                         f"Active clock oscillator/buffer ({f_hz * 1e-6:g} MHz, t_r=1.5 ns, 25 mA)"
@@ -3404,6 +3403,7 @@ def auto_identify_gnd_noise_setup(
                     ):
                         connected_ref_polys.append(g)
                         changed = True
+
         # Prefer an active IC (even analog/LDO on analog-only boards like LCR/milliohm meters)
         # before falling back to a synthetic copper injection point;
         # NEVER pick a passive C*/R*/L*/D*!
@@ -3483,7 +3483,11 @@ def auto_identify_gnd_noise_setup(
             if ref_polys:
                 target_poly = max(ref_polys, key=lambda g: g.area)
                 rp_bb = target_poly.bounds
-                ext_pts = list(getattr(target_poly, "exterior", target_poly).coords) if hasattr(target_poly, "exterior") else []
+                ext_pts = (
+                    list(getattr(target_poly, "exterior", target_poly).coords)
+                    if hasattr(target_poly, "exterior")
+                    else []
+                )
                 if ext_pts:
                     cx_p, cy_p = target_poly.centroid.x, target_poly.centroid.y
                     far_v = max(ext_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)
@@ -3565,11 +3569,7 @@ def auto_identify_gnd_noise_setup(
     ):
         driven_nets = {a.associated_net for a in aggressors if a.enabled and a.associated_net}
         connectors = sorted(
-            (
-                ref
-                for ref in gnd_pads_by_ref
-                if _is_connector_component(ref, comp_map.get(ref))
-            ),
+            (ref for ref in gnd_pads_by_ref if _is_connector_component(ref, comp_map.get(ref))),
             key=lambda ref: (
                 not any(p.net in driven_nets for p in pads_by_ref[ref]),
                 not any(
@@ -3615,7 +3615,9 @@ def auto_identify_gnd_noise_setup(
                     other_gpads,
                     key=lambda p: (
                         _pad_on_gnd_pour(p),
-                        min((math.hypot(p.x_mm - x, p.y_mm - y) for x, y in active_xy), default=0.0),
+                        min(
+                            (math.hypot(p.x_mm - x, p.y_mm - y) for x, y in active_xy), default=0.0
+                        ),
                     ),
                 )
                 ref_anchor = _pad_anchor(far_ref)
@@ -3827,10 +3829,10 @@ def auto_identify_gnd_noise_setup(
 
     # Prefer independent probes to measuring the injection pad itself.
     victims = [
-        v for v in victims
+        v
+        for v in victims
         if not any(
-            a.enabled and a.layer == v.layer
-            and math.hypot(a.x_mm - v.x_mm, a.y_mm - v.y_mm) < 1e-3
+            a.enabled and a.layer == v.layer and math.hypot(a.x_mm - v.x_mm, a.y_mm - v.y_mm) < 1e-3
             for a in aggressors
         )
     ]
@@ -4033,8 +4035,14 @@ class _ViaTransfer:
         for width, group in groups.items():
             starts = np.array([segments[i].edge_start for i in group])
             contacts.append((np.asarray(group), starts[:, None] + np.arange(width)))
-        return cls(contacts, np.asarray(ids, int), np.asarray(gaps, int),
-                   np.asarray(signs, float), np.asarray(pairs, bool), max(1, len(counts) - 1))
+        return cls(
+            contacts,
+            np.asarray(ids, int),
+            np.asarray(gaps, int),
+            np.asarray(signs, float),
+            np.asarray(pairs, bool),
+            max(1, len(counts) - 1),
+        )
 
     def transfer(self, currents):
         segments = np.empty(sum(len(group) for group, _ in self.contacts), complex)
@@ -4151,15 +4159,21 @@ def _nearest_active_node(
 
 
 def _decap_pair(
-    cap, active_mask, node_id, layer_names, x_coords, y_coords, z_map_mm, planes,
-    n_gnd_nodes, ideal,
+    cap,
+    active_mask,
+    node_id,
+    layer_names,
+    x_coords,
+    y_coords,
+    z_map_mm,
+    planes,
+    n_gnd_nodes,
+    ideal,
 ):
     """Project a routed mounting pair using the same law during remesh and port edits."""
     layer_z_mm = [z_map_mm[name] for name in layer_names]
     gl, gx, gy = cap.ground_contact or (cap.layer, cap.x_mm, cap.y_mm)
-    hit = _nearest_active_node(
-        active_mask, node_id, layer_names, x_coords, y_coords, gl, gx, gy
-    )
+    hit = _nearest_active_node(active_mask, node_id, layer_names, x_coords, y_coords, gl, gx, gy)
     if hit is None:
         return None
     pl, px, py = cap.power_contact or (cap.layer, cap.x_mm, cap.y_mm)
@@ -4180,9 +4194,7 @@ def _decap_pair(
     else:
         # No exported plane for this rail. Keep an explicit ideal supply terminal,
         # without inventing a copper sheet or capacitance across the board.
-        port = ideal.setdefault(
-            cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal)
-        )
+        port = ideal.setdefault(cap.power_net, n_gnd_nodes + len(planes.coords) + len(ideal))
     return hit[0], port
 
 
@@ -4251,8 +4263,7 @@ def _apply_gnd_hole_and_slot_geometry(
             getattr(via, "is_tht_pad", False)
             and via.pad_mm > 0.0
             and any(
-                abs(via.x_mm - px) < 0.05 and abs(via.y_mm - py) < 0.05
-                for px, py in gnd_tht_pad_xy
+                abs(via.x_mm - px) < 0.05 and abs(via.y_mm - py) < 0.05 for px, py in gnd_tht_pad_xy
             )
         ):
             spurious_tht_disks.add((via.x_mm, via.y_mm, 0.5 * via.pad_mm))
@@ -4462,7 +4473,8 @@ def _build_gnd_mesh(
     elif isinstance(discretization, CachedDiscretization):
         discretization.check_board(board)
         if (cfg.dx_mm, cfg.max_ac_cells) != (
-            discretization.requested_dx_mm, discretization.max_grid_cells
+            discretization.requested_dx_mm,
+            discretization.max_grid_cells,
         ):
             raise ValueError("Incompatible AC grid budget or spacing.")
         key = (
@@ -4532,9 +4544,7 @@ def _build_gnd_mesh(
         (c.power_net, contact[0])
         for c in decaps
         for contact, _ in contacts(c, "power")
-        if any(
-            p.get("landing") == "trace" and p["contact"] == contact for p in c.mounting["power"]
-        )
+        if any(p.get("landing") == "trace" and p["contact"] == contact for p in c.mounting["power"])
     )
     tracker = current_progressive_tracker()
 
@@ -4702,11 +4712,7 @@ def _build_gnd_mesh(
         for pad in cap_pads.get((cap.refdes, net), ()):
             p_layer = _pad_copper_layer(pad, layer_names)
             # A plated barrel touches every copper layer it spans.
-            layers = (
-                layer_names
-                if pad.drill_mm > 0.0 or p_layer not in layer_names
-                else (p_layer,)
-            )
+            layers = layer_names if pad.drill_mm > 0.0 or p_layer not in layer_names else (p_layer,)
             for name in layers:
                 hit = resolve(cap, (name, float(pad.x_mm), float(pad.y_mm)))
                 if hit is not None:
@@ -4718,21 +4724,13 @@ def _build_gnd_mesh(
             if cap.gnd_net != gnd_net:
                 continue
             default = None if cap.mounting is not None else (cap.layer, cap.x_mm, cap.y_mm)
-            g_contact = (
-                cap.ground_contact
-                or (cap.mounting or {}).get("ground_contact")
-                or default
-            )
+            g_contact = cap.ground_contact or (cap.mounting or {}).get("ground_contact") or default
             ground = ground_port(cap, g_contact)
             if ground is None and g_contact is None:
                 ground = pad_fallback(cap, cap.gnd_net, ground_port)
             if ground is None:
                 continue
-            p_contact = (
-                cap.power_contact
-                or (cap.mounting or {}).get("power_contact")
-                or default
-            )
+            p_contact = cap.power_contact or (cap.mounting or {}).get("power_contact") or default
             port = power_port(cap, p_contact)
             if port is None and p_contact is None:
                 port = pad_fallback(cap, cap.power_net, power_port)
@@ -4776,9 +4774,7 @@ def _build_gnd_mesh(
                     p_li = layer_names.index(pl_name) if pl_name in layer_names else ref_li
                     p_c = int(np.clip(np.argmin(np.abs(x_coords - p.x_mm)), 0, len(x_coords) - 1))
                     p_r = int(np.clip(np.argmin(np.abs(y_coords - p.y_mm)), 0, len(y_coords) - 1))
-                    port = planes.port(
-                        p_li, p_r, p_c, rail, max_radius_cells=antipad_radius_cells
-                    )
+                    port = planes.port(p_li, p_r, p_c, rail, max_radius_cells=antipad_radius_cells)
                     if port >= 0:
                         break
         if port >= 0:
@@ -4987,7 +4983,9 @@ def _build_trace_mutual_stencils(
         # When ref_li has a split/slot opening over a secondary GND plane (e.g. 4L stitched split),
         # high-speed trace flux penetrates through the void onto the secondary GND plane.
         if agg.kind == "high_speed_io" and all_edge_layers is None:
-            backup_layers = [li for li in active_layers if li != ref_li and np.any(edge_layers == li)]
+            backup_layers = [
+                li for li in active_layers if li != ref_li and np.any(edge_layers == li)
+            ]
             if backup_layers:
                 b_li = min(
                     backup_layers,
@@ -5031,9 +5029,19 @@ def _build_trace_mutual_stencils(
                         b_idxs = np.nonzero(sp_m)[0][cl_m]
                         rp = perp[cl_m]
                         hwb = 0.5 * dwb[b_idxs]
-                        wt = (np.arctan((rp + hwb) / hb_mm) - np.arctan((rp - hwb) / hb_mm)) / math.pi
-                        nc = 2.0 * math.atan((cb_mm + 0.5 * float(np.mean(dwb[b_idxs]))) / hb_mm) / math.pi
-                        ib_loc[b_idxs] += ov[b_idxs] * (wt / max(nc, 0.5)) * (-(uxb[b_idxs] * tx + uyb[b_idxs] * ty))
+                        wt = (
+                            np.arctan((rp + hwb) / hb_mm) - np.arctan((rp - hwb) / hb_mm)
+                        ) / math.pi
+                        nc = (
+                            2.0
+                            * math.atan((cb_mm + 0.5 * float(np.mean(dwb[b_idxs]))) / hb_mm)
+                            / math.pi
+                        )
+                        ib_loc[b_idxs] += (
+                            ov[b_idxs]
+                            * (wt / max(nc, 0.5))
+                            * (-(uxb[b_idxs] * tx + uyb[b_idxs] * ty))
+                        )
                     i_img_gnd[b_eids] += ib_loc
 
         l_mut_gnd = i_img_gnd * l_edge_gnd
@@ -5217,16 +5225,12 @@ def _sheet_admittances(mesh, freq_hz, cfg, layer, geom, coupling):
     z_int_edge = internal[layer] / np.maximum(geom, 1.0e-12)
     w_eff_t = frac * dw_m + (t_e / math.pi) * (1.0 + np.log(1.0 + 2.0 * h_e / t_e))
     l_wheeler = (
-        ds_m
-        * (MU_0 / (2.0 * math.pi))
-        * np.log(8.0 * h_e / w_eff_t + w_eff_t / (4.0 * h_e))
+        ds_m * (MU_0 / (2.0 * math.pi)) * np.log(8.0 * h_e / w_eff_t + w_eff_t / (4.0 * h_e))
     )
     l_pp = MU_0 * h_e / np.maximum(geom, 1.0e-12)
     l_edge = np.where(frac < 0.999999, np.minimum(l_pp, l_wheeler), l_pp)
     diag = 1.0 / (z_int_edge + 1j * omega * l_edge)
-    inductive_geom = np.where(
-        frac < 0.999999, MU_0 * h_e / np.maximum(l_edge, 1.0e-18), geom
-    )
+    inductive_geom = np.where(frac < 0.999999, MU_0 * h_e / np.maximum(l_edge, 1.0e-18), geom)
     mutual = coupling.admittance(omega, internal, layer, diag, inductive_geom=inductive_geom)
     return diag, mutual
 
@@ -5929,8 +5933,7 @@ def _sample_spatial_profile(
     if v_complex_3d is not None and ref_li >= 0:
         valid_idx = [i for i, x in enumerate(raw_v) if x is not None]
         distinct_vals = {
-            (round(complex(raw_v[i]).real, 9), round(complex(raw_v[i]).imag, 9))
-            for i in valid_idx
+            (round(complex(raw_v[i]).real, 9), round(complex(raw_v[i]).imag, 9)) for i in valid_idx
         }
         if len(valid_idx) >= 2 and len(distinct_vals) >= 2:
             # Reference ground-bounce potential along route to driver local GND
@@ -6092,13 +6095,9 @@ def _prepare_scan(
     gnd_net = ident.primary_gnd_net
 
     aggressors = [
-        replace(a)
-        for a in (cfg.aggressors if cfg.aggressors is not None else ident.aggressors)
+        replace(a) for a in (cfg.aggressors if cfg.aggressors is not None else ident.aggressors)
     ]
-    victims = [
-        replace(v)
-        for v in (cfg.victims if cfg.victims is not None else ident.victims)
-    ]
+    victims = [replace(v) for v in (cfg.victims if cfg.victims is not None else ident.victims)]
     decaps = list(cfg.decaps) if cfg.decaps is not None else list(ident.decaps)
 
     active_aggs = [a for a in aggressors if a.enabled]
@@ -6198,7 +6197,9 @@ def _prepare_scan(
                     c_obj = comp_by_ref.get(pad.refdes)
                     if pad.refdes == orig_refdes:
                         tier = 0
-                    elif _is_connector_component(pad.refdes, c_obj) and pad.refdes not in agg_ref_set:
+                    elif (
+                        _is_connector_component(pad.refdes, c_obj) and pad.refdes not in agg_ref_set
+                    ):
                         tier = 1
                     elif pad.refdes not in agg_ref_set:
                         tier = 2
@@ -6211,7 +6212,9 @@ def _prepare_scan(
                     if best_reanchor is None or score < (best_reanchor[0], best_reanchor[1]):
                         best_reanchor = (tier, -dist, pad, cand, pl_name)
                 if best_reanchor is not None:
-                    _, _, r_pad, (new_ref_idx, new_ref_li, new_ref_r, new_ref_c), new_pl = best_reanchor
+                    _, _, r_pad, (new_ref_idx, new_ref_li, new_ref_r, new_ref_c), new_pl = (
+                        best_reanchor
+                    )
                     mesh.ref_gnd_nodes = np.array([new_ref_idx], dtype=np.int32)
                     ref_anchor = {
                         "label": f"{r_pad.refdes}.{r_pad.pin} ({gnd_net} 0V 参考)",
@@ -6223,9 +6226,7 @@ def _prepare_scan(
                     }
                     # Recompute cavity rail anchors around the updated 0V reference node.
                     n_ideal_start = mesh.n_gnd_nodes + len(mesh.planes.coords)
-                    new_anchors = list(
-                        range(n_ideal_start, n_ideal_start + len(mesh.ideal_rails))
-                    )
+                    new_anchors = list(range(n_ideal_start, n_ideal_start + len(mesh.ideal_rails)))
                     for rail in mesh.planes.rails:
                         if not _is_dc_supply_rail_net(board, rail) or _is_phase_node_name(rail):
                             continue
@@ -6278,9 +6279,7 @@ def _prepare_scan(
     if n_plane > 0:
         pu = np.r_[mesh.planes.h_u, mesh.planes.via_u] - mesh.n_gnd_nodes
         pv = np.r_[mesh.planes.h_v, mesh.planes.via_v] - mesh.n_gnd_nodes
-        p_graph = csr_matrix(
-            (np.ones(len(pu), dtype=np.int8), (pu, pv)), shape=(n_plane, n_plane)
-        )
+        p_graph = csr_matrix((np.ones(len(pu), dtype=np.int8), (pu, pv)), shape=(n_plane, n_plane))
         _, cav_comp_labels = connected_components(p_graph, directed=False, return_labels=True)
         for cid in mesh.ref_cav_nodes:
             local = int(cid) - mesh.n_gnd_nodes
@@ -6333,8 +6332,14 @@ def _prepare_scan(
         for pad in port_gnd_pads.get(port.refdes or "", ()):
             p_layer = _pad_copper_layer(pad, mesh.layer_names)
             cand = _nearest_active_node(
-                mesh.active_mask, mesh.node_id, mesh.layer_names,
-                mesh.x_coords_mm, mesh.y_coords_mm, p_layer, pad.x_mm, pad.y_mm,
+                mesh.active_mask,
+                mesh.node_id,
+                mesh.layer_names,
+                mesh.x_coords_mm,
+                mesh.y_coords_mm,
+                p_layer,
+                pad.x_mm,
+                pad.y_mm,
             )
             if (
                 cand is None
@@ -6348,7 +6353,10 @@ def _prepare_scan(
         if best is not None:
             _, cand, pad, p_layer = best
             port.x_mm, port.y_mm, port.pin, port.layer = (
-                float(pad.x_mm), float(pad.y_mm), pad.pin, p_layer
+                float(pad.x_mm),
+                float(pad.y_mm),
+                pad.pin,
+                p_layer,
             )
             return cand
         pad_ref = port.refdes or ""
@@ -6433,12 +6441,14 @@ def _prepare_scan(
         agg_gnd_nodes_l.append(g_idx)
         # Never return a high-speed IO signal or non-supply net through an unrelated power rail.
         power = agg.associated_net
-        if agg.kind == "high_speed_io" or power and (not _is_dc_supply_rail_net(board, power, intent) or power not in mesh.planes.rails):
+        if (
+            agg.kind == "high_speed_io"
+            or power
+            and (not _is_dc_supply_rail_net(board, power, intent) or power not in mesh.planes.rails)
+        ):
             cav_idx = -1
         else:
-            cav_idx = mesh.planes.port(
-                li, r_a, c_a, power, max_radius_cells=antipad_radius_cells
-            )
+            cav_idx = mesh.planes.port(li, r_a, c_a, power, max_radius_cells=antipad_radius_cells)
             if (
                 cav_comp_labels is not None
                 and mesh.n_gnd_nodes <= cav_idx < mesh.n_gnd_nodes + n_plane
@@ -6516,8 +6526,10 @@ def _prepare_scan(
     mesh.agg_ret_gnd_nodes = np.array(agg_ret_nodes_l, dtype=np.int32)
     # When all active excitations are balanced signal loops (zero power-cavity injection),
     # do not short supply planes to GND at an arbitrary reference_point corner.
-    if len(agg_ret_nodes_l) > 0 and all(r >= 0 for r in agg_ret_nodes_l) and np.all(
-        agg_cav_nodes < mesh.n_gnd_nodes
+    if (
+        len(agg_ret_nodes_l) > 0
+        and all(r >= 0 for r in agg_ret_nodes_l)
+        and np.all(agg_cav_nodes < mesh.n_gnd_nodes)
     ):
         mesh.ref_cav_nodes = np.empty(0, dtype=np.int32)
 
@@ -6540,17 +6552,13 @@ def _prepare_scan(
     # A probe on a copper island with no DC path to the reference is a separate return
     # domain. Its bounce relative to this GND is undefined at DC; keep it out of the
     # comparison rather than discarding the DC point of every other port.
-    floating_probe = [
-        int(mesh.dc_labels[node]) != ref_label for node in vic_gnd_nodes_l
-    ]
+    floating_probe = [int(mesh.dc_labels[node]) != ref_label for node in vic_gnd_nodes_l]
     if any(floating_probe) and not all(floating_probe):
         dropped = [v.port_id for v, f in zip(active_vics, floating_probe, strict=True) if f]
         for vic, flag in zip(active_vics, floating_probe, strict=True):
             if flag:
                 vic.enabled = False
-        vic_gnd_nodes_l = [
-            n for n, f in zip(vic_gnd_nodes_l, floating_probe, strict=True) if not f
-        ]
+        vic_gnd_nodes_l = [n for n, f in zip(vic_gnd_nodes_l, floating_probe, strict=True) if not f]
         active_vics = [v for v, f in zip(active_vics, floating_probe, strict=True) if not f]
         ident.notes.append(
             f"敏感端 {', '.join(dropped)} 所在地铜与参考地无直流连接"
@@ -6630,8 +6638,14 @@ class _BandSweep:
             x = np.empty_like(b)
             for j in range(b.shape[1]):
                 x[:, j], info = gmres(
-                    a, b[:, j], M=pre, x0=self.previous[:, j],
-                    rtol=2e-12, atol=1e-14, restart=8, maxiter=1,
+                    a,
+                    b[:, j],
+                    M=pre,
+                    x0=self.previous[:, j],
+                    rtol=2e-12,
+                    atol=1e-14,
+                    restart=8,
+                    maxiter=1,
                 )
                 if info < 0:
                     break
@@ -6746,8 +6760,14 @@ def _compute_shunt_and_via_shares(
 def _frequency_point(state, freq, sweep):
     mesh, cfg, agg_gnd, agg_cav, victims, stencils, ac_pattern = state
     values = _assemble_and_solve_frequency(
-        mesh, freq, agg_gnd, agg_cav, stencils, cfg,
-        pattern=ac_pattern if freq else None, sweep=sweep,
+        mesh,
+        freq,
+        agg_gnd,
+        agg_cav,
+        stencils,
+        cfg,
+        pattern=ac_pattern if freq else None,
+        sweep=sweep,
     )
     voltage, cavity, horizontal, vias, decaps, plane, residual, leakage = values
     # Retain only the fields for the primary excitation, plus the projected
@@ -6811,10 +6831,17 @@ def _frequency_point(state, freq, sweep):
         horiz_col=horizontal[:, 0],
     )
     return _FrequencyPoint(
-        v_primary, horizontal[:, 0].copy(), vias[:, 0].copy(),
-        z_loop, z_gnd, z_transfer,
-        via_sh, decap_sh, plane_sh,
-        residual, leakage,
+        v_primary,
+        horizontal[:, 0].copy(),
+        vias[:, 0].copy(),
+        z_loop,
+        z_gnd,
+        z_transfer,
+        via_sh,
+        decap_sh,
+        plane_sh,
+        residual,
+        leakage,
     )
 
 
@@ -6828,9 +6855,7 @@ def _solve_frequency_band(state, frequencies, *, rows=None):
         point = _frequency_point(state, f, sweep if f else None)
         if rows is not None:
             # Keep only small port matrices and diagnostics in the reply.
-            np.concatenate(
-                (point.voltage, point.horizontal, point.vias), out=rows[index]
-            )
+            np.concatenate((point.voltage, point.horizontal, point.vias), out=rows[index])
             point.voltage = point.horizontal = point.vias = np.empty(0, complex)
         points.append(point)
     if sweep is None:
@@ -6856,9 +6881,11 @@ def _ordered_sweep(state, frequencies, sweep, start, *, direct_threads=0):
             workers = min(direct_threads or 4, len(frequencies) - i)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for j in range(i, len(frequencies), workers):
-                    batch = frequencies[j:j + workers]
-                    jobs = [pool.submit(copy_context().run, _frequency_point, state, f, None)
-                            for f in batch]
+                    batch = frequencies[j : j + workers]
+                    jobs = [
+                        pool.submit(copy_context().run, _frequency_point, state, f, None)
+                        for f in batch
+                    ]
                     for f, job in zip(batch, jobs, strict=True):
                         check_solver_cancelled()
                         start(f)
@@ -6869,6 +6896,7 @@ def _ordered_sweep(state, frequencies, sweep, start, *, direct_threads=0):
             return
         start(freq)
         yield freq, _frequency_point(state, freq, sweep)
+
 
 def _run_serial_sweep_worker(args, payload, emit=None):
     """Run stateful Krylov/serial sweep (with adaptive refinement) in a killable worker."""
@@ -6889,13 +6917,13 @@ def _run_serial_sweep_worker(args, payload, emit=None):
 
     while fi < len(frequencies_hz):
         pending = frequencies_hz[fi:]
-        for freq, point in _ordered_sweep(state, pending, sweep, start, direct_threads=direct_threads):
+        for freq, point in _ordered_sweep(
+            state, pending, sweep, start, direct_threads=direct_threads
+        ):
             z_self_loop[fi] = point.z_loop
             worst_residual = max(worst_residual, point.residual)
             if rows is not None:
-                np.concatenate(
-                    (point.voltage, point.horizontal, point.vias), out=rows[fi]
-                )
+                np.concatenate((point.voltage, point.horizontal, point.vias), out=rows[fi])
                 point.voltage = point.horizontal = point.vias = np.empty(0, complex)
             points.append(point)
             fi += 1
@@ -6923,7 +6951,10 @@ def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
     plan = executor.plan(len(frequencies), work_size)
     if plan.backend != "process":
         return executor.map_batches(
-            _solve_frequency_band, state, frequencies, work_size=work_size,
+            _solve_frequency_band,
+            state,
+            frequencies,
+            work_size=work_size,
             on_batch_done=on_band,
         )
     nv = mesh.n_gnd_nodes
@@ -6941,7 +6972,10 @@ def _dispatch_frequency_bands(executor, state, frequencies, *, on_band=None):
         chunks = math.ceil(len(frequencies) / (2 * plan.workers))
     with shared_complex_rows(len(frequencies), nh + len(mesh.via_u)) as (layout, rows):
         bands = executor.map_batches(
-            _write_frequency_band, (state, layout), enumerate(frequencies), work_size=work_size,
+            _write_frequency_band,
+            (state, layout),
+            enumerate(frequencies),
+            work_size=work_size,
             on_batch_done=notify if on_band is not None else None,
             chunks_per_worker=chunks,
         )
@@ -6995,10 +7029,12 @@ class _ScanProgress:
                 "gnd_net": net,
                 "active_gnd_cells": mesh.n_gnd_nodes,
                 "active_cavity_cells": len(mesh.planes.coords),
-                "dx_mm": mesh.dx_mm, "dy_mm": mesh.dy_mm,
+                "dx_mm": mesh.dx_mm,
+                "dy_mm": mesh.dy_mm,
                 "frequencies_hz": list(frequencies),
             },
-            stage_id="mesh_ports", mark_stage_done=True,
+            stage_id="mesh_ports",
+            mark_stage_done=True,
         )
         tracker.update_subprogress("freq_batch", 0.0, "准备频域矩阵")
         record_progress_hook("mesh_ports", mesh.n_gnd_nodes)
@@ -7020,8 +7056,11 @@ class _ScanProgress:
             return [round(float(v * 1e3), 4) for v in values]
 
         self.tracker.update_subprogress(
-            "freq_batch", self.done / total, f"已完成 {self.done}/{total} 个频点",
-            self.done, total,
+            "freq_batch",
+            self.done / total,
+            f"已完成 {self.done}/{total} 个频点",
+            self.done,
+            total,
         )
         _emit_immutable_delta(
             self.tracker,
@@ -7033,7 +7072,8 @@ class _ScanProgress:
                 "xl_mohm": mohms(np.maximum(z.imag, 0.0)),
                 "xc_mohm": mohms(np.maximum(-z.imag, 0.0)),
                 "peak_transfer_mohm": mohms(row[2] for row in ordered),
-                "completed_freqs": self.done, "total_freqs": total,
+                "completed_freqs": self.done,
+                "total_freqs": total,
             },
         )
 
@@ -7077,7 +7117,11 @@ def solve_gnd_return_noise_scan(
     if tracker is not None:
         tracker.update_subprogress("mesh_ports", 0.0, "识别端口与去耦电容")
     setup = _prepare_scan(
-        board, config, intent=intent, pinout=pinout, discretization=discretization,
+        board,
+        config,
+        intent=intent,
+        pinout=pinout,
+        discretization=discretization,
         port_cache=port_cache,
     )
     # An injection pad whose spokes vanish at a coarse pitch reports a capacitive island
@@ -7118,9 +7162,7 @@ def solve_gnd_return_noise_scan(
         float_flags = [int(m_cur.dc_labels[n]) != int(ref_cur) for n in setup.agg_gnd_nodes]
         if any(float_flags) and not all(float_flags):
             keep_idx = [i for i, fl in enumerate(float_flags) if not fl]
-            dropped_ids = [
-                a.port_id for a, fl in zip(enabled_aggs, float_flags, strict=True) if fl
-            ]
+            dropped_ids = [a.port_id for a, fl in zip(enabled_aggs, float_flags, strict=True) if fl]
             for a, fl in zip(enabled_aggs, float_flags, strict=True):
                 if fl:
                     a.enabled = False
@@ -7251,18 +7293,15 @@ def solve_gnd_return_noise_scan(
             )
         )
     )
-    prefer_krylov = (
-        ac_pattern is not None
-        and (
-            cfg.sweep_solver == "krylov"
-            or (
-                cfg.sweep_solver == "auto"
-                and not parallel_direct
-                and original_count >= 7
-                and (
-                    (ac_pattern.n >= 2_000 and not narrow_band)
-                    or (plan.workers == 1 and ac_pattern.n >= 512)
-                )
+    prefer_krylov = ac_pattern is not None and (
+        cfg.sweep_solver == "krylov"
+        or (
+            cfg.sweep_solver == "auto"
+            and not parallel_direct
+            and original_count >= 7
+            and (
+                (ac_pattern.n >= 2_000 and not narrow_band)
+                or (plan.workers == 1 and ac_pattern.n >= 512)
             )
         )
     )
@@ -7287,8 +7326,12 @@ def solve_gnd_return_noise_scan(
     # Keep explicit Krylov, narrow bands and small grids unchanged.
     direct_threads = 0
     if (
-        use_krylov and cfg.sweep_solver == "auto" and not narrow_band
-        and unknowns >= 20_000 and n_agg >= 3 and n_modes > 0
+        use_krylov
+        and cfg.sweep_solver == "auto"
+        and not narrow_band
+        and unknowns >= 20_000
+        and n_agg >= 3
+        and n_modes > 0
     ):
         use_krylov = False
         direct_threads = min(4, executor.cpu_threads)
@@ -7301,7 +7344,13 @@ def solve_gnd_return_noise_scan(
         )
     band_config = replace(cfg, sweep_solver="direct") if parallel_direct else cfg
     state = (
-        mesh, band_config, agg_gnd_nodes, agg_cav_nodes, vic_gnd_nodes, trace_stencils, ac_pattern
+        mesh,
+        band_config,
+        agg_gnd_nodes,
+        agg_cav_nodes,
+        vic_gnd_nodes,
+        trace_stencils,
+        ac_pattern,
     )
     anchors_used, fallbacks, reused = [], [], 0
     krylov_rank, reduced_points = 0, 0
@@ -7353,11 +7402,12 @@ def solve_gnd_return_noise_scan(
                     fi / n_f,
                     f"正在求解第 {fi + 1} 个频点 · {_format_freq_label(freq)}",
                 )
+
         for _, point in _ordered_sweep(state, freqs, sweep, start, direct_threads=direct_threads):
             yield point
 
-    killable_serial = (
-        not parallel and (current_cancel.get() is not None or executor.timeout_s is not None)
+    killable_serial = not parallel and (
+        current_cancel.get() is not None or executor.timeout_s is not None
     )
     if killable_serial:
         nv = mesh.n_gnd_nodes
@@ -7410,7 +7460,10 @@ def solve_gnd_return_noise_scan(
             pending = frequencies_hz[fi:]
             if parallel:
                 bands = _dispatch_frequency_bands(
-                    executor, state, pending, on_band=report_band if progress is not None else None,
+                    executor,
+                    state,
+                    pending,
+                    on_band=report_band if progress is not None else None,
                 )
                 for _, anchors, failed, hits in bands:
                     anchors_used.extend(anchors)
@@ -7651,9 +7704,7 @@ def solve_gnd_return_noise_scan(
         pts_prof = list(active_aggs[0].trace_path_mm)
         if math.hypot(
             pts_prof[-1][0] - active_aggs[0].x_mm, pts_prof[-1][1] - active_aggs[0].y_mm
-        ) < math.hypot(
-            pts_prof[0][0] - active_aggs[0].x_mm, pts_prof[0][1] - active_aggs[0].y_mm
-        ):
+        ) < math.hypot(pts_prof[0][0] - active_aggs[0].x_mm, pts_prof[0][1] - active_aggs[0].y_mm):
             pts_prof = pts_prof[::-1]
         cand_layer = active_aggs[0].trace_layer or active_aggs[0].layer
         if _trace_path_has_gnd_span(mesh, pts_prof, cand_layer):
@@ -7826,8 +7877,10 @@ def solve_gnd_return_noise_scan(
                     ),
                 }
             )
-    if balance_passed and anti_idx is not None and float(z_mag_mohm[anti_idx]) > max(
-        3.0 * float(z_mag_mohm[0]), 250.0
+    if (
+        balance_passed
+        and anti_idx is not None
+        and float(z_mag_mohm[anti_idx]) > max(3.0 * float(z_mag_mohm[0]), 250.0)
     ):
         findings.append(
             {
@@ -8101,7 +8154,9 @@ def solve_gnd_return_noise_scan(
         "unbound_decaps": sorted(
             {c.refdes for c in (ident.decaps if cfg.decaps is None else cfg.decaps)}
             - {c.refdes for c in mesh.decap_specs}
-        ) if cfg.include_decaps else [],
+        )
+        if cfg.include_decaps
+        else [],
         "distributed_decaps": int(np.count_nonzero(np.diff(mesh.decap_ports.incidence.indptr) > 2)),
         "mounting_resolved": sum(
             (cap.mounting or {}).get("method") == "coupled_copper" for cap in mesh.decap_specs
@@ -8397,9 +8452,7 @@ def _parse_decap_dict(raw: Mapping[str, Any], idx: int) -> DecapElement:
         return None
 
     dc_conf_raw = str(raw.get("decap_confidence") or "medium").strip().lower()
-    dc_conf: ConfidenceLevel = (
-        dc_conf_raw if dc_conf_raw in ("high", "medium", "low") else "medium"
-    )  # type: ignore[assignment]
+    dc_conf: ConfidenceLevel = dc_conf_raw if dc_conf_raw in ("high", "medium", "low") else "medium"  # type: ignore[assignment]
     return DecapElement(
         mounting=raw["mounting"] if isinstance(raw.get("mounting"), dict) else None,
         power_contact=contact("power_contact"),
@@ -8478,9 +8531,7 @@ def parse_gnd_scan_config(
                 continue
             pid = str(item.get("port_id") or f"agg_custom_{i}")
             extra_meta = agg_meta_map.get(pid)
-            merged_item = (
-                {**extra_meta, **item} if isinstance(extra_meta, Mapping) else item
-            )
+            merged_item = {**extra_meta, **item} if isinstance(extra_meta, Mapping) else item
             aggs.append(_parse_aggressor_dict(merged_item, i))
 
     vics: list[NoiseVictimSpec] | None = None

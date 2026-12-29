@@ -206,9 +206,7 @@ def test_perforated_pour_localized_hole_repair_preserves_overlapping_cutouts():
     cp = CopperPolygon("GND", "L1", outer, tuple(holes))
     repaired = mesh._to_polygon_geom(cp)
     cleaned_rg = _clean_polygon(cp.exterior_mm, cp.holes_mm)
-    expected = box(0, 0, 30, 20).difference(
-        shapely.union_all([shapely.Polygon(h) for h in holes])
-    )
+    expected = box(0, 0, 30, 20).difference(shapely.union_all([shapely.Polygon(h) for h in holes]))
     assert repaired.is_valid and cleaned_rg is not None and cleaned_rg.is_valid
     assert repaired.symmetric_difference(expected).area < 1e-12
     assert cleaned_rg.symmetric_difference(expected).area < 1e-12
@@ -374,7 +372,14 @@ def test_via_disk_respects_tht_polygons_per_layer(is_tht, drill, pad_xmin, skip_
     land = box(pad_xmin, -0.25, 0.875, 0.25)
     outline = tuple(land.exterior.coords[:-1])
     pad = Pad(
-        "J1", "1", "V", "Multi-Layer", 0, 0, 1.0, 0.5,
+        "J1",
+        "1",
+        "V",
+        "Multi-Layer",
+        0,
+        0,
+        1.0,
+        0.5,
         copper_polygons=tuple(CopperPolygon("V", layer, outline) for layer in layers[:2]),
     )
     # A distinct via primitive provides the drill. A matching polygon exists

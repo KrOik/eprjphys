@@ -274,9 +274,7 @@ def supply_voltage_prior(net: str) -> float | None:
         if pattern.fullmatch(name):
             if guess_voltage_from_net_name(name) is not None or is_config_or_control_net(name):
                 return None
-            if re.search(
-                r"_(?:CLK|DQS?|FB|SNS|SENSE|VSENSE|VSEL|SW|LX|PH)\d*(?:_|$)", name
-            ):
+            if re.search(r"_(?:CLK|DQS?|FB|SNS|SENSE|VSENSE|VSEL|SW|LX|PH)\d*(?:_|$)", name):
                 return None
             return volts
     return None
@@ -341,13 +339,14 @@ def is_ground_like_net(name: str) -> bool:
 
 
 @lru_cache(maxsize=8192)
-def _is_power_or_supply_cached(name: str, revision: str, ota_sup: tuple[re.Pattern[str], ...]) -> bool:
+def _is_power_or_supply_cached(
+    name: str, revision: str, ota_sup: tuple[re.Pattern[str], ...]
+) -> bool:
     leaf = _leaf(name)
     if _SUPPLY.search(leaf) or _match_any(ota_sup, leaf):
         return True
     return any(
-        _SUPPLY.search(seg) or _match_any(ota_sup, seg)
-        for seg in split_compound_net_segments(name)
+        _SUPPLY.search(seg) or _match_any(ota_sup, seg) for seg in split_compound_net_segments(name)
     )
 
 
@@ -363,9 +362,7 @@ def is_polar_power_bus_net(name: str) -> bool:
         return False
     segs = split_compound_net_segments(name)
     candidates = (
-        (leaf, *(seg for seg in segs if not is_gpio_pin_segment(seg)))
-        if len(segs) > 1
-        else (leaf,)
+        (leaf, *(seg for seg in segs if not is_gpio_pin_segment(seg))) if len(segs) > 1 else (leaf,)
     )
     for cand in candidates:
         match = _POLAR_SUFFIX_RE.fullmatch(cand)
@@ -413,11 +410,7 @@ def is_switching_power_node_name(name: str) -> bool:
     ``PH_1V8``, ``SW_5V0``, and ``BUCK_3V3_SW``, while excluding DC supply rails and
     config/boot/reset/debug/button/control nets (``SELF_BOOT0``, ``3V3_EN``, ``SW_BTN``, etc.).
     """
-    if (
-        is_unassigned_net_name(name)
-        or is_ground_like_net(name)
-        or is_config_or_control_net(name)
-    ):
+    if is_unassigned_net_name(name) or is_ground_like_net(name) or is_config_or_control_net(name):
         return False
     leaf = _leaf(name).strip()
     segs = split_compound_net_segments(name)
@@ -464,9 +457,7 @@ def _is_non_high_speed_core(name: str, *, has_complementary_mate: bool = False) 
             or _match_any(ota_xtal, cand)
         ):
             return True
-        if _SIDE.search(cand) and not re.search(
-            r"(?:GMII|RMII|GMAC)\d*[_-][RT]XD\d*$", cand, re.I
-        ):
+        if _SIDE.search(cand) and not re.search(r"(?:GMII|RMII|GMAC)\d*[_-][RT]XD\d*$", cand, re.I):
             return True
     if not has_complementary_mate:
         if any(_CONTROL.search(cand) or _match_any(ota_ctrl, cand) for cand in candidates):
@@ -645,9 +636,7 @@ def board_high_speed_nets(board: BoardGeometry, names: Collection[str]) -> set[s
     candidates = set(names)
     known = candidates | board.nets.keys()
     return {
-        n
-        for n in candidates
-        if is_high_speed_net(n, board, pin_roles=roles, board_net_names=known)
+        n for n in candidates if is_high_speed_net(n, board, pin_roles=roles, board_net_names=known)
     }
 
 

@@ -23,14 +23,16 @@ def _board_stamp(board):
         elif isinstance(value, dict):
             value = tuple(value.items())
         state.append(value)
-    state.extend((c.attributes.copy(), c.pin_functions.copy(), c.pin_types.copy())
-                 for c in board.components)
+    state.extend(
+        (c.attributes.copy(), c.pin_functions.copy(), c.pin_types.copy()) for c in board.components
+    )
     state.extend(deepcopy(v.fields) for v in board.variants)
     return state
 
 
 def memoized_board_value(board, compute):
     from eprjphys.core.ota_registry import get_active_ota_snapshot
+
     key = id(board)
     ota = get_active_ota_snapshot()
     stamp = _board_stamp(board)

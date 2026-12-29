@@ -729,4 +729,3 @@ def test_builtin_pcg_anisotropic_3d_pcb_without_optional_packages(monkeypatch):
     multi = cache.solve_multi_rhs(mat, loads)
     assert cache.last_method == "pcg"
     assert np.linalg.norm(mat @ multi[:, 0] - loads[:, 0]) / np.linalg.norm(loads[:, 0]) < 1e-9
-

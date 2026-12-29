@@ -189,11 +189,7 @@ def estimate_catch_diode_qrr_nc(
     sw_refs = {p.refdes for p in board.pads_on_net(switch_net) if p.refdes}
     gnds = set(ground_nets or ())
     if not gnds:
-        gnds = {
-            n
-            for n in board.nets
-            if is_ground_net_name(n) or board.nets[n].is_ground
-        }
+        gnds = {n for n in board.nets if is_ground_net_name(n) or board.nets[n].is_ground}
         gnds.update(p.net for p in board.pads if p.net and is_ground_net_name(p.net))
     for ref in sorted(sw_refs):
         if not ref.upper().startswith("D"):
@@ -256,9 +252,7 @@ def _infer_victim_rail_vdd(
     pads_by_net: dict[str, list] | None = None,
 ) -> tuple[float, str, str, str]:
     """Infer actual IO supply ``vdd_v`` for ICs attached to *net* instead of hardcoding 3.3 V."""
-    net_pads = (
-        pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
-    )
+    net_pads = pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
     attached_ics = sorted({p.refdes for p in net_pads if p.refdes and _IC_REF_RE.match(p.refdes)})
     if not attached_ics:
         return 3.3, "heuristic_default", "low", "No attached IC supply rail found; default 3.3 V IO"
@@ -316,9 +310,7 @@ def classify_victim_receiver(
     """Classify a victim trace's receiver ``family``, IO ``vdd_v``, and realistic margins."""
     if comp_by_ref is None:
         comp_by_ref = {c.refdes: c for c in board.components if c.refdes and not c.dnp}
-    net_pads = (
-        pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
-    )
+    net_pads = pads_by_net.get(net, []) if pads_by_net is not None else list(board.pads_on_net(net))
     attached_refs = sorted({p.refdes for p in net_pads if p.refdes})
     vdd_v, vdd_src, vdd_conf, vdd_basis = _infer_victim_rail_vdd(
         board,
@@ -370,9 +362,8 @@ def classify_victim_receiver(
         if len(other_nets) == 1:
             other_net = next(iter(other_nets))
             if (
-                (is_power_net_name(other_net) or is_power_or_supply_net(other_net))
-                and 500 <= ohm <= 200e3
-            ):
+                is_power_net_name(other_net) or is_power_or_supply_net(other_net)
+            ) and 500 <= ohm <= 200e3:
                 has_pullup_r = True
             elif (
                 not is_ground_net_name(other_net)
@@ -1052,8 +1043,13 @@ def _line_params(
     # Use the same conductors and return planes as the capacitive solution;
     # a free-space PEEC mutual paired with a stripline Cm invents FEXT.
     use_2d_lm = (
-        upper_v is not None and use_image and not between and flow is None
-        and not bars and length > 0 and geom.geom_type == "LineString"
+        upper_v is not None
+        and use_image
+        and not between
+        and flow is None
+        and not bars
+        and length > 0
+        and geom.geom_type == "LineString"
         and any(
             (z[p.layer] - z[t.layer]) * (z[ref.layer] - z[t.layer]) < 0
             and p.copper.covers(footprint)
@@ -1072,7 +1068,8 @@ def _line_params(
             offset_mm = 1e3 * np.linalg.norm(np.cross(axis, c - a))
             expected_mm = (w_v + w_a) / 2 + gap_v
             if (
-                tr.layer != t.layer or abs(tr.width_mm - w_a) > 1e-4
+                tr.layer != t.layer
+                or abs(tr.width_mm - w_a) > 1e-4
                 or np.linalg.norm(np.cross(axis, delta / other)) > 1e-8
                 or abs(offset_mm - expected_mm) > 6e-4
             ):
@@ -1128,23 +1125,17 @@ def _line_params(
                         if z_bot < c[2] < z_top and z_bot < a[2] < z_top:
                             h_cav = z_top - z_bot
                             k_pairs = 16
-                            pos_z = (
-                                [
-                                    z_src + 2 * m * h_cav
-                                    for m in range(1, k_pairs + 1)
-                                    for z_src in (c[2],)
-                                ]
-                                + [c[2] - 2 * m * h_cav for m in range(1, k_pairs + 1)]
-                            )
-                            neg_z = (
-                                [2 * z_bot - c[2] - 2 * m * h_cav for m in range(0, k_pairs + 1)]
-                                + [2 * z_top - c[2] + 2 * m * h_cav for m in range(0, k_pairs)]
-                            )
+                            pos_z = [
+                                z_src + 2 * m * h_cav
+                                for m in range(1, k_pairs + 1)
+                                for z_src in (c[2],)
+                            ] + [c[2] - 2 * m * h_cav for m in range(1, k_pairs + 1)]
+                            neg_z = [
+                                2 * z_bot - c[2] - 2 * m * h_cav for m in range(0, k_pairs + 1)
+                            ] + [2 * z_top - c[2] + 2 * m * h_cav for m in range(0, k_pairs)]
                             img_sum = sum(
                                 rectangular_mutual_h(*args, abs(zp - a[2])) for zp in neg_z
-                            ) - sum(
-                                rectangular_mutual_h(*args, abs(zp - a[2])) for zp in pos_z
-                            )
+                            ) - sum(rectangular_mutual_h(*args, abs(zp - a[2])) for zp in pos_z)
                             image += scale * img_sum
                         else:
                             image += scale * rectangular_mutual_h(

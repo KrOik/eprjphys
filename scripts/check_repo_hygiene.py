@@ -288,28 +288,35 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
         return []
     baseline = "7da94fd9a28f2e3d2be8183a07fa916bdb9e9b7a3f311de7735013086a477a51"
     verifier = repo_root / lock
-    if not verifier.is_file() or hashlib.sha256(
-        verifier.read_bytes().replace(b"\r\n", b"\n")
-    ).hexdigest() != baseline:
+    if (
+        not verifier.is_file()
+        or hashlib.sha256(verifier.read_bytes().replace(b"\r\n", b"\n")).hexdigest() != baseline
+    ):
         return ["[PANEL_LOCK] Missing or changed panel regression verifier"]
     command = [sys.executable, "-I", str(verifier)]
     if staged:
         # Leave unrelated commits alone while the baseline is still uncommitted.
         paths = [
-            lock, "tests/test_extension_collapse_expand_chromium.mjs",
-            "tests/test_panel_collapse_focus_escape.py", "tests/test_signoff_vcs_ui_fixes.py",
+            lock,
+            "tests/test_extension_collapse_expand_chromium.mjs",
+            "tests/test_panel_collapse_focus_escape.py",
+            "tests/test_signoff_vcs_ui_fixes.py",
             ".github/workflows/panel-contract.yml",
         ]
-        if subprocess.run(
-            ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False
-        ).returncode == 0:
+        if (
+            subprocess.run(
+                ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False
+            ).returncode
+            == 0
+        ):
             return []
         indexed = subprocess.run(
             ["git", "show", ":" + lock], cwd=repo_root, capture_output=True, check=False
         )
-        if indexed.returncode or hashlib.sha256(
-            indexed.stdout.replace(b"\r\n", b"\n")
-        ).hexdigest() != baseline:
+        if (
+            indexed.returncode
+            or hashlib.sha256(indexed.stdout.replace(b"\r\n", b"\n")).hexdigest() != baseline
+        ):
             return ["[PANEL_LOCK] Panel regression verifier missing or changed in index"]
         command.append("--staged")
     if subprocess.run(command, cwd=repo_root, check=False).returncode:
@@ -323,9 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument(
         "--staged", action="store_true", help="Inspect git staged files (pre-commit)."
     )
-    mode.add_argument(
-        "--tracked", action="store_true", help="Inspect all git tracked files (CI)."
-    )
+    mode.add_argument("--tracked", action="store_true", help="Inspect all git tracked files (CI).")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="Repository root path.")
     args = parser.parse_args(argv)
 

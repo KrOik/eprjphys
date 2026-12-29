@@ -289,8 +289,8 @@ async def test_subprocess_cli_mcp_standalone_enable_unsafe_and_dynamic_toolsets(
         assert "eprjphys_kit_tools" in initial_names
         assert "eprjphys_unsafe_check_eda_api" not in initial_names
 
-        for target in ("eprjphys_unsafe_check_eda_api","eprjphys_unsafe_run_solver"):
-            schema = await session.call_tool("eprjphys_kit_write", {"name":target})
+        for target in ("eprjphys_unsafe_check_eda_api", "eprjphys_unsafe_run_solver"):
+            schema = await session.call_tool("eprjphys_kit_write", {"name": target})
             assert not schema.is_error
         assert initial_names == {t.name for t in (await session.list_tools()).tools}
 

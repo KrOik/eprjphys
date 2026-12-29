@@ -201,9 +201,7 @@ def intent_to_dict(
         if d.heatsink_rth_c_per_w is not None:
             d_item["heatsink_rth_c_per_w"] = quantize_float(d.heatsink_rth_c_per_w, PREC_TEMP_C)
         if getattr(d, "heatsink_fin_density_per_cm", None) is not None:
-            d_item["heatsink_fin_density_per_cm"] = round(
-                float(d.heatsink_fin_density_per_cm), 4
-            )
+            d_item["heatsink_fin_density_per_cm"] = round(float(d.heatsink_fin_density_per_cm), 4)
         if getattr(d, "heatsink_conductivity_w_per_mk", None) is not None:
             d_item["heatsink_conductivity_w_per_mk"] = round(
                 float(d.heatsink_conductivity_w_per_mk), 4
@@ -599,8 +597,11 @@ def resolve_rail_inputs_with_provenance(board, **kwargs):
     intent = kwargs.get("intent")
     if intent is None:
         intent = _safe_load_power_intent(path)[0] if path else _draft_intent(board)
-    args = {k: kwargs[k] for k in ("net", "source_refs", "sink_refs", "voltage_v", "current_a")
-            if k in kwargs}
+    args = {
+        k: kwargs[k]
+        for k in ("net", "source_refs", "sink_refs", "voltage_v", "current_a")
+        if k in kwargs
+    }
     values = resolve_rail_inputs(board, intent=intent, **args)
     origins = rail_origins(intent, *values[:3], kwargs, from_file=path is not None)
     return values, parameter_sources(origins)

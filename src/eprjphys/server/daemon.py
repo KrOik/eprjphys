@@ -1284,7 +1284,7 @@ def _engine_process(st: DaemonStatus):
     if "-m" not in argv:
         return None
     start = argv.index("-m") + 1
-    if argv[start:start + 3] not in (
+    if argv[start : start + 3] not in (
         ["eprjphys", "daemon", "run"],
         ["eprjphys", "engine", "foreground"],
     ):
@@ -1499,10 +1499,7 @@ def _drain_and_rollover_locked(
                             }
                             or (
                                 err_code == "DAEMON_BUSY"
-                                and (
-                                    bool(_orphaned_reads(latest))
-                                    or _is_daemon_quiescent(latest)
-                                )
+                                and (bool(_orphaned_reads(latest)) or _is_daemon_quiescent(latest))
                             )
                         )
                     )
@@ -1521,8 +1518,10 @@ def _drain_and_rollover_locked(
                             "Wait for active work or cancel it in the panel, "
                             "then retry daemon start."
                         ]
-                        if _orphaned_reads(latest) and len(expected_instance) == 32 and all(
-                            char in "0123456789abcdef" for char in expected_instance
+                        if (
+                            _orphaned_reads(latest)
+                            and len(expected_instance) == 32
+                            and all(char in "0123456789abcdef" for char in expected_instance)
                         ):
                             exc.recovery_hints.append(
                                 "If detached reads are stuck, explicitly terminate "
@@ -1655,8 +1654,7 @@ def _run_deferred_rollover_loop(
                     last_job_sig = cur_sig
                     unchanged_since = now
                 any_marked_stuck = any(
-                    isinstance(it, Mapping) and it.get("is_stuck") is True
-                    for it in (items or ())
+                    isinstance(it, Mapping) and it.get("is_stuck") is True for it in (items or ())
                 )
                 stuck_elapsed = (now - unchanged_since) >= max(0.2, float(stuck_timeout_s))
                 # An empty scheduler does not identify an outstanding HTTP request

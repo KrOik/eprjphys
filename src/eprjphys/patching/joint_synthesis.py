@@ -271,7 +271,9 @@ def _plan(board, terminals, config, intent):
                 {
                     "before": start.summary()["loss_w"] / fields.amps**2,
                     "after": after["loss_w"] / fields.amps**2,
-                } if fields.pdn else None
+                }
+                if fields.pdn
+                else None
             ),
         ),
         verification=verification,

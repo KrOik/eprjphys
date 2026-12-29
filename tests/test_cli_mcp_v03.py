@@ -174,7 +174,8 @@ def test_cli_impedance_jlc_and_kicad(tmp_path: Path, capsys: Any) -> None:
 
     rc = cli_main(
         [
-            "signal", "impedance",
+            "signal",
+            "impedance",
             str(jlc_board),
             "--er",
             "4.2",
@@ -204,7 +205,8 @@ def test_cli_impedance_jlc_and_kicad(tmp_path: Path, capsys: Any) -> None:
     kicad_board = _write_kicad_board(tmp_path / "demo.kicad_pcb")
     rc_k = cli_main(
         [
-            "signal", "impedance",
+            "signal",
+            "impedance",
             str(kicad_board),
             "--nets",
             "USB_DP,USB_DM,SPI_CLK",
@@ -242,7 +244,8 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     out_json = tmp_path / "diff_improved.json"
     rc_imp = cli_main(
         [
-            "board", "diff",
+            "board",
+            "diff",
             str(base_board),
             str(improved_board),
             "--dx-mm",
@@ -271,7 +274,8 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     out_md_reg = tmp_path / "diff_regressed.md"
     rc_reg = cli_main(
         [
-            "board", "diff",
+            "board",
+            "diff",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -292,7 +296,8 @@ def test_cli_diff_improved_vs_regressed_and_exit_codes(tmp_path: Path, capsys: A
     # Same regressed revision WITHOUT --fail-on-regression -> exit 0.
     rc_no_fail = cli_main(
         [
-            "board", "diff",
+            "board",
+            "diff",
             str(base_board),
             str(regressed_board),
             "--dx-mm",
@@ -314,7 +319,8 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 
     rc = cli_main(
         [
-            "board", "diff",
+            "board",
+            "diff",
             str(before_k),
             str(after_k),
             "--dx-mm",
@@ -392,9 +398,7 @@ def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
     before_b = _write_jlc_board(
         tmp_path / "before.eprj3", title="before", power_trace_width_mil=20.0
     )
-    after_b = _write_jlc_board(
-        tmp_path / "after.eprj3", title="after", power_trace_width_mil=70.0
-    )
+    after_b = _write_jlc_board(tmp_path / "after.eprj3", title="after", power_trace_width_mil=70.0)
     allowed_root = tmp_path / "allowed"
     allowed_root.mkdir()
     monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(allowed_root))
@@ -565,4 +569,3 @@ def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path)
     assert err_payload["ok"] is False
     assert err_payload["error_code"] == "INVALID_ARGUMENT"
     assert "unexpected_flag" in err_payload["message"]
-

@@ -1908,9 +1908,7 @@ def detect_stackup_preset(board: BoardGeometry) -> StackupDetectionResult:
                 od_score = _closeness(outer_diel_mm, preset.outer_prepreg_thickness_mm, 0.08)
                 score_sum += 0.25 * od_score
                 if od_score >= 0.75:
-                    feats.append(
-                        f"outer_dielectric={outer_diel_mm:.3f}mm->{preset.prepreg_family}"
-                    )
+                    feats.append(f"outer_dielectric={outer_diel_mm:.3f}mm->{preset.prepreg_family}")
 
             # Prepreg code parsed directly from dielectric material text (weight 0.25)
             if prepreg_hint is not None:
@@ -1925,9 +1923,7 @@ def detect_stackup_preset(board: BoardGeometry) -> StackupDetectionResult:
                 diel_profile_mm
                 if len(diel_profile_mm) == len(preset_diels)
                 else (
-                    inter_copper_spans_mm
-                    if len(inter_copper_spans_mm) == len(preset_diels)
-                    else []
+                    inter_copper_spans_mm if len(inter_copper_spans_mm) == len(preset_diels) else []
                 )
             )
             if profile_vec and preset_diels:

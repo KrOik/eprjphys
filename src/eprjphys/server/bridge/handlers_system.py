@@ -566,7 +566,7 @@ class _SystemHandlersMixin:
         if key_id is not None and not isinstance(key_id, str):
             raise BridgeValidationError("Parameter 'key_id' must be a string.")
 
-        for candidate_map in ((data, pack) if has_nested_pack else (data,)):
+        for candidate_map in (data, pack) if has_nested_pack else (data,):
             if (
                 "require_signature" in candidate_map
                 and candidate_map["require_signature"] is not None

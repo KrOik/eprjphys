@@ -460,8 +460,7 @@ class _Fill:
                 b_ei = ei[bi]
                 col = (
                     np.abs(
-                        (px_all[b_qi] - x1[b_ei]) * dy[b_ei]
-                        - (py_all[b_qi] - y1[b_ei]) * dx[b_ei]
+                        (px_all[b_qi] - x1[b_ei]) * dy[b_ei] - (py_all[b_qi] - y1[b_ei]) * dx[b_ei]
                     )
                     < 1e-9
                 )
@@ -472,10 +471,7 @@ class _Fill:
                 si = np.flatnonzero(strad)
                 s_qi = qi[si]
                 s_ei = ei[si]
-                cross = (
-                    px_all[s_qi]
-                    < x1[s_ei] + (py_all[s_qi] - y1[s_ei]) * dx[s_ei] / dy[s_ei]
-                )
+                cross = px_all[s_qi] < x1[s_ei] + (py_all[s_qi] - y1[s_ei]) * dx[s_ei] / dy[s_ei]
                 if np.any(cross):
                     parity += np.bincount(s_qi[cross], minlength=n)
 
@@ -510,10 +506,7 @@ class _Fill:
             out = np.zeros(n, dtype=bool)
             ri, ei = np.nonzero(in_2d)
             if len(ri):
-                col = (
-                    np.abs((px_all[ri] - x1[ei]) * dy[ei] - (py_all[ri] - y1[ei]) * dx[ei])
-                    < 1e-9
-                )
+                col = np.abs((px_all[ri] - x1[ei]) * dy[ei] - (py_all[ri] - y1[ei]) * dx[ei]) < 1e-9
                 if np.any(col):
                     out[ri[col]] = True
             sr, se = np.nonzero((y1 > py) != (y2 > py))
@@ -848,6 +841,7 @@ class CopperPaths:
                 break
 
         if hit_region is None:
+
             def local(pt, box=box):
                 return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
 
@@ -1485,9 +1479,7 @@ class CopperPaths:
             empty = ({}, {})
             self._trees[start] = empty
             return empty
-        remaining_targets = {
-            k for ref, ports in self.ports.items() if ref != start for k in ports
-        }
+        remaining_targets = {k for ref, ports in self.ports.items() if ref != start for k in ports}
         queue = []
         prev = {}
         best = {}

@@ -92,8 +92,11 @@ def _checkpoint(args, repo, board, owner, lease, txid):
         same = (
             last.get("settings_blob") == digest
             and not status["raw_changed"]
-            and (not repo._encryption_key() or last.get("editor_source_blob")
-                 == repo.editor_blob(status["source_sha256"], working=True))
+            and (
+                not repo._encryption_key()
+                or last.get("editor_source_blob")
+                == repo.editor_blob(status["source_sha256"], working=True)
+            )
             and last.get("board_relpath") == status["board_relpath"]
         )
         record = (
@@ -446,13 +449,12 @@ def savepoint(args):
         except LockConflictError as exc:
             norm_board = repo._normalize_target(board)
             active_on_board = [
-                lk for lk in repo.list_locks(include_expired=False)
+                lk
+                for lk in repo.list_locks(include_expired=False)
                 if lk.get("target") == norm_board
             ]
             other_owners = [
-                lk
-                for lk in active_on_board
-                if str(lk.get("owner") or "").strip() != caller_owner
+                lk for lk in active_on_board if str(lk.get("owner") or "").strip() != caller_owner
             ]
             if (
                 exc.lock
@@ -491,15 +493,21 @@ def savepoint(args):
                 raise ValueError("工作区或分支已变化，请刷新后重试。")
             before = repo.get_commit(head)
             destination = repo.get_commit(args["ref"])
-            if (destination["board_relpath"] != status["board_relpath"]
-                    or destination["summary"]["raw_kind"] != "file"):
+            if (
+                destination["board_relpath"] != status["board_relpath"]
+                or destination["summary"]["raw_kind"] != "file"
+            ):
                 raise ValueError("Only a revision of the same PCB file may be restored")
             # Resolve HEAD or branch names before a protective commit advances them.
             args["ref"] = destination["commit_id"]
             source_changed = editor_source_changed(repo, before, status["source_sha256"])
             backup_requested = args.get("snapshot_before_restore") and args.get("expected_source")
-            reexport = not backup_requested and status["raw_changed"] and managed_reexport(
-                repo, board, before, status, document_uuid=args.get("document_uuid")
+            reexport = (
+                not backup_requested
+                and status["raw_changed"]
+                and managed_reexport(
+                    repo, board, before, status, document_uuid=args.get("document_uuid")
+                )
             )
             if status["raw_changed"] and not (backup_requested or reexport):
                 raise ValueError("请先提交改动，或使用覆盖当前工作区。")
@@ -511,9 +519,12 @@ def savepoint(args):
                     yaml_dirty = head_yaml is not None and head_yaml != snapshot_yaml(repo)
                     if status["raw_changed"] or yaml_dirty or source_changed:
                         backup = repo.commit(
-                            board, "覆盖前自动快照",
-                            author=args.get("author", "agent"), owner=owner,
-                            lock_token=lease["lock_id"], require_lock=True,
+                            board,
+                            "覆盖前自动快照",
+                            author=args.get("author", "agent"),
+                            owner=owner,
+                            lock_token=lease["lock_id"],
+                            require_lock=True,
                             expected_source=status["source_sha256"],
                             metadata={"before_restore": args["ref"]},
                         )
@@ -567,10 +578,15 @@ def savepoint(args):
                 # A PCB-only quick check may pass CI while full signoff still
                 # lacks a schematic netcheck. Keep the failed signoff evidence
                 # and release gate, without writing a compensating PCB revision.
-                if (result.get("ok") and result.get("target") == "pr-fast"
-                        and result.get("exit_code") == 0 and result.get("status") == "pass"
-                        and signoff.get("level") == "fail" and signoff.get("required_skipped")
-                        and not signoff.get("blocking_count")):
+                if (
+                    result.get("ok")
+                    and result.get("target") == "pr-fast"
+                    and result.get("exit_code") == 0
+                    and result.get("status") == "pass"
+                    and signoff.get("level") == "fail"
+                    and signoff.get("required_skipped")
+                    and not signoff.get("blocking_count")
+                ):
                     result["rollback"] = {"skipped": "signoff_incomplete"}
                 elif policy.on_ci_failure == "keep" or not head:
                     result["rollback"] = {"skipped": "policy_keep" if head else "no_baseline"}

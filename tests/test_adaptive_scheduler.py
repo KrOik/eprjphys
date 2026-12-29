@@ -101,6 +101,7 @@ def test_concurrent_sweeps_share_cpu_and_memory(monkeypatch):
         try:
             _wait(scheduler, lambda: len(scheduler.active) == 1)
             with perf.performance_budget_scope(True):
+
                 def sweep():
                     executor = parallel_pool.ParallelSweepExecutor(worker_memory_mb=1024)
                     assert executor.cpu_threads == 6

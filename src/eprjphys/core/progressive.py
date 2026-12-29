@@ -298,8 +298,7 @@ class ProgressiveTracker:
         if not immutable_seqs:
             return deepcopy(frames)
         return [
-            dict(frame) if frame["seq"] in immutable_seqs else deepcopy(frame)
-            for frame in frames
+            dict(frame) if frame["seq"] in immutable_seqs else deepcopy(frame) for frame in frames
         ]
 
     def deltas_since(

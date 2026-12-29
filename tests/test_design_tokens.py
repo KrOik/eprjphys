@@ -132,9 +132,12 @@ def test_type_scale_spacing_radius_rows() -> None:
     assert inv["--radius"] == "2px"
     assert (inv["--row-h-compact"], inv["--row-h"]) == ("24px", "28px")
     assert (inv["--rail-w"], inv["--inspector-w"]) == ("48px", "320px")
-    sizes = [float(s) for s in re.findall(r"(\d+(?:\.\d+)?)px", " ".join(
-        v for k, v in inv.items() if k.startswith("--fs-")
-    ))]
+    sizes = [
+        float(s)
+        for s in re.findall(
+            r"(\d+(?:\.\d+)?)px", " ".join(v for k, v in inv.items() if k.startswith("--fs-"))
+        )
+    ]
     assert min(sizes) >= 11
 
 
@@ -281,9 +284,7 @@ def test_lint_flags_each_rule(tmp_path: Path) -> None:
     )
     report = lint.check_ui_spec(tmp_path)
     assert _rules(report) == sorted(
-        ["FONT_SIZE_TOO_SMALL"] * 3
-        + ["RAW_HEX_COLOUR"] * 2
-        + ["FORBIDDEN_TERM"] * 3
+        ["FONT_SIZE_TOO_SMALL"] * 3 + ["RAW_HEX_COLOUR"] * 2 + ["FORBIDDEN_TERM"] * 3
     )
     assert lint.main(["--root", str(tmp_path)]) == 1
     assert lint.main(["--root", str(tmp_path), "--report-only"]) == 0
@@ -311,7 +312,7 @@ def test_lint_python_report_strings(tmp_path: Path) -> None:
         "from eprjphys.report.design_tokens import EDS_TOKENS_CSS\n"
         "# a comment with #ff0000 is not a string\n"
         "def f(v):\n"
-        "    return f'<text font-size=\"9\" fill=\"#22c55e\">{v}</text><p>TTL 剩余</p>'\n",
+        '    return f\'<text font-size="9" fill="#22c55e">{v}</text><p>TTL 剩余</p>\'\n',
     )
     assert _rules(lint.check_ui_spec(tmp_path)) == [
         "FONT_SIZE_TOO_SMALL",

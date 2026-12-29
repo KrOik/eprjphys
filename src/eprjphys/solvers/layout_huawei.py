@@ -249,9 +249,7 @@ def check_via_in_pad(ctx: LayoutContext) -> None:
             continue
         # Skip tented vias (negative solder mask expansion).
         sme = (
-            v.solder_mask_expansion_mm
-            if v.solder_mask_expansion_mm is not None
-            else board_via_sme
+            v.solder_mask_expansion_mm if v.solder_mask_expansion_mm is not None else board_via_sme
         )
         if sme is not None and sme < 0.0:
             continue
@@ -948,10 +946,15 @@ def check_hs_plane_split_crossing(ctx: LayoutContext) -> None:
             line = sh.LineString([t.start_mm, t.end_mm])
             if line.length <= 1e-9:
                 continue
-            gaps = [] if ref_union.covers(line) else [
-                part for part in sh.get_parts(line.difference(ref_union))
-                if part.geom_type == "LineString" and part.length > 1e-6
-            ]
+            gaps = (
+                []
+                if ref_union.covers(line)
+                else [
+                    part
+                    for part in sh.get_parts(line.difference(ref_union))
+                    if part.geom_type == "LineString" and part.length > 1e-6
+                ]
+            )
             items.append((t, line.length, gaps))
         # This rule measures centerline length. Share the physical proof for
         # local escapes with the full-width SI scan, without masking nearby slots.
@@ -1113,9 +1116,9 @@ def check_hs_stub_length(ctx: LayoutContext) -> None:
                     pts_by_layer[lyr].add(vq)
 
         # Build undirected graph: node = (layer, qx, qy), adj[node] -> dict[nbr, length_mm]
-        adj: dict[
-            tuple[str, float, float], dict[tuple[str, float, float], float]
-        ] = defaultdict(dict)
+        adj: dict[tuple[str, float, float], dict[tuple[str, float, float], float]] = defaultdict(
+            dict
+        )
 
         for t in traces:
             qa, qb = _qpt(t.start_mm), _qpt(t.end_mm)

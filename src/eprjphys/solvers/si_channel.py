@@ -248,11 +248,7 @@ class ChannelResponse:
 
 
 def _default_port_ref(lane, profile) -> float:
-    is_pair = (
-        len(lane.sections[0].chains) == 2
-        if lane.sections
-        else len(lane.modes) == 2
-    )
+    is_pair = len(lane.sections[0].chains) == 2 if lane.sections else len(lane.modes) == 2
     if is_pair and getattr(profile, "target_zdiff_ohm", None):
         return float(profile.target_zdiff_ohm) / 2.0
     if getattr(profile, "target_z0_ohm", None):

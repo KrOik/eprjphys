@@ -100,11 +100,17 @@ def test_gnd_return_switcher_datasheet_fsw_duty_and_autonamed_sw_node() -> None:
         ],
         components=[
             Component("J1", "c_j1", "TopLayer", 3.0, 13.5, value="DC_IN"),
-            Component("U1", "c_u1", "TopLayer", 12.5, 15.0, value="SY8089A1", footprint_name="SOT-23-5"),
+            Component(
+                "U1", "c_u1", "TopLayer", 12.5, 15.0, value="SY8089A1", footprint_name="SOT-23-5"
+            ),
             Component("L1", "c_l1", "TopLayer", 16.8, 15.0, value="2.2uH"),
-            Component("U2", "c_u2", "TopLayer", 26.0, 15.0, value="MT3608", footprint_name="SOT-23-6"),
+            Component(
+                "U2", "c_u2", "TopLayer", 26.0, 15.0, value="MT3608", footprint_name="SOT-23-6"
+            ),
             Component("L2", "c_l2", "TopLayer", 24.6, 15.0, value="22uH"),
-            Component("U3", "c_u3", "TopLayer", 36.0, 15.5, value="AMS1117-3.3", footprint_name="SOT-223"),
+            Component(
+                "U3", "c_u3", "TopLayer", 36.0, 15.5, value="AMS1117-3.3", footprint_name="SOT-223"
+            ),
         ],
         outline=BoardOutline(_rect(0.0, 0.0, 50.0, 30.0)),
     )
@@ -466,14 +472,28 @@ def test_thermal_catalog_estimates_watts_on_non_daplink_board() -> None:
         ],
         components=[
             Component("J1", "c_j1", "TopLayer", 2.0, 9.0, value="PWR"),
-            Component("U1", "c_u1", "TopLayer", 10.5, 11.0, value="TPS5430", footprint_name="SOIC-8-EP"),
+            Component(
+                "U1", "c_u1", "TopLayer", 10.5, 11.0, value="TPS5430", footprint_name="SOIC-8-EP"
+            ),
             Component("L1", "c_l1", "TopLayer", 14.0, 12.0, value="10uH"),
-            Component("U2", "c_u2", "TopLayer", 20.0, 12.0, value="AMS1117-3.3", footprint_name="SOT-223"),
-            Component("U3", "c_u3", "TopLayer", 30.0, 11.0, value="RTL8211F", footprint_name="QFN-40"),
-            Component("U4", "c_u4", "TopLayer", 38.0, 11.0, value="ESP32-C3", footprint_name="QFN-32"),
-            Component("U5", "c_u5", "TopLayer", 45.0, 11.0, value="MP1907A", footprint_name="QFN-10"),
-            Component("T1", "c_t1", "TopLayer", 50.0, 11.0, value="G4812S", footprint_name="SMD-24"),
-            Component("Q1", "c_q1", "TopLayer", 26.0, 22.0, value="662K", footprint_name="SOT-23-3"),
+            Component(
+                "U2", "c_u2", "TopLayer", 20.0, 12.0, value="AMS1117-3.3", footprint_name="SOT-223"
+            ),
+            Component(
+                "U3", "c_u3", "TopLayer", 30.0, 11.0, value="RTL8211F", footprint_name="QFN-40"
+            ),
+            Component(
+                "U4", "c_u4", "TopLayer", 38.0, 11.0, value="ESP32-C3", footprint_name="QFN-32"
+            ),
+            Component(
+                "U5", "c_u5", "TopLayer", 45.0, 11.0, value="MP1907A", footprint_name="QFN-10"
+            ),
+            Component(
+                "T1", "c_t1", "TopLayer", 50.0, 11.0, value="G4812S", footprint_name="SMD-24"
+            ),
+            Component(
+                "Q1", "c_q1", "TopLayer", 26.0, 22.0, value="662K", footprint_name="SOT-23-3"
+            ),
         ],
         outline=BoardOutline(_rect(0.0, 0.0, 60.0, 30.0)),
     )
@@ -510,7 +530,9 @@ def test_thermal_catalog_estimates_watts_on_non_daplink_board() -> None:
 
     assert by_ref["U4"]["estimated_dissipation_w"] == pytest.approx(3.3 * 0.085, rel=0.05)
     assert by_ref["U2"]["estimated_dissipation_w"] is not None
-    assert by_ref["U2"]["estimated_dissipation_w"] > 0.2  # (5 - 3.3) * (0.135 + 0.085) + 5*5mA ~ 0.40 W
+    assert (
+        by_ref["U2"]["estimated_dissipation_w"] > 0.2
+    )  # (5 - 3.3) * (0.135 + 0.085) + 5*5mA ~ 0.40 W
     assert by_ref["U1"]["estimated_dissipation_w"] is not None
     assert by_ref["U1"]["estimated_dissipation_w"] > 0.0
 
@@ -624,7 +646,9 @@ def test_readiness_emits_suggested_autofill_and_distinguishes_status() -> None:
         components=[
             Component("U1", "c1", "TopLayer", 10.0, 11.0, value="AMS1117-3.3"),
             Component("U2", "c2", "TopLayer", 20.5, 11.0, value="RTL8211F"),
-            Component("C1", "c3", "TopLayer", 18.0, 11.0, value="10uF X5R", footprint_name="C_0603"),
+            Component(
+                "C1", "c3", "TopLayer", 18.0, 11.0, value="10uF X5R", footprint_name="C_0603"
+            ),
         ],
     )
 
@@ -653,7 +677,9 @@ def test_readiness_emits_suggested_autofill_and_distinguishes_status() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("rail_name", "expected_v"), [("VDD_1V8", 1.8), ("+5V", 5.0), ("+3V3", 3.3)])
+@pytest.mark.parametrize(
+    ("rail_name", "expected_v"), [("VDD_1V8", 1.8), ("+5V", 5.0), ("+3V3", 3.3)]
+)
 def test_si_crosstalk_infers_v_aggressor_from_driver_io_rail(
     rail_name: str, expected_v: float
 ) -> None:
@@ -709,7 +735,6 @@ def test_si_crosstalk_infers_v_aggressor_from_driver_io_rail(
 def test_real_boards_smoke_from_sample_40() -> None:
     if not SAMPLE_40_PATH.exists():
         pytest.skip("Local calibration sample_40.json not available")
-
 
     from eprjphys.adapters import load_board
     from eprjphys.adapters.jlc_schematic import extract_project_pinout
@@ -780,11 +805,13 @@ def test_real_boards_smoke_from_sample_40() -> None:
         if rep["suggested_autofill"]:
             readiness_autofill_boards += 1
 
-    assert gnd_catalog_hits >= 4, f"Expected catalog/interface hits on >=4/6, got {gnd_catalog_hits}"
+    assert gnd_catalog_hits >= 4, (
+        f"Expected catalog/interface hits on >=4/6, got {gnd_catalog_hits}"
+    )
     assert thermal_watts_boards >= 4, f"Expected thermal watts on >=4/6, got {thermal_watts_boards}"
-    assert (
-        readiness_autofill_boards >= 4
-    ), f"Expected readiness autofill on >=4/6, got {readiness_autofill_boards}"
+    assert readiness_autofill_boards >= 4, (
+        f"Expected readiness autofill on >=4/6, got {readiness_autofill_boards}"
+    )
 
 
 def test_empty_pcb_values_resolved_via_schematic_pinout_in_gnd_and_thermal() -> None:
@@ -877,7 +904,9 @@ def test_empty_pcb_values_resolved_via_schematic_pinout_in_gnd_and_thermal() -> 
 
     assert "U2" in agg_by_ref and agg_by_ref["U2"].kind == "high_speed_io"
     assert agg_by_ref["U2"].waveform_source == "interface_profile"
-    assert payload["aggressor_meta"][agg_by_ref["U2"].port_id]["part_family"] == "RTL8211F / RTL8211E"
+    assert (
+        payload["aggressor_meta"][agg_by_ref["U2"].port_id]["part_family"] == "RTL8211F / RTL8211E"
+    )
 
     assert "U3" in vic_by_ref and vic_by_ref["U3"].noise_budget_mv == pytest.approx(2.0)
     assert payload["victim_meta"][vic_by_ref["U3"].port_id]["victim_source"] == "datasheet_catalog"

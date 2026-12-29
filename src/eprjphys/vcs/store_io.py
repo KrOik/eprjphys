@@ -115,14 +115,14 @@ def _validate_ref_name(name: str, *, kind: str = "ref") -> str:
         if kind == "tag":
             raise VcsError(
                 f"发布版本号格式无效（{name!r}）："
-                "不能以 - 开头，不能包含空格或 ~ ^ : ? * [ \\ < > \" | 等特殊字符，"
+                '不能以 - 开头，不能包含空格或 ~ ^ : ? * [ \\ < > " | 等特殊字符，'
                 "例如可填 v1.0.0。",
                 error_code="VCS_INVALID_REF",
             )
         if kind == "branch":
             raise VcsError(
                 f"分支名称格式无效（{name!r}）：不能以 - 开头，"
-                "不能包含空格或 ~ ^ : ? * [ \\ < > \" | 等特殊字符。",
+                '不能包含空格或 ~ ^ : ? * [ \\ < > " | 等特殊字符。',
                 error_code="VCS_INVALID_REF",
             )
         raise VcsError(f"Invalid {kind} name: {name!r}", error_code="VCS_INVALID_REF")

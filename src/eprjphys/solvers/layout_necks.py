@@ -317,9 +317,7 @@ def _cuts(
     ]
     if overlaps:
         residue = residue.union(island.intersection(sh.union_all(overlaps)))
-    raw_regs = [
-        r for r in sh.get_parts(residue) if r.geom_type == "Polygon" and r.area >= 1e-7
-    ]
+    raw_regs = [r for r in sh.get_parts(residue) if r.geom_type == "Polygon" and r.area >= 1e-7]
     if not raw_regs:
         return
     rq_all, cq_all = tree.query(raw_regs)
@@ -546,9 +544,9 @@ def _cuts(
     island_tol = None
 
     for reg_pos, region in enumerate(active_regs):
-        ids_arr = np.sort(
-            edges.query(region, predicate="dwithin", distance=radius + 1e-5)
-        ).astype(np.int32, copy=False)
+        ids_arr = np.sort(edges.query(region, predicate="dwithin", distance=radius + 1e-5)).astype(
+            np.int32, copy=False
+        )
         if len(ids_arr) < 2:
             continue
         qa, qb = edges.query(segments_arr[ids_arr], predicate="dwithin", distance=limit)
@@ -584,9 +582,7 @@ def _cuts(
             hi_a = np.maximum(ki_v[iso_chk], kj_v[iso_chk])
             off_r = ring_alen_off[sub_r]
             arc1_m = flat_alen[off_r + hi_a + 1] - flat_alen[off_r + lo_a]
-            arc2_m = (ring_perim_arr[sub_r] - flat_alen[off_r + hi_a]) + flat_alen[
-                off_r + lo_a + 1
-            ]
+            arc2_m = (ring_perim_arr[sub_r] - flat_alen[off_r + hi_a]) + flat_alen[off_r + lo_a + 1]
             bad_iso = np.minimum(arc1_m, arc2_m) + limit < _MIN_ISO_PERIM
             if bad_iso.any():
                 keep3 = np.ones(len(ia), dtype=bool)
@@ -631,10 +627,7 @@ def _cuts(
                         arc_a = 0.5 * abs(arc_2a)
                         hbx0, hby0, hbx1, hby1 = ring_bounds[rpair[1]]
                         hb_area = (hbx1 - hbx0) * (hby1 - hby0)
-                        if (
-                            min(arc_a, abs(ext_total_area - arc_a)) + hb_area
-                            < _MIN_BANK_MM2 - 1e-3
-                        ):
+                        if min(arc_a, abs(ext_total_area - arc_a)) + hb_area < _MIN_BANK_MM2 - 1e-3:
                             continue
                 if ori != orj and ori > 0 and orj > 0 and pinch_hole_pair_idx:
                     big_r, sm_r, big_k = (
@@ -879,17 +872,14 @@ def _cuts(
         reg_area = float(region.area)
         failed_ring_pairs = set()
         failed_same_ring = {}
-        for width, x, y, section, ext_meta, rpair in sorted(
-            candidates, key=lambda item: item[:3]
-        ):
+        for width, x, y, section, ext_meta, rpair in sorted(candidates, key=lambda item: item[:3]):
             if rpair[0] != rpair[1]:
                 if rpair in failed_ring_pairs:
                     continue
             else:
                 prev_fails = failed_same_ring.get(rpair[0])
                 if prev_fails and any(
-                    (x - fx) * (x - fx) + (y - fy) * (y - fy) <= fr2
-                    for fx, fy, fr2 in prev_fails
+                    (x - fx) * (x - fx) + (y - fy) * (y - fy) <= fr2 for fx, fy, fr2 in prev_fails
                 ):
                     continue
             if ext_meta is not None:
@@ -899,9 +889,7 @@ def _cuts(
                     mid_pts = r_coords_m[lo_e + 1 : hi_e + 1].tolist()
                     small_ring = [p_pt, *mid_pts, q_pt, p_pt]
                 else:
-                    mid_pts = (
-                        r_coords_m[hi_e + 1 :].tolist() + r_coords_m[1 : lo_e + 1].tolist()
-                    )
+                    mid_pts = r_coords_m[hi_e + 1 :].tolist() + r_coords_m[1 : lo_e + 1].tolist()
                     small_ring = [q_pt, *mid_pts, p_pt, q_pt]
                 small_shell = sh.Polygon(small_ring)
                 if not small_shell.is_valid:
@@ -916,9 +904,7 @@ def _cuts(
                         if meta_ring > 0:
                             in_small[meta_ring - 1] = False
                         small_hole_idxs = np.flatnonzero(in_small).tolist()
-                        small_area = float(small_shell.area) - float(
-                            hole_areas[in_small].sum()
-                        )
+                        small_area = float(small_shell.area) - float(hole_areas[in_small].sum())
                     else:
                         small_hole_idxs = []
                         small_area = float(small_shell.area)
@@ -979,14 +965,10 @@ def _cuts(
                                     (_MIN_BANK_MM2 - min_fill) / max(limit * 2.5, 0.2),
                                 ),
                             )
-                            failed_same_ring.setdefault(rpair[0], []).append(
-                                (x, y, step * step)
-                            )
+                            failed_same_ring.setdefault(rpair[0], []).append((x, y, step * step))
                         continue
             split = island.difference(section.buffer(1e-6, cap_style="square"))
-            lobes = _banks(
-                split, fill, fill_parts, fill_areas, fill_tree, non_fill_slack
-            )
+            lobes = _banks(split, fill, fill_parts, fill_areas, fill_tree, non_fill_slack)
             # A narrow bridge around only one side of a void is not a cut.
             if len(lobes) >= 2:
                 yield (x, y), width, sorted(round(g.area, 5) for g in lobes)
@@ -1062,9 +1044,7 @@ def check_necks(ctx):
         )
         all_parts = sh.get_parts(copper_solid)
         islands = [
-            isl
-            for isl in all_parts
-            if isl.geom_type == "Polygon" and isl.area >= 2 * _MIN_BANK_MM2
+            isl for isl in all_parts if isl.geom_type == "Polygon" and isl.area >= 2 * _MIN_BANK_MM2
         ]
         single_island = len(islands) == 1 and len(all_parts) == 1
         for island in islands:
@@ -1117,9 +1097,7 @@ def check_necks(ctx):
     for n, layer, geom_pair_key in ordered_layers:
         for loc, width, lobes in twin_cuts_cache[geom_pair_key]:
             nearby = [
-                (math.dist(xy(p), loc), pad_key(p))
-                for p in ctx.copper.pads[n, layer]
-                if p.refdes
+                (math.dist(xy(p), loc), pad_key(p)) for p in ctx.copper.pads[n, layer] if p.refdes
             ]
             marker = {}
             if nearby:
@@ -1614,9 +1592,7 @@ def check_spokes(ctx):
         if len(h_hit) == 0:
             return False
         hit_raw = np.asarray([h_polys[int(k)] for k in h_hit], dtype=object)
-        hit_arr = sh.clip_by_rect(
-            hit_raw, sbx0 - 0.461, sby0 - 0.461, sbx1 + 0.461, sby1 + 0.461
-        )
+        hit_arr = sh.clip_by_rect(hit_raw, sbx0 - 0.461, sby0 - 0.461, sbx1 + 0.461, sby1 + 0.461)
         ne_mask = ~sh.is_empty(hit_arr)
         if not ne_mask.any():
             return False
@@ -1708,6 +1684,7 @@ def check_spokes(ctx):
                 is_sym=sym_flag,
             ),
         )
+
     if len(uniq_eval_jobs) >= 16 and shared_pool is not None:
         for ekey, res_v in shared_pool.map(_run_uniq_collar, uniq_eval_jobs):
             uniq_eval_map[ekey] = res_v

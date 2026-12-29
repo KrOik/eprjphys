@@ -233,9 +233,7 @@ def _trunk(ctx, net, endpoints, stub_limit, through_pads=()):
         return row, []
     main = _path(prev, b)
     segments = [
-        (u, v, g[u][v][1], g[u][v][0], (u, v) in arc_edges)
-        for u, v in pairwise(main)
-        if g[u][v][1]
+        (u, v, g[u][v][1], g[u][v][0], (u, v) in arc_edges) for u, v in pairwise(main) if g[u][v][1]
     ]
     if not segments:
         row["reason"] = "no measured main trace"

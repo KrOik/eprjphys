@@ -46,11 +46,11 @@ def solve_feedback(
     temperature = (
         np.full(rail.copper_mask.shape, ambient, dtype=float)
         if initial_delta is None
-        else ambient + initial_delta[:model.n_grid].reshape(rail.copper_mask.shape)
+        else ambient + initial_delta[: model.n_grid].reshape(rail.copper_mask.shape)
     )
     coupling = model.bind_rail_fragments(rail)
     ground_coupling = None
-    fragment_c = (None if initial_delta is None else ambient + initial_delta[model.sec_all_nodes])
+    fragment_c = None if initial_delta is None else ambient + initial_delta[model.sec_all_nodes]
     for iteration in range(1, _MAX_ITERATIONS + 1):
         check_solver_cancelled()
         active = coupling.at_temperature(fragment_c)
@@ -60,7 +60,10 @@ def solve_feedback(
         if include_ground:
             if ground_coupling is None:
                 path, ground = build_return_model(
-                    board, power=ir, **dc, gnd_net=ground_net,
+                    board,
+                    power=ir,
+                    **dc,
+                    gnd_net=ground_net,
                     max_grid_cells=grid.max_grid_cells,
                 )
                 ground_net = path.net
@@ -97,14 +100,17 @@ def solve_feedback(
             result.return_notes = tuple(path.notes)
         if not np.isfinite(result.temperature_c).all():
             raise ValueError("温度场无效，请核对边界和功耗")
-        if not np.isfinite(result.peak_temp_c) or max(result.peak_temp_c, float(np.max(result.temperature_c))) > _MAX_SAFE_TEMP_C:
+        if (
+            not np.isfinite(result.peak_temp_c)
+            or max(result.peak_temp_c, float(np.max(result.temperature_c))) > _MAX_SAFE_TEMP_C
+        ):
             return ir, result, iteration, False
         residual = float(np.max(np.abs(result.temperature_c - temperature)))
         if len(coupling.src) or (ground_coupling is not None and len(ground_coupling.src)):
             next_c = ambient + model._last_delta_t_flat[model.sec_all_nodes]
             old = ambient if fragment_c is None else fragment_c
-            residual = max(residual, float(np.max(abs(next_c-old))))
-            fragment_c = next_c if iteration == 1 else _DAMPING*next_c + (1-_DAMPING)*old
+            residual = max(residual, float(np.max(abs(next_c - old))))
+            fragment_c = next_c if iteration == 1 else _DAMPING * next_c + (1 - _DAMPING) * old
         if residual <= _TOL_C and result.boundary_converged:
             return ir, result, iteration, True
         if iteration == 1:

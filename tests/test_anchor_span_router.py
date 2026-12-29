@@ -1197,7 +1197,7 @@ def test_one_route_preview_selects_one_writer(tmp_path, monkeypatch):
     assert execution["reserved_nets"] == ["USB_DM", "USB_DP"]
     assert not gateway["patch_refs"] and not gateway.get("patches")
     assert not execution["committed"] and not execution["automatic_fallback"]
-    action, = execution["actions"]
+    (action,) = execution["actions"]
     assert action["action"] == "route_tracks" and action["pcbUuid"] == "pcb-A"
     assert {t["net"] for t in action["tracks"]} == {"USB_DP", "USB_DM"}
     implicit = plan(writer="gateway", spans=[])

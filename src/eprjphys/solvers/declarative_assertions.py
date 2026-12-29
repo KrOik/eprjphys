@@ -911,8 +911,7 @@ def _review_services(rep: GateReport, idx: _BoardIndex, services: list[dict[str,
         if dist > limit + _EPS:
             rep.error(
                 "R003",
-                f"service {a}->{b}: pad edge distance {_fmt(dist)} mm exceeds "
-                f"{_fmt(limit)} mm.",
+                f"service {a}->{b}: pad edge distance {_fmt(dist)} mm exceeds {_fmt(limit)} mm.",
                 fix=f"Place {a} within {_fmt(limit)} mm (pad edge to pad edge) of {b}.",
                 refdes=tuple(dict.fromkeys(t.split(".", 1)[0] for t in (a, b))),
                 at_mm=(pads_a[0].x_mm, pads_a[0].y_mm),
@@ -1087,8 +1086,7 @@ def _review_pairs(
         if skew > skew_limit + _EPS:
             rep.error(
                 "R104",
-                f"pair {a}/{b}: routed length skew {_fmt(skew)} mm exceeds "
-                f"{_fmt(skew_limit)} mm.",
+                f"pair {a}/{b}: routed length skew {_fmt(skew)} mm exceeds {_fmt(skew_limit)} mm.",
                 fix=f"Length-match {a} and {b} to within {_fmt(skew_limit)} mm.",
                 nets=(a, b),
                 metrics={"skew_mm": skew, "max_skew_mm": skew_limit, "skew_mil": _mil(skew)},
@@ -1096,9 +1094,7 @@ def _review_pairs(
     return checked
 
 
-def _run_review(
-    rep: GateReport, board: BoardGeometry | None, review: Mapping[str, Any]
-) -> int:
+def _run_review(rep: GateReport, board: BoardGeometry | None, review: Mapping[str, Any]) -> int:
     if board is None:
         rep.skip("review", "no PCB board geometry was provided; pcb.review not judged.")
         return 0
@@ -1275,9 +1271,7 @@ def _intent_decoupling(
     return checked
 
 
-def _intent_pairs(
-    rep: GateReport, intent: Mapping[str, Any], circuit: _Circuit
-) -> int:
+def _intent_pairs(rep: GateReport, intent: Mapping[str, Any], circuit: _Circuit) -> int:
     checked = 0
     placed_only = str(intent.get("mode") or "") == "placed-only"
     for pair in intent.get("pairs") or []:
@@ -1309,9 +1303,7 @@ def _intent_pairs(
     return checked
 
 
-def _intent_values(
-    rep: GateReport, intent: Mapping[str, Any], circuit: _Circuit
-) -> int:
+def _intent_values(rep: GateReport, intent: Mapping[str, Any], circuit: _Circuit) -> int:
     checked = 0
     for vr in intent.get("value_range") or []:
         ref = vr.get("ref", "")
@@ -1586,9 +1578,7 @@ def run_assertions(
     raw ``review`` is read as mm. ``netlist`` is a ``{refdes: {pin: net}}`` map or a schematic
     snapshot. It overrides the board pads per part.
     """
-    review_n = (
-        _normalize_review(review, bare_unit_mm=_bare_unit_mm(review)) if review else None
-    )
+    review_n = _normalize_review(review, bare_unit_mm=_bare_unit_mm(review)) if review else None
     intent_n = _normalize_intent(intent) if intent else None
     if review_n is not None and intent_n and intent_n.get("pairs"):
         review_n["pairs"] = review_n["pairs"] + [
@@ -1615,9 +1605,7 @@ def run_assertions(
                     f"pair {a}/{b}: no explicit pairMaxSkewMil; pair skew is NOT_VERIFIED.",
                 )
     if intent_n:
-        checked_intent, netlist_source, ground_source = _run_intent(
-            rep, board, intent_n, netlist
-        )
+        checked_intent, netlist_source, ground_source = _run_intent(rep, board, intent_n, netlist)
     rep.summary(
         checked=checked_review + checked_intent,
         checked_review=checked_review,

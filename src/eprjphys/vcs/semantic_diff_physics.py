@@ -76,10 +76,14 @@ def _find_causes_for_target(
 
         if norm_target and ecn_net == norm_target:
             score = 0
-        elif norm_target and ecn_ref and (
-            norm_target in _refdes_to_nets_lower.get(ecn_ref, ())
-            if _refdes_to_nets_lower is not None
-            else any(n.lower() == norm_target for n in refdes_to_nets.get(ecn_ref, set()))
+        elif (
+            norm_target
+            and ecn_ref
+            and (
+                norm_target in _refdes_to_nets_lower.get(ecn_ref, ())
+                if _refdes_to_nets_lower is not None
+                else any(n.lower() == norm_target for n in refdes_to_nets.get(ecn_ref, set()))
+            )
         ):
             score = 1
         elif ecn_cat in {"stackup", "outline"} and metric in {
@@ -237,7 +241,8 @@ def attach_physics_diff(
             if b_rise is not None or h_rise is not None:
                 delta = (
                     _q(h_rise - b_rise, PREC_TEMP_C)
-                    if b_rise is not None and h_rise is not None else None
+                    if b_rise is not None and h_rise is not None
+                    else None
                 )
                 attributions.append(
                     {
@@ -247,7 +252,9 @@ def attach_physics_diff(
                         "head_value": h_rise,
                         "delta": delta,
                         "unit": "K",
-                        "status": status if delta is None else (
+                        "status": status
+                        if delta is None
+                        else (
                             "regressed" if delta > 0 else "improved" if delta < 0 else "unchanged"
                         ),
                         "suspected_causes": causes,
@@ -322,7 +329,11 @@ def attach_physics_diff(
             return "regressed"
         if qdir == "improved":
             return "improved"
-        if metric_key.startswith("min_") or "_margin_" in metric_key or metric_key.endswith("_score"):
+        if (
+            metric_key.startswith("min_")
+            or "_margin_" in metric_key
+            or metric_key.endswith("_score")
+        ):
             return "regressed" if d_val < 0 else ("improved" if d_val > 0 else "unchanged")
         return "regressed" if d_val > 0 else ("improved" if d_val < 0 else "unchanged")
 

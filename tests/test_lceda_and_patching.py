@@ -766,11 +766,7 @@ def test_trace_footprint_width_catches_grazing_split_overhang() -> None:
 def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid(enable_trace_widening) -> None:
     board = _make_4layer_board()
     # Give USB3_TX_N a second ground contact, separate from the power corridor.
-    board.polygons = [
-        p
-        for p in board.polygons
-        if p.layer != "Inner2_PWR"
-    ] + [
+    board.polygons = [p for p in board.polygons if p.layer != "Inner2_PWR"] + [
         CopperPolygon(
             net="VCC_3V3",
             layer="Inner2_PWR",
@@ -841,7 +837,9 @@ def test_patch_generator_produces_all_four_kinds_snapped_to_mil_grid(enable_trac
             assert math.isclose(y_val, snap_mm_to_mil_grid(y_val, 1.0), abs_tol=1e-6)
 
 
-def test_patch_generator_blocks_keepout_and_foreign_copper_with_downgrade_advice(enable_trace_widening) -> None:
+def test_patch_generator_blocks_keepout_and_foreign_copper_with_downgrade_advice(
+    enable_trace_widening,
+) -> None:
     board = _make_4layer_board()
     # Add a REGION keepout right over the VCC_3V3 trace AND a keepout over U1 thermal pad
     board.keepouts.extend(
@@ -1244,7 +1242,9 @@ def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
 
     stackup = [
         StackupLayer(name="Top Layer", index=1, kind="copper", thickness_m=35.0e-6),
-        StackupLayer(name="Dielectric", index=2, kind="dielectric", thickness_m=1.5e-3, material="FR4"),
+        StackupLayer(
+            name="Dielectric", index=2, kind="dielectric", thickness_m=1.5e-3, material="FR4"
+        ),
         StackupLayer(name="Bottom Layer", index=3, kind="copper", thickness_m=35.0e-6),
     ]
     outline = BoardOutline(
@@ -1275,9 +1275,15 @@ def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
         ],
     )
     hotspots = [
-        ThermalHotspot(layer="Top Layer", x_mm=14.05, y_mm=1.2, temp_c=88.0, temp_rise_c=63.0, net="+3V3"),
-        ThermalHotspot(layer="Top Layer", x_mm=13.0, y_mm=1.0, temp_c=82.0, temp_rise_c=57.0, net="+3V3"),
-        ThermalHotspot(layer="Top Layer", x_mm=15.0, y_mm=1.0, temp_c=79.0, temp_rise_c=54.0, net="+3V3"),
+        ThermalHotspot(
+            layer="Top Layer", x_mm=14.05, y_mm=1.2, temp_c=88.0, temp_rise_c=63.0, net="+3V3"
+        ),
+        ThermalHotspot(
+            layer="Top Layer", x_mm=13.0, y_mm=1.0, temp_c=82.0, temp_rise_c=57.0, net="+3V3"
+        ),
+        ThermalHotspot(
+            layer="Top Layer", x_mm=15.0, y_mm=1.0, temp_c=79.0, temp_rise_c=54.0, net="+3V3"
+        ),
     ]
     res_blocked = generate_additive_patches(board_blocked, thermal_hotspots=hotspots)
     assert res_blocked.patches == []
@@ -1339,9 +1345,13 @@ def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
     res_open = generate_additive_patches(
         board_open,
         thermal_hotspots=[
-            ThermalHotspot(layer="Top Layer", x_mm=14.05, y_mm=2.5, temp_c=88.0, temp_rise_c=63.0, net="+3V3"),
+            ThermalHotspot(
+                layer="Top Layer", x_mm=14.05, y_mm=2.5, temp_c=88.0, temp_rise_c=63.0, net="+3V3"
+            ),
             # Far from +3V3 copper (in bare FR4): must NOT produce a floating orphan via
-            ThermalHotspot(layer="Top Layer", x_mm=8.0, y_mm=8.0, temp_c=70.0, temp_rise_c=45.0, net="+3V3"),
+            ThermalHotspot(
+                layer="Top Layer", x_mm=8.0, y_mm=8.0, temp_c=70.0, temp_rise_c=45.0, net="+3V3"
+            ),
         ],
     )
     assert len(res_open.patches) == 1

@@ -104,9 +104,7 @@ def _part(
         drill = rest[2] if len(rest) >= 3 else 0.0
         plated = rest[3] if len(rest) >= 4 else True
         functions[str(i)] = func
-        board.pads.append(
-            Pad(ref, str(i), net, layer, x, y, w, h, drill_mm=drill, plated=plated)
-        )
+        board.pads.append(Pad(ref, str(i), net, layer, x, y, w, h, drill_mm=drill, plated=plated))
     board.components.append(
         Component(
             ref,
@@ -142,9 +140,7 @@ def _fill(
     *voids: tuple[float, float, float, float],
     layer: str = TOP,
 ) -> None:
-    board.polygons.append(
-        CopperPolygon(net, layer, _box(*rect), tuple(_box(*v) for v in voids))
-    )
+    board.polygons.append(CopperPolygon(net, layer, _box(*rect), tuple(_box(*v) for v in voids)))
 
 
 def _run_and_validate(
@@ -544,21 +540,27 @@ def test_lay_component_edge_clearance_positive_negative_and_switches():
     assert hits[0]["evidence"]["component_ref"] == "U2"
 
     # Enabled via {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_COMPONENT_EDGE_CLEARANCE",
-            overrides={"LAY_COMPONENT_EDGE_CLEARANCE": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_COMPONENT_EDGE_CLEARANCE",
+                overrides={"LAY_COMPONENT_EDGE_CLEARANCE": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_component_edge(y=4.0),
-            "LAY_COMPONENT_EDGE_CLEARANCE",
-            overrides={"LAY_COMPONENT_EDGE_CLEARANCE": 5.0},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_component_edge(y=4.0),
+                "LAY_COMPONENT_EDGE_CLEARANCE",
+                overrides={"LAY_COMPONENT_EDGE_CLEARANCE": 5.0},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: compliant >= 3.00 mm (hull bottom = 3.8 mm)
     assert not _run_and_validate(
@@ -610,21 +612,27 @@ def test_lay_3w_crosstalk_spacing_positive_negative_and_switches():
     assert hits[0]["evidence"]["neighbor_net"] == "DATA0"
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_3W_CROSSTALK_SPACING",
-            overrides={"LAY_3W_CROSSTALK_SPACING": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_3W_CROSSTALK_SPACING",
+                overrides={"LAY_3W_CROSSTALK_SPACING": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_3w(edge_gap_mm=0.45, width=0.20),
-            "LAY_3W_CROSSTALK_SPACING",
-            overrides={"LAY_3W_CROSSTALK_SPACING": 3.0},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_3w(edge_gap_mm=0.45, width=0.20),
+                "LAY_3W_CROSSTALK_SPACING",
+                overrides={"LAY_3W_CROSSTALK_SPACING": 3.0},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: >= 2W edge gap (0.45 / 0.20 = 2.25W)
     assert not _run_and_validate(
@@ -679,21 +687,27 @@ def test_lay_20h_plane_pullback_positive_negative_and_switches():
     assert hits[0]["evidence"]["pullback_mm"] == pytest.approx(1.0, abs=0.01)
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_20H_PLANE_PULLBACK",
-            overrides={"LAY_20H_PLANE_PULLBACK": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_20H_PLANE_PULLBACK",
+                overrides={"LAY_20H_PLANE_PULLBACK": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_20h(pullback_mm=4.5, layers_4=True),
-            "LAY_20H_PLANE_PULLBACK",
-            overrides={"LAY_20H_PLANE_PULLBACK": 25.0},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_20h(pullback_mm=4.5, layers_4=True),
+                "LAY_20H_PLANE_PULLBACK",
+                overrides={"LAY_20H_PLANE_PULLBACK": 25.0},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: >= 20H (pullback = 4.5 mm -> 22.5H)
     assert not _run_and_validate(
@@ -741,21 +755,27 @@ def test_lay_hs_plane_split_crossing_positive_negative_and_switches():
     assert hits[0]["net"] == "SYS_CLK"
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_HS_PLANE_SPLIT_CROSSING",
-            overrides={"LAY_HS_PLANE_SPLIT_CROSSING": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_HS_PLANE_SPLIT_CROSSING",
+                overrides={"LAY_HS_PLANE_SPLIT_CROSSING": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_split_crossing(split_gap_mm=0.40),
-            "LAY_HS_PLANE_SPLIT_CROSSING",
-            overrides={"LAY_HS_PLANE_SPLIT_CROSSING": 0.20},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_split_crossing(split_gap_mm=0.40),
+                "LAY_HS_PLANE_SPLIT_CROSSING",
+                overrides={"LAY_HS_PLANE_SPLIT_CROSSING": 0.20},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: solid reference plane
     assert not _run_and_validate(
@@ -827,21 +847,27 @@ def test_lay_return_via_distance_positive_negative_and_switches():
     assert hits_missing[0]["measured"] > 2.54
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_RETURN_VIA_DISTANCE",
-            overrides={"LAY_RETURN_VIA_DISTANCE": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_RETURN_VIA_DISTANCE",
+                overrides={"LAY_RETURN_VIA_DISTANCE": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_return_via(gnd_via_dx=1.5),
-            "LAY_RETURN_VIA_DISTANCE",
-            overrides={"LAY_RETURN_VIA_DISTANCE": 1.0},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_return_via(gnd_via_dx=1.5),
+                "LAY_RETURN_VIA_DISTANCE",
+                overrides={"LAY_RETURN_VIA_DISTANCE": 1.0},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: nearby GND return via (1.0 mm <= 2.54 mm)
     assert not _run_and_validate(
@@ -888,9 +914,7 @@ def test_lay_hs_stub_length_positive_negative_and_switches():
     bad = _board_hs_stub(stub_len_mm=4.0)
     assert not _run_and_validate(bad, "LAY_HS_STUB_LENGTH")
 
-    hits = _run_and_validate(
-        bad, "LAY_HS_STUB_LENGTH", overrides={"LAY_HS_STUB_LENGTH": True}
-    )
+    hits = _run_and_validate(bad, "LAY_HS_STUB_LENGTH", overrides={"LAY_HS_STUB_LENGTH": True})
     assert len(hits) == 1
     assert hits[0]["measured"] == pytest.approx(4.0, abs=0.02)
     assert hits[0]["evidence"]["is_testpoint"] is False
@@ -906,21 +930,27 @@ def test_lay_hs_stub_length_positive_negative_and_switches():
     assert tp_hits[0]["evidence"]["is_testpoint"] is True
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_HS_STUB_LENGTH",
-            overrides={"LAY_HS_STUB_LENGTH": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_HS_STUB_LENGTH",
+                overrides={"LAY_HS_STUB_LENGTH": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_hs_stub(stub_len_mm=1.2),
-            "LAY_HS_STUB_LENGTH",
-            overrides={"LAY_HS_STUB_LENGTH": 1.0},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_hs_stub(stub_len_mm=1.2),
+                "LAY_HS_STUB_LENGTH",
+                overrides={"LAY_HS_STUB_LENGTH": 1.0},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: short stub (1.0 mm <= 2.00 mm) & branch terminated at a real IC pin
     assert not _run_and_validate(
@@ -960,30 +990,34 @@ def test_lay_diff_intra_skew_positive_negative_and_switches():
     bad = _board_diff_skew(skew_mm=0.80)
     assert not _run_and_validate(bad, "LAY_DIFF_INTRA_SKEW")
 
-    hits = _run_and_validate(
-        bad, "LAY_DIFF_INTRA_SKEW", overrides={"LAY_DIFF_INTRA_SKEW": True}
-    )
+    hits = _run_and_validate(bad, "LAY_DIFF_INTRA_SKEW", overrides={"LAY_DIFF_INTRA_SKEW": True})
     assert len(hits) == 1
     assert hits[0]["measured"] == pytest.approx(0.80, abs=1e-3)
     assert hits[0]["evidence"]["pos_net"] == "ETH_TX_P"
     assert hits[0]["evidence"]["neg_net"] == "ETH_TX_N"
 
     # {"enabled": True} and custom numeric override
-    assert len(
-        _run_and_validate(
-            bad,
-            "LAY_DIFF_INTRA_SKEW",
-            overrides={"LAY_DIFF_INTRA_SKEW": {"enabled": True}},
+    assert (
+        len(
+            _run_and_validate(
+                bad,
+                "LAY_DIFF_INTRA_SKEW",
+                overrides={"LAY_DIFF_INTRA_SKEW": {"enabled": True}},
+            )
         )
-    ) == 1
-    assert len(
-        _run_and_validate(
-            _board_diff_skew(skew_mm=0.10),
-            "LAY_DIFF_INTRA_SKEW",
-            overrides={"LAY_DIFF_INTRA_SKEW": 0.05},
-            check_default_limit=False,
+        == 1
+    )
+    assert (
+        len(
+            _run_and_validate(
+                _board_diff_skew(skew_mm=0.10),
+                "LAY_DIFF_INTRA_SKEW",
+                overrides={"LAY_DIFF_INTRA_SKEW": 0.05},
+                check_default_limit=False,
+            )
         )
-    ) == 1
+        == 1
+    )
 
     # Negative: matched pair (0.05 mm <= 0.13 mm)
     assert not _run_and_validate(

@@ -75,17 +75,17 @@ console.log(JSON.stringify({{
 }}));
 """
     result = _run_node(script)
-    assert 'eds-trend-line dir-improved' in result["matching"]["html"]
-    assert '工况不一致' in result["different"]["html"]
+    assert "eds-trend-line dir-improved" in result["matching"]["html"]
+    assert "工况不一致" in result["different"]["html"]
     for key in ("missing", "missingBoth"):
         html = result[key]["html"]
-        assert '缺少工况指纹' in html
-        assert '工况未记录' in html
-        assert 'eds-trend-line dir-improved' not in html
-        assert '不可比' in html
-        assert '工况未记录 · 趋势折线已断开' in result[key]["inspector"]
+        assert "缺少工况指纹" in html
+        assert "工况未记录" in html
+        assert "eds-trend-line dir-improved" not in html
+        assert "不可比" in html
+        assert "工况未记录 · 趋势折线已断开" in result[key]["inspector"]
         counts = re.search(r'<tr data-metric-key="components"[^>]*>(.*?)</tr>', html)
-        assert counts and '不可比' not in counts.group(1)
+        assert counts and "不可比" not in counts.group(1)
 
 
 def test_signoff_s0_banner_and_finding_metadata() -> None:
@@ -1213,10 +1213,10 @@ console.log(JSON.stringify({{
     assert "会阻止投板终审" not in list_html
     assert "不阻止投板终审" not in list_html
     assert "会阻止投板终审" not in finding_ins
-    assert '>严重</span>' in list_html
-    assert '>警告</span>' in list_html
-    assert '>通过</span>' in list_html
-    assert '>严重</div>' in finding_ins
+    assert ">严重</span>" in list_html
+    assert ">警告</span>" in list_html
+    assert ">通过</span>" in list_html
+    assert ">严重</div>" in finding_ins
 
     # 2) Keepout finding shows invading object, target region, nearby component, and locate buttons
     assert "GND 顶层铺铜 侵入 顶层禁止铺铜区（Y1 附近 · (15.0, 15.0) mm）" in list_html
@@ -1234,7 +1234,6 @@ console.log(JSON.stringify({{
     assert isinstance(call["item"]["zoom_box_mil"], list) and len(call["item"]["zoom_box_mil"]) == 4
     assert "GND 顶层铺铜" in call["opts"]["label"]
     assert "顶层禁止铺铜区" in call["opts"]["label"]
-
 
 
 def test_revision_actions_and_confirmation_in_browser():
@@ -2099,7 +2098,10 @@ console.log(JSON.stringify({{
     assert res["escPrevented"] is True
     assert res["escStopped"] is True
     assert res["activeAfterEsc"] is True
-    assert any(ev["type"] == "keydown" and ev["key"] == "Escape" and ev["forwarded"] for ev in res["canvasEvents"])
+    assert any(
+        ev["type"] == "keydown" and ev["key"] == "Escape" and ev["forwarded"]
+        for ev in res["canvasEvents"]
+    )
     assert res["inertAfterExpand"] is False
     assert res["keyListenersAfterExpand"] == 0
 
@@ -2377,7 +2379,3 @@ const api = ctx.edaEsbuildExportName;
     assert res["barMounted"] is False
     assert res["savedWs"] is False
     assert res["openCount"] == 1
-
-
-
-

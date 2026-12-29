@@ -549,9 +549,7 @@ async def test_macro_launch_dag_execution_and_recursive_denial(
         lines = journal_path.read_text(encoding="utf-8").splitlines()
         # Keep header + glance start/finish events from the completed journal.
         header_and_glance = [
-            ln
-            for ln in lines
-            if '"event":"plan_started"' in ln or '"step_id":"glance"' in ln
+            ln for ln in lines if '"event":"plan_started"' in ln or '"step_id":"glance"' in ln
         ]
         # Build a 2-step read-only journal interrupted mid-flight on step 2.
         ro_journal = tmp_path / "ro_interrupted.jsonl"

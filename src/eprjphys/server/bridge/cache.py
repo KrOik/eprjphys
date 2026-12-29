@@ -158,8 +158,9 @@ class CachedBoardEntry:
         key = project, hashlib.sha256(json.dumps(netlist, sort_keys=True).encode()).digest()
         with self._pins_lock:
             if not self._live_pins or self._live_pins[0] != key:
-                self._live_pins = key, extract_pinout_from_eda_netlist(
-                    netlist, project_name=project
+                self._live_pins = (
+                    key,
+                    extract_pinout_from_eda_netlist(netlist, project_name=project),
                 )
             return self._live_pins[1]
 
@@ -177,14 +178,20 @@ class CachedBoardEntry:
         if self._sealed_raw is None:
             source = Path(self.managed_board_path) if self.managed_board_path else b""
             return extract_project_pinout(
-                source, filename=self.filename, project_name=project,
-                include_pcb_parity=parity, board=self.board,
+                source,
+                filename=self.filename,
+                project_name=project,
+                include_pcb_parity=parity,
+                board=self.board,
             )
         with self._pins_lock:
             if self._pins is None or self._pins.project_name != project:
                 self._pins = extract_project_pinout(
-                    self.raw_bytes, filename=self.filename, project_name=project,
-                    include_pcb_parity=False, board=self.board,
+                    self.raw_bytes,
+                    filename=self.filename,
+                    project_name=project,
+                    include_pcb_parity=False,
+                    board=self.board,
                 )
                 self._parity_pins = None
             if not parity:
@@ -218,7 +225,11 @@ class CachedBoardEntry:
             return self._net_layer_profiles
 
     def get_discretization(
-        self, dx_mm: float, max_grid_cells: int = DEFAULT_POWER_GRID_CELLS, *, preset: str | None = None
+        self,
+        dx_mm: float,
+        max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
+        *,
+        preset: str | None = None,
     ) -> CachedDiscretization:
         """Look up by requested pitch and effective cap, never by pitch alone."""
         key = float(dx_mm), int(max_grid_cells)
@@ -417,8 +428,11 @@ class BoardCache:
     def workbench_entries(self):
         owner = vault_key_fingerprint()
         with self._lock:
-            return [entry for entry in reversed(self._entries.values())
-                    if entry.vault_fingerprint == owner and entry.last_inspect_payload]
+            return [
+                entry
+                for entry in reversed(self._entries.values())
+                if entry.vault_fingerprint == owner and entry.last_inspect_payload
+            ]
 
     def put(self, entry: CachedBoardEntry) -> None:
         with self._lock:

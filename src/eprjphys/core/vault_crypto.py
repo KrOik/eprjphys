@@ -178,8 +178,11 @@ def open_bytes(key: bytes, blob: bytes, *, aad: bytes = b"", context: bytes = b"
 @contextmanager
 def local_client_scope(*, enabled: bool = True):
     """Local CLI/stdio clients can reopen the loopback vault, never replace a scoped key."""
-    if (enabled and current_vault_key() is process_vault_key()
-            and default_local_vault_key_path().is_file()):
+    if (
+        enabled
+        and current_vault_key() is process_vault_key()
+        and default_local_vault_key_path().is_file()
+    ):
         with vault_key_scope(load_or_create_local_vault_key()):
             yield
     else:
@@ -198,8 +201,10 @@ def open_board_stream(path: Path, *, vault_key: bytes | None = None):
             yield stream
             return
         plain = open_bytes(
-            vault_key or current_vault_key(), stream.read(),
-            aad=path.name.encode(), context=b"managed-board",
+            vault_key or current_vault_key(),
+            stream.read(),
+            aad=path.name.encode(),
+            context=b"managed-board",
         )
     with BytesIO(plain) as decoded:
         yield decoded
@@ -213,9 +218,11 @@ def board_zip_source(path: Path):
         if stream.read(4) != MAGIC_EPV1:
             return path
         stream.seek(0)
-        return BytesIO(open_bytes(
-            current_vault_key(), stream.read(), aad=path.name.encode(), context=b"managed-board"
-        ))
+        return BytesIO(
+            open_bytes(
+                current_vault_key(), stream.read(), aad=path.name.encode(), context=b"managed-board"
+            )
+        )
 
 
 def blind_cache_id(vault_key: bytes, logical_key: str) -> str:

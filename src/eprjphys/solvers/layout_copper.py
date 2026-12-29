@@ -138,8 +138,7 @@ def physical_lands(board: BoardGeometry) -> list[Pad]:
 
 def layout_pads(board):
     return [
-        p for p in physical_lands(board)
-        if p.is_conductive and not is_unassigned_net_name(p.net)
+        p for p in physical_lands(board) if p.is_conductive and not is_unassigned_net_name(p.net)
     ]
 
 
@@ -479,16 +478,14 @@ class CopperAtlas:
                 self._raw_contacts[key].append(v)
 
         self._prebuilt_poly_wkb = _get_clean_board_polygons(board)
-        self._inputs=CopperInputs.current(board)
+        self._inputs = CopperInputs.current(board)
         self.fills = _LazyCopperMap(self._raw_fills, self._build_fills)
         self.lines = _LazyCopperMap(self._raw_lines, self._build_lines)
         self.contacts = _LazyCopperMap(self._raw_contacts, self._build_contacts)
         self.nets = {
             n
             for n, _ in (
-                self._raw_fills.keys()
-                | self._raw_lines.keys()
-                | self._raw_contacts.keys()
+                self._raw_fills.keys() | self._raw_lines.keys() | self._raw_contacts.keys()
             )
         }
         self._net_stats = {}
@@ -573,9 +570,11 @@ class CopperAtlas:
         wkb_map = self._prebuilt_poly_wkb
         if not wkb_map:
             if self._inputs:
+
                 def build(p):
-                    return _polygon(p.exterior_mm,p.holes_mm)
-                return [self._inputs.polygon(p,build) for p in polys]
+                    return _polygon(p.exterior_mm, p.holes_mm)
+
+                return [self._inputs.polygon(p, build) for p in polys]
             return [_polygon(p.exterior_mm, p.holes_mm) for p in polys]
         out = []
         for p in polys:
@@ -689,11 +688,7 @@ class CopperAtlas:
         if self.outline is not None:
             cb = self._outline_core_box
             in_safe = (
-                cb is not None
-                and bx0 >= cb[0]
-                and by0 >= cb[1]
-                and bx1 <= cb[2]
-                and by1 <= cb[3]
+                cb is not None and bx0 >= cb[0] and by0 >= cb[1] and bx1 <= cb[2] and by1 <= cb[3]
             ) or any(
                 bx0 >= sx0 and by0 >= sy0 and bx1 <= sx1 and by1 <= sy1
                 for sx0, sy0, sx1, sy1 in self._outline_safe_boxes
@@ -783,12 +778,8 @@ class CopperAtlas:
             uncov = self._uncovered_by_fill(fill_u, fill_bnd, t_centers, t_boxes)
             if uncov.any():
                 sub_ends = ends[uncov]
-                t_bufs = sh.buffer(
-                    sh.linestrings(sub_ends), radii[uncov], quad_segs=6
-                )
-                uncov2 = self._uncovered_by_fill(
-                    fill_u, fill_bnd, t_centers[uncov], t_bufs
-                )
+                t_bufs = sh.buffer(sh.linestrings(sub_ends), radii[uncov], quad_segs=6)
+                uncov2 = self._uncovered_by_fill(fill_u, fill_bnd, t_centers[uncov], t_bufs)
                 if uncov2.any():
                     extra.extend(t_bufs[uncov2])
         raw_pads = self._raw_pads.get(key, ())
@@ -832,9 +823,7 @@ class CopperAtlas:
                     cand_centers.append((float(px[idx_p]), float(py[idx_p])))
             if cand_pads:
                 if prewarmed_pads:
-                    p_geoms = np.asarray(
-                        [self._pad_shapes[id(p)] for p in cand_pads], dtype=object
-                    )
+                    p_geoms = np.asarray([self._pad_shapes[id(p)] for p in cand_pads], dtype=object)
                 else:
                     p_geoms = np.asarray([self._pad_geom(p) for p in cand_pads], dtype=object)
                 uncov_pg = self._uncovered_by_fill(
@@ -887,9 +876,7 @@ class CopperAtlas:
                     self._solids[key] = self.plane(net, layer)
                 else:
                     plane_geom = self.plane(net, layer)
-                    clipped_extra = [
-                        cg for g in extra if not (cg := self.clip(g)).is_empty
-                    ]
+                    clipped_extra = [cg for g in extra if not (cg := self.clip(g)).is_empty]
                     if not clipped_extra:
                         self._solids[key] = plane_geom
                     else:
@@ -898,9 +885,7 @@ class CopperAtlas:
                             for p in sh.get_parts(plane_geom)
                             if not p.is_empty and p.geom_type == "Polygon"
                         ]
-                        self._solids[key] = _fast_disjoint_union(
-                            [*fill_parts, *clipped_extra]
-                        )
+                        self._solids[key] = _fast_disjoint_union([*fill_parts, *clipped_extra])
         return self._solids[key]
 
     def plane(self, net, layer):
@@ -1120,10 +1105,7 @@ class CopperAtlas:
                     continue
                 for en in e_nodes:
                     if existing_nw.level[en] == s_lyr and existing_nw.island[en] is s_isl:
-                        if (
-                            len(s_isl.interiors) < 48
-                            and int(sh.get_num_coordinates(s_isl)) < 2500
-                        ):
+                        if len(s_isl.interiors) < 48 and int(sh.get_num_coordinates(s_isl)) < 2500:
                             sh.prepare(s_isl)
                             is_cov = bool(s_isl.covers(sh.LineString([(sx, sy), (ex, ey)])))
                         else:
@@ -1157,9 +1139,7 @@ class CopperAtlas:
             parts = self._los_cache.get(sid)
             if parts is None:
                 parts = tuple(
-                    g
-                    for g in sh.get_parts(solid_g)
-                    if g.geom_type == "Polygon" and not g.is_empty
+                    g for g in sh.get_parts(solid_g) if g.geom_type == "Polygon" and not g.is_empty
                 )
                 for pg in parts:
                     sh.prepare(pg)
@@ -1326,8 +1306,7 @@ class CopperAtlas:
             conn_t = [
                 t
                 for t in targets
-                if t.net == net
-                and any(nw._comp_id[gn] in s_comps for gn in nw.ports.get(t, ()))
+                if t.net == net and any(nw._comp_id[gn] in s_comps for gn in nw.ports.get(t, ()))
             ]
         else:
             comp_map = self._net_pad_components(net)
@@ -1367,11 +1346,7 @@ class CopperAtlas:
         if n_workers < 2:
             return
         sens_lyrs = set(self.layers) if sensitive_layers is None else set(sensitive_layers)
-        heavy_ref_nets = {
-            n
-            for n in route_set
-            if self._net_stats.get(n, (0, 0, 0))[0] >= 4000
-        }
+        heavy_ref_nets = {n for n in route_set if self._net_stats.get(n, (0, 0, 0))[0] >= 4000}
 
         # 1. Pre-populate _pad_shapes ONLY for non-poured prewarmed layers & shared THT/custom pads.
         for key, plist in self._raw_pads.items():
@@ -1411,9 +1386,7 @@ class CopperAtlas:
                     wanted_keys.add((n, lyr))
         for n in extra_set:
             for lyr in sens_lyrs:
-                if (n, lyr) in self._raw_fills or len(
-                    self._raw_lines.get((n, lyr), ())
-                ) >= 32:
+                if (n, lyr) in self._raw_fills or len(self._raw_lines.get((n, lyr), ())) >= 32:
                     wanted_keys.add((n, lyr))
 
         layer_keys = sorted(
@@ -1448,11 +1421,7 @@ class CopperAtlas:
                 solid_g = _EMPTY_GEOM if not all_p else self.clip(_fast_disjoint_union(all_p))
                 return key, built_f, fill_u, plane_g, solid_g
 
-            if (
-                plane_g.area < 2.0
-                and key[0] not in heavy_ref_nets
-                and key[0] not in extra_set
-            ):
+            if plane_g.area < 2.0 and key[0] not in heavy_ref_nets and key[0] not in extra_set:
                 return key, built_f, fill_u, plane_g, None
 
             extra = self._collect_extra_outside_fill(key, fill_u, prewarmed_pads=False)
@@ -1479,10 +1448,7 @@ class CopperAtlas:
             for lyr in sens_lyrs
             if (n, lyr) not in wanted_keys
             and (n, lyr) not in self._solids
-            and (
-                (n, lyr) in self._raw_lines
-                or (n, lyr) in self._raw_contacts
-            )
+            and ((n, lyr) in self._raw_lines or (n, lyr) in self._raw_contacts)
         ]
         if small_sens_keys:
             all_t_segs = []
@@ -1532,9 +1498,7 @@ class CopperAtlas:
                     g_list.extend(tb)
                 p_list = [self._pad_shapes[id(p)] for p in self._raw_pads.get(sk, ())]
                 v_list = (
-                    v_buf_all[v_slice[sk][0] : v_slice[sk][1]].tolist()
-                    if sk in v_slice
-                    else []
+                    v_buf_all[v_slice[sk][0] : v_slice[sk][1]].tolist() if sk in v_slice else []
                 )
                 c_list = [*p_list, *v_list]
                 if c_list:
@@ -1551,6 +1515,7 @@ class CopperAtlas:
 
         ex = self.get_pool()
         if ex is not None:
+
             def _store_layer_results(results):
                 for key, built_f, fill_u, plane_g, solid_g in results:
                     check_solver_cancelled()
@@ -1592,9 +1557,7 @@ class CopperAtlas:
 
             # Overlap heavy global `_Network(GND)` CDT triangulation (4 heavy layers)
             # with top-6 BGA power-rail networks on <=4 helper threads to avoid GIL contention.
-            gnd_executor = (
-                ThreadPoolExecutor(max_workers=len(global_nets)) if global_nets else None
-            )
+            gnd_executor = ThreadPoolExecutor(max_workers=len(global_nets)) if global_nets else None
             gnd_futs = (
                 [(n, gnd_executor.submit(_Network, self, n)) for n in global_nets]
                 if gnd_executor is not None
@@ -1607,8 +1570,7 @@ class CopperAtlas:
                 if sens_groups:
                     chunk_sz = max(16, math.ceil(len(sens_groups) / (n_workers * 2)))
                     sens_chunks = [
-                        sens_groups[k : k + chunk_sz]
-                        for k in range(0, len(sens_groups), chunk_sz)
+                        sens_groups[k : k + chunk_sz] for k in range(0, len(sens_groups), chunk_sz)
                     ]
                     for chunk_res in ex.map(
                         lambda chunk: [
@@ -1752,10 +1714,7 @@ class CopperAtlas:
                 and self._net_stats.get(n, (0, 0, 0))[0] < 4000
             },
             key=lambda n: (
-                -(
-                    self._net_stats.get(n, (0, 0, 0))[1]
-                    + 4 * self._net_stats.get(n, (0, 0, 0))[0]
-                ),
+                -(self._net_stats.get(n, (0, 0, 0))[1] + 4 * self._net_stats.get(n, (0, 0, 0))[0]),
                 n,
             ),
         )
@@ -1818,9 +1777,7 @@ class CopperAtlas:
             return r.length if r is not None else None
         if net not in self._routes:
             sx, sy = xy(start)
-            ordered = sorted(
-                valid_targets, key=lambda t: math.hypot(t.x_mm - sx, t.y_mm - sy)
-            )
+            ordered = sorted(valid_targets, key=lambda t: math.hypot(t.x_mm - sx, t.y_mm - sy))
             max_min_d = 48.0 if self._net_stats.get(net, (0, 0, 0))[0] >= 4000 else 26.0
             if math.hypot(ordered[0].x_mm - sx, ordered[0].y_mm - sy) <= max_min_d:
                 best_l = math.inf
@@ -2008,9 +1965,7 @@ def _fast_poly_covers_coords_entry(entry, p0: np.ndarray, p1: np.ndarray) -> np.
                 dead_local[si[ti_idx[proper]]] = True
             graze = (~proper) & (u_v >= -1.0e-6) & (u_v <= 1.0 + 1.0e-6)
             if graze.any():
-                for s_loc, tv in zip(
-                    si[ti_idx[graze]].tolist(), t_v[graze].tolist(), strict=True
-                ):
+                for s_loc, tv in zip(si[ti_idx[graze]].tolist(), t_v[graze].tolist(), strict=True):
                     if not dead_local[s_loc]:
                         splits_by_s[s_loc].append(tv)
 
@@ -2027,9 +1982,7 @@ def _fast_poly_covers_coords_entry(entry, p0: np.ndarray, p1: np.ndarray) -> np.
                 (ev[ei[c_idx], 0] - ax[c_idx]) * dx1[c_idx]
                 + (ev[ei[c_idx], 1] - ay[c_idx]) * dy1[c_idx]
             ) * inv_l1
-            for s_loc, t1_v, t2_v in zip(
-                si[c_idx].tolist(), tc.tolist(), te.tolist(), strict=True
-            ):
+            for s_loc, t1_v, t2_v in zip(si[c_idx].tolist(), tc.tolist(), te.tolist(), strict=True):
                 if not dead_local[s_loc]:
                     if 1.0e-7 < t1_v < 1.0 - 1.0e-7:
                         splits_by_s[s_loc].append(t1_v)
@@ -2362,9 +2315,7 @@ class _Network:
         if roi_bounds is not None:
             x0, y0, x1, y1 = roi_bounds
             raw_roi_spans = [
-                (v, span)
-                for v, span in raw_spans
-                if x0 <= v.x_mm <= x1 and y0 <= v.y_mm <= y1
+                (v, span) for v, span in raw_spans if x0 <= v.x_mm <= x1 and y0 <= v.y_mm <= y1
             ]
             active_layers = list(atlas.layers)
             if len(atlas.layers) >= 5 and raw_roi_spans:
@@ -2405,9 +2356,7 @@ class _Network:
                             if mid_lyr in via_ep_roi:
                                 continue
                             if any(
-                                not p.drill_mm
-                                and x0 <= p.x_mm <= x1
-                                and y0 <= p.y_mm <= y1
+                                not p.drill_mm and x0 <= p.x_mm <= x1 and y0 <= p.y_mm <= y1
                                 for p in atlas.pads.get((net, mid_lyr), ())
                             ):
                                 continue
@@ -2427,15 +2376,10 @@ class _Network:
                             ):
                                 pruned_roi.add(mid_lyr)
                         if pruned_roi:
-                            active_layers = [
-                                lyr for lyr in atlas.layers if lyr not in pruned_roi
-                            ]
+                            active_layers = [lyr for lyr in atlas.layers if lyr not in pruned_roi]
             if len(active_layers) < len(atlas.layers):
                 active_set = set(active_layers)
-                spans = [
-                    (v, [lyr for lyr in sp if lyr in active_set])
-                    for v, sp in raw_roi_spans
-                ]
+                spans = [(v, [lyr for lyr in sp if lyr in active_set]) for v, sp in raw_roi_spans]
             else:
                 spans = raw_roi_spans
         else:
@@ -2458,6 +2402,7 @@ class _Network:
                             and n_anc_global >= 4000
                             and ref_top_solid.area >= 800.0
                         ):
+
                             def _seal_pinholes(g_src):
                                 out_p = []
                                 for pt_g in sh.get_parts(g_src):
@@ -2549,9 +2494,7 @@ class _Network:
                             active_layers = [lyr for lyr in atlas.layers if lyr not in pruned]
             if len(active_layers) < len(atlas.layers):
                 active_set = set(active_layers)
-                spans = [
-                    (v, [lyr for lyr in sp if lyr in active_set]) for v, sp in raw_spans
-                ]
+                spans = [(v, [lyr for lyr in sp if lyr in active_set]) for v, sp in raw_spans]
             else:
                 spans = raw_spans
         for v, span in spans:
@@ -2585,6 +2528,7 @@ class _Network:
                     anchors_l = sorted({xy(p) for p in (*pads_l, *barrels[layer])})
                     heavy_jobs.append((layer, sg, anchors_l))
             if len(heavy_jobs) >= 2:
+
                 def _build_heavy_layer(job):
                     lyr_h, sg_h, anc_h = job
                     pts_h = sh.points(anc_h)
@@ -2602,9 +2546,7 @@ class _Network:
                         cbp = defaultdict(list)
                         for a_i, p_i in zip(ah.tolist(), ph.tolist(), strict=True):
                             cbp[p_i].append(a_i)
-                        p_iter = (
-                            (pieces_h[p_i], sorted(cbp[p_i])) for p_i in sorted(cbp)
-                        )
+                        p_iter = ((pieces_h[p_i], sorted(cbp[p_i])) for p_i in sorted(cbp))
                     else:
                         all_i = list(range(len(anc_h)))
                         p_iter = ((pc, all_i) for pc in pieces_h)
@@ -2623,9 +2565,7 @@ class _Network:
                             continue
                         poly_h = _orient_ccw_prepared(pc)
                         coords_h, is_sparse_h, blks_h = _compute_island_blocks(poly_h, att_h)
-                        out_islands.append(
-                            ("mesh", poly_h, att_h, (coords_h, is_sparse_h), blks_h)
-                        )
+                        out_islands.append(("mesh", poly_h, att_h, (coords_h, is_sparse_h), blks_h))
                     return lyr_h, anc_h, out_islands
 
                 with ThreadPoolExecutor(max_workers=min(len(heavy_jobs), 12)) as lex:
@@ -2814,9 +2754,7 @@ class _Network:
                                 g_k = (
                                     atlas._pad_geom(obj_k)
                                     if hasattr(obj_k, "width_mm")
-                                    else sh.Point(xy(obj_k)).buffer(
-                                        obj_k.pad_mm * 0.5, quad_segs=8
-                                    )
+                                    else sh.Point(xy(obj_k)).buffer(obj_k.pad_mm * 0.5, quad_segs=8)
                                 )
                                 shapes[idx_k] = g_k
                             return g_k
@@ -2911,9 +2849,7 @@ class _Network:
             layer_node_start = len(self.xyz)
             layer_block_start = len(self._edge_blocks)
             pieces = [
-                g
-                for g in sh.get_parts(solid_geom)
-                if g.geom_type == "Polygon" and g.area >= 1e-12
+                g for g in sh.get_parts(solid_geom) if g.geom_type == "Polygon" and g.area >= 1e-12
             ]
             nodes = {}
             if pieces:
@@ -2925,8 +2861,7 @@ class _Network:
                     for a_i, p_i in zip(a_hits.tolist(), p_hits.tolist(), strict=True):
                         cand_by_piece[p_i].append(a_i)
                     piece_iter = (
-                        (pieces[p_i], sorted(cand_by_piece[p_i]))
-                        for p_i in sorted(cand_by_piece)
+                        (pieces[p_i], sorted(cand_by_piece[p_i])) for p_i in sorted(cand_by_piece)
                     )
                 else:
                     all_ids = list(range(len(anchors)))
@@ -3005,11 +2940,7 @@ class _Network:
         use_eff_mid = roi_bounds is None and bool(prunable_mid_layers)
         for v, levels in spans:
             eff_levels = (
-                [
-                    lyr
-                    for lyr in levels
-                    if (v, lyr) in drilled or lyr not in prunable_mid_layers
-                ]
+                [lyr for lyr in levels if (v, lyr) in drilled or lyr not in prunable_mid_layers]
                 if use_eff_mid
                 else levels
             )
@@ -3108,12 +3039,7 @@ class _Network:
                 seen_islands.add(pid)
                 if not poly.is_empty:
                     bx0, by0, bx1, by1 = poly.bounds
-                    if (
-                        bx0 <= x0 + tol
-                        or by0 <= y0 + tol
-                        or bx1 >= x1 - tol
-                        or by1 >= y1 - tol
-                    ):
+                    if bx0 <= x0 + tol or by0 <= y0 + tol or bx1 >= x1 - tol or by1 >= y1 - tol:
                         return True
             if indptr is not None:
                 for idx in range(indptr[node], indptr[node + 1]):
@@ -3139,9 +3065,7 @@ class _Network:
             return {anchors[0]: start}
         pts_c, is_sparse, blocks = _compute_island_blocks(poly, anchors)
         n_c = len(pts_c)
-        self.xyz.extend(
-            zip(pts_c[:, 0].tolist(), pts_c[:, 1].tolist(), [z] * n_c, strict=True)
-        )
+        self.xyz.extend(zip(pts_c[:, 0].tolist(), pts_c[:, 1].tolist(), [z] * n_c, strict=True))
         self.level.extend([layer] * n_c)
         self.island.extend([poly] * n_c)
         if is_sparse:
@@ -3279,9 +3203,7 @@ class _Network:
         n_workers = min(8, os.cpu_count() or 4)
         if n_src >= 4 and n_real >= 4000 and n_workers >= 2:
             chunk_sz = math.ceil(n_src / n_workers)
-            chunks = [
-                source_indices[k : k + chunk_sz] for k in range(0, n_src, chunk_sz)
-            ]
+            chunks = [source_indices[k : k + chunk_sz] for k in range(0, n_src, chunk_sz)]
 
             def _run_dijkstra_chunk(sub_idx):
                 return cs_dijkstra(
@@ -3531,12 +3453,8 @@ class _Network:
                 d_row, p_row, is_unbounded, r_lim = self.roots[start]
                 g_dists = d_row[g_arr]
                 finite_mask = np.isfinite(g_dists)
-            if (
-                not is_unbounded
-                and (
-                    not finite_mask.any()
-                    or float(g_dists[finite_mask].min()) * 1.35 + 0.25 > r_lim
-                )
+            if not is_unbounded and (
+                not finite_mask.any() or float(g_dists[finite_mask].min()) * 1.35 + 0.25 > r_lim
             ):
                 self.prepare_sources([start])
                 d_row, p_row, is_unbounded, r_lim = self.roots[start]
@@ -3716,8 +3634,7 @@ class _Network:
                     wx = loc_hc[:, 0] - p0_xy[0]
                     wy = loc_hc[:, 1] - p0_xy[1]
                     tp = np.clip(
-                        (vx[:, None] * wx[None, :] + vy[:, None] * wy[None, :])
-                        / v_sq[:, None],
+                        (vx[:, None] * wx[None, :] + vy[:, None] * wy[None, :]) / v_sq[:, None],
                         0.0,
                         1.0,
                     )
@@ -3783,9 +3700,7 @@ class _Network:
     def _ordered_route(self, start, end, s_nodes, e_nodes):
         if self._csr is not None:
             comp = self._comp_id
-            if comp is not None and {comp[s] for s in s_nodes}.isdisjoint(
-                comp[e] for e in e_nodes
-            ):
+            if comp is not None and {comp[s] for s in s_nodes}.isdisjoint(comp[e] for e in e_nodes):
                 self.cache[start, end] = None
                 self.cache[end, start] = None
                 return None
@@ -3821,9 +3736,7 @@ class _Network:
                     self.prepare_sources([start], limit=need_lim)
                     d_row, p_row, is_unb2, r_lim2 = self.roots[start]
                     cands = [
-                        (float(d_row[k]), k)
-                        for k in e_nodes
-                        if math.isfinite(float(d_row[k]))
+                        (float(d_row[k]), k) for k in e_nodes if math.isfinite(float(d_row[k]))
                     ]
                     if cands:
                         best_d, best_n = min(cands)
@@ -3833,9 +3746,7 @@ class _Network:
                     self.prepare_sources([start])
                     d_row, p_row, _, _ = self.roots[start]
                     cands = [
-                        (float(d_row[k]), k)
-                        for k in e_nodes
-                        if math.isfinite(float(d_row[k]))
+                        (float(d_row[k]), k) for k in e_nodes if math.isfinite(float(d_row[k]))
                     ]
                     if not cands:
                         self.cache[start, end] = None

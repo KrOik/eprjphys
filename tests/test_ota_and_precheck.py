@@ -172,9 +172,7 @@ def test_build_info_compute_format_and_nogit(
     assert compute_build_stamp(None, repo_root=tmp_path, now_utc=fixed_utc) == BUILD_STAMP_FALLBACK
 
 
-def test_build_info_overrides_and_dict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_build_info_overrides_and_dict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(build_info, "DEFAULT_BUILD_STAMP", None)
     monkeypatch.setenv(BUILD_STAMP_ENV, "0.1.0+envabc1+202612081500")
     assert compute_build_stamp("0.1.0", repo_root=tmp_path) == "0.1.0+envabc1+202612081500"
@@ -257,8 +255,7 @@ def test_ota_store_publish_serve_tamper_and_rollback(tmp_path: Path) -> None:
 
     # Non-loopback client or Host header -> 403
     assert (
-        store.handle_http_request("GET", "/ota/manifest", client_host="192.168.1.20").status
-        == 403
+        store.handle_http_request("GET", "/ota/manifest", client_host="192.168.1.20").status == 403
     )
     assert (
         store.handle_http_request(

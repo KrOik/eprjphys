@@ -569,9 +569,7 @@ def test_ci_pipeline_semantic_diff_critical_ecn_gate(tmp_path: Path) -> None:
     base_pcb = tmp_path / "base.kicad_pcb"
     head_pcb = tmp_path / "head.kicad_pcb"
     base_pcb.write_text(_make_kicad_pcb_text(trace_width_mm=1.0), encoding="utf-8")
-    head_pcb.write_text(
-        _make_kicad_pcb_text(trace_width_mm=1.0, remove_u2=True), encoding="utf-8"
-    )
+    head_pcb.write_text(_make_kicad_pcb_text(trace_width_mm=1.0, remove_u2=True), encoding="utf-8")
 
     manifest = default_manifest(board_path="head.kicad_pcb")
     manifest.gates.max_critical_ecn = 0
@@ -628,9 +626,7 @@ def test_ci_pipeline_regression_gates_and_waivers(
                 "delta_drop_mv": 25.0,
             }
         ],
-        "summary_deltas": [
-            {"name": "return_path_crossings", "before": 1, "after": 3, "delta": 2}
-        ],
+        "summary_deltas": [{"name": "return_path_crossings", "before": 1, "after": 3, "delta": 2}],
     }
     monkeypatch.setattr(ci_runner, "run_board_diff", lambda *a, **kw: fake_diff)
 
@@ -770,17 +766,14 @@ def test_ci_pipeline_bom_netlist_duplicate_refdes_and_required_fields(
     assert res["metrics"]["duplicate_refdes_count"] == 1
     # Verify SARIF locations carry board coordinates for the findings
     sarif = json.loads(emit_sarif_210(res))
-    dup_results = [
-        r for r in sarif["runs"][0]["results"] if r["ruleId"] == "BOM_DUPLICATE_REFDES"
-    ]
+    dup_results = [r for r in sarif["runs"][0]["results"] if r["ruleId"] == "BOM_DUPLICATE_REFDES"]
     assert len(dup_results) == 1
     assert dup_results[0]["properties"]["refdes"] == "U1"
     assert dup_results[0]["properties"]["x_mm"] is not None
 
 
 def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
-    connected_mini: Path,
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    connected_mini: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import sys
     import types
@@ -825,11 +818,13 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
         return out
 
     fake_sem_mod.attach_physics_diff = _fake_attach  # type: ignore[attr-defined]
-    fake_sem_mod.to_ai_summary = lambda d, top_k=20: {  # type: ignore[attr-defined]
-        "summary": d["summary"],
-        "ecn_items": d["ecn_items"][:top_k],
-        "physics_attribution": d["physics_attribution"],
-    }
+    fake_sem_mod.to_ai_summary = (
+        lambda d, top_k=20: {  # type: ignore[attr-defined]
+            "summary": d["summary"],
+            "ecn_items": d["ecn_items"][:top_k],
+            "physics_attribution": d["physics_attribution"],
+        }
+    )
 
     fake_vis_mod = types.ModuleType("eprjphys.vcs.visual_diff")
     fake_vis_mod.render_visual_diff_html = (  # type: ignore[attr-defined]
@@ -953,7 +948,8 @@ def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
     )
     issue = GateFinding("PAD_NET", "error", "U1.1 mismatch", refdes=("U1",), nets=("VDD",))
     monkeypatch.setattr(
-        electrical_audit, "run_netcheck",
+        electrical_audit,
+        "run_netcheck",
         lambda *_: electrical_audit.ElectricalCheck("netcheck", [issue]),
     )
     monkeypatch.setattr(electrical_audit, "run_schematic_erc", lambda *_: pytest.fail("ERC ran"))
@@ -1070,8 +1066,11 @@ def test_ci_native_drc_3d_collision_reads_dict_out_path(
         ci_runner,
         "inspect_lceda_cli",
         lambda: LcedaCliStatus(
-            available=True, executable="lceda-pro", version_text="4.1.126",
-            meets_minimum=True, note="ready",
+            available=True,
+            executable="lceda-pro",
+            version_text="4.1.126",
+            meets_minimum=True,
+            note="ready",
         ),
     )
     monkeypatch.setattr(ci_runner, "LcedaCliAdapter", _FakeDrcAdapter)
@@ -1085,6 +1084,3 @@ def test_ci_native_drc_3d_collision_reads_dict_out_path(
     assert "degraded_checks" not in s5, f"3D check degraded unexpectedly: {s5}"
     assert "collision_3d_verdict" in s5["metrics"]
     assert native_drc_stage is not None
-
-
-

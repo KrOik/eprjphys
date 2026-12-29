@@ -143,14 +143,10 @@ def _best_loop(ctx, supply, ground, caps, *, exact=False):
     def bound(pair):
         a, b = pair
         return (
-            _pad_3d_lb(supply, s_xy, s_z, a)
-            + _pad_3d_lb(ground, g_xy, g_z, b)
-            + _pair_ab_lb(a, b)
+            _pad_3d_lb(supply, s_xy, s_z, a) + _pad_3d_lb(ground, g_xy, g_z, b) + _pair_ab_lb(a, b)
         )
 
-    route_fn = (
-        getattr(ctx.copper, "route_exact", ctx.copper.route) if exact else ctx.copper.route
-    )
+    route_fn = getattr(ctx.copper, "route_exact", ctx.copper.route) if exact else ctx.copper.route
     conn_fn = None if exact else getattr(ctx.copper, "is_pair_connected", None)
     if conn_fn is not None:
         caps = [
@@ -180,6 +176,7 @@ def _best_loop(ctx, supply, ground, caps, *, exact=False):
         if r_g is not None:
             dg_row, _, unb_g, lim_g = r_g
         if len(ordered_caps) >= 3 and (ds_row is not None or dg_row is not None):
+
             def _graph_est(pair):
                 a_p, b_p = pair
                 a_xy, b_xy = xy(a_p), xy(b_p)
@@ -241,11 +238,7 @@ def _best_loop(ctx, supply, ground, caps, *, exact=False):
         out = route_fn(supply, a)
         if not out:
             continue
-        if (
-            best_total is not None
-            and out.length + db_lb + ab_lb + pg_lb
-            > best_total + 1e-9
-        ):
+        if best_total is not None and out.length + db_lb + ab_lb + pg_lb > best_total + 1e-9:
             continue
         ret = route_fn(ground, b)
         if not ret:
@@ -311,8 +304,8 @@ def prepare_decoupling(ctx):
 
 def check_decoupling(ctx, *, tasks=None):
     if tasks is None:
-        tasks=prepare_decoupling(ctx)
-    audit=ctx.audit
+        tasks = prepare_decoupling(ctx)
+    audit = ctx.audit
     los_fn = getattr(ctx.copper, "_direct_los_route", None)
     pre_solids = getattr(ctx.copper, "_solids", None)
     pre_routes = getattr(ctx.copper, "_routes", None)
@@ -342,16 +335,12 @@ def check_decoupling(ctx, *, tasks=None):
             def _c_lb(pair_c, _pxy=pxy, _gxy=gxy, _pz=pz, _gz=gz, _zm=z_m):
                 ca, cb = pair_c
                 da = (
-                    math.hypot(
-                        _pxy[0] - ca.x_mm, _pxy[1] - ca.y_mm, _pz - _zm.get(ca.layer, _pz)
-                    )
+                    math.hypot(_pxy[0] - ca.x_mm, _pxy[1] - ca.y_mm, _pz - _zm.get(ca.layer, _pz))
                     if (_pz is not None and _zm and not ca.drill_mm)
                     else math.hypot(_pxy[0] - ca.x_mm, _pxy[1] - ca.y_mm)
                 )
                 db = (
-                    math.hypot(
-                        _gxy[0] - cb.x_mm, _gxy[1] - cb.y_mm, _gz - _zm.get(cb.layer, _gz)
-                    )
+                    math.hypot(_gxy[0] - cb.x_mm, _gxy[1] - cb.y_mm, _gz - _zm.get(cb.layer, _gz))
                     if (_gz is not None and _zm and not cb.drill_mm)
                     else math.hypot(_gxy[0] - cb.x_mm, _gxy[1] - cb.y_mm)
                 )
@@ -398,9 +387,7 @@ def check_decoupling(ctx, *, tasks=None):
                     best_los_tot = tot_k
                     best_los = (uk, ak, bk, out_k, ret_k)
             next_untested_lb = (
-                _c_lb(ordered_c[stopped_at]) + pg_lb0
-                if stopped_at < len(ordered_c)
-                else math.inf
+                _c_lb(ordered_c[stopped_at]) + pg_lb0 if stopped_at < len(ordered_c) else math.inf
             )
             cert_lb = min(min_non_los_lb, next_untested_lb)
             if best_los is not None and best_los_tot <= cert_lb + 1e-9:
@@ -555,12 +542,8 @@ def _return_to_connector(ctx, entry, chip, guard, best_cache=None):
     chip_grounds_by_net = {}
     for t in entry_grounds:
         if t.net not in guard_grounds_by_net:
-            guard_grounds_by_net[t.net] = list(
-                ctx.grounds_for(guard.ref, t.net, terminals=True)
-            )
-            chip_grounds_by_net[t.net] = list(
-                ctx.grounds_for(chip.ref, t.net, terminals=True)
-            )
+            guard_grounds_by_net[t.net] = list(ctx.grounds_for(guard.ref, t.net, terminals=True))
+            chip_grounds_by_net[t.net] = list(ctx.grounds_for(chip.ref, t.net, terminals=True))
 
     def _guard_lb(t):
         gps = guard_grounds_by_net.get(t.net, ())
@@ -688,6 +671,7 @@ def check_protection(ctx):
         )
     processed = set()
     return_best_cache = {}
+
     def _has_connector_reach(net_name, devices):
         if any(p.kind == "connector" and not _is_shunt(ctx, p) for p in devices):
             return True
@@ -886,9 +870,7 @@ def check_protection(ctx):
                     )
                 else:
                     ctx.audit.record("LAY_PROTECTION_STUB", stub, pad=tap, **details)
-                ret = _return_to_connector(
-                    ctx, source, chip, guard, best_cache=return_best_cache
-                )
+                ret = _return_to_connector(ctx, source, chip, guard, best_cache=return_best_cache)
                 if ret:
                     via_guard, via_chip, gnd_pin = ret
                     ctx.audit.record(

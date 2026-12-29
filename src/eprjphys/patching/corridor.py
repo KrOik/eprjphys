@@ -258,9 +258,7 @@ class Scene:
                     width = max(max(p.width_mm for p in r.pieces), r.source.width_mm)
                     route_metal = shp.union_all(
                         [
-                            LineString([p.start_mm, p.end_mm]).buffer(
-                                p.width_mm / 2, quad_segs=16
-                            )
+                            LineString([p.start_mm, p.end_mm]).buffer(p.width_mm / 2, quad_segs=16)
                             for p in r.pieces
                         ]
                     )

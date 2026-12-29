@@ -29,9 +29,7 @@ def _run_node(script: str) -> dict:
         check=False,
         timeout=30,
     )
-    assert proc.returncode == 0, (
-        f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    )
+    assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     return json.loads(proc.stdout.strip())
 
 
@@ -202,9 +200,11 @@ console.log(JSON.stringify({{
 
 def test_patches_and_all_tabs_internal_preview_and_explicit_eda_jump() -> None:
     """Click/dblclick preview internally without folding; explicit EDA jump updates first."""
-    _run_playwright(BROWSER_PROBE.replace(
-        "window.traceLog = [];", "traceWideningEnabled = () => true; window.traceLog = [];"
-    ))
+    _run_playwright(
+        BROWSER_PROBE.replace(
+            "window.traceLog = [];", "traceWideningEnabled = () => true; window.traceLog = [];"
+        )
+    )
 
 
 def test_release_hides_legacy_widening_in_both_editions() -> None:
@@ -212,7 +212,9 @@ def test_release_hides_legacy_widening_in_both_editions() -> None:
         "state.activeLayer = 'Top';",
         "filterAnalysisPatches(state.analysis); state.activeLayer = 'Top';",
     )
-    _run_playwright(probe + r"""
+    _run_playwright(
+        probe
+        + r"""
       assert.deepEqual(
         await page.evaluate(() => __test.state.analysis.patches.map(p => p.patch_id)),
         ['p_via_bot'],
@@ -227,7 +229,8 @@ def test_release_hides_legacy_widening_in_both_editions() -> None:
     }
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
-""")
+"""
+    )
 
 
 BROWSER_PROBE = r"""

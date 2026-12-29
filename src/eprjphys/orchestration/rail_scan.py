@@ -404,9 +404,14 @@ def scan_all_rails(
     if tracker is not None:
         tracker.emit_delta(
             "rails_init",
-            {"board_name": board.name, "nets": target_nets, "total_rails": total,
-             "skipped_envelopes": skipped_envelopes},
-            stage_id="rails_init", mark_stage_done=True,
+            {
+                "board_name": board.name,
+                "nets": target_nets,
+                "total_rails": total,
+                "skipped_envelopes": skipped_envelopes,
+            },
+            stage_id="rails_init",
+            mark_stage_done=True,
         )
         tracker.start_stage("rail_scan")
 
@@ -508,8 +513,11 @@ def run_board_diff(
     before_p = Path(before_board_path)
     after_p = Path(after_board_path)
     before_board = load_board_cached(before_p, force_refresh=force_refresh)
-    after_board = head_board if head_board is not None else load_board_cached(
-        after_p, force_refresh=force_refresh)
+    after_board = (
+        head_board
+        if head_board is not None
+        else load_board_cached(after_p, force_refresh=force_refresh)
+    )
     resolved_intent_path = Path(intent_path) if intent_path is not None else None
     _perf_budget = current_performance_budget()
     effective_max_rails: int | None = max_rails
@@ -526,23 +534,33 @@ def run_board_diff(
         max_rails=effective_max_rails,
     )
     # Preserve the common lattice required by the physical diff.
-    origins = {r.net: tuple(r.trial_conditions["grid_lower_mm"]) for r in before_scan.rails
-               if not coupled and r.trial_conditions.get("grid_lower_mm")}
+    origins = {
+        r.net: tuple(r.trial_conditions["grid_lower_mm"])
+        for r in before_scan.rails
+        if not coupled and r.trial_conditions.get("grid_lower_mm")
+    }
     if head_rails is not None and (
         (effective_max_rails is not None and len(head_rails.rails) > effective_max_rails)
-        or any(r.net in origins and tuple(r.trial_conditions.get("grid_lower_mm", ())) != origins[r.net]
-               for r in head_rails.rails)
+        or any(
+            r.net in origins
+            and tuple(r.trial_conditions.get("grid_lower_mm", ())) != origins[r.net]
+            for r in head_rails.rails
+        )
     ):
         head_rails = None
-    after_scan = head_rails if head_rails is not None else scan_all_rails(
-        after_board,
-        dc_grid_origins_mm=origins,
-        intent_path=resolved_intent_path,
-        dx_mm=dx_mm,
-        coupled=coupled,
-        ambient_temp_c=ambient_temp_c,
-        include_loop_gnd=include_loop_gnd,
-        max_rails=effective_max_rails,
+    after_scan = (
+        head_rails
+        if head_rails is not None
+        else scan_all_rails(
+            after_board,
+            dc_grid_origins_mm=origins,
+            intent_path=resolved_intent_path,
+            dx_mm=dx_mm,
+            coupled=coupled,
+            ambient_temp_c=ambient_temp_c,
+            include_loop_gnd=include_loop_gnd,
+            max_rails=effective_max_rails,
+        )
     )
 
     before_rp_crossings: int | None = None
@@ -558,8 +576,9 @@ def run_board_diff(
             scan_board_impedance(before_board, top_n=top_n).violations_count
         )
         after_imp_violations = int(
-            head_impedance if head_impedance is not None else
-            scan_board_impedance(after_board, top_n=top_n).violations_count
+            head_impedance
+            if head_impedance is not None
+            else scan_board_impedance(after_board, top_n=top_n).violations_count
         )
 
     from eprjphys.solvers.board_studies import study_metrics
@@ -588,7 +607,8 @@ def run_board_diff(
     summary = diff.to_compact_dict(top_n=top_n)
     summary.update(_revision_comparison(before_board, after_board))
     summary["evidence_summary"] = evidence_summary(
-        "actual_board_recheck", requested_dx_mm=dx_mm,
+        "actual_board_recheck",
+        requested_dx_mm=dx_mm,
         reasons=["unchanged_board_snapshot"] if not summary["board_changed"] else [],
     )
     if expected_prediction is not None:
@@ -602,12 +622,17 @@ def run_board_diff(
             summary["trial_conditions"] = before.trial_conditions
             summary["input_sources"] = before.input_sources
             summary["evidence_summary"] = evidence_summary(
-                "actual_board_recheck", sources=parameter_sources(before.input_sources),
-                requested_dx_mm=dx_mm, effective_dx_mm=before.trial_conditions.get("dx_mm"),
+                "actual_board_recheck",
+                sources=parameter_sources(before.input_sources),
+                requested_dx_mm=dx_mm,
+                effective_dx_mm=before.trial_conditions.get("dx_mm"),
                 reasons=["unchanged_board_snapshot"] if not summary["board_changed"] else [],
             )
         summary["prediction_vs_actual"] = prediction_vs_actual(
-            expected_prediction, summary, net=rail, actual_mv=row.delta_drop_mv if row else None,
+            expected_prediction,
+            summary,
+            net=rail,
+            actual_mv=row.delta_drop_mv if row else None,
             baseline_mv=row.before_drop_mv if row else None,
             conditions=before.trial_conditions if before else None,
             after_conditions=after.trial_conditions if after else None,

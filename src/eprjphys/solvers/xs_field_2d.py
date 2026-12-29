@@ -551,7 +551,9 @@ def _pcg_dielectric(k_diel_ff, rhs_diel, lu_air, u_air, tol):
             beta = np.where(rz > 1e-30, rz_new / np.maximum(rz, 1e-30), 0.0)
             p = z_p + p * beta[None, :]
             rz = rz_new
-    if not converged or np.any(np.linalg.norm(rhs_diel - k_diel_ff @ u_diel, axis=0) > tol * r_norm0):
+    if not converged or np.any(
+        np.linalg.norm(rhs_diel - k_diel_ff @ u_diel, axis=0) > tol * r_norm0
+    ):
         u_diel = spsolve(k_diel_ff.tocsc(), rhs_diel).reshape(*rhs_diel.shape)
     return u_diel
 
@@ -732,8 +734,12 @@ def _solve(xs, x, z, backend, need_fields=False):
         rhs = -(k @ phi)[free]
         block = k[free][:, free]
         if air:
-            lu = splu(block.tocsc(), permc_spec="MMD_AT_PLUS_A",
-                      diag_pivot_thresh=0.0, options={"SymmetricMode": True})
+            lu = splu(
+                block.tocsc(),
+                permc_spec="MMD_AT_PLUS_A",
+                diag_pivot_thresh=0.0,
+                options={"SymmetricMode": True},
+            )
             vacuum = lu.solve(rhs).reshape(-1, n)
             phi[free] = vacuum
         else:
@@ -841,8 +847,17 @@ def solve_cross_section(
 
 
 def via_fringe_half_f(
-    barrel_mm, pad_mm, aperture_mm, return_mm, er, length_mm, *, tip_er=1.0,
-    foil_mm=0.035, resolution=5, return_bulk=False,
+    barrel_mm,
+    pad_mm,
+    aperture_mm,
+    return_mm,
+    er,
+    length_mm,
+    *,
+    tip_er=1.0,
+    foil_mm=0.035,
+    resolution=5,
+    return_bulk=False,
 ):
     """Excess C on one side of a plane, using radii in mm and a coaxial return.
 
@@ -853,8 +868,11 @@ def via_fringe_half_f(
     """
     if not (
         0 < barrel_mm <= pad_mm < aperture_mm <= return_mm < math.inf
-        and 0 <= length_mm < math.inf and 0 < foil_mm < math.inf
-        and 1 <= er < math.inf and 1 <= tip_er < math.inf and resolution >= 1
+        and 0 <= length_mm < math.inf
+        and 0 < foil_mm < math.inf
+        and 1 <= er < math.inf
+        and 1 <= tip_er < math.inf
+        and resolution >= 1
     ):
         raise ValueError("Invalid axial fringe cell")
     gap = aperture_mm - pad_mm

@@ -47,8 +47,6 @@ def epcb2_units_to_mm(value_raw: float, unit_mil: float = EPCB2_UNIT_MIL) -> flo
     return float(value_raw) * unit_mil * MIL_TO_MM
 
 
-def epcb2_poured_units_to_mm(
-    value_raw: float, unit_mil: float = EPCB2_POURED_UNIT_MIL
-) -> float:
+def epcb2_poured_units_to_mm(value_raw: float, unit_mil: float = EPCB2_POURED_UNIT_MIL) -> float:
     """Convert cached POURED contour coordinates (default 10 mil) to millimeters."""
     return float(value_raw) * unit_mil * MIL_TO_MM

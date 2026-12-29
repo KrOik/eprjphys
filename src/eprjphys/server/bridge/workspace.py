@@ -67,9 +67,10 @@ def _managed_workspaces_root() -> Path:
 
 
 def _write_managed_file(target: Path, data: bytes) -> None:
-    _atomic_write_bytes(target, seal_bytes(
-        current_vault_key(), data, aad=target.name.encode(), context=b"managed-board"
-    ))
+    _atomic_write_bytes(
+        target,
+        seal_bytes(current_vault_key(), data, aad=target.name.encode(), context=b"managed-board"),
+    )
 
 
 def _export_demo_board_copy(raw_bytes: bytes) -> str | None:
@@ -124,13 +125,21 @@ def _has_managed_history(path: Path) -> bool:
     vcs = path / ".eprjphys"
     try:
         return (
-            any((vcs / name).exists() for name in (
-                "editor-restore.json", "transactions", "editor-sources", _DEFERRED_BASELINE_MARKER
-            ))
+            any(
+                (vcs / name).exists()
+                for name in (
+                    "editor-restore.json",
+                    "transactions",
+                    "editor-sources",
+                    _DEFERRED_BASELINE_MARKER,
+                )
+            )
             or any((vcs / "commits").iterdir())
             or any((vcs / "objects" / "sha256").iterdir())
-            or any((vcs / "refs" / kind).is_dir() and any((vcs / "refs" / kind).iterdir())
-                   for kind in ("heads", "tags"))
+            or any(
+                (vcs / "refs" / kind).is_dir() and any((vcs / "refs" / kind).iterdir())
+                for kind in ("heads", "tags")
+            )
             or (vcs / "ledger.jsonl").stat().st_size > 0
             or any(item != vcs for item in path.iterdir())
         )
@@ -238,8 +247,10 @@ def _sync_managed_workspace(
             tracked = history[0]["board_relpath"] if history else deferred.get("board_filename")
             if document_uuid and tracked:
                 # A document can be renamed in EDA. Its original relative path is also EPV1 AAD.
-                if (_sanitize_upload_filename(tracked) != tracked
-                        or Path(tracked).suffix.lower() != Path(safe_name).suffix.lower()):
+                if (
+                    _sanitize_upload_filename(tracked) != tracked
+                    or Path(tracked).suffix.lower() != Path(safe_name).suffix.lower()
+                ):
                     raise ValueError("Managed document format changed")
                 safe_name = tracked
             board_file = ws_dir / safe_name
@@ -263,13 +274,16 @@ def _sync_managed_workspace(
             existing = None
             if board_file.is_file():
                 existing = open_bytes(
-                    current_vault_key(), board_file.read_bytes(), aad=board_file.name.encode(),
+                    current_vault_key(),
+                    board_file.read_bytes(),
+                    aad=board_file.name.encode(),
                     context=b"managed-board",
                 )
             if deferred:
                 first_blob = deferred.get("editor_source_blob")
                 changed_source = (
-                    first_blob and editor_text
+                    first_blob
+                    and editor_text
                     and first_blob != hashlib.sha256(editor_text.encode()).hexdigest()
                 )
                 if existing != raw_bytes or changed_source:
@@ -282,16 +296,25 @@ def _sync_managed_workspace(
             # authenticated bytes when only timestamps/preview and session fields
             # changed, so a read cannot manufacture a dirty workspace or backup.
             keep_existing = restored
-            if (not restored and document_uuid and history and existing and existing != raw_bytes
-                    and hashlib.sha256(existing).hexdigest() == history[0]["source_sha256"]):
+            if (
+                not restored
+                and document_uuid
+                and history
+                and existing
+                and existing != raw_bytes
+                and hashlib.sha256(existing).hexdigest() == history[0]["source_sha256"]
+            ):
                 exported = _canonical_upload_digest(raw_bytes, vcs_document_uuid=document_uuid)
-                if (verified_reexport(repo, history[0], exported)
-                        or exported == _canonical_upload_digest(
-                            existing, vcs_document_uuid=document_uuid
-                        )):
+                if verified_reexport(
+                    repo, history[0], exported
+                ) or exported == _canonical_upload_digest(
+                    existing, vcs_document_uuid=document_uuid
+                ):
                     prior = repo.editor_blob(history[0]["source_sha256"], working=True)
-                    keep_existing = not prior or not editor_text or same_pcb_source(
-                        repo.get_blob(prior).decode(), editor_text
+                    keep_existing = (
+                        not prior
+                        or not editor_text
+                        or same_pcb_source(repo.get_blob(prior).decode(), editor_text)
                     )
             stored_bytes = existing if keep_existing else raw_bytes
             if existing != stored_bytes:
@@ -299,7 +322,9 @@ def _sync_managed_workspace(
             source_blob = None
             if editor_text:
                 source_blob = capture_source(
-                    repo, board_file, editor_text,
+                    repo,
+                    board_file,
+                    editor_text,
                     canonical_digest=_canonical_upload_digest(raw_bytes),
                 )
             os.utime(ws_dir, None)
@@ -310,10 +335,13 @@ def _sync_managed_workspace(
             intent_path = str(intent_file) if intent_file.is_file() else None
             if not history:
                 if defer_baseline_commit:
-                    _atomic_write_json(marker_file, {
-                        "board_filename": safe_name,
-                        "editor_source_blob": source_blob or deferred.get("editor_source_blob"),
-                    })
+                    _atomic_write_json(
+                        marker_file,
+                        {
+                            "board_filename": safe_name,
+                            "editor_source_blob": source_blob or deferred.get("editor_source_blob"),
+                        },
+                    )
                 else:
                     with contextlib.suppress(OSError):
                         marker_file.unlink(missing_ok=True)
@@ -354,9 +382,12 @@ def _sync_managed_workspace(
             if isinstance(exc, VaultDecryptionError) and history:
                 # A damaged working copy must not hide independently authenticated commits.
                 recovery["history_workspace"] = {
-                    "repo_root": str(ws_dir), "board_path": str(board_file),
-                    "project_key": project_key, "project_name": display_name,
-                    "managed": True, "history_only": True,
+                    "repo_root": str(ws_dir),
+                    "board_path": str(board_file),
+                    "project_key": project_key,
+                    "project_name": display_name,
+                    "managed": True,
+                    "history_only": True,
                 }
             return {
                 **recovery,
@@ -368,11 +399,20 @@ def _sync_managed_workspace(
                     else "自动准备版本库失败，请检查托管目录的写入权限。"
                 ),
                 "workspace_error_detail": str(exc),
-                **({"pending_workspace": {
-                    "repo_root": str(ws_dir), "board_path": str(board_file),
-                    "project_key": project_key, "project_name": display_name, "managed": True,
-                }} if "EDITOR_SYNC_PENDING" in str(exc)
-                    and (read_fence(repo) or {}).get("board") == safe_name else {}),
+                **(
+                    {
+                        "pending_workspace": {
+                            "repo_root": str(ws_dir),
+                            "board_path": str(board_file),
+                            "project_key": project_key,
+                            "project_name": display_name,
+                            "managed": True,
+                        }
+                    }
+                    if "EDITOR_SYNC_PENDING" in str(exc)
+                    and (read_fence(repo) or {}).get("board") == safe_name
+                    else {}
+                ),
             }
 
 
@@ -410,8 +450,12 @@ def _ensure_managed_baseline(
             candidate = (ws_dir / board_filename) if board_filename else None
             if candidate is None or not candidate.is_file():
                 candidate = Path(board_path) if board_path else None
-            if (not candidate or candidate.is_symlink() or not candidate.is_file()
-                    or candidate.resolve().parent != ws_dir):
+            if (
+                not candidate
+                or candidate.is_symlink()
+                or not candidate.is_file()
+                or candidate.resolve().parent != ws_dir
+            ):
                 return
             owner = _default_owner_identity()
             repo.commit(

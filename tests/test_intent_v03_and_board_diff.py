@@ -122,7 +122,18 @@ def test_caps_on_any_ground_and_mechanical_pads_excluded_from_loads() -> None:
             "AGND": ["C17"],
             "PGND": ["C18"],
             "1V1": [
-                "L2", "U7", "R10", "C17", "C18", "C19", "C46", "PAD", "TP1", "MH1", "FID1", "H1",
+                "L2",
+                "U7",
+                "R10",
+                "C17",
+                "C18",
+                "C19",
+                "C46",
+                "PAD",
+                "TP1",
+                "MH1",
+                "FID1",
+                "H1",
             ],
         }
     )
@@ -150,9 +161,7 @@ def test_active_load_retained_when_passives_filtered() -> None:
 
 
 def test_fallback_note_when_only_caps_and_pads_remain() -> None:
-    intent = draft_power_intent_from_netlist(
-        {"GND": ["U1"], "1V1": ["U1", "C17", "C19", "TP1"]}
-    )
+    intent = draft_power_intent_from_netlist({"GND": ["U1"], "1V1": ["U1", "C17", "C19", "TP1"]})
     rail = intent.get_rail("1V1")
     assert rail is not None
     assert rail.source_refs == ["U1"]
@@ -163,9 +172,7 @@ def test_fallback_note_when_only_caps_and_pads_remain() -> None:
 
 
 def test_netlist_draft_keeps_devices_empty(tmp_path: Path) -> None:
-    intent = draft_power_intent_from_netlist(
-        {"GND": ["U1", "C1"], "VBUS_IN": ["USB1", "U1", "C1"]}
-    )
+    intent = draft_power_intent_from_netlist({"GND": ["U1", "C1"], "VBUS_IN": ["USB1", "U1", "C1"]})
     assert intent.devices == []
     out = tmp_path / "power-intent.yaml"
     dump_power_intent(intent, out)
@@ -326,9 +333,7 @@ def test_diff_added_removed_rails() -> None:
 
 def test_return_path_and_impedance_regressions() -> None:
     same = _scan("A", _rail("3V3", 10.0))
-    diff_rp = compute_board_diff(
-        same, same, before_return_crossings=1, after_return_crossings=3
-    )
+    diff_rp = compute_board_diff(same, same, before_return_crossings=1, after_return_crossings=3)
     assert diff_rp.verdict == "regressed"
     assert any("return-path crossings increased 1 -> 3" in r for r in diff_rp.regression_reasons)
 
@@ -457,4 +462,3 @@ def test_out_of_range_explicit_voltage_does_not_fall_back_to_named_rail(
     net: str, expected: float | None
 ) -> None:
     assert _guess_voltage_from_net_name(net) == expected
-

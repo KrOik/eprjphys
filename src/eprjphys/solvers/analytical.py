@@ -119,9 +119,7 @@ def two_resistor_junction_analytical(
     if not math.isfinite(power_w) or power_w < 0.0:
         raise ValueError(f"power_w must be finite and non-negative, got {power_w!r}.")
     if not math.isfinite(theta_jb_c_per_w) or theta_jb_c_per_w <= 0.0:
-        raise ValueError(
-            f"theta_jb_c_per_w must be finite and positive, got {theta_jb_c_per_w!r}."
-        )
+        raise ValueError(f"theta_jb_c_per_w must be finite and positive, got {theta_jb_c_per_w!r}.")
     if not math.isfinite(theta_jc_c_per_w) or theta_jc_c_per_w < 0.0:
         raise ValueError(
             f"theta_jc_c_per_w must be finite and non-negative, got {theta_jc_c_per_w!r}."
@@ -140,9 +138,7 @@ def two_resistor_junction_analytical(
     r_board_branch = theta_jb_c_per_w + r_board_to_amb_c_per_w
     r_top_branch = theta_jc_c_per_w + r_top_to_amb_c_per_w
     if r_top_branch <= 0.0:
-        raise ValueError(
-            "theta_jc_c_per_w + r_top_to_amb_c_per_w must be positive."
-        )
+        raise ValueError("theta_jc_c_per_w + r_top_to_amb_c_per_w must be positive.")
 
     g_board = 0.0 if math.isinf(r_board_branch) else 1.0 / r_board_branch
     g_top = 0.0 if math.isinf(r_top_branch) else 1.0 / r_top_branch

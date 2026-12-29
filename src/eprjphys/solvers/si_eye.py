@@ -222,9 +222,9 @@ def _summarize(best, profile, radius, tail):
         for shift in np.unique(row[row > 0]):
             indices = np.flatnonzero(row == shift)
             stop = int(hi[indices].max()) + 1
-            pmf[indices, shift:stop + shift] += pmf[indices, :stop]
+            pmf[indices, shift : stop + shift] += pmf[indices, :stop]
             hi[indices] += shift
-            pmf[indices, :stop + shift] *= 0.5
+            pmf[indices, : stop + shift] *= 0.5
     q = (np.cumsum(pmf, axis=1) < tail).sum(axis=1)
     statistical[window] = cursor[window] - totals + 2 * q * steps
     error = float(2 * np.maximum(0, totals - hi * steps).max())

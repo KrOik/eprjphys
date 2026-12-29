@@ -92,9 +92,12 @@ def _compare_nets(
     sch_pages = list(getattr(schematic, "pages", ()) or ())
     stage.metrics["electrical_netcheck_errors"] = errors
     for key in (
-        "auto_rename_net_count", "auto_rename_pin_count",
-        "explicit_alias_count", "pcb_alias_count",
-        "superseded_pad_net_count", "non_pin_count",
+        "auto_rename_net_count",
+        "auto_rename_pin_count",
+        "explicit_alias_count",
+        "pcb_alias_count",
+        "superseded_pad_net_count",
+        "non_pin_count",
     ):
         if result.stats.get(key):
             stage.metrics[key] = result.stats[key]

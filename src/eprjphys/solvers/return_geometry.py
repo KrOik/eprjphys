@@ -362,9 +362,8 @@ class _FastCopperScene(CopperScene):
             # Sort heaviest-first so multi-thousand-hole reference planes run concurrently.
             order_u = sorted(
                 range(len(unique_polys)),
-                key=lambda idx_u: -(
-                    len(unique_polys[idx_u].exterior_mm)
-                    + 8 * len(unique_polys[idx_u].holes_mm)
+                key=lambda idx_u: (
+                    -(len(unique_polys[idx_u].exterior_mm) + 8 * len(unique_polys[idx_u].holes_mm))
                 ),
             )
             built_ordered = list(
@@ -405,9 +404,7 @@ class _FastCopperScene(CopperScene):
                 rg = Polygon(p.exterior_mm, getattr(p, "holes_mm", ()))
                 regions[p.net, p.layer].append((p.order, rg if rg.is_valid else rg.buffer(0)))
 
-        self.fill = {
-            k: (g[0] if len(g) == 1 else shapely.union_all(g)) for k, g in groups.items()
-        }
+        self.fill = {k: (g[0] if len(g) == 1 else shapely.union_all(g)) for k, g in groups.items()}
         self.outline = None
         self.warnings = []
         if board.outline:
@@ -553,12 +550,9 @@ class _FastCopperScene(CopperScene):
                             buf_t = LineString([tr_o.start_mm, tr_o.end_mm]).buffer(
                                 tr_o.width_mm * 0.5
                             )
-                            if (
-                                buf_t.distance(
-                                    Point(float(sub_v_xy[v_sub, 0]), float(sub_v_xy[v_sub, 1]))
-                                )
-                                <= float(sub_v_r[v_sub])
-                            ):
+                            if buf_t.distance(
+                                Point(float(sub_v_xy[v_sub, 0]), float(sub_v_xy[v_sub, 1]))
+                            ) <= float(sub_v_r[v_sub]):
                                 hit[real_v] = True
 
             rem = np.flatnonzero(~hit)
@@ -586,9 +580,7 @@ class _FastCopperScene(CopperScene):
 
             rem = np.flatnonzero(~hit)
             if len(rem) and fill_g is not None and not fill_g.is_empty:
-                rem_circles = shapely.buffer(
-                    shapely.points(v_xy[rem]), v_r[rem], quad_segs=16
-                )
+                rem_circles = shapely.buffer(shapely.points(v_xy[rem]), v_r[rem], quad_segs=16)
                 graze_f = np.asarray(shapely.intersects(fill_g, rem_circles), dtype=bool)
                 if graze_f.any():
                     hit[rem[graze_f]] = True
@@ -600,9 +592,7 @@ class _FastCopperScene(CopperScene):
         for h_lyrs in hit_layers:
             if len(h_lyrs) > 1:
                 h_lyrs.sort(key=layer_to_idx.__getitem__)
-        self.connected = {
-            v: tuple(hit_layers[idx_h]) for idx_h, v in enumerate(self.holes)
-        }
+        self.connected = {v: tuple(hit_layers[idx_h]) for idx_h, v in enumerate(self.holes)}
 
         nets = set(board.nets) | {n for n, _ in groups} | {v.net for v in self.holes}
         self.grounds = (
@@ -924,9 +914,7 @@ class _TraceClearance:
 
 _RETURN_GEOMETRY_CACHE_LOCK = threading.RLock()
 
-_OBSTACLE_INDEX_CACHE: list[
-    tuple[tuple[Any, ...], BoardGeometry, _ForeignObstacleIndex]
-] = []
+_OBSTACLE_INDEX_CACHE: list[tuple[tuple[Any, ...], BoardGeometry, _ForeignObstacleIndex]] = []
 
 
 _RECENT_VIA_AUDITS: list[tuple[tuple[Any, ...], BoardGeometry, Any]] = []
@@ -1500,9 +1488,7 @@ def _indexed_trace_gaps(
                         continue
                     ext_xy = shapely.get_coordinates(part.exterior)
                     if len(ext_xy) >= 2:
-                        ext_segs = shapely.linestrings(
-                            np.stack((ext_xy[:-1], ext_xy[1:]), axis=1)
-                        )
+                        ext_segs = shapely.linestrings(np.stack((ext_xy[:-1], ext_xy[1:]), axis=1))
                         bnd_items.extend(ext_segs.tolist())
                     ih_list = list(part.interiors)
                     if ih_list:
@@ -1629,9 +1615,10 @@ def _indexed_trace_gaps(
         elif gap is None:
             yield float(length), []
         else:
-            yield float(length), [
-                seg for seg in _extract_lines(gap) if float(seg.length) >= min_gap_mm
-            ]
+            yield (
+                float(length),
+                [seg for seg in _extract_lines(gap) if float(seg.length) >= min_gap_mm],
+            )
 
 
 def scan_return_geometry(
@@ -1680,11 +1667,7 @@ def scan_return_geometry(
         return BoardReturnPathReport(board.name, target_nets, reference_layer_map=adj_map)
 
     need_via_audit = transition_metric == "geodesic"
-    fast_scene = (
-        _FastCopperScene(board)
-        if (need_via_audit or len(board.polygons) >= 6)
-        else None
-    )
+    fast_scene = _FastCopperScene(board) if (need_via_audit or len(board.polygons) >= 6) else None
     shared_poly_cache = fast_scene._repaired_poly_by_id if fast_scene is not None else None
 
     # Pre-collect reference copper polygons per copper layer without full-board `unary_union`.
@@ -1707,7 +1690,6 @@ def scan_return_geometry(
         ref_net_by_layer[layer.name] = dom_net
 
     if True:
-
         # Pre-build adjacent reference lists and stitching metadata ONCE per
         # signal layer without expensive full-board `unary_union` across perforated planes.
         refs_by_sig: dict[str, tuple[BaseGeometry, ...]] = {}
@@ -1724,9 +1706,7 @@ def scan_return_geometry(
                 )
                 for rl in adj_layers
             ]
-            non_empty_geoms = [
-                g for _, gl, _ in available_refs for g in gl if not g.is_empty
-            ]
+            non_empty_geoms = [g for _, gl, _ in available_refs for g in gl if not g.is_empty]
             missing = [rl for rl, gl, _ in available_refs if not gl]
             if not non_empty_geoms or (require_all_stripline_refs and missing):
                 sig_refs: tuple[BaseGeometry, ...] = ()
@@ -1745,9 +1725,7 @@ def scan_return_geometry(
                     sig_refs = (combined,)
             refs_by_sig[layer.name] = sig_refs
 
-            primary_ref_layer = next(
-                (rl for rl, gl, _ in available_refs if gl), adj_layers[0]
-            )
+            primary_ref_layer = next((rl for rl, gl, _ in available_refs if gl), adj_layers[0])
             stitching_net = ref_net_by_layer.get(primary_ref_layer, "GND")
             for rl, gl, dom_net in available_refs:
                 if gl and _is_ground_net(dom_net, board):
@@ -1772,6 +1750,7 @@ def scan_return_geometry(
         if len(traces) >= 64:
             checks = _indexed_trace_gaps(traces, refs_by_sig, 0.0)
         else:
+
             def _scalar_check(t: TraceSegment) -> tuple[float, list[LineString]]:
                 s_refs = refs_by_sig[t.layer]
                 if len(s_refs) <= 1:
@@ -1896,9 +1875,9 @@ def scan_return_geometry(
                                     continue
                                 disk = obstacle_index._global_via_disks.get(vi)
                                 if disk is None:
-                                    disk = Point(
-                                        float(v_xy_o[vi, 0]), float(v_xy_o[vi, 1])
-                                    ).buffer(rv_o, quad_segs=16)
+                                    disk = Point(float(v_xy_o[vi, 0]), float(v_xy_o[vi, 1])).buffer(
+                                        rv_o, quad_segs=16
+                                    )
                                     obstacle_index._global_via_disks[vi] = disk
                                 if disk.intersects(sub_pts[p_sub]):
                                     clear_on_ref[p_sub] = False
@@ -1940,9 +1919,7 @@ def scan_return_geometry(
                     if row_ref.any():
                         row_clr = clear_mat[k_s]
                         j_pick = (
-                            int(np.argmax(row_clr))
-                            if row_clr.any()
-                            else int(np.argmax(row_ref))
+                            int(np.argmax(row_clr)) if row_clr.any() else int(np.argmax(row_ref))
                         )
                         chosen_xy[k_s] = (float(cx_mat[k_s, j_pick]), float(cy_mat[k_s, j_pick]))
 
@@ -2001,9 +1978,8 @@ def scan_return_geometry(
                 # A continuous loss of reference must retain its length-based
                 # severity even when the router inserts many short facets.
                 span = screen.contiguous_lengths.get((t_idx, s_idx), seg_len)
-                severity = (
-                    span * layer_weight * kind_weight
-                    + 0.5 * (seg_len / max(total_len, 1e-6))
+                severity = span * layer_weight * kind_weight + 0.5 * (
+                    seg_len / max(total_len, 1e-6)
                 )
 
                 all_crossings.append(
@@ -2189,9 +2165,9 @@ def scan_return_geometry(
                                     continue
                                 disk = obstacle_index._global_via_disks.get(vi)
                                 if disk is None:
-                                    disk = Point(
-                                        float(v_xy_o[vi, 0]), float(v_xy_o[vi, 1])
-                                    ).buffer(rv_o, quad_segs=16)
+                                    disk = Point(float(v_xy_o[vi, 0]), float(v_xy_o[vi, 1])).buffer(
+                                        rv_o, quad_segs=16
+                                    )
                                     obstacle_index._global_via_disks[vi] = disk
                                 if disk.intersects(s_pts[p_sub]):
                                     clr[p_sub] = False
@@ -2453,9 +2429,7 @@ def _point_to_segment_dist_sq(
     return ux * ux + uy * uy
 
 
-def _segments_intersect(
-    a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D
-) -> bool:
+def _segments_intersect(a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D) -> bool:
     def _orient(p: Point2D, q: Point2D, r: Point2D) -> float:
         return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
 
@@ -2466,9 +2440,7 @@ def _segments_intersect(
     return (o1 * o2 < 0.0) and (o3 * o4 < 0.0)
 
 
-def _segment_distance_mm(
-    a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D
-) -> float:
+def _segment_distance_mm(a0: Point2D, a1: Point2D, b0: Point2D, b1: Point2D) -> float:
     if _segments_intersect(a0, a1, b0, b1):
         return 0.0
     d2 = min(

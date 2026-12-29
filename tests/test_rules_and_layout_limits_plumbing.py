@@ -284,8 +284,7 @@ def test_via_check_impedance_and_layout_pitfalls_honor_overrides() -> None:
         error_utilization_ratio=0.5,
     )
     assert (
-        via_report_strict.assessments[0].utilization
-        > via_report_relaxed.assessments[0].utilization
+        via_report_strict.assessments[0].utilization > via_report_relaxed.assessments[0].utilization
     )
     assert via_report_strict.assessments[0].status.upper() in {"WARNING", "OVERLOAD"}
 

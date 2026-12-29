@@ -488,7 +488,8 @@ def _audit_record_stream(
             and suffix in {".eprj3", ".ecfg", ".evar"}
         ):
             remaining = [text] + [
-                r.decode("utf-8", errors="replace") for r in lines  # consume rest of stream
+                r.decode("utf-8", errors="replace")
+                for r in lines  # consume rest of stream
             ]
             full_text = "\n".join(remaining)
             try:
@@ -519,8 +520,11 @@ def _audit_record_stream(
         h_str, body_raw = text.split("||", 1)
         try:
             match = _SIMPLE_RECORD_HEADER.fullmatch(h_str)
-            head = ({"type": match[1], "id": match[2], "ticket": int(match[3])}
-                    if match else json.loads(h_str))
+            head = (
+                {"type": match[1], "id": match[2], "ticket": int(match[3])}
+                if match
+                else json.loads(h_str)
+            )
         except json.JSONDecodeError as exc:
             collector.add(
                 "error",
@@ -847,11 +851,7 @@ def _audit_record_stream(
             continue
 
         # Also check index-like records inside `.eprj3` / `.ecfg` / `.evar` record streams.
-        if (
-            not is_tombstone
-            and isinstance(body, dict)
-            and suffix in {".eprj3", ".ecfg", ".evar"}
-        ):
+        if not is_tombstone and isinstance(body, dict) and suffix in {".eprj3", ".ecfg", ".evar"}:
             _collect_project_index_refs(body, file_rel, line_no, collector)
 
     if non_empty_lines == 0:
@@ -1004,8 +1004,10 @@ def _validate_cross_document_links(collector: _AuditCollector) -> None:
                 # A library document may label itself with META.title (even when
                 # META follows ATTR). A component's actual reference still needs an ID.
                 if (
-                    not parent_id and ref_kind in {"SYMBOL", "FOOTPRINT"}
-                    and doc.doc_type == ref_kind and ref_uuid == doc.title
+                    not parent_id
+                    and ref_kind in {"SYMBOL", "FOOTPRINT"}
+                    and doc.doc_type == ref_kind
+                    and ref_uuid == doc.title
                 ):
                     continue
                 # A part-prefixed footprint title can retain the original package
@@ -1022,7 +1024,9 @@ def _validate_cross_document_links(collector: _AuditCollector) -> None:
                 # by name. Accept only an embedded footprint title, never an arbitrary
                 # label, PCB component reference, or device UUID.
                 if (
-                    not parent_id and doc.doc_type == "SYMBOL" and ref_kind == "FOOTPRINT"
+                    not parent_id
+                    and doc.doc_type == "SYMBOL"
+                    and ref_kind == "FOOTPRINT"
                     and ref_uuid in footprint_titles
                 ):
                     continue
@@ -1128,9 +1132,7 @@ def audit_jlc_project_format(path: Path) -> FormatAuditResult:
                 if p.is_file()
                 and _should_audit_member(p.name)
                 # Skip hidden caches such as `.tmp/audit3d` and `.history`.
-                and not any(
-                    part.startswith(".") for part in p.relative_to(scan_root).parts[:-1]
-                )
+                and not any(part.startswith(".") for part in p.relative_to(scan_root).parts[:-1])
             ),
             key=lambda p: p.relative_to(scan_root).as_posix(),
         )

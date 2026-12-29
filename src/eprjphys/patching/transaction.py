@@ -83,9 +83,7 @@ class EvidenceReport:
     native_readback: TierEvidence = field(
         default_factory=lambda: TierEvidence(EvidenceTier.NATIVE_READBACK)
     )
-    scoped_drc: TierEvidence = field(
-        default_factory=lambda: TierEvidence(EvidenceTier.SCOPED_DRC)
-    )
+    scoped_drc: TierEvidence = field(default_factory=lambda: TierEvidence(EvidenceTier.SCOPED_DRC))
     full_board_drc: TierEvidence = field(
         default_factory=lambda: TierEvidence(EvidenceTier.FULL_BOARD_DRC)
     )
@@ -538,9 +536,7 @@ class ExpandContractTransaction:
                         total_stages=total,
                         completed_phases=done,
                         remaining_phases=rem,
-                        invalidated_models=(
-                            list(self.invalidated_models) if completed > 0 else []
-                        ),
+                        invalidated_models=(list(self.invalidated_models) if completed > 0 else []),
                         evidence=EvidenceReport.from_statuses(
                             native_readback=(
                                 EvidenceStatus.PASS if completed > 0 else EvidenceStatus.UNKNOWN

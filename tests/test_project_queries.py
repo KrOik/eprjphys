@@ -1344,9 +1344,7 @@ def test_kicad_project_selection_motion_and_fixed_ports_share_read_only_scope(tm
     )
     assert motion["baseline"]["components"][0]["pads"][0][2:] == [10, -6]
     assert motion["preview"]["components"][0]["pads"][0][2:] == [12, -5]
-    part, _ = call(
-        "board_inspect", board_path=str(tmp_path), pcb_index=2, view="pads", refs=["J2"]
-    )
+    part, _ = call("board_inspect", board_path=str(tmp_path), pcb_index=2, view="pads", refs=["J2"])
     assert {r[-1] for r in part["rows"]} == {"ok", "nonconductive"}
     ports = [dict(from_pad="J1.1", to_pad="U1.1")]
     args = dict(board_ref=part["board_ref"], pairs=ports)
@@ -1741,8 +1739,7 @@ def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_pat
     paths = [folder / "PCB/board.epcb2" for folder in boards]
     paths[1].write_bytes(paths[1].read_bytes().replace(b'"width":60', b'"width":80'))
     refs = [
-        call("board_inspect", board_path=str(path), view="pads")[0]["board_ref"]
-        for path in boards
+        call("board_inspect", board_path=str(path), view="pads")[0]["board_ref"] for path in boards
     ]
     args: dict[str, Any] = dict(pairs=[dict(from_pad="J1.1", to_pad="U1.1")])
     if tool == "board_inspect":

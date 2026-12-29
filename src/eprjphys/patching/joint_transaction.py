@@ -117,11 +117,7 @@ def _transitions(board, patches, constraints):
             raise ValueError("Virtual batch skipped a patch.")
         name = patch.patch_id
         after = {**current, name: _site(board, patch)}
-        count = (
-            len(line_edits(patch)) + len(fill_polygons(patch))
-            if is_line_plan(patch)
-            else 1
-        )
+        count = len(line_edits(patch)) + len(fill_polygons(patch)) if is_line_plan(patch) else 1
         if len(after[name]) != count or after == current:
             raise ValueError("Ambiguous or ineffective virtual edit.")
         phase = (

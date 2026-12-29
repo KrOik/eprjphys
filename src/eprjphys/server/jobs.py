@@ -46,8 +46,10 @@ def _solve_policy(label: str, lane: str, payload: Mapping[str, object]) -> tuple
         except (TypeError, ValueError, OverflowError):
             return "normal", "solve"  # Leave validation to the endpoint.
         if (
-            payload.get("mesh_check") or payload.get("joule")
-            or payload.get("adaptive") or not 0.5 <= pitch <= 5
+            payload.get("mesh_check")
+            or payload.get("joule")
+            or payload.get("adaptive")
+            or not 0.5 <= pitch <= 5
         ):
             return "normal", "solve"
         # The panel requests the resistance follow-up at normal priority.
@@ -56,7 +58,11 @@ def _solve_policy(label: str, lane: str, payload: Mapping[str, object]) -> tuple
             return "normal", "fast" if payload.get("stage") == "resistance" else "solve"
         return "fast", "fast"
     if priority == "normal" or label in (
-        "integrity", "gnd_return_scan", "scan_rails", "channel", "pdntarget"
+        "integrity",
+        "gnd_return_scan",
+        "scan_rails",
+        "channel",
+        "pdntarget",
     ):
         return "normal", "solve"
     return lane, "solve"
@@ -69,8 +75,12 @@ def _replacement_scope(payload: Mapping[str, object]) -> tuple[str, str, str] | 
     key = payload.get("supersede_key")
     stage = payload.get("stage", "")
     if (
-        isinstance(board, str) and board.strip() and isinstance(stage, str)
-        and isinstance(key, str) and key.strip() and len(key) <= 128
+        isinstance(board, str)
+        and board.strip()
+        and isinstance(stage, str)
+        and isinstance(key, str)
+        and key.strip()
+        and len(key) <= 128
     ):
         return board, key, stage
     return None
@@ -118,13 +128,11 @@ class Job:
             self.cancel_requested_at is not None
             and (now - self.cancel_requested_at) >= cancel_grace_s
         )
-        stuck_deadline = (
-            self.run_deadline is not None and now >= (self.run_deadline + stuck_grace_s)
+        stuck_deadline = self.run_deadline is not None and now >= (
+            self.run_deadline + stuck_grace_s
         )
         is_stuck = bool(
-            self.state == "RUNNING"
-            and self.lane != "write"
-            and (stuck_cancel or stuck_deadline)
+            self.state == "RUNNING" and self.lane != "write" and (stuck_cancel or stuck_deadline)
         )
         return dict(
             id=self.id,
@@ -247,9 +255,8 @@ class Scheduler:
                 job.cancel_requested_at is not None
                 and (now - job.cancel_requested_at) >= self.cancel_reclaim_grace_s
             )
-            deadline_stuck = (
-                job.run_deadline is not None
-                and now >= (job.run_deadline + self.stuck_reclaim_grace_s)
+            deadline_stuck = job.run_deadline is not None and now >= (
+                job.run_deadline + self.stuck_reclaim_grace_s
             )
             if cancel_stuck or deadline_stuck:
                 if deadline_stuck:
@@ -493,8 +500,14 @@ class Scheduler:
             if sum(j.resource == resource and not j.cancelled.is_set() for j in self.waiting) >= 64:
                 raise JobRejectedError("QUEUE_FULL")
             job = Job(
-                owner, label, lane, key, performance=budget is not None,
-                vault=vault, resource=resource, replacement=replacement,
+                owner,
+                label,
+                lane,
+                key,
+                performance=budget is not None,
+                vault=vault,
+                resource=resource,
+                replacement=replacement,
             )
             if job_id is not None:
                 job.id = job_id
@@ -531,9 +544,7 @@ class Scheduler:
                         if not active_job.timed_out.is_set():
                             rem_dl = active_job.run_deadline - now_wait
                             next_check = min(next_check, max(0.01, rem_dl))
-                        rem_stuck = (
-                            active_job.run_deadline + self.stuck_reclaim_grace_s - now_wait
-                        )
+                        rem_stuck = active_job.run_deadline + self.stuck_reclaim_grace_s - now_wait
                         next_check = min(next_check, max(0.01, rem_stuck))
                     if active_job.cancel_requested_at is not None:
                         rem_cancel = (
@@ -620,7 +631,10 @@ class Scheduler:
                 self.cv.notify_all()
         if job.timed_out.is_set():
             raise JobRejectedError("TIMED_OUT")
-        if (job.cancelled.is_set() or not job.subscribers[owner]
-                or (ticket and ticket not in job.requests)):
+        if (
+            job.cancelled.is_set()
+            or not job.subscribers[owner]
+            or (ticket and ticket not in job.requests)
+        ):
             raise JobRejectedError("CANCELLED")
         return job.result

@@ -255,9 +255,12 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
         assert result["pose_check"]["rows"][0] == ["U1", [0, 0], 0, 0]
     else:
         part_row = result["pose_check"]["parts"][0]
-        assert [
-            part_row[k] for k in ("refdes", "expected_xy_mm", "after_xy_mm", "dxy_mm")
-        ] == ["U1", [22.86, 7.62], [22.86, 7.62], [0, 0]]
+        assert [part_row[k] for k in ("refdes", "expected_xy_mm", "after_xy_mm", "dxy_mm")] == [
+            "U1",
+            [22.86, 7.62],
+            [22.86, 7.62],
+            [0, 0],
+        ]
 
     expected = _call(client, "board_inspect", **common, refs=["U1"], response_detail="full")[0]
     assert "pose_check" not in expected and "pose_check" not in expected["summary"]

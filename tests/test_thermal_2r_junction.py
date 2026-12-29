@@ -402,12 +402,22 @@ def test_2r_epad_localization_concentrates_board_heat_flux() -> None:
     )
 
     res_full = solve_thermal_25d(
-        layers=layers, x_coords_mm=x, y_coords_mm=y, dx_mm=0.5, dy_mm=0.5,
-        heat_sources=[hs_full], materials=mats,
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=0.5,
+        dy_mm=0.5,
+        heat_sources=[hs_full],
+        materials=mats,
     )
     res_epad = solve_thermal_25d(
-        layers=layers, x_coords_mm=x, y_coords_mm=y, dx_mm=0.5, dy_mm=0.5,
-        heat_sources=[hs_epad], materials=mats,
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=0.5,
+        dy_mm=0.5,
+        heat_sources=[hs_epad],
+        materials=mats,
     )
 
     assert res_epad.peak_temp_c > res_full.peak_temp_c + 5.0
@@ -527,39 +537,69 @@ def _make_qfn_board(*, alu_mcpcb: bool = False) -> BoardGeometry:
     if alu_mcpcb:
         stackup = [
             StackupLayer(
-                name="TopLayer", index=0, kind="copper", thickness_m=35e-6,
-                thermal_k_xy_w_per_mk=385.0, thermal_k_z_w_per_mk=385.0,
+                name="TopLayer",
+                index=0,
+                kind="copper",
+                thickness_m=35e-6,
+                thermal_k_xy_w_per_mk=385.0,
+                thermal_k_z_w_per_mk=385.0,
             ),
             StackupLayer(
-                name="ThermalDiel", index=1, kind="dielectric", thickness_m=0.10e-3,
-                thermal_k_xy_w_per_mk=1.0, thermal_k_z_w_per_mk=1.0,
+                name="ThermalDiel",
+                index=1,
+                kind="dielectric",
+                thickness_m=0.10e-3,
+                thermal_k_xy_w_per_mk=1.0,
+                thermal_k_z_w_per_mk=1.0,
             ),
             StackupLayer(
-                name="AluminumBase", index=2, kind="dielectric", thickness_m=1.465e-3,
-                thermal_k_xy_w_per_mk=130.0, thermal_k_z_w_per_mk=130.0,
+                name="AluminumBase",
+                index=2,
+                kind="dielectric",
+                thickness_m=1.465e-3,
+                thermal_k_xy_w_per_mk=130.0,
+                thermal_k_z_w_per_mk=130.0,
             ),
         ]
     else:
         stackup = [
             StackupLayer(
-                name="TopLayer", index=0, kind="copper", thickness_m=35e-6,
-                thermal_k_xy_w_per_mk=385.0, thermal_k_z_w_per_mk=385.0,
+                name="TopLayer",
+                index=0,
+                kind="copper",
+                thickness_m=35e-6,
+                thermal_k_xy_w_per_mk=385.0,
+                thermal_k_z_w_per_mk=385.0,
             ),
             StackupLayer(
-                name="Core1", index=1, kind="dielectric", thickness_m=1.53e-3,
-                thermal_k_xy_w_per_mk=0.8, thermal_k_z_w_per_mk=0.3,
+                name="Core1",
+                index=1,
+                kind="dielectric",
+                thickness_m=1.53e-3,
+                thermal_k_xy_w_per_mk=0.8,
+                thermal_k_z_w_per_mk=0.3,
             ),
             StackupLayer(
-                name="BottomLayer", index=2, kind="copper", thickness_m=35e-6,
-                thermal_k_xy_w_per_mk=385.0, thermal_k_z_w_per_mk=385.0,
+                name="BottomLayer",
+                index=2,
+                kind="copper",
+                thickness_m=35e-6,
+                thermal_k_xy_w_per_mk=385.0,
+                thermal_k_z_w_per_mk=385.0,
             ),
         ]
 
     # QFN-16 4x4mm with 16 small perimeter pads + 1 large 2.6x2.6mm center EPAD at (15, 10)
     pads: list[Pad] = [
         Pad(
-            refdes="J1", pin="1", net="3V3", layer="TopLayer",
-            x_mm=3.0, y_mm=10.0, width_mm=2.0, height_mm=2.0,
+            refdes="J1",
+            pin="1",
+            net="3V3",
+            layer="TopLayer",
+            x_mm=3.0,
+            y_mm=10.0,
+            width_mm=2.0,
+            height_mm=2.0,
         ),
     ]
     cx, cy = 15.0, 10.0
@@ -567,33 +607,63 @@ def _make_qfn_board(*, alu_mcpcb: bool = False) -> BoardGeometry:
         offset = -1.2 + idx * 0.8
         pads.append(
             Pad(
-                refdes="U1", pin=str(idx + 1), net="3V3" if idx == 0 else "SIG",
-                layer="TopLayer", x_mm=cx - 2.0, y_mm=cy + offset, width_mm=0.6, height_mm=0.3,
+                refdes="U1",
+                pin=str(idx + 1),
+                net="3V3" if idx == 0 else "SIG",
+                layer="TopLayer",
+                x_mm=cx - 2.0,
+                y_mm=cy + offset,
+                width_mm=0.6,
+                height_mm=0.3,
             )
         )
         pads.append(
             Pad(
-                refdes="U1", pin=str(idx + 5), net="SIG",
-                layer="TopLayer", x_mm=cx + offset, y_mm=cy - 2.0, width_mm=0.3, height_mm=0.6,
+                refdes="U1",
+                pin=str(idx + 5),
+                net="SIG",
+                layer="TopLayer",
+                x_mm=cx + offset,
+                y_mm=cy - 2.0,
+                width_mm=0.3,
+                height_mm=0.6,
             )
         )
         pads.append(
             Pad(
-                refdes="U1", pin=str(idx + 9), net="SIG",
-                layer="TopLayer", x_mm=cx + 2.0, y_mm=cy + offset, width_mm=0.6, height_mm=0.3,
+                refdes="U1",
+                pin=str(idx + 9),
+                net="SIG",
+                layer="TopLayer",
+                x_mm=cx + 2.0,
+                y_mm=cy + offset,
+                width_mm=0.6,
+                height_mm=0.3,
             )
         )
         pads.append(
             Pad(
-                refdes="U1", pin=str(idx + 13), net="SIG",
-                layer="TopLayer", x_mm=cx + offset, y_mm=cy + 2.0, width_mm=0.3, height_mm=0.6,
+                refdes="U1",
+                pin=str(idx + 13),
+                net="SIG",
+                layer="TopLayer",
+                x_mm=cx + offset,
+                y_mm=cy + 2.0,
+                width_mm=0.3,
+                height_mm=0.6,
             )
         )
     # Center exposed thermal pad (EPAD)
     pads.append(
         Pad(
-            refdes="U1", pin="17", net="GND", layer="TopLayer",
-            x_mm=cx, y_mm=cy, width_mm=2.6, height_mm=2.6,
+            refdes="U1",
+            pin="17",
+            net="GND",
+            layer="TopLayer",
+            x_mm=cx,
+            y_mm=cy,
+            width_mm=2.6,
+            height_mm=2.6,
         )
     )
 
@@ -614,7 +684,11 @@ def _make_qfn_board(*, alu_mcpcb: bool = False) -> BoardGeometry:
         )
     traces = [
         TraceSegment(
-            net="3V3", layer="TopLayer", start_mm=(3.0, 10.0), end_mm=(13.0, 8.8), width_mm=1.0,
+            net="3V3",
+            layer="TopLayer",
+            start_mm=(3.0, 10.0),
+            end_mm=(13.0, 8.8),
+            width_mm=1.0,
         ),
     ]
     vias = (
@@ -622,8 +696,13 @@ def _make_qfn_board(*, alu_mcpcb: bool = False) -> BoardGeometry:
         if alu_mcpcb
         else [
             Via(
-                net="GND", x_mm=15.0, y_mm=10.0, drill_mm=0.3, pad_mm=0.6,
-                start_layer="TopLayer", end_layer="BottomLayer",
+                net="GND",
+                x_mm=15.0,
+                y_mm=10.0,
+                drill_mm=0.3,
+                pad_mm=0.6,
+                start_layer="TopLayer",
+                end_layer="BottomLayer",
             ),
         ]
     )
@@ -638,12 +717,20 @@ def _make_qfn_board(*, alu_mcpcb: bool = False) -> BoardGeometry:
         pads=pads,
         components=[
             Component(
-                refdes="J1", component_id="c1", layer="TopLayer",
-                x_mm=3.0, y_mm=10.0, footprint="Header_1x02",
+                refdes="J1",
+                component_id="c1",
+                layer="TopLayer",
+                x_mm=3.0,
+                y_mm=10.0,
+                footprint="Header_1x02",
             ),
             Component(
-                refdes="U1", component_id="c2", layer="TopLayer",
-                x_mm=cx, y_mm=cy, footprint="QFN-16_4x4mm_EP",
+                refdes="U1",
+                component_id="c2",
+                layer="TopLayer",
+                x_mm=cx,
+                y_mm=cy,
+                footprint="QFN-16_4x4mm_EP",
             ),
         ],
         outline=BoardOutline(exterior_mm=((0.0, 0.0), (24.0, 0.0), (24.0, 20.0), (0.0, 20.0))),
@@ -776,8 +863,12 @@ def test_2r_and_layer_k_input_validation() -> None:
             dy_mm=2.0,
             heat_sources=[
                 HeatSourceSpec(
-                    "U1", "TopLayer", (5.0, 5.0, 4.0, 4.0), 1.0,
-                    theta_jb_c_per_w=10.0, theta_jc_c_per_w=-1.0,
+                    "U1",
+                    "TopLayer",
+                    (5.0, 5.0, 4.0, 4.0),
+                    1.0,
+                    theta_jb_c_per_w=10.0,
+                    theta_jc_c_per_w=-1.0,
                 )
             ],
         )
@@ -791,8 +882,12 @@ def test_2r_and_layer_k_input_validation() -> None:
             dy_mm=2.0,
             heat_sources=[
                 HeatSourceSpec(
-                    "U1", "TopLayer", (5.0, 5.0, 4.0, 4.0), 1.0,
-                    theta_jb_c_per_w=10.0, heatsink_rth_c_per_w=-2.0,
+                    "U1",
+                    "TopLayer",
+                    (5.0, 5.0, 4.0, 4.0),
+                    1.0,
+                    theta_jb_c_per_w=10.0,
+                    heatsink_rth_c_per_w=-2.0,
                 )
             ],
         )

@@ -121,7 +121,7 @@ def initial_board_rise(model: CachedThermalModel, power_w: float) -> np.ndarray 
     if model.n_grid < 30_000:
         return None
     area = model.cell_area_m2 * model.board_area_fraction.sum()
-    return np.full(model.n_total, min(80., power_w / max(28. * area, 1.e-12)))
+    return np.full(model.n_total, min(80.0, power_w / max(28.0 * area, 1.0e-12)))
 
 
 def prolong_temperature(coarse: Thermal25DResult, model: CachedThermalModel):
@@ -148,7 +148,8 @@ def prolong_delta(coarse: Thermal25DResult, model: CachedThermalModel):
         model.sec_all_layers, model.sec_all_cells
     ]
     junctions = {
-        dev.refdes: dev.junction_temp_c for dev in coarse.device_results
+        dev.refdes: dev.junction_temp_c
+        for dev in coarse.device_results
         if dev.junction_temp_c is not None
     }
     for spec in model.junction_specs:

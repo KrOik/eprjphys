@@ -149,7 +149,9 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
         coupled=ctx.target_cfg.coupled,
         include_return_path=ctx.target_cfg.include_return_path,
         include_impedance=ctx.target_cfg.include_impedance,
-        head_board=ctx.board, head_rails=ctx.head_rails, head_impedance=ctx.head_impedance,
+        head_board=ctx.board,
+        head_rails=ctx.head_rails,
+        head_impedance=ctx.head_impedance,
         force_refresh=False,
     )
     if ctx.semantic_diff_result is not None:

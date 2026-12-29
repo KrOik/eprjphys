@@ -604,11 +604,7 @@ def lookup_aggressor_spec(
     )
     if spec is None:
         return None
-    if (
-        "aggressor" in spec.roles
-        or "clock" in spec.roles
-        or spec.category in _AGGRESSOR_CATEGORIES
-    ):
+    if "aggressor" in spec.roles or "clock" in spec.roles or spec.category in _AGGRESSOR_CATEGORIES:
         return spec
     return None
 

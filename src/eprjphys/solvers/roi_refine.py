@@ -69,9 +69,7 @@ class _RoiPort:
     span: tuple[float, float]
 
 
-def _fine_port_currents(
-    fine: DcIr25DResult, ports: Sequence[_RoiPort], sigma: float
-) -> np.ndarray:
+def _fine_port_currents(fine: DcIr25DResult, ports: Sequence[_RoiPort], sigma: float) -> np.ndarray:
     """Current (A) injected into the ROI interior through each Dirichlet port."""
     volt = fine.voltage_v
     active = fine.active_mask
@@ -428,9 +426,12 @@ def refine_dc_ir_hotspot_roi(
         for l_i, r, c in np.argwhere(dir_mask):
             for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0)):
                 rr, cc = r + dr, c + dc
-                if 0 <= rr < ny and 0 <= cc < nx and copper[l_i, rr, cc] and not dir_mask[
-                    l_i, rr, cc
-                ]:
+                if (
+                    0 <= rr < ny
+                    and 0 <= cc < nx
+                    and copper[l_i, rr, cc]
+                    and not dir_mask[l_i, rr, cc]
+                ):
                     probe = (int(l_i), int(rr), int(cc))
                     break
             if probe is not None:
@@ -492,9 +493,7 @@ def refine_dc_ir_hotspot_roi(
     fine_port_i = _fine_port_currents(fine, ports, sigma)
     flux_corrected = False
 
-    if match_coarse_port_currents and 0 < n_ports <= max_flux_ports and (
-        n_ports >= 2 or src_terms
-    ):
+    if match_coarse_port_currents and 0 < n_ports <= max_flux_ports and (n_ports >= 2 or src_terms):
         # Boundary voltages enter the fine system linearly, so port currents obey
         # I(delta) = I0 + R @ delta. Probe R with unit offsets, then solve for the per-port
         # offsets that reproduce the (conservative) coarse port currents.
@@ -514,9 +513,7 @@ def refine_dc_ir_hotspot_roi(
             free.remove(anchor)
         delta = zero.copy()
         if free:
-            sol, *_ = np.linalg.lstsq(
-                resp[:, free], coarse_port_i - fine_port_i, rcond=None
-            )
+            sol, *_ = np.linalg.lstsq(resp[:, free], coarse_port_i - fine_port_i, rcond=None)
             delta[free] = sol
         if np.all(np.isfinite(delta)):
             fine = _fine_solve(delta)
@@ -529,10 +526,14 @@ def refine_dc_ir_hotspot_roi(
     sub_v = coarse_result.voltage_v[:, in_y][:, :, in_x]
     sub_j = coarse_result.current_density_a_per_mm2[:, in_y][:, :, in_x]
     polarity = -1.0 if v_ref < 0.0 else 1.0
-    coarse_drop = float(np.nanmax(polarity * (v_ref - sub_v))) if np.any(np.isfinite(sub_v)) else 0.0
+    coarse_drop = (
+        float(np.nanmax(polarity * (v_ref - sub_v))) if np.any(np.isfinite(sub_v)) else 0.0
+    )
     coarse_j = float(np.nanmax(sub_j)) if np.any(np.isfinite(sub_j)) else 0.0
     fine_drop = (
-        float(np.nanmax(polarity * (v_ref - fine.voltage_v))) if np.any(np.isfinite(fine.voltage_v)) else 0.0
+        float(np.nanmax(polarity * (v_ref - fine.voltage_v)))
+        if np.any(np.isfinite(fine.voltage_v))
+        else 0.0
     )
 
     return RoiRefinementResult(

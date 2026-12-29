@@ -73,16 +73,20 @@ def scan_board_return_paths(
     - Solve the top local image ports at field_frequency_hz. Pass None for geometry only.
     """
     budget = current_performance_budget()
-    report = return_geometry if return_geometry is not None else scan_return_geometry(
-        board,
-        high_speed_nets,
-        min_gap_mm=min_gap_mm,
-        max_transition_via_dist_mm=max_transition_via_dist_mm,
-        require_all_stripline_refs=require_all_stripline_refs,
-        transition_metric=transition_metric,
-        include_all_non_ground_vias=include_all_non_ground_vias,
-        parallel_traces=budget is not None and budget.cpu_threads > 1,
-        merge_radius_mm=merge_radius_mm,
+    report = (
+        return_geometry
+        if return_geometry is not None
+        else scan_return_geometry(
+            board,
+            high_speed_nets,
+            min_gap_mm=min_gap_mm,
+            max_transition_via_dist_mm=max_transition_via_dist_mm,
+            require_all_stripline_refs=require_all_stripline_refs,
+            transition_metric=transition_metric,
+            include_all_non_ground_vias=include_all_non_ground_vias,
+            parallel_traces=budget is not None and budget.cpu_threads > 1,
+            merge_radius_mm=merge_radius_mm,
+        )
     )
     if field_frequency_hz is None or not report.crossings:
         return report
@@ -146,9 +150,7 @@ def scan_board_return_paths(
                                 ey_lo = py_e
                             elif py_e > ey_hi:
                                 ey_hi = py_e
-                            if (ex_hi - ex_lo) >= min_ext_span or (
-                                ey_hi - ey_lo
-                            ) >= min_ext_span:
+                            if (ex_hi - ex_lo) >= min_ext_span or (ey_hi - ey_lo) >= min_ext_span:
                                 big_ext = True
                                 break
                         if not big_ext:
@@ -224,9 +226,7 @@ def scan_board_return_paths(
                     include_decaps=False,
                     include_plane_capacitance=False,
                 )
-                fast_mesh = _build_gnd_mesh(
-                    gnd_board, gnd, (), {}, fast_cfg, discretization=disc
-                )
+                fast_mesh = _build_gnd_mesh(gnd_board, gnd, (), {}, fast_cfg, discretization=disc)
             except (ValueError, RuntimeError):
                 fast_cfg = GndReturnScanConfig(
                     gnd_net=gnd,
@@ -251,9 +251,7 @@ def scan_board_return_paths(
                     ex0, ex1 = min(xs_e) - 0.1, max(xs_e) + 0.1
                     ey0, ey1 = min(ys_e) - 0.1, max(ys_e) + 0.1
                     active_cands = [
-                        (cx, cy)
-                        for cx, cy in cand_pts
-                        if ex0 <= cx <= ex1 and ey0 <= cy <= ey1
+                        (cx, cy) for cx, cy in cand_pts if ex0 <= cx <= ex1 and ey0 <= cy <= ey1
                     ]
                     if not active_cands:
                         continue

@@ -82,8 +82,12 @@ def compare_sections(board, cfg):
     ref = extract_cross_section(board, a, geom, gap, b.width_mm)
     # A geometry-only preview can lack routed planes. Use the nominal stack
     # for this comparison only, and disclose the assumption in the report.
-    assumed_reference = (solver == "field_2d" and ref.absent_lower_reference
-                         and ref.absent_upper_reference and not ref.coplanar_mm)
+    assumed_reference = (
+        solver == "field_2d"
+        and ref.absent_lower_reference
+        and ref.absent_upper_reference
+        and not ref.coplanar_mm
+    )
     if assumed_reference:
         ref = replace(ref, absent_lower_reference=False, absent_upper_reference=False)
     center = (gap + (a.width_mm + b.width_mm) / 2) / 2

@@ -194,9 +194,7 @@ def register_intent(intent_sub: Any, *, action_filter: str | None = None) -> Non
             "draft",
             help="Draft power-intent.yaml from a netlist JSON or JLC project.",
         )
-        draft.add_argument(
-            "input_path", type=Path, help="Netlist JSON or JLC project."
-        )
+        draft.add_argument("input_path", type=Path, help="Netlist JSON or JLC project.")
         draft.add_argument("-o", "--output", type=Path, required=True, help="Output YAML path.")
         draft.add_argument(
             "--force", action="store_true", help="Overwrite the output YAML if it already exists."
@@ -373,8 +371,7 @@ def register_board(board_sub: Any, *, action_filter: str | None = None) -> None:
         diff_p = board_sub.add_parser(
             "diff",
             help=(
-                "Compare two PCB revisions across rails, return paths, and impedance "
-                "for CI gating."
+                "Compare two PCB revisions across rails, return paths, and impedance for CI gating."
             ),
         )
         diff_p.add_argument(
@@ -473,18 +470,23 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
         thermal.add_argument("--out-json", type=Path, help="Write a copy of the JSON result.")
         if action == "thermal-solve":
             thermal.add_argument(
-                "--config", type=Path,
+                "--config",
+                type=Path,
                 help="JSON thermal trial options. Omit devices to use the catalog and intent.",
             )
             thermal.add_argument("--ambient-c", type=float, help="Ambient temperature (°C).")
             thermal.add_argument("--dx-mm", type=float, help="Thermal mesh pitch (mm).")
             thermal.add_argument("--airflow", type=float, help="Apply forced cooling (m/s).")
             thermal.add_argument(
-                "--device-current", action="append", metavar="REF=A",
+                "--device-current",
+                action="append",
+                metavar="REF=A",
                 help="Actual current in amperes for a device with a known loss model.",
             )
             thermal.add_argument(
-                "--device-powers", action="append", metavar="REF=W",
+                "--device-powers",
+                action="append",
+                metavar="REF=W",
                 help="Actual device dissipation in watts (repeatable or comma-separated).",
             )
             thermal.add_argument("--mesh-check", action="store_true", help="Check mesh accuracy.")
@@ -631,10 +633,7 @@ def register_signal(signal_sub: Any, *, action_filter: str | None = None) -> Non
             nargs="?",
             type=Path,
             default=None,
-            help=(
-                "Input .eprj3 directory, .epro2 ZIP or .epcb2 "
-                "(optional in calculator mode)."
-            ),
+            help=("Input .eprj3 directory, .epro2 ZIP or .epcb2 (optional in calculator mode)."),
         )
         imp_p.add_argument(
             "--nets",
@@ -700,8 +699,7 @@ def register_signal(signal_sub: Any, *, action_filter: str | None = None) -> Non
             "--solve-width",
             action="store_true",
             help=(
-                "Standalone JLC impedance calculator: synthesize trace width (mm) "
-                "for --target-ohm."
+                "Standalone JLC impedance calculator: synthesize trace width (mm) for --target-ohm."
             ),
         )
         imp_p.add_argument(
@@ -988,9 +986,7 @@ def dispatch_intent(args: argparse.Namespace, *, pretty: bool, resolve: Resolver
     if args.command == "draft-intent":
         dumps_canonical = resolve("dumps_canonical")
         exit_fn = resolve("result_exit_code")
-        refuse_overwrite(
-            args.output, force=bool(getattr(args, "force", False)), flag="-o/--output"
-        )
+        refuse_overwrite(args.output, force=bool(getattr(args, "force", False)), flag="-o/--output")
         result = resolve("_cmd_draft_intent")(args.input_path, args.output)
         print(dumps_canonical(result, pretty=pretty))
         return exit_fn(result)
@@ -1245,14 +1241,19 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
         service = resolve("power_service")
         if args.command == "thermal-catalog":
             result = service.run_power_thermal_catalog(
-                args.board, intent_path=args.intent, surface="cli",
+                args.board,
+                intent_path=args.intent,
+                surface="cli",
             )
         else:
             options = _thermal_cli_options(args)
             include_fields = options.pop("include_fields", False)
             result = service.run_power_thermal_solve(
-                args.board, options, intent_path=args.intent,
-                include_fields=include_fields, surface="cli",
+                args.board,
+                options,
+                intent_path=args.intent,
+                include_fields=include_fields,
+                surface="cli",
             )
         rendered = dumps_canonical(result, pretty=pretty)
         if args.out_json:

@@ -106,9 +106,7 @@ def _load_or_create_tuf_signers(keys_dir: Path) -> dict[str, Any]:
     for role in TUF_ROLES:
         pem_path = keys_dir / f"tuf_{role}_ed25519.pem"
         if pem_path.is_file():
-            priv_key = serialization.load_pem_private_key(
-                pem_path.read_bytes(), password=None
-            )
+            priv_key = serialization.load_pem_private_key(pem_path.read_bytes(), password=None)
             if not isinstance(priv_key, Ed25519PrivateKey):
                 raise ValueError(f"Expected Ed25519 key in {pem_path}")
         else:
@@ -141,9 +139,7 @@ def _load_repo_state(keys_dir: Path) -> dict[str, int]:
 
 def _save_repo_state(keys_dir: Path, state: dict[str, int]) -> None:
     state_path = keys_dir / "tuf_repo_state.json"
-    state_path.write_text(
-        json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    state_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def _generate_tuf_metadata(
@@ -342,11 +338,7 @@ def upload_to_github_release(
             "GitHub CLI (`gh`) not found on PATH. Install `gh` and run `gh auth login`, "
             "or deploy the staged directory to Netlify / GitHub Pages."
         )
-    files = sorted(
-        str(p)
-        for p in out_dir.rglob("*.json")
-        if p.is_file()
-    )
+    files = sorted(str(p) for p in out_dir.rglob("*.json") if p.is_file())
     if not files:
         raise RuntimeError(f"No JSON artifacts found under {out_dir}")
 
@@ -451,16 +443,14 @@ def main(argv: list[str] | None = None) -> int:
         "--private-key",
         type=Path,
         default=Path(
-            os.environ.get(RELEASE_PRIVATE_KEY_ENV)
-            or (REPO_ROOT / DEFAULT_PRIVATE_KEY_RELPATH)
+            os.environ.get(RELEASE_PRIVATE_KEY_ENV) or (REPO_ROOT / DEFAULT_PRIVATE_KEY_RELPATH)
         ),
     )
     parser.add_argument(
         "--tuf-keys-dir",
         type=Path,
         default=Path(
-            os.environ.get("EPRJPHYS_OTA_TUF_KEYS_DIR")
-            or (REPO_ROOT / ".local" / "ota-keys")
+            os.environ.get("EPRJPHYS_OTA_TUF_KEYS_DIR") or (REPO_ROOT / ".local" / "ota-keys")
         ),
     )
     parser.add_argument(

@@ -59,6 +59,7 @@ def geometry_stage(name: str, size: int) -> Iterator[None]:
 
 def geometry_map(fn: Callable[[_T], _R], jobs: Sequence[_T], *, parallel: bool = True) -> list[_R]:
     """Run independent GEOS/NumPy work; never create a pool in normal mode."""
+
     def checked(job: _T) -> _R:
         check_solver_cancelled()
         return fn(job)
@@ -241,8 +242,7 @@ def small_parts(geometries: np.ndarray, dx: float, dy: float) -> np.ndarray:
     # axis-aligned bbox exceeds 2*dx while their true cross-section < 2*min(dx,dy).
     thin_rotated = area < (2.0 * min(dx, dy) * (1.0 - 1.0e-9)) * np.maximum(w, h)
     return geometries[
-        ~shapely.is_empty(geometries)
-        & ((w < 2 * dx) | (h < 2 * dy) | (area == 0) | thin_rotated)
+        ~shapely.is_empty(geometries) & ((w < 2 * dx) | (h < 2 * dy) | (area == 0) | thin_rotated)
     ]
 
 

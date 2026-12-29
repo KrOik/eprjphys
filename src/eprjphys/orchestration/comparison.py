@@ -25,13 +25,17 @@ def _comparison_origin(before, coupled):
 
 def _trial_values(bundle: BoardAnalysisBundle) -> dict[str, Any]:
     return {
-        "source_refs": sorted(bundle.source_refs), "sink_refs": sorted(bundle.sink_refs),
-        "sink_currents": bundle.sink_currents, "sink_weights": bundle.sink_weights,
+        "source_refs": sorted(bundle.source_refs),
+        "sink_refs": sorted(bundle.sink_refs),
+        "sink_currents": bundle.sink_currents,
+        "sink_weights": bundle.sink_weights,
         "ambient_temp_c": bundle.precheck.get("copper_temp_c"),
         "coupled": bundle.coupled_result is not None,
         "device_powers_w": bundle.device_powers_w if bundle.coupled_result else None,
-        "current_a": bundle.current_a, "voltage_v": bundle.voltage_v,
-        **dc_grid(bundle.ir_result), "stackup_preset": bundle.board.stackup_preset,
+        "current_a": bundle.current_a,
+        "voltage_v": bundle.voltage_v,
+        **dc_grid(bundle.ir_result),
+        "stackup_preset": bundle.board.stackup_preset,
         "mesh_check": "local_roi" if getattr(bundle.roi_result, "rois", ()) else "unchecked",
         "return_path_checked": bundle.return_path_report is not None,
         "loop_drop_computed": bundle.loop_ir_result is not None,
@@ -52,13 +56,20 @@ def _trial_conditions(bundle, requested_dx_mm, *, kind="virtual_prediction", geo
     if bundle.precheck.get("mode") == "normalized":
         reasons.append("normalized_unit_current")
     evidence = evidence_summary(
-        kind, sources=parameter_sources(origins), requested_dx_mm=requested_dx_mm,
-        effective_dx_mm=ir.dx_mm, refined=refined, geometry=geometry, reasons=reasons,
+        kind,
+        sources=parameter_sources(origins),
+        requested_dx_mm=requested_dx_mm,
+        effective_dx_mm=ir.dx_mm,
+        refined=refined,
+        geometry=geometry,
+        reasons=reasons,
         numerical={"balance_passed": ir.balance.passed if ir.balance else None},
     )
     return {
-        "evaluation_kind": kind, "board_modified_on_disk": False,
-        "input_sources": origins, "evidence_summary": evidence,
+        "evaluation_kind": kind,
+        "board_modified_on_disk": False,
+        "input_sources": origins,
+        "evidence_summary": evidence,
         "review_required": evidence["requires_engineering_review"],
         "review_reasons": reasons,
         "trial_conditions": _trial_values(bundle),

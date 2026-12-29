@@ -341,7 +341,10 @@ def _pad_true_geom(pad: Pad) -> BaseGeometry:
 
 def _is_global_layer(layer: str) -> bool:
     return layer.strip().lower().replace("-", "").replace(" ", "") in {
-        "all", "*", "multilayer", "alllayers"
+        "all",
+        "*",
+        "multilayer",
+        "alllayers",
     }
 
 
@@ -492,7 +495,8 @@ class _BoardSpatialIndex:
                     # Projecting the union onto all layers can short or float a via.
                     for lname in self.ordered_layers or [pad.layer]:
                         parts = tuple(
-                            p for p in pad.copper_polygons
+                            p
+                            for p in pad.copper_polygons
                             if getattr(p, "layer", pad.layer) == lname
                             or _is_global_layer(getattr(p, "layer", pad.layer))
                         )
@@ -1209,9 +1213,7 @@ def verify_patch_clearance(
         pt = Point(x_mm, y_mm)
         anchor_ly = patch.layer if patch.layer and "->" not in patch.layer else None
         if anchor_ly and (patch.net, anchor_ly) in index._same_net_layers:
-            if not index.point_on_same_net_copper(
-                patch.net, anchor_ly, pt, allow_unmodelled=False
-            ):
+            if not index.point_on_same_net_copper(patch.net, anchor_ly, pt, allow_unmodelled=False):
                 return False, f"no_same_net_copper:{anchor_ly}"
         elif any((patch.net, ly) in index._same_net_layers for ly in layers) and not any(
             index.point_on_same_net_copper(patch.net, ly, pt, allow_unmodelled=False)
@@ -1269,9 +1271,7 @@ def _score_via_candidate(
                 for e_ln, e_net, e_hw in extra_lines_by_layer.get(layer, ())
             )
         )
-        if on_extra or index.point_on_same_net_copper(
-            net, layer, pt, allow_unmodelled=False
-        ):
+        if on_extra or index.point_on_same_net_copper(net, layer, pt, allow_unmodelled=False):
             copper_hits += 1
     needed = 2 if stitching else min(2, len(unique_connect_layers))
     dual_copper = bool(unique_connect_layers) and copper_hits >= needed

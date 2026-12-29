@@ -443,8 +443,11 @@ class BranchResponse:
                 return self._solve(load.real) + 1j * self._solve(load.imag)
             return self._solve(load)
 
-        if self.sequence is not None and not coupled and not new_nodes and (
-            k <= min(64, self.sequence.capacity) and drop.dtype == self.base.dtype
+        if (
+            self.sequence is not None
+            and not coupled
+            and not new_nodes
+            and (k <= min(64, self.sequence.capacity) and drop.dtype == self.base.dtype)
         ):
             pairs = tuple(zip(u.tolist(), v.tolist(), strict=True))
             x = x - self.sequence.update(pairs, b, delta, drop, self._solve)

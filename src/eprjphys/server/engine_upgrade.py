@@ -174,8 +174,7 @@ def record_last_update_error(
 def validate_upgrade_request(headers: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
     """Validate CSRF headers for `POST /control/upgrade` (no Origin + control header)."""
     normalized = {
-        str(k).strip().lower(): ("" if v is None else str(v).strip())
-        for k, v in headers.items()
+        str(k).strip().lower(): ("" if v is None else str(v).strip()) for k, v in headers.items()
     }
     if "origin" in normalized:
         return (
@@ -636,9 +635,7 @@ def _backup_existing_package(site_packages_dir: Path, backup_dir: Path) -> list[
     moved: list[str] = []
     for entry in sorted(site_packages_dir.iterdir()):
         name = entry.name
-        if name == "eprjphys" or (
-            name.startswith("eprjphys-") and name.endswith(".dist-info")
-        ):
+        if name == "eprjphys" or (name.startswith("eprjphys-") and name.endswith(".dist-info")):
             os.replace(entry, backup_dir / name)
             moved.append(name)
     return moved
@@ -648,9 +645,7 @@ def _restore_package_backup(site_packages_dir: Path, backup_dir: Path) -> None:
     """Remove failed installation entries and restore backed-up package atomically."""
     for entry in list(site_packages_dir.iterdir()):
         name = entry.name
-        if name == "eprjphys" or (
-            name.startswith("eprjphys-") and name.endswith(".dist-info")
-        ):
+        if name == "eprjphys" or (name.startswith("eprjphys-") and name.endswith(".dist-info")):
             if entry.is_dir():
                 shutil.rmtree(entry, ignore_errors=True)
             else:
@@ -738,9 +733,7 @@ class SwitchPlan:
             port=int(data["port"]),
             old_pid=int(data["old_pid"]) if data.get("old_pid") is not None else None,
             old_create_time=(
-                float(data["old_create_time"])
-                if data.get("old_create_time") is not None
-                else None
+                float(data["old_create_time"]) if data.get("old_create_time") is not None else None
             ),
             target_python=str(data["target_python"]),
             daemon_extra_args=tuple(str(x) for x in (data.get("daemon_extra_args") or ())),
@@ -826,8 +819,7 @@ def execute_switch_plan(
             assert plan.staged_wheel_path is not None
             assert plan.wheel_sha256 is not None
             backup_dir = (
-                plan.site_packages_dir
-                / f".eprjphys_backup_{os.getpid()}_{secrets.token_hex(6)}"
+                plan.site_packages_dir / f".eprjphys_backup_{os.getpid()}_{secrets.token_hex(6)}"
             )
             try:
                 _backup_existing_package(plan.site_packages_dir, backup_dir)
@@ -1446,7 +1438,8 @@ class EngineUpgradeCoordinator:
             self._idle_since_mono = None
             error = EngineUpgradeError(
                 "Could not start the upgrade helper.",
-                code="UPGRADE_LAUNCH_FAILED", http_status=503,
+                code="UPGRADE_LAUNCH_FAILED",
+                http_status=503,
                 user_message="更新程序未能启动，当前引擎可继续使用。请检查安装目录权限后重试。",
             )
             record_last_update_error(error.code, error.user_message, runtime_dir=self._runtime_dir)

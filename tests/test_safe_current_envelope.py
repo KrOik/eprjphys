@@ -416,9 +416,12 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     assert branches["H5"]["drop_mv_per_a"] == pytest.approx(58.283, rel=5e-4)
     out = tmp_path / "power.json"
     # Auto mode may delegate to a running MCP daemon, which signs its own output.
-    assert cli_main([
-        "power", "solve", board, "--engine", "local", "--net", "+5V", "--out-json", str(out)
-    ]) == 0
+    assert (
+        cli_main(
+            ["power", "solve", board, "--engine", "local", "--net", "+5V", "--out-json", str(out)]
+        )
+        == 0
+    )
     file = json.loads(out.read_text(encoding="utf-8"))
     assert verify_structured_dict(file).surface == "cli"
     assert file["safe_current_envelope"]["question"] == summary["question"]

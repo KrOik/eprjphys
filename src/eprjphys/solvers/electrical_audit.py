@@ -557,16 +557,13 @@ def _pin_parity(sch: _Schematic, pcb: _Pcb, norm: Callable[[str], str]) -> _PinP
     # An explicit NC on one unit/page cannot silently disappear behind a
     # named assignment of that very terminal on another unit/page.
     no_connect = (
-        (norm(ref), pin, "")
-        for key in sch.no_connect
-        for ref, pin in [key.split(".", 1)]
+        (norm(ref), pin, "") for key in sch.no_connect for ref, pin in [key.split(".", 1)]
     )
     schematic = PinNetIndex(chain(connected, no_connect))
     layout = PinNetIndex((norm(r), p, n) for r, p, n in pcb.pads)
     renames = schematic.proven_renames(layout, sch.net_aliases, pcb.net_aliases)
     auto = {
-        s for s, b in renames.items()
-        if sch.net_aliases.get(b) != s and pcb.net_aliases.get(s) != b
+        s for s, b in renames.items() if sch.net_aliases.get(b) != s and pcb.net_aliases.get(s) != b
     }
 
     def by_pin(index: PinNetIndex) -> dict[str, str]:

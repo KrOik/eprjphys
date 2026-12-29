@@ -81,9 +81,7 @@ class PowerSolveRequest(PowerAnalysisBaseRequest, PowerScreeningMixin):
     airflow_m_per_s: float | None = Field(
         default=None, ge=0.0, le=50.0, description="Airflow (m/s)."
     )
-    thermal_env: ThermalEnvironment | None = Field(
-        default=None, description="Thermal BCs."
-    )
+    thermal_env: ThermalEnvironment | None = Field(default=None, description="Thermal BCs.")
 
 
 class PowerSolveResponse(McpOutputModel):
@@ -247,9 +245,7 @@ class ThermalTrialDeviceSpec(McpRequestModel):
     heatsink_rth_c_per_w: float | None = Field(
         default=None, ge=0.001, le=10000.0, description="Heatsink Rth (C/W)."
     )
-    tj_max_c: float | None = Field(
-        default=None, ge=0.001, le=10000.0, description="Max Tj (C)."
-    )
+    tj_max_c: float | None = Field(default=None, ge=0.001, le=10000.0, description="Max Tj (C).")
     pad_heat_only: bool = Field(default=False, description="Pad heat only.")
     use_package_model: bool = Field(default=False, description="Use a documented 2R model.")
     thermal_model_source: str | None = Field(
@@ -289,9 +285,7 @@ class PowerThermalSolveRequest(BoardSourceMixin):
         validation_alias=AliasChoices("airflow", "airflow_m_per_s"),
         description="Airflow (m/s).",
     )
-    airflow_side: Literal["both", "top", "bottom"] = Field(
-        default="both", description="Air side."
-    )
+    airflow_side: Literal["both", "top", "bottom"] = Field(default="both", description="Air side.")
     airflow_char_length_mm: float | None = Field(
         default=None, ge=1.0, le=2000.0, description="Char L (mm)."
     )
@@ -310,9 +304,7 @@ class PowerThermalSolveRequest(BoardSourceMixin):
     connector_conductance_w_per_k: dict[str, NonNegativeFloat] | None = Field(
         default=None, description="Conn G (W/K)."
     )
-    small_board_convection: bool | None = Field(
-        default=None, description="Plate correlation."
-    )
+    small_board_convection: bool | None = Field(default=None, description="Plate correlation.")
     joule: bool = Field(default=False, strict=True, description="Add copper heat at current_a.")
     net: str | None = Field(default=None, description="Rail net.")
     voltage_v: float | None = Field(default=None, gt=0.0, description="Rail V.")

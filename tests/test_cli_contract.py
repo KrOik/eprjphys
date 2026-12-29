@@ -442,4 +442,3 @@ def test_daemon_exit_code_facade_helpers_are_monkeypatchable(monkeypatch):
     monkeypatch.setattr(cli, "_daemon_exception_exit_code", fake_exc_exit)
     assert cli.main(["daemon", "status", "--port", "65536"]) == 9
     assert seen == ["result:offline:True:False", "exc:ValueError:False"]
-

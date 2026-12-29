@@ -161,8 +161,13 @@ def is_origin_allowed(origin: str | None, *, allow_null: bool = True) -> bool:
         # whereas browser pseudo-schemes (blob:, data:, javascript:, about:) must be refused.
         return bool(parsed.scheme) and parsed.scheme not in _FORBIDDEN_NON_HTTP_SCHEMES
     if (
-        not parsed.hostname or parsed.username is not None or parsed.password is not None
-        or parsed.path or parsed.params or parsed.query or parsed.fragment
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
     ):
         return False
     host = parsed.hostname
@@ -308,7 +313,10 @@ def _project_readonly(path: str, data: Mapping[str, Any]) -> bool:
     if path == "/api/v1/vcs/ledger":
         return data.get("action", "ledger") in ("ledger", "experiments")
     return path in {
-        "/api/v1/vcs/status", "/api/v1/vcs/log", "/api/v1/vcs/diff", "/api/v1/ci/manifest/read"
+        "/api/v1/vcs/status",
+        "/api/v1/vcs/log",
+        "/api/v1/vcs/diff",
+        "/api/v1/ci/manifest/read",
     }
 
 
@@ -791,8 +799,6 @@ def _vcs_resolve_path(raw_path: str, repo_root: Path | None = None) -> Path:
         base = repo_root.resolve()
         joined = (base / candidate).resolve()
         if not joined.is_relative_to(base):
-            raise BridgeValidationError(
-                f"Relative VCS path escapes repository root: {raw_path!r}"
-            )
+            raise BridgeValidationError(f"Relative VCS path escapes repository root: {raw_path!r}")
         return joined
     return candidate

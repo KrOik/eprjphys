@@ -209,9 +209,7 @@ class _Classifier:
         self.min_area = PIECE_AREA_TOL * dx * dy
 
     def walk(self, geom: BaseGeometry, r0: int, r1: int, c0: int, c1: int) -> None:
-        area = _green_cell_areas(
-            geom, self.x0, self.y0, self.dx, self.dy, self.ny, self.nx
-        )
+        area = _green_cell_areas(geom, self.x0, self.y0, self.dx, self.dy, self.ny, self.nx)
         self.full[r0:r1, c0:c1] = area[r0:r1, c0:c1] >= (1.0 - _FULL_TOL)
         partial = (area > PIECE_AREA_TOL * 0.5) & ~self.full
         if not np.any(partial[r0:r1, c0:c1]):
@@ -236,9 +234,7 @@ class _Classifier:
                 cc_g = cc + b0
                 if not g.is_valid:
                     g = _as_polygonal(
-                        geom.intersection(
-                            box(x_edges[b0], y_edges[a0], x_edges[b1], y_edges[a1])
-                        )
+                        geom.intersection(box(x_edges[b0], y_edges[a0], x_edges[b1], y_edges[a1]))
                     )
                 boxes = shapely.box(
                     x_edges[cc_g], y_edges[rr_g], x_edges[cc_g + 1], y_edges[rr_g + 1]

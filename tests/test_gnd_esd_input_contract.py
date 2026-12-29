@@ -33,7 +33,8 @@ def test_ground_return_rejects_out_of_range_workbench_inputs(configuration, mess
 @pytest.mark.parametrize("pitch_mm", [0.1, 0.125, 5])
 def test_ground_return_preserves_valid_user_pitch_and_exact_endpoints(pitch_mm):
     config = parse_gnd_scan_config(
-        {"f_min_khz": 0.5, "f_max_mhz": 1000, "dx_mm": pitch_mm}, strict_bounds=True,
+        {"f_min_khz": 0.5, "f_max_mhz": 1000, "dx_mm": pitch_mm},
+        strict_bounds=True,
     )
     assert config.dx_mm == pitch_mm
     assert config.f_min_hz == 500
@@ -83,7 +84,10 @@ def test_default_tvs_candidates_keep_the_preset_electrical_bounds():
     # https://www.diodes.com/datasheet/download/D12V0H1U2LP.pdf
     # https://assets.nexperia.com/documents/data-sheet/PESD5V0L1ULS.pdf
     subprocess.run(
-        [node, "-e", """
+        [
+            node,
+            "-e",
+            """
 const assert = require('node:assert/strict');
 const source = require('node:fs').readFileSync(process.argv[1], 'utf8');
 const calc = Function(source + '\\nreturn FilterEsdCalc;')();
@@ -121,5 +125,11 @@ const usb = maxCapacitancePf => calc.recommendPortProtection({
 });
 assert.equal(usb(0.42).recommendations[0].cjPf, '≤ 0.42 pF');
 assert.ok(!usb(0.25).hasMatchingTvs);
-""", str(js_path)], check=True, capture_output=True, text=True, encoding="utf-8",
+""",
+            str(js_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )

@@ -838,6 +838,7 @@ def _check_meander_clear(
             return False, bump_why
         orig_line = LineString((seg.start_mm, seg.end_mm))
         if win.edge is not None:
+
             def _signed_edge_gap(g) -> float:
                 if win.edge.covers(g):
                     return float(g.distance(win.edge.boundary)) - win.limits.edge - half_w

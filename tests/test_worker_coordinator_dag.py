@@ -729,9 +729,7 @@ def test_dag_compile_rejects_cycles_unknown_refs_and_forbidden_segments() -> Non
 
     # Unknown step reference.
     with pytest.raises(DesignPlanError) as unk_exc:
-        compile_plan(
-            [{"id": "a", "tool": "t1", "arguments": {"x": "${steps.ghost.val}"}}]
-        )
+        compile_plan([{"id": "a", "tool": "t1", "arguments": {"x": "${steps.ghost.val}"}}])
     assert unk_exc.value.error_code == "STEP_REFERENCE_UNKNOWN"
 
     # Forbidden dunder / prototype-pollution path segments blocked at compile time AND runtime.

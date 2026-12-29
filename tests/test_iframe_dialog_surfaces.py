@@ -190,7 +190,7 @@ def test_dialog_backdrop_dims_the_workbench() -> None:
 def test_pinout_preview_uses_stylesheet_classes_not_inline_styles() -> None:
     js = PINOUT_JS.read_text(encoding="utf-8")
     assert "style.cssText" not in js, "pinout dialog must not be styled inline"
-    assert 'style="' not in js, "pinout preview markup must use CSS classes, not style=\"\""
+    assert 'style="' not in js, 'pinout preview markup must use CSS classes, not style=""'
     assert "'pinout-preview-dialog'" in js
     for cls in ("pinout-preview-head", "pinout-preview-table-wrap", "pinout-preview-table"):
         assert cls in js, cls

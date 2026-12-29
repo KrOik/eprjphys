@@ -147,10 +147,7 @@ def _detect_return_gnd_net(
     decouplers: dict[str, list[Pad]] | None = None,
 ) -> str:
     """Auto-detect the best return ground net with copper geometry on *board*."""
-    copper_nets = (
-        {p.net for p in board.polygons if p.net}
-        | {t.net for t in board.traces if t.net}
-    )
+    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
 
     if intent is not None:
         rail = intent.get_rail(power_net)
@@ -265,7 +262,8 @@ def resolve_return_path(
     if gnd_net == net:
         raise ValueError(f"回流网络 {net!r} 不能与供电网络相同。")
     if gnd_net and not any(
-        copper.net == gnd_net for group in (board.polygons, board.traces, board.pads)
+        copper.net == gnd_net
+        for group in (board.polygons, board.traces, board.pads)
         for copper in group
     ):
         raise ValueError(f"找不到回流网络 {gnd_net!r} 的铜层或焊盘，请检查网络名称。")
@@ -289,9 +287,7 @@ def resolve_return_path(
         for ref in active_comp_currents:
             active_comp_currents[ref] *= scale
 
-    src_ref_set = {
-        (t.name.split(".", 1)[0] if "." in t.name else t.name) for t in resolved_pwr_src
-    }
+    src_ref_set = {(t.name.split(".", 1)[0] if "." in t.name else t.name) for t in resolved_pwr_src}
     all_target_refs = src_ref_set | set(active_comp_currents.keys())
 
     # 2. Detect GND net and build GND return terminals.
@@ -469,16 +465,27 @@ def resolve_return_path(
             comp_gnd_matched[ref] = True
 
     return ReturnPath(
-        resolved_gnd_net, resolved_gnd_src, resolved_gnd_snk, active_comp_currents,
-        comp_to_gnd_term_names, comp_gnd_matched, notes,
+        resolved_gnd_net,
+        resolved_gnd_src,
+        resolved_gnd_snk,
+        active_comp_currents,
+        comp_to_gnd_term_names,
+        comp_gnd_matched,
+        notes,
     )
 
 
 def build_return_model(
-    board: BoardGeometry, net: str, power: DcIr25DResult, *,
-    gnd_net: str | None = None, intent: PowerIntent | None = None,
-    default_board_thickness_mm: float = 1.6, max_grid_cells: int = 500_000,
-    solver: str = "auto", **terminals: Any,
+    board: BoardGeometry,
+    net: str,
+    power: DcIr25DResult,
+    *,
+    gnd_net: str | None = None,
+    intent: PowerIntent | None = None,
+    default_board_thickness_mm: float = 1.6,
+    max_grid_cells: int = 500_000,
+    solver: str = "auto",
+    **terminals: Any,
 ) -> tuple[ReturnPath, CachedDCIRModel]:
     """Build a cut-cell return graph on the forward lattice, including its coarsening."""
     src, snk, _ = resolve_board_terminals(board, net, layer_names=power.layer_names, **terminals)
@@ -491,26 +498,36 @@ def build_return_model(
     bounds = (x[0] - dx / 2, y[0] - dy / 2, x[-1] + dx / 2, y[-1] + dy / 2)
     try:
         model = CachedDCIRModel.from_board(
-            board, path.net, sources=path.sources, sinks=path.sinks,
-            dx_mm=dx, dy_mm=dy, bounds_mm=bounds,
+            board,
+            path.net,
+            sources=path.sources,
+            sinks=path.sinks,
+            dx_mm=dx,
+            dy_mm=dy,
+            bounds_mm=bounds,
             default_board_thickness_mm=default_board_thickness_mm,
-            max_grid_cells=max_grid_cells, solver=solver, use_cut_cells=True,
+            max_grid_cells=max_grid_cells,
+            solver=solver,
+            use_cut_cells=True,
             ignore_disconnected_sinks=True,
         )
     except DisconnectedSinksError as exc:
         load_refs = [ref for ref, amps in sorted(path.load_currents.items()) if amps > 0]
         raise GroundReturnDisconnectedError(path.net, load_refs) from exc
-    if (model.layer_names != power.layer_names
-            or model.copper_mask.shape != power.voltage_v.shape
-            or not np.allclose(model.x_coords_mm, x, rtol=0, atol=1e-9)
-            or not np.allclose(model.y_coords_mm, y, rtol=0, atol=1e-9)):
+    if (
+        model.layer_names != power.layer_names
+        or model.copper_mask.shape != power.voltage_v.shape
+        or not np.allclose(model.x_coords_mm, x, rtol=0, atol=1e-9)
+        or not np.allclose(model.y_coords_mm, y, rtol=0, atol=1e-9)
+    ):
         raise ValueError("Return copper and thermal grids do not match.")
     if model.skipped_sinks:
         # Do not allow the DC solver's global rescaling to transfer one load's
         # return current to another device when a return pad is disconnected.
         active = {term.name for term, _, _ in model.active_sink_entries}
         missing_refs = [
-            ref for ref, names in path.terminal_names.items()
+            ref
+            for ref, names in path.terminal_names.items()
             if path.load_currents[ref] > 0 and not active.intersection(names)
         ]
         if missing_refs:
@@ -523,11 +540,18 @@ def build_return_model(
                 replace(term, current_a=path.load_currents[ref] / len(live)) for term in live
             )
         model = CachedDCIRModel.from_mesh(
-            model.mesh, path.sources, connected, solver=solver, ignore_disconnected_sinks=False,
+            model.mesh,
+            path.sources,
+            connected,
+            solver=solver,
+            ignore_disconnected_sinks=False,
         )
         model.net = path.net
     if not math.isclose(
-        model.total_sink_current, power.total_current_a, rel_tol=1e-8, abs_tol=1e-12,
+        model.total_sink_current,
+        power.total_current_a,
+        rel_tol=1e-8,
+        abs_tol=1e-12,
     ):
         raise ValueError("Return current does not match the supplied current.")
     return path, model
@@ -623,10 +647,16 @@ def solve_loop_ir_from_board(
 
     # 1. Solve Power rail forward path.
     def grid_for(rail, dx, dy):
-        if (discretization is not None and dx == dy == discretization.requested_dx_mm
-                and bounds_mm is None and auto_coarsen and subtract_foreign_via_antipads
-                and antipad_clearance_mm == 0.1 and default_board_thickness_mm == 1.6
-                and max_grid_cells == discretization.max_grid_cells):
+        if (
+            discretization is not None
+            and dx == dy == discretization.requested_dx_mm
+            and bounds_mm is None
+            and auto_coarsen
+            and subtract_foreign_via_antipads
+            and antipad_clearance_mm == 0.1
+            and default_board_thickness_mm == 1.6
+            and max_grid_cells == discretization.max_grid_cells
+        ):
             discretization.check_board(board)
             return discretization.power_grid(rail, False)
         return None
@@ -636,35 +666,46 @@ def solve_loop_ir_from_board(
     # The orchestrator has already solved this load. Keep its terminal
     # voltages, including the temperature feedback and actual grid origin.
     power_grid = grid_for(net, dx_mm, dy_mm) if _power_result is None else None
-    power_res = _power_result if _power_result is not None else solve_dc_ir_from_board(
-        board=board,
-        discretization=power_grid,
-        net=net,
-        sources=resolved_pwr_src,
-        sinks=resolved_pwr_snk,
-        dx_mm=dx_mm,
-        dy_mm=dy_mm,
-        bounds_mm=bounds_mm,
-        temp_c=temp_c,
-        subtract_foreign_via_antipads=subtract_foreign_via_antipads,
-        antipad_clearance_mm=antipad_clearance_mm,
-        default_board_thickness_mm=default_board_thickness_mm,
-        top_n_hotspots=top_n_hotspots,
-        max_grid_cells=max_grid_cells,
-        auto_coarsen=auto_coarsen and power_grid is None,
-        solver=solver,
-        ignore_disconnected_sinks=ignore_disconnected_sinks,
-        refine_hotspots=refine_hotspots,
-        roi_dx_mm=roi_dx_mm,
-        max_rois=max_rois,
-        roi_bc_mode=roi_bc_mode,
-        coupled_roi=coupled_roi,
-        contact_calibration=contact_calibration,
+    power_res = (
+        _power_result
+        if _power_result is not None
+        else solve_dc_ir_from_board(
+            board=board,
+            discretization=power_grid,
+            net=net,
+            sources=resolved_pwr_src,
+            sinks=resolved_pwr_snk,
+            dx_mm=dx_mm,
+            dy_mm=dy_mm,
+            bounds_mm=bounds_mm,
+            temp_c=temp_c,
+            subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+            antipad_clearance_mm=antipad_clearance_mm,
+            default_board_thickness_mm=default_board_thickness_mm,
+            top_n_hotspots=top_n_hotspots,
+            max_grid_cells=max_grid_cells,
+            auto_coarsen=auto_coarsen and power_grid is None,
+            solver=solver,
+            ignore_disconnected_sinks=ignore_disconnected_sinks,
+            refine_hotspots=refine_hotspots,
+            roi_dx_mm=roi_dx_mm,
+            max_rois=max_rois,
+            roi_bc_mode=roi_bc_mode,
+            coupled_roi=coupled_roi,
+            contact_calibration=contact_calibration,
+        )
     )
 
     path = resolve_return_path(
-        board, net, power_res, resolved_pwr_src, resolved_pwr_snk,
-        gnd_net=gnd_net, intent=intent, gnd_sources=gnd_sources, gnd_sinks=gnd_sinks,
+        board,
+        net,
+        power_res,
+        resolved_pwr_src,
+        resolved_pwr_snk,
+        gnd_net=gnd_net,
+        intent=intent,
+        gnd_sources=gnd_sources,
+        gnd_sinks=gnd_sinks,
     )
     resolved_gnd_net = path.net
     resolved_gnd_src, resolved_gnd_snk = path.sources, path.sinks
@@ -674,32 +715,39 @@ def solve_loop_ir_from_board(
 
     # 3. Solve Return GND network (Dirichlet 0V at source GND, +I_ref -> bounce = -V >= 0).
     # Use the same grid spacing/auto_coarsen as power rail for consistent resolution.
-    gnd_grid = (grid_for(resolved_gnd_net, power_res.dx_mm, power_res.dy_mm)
-                if _ground_result is None else None)
-    gnd_res = _ground_result if _ground_result is not None else solve_dc_ir_from_board(
-        board=board,
-        discretization=gnd_grid,
-        net=resolved_gnd_net,
-        sources=resolved_gnd_src,
-        sinks=resolved_gnd_snk,
-        dx_mm=power_res.dx_mm,
-        dy_mm=power_res.dy_mm,
-        bounds_mm=bounds_mm,
-        temp_c=temp_c if np.ndim(temp_c) == 0 else float(np.mean(temp_c)),
-        subtract_foreign_via_antipads=subtract_foreign_via_antipads,
-        antipad_clearance_mm=antipad_clearance_mm,
-        default_board_thickness_mm=default_board_thickness_mm,
-        top_n_hotspots=top_n_hotspots,
-        max_grid_cells=max_grid_cells,
-        auto_coarsen=auto_coarsen and gnd_grid is None,
-        solver=solver,
-        ignore_disconnected_sinks=ignore_disconnected_sinks,
-        refine_hotspots=refine_hotspots,
-        roi_dx_mm=roi_dx_mm,
-        max_rois=max_rois,
-        roi_bc_mode=roi_bc_mode,
-        coupled_roi=coupled_roi,
-        contact_calibration=contact_calibration,
+    gnd_grid = (
+        grid_for(resolved_gnd_net, power_res.dx_mm, power_res.dy_mm)
+        if _ground_result is None
+        else None
+    )
+    gnd_res = (
+        _ground_result
+        if _ground_result is not None
+        else solve_dc_ir_from_board(
+            board=board,
+            discretization=gnd_grid,
+            net=resolved_gnd_net,
+            sources=resolved_gnd_src,
+            sinks=resolved_gnd_snk,
+            dx_mm=power_res.dx_mm,
+            dy_mm=power_res.dy_mm,
+            bounds_mm=bounds_mm,
+            temp_c=temp_c if np.ndim(temp_c) == 0 else float(np.mean(temp_c)),
+            subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+            antipad_clearance_mm=antipad_clearance_mm,
+            default_board_thickness_mm=default_board_thickness_mm,
+            top_n_hotspots=top_n_hotspots,
+            max_grid_cells=max_grid_cells,
+            auto_coarsen=auto_coarsen and gnd_grid is None,
+            solver=solver,
+            ignore_disconnected_sinks=ignore_disconnected_sinks,
+            refine_hotspots=refine_hotspots,
+            roi_dx_mm=roi_dx_mm,
+            max_rois=max_rois,
+            roi_bc_mode=roi_bc_mode,
+            coupled_roi=coupled_roi,
+            contact_calibration=contact_calibration,
+        )
     )
 
     gnd_bounce_map_v = np.where(

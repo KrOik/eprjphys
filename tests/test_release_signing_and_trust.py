@@ -75,9 +75,7 @@ def test_release_trust_remains_pure_stdlib() -> None:
         ),
     ],
 )
-def test_rfc8032_ed25519_vectors(
-    seed_hex: str, pub_hex: str, msg_hex: str, sig_hex: str
-) -> None:
+def test_rfc8032_ed25519_vectors(seed_hex: str, pub_hex: str, msg_hex: str, sig_hex: str) -> None:
     seed = bytes.fromhex(seed_hex)
     expected_pub = bytes.fromhex(pub_hex)
     msg = bytes.fromhex(msg_hex)
@@ -494,9 +492,7 @@ def test_compiled_wheel_runtime_attestation_strict_fail_closed(tmp_path: Path) -
         profile="compiled_cp312_win_amd64",
         channel="release:wheel",
     )
-    (uncompiled_pkg / rt.ATTESTATION_FILENAME).write_text(
-        json.dumps(pure_doc), encoding="utf-8"
-    )
+    (uncompiled_pkg / rt.ATTESTATION_FILENAME).write_text(json.dumps(pure_doc), encoding="utf-8")
     uncompiled_fail = rt.verify_runtime_attestation(
         version=version,
         build_stamp=stamp,
@@ -839,7 +835,9 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     # Resolve relative imports against the isolated package exactly as the runtime does.
     result = subprocess.run(
         [
-            sys.executable, "-I", "-c",
+            sys.executable,
+            "-I",
+            "-c",
             "import sys, json; sys.path.insert(0, sys.argv[1]); "
             "from eprjphys.core.telemetry_endpoint import unseal_endpoint_config; "
             "assert unseal_endpoint_config() == json.load(sys.stdin)",
@@ -867,9 +865,7 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     assert staged_missing.telemetry_seal_info["status"] == "missing_relay_config"
 
     # CLI `seal-telemetry --json` round-trip check & zero secret leakage on stdout
-    rc = shield_cli.main(
-        ["seal-telemetry", "--relay-config", str(relay_cfg_path), "--json"]
-    )
+    rc = shield_cli.main(["seal-telemetry", "--relay-config", str(relay_cfg_path), "--json"])
     assert rc == 0
     captured = capsys.readouterr().out
     assert secret_val not in captured
@@ -878,4 +874,3 @@ def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
     assert cli_out["ok"] is True
     assert cli_out["roundtrip_verified"] is True
     assert cli_out["plaintext_leak_free"] is True
-

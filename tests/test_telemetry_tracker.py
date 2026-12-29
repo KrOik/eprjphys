@@ -1437,7 +1437,3 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
-
-
-
-

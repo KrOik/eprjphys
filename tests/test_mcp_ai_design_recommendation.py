@@ -475,14 +475,21 @@ def _two_revisions(folder, *, full_width=False):
             rows.append(f"{json.dumps(head)}||{json.dumps(body)}|")
 
         for i, (x, end, width) in enumerate([(100, 210, 40), (210, 890, 60), (890, 1000, 40)]):
-            append("LINE", 90+i, startX=x, startY=300, endX=end, endY=300, width=width)
-        edge = [(120, 20), (130, 20.74074), (140, 22.59259),
-                (160, 27.40741), (170, 29.25926), (180, 30), (210, 30)]
+            append("LINE", 90 + i, startX=x, startY=300, endX=end, endY=300, width=width)
+        edge = [
+            (120, 20),
+            (130, 20.74074),
+            (140, 22.59259),
+            (160, 27.40741),
+            (170, 29.25926),
+            (180, 30),
+            (210, 30),
+        ]
         for i in range(2):
             perimeter = edge + [(x, -h) for x, h in reversed(edge)] + [edge[0]]
-            xy = [(1100-x if i else x, 300+h) for x, h in perimeter]
+            xy = [(1100 - x if i else x, 300 + h) for x, h in perimeter]
             path = [*xy[0], "L", *(v for point in xy[1:] for v in point)]
-            append("FILL", 93+i, fillStyle="SOLID", path=[path])
+            append("FILL", 93 + i, fillStyle="SOLID", path=[path])
         pcb.write_text("\n".join(rows) + "\n", encoding="utf-8")
     return before, after
 
@@ -490,14 +497,30 @@ def _two_revisions(folder, *, full_width=False):
 @pytest.mark.usefixtures("enable_trace_widening")
 def test_full_width_edit_differs_from_pad_protected_prediction(tmp_path):
     before, after = _two_revisions(tmp_path, full_width=True)
-    opts = dict(net="+3V3", source_refs=["J1"], sink_refs=["U1"], current_a=1.0,
-                dx_mm=0.5, skip_return_path=True)
-    trial = call("patch_preview", board_path=str(before), response_detail="full",
-                 candidate_patches=[dict(trace_index=0, target_width_mm=1.524)], **opts)
+    opts = dict(
+        net="+3V3",
+        source_refs=["J1"],
+        sink_refs=["U1"],
+        current_a=1.0,
+        dx_mm=0.5,
+        skip_return_path=True,
+    )
+    trial = call(
+        "patch_preview",
+        board_path=str(before),
+        response_detail="full",
+        candidate_patches=[dict(trace_index=0, target_width_mm=1.524)],
+        **opts,
+    )
     route = trial["preview"]["patches"][0]["params"]["routes_mm"][0]
     assert route["widths"] == [1.016, 1.524, 1.016] and len(route["chamfers"]) == 2
-    actual = call("patch_compare", before_board_path=str(before), after_board_path=str(after),
-                  expected_whatif_ref=trial["whatif_artifact_id"], **opts)
+    actual = call(
+        "patch_compare",
+        before_board_path=str(before),
+        after_board_path=str(after),
+        expected_whatif_ref=trial["whatif_artifact_id"],
+        **opts,
+    )
     delta = actual["prediction_vs_actual"]
     assert delta["actual_delta_drop_mv"] < delta["predicted_delta_drop_mv"] < 0
     assert delta["achievement_pct"] > 100
@@ -525,11 +548,7 @@ def test_saved_revisions_compare_prediction_only_at_matching_conditions(tmp_path
         ],
         **kwargs,
     )
-    assert (
-        trial["complete"]
-        and trial["whatif_artifact_id"]
-        and not trial["board_modified_on_disk"]
-    )
+    assert trial["complete"] and trial["whatif_artifact_id"] and not trial["board_modified_on_disk"]
     ref = trial["whatif_artifact_id"]
     before_fp = compute_board_snapshot_fingerprint(before)
     expected = trial["delta"]["max_drop_mv"]
@@ -758,7 +777,10 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     full_study = client().read_resource_json(spilled["resource_uri"])
     # K is a ceiling. Adding a stitching via here worsens the joint objective.
     recomputed = plan_joint_synthesis(
-        board, ("3V3", ["LDO1"], ["U1"], 3.3, 1.0), dict(study, dx_mm=0.5), intent=intent,
+        board,
+        ("3V3", ["LDO1"], ["U1"], 3.3, 1.0),
+        dict(study, dx_mm=0.5),
+        intent=intent,
     ).report
     assert full_study["used"] == recomputed["used"] == {"W": 2, "M": 1, "K": 0}
     assert full_study["patches"] == json.loads(json.dumps(recomputed["patches"]))
@@ -768,8 +790,10 @@ def test_stm32_both_field_tools_match_independent_joint_and_report_tradeoff():
     assert full_study["degraded_metrics"] == []
     # Give return-loop improvement priority to exercise the tradeoff explicitly.
     return_priority = plan_joint_synthesis(
-        board, ("3V3", ["LDO1"], ["U1"], 3.3, 1.0),
-        dict(study, dx_mm=0.5, weights={"transfer": 0}), intent=intent,
+        board,
+        ("3V3", ["LDO1"], ["U1"], 3.3, 1.0),
+        dict(study, dx_mm=0.5, weights={"transfer": 0}),
+        intent=intent,
     ).report
     assert return_priority["used"] == study["budget"]
     assert "transfer.peak_ohm" in return_priority["degraded_metrics"]
@@ -958,11 +982,14 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
     )
     with subprocess.Popen(
         [
-            sys.executable, "-B", "-c",
+            sys.executable,
+            "-B",
+            "-c",
             "import runpy; from eprjphys.patching import models; "
             "models.TRACE_WIDENING_ENABLED = True; "
             "runpy.run_module('eprjphys.mcp.server', run_name='__main__')",
-            "--dynamic-toolsets", "false",
+            "--dynamic-toolsets",
+            "false",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -1005,8 +1032,7 @@ def test_agent_recommendations_using_only_stdio_and_the_published_skill(tmp_path
         )
         request("notifications/initialized")
         assert (
-            "read-only" in init["instructions"]
-            and "eprjphys://artifacts/" in init["instructions"]
+            "read-only" in init["instructions"] and "eprjphys://artifacts/" in init["instructions"]
         )
         tools = {t["name"]: t for t in request("tools/list")["tools"]}
         assert set(tools) == STANDARD_TOOL_NAMES
@@ -1315,10 +1341,9 @@ rails:
         response_detail="full",
         **request,
     )
-    assert (
-        actual["ok"]
-        and actual["before_board_fingerprint"] == compute_board_snapshot_fingerprint(before)
-    ), actual
+    assert actual["ok"] and actual[
+        "before_board_fingerprint"
+    ] == compute_board_snapshot_fingerprint(before), actual
     assert actual["prediction_vs_actual"]["achievement_pct"] == pytest.approx(100.0)
     assert _file_hashes(before, after, file) == inputs
 
@@ -1473,7 +1498,7 @@ def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path,
         assert answer["after"] == trial["after"] and answer["injected_vias_count"] == 0
     for replay in (dict(candidate_patches=[original]), dict(candidate_vias=[old])):
         invalid = call("patch_preview", **args, **replay)
-        assert invalid["error_code"]=="INVALID_ARGUMENT"
+        assert invalid["error_code"] == "INVALID_ARGUMENT"
         assert "patch_refs" in invalid["details"]["validation_errors"][0]["message"]
     stale = json.loads(json.dumps(original))
     stale["patch_id"] = "outdated"
@@ -1501,8 +1526,7 @@ def test_consistent_anchors_required_on_full_legacy_and_semantic_lines(tmp_path,
         candidate_patches=[dict(request, patch_id="ident"), dict(request, patch_id="ident")],
     )
     assert (
-        duplicate["error_code"] == "INVALID_VALUE"
-        and "Duplicate patch ID" in duplicate["message"]
+        duplicate["error_code"] == "INVALID_VALUE" and "Duplicate patch ID" in duplicate["message"]
     )
     assert board.traces[0] == t
 
@@ -1518,7 +1542,9 @@ def test_release_hotspots_keep_measurements_without_widening_candidates():
     assert proposal["dry_run"]
     assert not any(p["kind"] in {"widen_trace", "shove_trace"} for p in proposal.get("patches", []))
     trial = call(
-        "patch_preview", board_ref=ref, **COMMON,
+        "patch_preview",
+        board_ref=ref,
+        **COMMON,
         candidate_patches=[dict(kind="widen_trace", trace_index=172, target_width_mm=1.143)],
     )
     assert not trial.get("applied_patch_ids")

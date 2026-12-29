@@ -112,10 +112,13 @@ def _collect_docstring_nodes(tree: ast.AST) -> set[int]:
     """Return `id(node)` for all module/class/function docstring Constant nodes."""
     doc_ids: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(
-            node,
-            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-        ) and node.body:
+        if (
+            isinstance(
+                node,
+                (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+            )
+            and node.body
+        ):
             first = node.body[0]
             if (
                 isinstance(first, ast.Expr)

@@ -143,49 +143,118 @@ def test_footprint_canvas_origin_aligns_rotated_pads_with_board_copper(tmp_path:
     records = [
         _record("DOCHEAD", "", {"docType": "FOOTPRINT", "uuid": "fp"}),
         _record("META", "META", {"title": "Custom footprint"}),
-        _record("PAD", "p1", {
-            "num": "1", "centerX": 0, "centerY": 6.5, "layerId": 1, "padAngle": -90,
-            "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
-        }),
-        _record("PAD", "p2", {
-            "num": "2", "centerX": 33.4646, "centerY": 10.5, "layerId": 1, "padAngle": -90,
-            "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
-        }),
-        _record("PAD", "p3", {
-            "num": "3", "centerX": 19, "centerY": 23, "layerId": 1,
-            "defaultPad": {
-                "padType": "POLYGON", "path": [16.7323, 20.5, "L", 24.7323, 20.5, 16.7323, 28.5],
+        _record(
+            "PAD",
+            "p1",
+            {
+                "num": "1",
+                "centerX": 0,
+                "centerY": 6.5,
+                "layerId": 1,
+                "padAngle": -90,
+                "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
             },
-        }),
-        _record("PAD", "p4", {
-            "num": "4", "centerX": 16.7323, "centerY": 49, "layerId": 12,
-            "relativeAngle": 90, "plated": False,
-            "defaultPad": {"padType": "OVAL", "width": 16, "height": 30},
-            "hole": {"holeType": "SLOT", "width": 24, "height": 8},
-        }),
-        _record("POLY", "silk", {
-            "layerId": 3, "width": 3,
-            "path": [16.7323, 6.5, "L", 16.7323, 46.5, 36.7323, 46.5],
-        }),
+        ),
+        _record(
+            "PAD",
+            "p2",
+            {
+                "num": "2",
+                "centerX": 33.4646,
+                "centerY": 10.5,
+                "layerId": 1,
+                "padAngle": -90,
+                "defaultPad": {"padType": "RECT", "width": 25.5906, "height": 23.622},
+            },
+        ),
+        _record(
+            "PAD",
+            "p3",
+            {
+                "num": "3",
+                "centerX": 19,
+                "centerY": 23,
+                "layerId": 1,
+                "defaultPad": {
+                    "padType": "POLYGON",
+                    "path": [16.7323, 20.5, "L", 24.7323, 20.5, 16.7323, 28.5],
+                },
+            },
+        ),
+        _record(
+            "PAD",
+            "p4",
+            {
+                "num": "4",
+                "centerX": 16.7323,
+                "centerY": 49,
+                "layerId": 12,
+                "relativeAngle": 90,
+                "plated": False,
+                "defaultPad": {"padType": "OVAL", "width": 16, "height": 30},
+                "hole": {"holeType": "SLOT", "width": 24, "height": 8},
+            },
+        ),
+        _record(
+            "POLY",
+            "silk",
+            {
+                "layerId": 3,
+                "width": 3,
+                "path": [16.7323, 6.5, "L", 16.7323, 46.5, 36.7323, 46.5],
+            },
+        ),
         _record("CANVAS", "CANVAS", {"originX": 16.7323, "originY": 6.5, "unit": "mil"}),
         _record("DOCHEAD", "", {"docType": "PCB"}),
         _record("CANVAS", "CANVAS", {"originX": -120, "originY": 220}),
-        _record("LINE", "track", {
-            "layerId": 1, "netName": "+3V3", "width": 6.2,
-            "startX": 496, "startY": 316.7323, "endX": 450, "endY": 316.7323,
-        }),
+        _record(
+            "LINE",
+            "track",
+            {
+                "layerId": 1,
+                "netName": "+3V3",
+                "width": 6.2,
+                "startX": 496,
+                "startY": 316.7323,
+                "endX": 450,
+                "endY": 316.7323,
+            },
+        ),
     ]
     for comp_id, layer_id, x in (("C1", 1, 500), ("C4", 2, 600)):
-        records.append(_record("COMPONENT", comp_id, {
-            "x": x, "y": 300, "angle": 90, "layerId": layer_id,
-        }))
-        records.append(_record("ATTR", f"{comp_id}-fp", {
-            "parentId": comp_id, "key": "Footprint", "value": "fp",
-        }))
+        records.append(
+            _record(
+                "COMPONENT",
+                comp_id,
+                {
+                    "x": x,
+                    "y": 300,
+                    "angle": 90,
+                    "layerId": layer_id,
+                },
+            )
+        )
+        records.append(
+            _record(
+                "ATTR",
+                f"{comp_id}-fp",
+                {
+                    "parentId": comp_id,
+                    "key": "Footprint",
+                    "value": "fp",
+                },
+            )
+        )
         for pin, net in (("1", "GND"), ("2", "+3V3"), ("3", "GND"), ("4", "")):
-            records.append(_record("PAD_NET", ["PAD_NET", comp_id, pin, f"p{pin}"], {
-                "padNet": net,
-            }))
+            records.append(
+                _record(
+                    "PAD_NET",
+                    ["PAD_NET", comp_id, pin, f"p{pin}"],
+                    {
+                        "padNet": net,
+                    },
+                )
+            )
     archive = tmp_path / "offset.epro2"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("project.epru", "".join(records))
@@ -245,30 +314,71 @@ def test_arc_tessellation_quarter_circle_ccw_and_cw() -> None:
 def test_native_plane_fill_teardrop_and_segmented_outline(tmp_path: Path) -> None:
     rows = []
     for lid, name, kind in ((1, "Top", "TOP"), (15, "VCC", "PLANE"), (16, "Signal", "SIGNAL")):
-        rows.append(_record("LAYER", ["LAYER", lid], {
-            "layerName": name, "layerType": kind, "activeColor": "#008000",
-        }))
-    rows.append(_record("LAYER_FILL", ["LAYER_FILL", 15], {"fill": [{
-        "netName": "+3V3",
-        "path": [
-            [50, 100, "ARC", 1800, 150, 100, "ARC", 1800, 50, 100],
-            ["R", 80, 120, 40, 40],
-            ["R", 95, 105, 10, 10],
-        ],
-    }]}))
+        rows.append(
+            _record(
+                "LAYER",
+                ["LAYER", lid],
+                {
+                    "layerName": name,
+                    "layerType": kind,
+                    "activeColor": "#008000",
+                },
+            )
+        )
+    rows.append(
+        _record(
+            "LAYER_FILL",
+            ["LAYER_FILL", 15],
+            {
+                "fill": [
+                    {
+                        "netName": "+3V3",
+                        "path": [
+                            [50, 100, "ARC", 1800, 150, 100, "ARC", 1800, 50, 100],
+                            ["R", 80, 120, 40, 40],
+                            ["R", 95, 105, 10, 10],
+                        ],
+                    }
+                ]
+            },
+        )
+    )
     for lid, net in ((1, "SELF_BOOT0"), (15, ""), (16, "")):
-        rows.append(_record("LINE", f"line{lid}", {
-            "layerId": lid, "netName": net, "width": 6.2,
-            "startX": 20, "startY": 20, "endX": 60, "endY": 20,
-        }))
-    rows.append(_record("TEARDROP", "td", {
-        "layerId": 1, "netName": "SELF_BOOT0", "path": [20, 17, "L", 10, 10, 10, 30, 20, 23],
-    }))
-    for idx, path in enumerate((
-        [0, 0, "L", 200, 0], [200, 0, "L", 200, 200],
-        [200, 200, "L", 0, 200], [0, 199.997, "L", 0, 0],
-        ["CIRCLE", 25, 25, 5],
-    )):
+        rows.append(
+            _record(
+                "LINE",
+                f"line{lid}",
+                {
+                    "layerId": lid,
+                    "netName": net,
+                    "width": 6.2,
+                    "startX": 20,
+                    "startY": 20,
+                    "endX": 60,
+                    "endY": 20,
+                },
+            )
+        )
+    rows.append(
+        _record(
+            "TEARDROP",
+            "td",
+            {
+                "layerId": 1,
+                "netName": "SELF_BOOT0",
+                "path": [20, 17, "L", 10, 10, 10, 30, 20, 23],
+            },
+        )
+    )
+    for idx, path in enumerate(
+        (
+            [0, 0, "L", 200, 0],
+            [200, 0, "L", 200, 200],
+            [200, 200, "L", 0, 200],
+            [0, 199.997, "L", 0, 0],
+            ["CIRCLE", 25, 25, 5],
+        )
+    ):
         rows.append(_record("POLY", f"edge{idx}", {"layerId": 11, "path": path}))
     epcb = tmp_path / "native.epcb2"
     epcb.write_text("".join(rows), encoding="utf-8")

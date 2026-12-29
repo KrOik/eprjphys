@@ -391,9 +391,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
             branch_cand = _safe_subpath(self.refs_heads_dir, base_ref)
             tag_cand = _safe_subpath(self.refs_tags_dir, base_ref)
             commit_cand = (
-                _safe_subpath(self.commits_dir, f"{base_ref}.json")
-                if "/" not in base_ref
-                else None
+                _safe_subpath(self.commits_dir, f"{base_ref}.json") if "/" not in base_ref else None
             )
             if branch_cand is not None and branch_cand.is_file():
                 commit_id = self._read_ref_file(branch_cand)
@@ -577,8 +575,11 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         with materialized_board_path(target, vault_key=key) as source:
             snapshot = precomputed_snapshot
             if snapshot is None or source.is_dir():
-                snapshot = (extract_board_snapshot(source) if board is None
-                            else extract_board_snapshot(source, board=board))
+                snapshot = (
+                    extract_board_snapshot(source)
+                    if board is None
+                    else extract_board_snapshot(source, board=board)
+                )
             if source.is_dir():
                 raw_bytes = _pack_directory_zip_bytes(source)
                 raw_kind = "directory_zip"

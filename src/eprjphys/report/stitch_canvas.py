@@ -118,4 +118,3 @@ const StitchCanvas = (() => {
   return {draw,decode};
 })();
 """
-

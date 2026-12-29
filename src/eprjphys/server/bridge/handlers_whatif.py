@@ -450,7 +450,7 @@ class _WhatIfHandlersMixin:
         after_patch_res = _generate_bridge_patches(entry, wf.after_bundle, rule_overrides=wf_rules)
         after_patches, _ = _format_patches_payload(after_patch_res)
 
-        via_roi_inputs: list[ Any ] = []
+        via_roi_inputs: list[Any] = []
         if candidate_vias and len(candidate_vias) == len(wf.injected_vias):
             for raw_cv, inj_v in zip(candidate_vias, wf.injected_vias, strict=False):
                 merged_cv = dict(raw_cv)
@@ -850,8 +850,10 @@ class _WhatIfHandlersMixin:
 
             def _response(result):
                 payload = {
-                    "ok": True, "board_token": entry.board_token,
-                    "ambient_temp_c": ambient_temp_c, **result,
+                    "ok": True,
+                    "board_token": entry.board_token,
+                    "ambient_temp_c": ambient_temp_c,
+                    **result,
                 }
                 _stamp_performance_metadata(payload, perf_budget)
                 return self._seal_power_result(payload)
@@ -933,9 +935,7 @@ class _WhatIfHandlersMixin:
                 Path(raw_path)
                 if raw_path
                 else (
-                    Path(entry.intent_path)
-                    if (entry is not None and entry.intent_path)
-                    else None
+                    Path(entry.intent_path) if (entry is not None and entry.intent_path) else None
                 )
             )
         )

@@ -274,8 +274,15 @@ PIN_CSV_COLUMNS = "designator pin net pin_name electrical_type net_class footpri
 
 def pin_csv_row(p: PinRecord):
     return [
-        p.designator, p.pin_number, p.net, p.pin_name, p.electrical_type,
-        p.net_class, p.footprint, p.value, p.page_title,
+        p.designator,
+        p.pin_number,
+        p.net,
+        p.pin_name,
+        p.electrical_type,
+        p.net_class,
+        p.footprint,
+        p.value,
+        p.page_title,
     ]
 
 

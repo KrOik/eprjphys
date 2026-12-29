@@ -27,9 +27,7 @@ def stack(load, nominal, delta, accuracy, ripples, transient, valid=True):
         low, high = -high, -low
     dc = [accuracy - low, accuracy + high] if accuracy is not None and delta is not None else None
     under_key, over_key = (
-        ("overshoot_mv", "undershoot_mv")
-        if nominal < 0
-        else ("undershoot_mv", "overshoot_mv")
+        ("overshoot_mv", "undershoot_mv") if nominal < 0 else ("undershoot_mv", "overshoot_mv")
     )
     ac = (
         [rss + transient[k] for k in (under_key, over_key)]

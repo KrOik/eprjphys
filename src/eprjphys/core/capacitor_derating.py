@@ -29,6 +29,7 @@ def is_non_mlcc_dielectric(dielectric: str | None) -> bool:
     norm = str(dielectric).strip().upper().replace("-", "_")
     return norm in _NON_MLCC_ALIASES
 
+
 # (t_min_c, t_max_c, cold_ratio, hot_ratio, freq_decay_per_decade)
 _DEFAULT_DIELECTRICS: dict[str, tuple[float, float, float, float, float]] = {
     "C0G": (-55.0, 125.0, 1.0, 1.0, 0.0),
@@ -193,9 +194,7 @@ def _derate_non_mlcc_spec(spec, voltage_v: float, temperature_c: float) -> dict:
     effective = float(spec.nominal_f) * factors["tolerance"]
     if effective <= 0 or not math.isfinite(effective):
         raise ValueError("Derating outside model range")
-    srf_hz = (
-        1.0 / (2.0 * math.pi * math.sqrt(effective * spec.esl_h)) if spec.esl_h else None
-    )
+    srf_hz = 1.0 / (2.0 * math.pi * math.sqrt(effective * spec.esl_h)) if spec.esl_h else None
     overvolt = bool(spec.rated_v is not None and bias_ratio > 1.0)
     outside = bool(overvolt or not -55.0 <= temperature_c <= 125.0)
     return dict(

@@ -601,9 +601,7 @@ def test_battery_b_minus_direct_gnd_short_warning():
     _part(b_ok, "BAT1", "LiPo_2P", [("VBAT", "P+", 0, 0), ("B-", "P-", 0, 2)])
     _part(b_ok, "U1", "DW01A", [("VBAT", "VDD", 5, 0), ("B-", "GND", 5, 2)])
     res_ok = run_layout_audit(b_ok)
-    assert not any(
-        f["rule_code"] == "BATTERY_B_MINUS_DIRECT_GND_SHORT" for f in res_ok["findings"]
-    )
+    assert not any(f["rule_code"] == "BATTERY_B_MINUS_DIRECT_GND_SHORT" for f in res_ok["findings"])
 
     # Case (b): Explicit 0-ohm jumper shorting B- to GND also triggers.
     _part(b_ok, "R0", "0R", [("B-", "", 3, 2), ("GND", "", 4, 2)])

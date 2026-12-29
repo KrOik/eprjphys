@@ -27,9 +27,7 @@ def panels():
     runtime = SimpleNamespace(bridge_server=bridge)
 
     def connect(cid, doc="pcb", *, background=False, project="project"):
-        peer, _ = manager.register_peer(
-            cid, document_uuid=doc, metadata={"background": background}
-        )
+        peer, _ = manager.register_peer(cid, document_uuid=doc, metadata={"background": background})
         mailbox.poll(peer, {"project_uuid": project})
 
     def route(name, **args):
@@ -113,7 +111,12 @@ def test_different_projects_and_unpolled_clients(panels):
 def test_remote_workbench_suspends_host():
     ext = Path(__file__).resolve().parents[1] / "jlc-extension"
     subprocess.run(
-        ["node", "-"], cwd=ext, check=True, timeout=15, text=True, encoding="utf8",
+        ["node", "-"],
+        cwd=ext,
+        check=True,
+        timeout=15,
+        text=True,
+        encoding="utf8",
         input=r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

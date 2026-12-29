@@ -27,8 +27,11 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
         from eprjphys.vcs.archive import _extract_snapshot
 
         # CI already materialized this path and verifies the hash again on exit.
-        return _extract_snapshot(ctx.board_path, board=ctx.ensure_board_loaded(),
-                                 source_digest=ctx.source_sha256 if ctx.board_path.is_file() else None)
+        return _extract_snapshot(
+            ctx.board_path,
+            board=ctx.ensure_board_loaded(),
+            source_digest=ctx.source_sha256 if ctx.board_path.is_file() else None,
+        )
 
     if ctx.base_path is not None:
         try:
@@ -36,7 +39,8 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
             from eprjphys.vcs.semantic_diff import compute_semantic_diff
 
             ctx.semantic_diff_result = compute_semantic_diff(
-                extract_board_snapshot(ctx.base_path, board=ctx.deps.load_board(ctx.base_path)), head()
+                extract_board_snapshot(ctx.base_path, board=ctx.deps.load_board(ctx.base_path)),
+                head(),
             )
         except ImportError:
             ctx.semantic_diff_result = _fallback_semantic_diff(
@@ -46,9 +50,7 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
     try:
         from eprjphys.vcs.semantic_diff import compute_semantic_diff
 
-        ctx.semantic_diff_result = compute_semantic_diff(
-            ctx.base_snapshot, head()
-        )
+        ctx.semantic_diff_result = compute_semantic_diff(ctx.base_snapshot, head())
     except ImportError:
         stage.skip("Semantic diff module unavailable for snapshot-only base.")
 

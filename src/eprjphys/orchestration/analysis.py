@@ -141,7 +141,9 @@ class BoardAnalysisBundle:
         # factorization once, when a solve or triage surface requests it.
         if self._envelope is None and self.envelope_request is not None:
             env_board = _prepare_envelope_board(self.board, self.envelope_request)
-            kwargs = {"discretization": self._grid} if env_board is self.board and self._grid else {}
+            kwargs = (
+                {"discretization": self._grid} if env_board is self.board and self._grid else {}
+            )
             self._envelope = solve_safe_current_envelope(env_board, self.envelope_request, **kwargs)
         return self._envelope or {}
 
@@ -527,7 +529,9 @@ def _run_loop_ir_if_requested(
         "power_drop_mv": _q0(power_drop_mv, PREC_MV),
         "gnd_bounce_mv": _q0(gnd_bounce_mv, PREC_MV),
         "loop_drop_mv": _q0(loop_drop_mv, PREC_MV),
-        "min_effective_voltage_v": _q0(voltage_v - math.copysign(loop_drop_mv * 1e-3, voltage_v), 5),
+        "min_effective_voltage_v": _q0(
+            voltage_v - math.copysign(loop_drop_mv * 1e-3, voltage_v), 5
+        ),
         "drop_basis": "separate_maxima",
     }
     if primary_loop_err:
@@ -586,16 +590,37 @@ def _run_roi_refinement_if_requested(
 
 # Arguments that every entry point hands to `run_board_analysis` unchanged.
 RAIL_ARGUMENTS = (
-    "net", "intent_path", "source_refs", "sink_refs", "voltage_v", "current_a",
-    "sink_currents", "sink_weights", "device_powers_w",
+    "net",
+    "intent_path",
+    "source_refs",
+    "sink_refs",
+    "voltage_v",
+    "current_a",
+    "sink_currents",
+    "sink_weights",
+    "device_powers_w",
 )
 SOLVE_ARGUMENTS = (
-    "dx_mm", "coupled", "ambient_temp_c", "skip_return_path", "include_loop_gnd", "gnd_net",
-    "roi_zoom", "roi_bc_mode", "calibrate_vias", "port_radius_mm", "roi_dx_mm",
-    "stackup_preset", "top_n",
+    "dx_mm",
+    "coupled",
+    "ambient_temp_c",
+    "skip_return_path",
+    "include_loop_gnd",
+    "gnd_net",
+    "roi_zoom",
+    "roi_bc_mode",
+    "calibrate_vias",
+    "port_radius_mm",
+    "roi_dx_mm",
+    "stackup_preset",
+    "top_n",
 )
 SCREENING_ARGUMENTS = (
-    "analysis_mode", "max_ir_drop_mv", "drop_pct", "max_trace_rise_c", "max_via_rise_c",
+    "analysis_mode",
+    "max_ir_drop_mv",
+    "drop_pct",
+    "max_trace_rise_c",
+    "max_via_rise_c",
     "max_density_a_mm2",
 )
 
@@ -680,12 +705,24 @@ def apply_device_thermal_overrides(
                     f"device_thermal_overrides.{ref}.footprint_size_mm must be [width, height]."
                 )
             updates["footprint_size_mm"] = (
-                _valid_float(fp[0], f"device_thermal_overrides.{ref}.footprint_size_mm[0]", min_val=0.0, strict_gt=True),
-                _valid_float(fp[1], f"device_thermal_overrides.{ref}.footprint_size_mm[1]", min_val=0.0, strict_gt=True),
+                _valid_float(
+                    fp[0],
+                    f"device_thermal_overrides.{ref}.footprint_size_mm[0]",
+                    min_val=0.0,
+                    strict_gt=True,
+                ),
+                _valid_float(
+                    fp[1],
+                    f"device_thermal_overrides.{ref}.footprint_size_mm[1]",
+                    min_val=0.0,
+                    strict_gt=True,
+                ),
             )
         if raw_spec.get("thermal_model_source") is not None:
             if not isinstance(raw_spec["thermal_model_source"], str):
-                raise ValueError(f"device_thermal_overrides.{ref}.thermal_model_source must be a string.")
+                raise ValueError(
+                    f"device_thermal_overrides.{ref}.thermal_model_source must be a string."
+                )
             tms = raw_spec["thermal_model_source"].strip()
             if tms:
                 updates["thermal_basis"] = tms
@@ -782,10 +819,13 @@ def build_shared_thermal_materials(
             "airflow_m_per_s": speed,
             "airflow": speed,
             "airflow_side": airflow_side,
-            "airflow_char_length_mm": char_len_mm if mode == "forced" or char_length_override_m is not None else None,
+            "airflow_char_length_mm": char_len_mm
+            if mode == "forced" or char_length_override_m is not None
+            else None,
             "convection_char_length_m": (
                 char_len_mm * 1.0e-3
-                if char_len_mm is not None and (mode == "forced" or char_length_override_m is not None)
+                if char_len_mm is not None
+                and (mode == "forced" or char_length_override_m is not None)
                 else None
             ),
             "h_conv_top_w_per_m2k": h_top,
@@ -799,9 +839,11 @@ def build_shared_thermal_materials(
         accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.values())
         call_kw = cand_kwargs if accepts_kw else {k: v for k, v in cand_kwargs.items() if k in sig}
         mats = builder(**call_kw)
-        if board is not None and getattr(mats, "coating_top_m2k_per_w", 0) == 0 and getattr(
-            mats, "coating_bottom_m2k_per_w", 0
-        ) == 0:
+        if (
+            board is not None
+            and getattr(mats, "coating_top_m2k_per_w", 0) == 0
+            and getattr(mats, "coating_bottom_m2k_per_w", 0) == 0
+        ):
             mats = mats.with_coatings(board)
         return mats
 
@@ -830,10 +872,16 @@ def build_shared_thermal_materials(
             small_board_convection=small_board,
             convection_orientation="vertical" if mode == "vertical" else "horizontal",
             convection_char_length_m=char_len_m,
-            airflow_m_per_s=float(speed if speed is not None else 1.0) if mode == "forced" else None,
+            airflow_m_per_s=float(speed if speed is not None else 1.0)
+            if mode == "forced"
+            else None,
             airflow_side=airflow_side,
-            forced_h_conv_top_override_w_per_m2k=float(h_top) if mode == "forced" and h_top is not None else None,
-            forced_h_conv_bottom_override_w_per_m2k=float(h_bot) if mode == "forced" and h_bot is not None else None,
+            forced_h_conv_top_override_w_per_m2k=float(h_top)
+            if mode == "forced" and h_top is not None
+            else None,
+            forced_h_conv_bottom_override_w_per_m2k=float(h_bot)
+            if mode == "forced" and h_bot is not None
+            else None,
             include_radiation=radiation,
             emissivity=emissivity,
         )
@@ -906,9 +954,7 @@ def _shared_grid(
     if settings.grid_origin_mm is not None and (coupled or grid is not None):
         raise ValueError("A shared thermal or prebuilt grid already sets the sampling positions.")
     if isinstance(grid, CachedDiscretization):
-        if (settings.dx_mm, settings.max_grid_cells) != (
-            grid.requested_dx_mm, grid.max_grid_cells
-        ):
+        if (settings.dx_mm, settings.max_grid_cells) != (grid.requested_dx_mm, grid.max_grid_cells):
             raise ValueError("Incompatible analysis grid budget or spacing.")
         grid.check_board(board)
         return grid.power_grid(net, coupled)
@@ -996,7 +1042,10 @@ def _solve_rail(
                 kwargs["include_connector_sinks"] = bool(eff_env.connector_cooling)
             if "connector_cooling" in accepted:
                 kwargs["connector_cooling"] = bool(eff_env.connector_cooling)
-            if eff_env.connector_conductance_w_per_k and "connector_conductance_w_per_k" in accepted:
+            if (
+                eff_env.connector_conductance_w_per_k
+                and "connector_conductance_w_per_k" in accepted
+            ):
                 kwargs["connector_conductance_w_per_k"] = dict(
                     eff_env.connector_conductance_w_per_k
                 )
@@ -1007,8 +1056,12 @@ def _solve_rail(
     if settings.grid_origin_mm is not None:
         kwargs["grid_origin_mm"] = settings.grid_origin_mm
     ir_result = _call_with_supported_kwargs(solver, board, load.net, **kwargs)
-    return ir_result, None, check_via_currents(
-        ir_result.via_currents, ambient_temp_c=settings.ambient_temp_c, top_n=settings.top_n
+    return (
+        ir_result,
+        None,
+        check_via_currents(
+            ir_result.via_currents, ambient_temp_c=settings.ambient_temp_c, top_n=settings.top_n
+        ),
     )
 
 
@@ -1147,7 +1200,12 @@ def run_board_analysis(
     if device_thermal_overrides:
         for raw_ref, raw_spec in device_thermal_overrides.items():
             ref = str(raw_ref or "").strip()
-            if ref and isinstance(raw_spec, Mapping) and "dissipation_w" in raw_spec and raw_spec["dissipation_w"] is not None:
+            if (
+                ref
+                and isinstance(raw_spec, Mapping)
+                and "dissipation_w" in raw_spec
+                and raw_spec["dissipation_w"] is not None
+            ):
                 pw = float(raw_spec["dissipation_w"])
                 if pw <= 0.0:
                     device_powers.pop(ref, None)
@@ -1227,8 +1285,13 @@ def run_board_analysis(
 
     # 3. Solve: the rail itself, then the optional return-path, loop and ROI studies.
     ir_res, coupled_res, via_rep = _solve_rail(
-        board, load, settings, intent=resolved_intent, coupled=coupled,
-        include_loop_gnd=include_loop_gnd, gnd_net=gnd_net,
+        board,
+        load,
+        settings,
+        intent=resolved_intent,
+        coupled=coupled,
+        include_loop_gnd=include_loop_gnd,
+        gnd_net=gnd_net,
     )
     rp_rep = None if skip_return_path else scan_board_return_paths(board)
     loop_res = None
@@ -1300,10 +1363,21 @@ def run_board_analysis(
         layout_intent=resolved_intent,
         source_board=source_board if effective_preset else None,
         input_sources=rail_origins(
-            supplied_intent or resolved_intent, target_net, srcs, snks,
-            dict(net=net, voltage_v=voltage_v, current_a=current_a, source_refs=source_refs,
-                 sink_refs=sink_refs, sink_currents=sink_currents, sink_weights=sink_weights,
-                 ambient_temp_c=requested_temp, stackup_preset=stackup_preset),
+            supplied_intent or resolved_intent,
+            target_net,
+            srcs,
+            snks,
+            dict(
+                net=net,
+                voltage_v=voltage_v,
+                current_a=current_a,
+                source_refs=source_refs,
+                sink_refs=sink_refs,
+                sink_currents=sink_currents,
+                sink_weights=sink_weights,
+                ambient_temp_c=requested_temp,
+                stackup_preset=stackup_preset,
+            ),
             from_file=intent_path is not None,
         ),
         envelope_request=request,

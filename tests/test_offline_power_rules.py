@@ -281,9 +281,7 @@ def test_power_switch_and_external_source_end_to_end():
         ("GS8558-SR", "3V3", "transceiver_ic", 0.005, "low", "logic/analog/sensor prior"),
     ],
 )
-def test_refined_load_current_priors(
-    value, net, kind, expected_a, expected_conf, expected_tag
-):
+def test_refined_load_current_priors(value, net, kind, expected_a, expected_conf, expected_tag):
     part = _make_part("U1", value, [("VDD", net), ("GND", "GND")], kind=kind)
     row, conf, note = _load(part, net, "GND", 1)
     assert row["current_a"] == pytest.approx(expected_a)

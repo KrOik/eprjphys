@@ -30,8 +30,13 @@ def test_native_cut_cells_reuse_thermal_factor_but_never_joule_power(monkeypatch
 
     def run(current, watts=0.1, *, shared=True):
         return solve_coupled_electro_thermal_from_board(
-            board, "VDD_3V3", source_refs=["U1"], sink_refs=["Q1"],
-            total_current_a=current, dx_mm=1.0, dy_mm=1.0,
+            board,
+            "VDD_3V3",
+            source_refs=["U1"],
+            sink_refs=["Q1"],
+            total_current_a=current,
+            dx_mm=1.0,
+            dy_mm=1.0,
             discretization=grid if shared else None,
             heat_sources=[HeatSourceSpec("U1", "TopLayer", (10.0, 15.0, 2.0, 2.0), watts)],
         )
@@ -56,7 +61,11 @@ def test_native_cut_cells_reuse_thermal_factor_but_never_joule_power(monkeypatch
 def test_small_rise_still_requires_final_linear_tolerance(monkeypatch):
     axis = np.arange(200, dtype=float)
     model = CachedThermalModel.from_specs(
-        [ThermalLayerSpec("Top", 35e-6)], axis, axis, 1.0, 1.0,
+        [ThermalLayerSpec("Top", 35e-6)],
+        axis,
+        axis,
+        1.0,
+        1.0,
         heat_sources=[HeatSourceSpec("U1", "Top", (100.0, 100.0), 1e-10)],
     )
     calls = []

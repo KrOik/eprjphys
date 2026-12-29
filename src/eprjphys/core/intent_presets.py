@@ -150,8 +150,7 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
         group="核心与内存 (Core / DDR)",
         source="AMD/Xilinx DS181 / Intel & TI PDN Guidelines",
         summary=(
-            "低压内核轨，总容差 ±3%，PCB 直流压降预算 15mV（约 1.7%），"
-            "建议低电感回流与远端采样"
+            "低压内核轨，总容差 ±3%，PCB 直流压降预算 15mV（约 1.7%），建议低电感回流与远端采样"
         ),
         params={
             "net": "VDD_0V9",
@@ -322,8 +321,7 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
             "max_ir_drop_mv": 33.0,
             "return_gnd_net": "GND",
             "note": (
-                "3.3V Tight (±3%, 3.201-3.399V); high-speed PHY/clock/ADC ref, "
-                "star or plane feed"
+                "3.3V Tight (±3%, 3.201-3.399V); high-speed PHY/clock/ADC ref, star or plane feed"
             ),
         },
     ),
@@ -343,8 +341,7 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
             "max_ir_drop_mv": 25.0,
             "return_gnd_net": "AGND",
             "note": (
-                "3.3V Analog AVDD (±2-3%, <10mVpp ripple); "
-                "low-noise LDO/ferrite bead + quiet AGND"
+                "3.3V Analog AVDD (±2-3%, <10mVpp ripple); low-noise LDO/ferrite bead + quiet AGND"
             ),
         },
     ),
@@ -499,6 +496,7 @@ _RAIL_PRESETS: tuple[dict[str, Any], ...] = (
 # 2. Device 2R Thermal Models (器件热阻 2R)
 # ---------------------------------------------------------------------------
 
+
 def _device_group_for_family(family: str) -> str:
     upper = family.upper()
     if upper.startswith(("SOT", "SC-", "SOD", "USIP")):
@@ -517,12 +515,7 @@ def _device_group_for_family(family: str) -> str:
 
 
 def _device_preset_from_template(tpl: PackageThermalTemplate) -> dict[str, Any]:
-    slug = (
-        tpl.package_family.lower()
-        .replace("-", "_")
-        .replace(".", "p")
-        .replace(" ", "_")
-    )
+    slug = tpl.package_family.lower().replace("-", "_").replace(".", "p").replace(" ", "_")
     epad_tag = "带底部散热焊盘 EP" if tpl.has_exposed_pad else "无底部散热焊盘"
     bw, bh = tpl.body_size_mm
     return _preset(
@@ -1090,8 +1083,7 @@ _REGULATOR_PRESETS: tuple[dict[str, Any], ...] = (
         group="升压 / 升降压 (Boost / Buck-Boost)",
         source="Aerosemi MT3608 Datasheet",
         summary=(
-            "常用 1.2MHz 异步升压，Vin 2.0-24V，Vout 最高 28V，"
-            "2A 开关管（约 1A 输出），效率 90-93%"
+            "常用 1.2MHz 异步升压，Vin 2.0-24V，Vout 最高 28V，2A 开关管（约 1A 输出），效率 90-93%"
         ),
         params={
             "kind": "switcher",
@@ -1136,8 +1128,7 @@ _REGULATOR_PRESETS: tuple[dict[str, Any], ...] = (
         group="升压 / 升降压 (Boost / Buck-Boost)",
         source="TI TPS63020 Datasheet",
         summary=(
-            "锂电池稳压利器，Vin 1.8-5.5V，Vout 1.2-5.5V，"
-            "降压 3A / 升压 2A，2.4MHz，效率最高 96%"
+            "锂电池稳压利器，Vin 1.8-5.5V，Vout 1.2-5.5V，降压 3A / 升压 2A，2.4MHz，效率最高 96%"
         ),
         params={
             "kind": "switcher",
@@ -1530,6 +1521,7 @@ _LOAD_PRESETS: tuple[dict[str, Any], ...] = (
 # ---------------------------------------------------------------------------
 # 5. Series Links (串联器件)
 # ---------------------------------------------------------------------------
+
 
 def _series_preset(
     *,
@@ -2847,6 +2839,7 @@ _CAPACITOR_PRESETS: tuple[dict[str, Any], ...] = (
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
 
 def list_intent_presets(category: str) -> list[dict[str, Any]]:
     """Return a fresh list of preset entries for a single canonical category."""

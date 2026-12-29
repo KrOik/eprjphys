@@ -47,9 +47,12 @@ def summarize_samples(values: Sequence[float]) -> dict[str, Any]:
 
 
 def _is_finite_non_neg(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(
-        float(value)
-    ) and float(value) >= 0.0
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        and float(value) >= 0.0
+    )
 
 
 def _is_non_neg_int(value: Any) -> bool:

@@ -187,9 +187,7 @@ def _build_copper_polygon_geom(poly: CopperPolygon) -> Any | None:
 def _pad_box_or_point(pad: Pad) -> Any:
     if getattr(pad, "copper_polygons", ()):
         parts = [
-            g
-            for cp in pad.copper_polygons
-            if (g := _build_copper_polygon_geom(cp)) is not None
+            g for cp in pad.copper_polygons if (g := _build_copper_polygon_geom(cp)) is not None
         ]
         if parts:
             merged = parts[0] if len(parts) == 1 else shapely.unary_union(parts)
@@ -447,14 +445,27 @@ class _FeatureIndex:
             lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in board.traces])
         else:
             lines = []
-        self.data["trace"] = board.traces, lines, max(
-            (t.width_mm / 2 for t in board.traces), default=0)
-        self.data["via"] = board.vias, [Point(v.x_mm, v.y_mm) for v in board.vias], max(
-            (max(v.drill_mm, v.pad_mm) / 2 for v in board.vias), default=0)
+        self.data["trace"] = (
+            board.traces,
+            lines,
+            max((t.width_mm / 2 for t in board.traces), default=0),
+        )
+        self.data["via"] = (
+            board.vias,
+            [Point(v.x_mm, v.y_mm) for v in board.vias],
+            max((max(v.drill_mm, v.pad_mm) / 2 for v in board.vias), default=0),
+        )
         self.data["pad"] = board.pads, [_pad_box_or_point(p) for p in board.pads], 0
-        self.data["pour"] = board.polygons, [_build_copper_polygon_geom(p) for p in board.polygons], 0
-        self.data["component"] = board.components, [
-            Point(c.x_mm, c.y_mm) for c in board.components], 0
+        self.data["pour"] = (
+            board.polygons,
+            [_build_copper_polygon_geom(p) for p in board.polygons],
+            0,
+        )
+        self.data["component"] = (
+            board.components,
+            [Point(c.x_mm, c.y_mm) for c in board.components],
+            0,
+        )
 
     def edge(self, kind, outline, clearance):
         objects, shapes, hw = self.data[kind]
@@ -479,13 +490,19 @@ class _FeatureIndex:
                 if kind == "pad" and (obj.drill_mm > 0 or obj.copper_polygons):
                     name = None
                 groups.setdefault(name, []).append(i)
-            self.trees[kind] = [(name, ids, shapely.STRtree([shapes[i] for i in ids]))
-                                for name, ids in groups.items()]
+            self.trees[kind] = [
+                (name, ids, shapely.STRtree([shapes[i] for i in ids]))
+                for name, ids in groups.items()
+            ]
         hits = []
         for name, ids, tree in self.trees[kind]:
             if name is None or layer is None or _keepout_matches_layer(layer, name):
-                hits.extend(ids[i] for i in tree.query(
-                    region, predicate="dwithin", distance=distance + max(hw, 1e-4)))
+                hits.extend(
+                    ids[i]
+                    for i in tree.query(
+                        region, predicate="dwithin", distance=distance + max(hw, 1e-4)
+                    )
+                )
         for i in sorted(hits):
             yield objects[i], shapes[i]
 
@@ -961,9 +978,7 @@ def evaluate_constraints(
                     if isinstance(pad_geom, Point):
                         hw = max(float(pad.width_mm) / 2.0, 1e-4)
                         hh = max(float(pad.height_mm) / 2.0, 1e-4)
-                        pad_geom = box(
-                            pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh
-                        )
+                        pad_geom = box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
                     pminx, pminy, pmaxx, pmaxy = pad_geom.bounds
                     if pmaxx < ko_minx or pminx > ko_maxx or pmaxy < ko_miny or pminy > ko_maxy:
                         continue

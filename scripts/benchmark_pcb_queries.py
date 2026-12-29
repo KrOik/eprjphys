@@ -430,9 +430,7 @@ async def _check_batch_rows(
     for i, component in enumerate(components):
         pads = component["pads"]
         offsets = (
-            list(range(len(pads)))
-            if verify_all
-            else sorted({0, len(pads) // 2, len(pads) - 1})
+            list(range(len(pads))) if verify_all else sorted({0, len(pads) // 2, len(pads) - 1})
         )
         for offset in offsets:
             if page_count >= max_pages:
@@ -592,9 +590,7 @@ def probe(board, pcb_index, ref, pair, *, o200k=False):
         for profile in ("standard", "pcb-probes"):
             async with _open_session(profile=profile) as (prof_session, _):
                 tools = (await prof_session.list_tools()).tools
-                serialized_tools = [
-                    t.model_dump(by_alias=True, exclude_none=True) for t in tools
-                ]
+                serialized_tools = [t.model_dump(by_alias=True, exclude_none=True) for t in tools]
                 text = json.dumps(serialized_tools, ensure_ascii=False, separators=(",", ":"))
                 manifest[profile] = dict(count=len(tools), **size(text))
 

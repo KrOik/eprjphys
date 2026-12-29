@@ -180,7 +180,12 @@ def resolve_precheck(
     if stress is not None:
         source = "copper_stress"
     state = "unknown" if current is None else "trial"
-    if confirmed and current is not None and source not in {"request", "copper_stress"} and not loads_override:
+    if (
+        confirmed
+        and current is not None
+        and source not in {"request", "copper_stress"}
+        and not loads_override
+    ):
         state = "confirmed"
     distribution = (
         "fixed_ratios" if sink_currents else ("weights" if sink_weights else "equal_per_pad")

@@ -928,9 +928,7 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
             val_attr = getattr(patch, attr, None)
             if val_attr is not None and attr not in params:
                 params[attr] = val_attr
-    if not raw_kind and (
-        params.get("drill_mm") is not None or params.get("hole_mil") is not None
-    ):
+    if not raw_kind and (params.get("drill_mm") is not None or params.get("hole_mil") is not None):
         raw_kind = "add_power_via"
 
     pts: list[tuple[float, float]] = []
@@ -1069,9 +1067,7 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
                 except (TypeError, ValueError):
                     pass
 
-    def _opt_pos(
-        mm_keys: tuple[str, ...], mil_keys: tuple[str, ...] = ()
-    ) -> float | None:
+    def _opt_pos(mm_keys: tuple[str, ...], mil_keys: tuple[str, ...] = ()) -> float | None:
         for k in mm_keys:
             v = params.get(k)
             if v is not None:
@@ -1368,9 +1364,8 @@ def evaluate_whatif_local_roi(
             "kind": meta["kind"],
             "kind_label_zh": meta["kind_label_zh"],
             "layer": meta["layer"],
-            "layer_display": meta["layer_display"] or (
-                _display_layer_zh(layer_names[target_layers[0]]) if target_layers else ""
-            ),
+            "layer_display": meta["layer_display"]
+            or (_display_layer_zh(layer_names[target_layers[0]]) if target_layers else ""),
             "center_mm": [round(cx_mm, 3), round(cy_mm, 3)],
             "bounds_mm": [round(xmin, 3), round(ymin, 3), round(xmax, 3), round(ymax, 3)],
             "before_local_peak_j_a_per_mm2": round(b_peak_j, 3),
@@ -1471,17 +1466,14 @@ def evaluate_whatif_local_roi(
     local_drop_reduced = d_loc_drop < -1e-4
     local_mean_j_reduced = d_loc_mean_j < -0.01
     local_improved = bool(
-        local_j_reduced
-        or (not local_j_worsened and (local_drop_reduced or local_mean_j_reduced))
+        local_j_reduced or (not local_j_worsened and (local_drop_reduced or local_mean_j_reduced))
     )
     near_zero_branch_current = b_loc_j < 0.05 and b_loc_drop < 1e-3
 
     kind_code = primary["kind"]
     if kind_code == "add_copper_strap":
         len_part = (
-            f"、长 {primary['strap_length_mm']:.2f} mm"
-            if primary.get("strap_length_mm")
-            else ""
+            f"、长 {primary['strap_length_mm']:.2f} mm" if primary.get("strap_length_mm") else ""
         )
         strap_w_txt = (
             f"（并联补铜宽 {primary['added_strap_width_mm']:.2f} mm{len_part}）"

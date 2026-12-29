@@ -65,11 +65,15 @@ def _resize_rgba_bilinear(rgba: np.ndarray, scale: float) -> np.ndarray:
 def _make_heatmap_ui_rgba(height: int = 440, width: int = 560) -> np.ndarray:
     yy, xx = np.mgrid[0:height, 0:width]
     img = np.zeros((height, width, 4), dtype=np.uint8)
-    r = 42.0 + 175.0 * np.exp(-((xx - 230) ** 2 + (yy - 170) ** 2) / (2.0 * 85.0**2)) + 28.0 * (
-        xx / width
+    r = (
+        42.0
+        + 175.0 * np.exp(-((xx - 230) ** 2 + (yy - 170) ** 2) / (2.0 * 85.0**2))
+        + 28.0 * (xx / width)
     )
-    g = 52.0 + 135.0 * np.exp(-((xx - 380) ** 2 + (yy - 290) ** 2) / (2.0 * 100.0**2)) + 20.0 * (
-        yy / height
+    g = (
+        52.0
+        + 135.0 * np.exp(-((xx - 380) ** 2 + (yy - 290) ** 2) / (2.0 * 100.0**2))
+        + 20.0 * (yy / height)
     )
     b = 72.0 + 108.0 * (1.0 - xx / width)
     img[:, :, 0] = np.clip(r, 0, 255).astype(np.uint8)

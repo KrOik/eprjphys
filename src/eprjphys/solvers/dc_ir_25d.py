@@ -115,10 +115,15 @@ def solve_dc_ir_from_board(
     )
     if roi_bc_mode == "schur" and coupled_roi is None:
         coupled_roi = CoupledRoiConfig.from_spacing(
-            model.dx_mm, model.dy_mm, roi_dx_mm, max_rois=max_rois,
+            model.dx_mm,
+            model.dy_mm,
+            roi_dx_mm,
+            max_rois=max_rois,
         )
     res = model.solve_with_temperature(
-        temp_c=temp_c, coupled_roi=coupled_roi, contact_calibration=contact_calibration,
+        temp_c=temp_c,
+        coupled_roi=coupled_roi,
+        contact_calibration=contact_calibration,
     )
 
     if refine_hotspots and coupled_roi is None:

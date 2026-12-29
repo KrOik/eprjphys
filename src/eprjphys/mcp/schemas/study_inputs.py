@@ -55,9 +55,7 @@ class SourceTone(McpRequestModel):
 class CouplingOptions(RankedStudy):
     profile: str | None = Field(None, description="Interface profile ID.")
     rise_ps: PositiveFloat | None = Field(None, description="Default rise time (ps).")
-    threshold_pct: NonNegativeFloat | None = Field(
-        None, description="Crosstalk threshold (%)."
-    )
+    threshold_pct: NonNegativeFloat | None = Field(None, description="Crosstalk threshold (%).")
     refine: bool | None = Field(None, description="Refine coupling.")
     lossy: bool | None = Field(None, description="Model forward loss.")
     loss_tangent: NonNegativeFloat | None = Field(
@@ -69,27 +67,17 @@ class CouplingOptions(RankedStudy):
     roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
         None, description="Roughness model."
     )
-    rq_um: NonNegativeFloat | None = Field(
-        None, description="RMS roughness (um)."
-    )
+    rq_um: NonNegativeFloat | None = Field(None, description="RMS roughness (um).")
     source_edges_ps: dict[str, PositiveFloat] | None = Field(
         None, description="Rise time (ps) by source net."
     )
     source_swings_mv: dict[str, PositiveFloat] | None = Field(
         None, description="Swing (mV) by source net."
     )
-    source_tones: dict[str, SourceTone] | None = Field(
-        None, description="Sine tone by net."
-    )
-    v_aggressor_v: PositiveFloat | None = Field(
-        None, description="Default aggressor swing (V)."
-    )
-    max_spacing_mm: PositiveFloat | None = Field(
-        None, description="Max coupling gap (mm)."
-    )
-    min_overlap_mm: NonNegativeFloat | None = Field(
-        None, description="Min coupled length (mm)."
-    )
+    source_tones: dict[str, SourceTone] | None = Field(None, description="Sine tone by net.")
+    v_aggressor_v: PositiveFloat | None = Field(None, description="Default aggressor swing (V).")
+    max_spacing_mm: PositiveFloat | None = Field(None, description="Max coupling gap (mm).")
+    min_overlap_mm: NonNegativeFloat | None = Field(None, description="Min coupled length (mm).")
     solver: Literal["auto", "formula", "closed_form", "fem", "fvm"] | None = Field(
         None, description="Coupling solver."
     )
@@ -116,14 +104,10 @@ class TradeoffOptions(RankedStudy):
         None, max_length=512, description="Candidate sections."
     )
     solver: Literal["formula", "field_2d"] | None = Field(None, description="Impedance solver.")
-    target_ohm: PositiveFloat | None = Field(
-        None, description="Target Zdiff (ohm)."
-    )
+    target_ohm: PositiveFloat | None = Field(None, description="Target Zdiff (ohm).")
     etch_delta_mm: NonNegativeFloat | None = Field(None, description="Etch delta (mm).")
     min_gap_mm: NonNegativeFloat | None = Field(None, description="Min fab gap (mm).")
-    min_width_mm: NonNegativeFloat | None = Field(
-        None, description="Min fab width (mm)."
-    )
+    min_width_mm: NonNegativeFloat | None = Field(None, description="Min fab width (mm).")
     max_span_mm: PositiveFloat | None = Field(None, description="Max pair span (mm).")
 
 
@@ -131,9 +115,7 @@ ProcessPercent = Annotated[float, Field(ge=0, lt=100)]
 
 
 class ProcessTolerance(McpRequestModel):
-    h_pct: ProcessPercent | None = Field(
-        None, description="Height variation (%)."
-    )
+    h_pct: ProcessPercent | None = Field(None, description="Height variation (%).")
     er_pct: ProcessPercent | None = Field(None, description="Er variation (%).")
     t_pct: ProcessPercent | None = Field(None, description="Thickness variation (%).")
     width_pct: ProcessPercent | None = Field(None, description="Width variation (%).")
@@ -145,9 +127,7 @@ class ImpedanceOptions(RankedStudy):
     )
     backend: Literal["auto", "fem", "fvm"] | None = Field(None, description="Field backend.")
     resolution: int | None = Field(None, ge=3, le=60, description="Mesh resolution.")
-    tolerance_pct: NonNegativeFloat | None = Field(
-        None, description="Impedance tolerance (%)."
-    )
+    tolerance_pct: NonNegativeFloat | None = Field(None, description="Impedance tolerance (%).")
     se_target_ohm: PositiveFloat | None = Field(None, description="SE target (ohm).")
     include_soldermask: bool | None = Field(None, description="Model solder mask.")
 
@@ -160,18 +140,12 @@ class FabBandOptions(ImpedanceOptions):
 
 class ReceiverSettings(McpRequestModel):
     rise_ps: PositiveFloat | None = Field(None, description="Rise time (ps).")
-    equalization: Literal["off", "auto"] | None = Field(
-        None, description="RX equalization."
-    )
-    ctle_max_db: NonNegativeFloat | None = Field(
-        None, le=24, description="Max CTLE (dB)."
-    )
+    equalization: Literal["off", "auto"] | None = Field(None, description="RX equalization.")
+    ctle_max_db: NonNegativeFloat | None = Field(None, le=24, description="Max CTLE (dB).")
     dfe_taps: int | None = Field(None, ge=0, le=16, description="DFE taps.")
     dfe_limit: NonNegativeFloat | None = Field(None, le=1, description="DFE tap limit.")
     rj_ps: NonNegativeFloat | None = Field(None, description="RMS RJ (ps).")
-    dj_ps: NonNegativeFloat | None = Field(
-        None, description="Peak-to-peak DJ (ps)."
-    )
+    dj_ps: NonNegativeFloat | None = Field(None, description="Peak-to-peak DJ (ps).")
     eye_ber: float | None = Field(None, ge=1e-30, lt=0.5, description="Target BER.")
     max_scd21_db: float | None = Field(None, description="Max SCD21 (dB).")
     max_sdc21_db: float | None = Field(None, description="Max SDC21 (dB).")
@@ -187,27 +161,19 @@ class ProfileOverrides(ReceiverSettings):
     min_return_db: float | None = Field(None, description="Min return loss (dB).")
     max_skew_ps: NonNegativeFloat | None = Field(None, description="Max skew (ps).")
     min_eye_mv: NonNegativeFloat | None = Field(None, description="Min eye height (mV).")
-    min_eye_ui: NonNegativeFloat | None = Field(
-        None, le=1, description="Min eye width (UI)."
-    )
+    min_eye_ui: NonNegativeFloat | None = Field(None, le=1, description="Min eye width (UI).")
 
 
 class ConnectorEnd(McpRequestModel):
-    side: Literal["input", "output"] | None = Field(
-        None, description="Connector end."
-    )
-    touchstone: str | None = Field(
-        None, description="Inline Touchstone data."
-    )
+    side: Literal["input", "output"] | None = Field(None, description="Connector end.")
+    touchstone: str | None = Field(None, description="Inline Touchstone data.")
     loss_db: NonNegativeFloat | None = Field(None, description="Loss (dB).")
     delay_ps: NonNegativeFloat | None = Field(None, description="Delay (ps).")
 
 
 class ChannelOptions(ImpedanceOptions):
     profile: str | None = Field(None, description="Interface profile ID.")
-    profile_overrides: ProfileOverrides | None = Field(
-        None, description="Profile overrides."
-    )
+    profile_overrides: ProfileOverrides | None = Field(None, description="Profile overrides.")
     series_resistance_overrides: dict[str, NonNegativeFloat] | None = Field(
         None, description="Series R (ohm) by refdes."
     )
@@ -220,16 +186,12 @@ class ChannelOptions(ImpedanceOptions):
     roughness_model: Literal["huray", "groisse", "hammerstad"] | None = Field(
         None, description="Roughness model."
     )
-    rq_um: NonNegativeFloat | None = Field(
-        None, description="RMS roughness (um)."
-    )
+    rq_um: NonNegativeFloat | None = Field(None, description="RMS roughness (um).")
     backdrill_to_layer: str | None = Field(None, description="Backdrill stop layer.")
     points: int | None = Field(None, ge=33, le=32769, description="Freq samples.")
     f_max_hz: PositiveFloat | None = Field(None, le=1e12, description="Max freq (Hz).")
     ref: PositiveFloat | None = Field(None, description="Reference Z0 (ohm).")
-    connector_ends: list[ConnectorEnd] | None = Field(
-        None, description="Connector end models."
-    )
+    connector_ends: list[ConnectorEnd] | None = Field(None, description="Connector end models.")
 
 
 class WaveformOptions(ChannelOptions, ReceiverSettings):
@@ -240,6 +202,4 @@ class NetlistOptions(ChannelOptions):
     max_scd21_db: float | None = Field(None, description="Max SCD21 (dB).")
     max_sdc21_db: float | None = Field(None, description="Max SDC21 (dB).")
     version: Literal["1.1", "2.0"] | None = Field(None, description="Touchstone version.")
-    rise_ps: PositiveFloat | None = Field(
-        None, description="Rise time (ps)."
-    )
+    rise_ps: PositiveFloat | None = Field(None, description="Rise time (ps).")

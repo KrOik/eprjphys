@@ -10,7 +10,8 @@ from eprjphys.core.intent import PowerIntent
 
 
 def _enabled_sources(
-    catalog: Mapping[str, Any], intent: PowerIntent | None,
+    catalog: Mapping[str, Any],
+    intent: PowerIntent | None,
 ) -> list[dict[str, Any]]:
     """Reuse the catalog decision, including explicit zeroes and stale draft rejection."""
     saved = {d.refdes: d for d in intent.devices} if intent else {}
@@ -38,8 +39,12 @@ def _enabled_sources(
                 not d.thermal_source and item.get("power_source") in {"user", "user_manual"}
             ):
                 for key in (
-                    "theta_jb_c_per_w", "theta_jc_c_per_w", "package_family", "layer",
-                    "heatsink_rth_c_per_w", "tj_max_c",
+                    "theta_jb_c_per_w",
+                    "theta_jc_c_per_w",
+                    "package_family",
+                    "layer",
+                    "heatsink_rth_c_per_w",
+                    "tj_max_c",
                 ):
                     value = getattr(d, key)
                     if value is not None:
@@ -67,9 +72,12 @@ def thermal_options(
         current = trial.get("current_a")
         net = trial.get("net")
         if (
-            not isinstance(net, str) or not net.strip()
-            or isinstance(current, bool) or not isinstance(current, (float, int))
-            or not math.isfinite(current) or current <= 0
+            not isinstance(net, str)
+            or not net.strip()
+            or isinstance(current, bool)
+            or not isinstance(current, (float, int))
+            or not math.isfinite(current)
+            or current <= 0
         ):
             raise ValueError("计入焦耳热需要指定网络和大于零的实际负载电流。")
         trial["net"] = net.strip()
@@ -83,7 +91,11 @@ def thermal_options(
         return trial
     mode = trial.setdefault("convection", env.convection)
     keys = [
-        "radiation", "emissivity", "edge_cooling", "connector_cooling", "small_board_convection"
+        "radiation",
+        "emissivity",
+        "edge_cooling",
+        "connector_cooling",
+        "small_board_convection",
     ]
     # A change of cooling mode invalidates coefficients for the original mode.
     if mode == env.convection and mode in {"forced", "constant"}:
@@ -141,8 +153,13 @@ def joule_inputs(board, data, terminals, rail, extras=None) -> dict[str, Any]:
             raise ValueError("保存的负载电流分配不完整，请明确指定本次分流或清空分流表。")
         amps = {k: current * (i / total) for k, i in amps.items()}
     dc = dict(
-        net=net, source_refs=sources, sink_refs=sinks, v_source=voltage,
-        total_current_a=current, sink_currents=amps or None, sink_weights=weights or None,
+        net=net,
+        source_refs=sources,
+        sink_refs=sinks,
+        v_source=voltage,
+        total_current_a=current,
+        sink_currents=amps or None,
+        sink_weights=weights or None,
     )
     _, _, delivered = resolve_board_terminals(board, **dc)
     if not math.isclose(math.fsum(delivered.values()), current, rel_tol=1e-8, abs_tol=1e-12):

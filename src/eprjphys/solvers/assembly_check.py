@@ -583,8 +583,7 @@ def check_assembly(root, board=None, *, fab_gap=0.0, courtyard_gap=0.0, placemen
         for u in unknown
     )
     has_review = any(r["status"] == "review" for r in findings) or any(
-        isinstance(u, dict) and (u.get("fallback") or {}).get("status") == "review"
-        for u in unknown
+        isinstance(u, dict) and (u.get("fallback") or {}).get("status") == "review" for u in unknown
     )
     status = (
         "blocked"

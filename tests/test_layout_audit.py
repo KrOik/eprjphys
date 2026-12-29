@@ -194,9 +194,7 @@ def test_ampacity_span_metric_and_compare_direction():
     assert not stretched["comparison"]["improved"]
 
     # Shortening high-current series spacing is detected as an improvement.
-    compact = audit(
-        make_board(5.0), bodies=bodies, paths=[("J10.1", "J11.1", 2.0)], baseline=base
-    )
+    compact = audit(make_board(5.0), bodies=bodies, paths=[("J10.1", "J11.1", 2.0)], baseline=base)
     assert compact["metrics"][key] == pytest.approx(3.0, abs=1e-3)
     assert not compact["findings"]
     assert compact["comparison"]["decision"] == "prefer_candidate"

@@ -54,7 +54,8 @@ def _check_demo(result):
 def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path):
     peaks = []
     upload = dict(
-        filename="renamed.epro2", content_base64=base64.b64encode(demo_board_bytes()).decode(),
+        filename="renamed.epro2",
+        content_base64=base64.b64encode(demo_board_bytes()).decode(),
     )
     for index, payload in enumerate(({"sample": "builtin"}, upload)):
         # Use separate inspection sessions to exclude board-token and result cache hits.
@@ -97,7 +98,9 @@ def test_cli_watts_and_mcp_actual_current_match_and_fan_reduces_peak(capsys, tmp
     mcp = client.call_dict(
         "eprjphys_power_thermal_solve",
         dict(
-            board_path=path, ambient_temp_c=35, dx_mm=0.5,
+            board_path=path,
+            ambient_temp_c=35,
+            dx_mm=0.5,
             devices=[
                 dict(refdes="U1", operating_current_a=0.004),
                 dict(refdes="LDO1", operating_current_a=0.004),
@@ -127,7 +130,10 @@ def test_board_cooling_inheritance_and_explicit_replacement():
     intent = PowerIntent(
         ambient_temp_c=40,
         thermal_env=ThermalEnvironmentIntent(
-            convection="forced", airflow_m_per_s=3, airflow_side="top", radiation=False,
+            convection="forced",
+            airflow_m_per_s=3,
+            airflow_side="top",
+            radiation=False,
         ),
     )
 
@@ -147,8 +153,13 @@ def test_board_cooling_inheritance_and_explicit_replacement():
 
 def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
     data = dict(
-        ambient_temp_c=35, dx_mm=0.5, joule=True, net="3V3",
-        source_refs=["LDO1"], sink_refs=["U1"], current_a=0.004,
+        ambient_temp_c=35,
+        dx_mm=0.5,
+        joule=True,
+        net="3V3",
+        source_refs=["LDO1"],
+        sink_refs=["U1"],
+        current_a=0.004,
     )
     terminals = ("3V3", ["LDO1"], ["U1"], 3.3, 0.004)
     board = load_board(demo_board_path())

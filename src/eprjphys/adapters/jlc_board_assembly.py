@@ -94,9 +94,15 @@ _VIA_MASK_FIELDS = (
 _POURED_SPAN_CONFIDENCE: float = 0.25
 # JLC `EAlign` text anchors, indexed by the numeric origin code.
 _PCB_TEXT_ALIGN: tuple[str, ...] = (
-    "LEFT_BOTTOM", "CENTER_BOTTOM", "RIGHT_BOTTOM",
-    "LEFT_MIDDLE", "CENTER_MIDDLE", "RIGHT_MIDDLE",
-    "LEFT_TOP", "CENTER_TOP", "RIGHT_TOP",
+    "LEFT_BOTTOM",
+    "CENTER_BOTTOM",
+    "RIGHT_BOTTOM",
+    "LEFT_MIDDLE",
+    "CENTER_MIDDLE",
+    "RIGHT_MIDDLE",
+    "LEFT_TOP",
+    "CENTER_TOP",
+    "RIGHT_TOP",
 )
 
 
@@ -256,7 +262,8 @@ def _footprint_via_shape(pl: dict[str, Any]) -> _PadShape:
     ):
         raise ValueError("unsupported footprint via stack")
     if (
-        "topSolderExpansion" in pl and "bottomSolderExpansion" in pl
+        "topSolderExpansion" in pl
+        and "bottomSolderExpansion" in pl
         and _parse_mask_expansion_mm(pl["topSolderExpansion"])
         != _parse_mask_expansion_mm(pl["bottomSolderExpansion"])
     ):
@@ -271,19 +278,18 @@ def _footprint_via_shape(pl: dict[str, Any]) -> _PadShape:
     # placed PAD_NET must also be unassigned (checked in _add_pad_net).
     drill_mm, diameter_mm = _mm(drill), _mm(diameter)
     drill_only = drill_mm == diameter_mm
-    if (
-        not 0 < drill_mm <= diameter_mm or diameter_mm < 0.001
-        or (drill_only and pl.get("netName"))
-    ):
+    if not 0 < drill_mm <= diameter_mm or diameter_mm < 0.001 or (drill_only and pl.get("netName")):
         raise ValueError("invalid footprint via diameters")
-    shape = _decode_pad_shape({
-        "centerX": pl["centerX"],
-        "centerY": pl["centerY"],
-        "layerId": _MULTI_LAYER,
-        "defaultPad": {"padType": "ELLIPSE", "width": diameter, "height": diameter},
-        "hole": {"holeType": "ROUND", "width": drill, "height": drill},
-        "plated": not drill_only,
-    })
+    shape = _decode_pad_shape(
+        {
+            "centerX": pl["centerX"],
+            "centerY": pl["centerY"],
+            "layerId": _MULTI_LAYER,
+            "defaultPad": {"padType": "ELLIPSE", "width": diameter, "height": diameter},
+            "hole": {"holeType": "ROUND", "width": drill, "height": drill},
+            "plated": not drill_only,
+        }
+    )
     return replace(shape, paths=() if drill_only else shape.paths, solder_mask_mm=_via_mask_mm(pl))
 
 
@@ -316,9 +322,7 @@ class _Footprint:
                     number = str(pl.get("num") or "")
                     if number:
                         self._pads_by_number.setdefault(number, None)
-                        self._unique_pad_ids[number] = (
-                            "" if number in self._unique_pad_ids else rid
-                        )
+                        self._unique_pad_ids[number] = "" if number in self._unique_pad_ids else rid
                     shape = _decode_pad_shape(pl)
                     self._pads[rid] = shape
                     if number and self._pads_by_number[number] is None:
@@ -666,9 +670,7 @@ class _BoardAssembler:
         if net:
             self.net_names.add(net)
         rings = self._path(pl, arc_angle_scale=arc_angle_scale)
-        self.polygons.extend(
-            _rings_to_copper_polygons(rings, net=net, layer=self.layer_name(lid))
-        )
+        self.polygons.extend(_rings_to_copper_polygons(rings, net=net, layer=self.layer_name(lid)))
 
     def _add_layer_fill(self, rid: str, pl: dict[str, Any]) -> None:
         # Generated negative-plane copper uses mil coordinates and tenths of a degree for ARC.
@@ -803,9 +805,7 @@ class _BoardAssembler:
                 exact.add((component_id, pin))
         self._each("PAD_NET", lambda rid, pl: self._add_pad_net(rid, pl, exact))
 
-    def _add_pad_net(
-        self, rid: str, pl: dict[str, Any], exact: set[tuple[str, str]]
-    ) -> None:
+    def _add_pad_net(self, rid: str, pl: dict[str, Any], exact: set[tuple[str, str]]) -> None:
         key = _parse_keyed_id(rid)
         if len(key) < 3:
             return
@@ -842,8 +842,15 @@ class _BoardAssembler:
             size = _mm(20.0)
             self.pads.append(
                 Pad(
-                    component.refdes, pin, net, component.layer, component.x_mm, component.y_mm,
-                    size, size, is_placeholder=True,
+                    component.refdes,
+                    pin,
+                    net,
+                    component.layer,
+                    component.x_mm,
+                    component.y_mm,
+                    size,
+                    size,
+                    is_placeholder=True,
                 )
             )
             self._placeholder_pads += bool(net)
@@ -902,9 +909,7 @@ class _BoardAssembler:
                 )
             )
 
-    def _resolve_pad_aliases(
-        self, declared: set[str], routed: set[str]
-    ) -> dict[str, str]:
+    def _resolve_pad_aliases(self, declared: set[str], routed: set[str]) -> dict[str, str]:
         """Resolve stale PAD_NET casing only with registry and physical evidence.
 
         No case folding in the general netlist. Both independently named copper
@@ -1050,9 +1055,7 @@ class _BoardAssembler:
                     continue
                 members = pl.get("nets") or pl.get("netNames") or []
                 if isinstance(members, list):
-                    groups.setdefault(name, set()).update(
-                        n for n in members if isinstance(n, str)
-                    )
+                    groups.setdefault(name, set()).update(n for n in members if isinstance(n, str))
                 values.setdefault(name, {}).update(pl)
         return [
             parse_net_class(name, nets, values.get(name))

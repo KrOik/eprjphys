@@ -448,9 +448,7 @@ def test_multirail_gnd_plane_return_and_via_report() -> None:
             Pad("U1", "2", "GND", "BottomLayer", 28.0, 10.0, 1.5, 1.5),
         ],
     )
-    res = solve_multirail_pdn(
-        board, [RailSolveSpec("5V", 5.0, 2.0, ("J1",), ("U1",))], dx_mm=0.5
-    )
+    res = solve_multirail_pdn(board, [RailSolveSpec("5V", 5.0, 2.0, ("J1",), ("U1",))], dx_mm=0.5)
     r = res.rail_results[0]
     assert r.gnd_result is not None
     # A wide plane returns current with much less drop than the 1 mm rail trace.

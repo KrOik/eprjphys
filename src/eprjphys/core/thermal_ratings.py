@@ -75,9 +75,7 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
     fp_u = footprint.upper()
     # Guard dimension-form QFN/DFN (e.g. QFN-4x4-EP, DFN-3.3x3.3-EP) against cross-family mismatches
     # without misparsing body width (4 in 4x4) as a 4-pin count!
-    if (
-        re.match(r"^[VWUTMLF]*QFN", pkg_u) or re.match(r"^[PWUT]*DFN", pkg_u)
-    ) and re.search(
+    if (re.match(r"^[VWUTMLF]*QFN", pkg_u) or re.match(r"^[PWUT]*DFN", pkg_u)) and re.search(
         r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u
     ):
         return False

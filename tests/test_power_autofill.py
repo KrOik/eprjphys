@@ -558,8 +558,7 @@ def test_mechanical_power_switch_and_barrel_vs_terminal_disambiguation():
     draft2 = infer_power(None, {p.ref: p for p in (dc, term, reg)})
     assert any(r["refdes"] == "DC1" and r["kind"] == "source" for r in draft2.regulators)
     assert any(
-        r["refdes"] == "U3" and r["voltage_v"] == pytest.approx(5.0)
-        for r in draft2.regulators
+        r["refdes"] == "U3" and r["voltage_v"] == pytest.approx(5.0) for r in draft2.regulators
     )
 
 
@@ -596,7 +595,11 @@ def test_real_boards_smoke_from_calibration_sample():
         best_pair = None
         for cand_doc in docs:
             cand_board = load_document(p, cand_doc)
-            dist = abs(len(cand_board.components) - target_n) if target_n else -len(cand_board.components)
+            dist = (
+                abs(len(cand_board.components) - target_n)
+                if target_n
+                else -len(cand_board.components)
+            )
             if best_pair is None or dist < best_pair[0]:
                 best_pair = (dist, cand_doc, cand_board)
         _, doc, board = best_pair

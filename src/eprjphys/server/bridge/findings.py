@@ -66,8 +66,15 @@ from .common import (
 )
 
 _LINE_KEYS = (
-    "routes_mm", "clearances_mm", "segment_count", "target_width_mm",
-    "neck_width_mm", "original_width_mm", "max_offset_mm", "start_mm", "end_mm",
+    "routes_mm",
+    "clearances_mm",
+    "segment_count",
+    "target_width_mm",
+    "neck_width_mm",
+    "original_width_mm",
+    "max_offset_mm",
+    "start_mm",
+    "end_mm",
 )
 
 
@@ -196,8 +203,12 @@ def _format_patches_payload(patch_res: Any) -> tuple[list[dict[str, Any]], list[
             # Preserve the same snapped geometry for what-if, selection and native writes.
             patch_entry.update(
                 resolved_finding_ids=list(p.params.get("resolved_finding_ids", ())),
-                x_mm=px_mm, y_mm=py_mm, drill_mm=drill_mm, pad_mm=pad_mm,
-                hole_mil=drill_mm * MM_TO_MIL, diameter_mil=pad_mm * MM_TO_MIL,
+                x_mm=px_mm,
+                y_mm=py_mm,
+                drill_mm=drill_mm,
+                pad_mm=pad_mm,
+                hole_mil=drill_mm * MM_TO_MIL,
+                diameter_mil=pad_mm * MM_TO_MIL,
             )
         if widen_extra:
             patch_entry.update(widen_extra)
@@ -477,7 +488,21 @@ class _LayerTraceLookup:
             buckets.setdefault(t.layer, []).append(
                 (idx, float(x0), float(y0), float(x1), float(y1), tol)
             )
-        by_layer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        by_layer: dict[
+            str,
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+            ],
+        ] = {}
         for layer, rows in buckets.items():
             arr = np.asarray(rows, dtype=np.float64)
             idxs = arr[:, 0].astype(np.int64)
@@ -509,7 +534,11 @@ class _LayerTraceLookup:
         u = np.where(
             seg_len2 <= 1e-12,
             0.0,
-            np.clip(((hx - cx0) * dx + (hy - cy0) * dy) / np.where(seg_len2 <= 1e-12, 1.0, seg_len2), 0.0, 1.0),
+            np.clip(
+                ((hx - cx0) * dx + (hy - cy0) * dy) / np.where(seg_len2 <= 1e-12, 1.0, seg_len2),
+                0.0,
+                1.0,
+            ),
         )
         px = cx0 + u * dx
         py = cy0 + u * dy
@@ -831,9 +860,7 @@ def _dedupe_findings_by_fix(findings: list[dict[str, Any]]) -> list[dict[str, An
     return out
 
 
-def _resolve_device_xy_mm(
-    board: BoardGeometry | None, refdes: str
-) -> tuple[float, float]:
+def _resolve_device_xy_mm(board: BoardGeometry | None, refdes: str) -> tuple[float, float]:
     if board is None or not refdes:
         return (0.0, 0.0)
     for comp in board.components:
@@ -1367,7 +1394,10 @@ def _generate_bridge_patches(
     rule_overrides: dict[str, Any] | None = None,
 ) -> PatchGenerationResult:
     target_bundle = bundle
-    if bundle.return_path_report is not None and _compile_low_speed_net_regex(rule_overrides) is not None:
+    if (
+        bundle.return_path_report is not None
+        and _compile_low_speed_net_regex(rule_overrides) is not None
+    ):
         from dataclasses import replace
 
         filtered_cr = _filter_low_speed_crossings(

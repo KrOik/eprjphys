@@ -199,9 +199,7 @@ def test_lease_ttl_eviction_skips_pending_and_uncertain_peers() -> None:
 
     # Uncertain peer refuses new work with EXECUTION_UNCERTAIN.
     with pytest.raises(LeaseRoutingError) as exc_unc:
-        mgr.begin_request(
-            "req-unc-2", target_client_id="uncertain-peer", target_document_uuid="d3"
-        )
+        mgr.begin_request("req-unc-2", target_client_id="uncertain-peer", target_document_uuid="d3")
     assert exc_unc.value.code == "EXECUTION_UNCERTAIN"
     assert exc_unc.value.retry_safe is False
 
@@ -354,6 +352,7 @@ def test_daemon_status_stop_and_foreign_port_loopback() -> None:
 
     daemon_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockDaemonHandler)
     daemon_port = int(daemon_srv.server_address[1])
+
     def _serve_until_shutdown() -> None:
         with daemon_srv:
             daemon_srv.serve_forever(poll_interval=0.05)
@@ -491,9 +490,7 @@ def test_daemon_fast_unbound_status_and_transient_timeout_tolerance(
     )
     spawned: list[list[str]] = []
     monkeypatch.setattr(daemon_mod, "status", lambda _cfg: next(probes))
-    cfg = DaemonConfig(
-        host="127.0.0.1", port=free_port, start_timeout_s=2.0, poll_interval_s=0.01
-    )
+    cfg = DaemonConfig(host="127.0.0.1", port=free_port, start_timeout_s=2.0, poll_interval_s=0.01)
     st_ready = start(cfg, spawner=lambda cmd, _log, _env: spawned.append(list(cmd)))
     assert st_ready.state == "running"
     assert st_ready.pid == 43210
@@ -725,9 +722,7 @@ def test_toolset_catalog_unsafe_gating_and_pydantic_validation() -> None:
 
     # With enable_unsafe=True, unsafe toolset is unlocked
     unsafe_app = create_mcp_server(enable_unsafe=True)
-    unsafe_names = {
-        t.name for t in unsafe_app.catalog.all_tools if t.meta.toolset == "unsafe"
-    }
+    unsafe_names = {t.name for t in unsafe_app.catalog.all_tools if t.meta.toolset == "unsafe"}
     assert {"eprjphys_unsafe_check_eda_api", "eprjphys_unsafe_run_solver"} <= unsafe_names
 
 
@@ -807,9 +802,7 @@ def test_new_modules_respect_stdlib_and_layer_boundaries() -> None:
 
     for sfile in server_files:
         imports = _imported_roots(sfile)
-        has_bad = any(
-            m.startswith("eprjphys.mcp") or m.startswith("eprjphys.cli") for m in imports
-        )
+        has_bad = any(m.startswith("eprjphys.mcp") or m.startswith("eprjphys.cli") for m in imports)
         assert not has_bad, f"Layer violation in {sfile.name}: {imports}"
 
     for mfile in mcp_files:

@@ -403,7 +403,7 @@ def test_stale_roles_and_partial_load_map_do_not_create_limits():
 
 def test_envelope_scan_analyze_worker_and_cache(bridge):
     token = raw_demo(bridge)["board_token"]
-    scan = bridge("scan-rails", {"board_token":token})
+    scan = bridge("scan-rails", {"board_token": token})
     assert verify_structured_dict(scan).surface == "ext_ui"
     assert scan["safe_current_envelope"]["rated_count"] == 9
     assert scan["safe_current_envelope"]["question"]["ref"] == "H5"

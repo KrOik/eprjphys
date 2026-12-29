@@ -360,6 +360,7 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
     }
     if data.adaptive_dc:
         from eprjphys.core.payload import _json_sanitize
+
         payload["adaptive_dc"] = _json_sanitize(data.adaptive_dc)
     if data.patch_vias:
         sorted_pv = sorted(
@@ -405,8 +406,7 @@ def _render_delta_badge(before: float | None, after: float | None, unit: str) ->
     cls = "good" if delta < -1.0e-6 else ("bad" if delta > 1.0e-6 else "muted")
     sign = "+" if delta > 0 else ""
     return (
-        f'<span class="badge {cls}">'
-        f"{sign}{delta:.2f} {html.escape(unit)} ({sign}{pct:.1f}%)</span>"
+        f'<span class="badge {cls}">{sign}{delta:.2f} {html.escape(unit)} ({sign}{pct:.1f}%)</span>'
     )
 
 
@@ -587,9 +587,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
             "</div>"
         )
     if comp.before_loop_drop_mv is not None and comp.after_loop_drop_mv is not None:
-        loop_badge = _render_delta_badge(
-            comp.before_loop_drop_mv, comp.after_loop_drop_mv, "mV"
-        )
+        loop_badge = _render_delta_badge(comp.before_loop_drop_mv, comp.after_loop_drop_mv, "mV")
         extra_cards.append(
             '<div class="kpi-card">'
             '<div class="kpi-label">Loop IR-Drop (PWR+GND)</div>'
@@ -633,8 +631,8 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         key=lambda p: (p.patch_id, p.kind, p.net, p.layer),
     )
     for p in sorted_patches:
-        st_cls = "good" if p.status == "applied" else (
-            "bad" if p.status in fail_statuses else "muted"
+        st_cls = (
+            "good" if p.status == "applied" else ("bad" if p.status in fail_statuses else "muted")
         )
         patch_rows.append(
             "<tr>"
@@ -648,8 +646,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
             "</tr>"
         )
     patch_tbody = (
-        "".join(patch_rows)
-        or '<tr><td colspan="7" class="muted">No patches executed.</td></tr>'
+        "".join(patch_rows) or '<tr><td colspan="7" class="muted">No patches executed.</td></tr>'
     )
 
     advice_items = []
@@ -665,10 +662,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         ),
     )
     for adv in sorted_advice:
-        hdr = (
-            f"[{html.escape(adv.kind.value)}] {html.escape(adv.net)} "
-            f"({html.escape(adv.layer)})"
-        )
+        hdr = f"[{html.escape(adv.kind.value)}] {html.escape(adv.net)} ({html.escape(adv.layer)})"
         advice_items.append(
             "<li>"
             f"<strong>{hdr}</strong> "
@@ -814,14 +808,14 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
         tj_max_str = f"{r.tj_max_c:.1f} &deg;C" if r.tj_max_c is not None else "N/A"
         margin_str = (
             f"{r.margin_c:+.1f} &deg;C"
-            if r.junction_temp_c is not None and r.margin_c is not None else "N/A"
+            if r.junction_temp_c is not None and r.margin_c is not None
+            else "N/A"
         )
         junction_str = f"{r.junction_temp_c:.1f} &deg;C" if r.junction_temp_c is not None else "N/A"
         board_pct = max(0.0, min(100.0, float(r.heat_to_board_ratio) * 100.0))
         top_pct = max(0.0, 100.0 - board_pct)
         split_str = (
-            f"{board_pct:.0f}% / {top_pct:.0f}% "
-            f"({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
+            f"{board_pct:.0f}% / {top_pct:.0f}% ({r.heat_to_board_w:.2f}W / {r.heat_to_top_w:.2f}W)"
         )
         rows.append(
             f'<tr class="{row_cls}">'
@@ -895,8 +889,7 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
             "</tr>"
         )
     body = (
-        "".join(rows)
-        or '<tr><td colspan="8" class="muted">No overloaded vias reported.</td></tr>'
+        "".join(rows) or '<tr><td colspan="8" class="muted">No overloaded vias reported.</td></tr>'
     )
     tools = (
         '<div class="table-tools" data-filter-table="via-assessment-table">'

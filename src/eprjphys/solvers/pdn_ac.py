@@ -41,9 +41,7 @@ from .return_planes import SheetCoupling
 _MU0 = 1.25663706212e-6
 _EPS0 = 8.8541878128e-12
 _CAP_REF_RE = re.compile(r"^C\d+[A-Z]?$", re.I)
-_NON_CAP_C_REF_RE = re.compile(
-    r"^(?:CN|CON|CONN|CARD|CH|CLK|COM|CPU|CRYS|CAP)\d*$", re.I
-)
+_NON_CAP_C_REF_RE = re.compile(r"^(?:CN|CON|CONN|CARD|CH|CLK|COM|CPU|CRYS|CAP)\d*$", re.I)
 _NON_CAP_FP_RE = re.compile(
     r"(?:^|[\s_./-])(?:CONN|HDR|HEADER|WAFER|AUDIO|JACK|USB|RJ45|TF-|FPC|FFC|"
     r"R0201|R0402|R0603|R0805|R1206|R2512|RES|IND|SOD|SOT|QFN|QFP|SOIC|SOP|DIP)(?:$|[\s_./\d-])",
@@ -200,7 +198,9 @@ def _via_sheet_radius_mm(mesh, rc, x_mm, y_mm, radius_mm):
     return effective_radius_mm(rc, dx, dy, weights / weights.sum())
 
 
-def _has_surrounding_plane(mesh, layer_idx: int, x_mm: float, y_mm: float, inner_r_mm: float) -> bool:
+def _has_surrounding_plane(
+    mesh, layer_idx: int, x_mm: float, y_mm: float, inner_r_mm: float
+) -> bool:
     """True if *layer_idx* has continuous plane copper in the annulus outside a via antipad."""
     outer_r = max(inner_r_mm + 1.2 * max(mesh.dx_mm, mesh.dy_mm), inner_r_mm + 0.6)
     rr = np.flatnonzero(np.abs(mesh.y_coords_mm - y_mm) <= outer_r)
@@ -213,6 +213,8 @@ def _has_surrounding_plane(mesh, layer_idx: int, x_mm: float, y_mm: float, inner
         return False
     sub = mesh.copper_mask[layer_idx][np.ix_(rr, cc)]
     return float(np.mean(sub[ring])) >= 0.75
+
+
 def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
     """True only when stencil sits inside a continuous 2D copper sheet (not isolated pad/trace)."""
     ny, nx = mesh.copper_mask.shape[1:]
@@ -224,7 +226,11 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
     if not bool(np.all(sub_mask)):
         return False
     if mesh.cut_cells:
-        cut_map = mesh.cut_cells if isinstance(mesh.cut_cells, dict) else getattr(mesh.cut_cells, "cells", {})
+        cut_map = (
+            mesh.cut_cells
+            if isinstance(mesh.cut_cells, dict)
+            else getattr(mesh.cut_cells, "cells", {})
+        )
         for rr in range(r_min, r_max + 1):
             for cc in range(c_min, c_max + 1):
                 if (layer_idx, rr, cc) in cut_map:
@@ -232,7 +238,9 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
     return True
 
 
-def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
+def _expand_small_stencil_on_plane(
+    mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float
+):
     """Distribute a point/sub-cell contact over an intact disk of radius >= r_target."""
     geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
     if geom is not None and not geom.is_empty:
@@ -346,7 +354,11 @@ def _build_ac_assembly_pattern(
 
     csc_cols = np.repeat(np.arange(n_free, dtype=np.int64), np.diff(indptr))
     csc_keys = csc_cols * n_free + indices.astype(np.int64)
-    slots = np.searchsorted(csc_keys, cols * n_free + rows) if len(rows) else np.empty(0, dtype=np.int64)
+    slots = (
+        np.searchsorted(csc_keys, cols * n_free + rows)
+        if len(rows)
+        else np.empty(0, dtype=np.int64)
+    )
     gather = csr_matrix((signs, (slots, wcols)), shape=(nnz, n_w))
     gather.sum_duplicates()
 
@@ -424,13 +436,15 @@ def _solve_anchor(model, f: float) -> np.ndarray:
         panel_size,
     ) = model
     w = 2.0 * np.pi * f
-    internal = np.array(
-        [sheet_impedance_ohm_per_sq(f, t, 0, temp_c=temp) for t in thicknesses]
-    )
+    internal = np.array([sheet_impedance_ohm_per_sq(f, t, 0, temp_c=temp) for t in thicknesses])
     y = geom / (internal[level] + 1j * w * _MU0 * h_eff[level])
     mutual = coupling.admittance(w, internal, level, y)
     via_mult = _via_skin_multiplier(via_p_arr, f, temp)
-    y_via = 1.0 / (via_r_arr * via_mult + 1j * w * via_l_arr) if len(via_r_arr) else np.empty(0, dtype=complex)
+    y_via = (
+        1.0 / (via_r_arr * via_mult + 1j * w * via_l_arr)
+        if len(via_r_arr)
+        else np.empty(0, dtype=complex)
+    )
     y_cap = w * caps_arr * (cap_td_arr + 1j) if len(caps_arr) else np.empty(0, dtype=complex)
     weights = np.r_[y, y_via, y_cap, mutual]
     data = gather @ weights
@@ -529,8 +543,12 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                     else:
                         l_seg_eff = 0.0
                         delta_r = 0.0
-                        rc_lo = m.copper_coords[seg.u_cells if seg.l_a == lo_ly else seg.v_cells, 1:]
-                        rc_hi = m.copper_coords[seg.v_cells if seg.l_b == hi_ly else seg.u_cells, 1:]
+                        rc_lo = m.copper_coords[
+                            seg.u_cells if seg.l_a == lo_ly else seg.v_cells, 1:
+                        ]
+                        rc_hi = m.copper_coords[
+                            seg.v_cells if seg.l_b == hi_ly else seg.u_cells, 1:
+                        ]
                         for g_idx in range(lo_ly, hi_ly):
                             h_g = gaps[g_idx]
                             in_cavity = False
@@ -540,8 +558,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                                 (g_idx + 1, rc_hi if g_idx + 1 == hi_ly else None, g_idx),
                             ):
                                 own_intact = (
-                                    own_rc is not None
-                                    and _is_intact_2d_sheet(m, own_ly, own_rc)
+                                    own_rc is not None and _is_intact_2d_sheet(m, own_ly, own_rc)
                                 ) or _has_surrounding_plane(m, own_ly, vx_mm, vy_mm, antipad_r_mm)
                                 if not own_intact:
                                     continue
@@ -570,10 +587,12 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                             if in_cavity and r_eff_cav is not None:
                                 # Sub-cell coaxial core complement to 2.5D SheetCoupling mesh:
                                 # L_mesh(d/r_eff)+L_sub(r_eff/r_drill)=mu0*h/(2*pi)*ln(d/r_drill).
-                                sq_cav = math.log(max(r_eff_cav, 0.35 * r_drill_mm) / r_drill_mm) / (
-                                    2.0 * math.pi
+                                sq_cav = math.log(
+                                    max(r_eff_cav, 0.35 * r_drill_mm) / r_drill_mm
+                                ) / (2.0 * math.pi)
+                                l_gap = max(
+                                    2.0e-12, sq_cav * (_MU0 * h_g) + _MU0 * h_g / (8.0 * math.pi)
                                 )
-                                l_gap = max(2.0e-12, sq_cav * (_MU0 * h_g) + _MU0 * h_g / (8.0 * math.pi))
                             else:
                                 l_gap = via_partial_inductance_h(drill_mm, h_g)
                             l_seg_eff += l_gap
@@ -1121,9 +1140,7 @@ def sweep(
                     + (1 / derated["effective_f"] - 1 / nominal_f) / s
                 )
             ports.append((p, q))
-            port_specs.append(
-                ((net, ref, ()), None if ideal else (gnd, ref, ()))
-            )
+            port_specs.append(((net, ref, ()), None if ideal else (gnd, ref, ())))
             base.append(0)
             admittance.append(1 / z)
             capacitors.append(dict(refdes=ref, impedance_ohm=abs(z).tolist(), **derated))

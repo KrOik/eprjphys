@@ -168,9 +168,7 @@ def test_via_escape_requires_connected_local_gap_with_reference_recovery(indexed
         return ((left, 4.6), (right, 4.6), (right, 5.4), (left, 5.4))
 
     via = Via("USB_N", 2, 5, 0.3, 0.5, "T", "B")
-    plane = CopperPolygon(
-        "GND", "G", ((0, 0), (10, 0), (10, 10), (0, 10)), (box(1.6, 2.4),)
-    )
+    plane = CopperPolygon("GND", "G", ((0, 0), (10, 0), (10, 10), (0, 10)), (box(1.6, 2.4),))
     board = BoardGeometry(
         name="fanout",
         stackup=[StackupLayer(n, i, "copper", 35e-6) for i, n in enumerate(("T", "G", "B"))],
@@ -186,8 +184,7 @@ def test_via_escape_requires_connected_local_gap_with_reference_recovery(indexed
     if indexed:
         # Exercise the spatial-index path (64+ segments) with covered traces.
         board.traces[:0] = [
-            TraceSegment("USB_N", "T", (1, 1 + i / 32), (9, 1 + i / 32), 0.02)
-            for i in range(64)
+            TraceSegment("USB_N", "T", (1, 1 + i / 32), (9, 1 + i / 32), 0.02) for i in range(64)
         ]
 
     def gaps():

@@ -159,8 +159,13 @@ def test_deferred_watcher_does_not_reclaim_unlisted_request(bridge, monkeypatch,
     monkeypatch.setattr(daemon, "ensure_daemon", lambda *a, **kw: pytest.fail("unexpected switch"))
     with bridge.track_active_request():
         result = daemon._run_deferred_rollover_loop(
-            cfg, target_abi="fresh", expected_instance=daemon.status(cfg).payload["instance_id"],
-            poll_interval_s=0.04, max_wait_s=0.6, stuck_timeout_s=0.2, runtime_dir=tmp_path,
+            cfg,
+            target_abi="fresh",
+            expected_instance=daemon.status(cfg).payload["instance_id"],
+            poll_interval_s=0.04,
+            max_wait_s=0.6,
+            stuck_timeout_s=0.2,
+            runtime_dir=tmp_path,
         )
         assert result["reason"] == "timeout"
         assert not bridge.draining
@@ -208,8 +213,12 @@ def test_orphan_recovery_protects_writes_and_live_clients(bridge):
     data = {**st.payload, "jobs": jobs, "pending_requests": 1}
     assert daemon._orphaned_reads(replace(st, payload=data)) == ["read"]
     for fields in (
-        {"active_plans": 1}, {"has_uncertain": True}, {"peer_count": 1},
-        {"pending_requests": 2}, {"clients": {"eda": 1}}, {"clients": {"mcp": 1}},
+        {"active_plans": 1},
+        {"has_uncertain": True},
+        {"peer_count": 1},
+        {"pending_requests": 2},
+        {"clients": {"eda": 1}},
+        {"clients": {"mcp": 1}},
         {"jobs": {**jobs, "items": [{**item, "lane": "write"}]}},
         {"jobs": {**jobs, "items": [{**item, "subscribers": 2}]}},
     ):

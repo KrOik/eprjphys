@@ -279,9 +279,7 @@ def test_field2d_scan_performance_multi_polygon_poured_board() -> None:
         )
         for s_idx in range(15):
             xs0 = 5.0 + s_idx * 5.5
-            traces.append(
-                TraceSegment(net, "TopLayer", (xs0, y_c), (xs0 + 5.5, y_c), w)
-            )
+            traces.append(TraceSegment(net, "TopLayer", (xs0, y_c), (xs0 + 5.5, y_c), w))
 
     # 3 differential pairs on BottomLayer x 2 nets x 15 segments = 90 segments -> 180 segments total
     for pair_idx, base in enumerate(("PCIE_TX0", "USB_HS", "HDMI_D0")):

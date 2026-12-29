@@ -795,7 +795,11 @@ def _component_catalog_index(
             and len(live_nets) == 1
             and live_nets[0] not in inductor_nets
             and is_power_or_supply_net(live_nets[0])
-            and not re.search(r"\b(?:SS[1-5][2-9]|B550C|1N5819|SU10100|SSL54)\b", f"{eff_value} {extra_meta}", re.I)
+            and not re.search(
+                r"\b(?:SS[1-5][2-9]|B550C|1N5819|SU10100|SSL54)\b",
+                f"{eff_value} {extra_meta}",
+                re.I,
+            )
         ):
             role, is_protection, is_candidate = ("esd_protection", True, False)
         elif role == "ic" and not eff_value and spec is None and has_gnd:
@@ -848,7 +852,11 @@ def _component_catalog_index(
         is_non_semi = role in _NON_SEMICONDUCTOR_ROLES
         if role in {"non_heat_source", "test_point"}:
             id_status = "dnp_or_mechanical"
-        elif resolved is not None and resolved.identity_status == "exact_mpn_verified" or ratings.get("rating_source"):
+        elif (
+            resolved is not None
+            and resolved.identity_status == "exact_mpn_verified"
+            or ratings.get("rating_source")
+        ):
             id_status = "exact_mpn_verified"
         elif spec is not None:
             id_status = "family_matched_suffix_unknown"
@@ -874,10 +882,14 @@ def _component_catalog_index(
             eff_tj_abs = None
             eff_op_max = resolved.operating_max_c if resolved is not None else None
             eff_abs_max = resolved.abs_max_c if resolved is not None else None
-            tm_status = "passive_body_model" if role not in {"non_heat_source", "test_point"} else "unknown"
+            tm_status = (
+                "passive_body_model" if role not in {"non_heat_source", "test_point"} else "unknown"
+            )
             tl_status = (
                 resolved.temp_limit_status
-                if (resolved is not None and resolved.temp_limit_status == "passive_rating_verified")
+                if (
+                    resolved is not None and resolved.temp_limit_status == "passive_rating_verified"
+                )
                 else ("passive_rating_verified" if eff_op_max is not None else "unknown")
             )
             pad_heat_only = True
@@ -918,16 +930,8 @@ def _component_catalog_index(
                 if resolved is not None and resolved.abs_max_c is not None
                 else eff_tj_abs
             )
-            tm_status = (
-                resolved.thermal_model_status
-                if resolved is not None
-                else "pad_heat_only"
-            )
-            tl_status = (
-                resolved.temp_limit_status
-                if resolved is not None
-                else "unknown"
-            )
+            tm_status = resolved.thermal_model_status if resolved is not None else "pad_heat_only"
+            tl_status = resolved.temp_limit_status if resolved is not None else "unknown"
             # V5: unknown MPN must never be labeled manufacturer_verified
             if id_status == "footprint_only_unknown_mpn" and tm_status == "manufacturer_verified":
                 tm_status = "template_estimate"
@@ -975,13 +979,16 @@ def _component_catalog_index(
         if operating_voltage is None and current_model == "load":
             # Backup and RTC pins do not turn a single main supply into a multi-rail load.
             main_volts = {
-                v for n in live_nets
+                v
+                for n in live_nets
                 if not is_backup_rail(n) and (v := signed_voltage_from_net_name(n))
             }
             if len(main_volts) == 1 and min(main_volts) > 0:
                 operating_voltage = min(main_volts)
         if (
-            operating_voltage is None and demo and c.refdes == demo.get("refdes")
+            operating_voltage is None
+            and demo
+            and c.refdes == demo.get("refdes")
             and demo.get("net") in live_nets
         ):
             # The teaching current is explicitly on the main supply. The RTC
@@ -991,9 +998,9 @@ def _component_catalog_index(
             **clean_ratings,
             vin_v=vin if ldo else None,
             vout_v=vout if ldo else None,
-            iq_a=iq if iq is not None else (
-                float(spec.params.get("iq_operating_a") or 0) if ldo and spec else 0.0
-            ),
+            iq_a=iq
+            if iq is not None
+            else (float(spec.params.get("iq_operating_a") or 0) if ldo and spec else 0.0),
             ref=c.refdes,
             value=eff_value,
             layer=c.layer,
@@ -1008,7 +1015,9 @@ def _component_catalog_index(
             is_heat_candidate=is_candidate,
             theta_ja=(
                 round(float(resolved.theta_ja_c_per_w), 2)
-                if resolved is not None and resolved.theta_ja_c_per_w is not None and not is_non_semi
+                if resolved is not None
+                and resolved.theta_ja_c_per_w is not None
+                and not is_non_semi
                 else None
             ),
             theta_jb=eff_theta_jb,
@@ -1044,7 +1053,9 @@ def _component_catalog_index(
             unknowns=unknowns,
             status={
                 "identity_status": id_status,
-                "power_status": "zero_non_heat_source" if role in {"non_heat_source", "test_point"} else "unknown",
+                "power_status": "zero_non_heat_source"
+                if role in {"non_heat_source", "test_point"}
+                else "unknown",
                 "thermal_model_status": tm_status,
                 "temp_limit_status": tl_status,
                 "verification_status": "unverified",
@@ -1061,7 +1072,8 @@ def _actual_quantity(value: Any, unit: str) -> float | None:
     """Accept only an isolated number and unit, never a range or a 'max' line."""
     if value is None or not re.fullmatch(
         rf"\s*\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*(?:[munµμk]?{unit})?\s*",
-        str(value), re.I,
+        str(value),
+        re.I,
     ):
         return None
     return quantity(value, unit, bare=True)
@@ -1124,9 +1136,14 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
             if source == "user" or (edited and source != "measured"):
                 source = "user_manual"
             basis = dev.power_basis if not edited or source == "measured" else None
-            confidence = "high" if source in {"user_manual", "measured"} else dev.power_confidence or "low"
+            confidence = (
+                "high" if source in {"user_manual", "measured"} else dev.power_confidence or "low"
+            )
             selected[dev.refdes] = (
-                power, source, confidence, basis or f"已设置 {power:g} W",
+                power,
+                source,
+                confidence,
+                basis or f"已设置 {power:g} W",
             )
 
         # Only declared currents on the component's actual supply terminals
@@ -1134,9 +1151,12 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
         loads = defaultdict(list)
         for load in intent.loads:
             if (
-                load.refdes in by_ref and load.refdes not in selected
-                and (load.refdes, load.net) in connected and load.confirmed
-                and math.isfinite(load.current_a) and load.current_a >= 0
+                load.refdes in by_ref
+                and load.refdes not in selected
+                and (load.refdes, load.net) in connected
+                and load.confirmed
+                and math.isfinite(load.current_a)
+                and load.current_a >= 0
             ):
                 loads[load.refdes].append(load)
         stage_refs = {s.refdes for s in (*intent.regulators, *intent.series_links)}
@@ -1150,10 +1170,14 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
                 v = volts.get(branch.net) or signed_voltage_from_net_name(branch.net)
                 if not v:
                     break
-                terms.append(_operating_loss(info, branch.current_a, {"operating_voltage_v": abs(v)}))
+                terms.append(
+                    _operating_loss(info, branch.current_a, {"operating_voltage_v": abs(v)})
+                )
             if len(terms) == len(branches):
                 selected[ref] = (
-                    sum(w for w, _ in terms), "circuit_derived", "medium",
+                    sum(w for w, _ in terms),
+                    "circuit_derived",
+                    "medium",
                     " + ".join(basis for _, basis in terms),
                 )
                 if len(branches) == 1:
@@ -1171,7 +1195,11 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
             selected[ref] = watts, "board_attribute", "high", f"工程实际耗散 {watts:g} W"
             continue
         # A regulator's own supply current is not the load on its output.
-        field = "operating_output_current_a" if info.get("current_model") == "ldo" else "operating_current_a"
+        field = (
+            "operating_output_current_a"
+            if info.get("current_model") == "ldo"
+            else "operating_current_a"
+        )
         amps = _actual_quantity(attrs.get(field), "A")
         if amps is not None and info.get("current_model"):
             try:
@@ -1191,10 +1219,15 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
     ref, net = reference.get("refdes"), reference.get("net")
     amps = reference.get("current_a")
     if (
-        not isinstance(ref, str) or not isinstance(net, str) or (ref, net) not in connected
-        or ref not in by_ref or by_ref[ref]["current_model"] != "load"
-        or isinstance(amps, bool) or not isinstance(amps, (int, float))
-        or not math.isfinite(amps) or amps <= 0
+        not isinstance(ref, str)
+        or not isinstance(net, str)
+        or (ref, net) not in connected
+        or ref not in by_ref
+        or by_ref[ref]["current_model"] != "load"
+        or isinstance(amps, bool)
+        or not isinstance(amps, (int, float))
+        or not math.isfinite(amps)
+        or amps <= 0
     ):
         return selected
     v = volts.get(net) or signed_voltage_from_net_name(net)
@@ -1206,7 +1239,8 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
     if not regulator and intent and (rail := intent.get_rail(net)) and len(rail.source_refs) == 1:
         regulator = rail.source_refs[0]
     if (
-        isinstance(regulator, str) and (regulator, net) in connected
+        isinstance(regulator, str)
+        and (regulator, net) in connected
         and by_ref.get(regulator, {}).get("current_model") == "ldo"
         and math.isclose(by_ref[regulator]["vout_v"], abs(v), abs_tol=1e-6)
     ):
@@ -1215,7 +1249,10 @@ def _selected_heat_inputs(board, by_ref: dict[str, dict], intent: PowerIntent | 
         watts, basis = _operating_loss(by_ref[key], amps, {})
         by_ref[key]["operating_current_a"] = amps
         selected[key] = (
-            watts, "assumed_scenario", "low", f"{reference.get('note') or '参考工况'} · {basis}"
+            watts,
+            "assumed_scenario",
+            "low",
+            f"{reference.get('note') or '参考工况'} · {basis}",
         )
     return selected
 
@@ -1271,16 +1308,24 @@ def thermal_catalog(
         est_source[ref] = source
         est_conf[ref] = confidence
         est_basis[ref] = basis
-    adopted = {
-        dev.refdes for dev in intent.devices
-        if dev.refdes in selected and dev.confirmed and dev.selected_dissipation_w is not None
-    } if intent else set()
+    adopted = (
+        {
+            dev.refdes
+            for dev in intent.devices
+            if dev.refdes in selected and dev.confirmed and dev.selected_dissipation_w is not None
+        }
+        if intent
+        else set()
+    )
     components = []
     for c in eff_board.components:
         if not c.refdes or c.dnp or c.refdes not in by_ref:
             continue
         entry = {k: v for k, v in by_ref[c.refdes].items() if not k.startswith("_")}
-        if entry.get("tj_operating_max_c") is not None and entry.get("role") not in _NON_SEMICONDUCTOR_ROLES:
+        if (
+            entry.get("tj_operating_max_c") is not None
+            and entry.get("role") not in _NON_SEMICONDUCTOR_ROLES
+        ):
             entry["tj_max_c"] = entry["tj_operating_max_c"]
         status = dict(entry.get("status") or {})
         est_w = est_diss.get(c.refdes)
@@ -1293,7 +1338,11 @@ def thermal_catalog(
             c.refdes in adopted or est_source[c.refdes] != "assumed_scenario"
         )
         entry["needs_power_input"] = est_w is None and entry["role"] in {
-            "mcu", "ldo", "dcdc", "regulator", "motor_driver",
+            "mcu",
+            "ldo",
+            "dcdc",
+            "regulator",
+            "motor_driver",
         }
         if chosen or valid:
             src_str = est_source.get(c.refdes, "power_tree_derived")
@@ -1314,7 +1363,8 @@ def thermal_catalog(
             # The efficiency model may already contain external magnetics.
             entry["power_scope"] = (
                 "converter_stage_total"
-                if entry.get("role") == "dcdc" and src_str == "power_tree_derived"
+                if entry.get("role") == "dcdc"
+                and src_str == "power_tree_derived"
                 and "Pcoil(" not in str(entry.get("power_basis") or "")
                 else "device_self"
             )
@@ -1550,9 +1600,10 @@ def _apply_operating_point(devices, inputs, metadata):
 
 def _auto_thermal_fields(raw):
     # Older panel versions sent generated template values back as numbers.
-    return raw.get("thermal_source") in (
-        "datasheet_catalog", "package_template", "template_estimate"
-    ) or "package template" in str(raw.get("thermal_model_source") or "").lower()
+    return (
+        raw.get("thermal_source") in ("datasheet_catalog", "package_template", "template_estimate")
+        or "package template" in str(raw.get("thermal_model_source") or "").lower()
+    )
 
 
 def _assess_device(row, info, raw, notes):
@@ -1584,7 +1635,9 @@ def _assess_device(row, info, raw, notes):
         current = raw.get("operating_current_a")
     actual_current = current
     if (
-        current is None and info.get("vin_v") and info.get("vout_v") is not None
+        current is None
+        and info.get("vin_v")
+        and info.get("vout_v") is not None
         and info["vin_v"] > info["vout_v"]
     ):
         current = max(
@@ -1596,8 +1649,10 @@ def _assess_device(row, info, raw, notes):
     row["operating_voltage_v"] = raw.get("operating_voltage_v")
     row["resistance_ohm"] = raw.get("resistance_ohm")
     auto_thermal = _auto_thermal_fields(raw)
-    explicit = row["model_kind"] == "2r" and not auto_thermal and all(
-        raw.get(k) is not None for k in ("theta_jb_c_per_w", "theta_jc_c_per_w")
+    explicit = (
+        row["model_kind"] == "2r"
+        and not auto_thermal
+        and all(raw.get(k) is not None for k in ("theta_jb_c_per_w", "theta_jc_c_per_w"))
     )
     user_manual_fields: list[str] = []
     # A preview wattage is also serialized for computed sources. Only a direct
@@ -1679,10 +1734,16 @@ def _assess_device(row, info, raw, notes):
     if explicit:
         base_status["thermal_model_status"] = "user_manual"
     elif row["pad_heat_only"]:
-        if base_status.get("thermal_model_status") not in ("theta_ja_only_no_2r", "passive_body_model"):
+        if base_status.get("thermal_model_status") not in (
+            "theta_ja_only_no_2r",
+            "passive_body_model",
+        ):
             base_status["thermal_model_status"] = "pad_heat_only"
     elif row["thermal_source"] == "component_area":
-        if base_status.get("thermal_model_status") not in ("theta_ja_only_no_2r", "passive_body_model"):
+        if base_status.get("thermal_model_status") not in (
+            "theta_ja_only_no_2r",
+            "passive_body_model",
+        ):
             base_status["thermal_model_status"] = "component_area"
     elif row["thermal_source"] == "datasheet_catalog":
         base_status["thermal_model_status"] = "manufacturer_verified"
@@ -1740,7 +1801,7 @@ def _assess_device(row, info, raw, notes):
 
 _OPERATORS = ThermalCache()
 THERMAL_MESH_MAX_CELLS = 1_600_000
-_MIB = 1024 ** 2
+_MIB = 1024**2
 
 
 class _ThermalMemoryLimitError(ValueError):
@@ -1771,8 +1832,11 @@ def _check_thermal_workspace(cells, pitch, copper):
 
 
 def _stage(data, stage, include_thermal_resistance=None):
-    include = (data.get("include_thermal_resistance") if include_thermal_resistance is None
-               else include_thermal_resistance)
+    include = (
+        data.get("include_thermal_resistance")
+        if include_thermal_resistance is None
+        else include_thermal_resistance
+    )
     if include is not None and not isinstance(include, bool):
         raise ValueError("include_thermal_resistance must be a boolean")
     default = "temperature" if include is False else "full"
@@ -1784,8 +1848,18 @@ def _stage(data, stage, include_thermal_resistance=None):
     return value
 
 
-def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
-                  include_thermal_resistance=None, geometry_hash=None, force_refresh=False):
+def thermal_trial(
+    board,
+    data,
+    get_grid,
+    dc=None,
+    *,
+    pinout=None,
+    stage=None,
+    include_thermal_resistance=None,
+    geometry_hash=None,
+    force_refresh=False,
+):
     """Solve temperature alone or return a complete study, reusing the last working point."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
     from eprjphys.orchestration.board_cache import compute_geometry_hash
@@ -1794,12 +1868,24 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
     stage = _stage(data, stage, include_thermal_resistance)
     tolerance = _number(data.get("mesh_tolerance_c", 1.0), "网格温差容差", 0.01, 5)
     metadata_board = _merge_pinout_into_components(board, pinout)
-    signature = (vault_key_fingerprint(), geometry_hash or compute_geometry_hash(board),
-                 _components_digest(board), _active_grid_budget())
+    signature = (
+        vault_key_fingerprint(),
+        geometry_hash or compute_geometry_hash(board),
+        _components_digest(board),
+        _active_grid_budget(),
+    )
     projection = []
-    trial = _thermal_trial(board, data, get_grid, dc, metadata_board, signature=signature,
-                           resistance=stage != "temperature", projection=projection,
-                           refresh=force_refresh)
+    trial = _thermal_trial(
+        board,
+        data,
+        get_grid,
+        dc,
+        metadata_board,
+        signature=signature,
+        resistance=stage != "temperature",
+        projection=projection,
+        refresh=force_refresh,
+    )
     selected = {r["refdes"]: r for r in trial["devices"]}
     mesh_pending = stage == "temperature" and data.get("mesh_check", False)
     enabled = data.get("mesh_check", False) and not mesh_pending
@@ -1880,8 +1966,14 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
         del current
         try:
             current = _thermal_trial(
-                board, dict(data, dx_mm=pitch), lambda _, g=grid: g, dc, metadata_board,
-                comparison=True, projection=projection, resistance=False
+                board,
+                dict(data, dx_mm=pitch),
+                lambda _, g=grid: g,
+                dc,
+                metadata_board,
+                comparison=True,
+                projection=projection,
+                resistance=False,
             )
         except _ThermalMemoryLimit as exc:
             trial["mesh_stop_reason"] = str(exc)
@@ -2046,8 +2138,11 @@ def _trial_heat_sources(board, devices, raw, metadata):
             if item.get("use_package_model") or any(
                 item.get(k) is not None
                 for k in (
-                    "theta_jb_c_per_w", "theta_jc_c_per_w", "theta_ja_c_per_w",
-                    "tj_max_c", "heatsink_rth_c_per_w",
+                    "theta_jb_c_per_w",
+                    "theta_jc_c_per_w",
+                    "theta_ja_c_per_w",
+                    "tj_max_c",
+                    "heatsink_rth_c_per_w",
                 )
             ):
                 raise ValueError("仅校核板温时焊盘入板功率不可叠加结温热阻、结温限制或散热器")
@@ -2068,7 +2163,8 @@ def _trial_heat_sources(board, devices, raw, metadata):
             kinds[ref] = "package_2r"
             legs[ref] = (
                 (dev.theta_jb_c_per_w, dev.theta_jc_c_per_w)
-                if manual else (info["theta_jb"], info["theta_jc"])
+                if manual
+                else (info["theta_jb"], info["theta_jc"])
             )
         elif dev.heatsink_rth_c_per_w is not None:
             raise ValueError(f"{ref} 须提供 θJB 与 θJC 才能计算顶部散热器")
@@ -2115,8 +2211,19 @@ def _trial_heat_sources(board, devices, raw, metadata):
     return sources, kinds, areas
 
 
-def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
-                   signature=None, projection=None, resistance=True, refresh=False):
+def _thermal_trial(
+    board,
+    data,
+    get_grid,
+    dc,
+    metadata_board,
+    *,
+    comparison=False,
+    signature=None,
+    projection=None,
+    resistance=True,
+    refresh=False,
+):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -2138,7 +2245,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     mode = data.get("convection", "horizontal")
     if mode not in ("horizontal", "vertical", "forced", "constant"):
         raise ValueError("未知对流边界")
-    airflow_raw = data.get("airflow") if data.get("airflow") is not None else data.get("airflow_m_per_s")
+    airflow_raw = (
+        data.get("airflow") if data.get("airflow") is not None else data.get("airflow_m_per_s")
+    )
     airflow_side = data.get("airflow_side", "both")
     if airflow_side not in ("both", "top", "bottom"):
         raise ValueError("吹风面仅支持 both / top / bottom")
@@ -2162,11 +2271,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     )
     if mode == "forced":
         if h_top_override is not None or h_bot_override is not None:
-            speed = (
-                _number(airflow_raw, "风速 (m/s)", 0.0, 50)
-                if airflow_raw is not None
-                else None
-            )
+            speed = _number(airflow_raw, "风速 (m/s)", 0.0, 50) if airflow_raw is not None else None
         else:
             speed = _number(airflow_raw, "风速 (m/s)", 0.01, 50)
     else:
@@ -2204,11 +2309,23 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     conductances = data.get("connector_conductance_w_per_k")
     key = None
     if not comparison:
-        key = _json_digest((
-            signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
-            ambient, materials, connectors, edges, conductances, data.get("vias", True),
-            data.get("copper", True), [replace(s, power_w=1.) for s in sources], dc,
-        ))
+        key = _json_digest(
+            (
+                signature,
+                dx,
+                xx.tobytes().hex(),
+                yy.tobytes().hex(),
+                ambient,
+                materials,
+                connectors,
+                edges,
+                conductances,
+                data.get("vias", True),
+                data.get("copper", True),
+                [replace(s, power_w=1.0) for s in sources],
+                dc,
+            )
+        )
 
     def build():
         return _build_trial_model(board, data, grid, materials, sources, ambient)
@@ -2231,7 +2348,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                         predicted = initial_delta + np.einsum(
                             "ij,j->i", model._port_solutions, delta
                         )
-                        if np.all(predicted > -1.e-6):
+                        if np.all(predicted > -1.0e-6):
                             initial_delta = predicted
                 model.set_device_powers(power)
             if dc:
@@ -2240,14 +2357,19 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 ir, result, state.iterations, state.feedback_ok = solve_feedback(
                     board, dc, grid, model, ambient, initial_delta=initial_delta
                 )
-                state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
+                state.joule_power_w = (
+                    float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
+                )
                 state.drop_mv = 1000 * ir.max_ir_drop_v
             else:
                 if initial_delta is None:
                     initial_delta = initial_board_rise(model, sum(power.values()))
                 result = model.solve_with_joule(
-                    joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32,
-                    _initial_delta_t_full=initial_delta, _refinement=comparison,
+                    joule_power_map_w=None,
+                    rad_tol_c=5e-4,
+                    rad_max_iter=32,
+                    _initial_delta_t_full=initial_delta,
+                    _refinement=comparison,
                 )
             state.result = result if result.boundary_converged and state.feedback_ok else None
         else:
@@ -2259,7 +2381,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         if resistance and model.thermal_resistance_matrix is not None:
             response = model.thermal_resistance_matrix
             cross = response * model.port_power_w[None, :]
-            np.fill_diagonal(cross, 0.)
+            np.fill_diagonal(cross, 0.0)
             matrix = dict(
                 refdes=list(model.port_refs),
                 c_per_w=response.tolist(),
@@ -2280,10 +2402,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         notes.append("端子至环境热导为估计值")
     if not result.boundary_converged or not feedback_ok:
         notes.append("热边界或电热反馈未收敛")
-    heat_balance_ok = (
-        math.isfinite(result.heat_balance_error_w)
-        and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
-    )
+    heat_balance_ok = math.isfinite(result.heat_balance_error_w) and abs(
+        result.heat_balance_error_w
+    ) <= max(1e-7, 1e-4 * result.total_power_w)
     if not heat_balance_ok:
         notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
@@ -2322,8 +2443,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             else float(device.board_temp_c)
         )
         if not resistance:
-            row.update(theta_ja_self_c_per_w=None, theta_ja_effective_c_per_w=None,
-                       cross_heating_rise_c=None, max_power_at_ambient_w=None, derating_curve=[])
+            row.update(
+                theta_ja_self_c_per_w=None,
+                theta_ja_effective_c_per_w=None,
+                cross_heating_rise_c=None,
+                max_power_at_ambient_w=None,
+                derating_curve=[],
+            )
         else:
             theta = self_rth_map[device.refdes]
             if not math.isfinite(theta):
@@ -2334,7 +2460,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     power_w=float(device.power_w),
                     ambient_c=ambient,
                     eval_temp_c=eval_temp_c,
-                    tj_max_c=source.tj_max_c if row["junction_temp_c"] is not None or is_passive else None,
+                    tj_max_c=source.tj_max_c
+                    if row["junction_temp_c"] is not None or is_passive
+                    else None,
                     theta_self_c_per_w=theta,
                 )
             )
@@ -2439,7 +2567,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         heat_balance_ok=heat_balance_ok,
         heat_balance_relative_error=(
             abs(result.heat_balance_error_w) / result.total_power_w
-            if result.total_power_w > 0 else None
+            if result.total_power_w > 0
+            else None
         ),
         h_conv_top_w_per_m2k=round(result.mean_h_conv_top_w_per_m2k, 2),
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
@@ -2460,8 +2589,7 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
     out = {k: (v if k == "fields" else copy.deepcopy(v)) for k, v in payload.items()}
     if isinstance(payload.get("fields"), list):
         out["fields"] = [
-            {"layer": f["layer"], "temp_c": list(f["temp_c"])}
-            for f in payload["fields"]
+            {"layer": f["layer"], "temp_c": list(f["temp_c"])} for f in payload["fields"]
         ]
     return out
 
@@ -2593,9 +2721,16 @@ def cached_thermal_trial(
     trial_params = {
         k: v
         for k, v in data.items()
-        if k not in {
-            "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid"
+        if k
+        not in {
+            "stage",
+            "include_thermal_resistance",
+            "priority",
+            "supersede_key",
+            "board_token",
+            "force_refresh",
+            "target_client_id",
+            "target_document_uuid",
         }
     }
     if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
@@ -2624,13 +2759,21 @@ def cached_thermal_trial(
     key = preview_key if preview else full_key
     if not force_refresh:
         with _THERMAL_CACHE_LOCK:
-            for candidate in ((full_key, preview_key) if preview else (full_key,)):
+            for candidate in (full_key, preview_key) if preview else (full_key,):
                 hit = _THERMAL_TRIAL_CACHE.get(candidate)
                 if hit is not None:
                     _THERMAL_TRIAL_CACHE.move_to_end(candidate)
                     return _clone_trial_response(hit)
-    computed = thermal_trial(board, dict(data), get_grid, dc, pinout=pinout, stage=stage,
-                             geometry_hash=geometry_hash, force_refresh=force_refresh)
+    computed = thermal_trial(
+        board,
+        dict(data),
+        get_grid,
+        dc,
+        pinout=pinout,
+        stage=stage,
+        geometry_hash=geometry_hash,
+        force_refresh=force_refresh,
+    )
     field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
     if computed["thermal_resistance_matrix"] is not None:
         field_samples += 2 * len(computed["devices"]) ** 2

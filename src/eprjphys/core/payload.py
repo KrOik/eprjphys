@@ -117,10 +117,7 @@ def quantize_grid(
             return (rounded.ravel() if flatten else rounded).tolist()
         if flatten:
             return [quantize_float(v, decimals) for v in grid.ravel()]
-        return [
-            [quantize_float(v, decimals) for v in grid[r]]
-            for r in range(grid.shape[0])
-        ]
+        return [[quantize_float(v, decimals) for v in grid[r]] for r in range(grid.shape[0])]
 
     rows: list[list[float | None]] = []
     for raw_row in grid:
@@ -227,8 +224,11 @@ def sanitize_error_text(
         text,
     )
     text = _TMP_INVOKE_JS_RE.sub("lceda_invoke_<tmp>.js", text)
-    if (max_chars is not None and max_chars > 0
-            and (len(text) > max_chars or orig_len > MAX_ERROR_SCAN_CHARS)):
+    if (
+        max_chars is not None
+        and max_chars > 0
+        and (len(text) > max_chars or orig_len > MAX_ERROR_SCAN_CHARS)
+    ):
         kept = text[:max_chars].rstrip()
         return f"{kept}…（已截断，原长 {orig_len} 字符）"
     return text
@@ -337,8 +337,7 @@ def make_finding_id(
 ) -> str:
     """Stable ID shared by the solver, repair planner and cached UI findings."""
     key = (
-        f"{category}|{net}|{layer}|"
-        f"{round(float(x_mm), 2):.2f}|{round(float(y_mm), 2):.2f}|{extra}"
+        f"{category}|{net}|{layer}|{round(float(x_mm), 2):.2f}|{round(float(y_mm), 2):.2f}|{extra}"
     )
     return f"{category}_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:10]}"
 
@@ -401,10 +400,7 @@ def _json_sanitize(obj: Any) -> Any:
     if isinstance(obj, np.ndarray):
         return [_json_sanitize(x) for x in obj.tolist()]
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        return {
-            f.name: _json_sanitize(getattr(obj, f.name))
-            for f in dataclasses.fields(obj)
-        }
+        return {f.name: _json_sanitize(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
     if isinstance(obj, Mapping):
         return {str(k): _json_sanitize(v) for k, v in obj.items()}
     if isinstance(obj, (set, frozenset)):
@@ -586,10 +582,22 @@ def canonical_digest(payload: Any, *, length: int = 16) -> str:
 
 def stitch_target_sort_key(target):
     via = target.via
-    return (target.exempt, target.served, -target.distance_mm,
-            via.net, target.connected_layers, round(via.x_mm,6), round(via.y_mm,6),
-            via.x_mm,via.y_mm,via.start_layer,via.end_layer,via.drill_mm,via.pad_mm)
+    return (
+        target.exempt,
+        target.served,
+        -target.distance_mm,
+        via.net,
+        target.connected_layers,
+        round(via.x_mm, 6),
+        round(via.y_mm, 6),
+        via.x_mm,
+        via.y_mm,
+        via.start_layer,
+        via.end_layer,
+        via.drill_mm,
+        via.pad_mm,
+    )
 
 
 def coverage_layer_sort_key(field):
-    return (-round(field.uncovered_mm2,6),field.net,field.layer)
+    return (-round(field.uncovered_mm2, 6), field.net, field.layer)

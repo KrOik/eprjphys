@@ -34,8 +34,8 @@ class RoutingTarget:
     target_document_uuid: str | None = None
 
 
-_CURRENT_ROUTING_TARGET: contextvars.ContextVar[RoutingTarget | None] = (
-    contextvars.ContextVar("eprjphys_routing_target", default=None)
+_CURRENT_ROUTING_TARGET: contextvars.ContextVar[RoutingTarget | None] = contextvars.ContextVar(
+    "eprjphys_routing_target", default=None
 )
 
 
@@ -121,9 +121,7 @@ class PeerRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def last_activity_at(self) -> float:
-        pong_or_conn = (
-            self.last_pong_at if self.last_pong_at is not None else self.connected_at
-        )
+        pong_or_conn = self.last_pong_at if self.last_pong_at is not None else self.connected_at
         return max(self.last_seen_at, pong_or_conn)
 
     def to_dict(self) -> dict[str, Any]:
@@ -454,10 +452,7 @@ class BrokerLeaseManager:
         document: str | None,
     ) -> tuple[str | None, str | None]:
         """Narrow a vault-scoped mailbox snapshot without changing generic lease routing."""
-        panels = {
-            row["client_id"]: row for row in rows
-            if row["client_id"] in self._peers
-        }
+        panels = {row["client_id"]: row for row in rows if row["client_id"] in self._peers}
         if client and client not in panels:
             raise LeaseRoutingError(
                 "TARGET_CLIENT_NOT_FOUND",
@@ -470,9 +465,11 @@ class BrokerLeaseManager:
             )
         now = self._clock()
         ready = [
-            self._peers[cid] for cid, row in panels.items()
+            self._peers[cid]
+            for cid, row in panels.items()
             if (not client or cid == client)
-            and row.get("project_uuid") and row.get("document_uuid")
+            and row.get("project_uuid")
+            and row.get("document_uuid")
             and row["document_uuid"] == self._peers[cid].document_uuid
             and self._peers[cid].is_ready
             and now - self._peers[cid].last_activity_at() <= PANEL_FRESH_SECONDS
@@ -503,11 +500,10 @@ class BrokerLeaseManager:
         # A host and its UI can overlap briefly. Prefer the UI only on the same
         # board. Never infer a write target by dropping stale/suspended tabs.
         candidates = foreground or ready
-        boards = {
-            (panels[p.client_id]["project_uuid"], p.document_uuid) for p in ready
-        }
+        boards = {(panels[p.client_id]["project_uuid"], p.document_uuid) for p in ready}
         if (
-            len(candidates) == 1 and len(boards) == 1
+            len(candidates) == 1
+            and len(boards) == 1
             and (action in _READ_ACTIONS or len(panels) == len(ready))
         ):
             peer = candidates[0]
@@ -858,8 +854,11 @@ class BrokerLeaseManager:
         del self._uncertain_terms[request_id]
         if peer.uncertain_request_id == request_id:
             peer.uncertain_request_id = next(
-                (rid for rid, (owner, _) in self._uncertain_terms.items()
-                 if owner == peer.client_id),
+                (
+                    rid
+                    for rid, (owner, _) in self._uncertain_terms.items()
+                    if owner == peer.client_id
+                ),
                 None,
             )
         return True
@@ -964,8 +963,7 @@ class BrokerLeaseManager:
             "peer_count": len(ordered),
             "pending_requests": len(self._pending),
             "has_uncertain": any(
-                p.uncertain_request_id is not None or p.background_job is not None
-                for p in ordered
+                p.uncertain_request_id is not None or p.background_job is not None for p in ordered
             ),
             "peers": [p.to_dict() for p in ordered],
         }

@@ -650,21 +650,32 @@ def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_
             "intent": {
                 "schema_version": 1,
                 "ambient_temp_c": ambient,
-                "rails": [{
-                    "net": net,
-                    "source_refs": ["U1"], "load_refs": ["U2"],
-                    "sink_currents": {"U2": current},
-                    "nominal_voltage_v": 3.3,
-                    "max_current_a": current,
-                }],
+                "rails": [
+                    {
+                        "net": net,
+                        "source_refs": ["U1"],
+                        "load_refs": ["U2"],
+                        "sink_currents": {"U2": current},
+                        "nominal_voltage_v": 3.3,
+                        "max_current_a": current,
+                    }
+                ],
             },
         }
 
     point = trial(1.5, 55)
-    single = _request(server, "analyze", dict(
-        rail, current_a=1.5, coupled=True, ambient_temp_c=55,
-        sink_currents={"U2": 1.5}, skip_board_audits=True,
-    ))["summary"]
+    single = _request(
+        server,
+        "analyze",
+        dict(
+            rail,
+            current_a=1.5,
+            coupled=True,
+            ambient_temp_c=55,
+            sink_currents={"U2": 1.5},
+            skip_board_audits=True,
+        ),
+    )["summary"]
     assert single["current_a"] == 1.5
     scan = _request(server, "scan-rails", point)
     assert scan["ambient_temp_c"] == 55
@@ -679,18 +690,33 @@ def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_
         assert not other.get("cache_hit")
         assert other["rails"][0]["current_a"] == current
         assert other["rails"][0]["max_drop_mv"] != row["max_drop_mv"]
-    diff = _request(server, "vcs/diff", dict(
-        point, base_path=str(board), head_path=str(board), include_physics=True,
-        include_impedance=False, include_return_path=False,
-    ))
+    diff = _request(
+        server,
+        "vcs/diff",
+        dict(
+            point,
+            base_path=str(board),
+            head_path=str(board),
+            include_physics=True,
+            include_impedance=False,
+            include_return_path=False,
+        ),
+    )
     attr = {a["metric"]: a["head_value"] for a in diff["physics_attribution"] if a["target"] == net}
     assert attr["ir_drop_mv"] == single["max_drop_mv"]
     assert attr["peak_temp_rise_c"] == single["peak_temp_rise_c"]
-    ci = _request(server, "ci/run", dict(
-        point, repo_root=str(tmp_path), board_path=str(board), target="physics-full",
-        commit_id=revision["commit_id"],
-        include_emitters=True,
-    ))
+    ci = _request(
+        server,
+        "ci/run",
+        dict(
+            point,
+            repo_root=str(tmp_path),
+            board_path=str(board),
+            target="physics-full",
+            commit_id=revision["commit_id"],
+            include_emitters=True,
+        ),
+    )
     s3 = next(s for s in ci["report"]["stages"] if s["name"] == "physics")
     assert s3["executed"] and ci["emitters"]["pr_comment_md"]
     with vault_key_scope(bytes.fromhex(KEY)):
@@ -701,16 +727,30 @@ def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_
 
     # A client can submit a new total without knowing the individual load map.
     _request(server, "intent", dict(point, save_to_disk=False))
-    updated = _request(server, "analyze", dict(
-        rail, current_a=2, coupled=True, ambient_temp_c=55, skip_board_audits=True,
-    ))["summary"]
+    updated = _request(
+        server,
+        "analyze",
+        dict(
+            rail,
+            current_a=2,
+            coupled=True,
+            ambient_temp_c=55,
+            skip_board_audits=True,
+        ),
+    )["summary"]
     expected = _request(server, "scan-rails", trial(2, 55))["rails"][0]
     assert updated["max_drop_mv"] == expected["max_drop_mv"]
     assert updated["peak_temp_rise_c"] == expected["peak_temp_rise_c"]
     # The temporary 2 A solve must not change the stored 1.5 A intent.
-    saved = _request(server, "scan-rails", {
-        "board_token": rail["board_token"], "dx_mm": 0.5, "coupled": True,
-    })["rails"][0]
+    saved = _request(
+        server,
+        "scan-rails",
+        {
+            "board_token": rail["board_token"],
+            "dx_mm": 0.5,
+            "coupled": True,
+        },
+    )["rails"][0]
     assert saved["current_a"] == 1.5
     assert saved["max_drop_mv"] == single["max_drop_mv"]
 

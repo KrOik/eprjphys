@@ -22,7 +22,10 @@ from eprjphys.solvers.layout_audit import SCHEMA, audit
 def add_arguments(parser):
     parser.add_argument("board", type=Path)
     parser.add_argument(
-        "--drc-count", type=int, action="append", dest="drc_counts",
+        "--drc-count",
+        type=int,
+        action="append",
+        dest="drc_counts",
         help="Repeat in time order for one repair target under identical rules. Advice only.",
     )
     parser.add_argument("--baseline", type=Path, help="Earlier layout-audit JSON for this circuit")

@@ -35,26 +35,31 @@ if TYPE_CHECKING:
 
 def audit_collision_3d(*args, **kwargs):
     from eprjphys.solvers.collision_3d import audit_collision_3d as run
+
     return run(*args, **kwargs)
 
 
 def run_copper_dfm(*args, **kwargs):
     from eprjphys.solvers.copper_dfm import run_copper_dfm as run
+
     return run(*args, **kwargs)
 
 
 def run_declarative_assertions(*args, **kwargs):
     from eprjphys.solvers.declarative_assertions import run_declarative_assertions as run
+
     return run(*args, **kwargs)
 
 
 def run_electrical_audit(*args, **kwargs):
     from eprjphys.solvers.electrical_audit import run_electrical_audit as run
+
     return run(*args, **kwargs)
 
 
 def run_padcheck(*args, **kwargs):
     from eprjphys.solvers.padcheck_2d import run_padcheck as run
+
     return run(*args, **kwargs)
 
 
@@ -75,9 +80,7 @@ class _GateHandlersMixin:
         )
 
     @staticmethod
-    def _slice_gate_findings(
-        payload: dict[str, Any], data: Mapping[str, Any]
-    ) -> dict[str, Any]:
+    def _slice_gate_findings(payload: dict[str, Any], data: Mapping[str, Any]) -> dict[str, Any]:
         findings = payload.get("findings")
         if not isinstance(findings, list):
             return payload
@@ -127,9 +130,7 @@ class _GateHandlersMixin:
             return entry.board, resolved_p, entry.board_token, entry
 
         raw_path = (
-            _vcs_opt_str(data, "board_path")
-            or _vcs_opt_str(data, "project_path")
-            or board_ref
+            _vcs_opt_str(data, "board_path") or _vcs_opt_str(data, "project_path") or board_ref
         )
         if not raw_path:
             if required:
@@ -177,10 +178,7 @@ class _GateHandlersMixin:
             y_mm = float(item.get("y_mm", item.get("y", 0.0)) or 0.0)
             angle_deg = float(item.get("angle_deg", item.get("rotation", 0.0)) or 0.0)
             model_uuid = str(
-                item.get("model_uuid")
-                or item.get("model_3d_uuid")
-                or item.get("model3dUuid")
-                or ""
+                item.get("model_uuid") or item.get("model_3d_uuid") or item.get("model3dUuid") or ""
             ).strip()
             model_title = str(
                 item.get("model_title")
@@ -323,9 +321,7 @@ class _GateHandlersMixin:
             raw_eda_comps, (str, bytes)
         )
         need_board = (
-            obj_bytes is None
-            and not has_inline_anchors
-            and not _vcs_opt_str(data, "obj_path")
+            obj_bytes is None and not has_inline_anchors and not _vcs_opt_str(data, "obj_path")
         )
         board, board_p, token, _ = self._resolve_gate_board(data, required=need_board)
 

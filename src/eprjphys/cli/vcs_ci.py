@@ -209,9 +209,7 @@ def format_ci_human(action: str, payload: dict[str, Any]) -> str:
 
 
 def register_vcs(vcs_sub: Any) -> None:
-    vcs_init_p = vcs_sub.add_parser(
-        "init", help="Initialize a local .eprjphys Hardware VCS repo."
-    )
+    vcs_init_p = vcs_sub.add_parser("init", help="Initialize a local .eprjphys Hardware VCS repo.")
     add_repo_arg(vcs_init_p)
     vcs_init_p.add_argument("--branch", type=str, default="main", help="Default branch name.")
     add_json_arg(vcs_init_p)
@@ -344,9 +342,7 @@ def register_vcs(vcs_sub: Any) -> None:
     add_repo_arg(vcs_unlock_p)
     add_json_arg(vcs_unlock_p)
 
-    vcs_locks_p = vcs_sub.add_parser(
-        "locks", help="List active (or expired) binary board locks."
-    )
+    vcs_locks_p = vcs_sub.add_parser("locks", help="List active (or expired) binary board locks.")
     add_repo_arg(vcs_locks_p)
     vcs_locks_p.add_argument(
         "--include-expired", action="store_true", help="Include expired lock leases."

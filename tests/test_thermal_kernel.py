@@ -37,9 +37,14 @@ def test_symmetric_copper_sheet_spreading_matches_discrete_cosine_mode():
     dx, dy = 1.0, 0.5
     copper, spacing, h = 35e-6, 1.6e-3, 8.0
     model = CachedThermalModel.from_specs(
-        [ThermalLayerSpec("T", copper, 1.0, z_mm=0),
-         ThermalLayerSpec("B", copper, 1.0, z_mm=spacing * 1000)],
-        np.arange(nx) * dx, np.arange(ny) * dy, dx, dy,
+        [
+            ThermalLayerSpec("T", copper, 1.0, z_mm=0),
+            ThermalLayerSpec("B", copper, 1.0, z_mm=spacing * 1000),
+        ],
+        np.arange(nx) * dx,
+        np.arange(ny) * dy,
+        dx,
+        dy,
         materials=ThermalMaterialProps(
             include_radiation=False, h_conv_top_w_per_m2k=h, h_conv_bottom_w_per_m2k=h
         ),
@@ -51,7 +56,9 @@ def test_symmetric_copper_sheet_spreading_matches_discrete_cosine_mode():
     sheet = 385 * copper + 0.8 * (spacing - copper) / 2
     lateral = 4 * sheet * dy / dx * np.sin(np.pi / (2 * nx)) ** 2
     expected = 1e-4 / film + 8e-5 * mode / (film + lateral)
-    np.testing.assert_allclose(result.temp_rise_c, np.broadcast_to(expected, power.shape), atol=1e-7)
+    np.testing.assert_allclose(
+        result.temp_rise_c, np.broadcast_to(expected, power.shape), atol=1e-7
+    )
     assert result.ambient_heat_w == pytest.approx(power.sum(), abs=1e-9)
 
 

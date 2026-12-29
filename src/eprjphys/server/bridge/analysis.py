@@ -204,7 +204,13 @@ def _parse_device_thermal_overrides_from_req(
                 row[fkey] = _parse_finite_float(
                     val, f"device_thermal_overrides.{ref}.{fkey}", min_val=min_v
                 )
-        for skey in ("package_family", "layer", "thermal_model_source", "thermal_source", "thermal_basis"):
+        for skey in (
+            "package_family",
+            "layer",
+            "thermal_model_source",
+            "thermal_source",
+            "thermal_basis",
+        ):
             if skey in spec and spec[skey] is not None:
                 val = spec[skey]
                 if not isinstance(val, str):
@@ -215,8 +221,10 @@ def _parse_device_thermal_overrides_from_req(
                     row[skey] = val.strip()[:512]
         if "footprint_size_mm" in spec and spec["footprint_size_mm"] is not None:
             fp = spec["footprint_size_mm"]
-            if not isinstance(fp, (list, tuple)) or len(fp) != 2 or any(
-                isinstance(x, bool) for x in fp
+            if (
+                not isinstance(fp, (list, tuple))
+                or len(fp) != 2
+                or any(isinstance(x, bool) for x in fp)
             ):
                 raise BridgeValidationError(
                     f"Parameter 'device_thermal_overrides.{ref}.footprint_size_mm' must be [w, h]."
@@ -404,9 +412,7 @@ def _extract_phase3_request_options(
     elif isinstance(roi_bc_raw, str) and roi_bc_raw.strip() in {"flux_matched", "schur"}:
         roi_bc_mode = roi_bc_raw.strip()
     else:
-        raise BridgeValidationError(
-            "Parameter 'roi_bc_mode' must be 'flux_matched' or 'schur'."
-        )
+        raise BridgeValidationError("Parameter 'roi_bc_mode' must be 'flux_matched' or 'schur'.")
     roi_zoom = bool(req.get("roi_zoom", False)) or roi_bc_mode == "schur"
     calibrate_vias = bool(req.get("calibrate_vias", False))
     port_radius_mm = _dc_port_radius(req)
@@ -521,9 +527,8 @@ def _dc_plan(
             ),
             mode=req.get("analysis_mode", "auto"),
             budget_mv=req.get("max_ir_drop_mv"),
-            warn_pct=req.get("drop_pct") or (
-                rules.get("drop_warn_pct") if isinstance(rules, dict) else None
-            ),
+            warn_pct=req.get("drop_pct")
+            or (rules.get("drop_warn_pct") if isinstance(rules, dict) else None),
         )
     except (TypeError, ValueError, OverflowError) as exc:
         raise BridgeValidationError(str(exc), error_code="INVALID_PARAM") from exc
@@ -576,15 +581,11 @@ def _build_analysis_cache_key(
         "ambient_temp_c": float(ambient_temp_c),
     }
     if sink_currents:
-        canonical["sink_currents"] = {
-            k: float(v) for k, v in sorted(sink_currents.items())
-        }
+        canonical["sink_currents"] = {k: float(v) for k, v in sorted(sink_currents.items())}
     if sink_weights:
         canonical["sink_weights"] = {k: float(v) for k, v in sorted(sink_weights.items())}
     if device_powers_w:
-        canonical["device_powers_w"] = {
-            k: float(v) for k, v in sorted(device_powers_w.items())
-        }
+        canonical["device_powers_w"] = {k: float(v) for k, v in sorted(device_powers_w.items())}
     if coupled and thermal_context:
         canonical["thermal_context"] = dict(thermal_context)
     if include_loop_gnd:
@@ -1521,15 +1522,18 @@ def _compute_full_analysis_payload(
             low_speed_tag = (
                 f":ls{canonical_json_fingerprint(low_speed_pat)}" if low_speed_pat else ""
             )
-            rp_viol_key = f"{rp_cache_key}{rp_err_tag}{low_speed_tag}:" + canonical_json_fingerprint(
-                {
-                    fid: [
-                        p.patch_id,
-                        round(float(p.params["x_mm"]), 4),
-                        round(float(p.params["y_mm"]), 4),
-                    ]
-                    for fid, p in sorted(rp_fixes.items())
-                }
+            rp_viol_key = (
+                f"{rp_cache_key}{rp_err_tag}{low_speed_tag}:"
+                + canonical_json_fingerprint(
+                    {
+                        fid: [
+                            p.patch_id,
+                            round(float(p.params["x_mm"]), 4),
+                            round(float(p.params["y_mm"]), 4),
+                        ]
+                        for fid, p in sorted(rp_fixes.items())
+                    }
+                )
             )
             rp_hit: list[dict[str, Any]] | None = None
             if not force_refresh:
@@ -1566,7 +1570,9 @@ def _compute_full_analysis_payload(
                 )
                 with entry._rail_cache_lock:
                     entry.last_rp_crossings = all_rp_rows
-            split_total = len(entry.last_rp_crossings) if low_speed_pat else int(rp_rep.total_crossings)
+            split_total = (
+                len(entry.last_rp_crossings) if low_speed_pat else int(rp_rep.total_crossings)
+            )
         else:
             rp_payload = []
             split_total = 0
@@ -1732,7 +1738,8 @@ def _compute_full_analysis_payload(
             "health_level": envelope_health(overall["health_level"], safe_current or {}),
             "overall_summary": (
                 safe_current["summary_zh"]
-                if safe_current and (
+                if safe_current
+                and (
                     basis == "unit_current_trial"
                     or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
                 )
@@ -1824,7 +1831,9 @@ def _compute_full_analysis_payload(
             or early_envelope.get("decision") in {"exceeds", "allocation_sensitive"}
         ):
             label = cold.precheck.get("trial_label_zh")
-            summary["overall_summary"] = (f"{label}。" if label else "") + early_envelope["summary_zh"]
+            summary["overall_summary"] = (f"{label}。" if label else "") + early_envelope[
+                "summary_zh"
+            ]
         summary["safe_current_envelope"] = early_envelope
         stream.publish("safe_current_envelope", first)
         if coupled:
@@ -2224,11 +2233,14 @@ def _materialize_analysis_response(
         ):
             entry.last_rp_crossings = full_splits
         entry.last_analysis_payload = dict(payload)
-        entry.analysis_history.append({
-            "time": time.time(), "summary": dict(summary),
-            "geometry_hash": entry.geometry_hash,
-            "analysis_key": payload.get("analysis_key"),
-        })
+        entry.analysis_history.append(
+            {
+                "time": time.time(),
+                "summary": dict(summary),
+                "geometry_hash": entry.geometry_hash,
+                "analysis_key": payload.get("analysis_key"),
+            }
+        )
         del entry.analysis_history[:-50]
     if not seal:
         return payload, timing_headers

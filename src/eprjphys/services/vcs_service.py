@@ -298,9 +298,7 @@ def validate_output_path(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
     if any(part.casefold() in {".git", ".eprjphys"} for part in resolved.parts):
-        raise ValueError(
-            f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}"
-        )
+        raise ValueError(f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}")
 
     return check_output_root(resolved, allowed_roots)
 
@@ -551,13 +549,9 @@ def run_vcs_log(
         head_id = str(commits_raw[0].get("commit_id") or "") if commits_raw else None
         page_raw = commits_raw[offset : offset + limit]
         has_more = len(commits_raw) > (offset + limit)
-        commits = [
-            _compact_commit_record(c, tags_by_commit=tags_by_commit) for c in page_raw
-        ]
+        commits = [_compact_commit_record(c, tags_by_commit=tags_by_commit) for c in page_raw]
         next_cursor = (
-            encode_offset_cursor(offset + len(commits), scope="vcs_log")
-            if has_more
-            else None
+            encode_offset_cursor(offset + len(commits), scope="vcs_log") if has_more else None
         )
 
         out: dict[str, Any] = {
@@ -757,9 +751,7 @@ def run_vcs_lock(
             )
             return {"action": "acquire", "lock": lock}
         if norm_action == "release":
-            effective_target = (
-                target.strip() if isinstance(target, str) and target.strip() else ""
-            )
+            effective_target = target.strip() if isinstance(target, str) and target.strip() else ""
             clean_lock_id = (
                 lock_id.strip() if isinstance(lock_id, str) and lock_id.strip() else None
             )

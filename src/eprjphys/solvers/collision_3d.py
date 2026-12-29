@@ -519,9 +519,11 @@ def attribute_solids(
         delta = np.maximum(0, np.maximum(r[:, :2] - (sx, sy), (sx, sy) - r[:, 2:]))
         origin = origins[ids] - (sx, sy)
         penalty = (below & ~bottom[ids]) | (above & bottom[ids])
-        scores = np.hypot(*delta.T) + np.minimum(
-            ORIGIN_TIEBREAK_FACTOR * np.hypot(*origin.T), origin_tiebreak_cap_mm
-        ) + penalty * opposite_side_penalty_mm
+        scores = (
+            np.hypot(*delta.T)
+            + np.minimum(ORIGIN_TIEBREAK_FACTOR * np.hypot(*origin.T), origin_tiebreak_cap_mm)
+            + penalty * opposite_side_penalty_mm
+        )
         best = int(scores.argmin())
         best_score = float(scores[best])
         best_ref = anchors[ids[best]].refdes
@@ -1639,7 +1641,11 @@ def audit_collision_3d(
 
         valid_2d_outline = (
             board.outline
-            if (board is not None and board.outline is not None and len(board.outline.exterior_mm) >= 3)
+            if (
+                board is not None
+                and board.outline is not None
+                and len(board.outline.exterior_mm) >= 3
+            )
             else None
         )
 
@@ -1654,9 +1660,7 @@ def audit_collision_3d(
             side = _normalize_side(anchor.layer) if anchor is not None else "top"
             side_zh = "顶层" if side == "top" else "底层"
             ref_solids = mapped_solids[ref]
-            body = min(
-                ref_solids, key=lambda s: (-s.xy_area_mm2, -s.volume_mm3, s.solid_id)
-            )
+            body = min(ref_solids, key=lambda s: (-s.xy_area_mm2, -s.volume_mm3, s.solid_id))
             ref_holes = list(holes_by_ref.get(ref, ())) + global_holes
 
             def _solid_seating_clearance(
@@ -1807,8 +1811,7 @@ def audit_collision_3d(
                                 f"（容差 {out_of_board_tolerance_mm:.2f} mm）。"
                             ),
                             "fix_zh": (
-                                f"确认 {ref} 是否为有意伸出板边的连接器结构，"
-                                "否则请移回板框范围内。"
+                                f"确认 {ref} 是否为有意伸出板边的连接器结构，否则请移回板框范围内。"
                             ),
                         },
                     )

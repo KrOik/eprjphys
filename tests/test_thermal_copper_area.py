@@ -15,12 +15,12 @@ def _rect(*bounds):
 def test_batch_bores_keep_clearances_split_lands_and_overlapping_drills():
     from eprjphys.solvers.mesh_25d import _union_and_cut_drills
 
-    lands = [shapely.box(3*i, 0, 3*i+2, 2) for i in range(20)]
-    lands[0] = lands[0].difference(shapely.box(.2, .2, 1.8, 1.8))
-    drills = [shapely.Point(3*i+1, 1).buffer(.25) for i in range(20)]
+    lands = [shapely.box(3 * i, 0, 3 * i + 2, 2) for i in range(20)]
+    lands[0] = lands[0].difference(shapely.box(0.2, 0.2, 1.8, 1.8))
+    drills = [shapely.Point(3 * i + 1, 1).buffer(0.25) for i in range(20)]
     drills[1] = shapely.box(3.8, -1, 4.2, 3)
-    drills[2] = shapely.box(5.9, -.1, 8.1, 2.1)
-    drills.append(shapely.Point(10.2, 1).buffer(.3))
+    drills[2] = shapely.box(5.9, -0.1, 8.1, 2.1)
+    drills.append(shapely.Point(10.2, 1).buffer(0.3))
     actual = _union_and_cut_drills(lands, drills)
     expected = shapely.union_all(lands).difference(shapely.union_all(drills))
     assert actual.is_valid

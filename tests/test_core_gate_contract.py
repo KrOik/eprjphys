@@ -86,8 +86,18 @@ def test_ir_defaults_are_backward_compatible():
     assert board.silkscreen_texts == []
     # Positional order of pre-existing fields is unchanged.
     assert [f.name for f in dataclasses.fields(Pad)][:12] == [
-        "refdes", "pin", "net", "layer", "x_mm", "y_mm", "width_mm", "height_mm",
-        "drill_mm", "plated", "copper_polygons", "drill_outline_mm",
+        "refdes",
+        "pin",
+        "net",
+        "layer",
+        "x_mm",
+        "y_mm",
+        "width_mm",
+        "height_mm",
+        "drill_mm",
+        "plated",
+        "copper_polygons",
+        "drill_outline_mm",
     ]
 
 
@@ -98,9 +108,7 @@ def test_ir_new_fields_roundtrip():
         "edge_clearance_mm": 0.3,
         "min_track_angle_deg": 45.0,
     }
-    comp = Component(
-        "U1", "c1", "TopLayer", 1.0, 2.0, model_3d=Model3DBinding("abc", "QFN-32")
-    )
+    comp = Component("U1", "c1", "TopLayer", 1.0, 2.0, model_3d=Model3DBinding("abc", "QFN-32"))
     hash(comp)
     text = SilkscreenText("TopSilkLayer", "U1", 1.0, 2.0, 1.0)
     assert text.origin == "L" and text.angle_deg == 0.0

@@ -333,8 +333,7 @@ def _collect_bodies(
     """Return ``(refdes, side, body)`` from explicit outlines, else from IR graphics."""
     explicit = dict(body_outlines or {})
     sides = {
-        c.refdes: "bottom" if layer_side(c.layer) == "bottom" else "top"
-        for c in board.components
+        c.refdes: "bottom" if layer_side(c.layer) == "bottom" else "top" for c in board.components
     }
     out: list[tuple[str, str, BaseGeometry]] = []
     for refdes in sorted(explicit):
@@ -428,8 +427,13 @@ def _resolve_thresholds(board: BoardGeometry, rules: Mapping[str, Any] | None) -
     # A board minimum replaces both fallback limits. Keep an advisory band
     # only when explicitly requested, even on dense boards.
     if dr and dr.min_clearance_mm and dr.min_clearance_mm > 0:
-        for key in ("short_error_mm", "short_warn_mm", "pad_via_error_mm",
-                    "track_clear_error_mm", "track_clear_warn_mm"):
+        for key in (
+            "short_error_mm",
+            "short_warn_mm",
+            "pad_via_error_mm",
+            "track_clear_error_mm",
+            "track_clear_warn_mm",
+        ):
             out[key] = dr.min_clearance_mm
     if dr and dr.hole_clearance_mm and dr.hole_clearance_mm > 0:
         out["hole_hole_error_mm"] = dr.hole_clearance_mm
@@ -554,7 +558,11 @@ def run_padcheck(
             )
         drill_geom = via_drill_polygon(via)
         if drill_geom is not None:
-            hole_layers = frozenset(all_layers) if via.hole_type == "through" and len(layers) == len(all_layers) else layers
+            hole_layers = (
+                frozenset(all_layers)
+                if via.hole_type == "through" and len(layers) == len(all_layers)
+                else layers
+            )
             hole_items.append(
                 _HoleItem(
                     idx=len(hole_items),
@@ -1194,8 +1202,15 @@ def run_padcheck(
             for lname in v.layers:
                 vias_by_layer[lname].append(v)
 
-        margin = max(cfg["track_clear_warn_mm"], cfg["track_clear_error_mm"],
-                     cfg["track_pair_warn_mm"], cfg["track_pair_error_mm"]) + 1e-4
+        margin = (
+            max(
+                cfg["track_clear_warn_mm"],
+                cfg["track_clear_error_mm"],
+                cfg["track_pair_warn_mm"],
+                cfg["track_pair_error_mm"],
+            )
+            + 1e-4
+        )
 
         for k, (layer, layer_traces) in enumerate(sorted(traces_by_layer.items())):
             study_progress("gate_routing", f"走线净距 · {layer}", k, len(traces_by_layer))
@@ -1363,13 +1378,16 @@ def run_padcheck(
         for t in checked(trace_items):
             t_by_ly[t.layer].append(t)
 
-        poly_margin = max(
-            cfg["short_error_mm"],
-            cfg["short_warn_mm"],
-            cfg["pad_via_error_mm"],
-            cfg["track_clear_error_mm"],
-            cfg["track_clear_warn_mm"],
-        ) + 1e-4
+        poly_margin = (
+            max(
+                cfg["short_error_mm"],
+                cfg["short_warn_mm"],
+                cfg["pad_via_error_mm"],
+                cfg["track_clear_error_mm"],
+                cfg["track_clear_warn_mm"],
+            )
+            + 1e-4
+        )
 
         for layer, lpolys in sorted(polys_by_layer.items()):
             p_geoms = [cp.geom for cp in lpolys]

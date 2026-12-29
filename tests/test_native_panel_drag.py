@@ -102,11 +102,17 @@ def test_native_drag_maximize_and_sdk_visibility_do_not_compete():
         """)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/*", lambda route: route.fulfill(
-            content_type="text/html", body=panel if route.request.url.endswith("/panel") else HOST,
-        ))
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body=panel if route.request.url.endswith("/panel") else HOST,
+            ),
+        )
         page.goto("http://host.test/")
-        page.wait_for_function("document.querySelector('#content iframe').contentWindow.__EPRJPHYS_EDS__")
+        page.wait_for_function(
+            "document.querySelector('#content iframe').contentWindow.__EPRJPHYS_EDS__"
+        )
         box = page.locator("#panel_dialog_box")
         fold = page.locator("#fold")
         maximize = page.locator("#max")

@@ -250,8 +250,13 @@ class _BoardHandlersMixin:
             else None
         )
         source = (routing_data or {}).get("editor_source")
-        if not (document_uuid and project_uuid and isinstance(source, str)
-                and source.strip() and is_loopback_host(self.client_address[0])):
+        if not (
+            document_uuid
+            and project_uuid
+            and isinstance(source, str)
+            and source.strip()
+            and is_loopback_host(self.client_address[0])
+        ):
             source = None
         with self._maybe_enforce_session_routing(routing_data):
             payload = _inspect_board_bytes(
@@ -306,8 +311,17 @@ class _BoardHandlersMixin:
         )
 
         data = self._decode_json_object(body)
-        for key in ("board_token", "content_base64", "project_name", "filename", "domain",
-                    "from_ref", "to_ref", "net_filter", "export_format"):
+        for key in (
+            "board_token",
+            "content_base64",
+            "project_name",
+            "filename",
+            "domain",
+            "from_ref",
+            "to_ref",
+            "net_filter",
+            "export_format",
+        ):
             if key in data and not isinstance(data[key], str):
                 raise BridgeValidationError(f"Parameter '{key}' must be a string.")
         for key in ("include_power_in_query", "pass_series", "query_only"):
@@ -381,19 +395,24 @@ class _BoardHandlersMixin:
                     if board is not None:
                         self._resolve_performance_mode(data, board)
                 if entry:
-                    if (
-                        Path(filename).suffix.lower()
-                        in {".epro2", ".eprj3", ".zip", ".epru", ".epcb2"}
-                        and (entry._sealed_raw is not None or entry.managed_board_path)
-                    ):
+                    if Path(filename).suffix.lower() in {
+                        ".epro2",
+                        ".eprj3",
+                        ".zip",
+                        ".epru",
+                        ".epcb2",
+                    } and (entry._sealed_raw is not None or entry.managed_board_path):
                         if entry._sealed_raw is not None:
                             archive, board = uploaded_sources(
-                                entry.raw_bytes, filename, document_uuid=entry.document_uuid,
+                                entry.raw_bytes,
+                                filename,
+                                document_uuid=entry.document_uuid,
                                 cached_board=board,
                             )
                         else:
                             archive, board = topology_sources(
-                                Path(entry.managed_board_path), document_uuid=entry.document_uuid,
+                                Path(entry.managed_board_path),
+                                document_uuid=entry.document_uuid,
                                 cached_board=board,
                             )
                         archive = replace(archive, project_name=project)
@@ -409,15 +428,23 @@ class _BoardHandlersMixin:
                         cache.popitem(last=False)
 
             topo = topology_view(
-                snapshot, domain=data.get("domain", "all"), from_ref=data.get("from_ref", ""),
-                to_ref=data.get("to_ref", ""), net_filter=data.get("net_filter", ""),
-                max_hops=hops, limit=limit, pass_series=data.get("pass_series", True),
+                snapshot,
+                domain=data.get("domain", "all"),
+                from_ref=data.get("from_ref", ""),
+                to_ref=data.get("to_ref", ""),
+                net_filter=data.get("net_filter", ""),
+                max_hops=hops,
+                limit=limit,
+                pass_series=data.get("pass_series", True),
                 include_power_in_query=data.get("include_power_in_query", False),
             )
             fmt = data.get("export_format")
             if fmt:
-                renderers = {"md": render_topology_markdown, "csv": render_topology_csv,
-                             "json": render_topology_sealed_json}
+                renderers = {
+                    "md": render_topology_markdown,
+                    "csv": render_topology_csv,
+                    "json": render_topology_sealed_json,
+                }
                 if fmt not in renderers:
                     raise BridgeValidationError("Unsupported export format.")
                 result = {"report": renderers[fmt](topo, surface="ext_ui")}
@@ -675,9 +702,9 @@ class _BoardHandlersMixin:
                         job.owner,
                         stages[-1].label_zh if kind.startswith("study/") else labels[kind],
                         execute,
-                        "normal" if kind.startswith("study/") or kind in (
-                            "scan-rails", "gnd-return/scan"
-                        ) else "interactive",
+                        "normal"
+                        if kind.startswith("study/") or kind in ("scan-rails", "gnd-return/scan")
+                        else "interactive",
                         job_id=job.scheduler_id,
                         cancel_event=job.cancel_event,
                     )
@@ -762,8 +789,14 @@ class _BoardHandlersMixin:
             imp_options = {
                 k: rules[k]
                 for k in (
-                    "default_er", "se_target_ohm", "dp_target_ohm", "dp_override_protocol",
-                    "tolerance_pct", "max_skew_ps", "include_soldermask", "detect_cpwg",
+                    "default_er",
+                    "se_target_ohm",
+                    "dp_target_ohm",
+                    "dp_override_protocol",
+                    "tolerance_pct",
+                    "max_skew_ps",
+                    "include_soldermask",
+                    "detect_cpwg",
                 )
                 if rules.get(k) is not None
             }
@@ -812,8 +845,7 @@ class _BoardHandlersMixin:
                         or data.get("convection") is not None
                         or data.get("airflow_m_per_s") is not None
                         or (
-                            cached_board is not None
-                            and cached_board.intent.thermal_env is not None
+                            cached_board is not None and cached_board.intent.thermal_env is not None
                         )
                     )
                 )
@@ -905,9 +937,10 @@ class _BoardHandlersMixin:
         ):
             progressive = data.get("progressive") is True
             if use_worker and data.get("worker_timeout_ms") is not None:
-                validate_worker_timeout_ms(data["worker_timeout_ms"], **(
-                    {"max_timeout_ms": perf_budget.worker_timeout_ms} if perf_budget else {}
-                ))
+                validate_worker_timeout_ms(
+                    data["worker_timeout_ms"],
+                    **({"max_timeout_ms": perf_budget.worker_timeout_ms} if perf_budget else {}),
+                )
             # Resolve completed results before taking a queue slot or solve permit.
             payload, timing_headers = {}, {}
             if progressive or (not use_worker and not data.get("force_refresh")):
@@ -1202,9 +1235,7 @@ class _BoardHandlersMixin:
         self._send_json(HTTPStatus.OK, payload)
         return payload
 
-    def _send_large_project_confirm_required(
-        self, exc: LargeProjectConfirmRequiredError
-    ) -> None:
+    def _send_large_project_confirm_required(self, exc: LargeProjectConfirmRequiredError) -> None:
         self._send_json(
             HTTPStatus.CONFLICT,
             {
@@ -1328,6 +1359,7 @@ class _BoardHandlersMixin:
             self._maybe_enforce_session_routing(data),
             contextlib.nullcontext() if catalog else self.server.solve_semaphore,
         ):
+
             def get_catalog():
                 return cached_thermal_catalog(
                     board,
@@ -1349,7 +1381,11 @@ class _BoardHandlersMixin:
                     if rail is None and entry.draft_intent:
                         rail = entry.draft_intent.get_rail(net)
                     dc = joule_inputs(
-                        board, eff_data, terminals, rail, entry.extra_rail_fields.get(net),
+                        board,
+                        eff_data,
+                        terminals,
+                        rail,
+                        entry.extra_rail_fields.get(net),
                     )
             except BridgeValidationError:
                 raise
@@ -1362,6 +1398,7 @@ class _BoardHandlersMixin:
                     # mesh budget, independent of the electrical solver cap.
                     def grid_for_trial(dx):
                         return entry.power_grid(dx, limit=THERMAL_MESH_MAX_CELLS)
+
                 result = cached_thermal_trial(
                     board,
                     eff_data,
@@ -1490,9 +1527,7 @@ class _BoardHandlersMixin:
         data = self._decode_json_object(body)
         entry = self._require_cached_entry(data.get("board_token"))
         rules = (
-            data.get("rule_overrides")
-            if isinstance(data.get("rule_overrides"), Mapping)
-            else {}
+            data.get("rule_overrides") if isinstance(data.get("rule_overrides"), Mapping) else {}
         )
 
         raw_nets = data.get("nets")
@@ -1886,8 +1921,10 @@ class _BoardHandlersMixin:
         if progressive:
             try:
                 dx_for_gate = _parse_finite_float(
-                    data.get("dx_mm", 1.5), "dx_mm",
-                    min_val=GND_SCAN_MIN_DX_MM, max_val=GND_SCAN_MAX_DX_MM,
+                    data.get("dx_mm", 1.5),
+                    "dx_mm",
+                    min_val=GND_SCAN_MIN_DX_MM,
+                    max_val=GND_SCAN_MAX_DX_MM,
                 )
             except BridgeValidationError as exc:
                 raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
@@ -2007,9 +2044,7 @@ class _BoardHandlersMixin:
         else:
             raise BridgeValidationError("Provide freq_index or freq_hz.")
 
-        resolved = self.server.get_gnd_frame(
-            scan_id, freq_index=freq_index, freq_hz=freq_hz
-        )
+        resolved = self.server.get_gnd_frame(scan_id, freq_index=freq_index, freq_hz=freq_hz)
         if resolved is None:
             self._send_json(
                 HTTPStatus.NOT_FOUND,

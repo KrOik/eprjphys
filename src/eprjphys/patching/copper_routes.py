@@ -704,6 +704,7 @@ def _plan_widen_candidate(scene: Scene, t: TraceSegment, width: float) -> tuple[
         limit = (width - t.width_mm) / 2
         gap, _ = win.slack(axis, width)
         if gap < -1e-10 and -gap <= limit + 1e-9:
+
             def _assess_shift(h: float):
                 r_cand = _mode_b_teardrop_route(win, t, width, axis, u, terms, own_pads, offset=h)
                 if r_cand is not None:

@@ -171,7 +171,8 @@ class _BridgeRequestHandler(
         # The MCP profile deliberately puts stable fields before transient references.
         body = (
             json.dumps(out_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            if preserve_order else _fast_dumps_canonical(out_payload)
+            if preserve_order
+            else _fast_dumps_canonical(out_payload)
         ).encode("utf-8")
         try:
             self.send_response(status)
@@ -556,8 +557,11 @@ class _BridgeRequestHandler(
         if getattr(self, "headers", None) is not None:
             lengths = self.headers.get_all("Content-Length", [])
             transfer = self.headers.get("Transfer-Encoding")
-            if ((not self._body_consumed and (transfer or any(n != "0" for n in lengths)))
-                    or len(lengths) > 1 or (transfer and lengths)):
+            if (
+                (not self._body_consumed and (transfer or any(n != "0" for n in lengths)))
+                or len(lengths) > 1
+                or (transfer and lengths)
+            ):
                 self.close_connection = True
         if b"content-length" not in headers and b"transfer-encoding" not in headers:
             self.close_connection = True
@@ -901,8 +905,10 @@ class _BridgeRequestHandler(
         life = self.server.life
         control = (
             path.startswith("/api/v1/jobs/")
-            or path in (
-                "/api/v1/sessions/heartbeat", "/api/v1/sessions/disconnect",
+            or path
+            in (
+                "/api/v1/sessions/heartbeat",
+                "/api/v1/sessions/disconnect",
                 "/api/v1/sessions/complete",
             )
             or path in ("/api/v1/lifecycle/heartbeat", "/api/v1/lifecycle/release")
@@ -924,12 +930,21 @@ class _BridgeRequestHandler(
             # Only opt-in solve requests can be cancelled by transport id.
             # Do not propagate this capability into writes, control or CI.
             raw_id = (self.headers.get("X-Request-Id") or "").strip()
-            ticket = raw_id if (
-                path in {
-                    "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
-                    "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
-                } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
-            ) else None
+            ticket = (
+                raw_id
+                if (
+                    path
+                    in {
+                        "/api/v1/analyze",
+                        "/api/v1/board/thermal",
+                        "/api/v1/integrity",
+                        "/api/v1/gnd-return/scan",
+                        "/api/v1/gnd-return/identify",
+                    }
+                    and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
+                )
+                else None
+            )
             request_token = current_request_id.set(ticket)
             try:
                 self._with_vault(self._serve_post)
@@ -1007,9 +1022,7 @@ class _BridgeRequestHandler(
                 status_code, guard_payload = validate_upgrade_request(self.headers)
                 if status_code != int(HTTPStatus.OK):
                     obs_status = "failed"
-                    obs_error_code = str(
-                        guard_payload.get("error_code") or f"HTTP_{status_code}"
-                    )
+                    obs_error_code = str(guard_payload.get("error_code") or f"HTTP_{status_code}")
                     self._send_json(status_code, guard_payload, allow_envelope=False)
                     return
                 data = self._decode_json_object(body, allow_empty=True)
@@ -1093,7 +1106,11 @@ class _BridgeRequestHandler(
                 )
                 with performance_budget_scope(enabled, ratio=ratio):
                     return self.server.scheduler.run(
-                        owner, label, fn, lane, resource="light" if light else "solve",
+                        owner,
+                        label,
+                        fn,
+                        lane,
+                        resource="light" if light else "solve",
                         payload=data,
                     )
 
@@ -1212,8 +1229,11 @@ class _BridgeRequestHandler(
             if path == "/api/v1/inspect":
                 with self.server.track_active_request(), collector.span("inspect_board"):
                     payload = self.server.scheduler.run(
-                        session_id, "inspect", lambda: self._handle_inspect(body),
-                        "interactive", resource="parse",
+                        session_id,
+                        "inspect",
+                        lambda: self._handle_inspect(body),
+                        "interactive",
+                        resource="parse",
                     )
                     obs_result = {
                         "ok": True,
@@ -1233,8 +1253,11 @@ class _BridgeRequestHandler(
             if path == "/api/v1/topology/extract":
                 with self.server.track_active_request(), collector.span("topology_extract"):
                     counts, hit = self.server.scheduler.run(
-                        session_id, "topology", lambda: self._handle_topology_extract(body),
-                        "interactive", resource="parse",
+                        session_id,
+                        "topology",
+                        lambda: self._handle_topology_extract(body),
+                        "interactive",
+                        resource="parse",
                     )
                     obs_result = {"ok": True, "cache_hit": hit}
                     telemetry_props = {
@@ -1248,8 +1271,11 @@ class _BridgeRequestHandler(
             if path == "/api/v1/pinout/extract":
                 with self.server.track_active_request(), collector.span("pinout_extract"):
                     payload = self.server.scheduler.run(
-                        session_id, "pinout", lambda: self._handle_pinout_extract(body, query),
-                        "interactive", resource="parse",
+                        session_id,
+                        "pinout",
+                        lambda: self._handle_pinout_extract(body, query),
+                        "interactive",
+                        resource="parse",
                     )
                     obs_result = {
                         "ok": True,
@@ -1411,7 +1437,9 @@ class _BridgeRequestHandler(
                 stage = "dc_via_study_preview" if dc else "return_study_preview"
                 with self.server.track_active_request(), collector.span(stage):
                     payload = schedule_read(
-                        session_id, stage, lambda: self._handle_study_preview(body, dc=dc),
+                        session_id,
+                        stage,
+                        lambda: self._handle_study_preview(body, dc=dc),
                         "interactive",
                     )
                     if not payload["ok"]:
@@ -1454,7 +1482,9 @@ class _BridgeRequestHandler(
                         payload = self._handle_scan_rails(data)
                     else:
                         payload = schedule_read(
-                            session_id, "scan_rails", lambda: self._handle_scan_rails(data),
+                            session_id,
+                            "scan_rails",
+                            lambda: self._handle_scan_rails(data),
                             "interactive",
                         )
                     obs_result = {
@@ -1522,19 +1552,18 @@ class _BridgeRequestHandler(
                         gate = stage[5:]
                         with self._maybe_enforce_session_routing(request):
                             self._start_progressive(
-                                "gate/" + gate, gate_stages(gate),
+                                "gate/" + gate,
+                                gate_stages(gate),
                                 lambda job: self._geometry_gate(gate, request, job),
                             )
                         obs_result = {"ok": True, "progressive": True}
                         return
                 with self.server.track_active_request(), collector.span(stage):
-                    obs_status, obs_result, telemetry_props, obs_error_code = (
-                        schedule_read(
-                            session_id,
-                            stage,
-                            lambda: self._dispatch_gate_check(path, body),
-                            "interactive",
-                        )
+                    obs_status, obs_result, telemetry_props, obs_error_code = schedule_read(
+                        session_id,
+                        stage,
+                        lambda: self._dispatch_gate_check(path, body),
+                        "interactive",
                     )
                 return
 
@@ -1737,9 +1766,7 @@ class _BridgeRequestHandler(
         self._last_http_status = None
         try:
             if path in _MCP_PATHS and self.server.mcp_host is not None:
-                if self.server.draining and not self.headers.get(
-                    "Mcp-Session-Id"
-                ):
+                if self.server.draining and not self.headers.get("Mcp-Session-Id"):
                     self._reject_draining()
                     obs_status = "failed"
                     obs_error_code = "DAEMON_DRAINING"

@@ -208,9 +208,7 @@ class _ParsedBoardState:
         for dev_uuid, entry in devices.items():
             if isinstance(entry, dict):
                 attrs = entry.get("attributes")
-                self._record_device_3d(
-                    str(dev_uuid), attrs if isinstance(attrs, dict) else entry
-                )
+                self._record_device_3d(str(dev_uuid), attrs if isinstance(attrs, dict) else entry)
 
     def resolve_3d_binding(
         self, merged_attrs: dict[str, str], fp_uid: str
@@ -222,10 +220,9 @@ class _ParsedBoardState:
                 title=str(merged_attrs.get("3D Model Title") or "").strip(),
                 transform=str(merged_attrs.get("3D Model Transform") or "").strip(),
             )
-        dev_uid = (
-            str(merged_attrs.get("Device") or merged_attrs.get("deviceUuid") or "").strip()
-            or _device_name_uuid(merged_attrs)
-        )
+        dev_uid = str(
+            merged_attrs.get("Device") or merged_attrs.get("deviceUuid") or ""
+        ).strip() or _device_name_uuid(merged_attrs)
         if dev_uid and dev_uid in self.device_3d:
             return self.device_3d[dev_uid]
         if fp_uid and fp_uid in self.fp_3d:

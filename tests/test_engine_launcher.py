@@ -20,9 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _status(state: str, cfg: daemon_mod.DaemonConfig) -> daemon_mod.DaemonStatus:
-    return daemon_mod.DaemonStatus(
-        state=state, ok=state == "running", host=cfg.host, port=cfg.port
-    )
+    return daemon_mod.DaemonStatus(state=state, ok=state == "running", host=cfg.host, port=cfg.port)
 
 
 def _cfg(tmp_path: Path) -> daemon_mod.DaemonConfig:

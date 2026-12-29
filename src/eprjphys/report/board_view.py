@@ -879,11 +879,7 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
     if board.outline is not None and board.outline.exterior_mm:
         outline_obj = {
             "exterior": _copper_ring(board.outline.exterior_mm),
-            "cutouts": [
-                _copper_ring(ring)
-                for ring in board.outline.cutouts_mm
-                if len(ring) >= 3
-            ],
+            "cutouts": [_copper_ring(ring) for ring in board.outline.cutouts_mm if len(ring) >= 3],
         }
 
     pours = [
@@ -945,9 +941,7 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
         pads.append(pad_dict)
         if pad.refdes:
             b = comp_pad_bounds.get(pad.refdes)
-            pad_bbox_ok = (
-                pad.copper_polygons is not None and len(pad.copper_polygons) > 0
-            )
+            pad_bbox_ok = pad.copper_polygons is not None and len(pad.copper_polygons) > 0
             if pad_bbox_ok:
                 points = [point for poly in pad.copper_polygons for point in poly.exterior_mm]
                 xs, ys = zip(*points, strict=True)

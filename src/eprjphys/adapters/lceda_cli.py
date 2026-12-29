@@ -543,9 +543,7 @@ class LcedaCliAdapter:
                     }
                 finish("rollback")
                 culprit_ids = {_culprit(i, pending) for i in errors}
-                violations.extend(
-                    {"rule": i.rule, "x_mm": i.x_mm, "y_mm": i.y_mm} for i in errors
-                )
+                violations.extend({"rule": i.rule, "x_mm": i.x_mm, "y_mm": i.y_mm} for i in errors)
                 if (None in culprit_ids and not allow_pour_splits) or attempt >= max_prune_rounds:
                     break
                 culprit_ids.discard(None)

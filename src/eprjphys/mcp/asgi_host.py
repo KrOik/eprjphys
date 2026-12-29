@@ -61,8 +61,6 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
 )
 
 
-
-
 def is_mcp_origin_allowed(origin: str | None) -> bool:
     """Validate `Origin` header for `/mcp` endpoints to block DNS rebinding & browser CSRF.
 

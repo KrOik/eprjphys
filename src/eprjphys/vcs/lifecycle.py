@@ -134,7 +134,13 @@ def _engineering_fingerprint(snapshot: dict, *, confirmed_rebuild: bool = False)
 
 
 def _canonical_matches_target(
-    repo, board, data, fence, *, transaction_id: str | None = None, verified_source=False,
+    repo,
+    board,
+    data,
+    fence,
+    *,
+    transaction_id: str | None = None,
+    verified_source=False,
     confirmed_rebuild: bool = False,
 ):
     """Accept post-restore re-exports whose canonical board snapshot matches target."""
@@ -195,8 +201,12 @@ def acknowledge_restore(repo, *, export_digest=None, editor_blob=None):
     if pending:
         _atomic_write_json(
             repo.vcs_dir / "editor-verified.json",
-            {**pending, "head": repo._try_resolve_head(), "export_digest": export_digest,
-             "verified_editor_blob": editor_blob},
+            {
+                **pending,
+                "head": repo._try_resolve_head(),
+                "export_digest": export_digest,
+                "verified_editor_blob": editor_blob,
+            },
         )
         fence_path(repo).unlink()
 
@@ -207,14 +217,22 @@ def verified_reexport(repo, head, digest: bytes) -> bool:
     if not path.is_file():
         return False
     proof = json.loads(path.read_bytes())
-    return (proof.get("head") == head["commit_id"]
-            and proof.get("to_sha") == head["source_sha256"]
-            and proof.get("export_digest") == digest.hex())
+    return (
+        proof.get("head") == head["commit_id"]
+        and proof.get("to_sha") == head["source_sha256"]
+        and proof.get("export_digest") == digest.hex()
+    )
 
 
 def guard_upload(
-    repo, board, data, digest, *, transaction_id: str | None = None,
-    document_uuid: str | None = None, source: str | None = None,
+    repo,
+    board,
+    data,
+    digest,
+    *,
+    transaction_id: str | None = None,
+    document_uuid: str | None = None,
+    source: str | None = None,
     accepted_copper: str | None = None,
 ):
     """Reject stale re-exports before any managed workspace file is touched."""
@@ -245,8 +263,11 @@ def guard_upload(
     if accepted_copper:
         # The panel confirms the specific preview. A normal read, a force flag
         # or a different post-save source must not acknowledge a copper change.
-        preview = (rebuilt_copper_summary(pinned, source)
-                   if transaction_id and pinned and not verified_source else None)
+        preview = (
+            rebuilt_copper_summary(pinned, source)
+            if transaction_id and pinned and not verified_source
+            else None
+        )
         if not preview or preview["digest"] != accepted_copper:
             raise ValueError("EDITOR_SYNC_PENDING: 覆铜或恢复目标已变化，请重新核对。")
         verified_source = rebuilt = True
@@ -272,19 +293,30 @@ def guard_upload(
         transaction_id and verified_source and incoming and target_source
     ):
         raise ValueError("EDITOR_SYNC_PENDING: stale pre-restore upload")
-    native_match = bool(verified_source and target_source and incoming and
-                        _verified_native_export(target_source, incoming, source, rebuilt=rebuilt))
+    native_match = bool(
+        verified_source
+        and target_source
+        and incoming
+        and _verified_native_export(target_source, incoming, source, rebuilt=rebuilt)
+    )
     if rebuilt and not native_match:
         raise ValueError("EDITOR_SYNC_PENDING: 保存的 PCB 与已确认的重建结果不一致。")
-    if target_source and not native_match and (
-        not incoming or not same_pcb_source(incoming, target_source)
+    if (
+        target_source
+        and not native_match
+        and (not incoming or not same_pcb_source(incoming, target_source))
     ):
         raise ValueError(
             "EDITOR_SYNC_PENDING: exported PCB records differ from target: "
             + _record_differences(target_source, incoming)
         )
     if not _canonical_matches_target(
-        repo, board, data, fence, transaction_id=transaction_id, verified_source=native_match,
+        repo,
+        board,
+        data,
+        fence,
+        transaction_id=transaction_id,
+        verified_source=native_match,
         confirmed_rebuild=rebuilt and native_match,
     ):
         raise ValueError(
@@ -333,8 +365,11 @@ def stable_pcb_headers(data: bytes, pcb_id: str) -> bytes:
                 continue
             active_pcb = False
             fields = json.loads(payload.strip().removesuffix(b"|"))
-            if (not isinstance(fields, dict) or fields.get("docType") != "PCB"
-                    or str(fields.get("uuid")).lower() != pcb_id):
+            if (
+                not isinstance(fields, dict)
+                or fields.get("docType") != "PCB"
+                or str(fields.get("uuid")).lower() != pcb_id
+            ):
                 continue
             active_pcb = True
             record.pop("ticket", None)
@@ -347,7 +382,13 @@ def stable_pcb_headers(data: bytes, pcb_id: str) -> bytes:
 
 
 _DOCHEAD_SESSION_KEYS = (
-    "client", "version", "editVersion", "updateTime", "update_time", "lastModified", "timestamp",
+    "client",
+    "version",
+    "editVersion",
+    "updateTime",
+    "update_time",
+    "lastModified",
+    "timestamp",
     "editorVersion",
 )
 
@@ -373,7 +414,13 @@ def _pcb_records(text: str):
                 return None
             kind = record["type"].upper()
             if kind in {
-                "CANVAS", "VIEWPORT", "ACTIVE_LAYER", "THUMBNAIL", "HISTORY", "UNDO", "REDO"
+                "CANVAS",
+                "VIEWPORT",
+                "ACTIVE_LAYER",
+                "THUMBNAIL",
+                "HISTORY",
+                "UNDO",
+                "REDO",
             }:
                 continue
             payload = payload.strip().removesuffix("|")
@@ -457,13 +504,14 @@ def _fill_contours(kind, fields):
                 i += 1
                 count = 3
             if i + count > len(path) or not all(
-                type(n) in (int, float) and math.isfinite(n) for n in path[i:i + count]
+                type(n) in (int, float) and math.isfinite(n) for n in path[i : i + count]
             ):
                 raise ValueError("Invalid fill token")
             i += count
     poured = kind == "POURED"
-    rings = _parse_path_list(paths, 10 if poured else 1, 0.00001,
-                             arc_angle_scale=1 if poured else 0.1)
+    rings = _parse_path_list(
+        paths, 10 if poured else 1, 0.00001, arc_angle_scale=1 if poured else 0.1
+    )
     if len(rings) != len(paths):
         raise ValueError("Incomplete fill")
     return [(p.bounds, p) for p in map(Polygon, rings)]
@@ -506,8 +554,13 @@ def rebuilt_copper_summary(target: str, source: str) -> dict | None:
                 return None
             left, right = dict(fields), dict(after[key][1])
             old, new = left.pop(field), right.pop(field)
-            if (left != right or not isinstance(old, list) or not isinstance(new, list)
-                    or not old or len(old) != len(new)):
+            if (
+                left != right
+                or not isinstance(old, list)
+                or not isinstance(new, list)
+                or not old
+                or len(old) != len(new)
+            ):
                 return None
             candidates = _fill_groups(kind, new)
             for attrs, groups in _fill_groups(kind, old).items():
@@ -518,13 +571,15 @@ def rebuilt_copper_summary(target: str, source: str) -> dict | None:
                     # The editor can reorder both fill children and rings, and
                     # split arcs. Match within the same owner, net and layer.
                     first = rings[0][0]
-                    idx = min(range(len(pool)), key=lambda i: min(
-                        _bounds_delta(first, bounds) for bounds, _ in pool[i]
-                    ))
+                    idx = min(
+                        range(len(pool)),
+                        key=lambda i: min(_bounds_delta(first, bounds) for bounds, _ in pool[i]),
+                    )
                     remaining = pool.pop(idx)
                     for bounds, poly in rings:
-                        drift, pos = min((_bounds_delta(bounds, box), i)
-                                         for i, (box, _) in enumerate(remaining))
+                        drift, pos = min(
+                            (_bounds_delta(bounds, box), i) for i, (box, _) in enumerate(remaining)
+                        )
                         if drift > 0.002:  # mm
                             return None
                         a, b = make_valid(poly), make_valid(remaining.pop(pos)[1])
@@ -548,8 +603,7 @@ def _verified_native_export(target: str, incoming: str, editor: str, *, rebuilt=
     Footprint attributes and emits empty rule tombstones. It does not grant
     permission to change arbitrary records, even for a confirmed overwrite.
     """
-    original, saved, live = (_keyed_pcb(_pcb_records(text))
-                             for text in (target, incoming, editor))
+    original, saved, live = (_keyed_pcb(_pcb_records(text)) for text in (target, incoming, editor))
     if not original or not saved or not live:
         return False
     doc = ("DOCHEAD", "")
@@ -566,22 +620,31 @@ def _verified_native_export(target: str, incoming: str, editor: str, *, rebuilt=
             continue
         if key not in saved:
             attrs = original[key][1]
-            if (kind == "ATTR" and key not in live and isinstance(attrs, dict)
-                    and attrs.get("key") == "Footprint" and attrs.get("keyVisible") is False
-                    and attrs.get("valueVisible") is False
-                    and ("COMPONENT", attrs.get("parentId")) in live):
+            if (
+                kind == "ATTR"
+                and key not in live
+                and isinstance(attrs, dict)
+                and attrs.get("key") == "Footprint"
+                and attrs.get("keyVisible") is False
+                and attrs.get("valueVisible") is False
+                and ("COMPONENT", attrs.get("parentId")) in live
+            ):
                 continue
             return False
         if kind == "RULE_SELECTOR" and key not in original and saved[key][1] is None:
             continue
         if key not in original and key not in live:
             # EasyEDA materializes these implicit defaults on the first save.
-            if (kind == "PRIMITIVE" and saved[key][1] is None
-                    and re.fullmatch(r'\["PRIMITIVE","ALL",\d+\]', key[1])):
+            if (
+                kind == "PRIMITIVE"
+                and saved[key][1] is None
+                and re.fullmatch(r'\["PRIMITIVE","ALL",\d+\]', key[1])
+            ):
                 continue
-            if (key == ("RULE", '["RULE","HEIGHT","height"]') and saved[key][1] == {
-                "ruleState": "DEFAULT", "ruleContext": {"unit": "mil", "maxHeight": 0},
-            }):
+            if key == ("RULE", '["RULE","HEIGHT","height"]') and saved[key][1] == {
+                "ruleState": "DEFAULT",
+                "ruleContext": {"unit": "mil", "maxHeight": 0},
+            }:
                 continue
         if key not in live:
             return False
@@ -640,9 +703,13 @@ def editor_source_changed(repo, head, working_sha: str) -> bool:
     if working and working_sha == head["source_sha256"] and receipt.is_file():
         proof = json.loads(receipt.read_bytes())
         accepted = proof.get("verified_editor_blob")
-        if (accepted and proof.get("head") == head["commit_id"]
-                and proof.get("to_sha") == working_sha and proof.get("to_editor_blob") == original
-                and repo.has_blob(accepted)):
+        if (
+            accepted
+            and proof.get("head") == head["commit_id"]
+            and proof.get("to_sha") == working_sha
+            and proof.get("to_editor_blob") == original
+            and repo.has_blob(accepted)
+        ):
             original = accepted
     return not working or not same_pcb_source(
         repo.get_blob(original).decode(), repo.get_blob(working).decode()
@@ -755,9 +822,7 @@ def extract_pcb_document_source(
                 for info in infos:
                     _validate_zip_member(info.filename)
                 epcb_members = [
-                    i
-                    for i in infos
-                    if not i.is_dir() and i.filename.lower().endswith(".epcb2")
+                    i for i in infos if not i.is_dir() and i.filename.lower().endswith(".epcb2")
                 ]
                 if epcb_members:
                     _check_zip_archive_metadata(epcb_members)
@@ -777,9 +842,7 @@ def extract_pcb_document_source(
                         return text if text.strip() else None
                     return None
                 epru_members = [
-                    i
-                    for i in infos
-                    if not i.is_dir() and i.filename.lower().endswith(".epru")
+                    i for i in infos if not i.is_dir() and i.filename.lower().endswith(".epru")
                 ]
                 if epru_members:
                     primary = max(epru_members, key=lambda i: i.file_size)

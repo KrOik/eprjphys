@@ -198,13 +198,7 @@ def _source(part, net, entry):
         else ("entry_connector" if is_external_power_entry_ref(part.ref) else "connector")
     )
     score = (
-        0
-        if (usb or dc)
-        else 1
-        if screw_term
-        else 3
-        if (is_pin_header or is_debug_header)
-        else 2
+        0 if (usb or dc) else 1 if screw_term else 3 if (is_pin_header or is_debug_header) else 2
     )
     if volts_field:
         return score, volts_field, "high", kind + " voltage field"
@@ -285,7 +279,7 @@ def _load_prior(part, net):
         return ota_priors.get("flash_mem", 0.015), "SPI Flash/memory prior"
     if _LOGIC_SENSOR_RE.search(label):
         return ota_priors.get("logic_sensor", 0.005), "logic/analog/sensor prior"
-    fp_text = ((part.placement.footprint_name if part.placement else "") or part.footprint or "")
+    fp_text = (part.placement.footprint_name if part.placement else "") or part.footprint or ""
     if not part.model and re.search(
         r"(?:L|T)QFP[-_]?(?:32|44|48|64|80|100)(?!\d)",
         fp_text,
@@ -399,7 +393,8 @@ def _load(part, net, domain, pin_count, index=0):
         current_source = "board_attribute"
         current_conf = "medium"
         current_reason = (
-            "operating_current_a field" if part.device.get("operating_current_a")
+            "operating_current_a field"
+            if part.device.get("operating_current_a")
             else "supply_current field"
         )
     elif spec is not None and spec_i_typ is not None:
@@ -414,9 +409,7 @@ def _load(part, net, domain, pin_count, index=0):
         current_reason = prior_reason
 
     current = _split_current(base_current, pin_count, index)
-    field_prov["current_a"] = make_provenance(
-        current, current_source, current_conf, current_reason
-    )
+    field_prov["current_a"] = make_provenance(current, current_source, current_conf, current_reason)
     if spec is not None and spec_i_max is not None:
         i_max_split = _split_current(spec_i_max, pin_count, index)
         field_prov["i_max_a"] = spec.provenance(
@@ -678,9 +671,7 @@ def _mechanical_switch_bridges(parts, grounds, excluded, blocked, targets):
         if part.ref in excluded:
             continue
         desc = f"{text(part)} {part.footprint}"
-        if not (
-            _MECH_SWITCH_REF_RE.match(part.ref) or _MECH_SWITCH_OR_JUMPER_RE.search(desc)
-        ):
+        if not (_MECH_SWITCH_REF_RE.match(part.ref) or _MECH_SWITCH_OR_JUMPER_RE.search(desc)):
             continue
         live = ordered(nets(part) - grounds - blocked)
         if len(live) < 2 or len(live) > 4:
@@ -946,9 +937,8 @@ def _register_stage(draft, stage, part, attached, volts, volts_conf, phase_refs=
     ):
         vin_src = volts[stage.src]
 
-    if (
-        (kind in {"buck", "ldo"} and (abs(value) >= abs(vin_src) or vin_src * value < 0))
-        or (kind == "boost" and (abs(value) <= abs(vin_src) or vin_src * value < 0))
+    if (kind in {"buck", "ldo"} and (abs(value) >= abs(vin_src) or vin_src * value < 0)) or (
+        kind == "boost" and (abs(value) <= abs(vin_src) or vin_src * value < 0)
     ):
         draft.record(part.ref, "low", "inconsistent input/output ratio; stage omitted")
         return None
@@ -1139,11 +1129,7 @@ def infer_power(board, fused):
         for part in parts.values()
         if part.kind in {"mcu_soc", "transceiver_ic"} and part.ref not in converters
         for p in part.pins
-        if p.net
-        and (
-            supply_pin(p)
-            or (_unnamed_pcb_ic(part) and is_power_or_supply_net(p.net))
-        )
+        if p.net and (supply_pin(p) or (_unnamed_pcb_ic(part) and is_power_or_supply_net(p.net)))
     }
     targets = (entries | named_inputs) - grounds - switch_nets
     load_candidates = {
@@ -1152,10 +1138,7 @@ def infer_power(board, fused):
         if part.kind in {"mcu_soc", "transceiver_ic"} and part.ref not in converters
         for p in part.pins
         if p.net in named_inputs - grounds - switch_nets
-        and (
-            supply_pin(p)
-            or (_unnamed_pcb_ic(part) and is_power_or_supply_net(p.net))
-        )
+        and (supply_pin(p) or (_unnamed_pcb_ic(part) and is_power_or_supply_net(p.net)))
         and p.electrical_type != "power_out"
     }
     graph = _series_graph(parts, grounds, consumed, switch_nets, targets)
@@ -1476,9 +1459,7 @@ def infer_power(board, fused):
             method="auto_power_v1",
             coverage=coverage,
             sense_refs={
-                n: [stages[n].ref]
-                for n in buck_phases
-                if buck_sense_only(parts[stages[n].ref], n)
+                n: [stages[n].ref] for n in buck_phases if buck_sense_only(parts[stages[n].ref], n)
             },
             load_flow_a={n: dict(row) for n, row in currents.items() if row},
             suggested_current_a=suggested_currents,
@@ -1518,11 +1499,10 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
     basis: dict[str, str] = {}
     # A source pin or intermediate terminal can also occur in a flattened
     # list of sinks. The corresponding V*I is throughput, not package heat.
-    phase_refs = {
-        p["refdes"] for r in draft.regulators for p in (r.get("phases") or ())
-    }
+    phase_refs = {p["refdes"] for r in draft.regulators for p in (r.get("phases") or ())}
     links_by_edge = {
-        (lnk["input_net"], lnk["output_net"]): lnk for lnk in draft.series_links
+        (lnk["input_net"], lnk["output_net"]): lnk
+        for lnk in draft.series_links
         if lnk["refdes"] not in phase_refs
     }
     stage_refs = {x["refdes"] for x in (*draft.regulators, *links_by_edge.values())}
@@ -1571,9 +1551,7 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
         kind = reg.get("kind", "ldo")
         if kind == "ldo":
             p_reg = max(0.0, vin - vout) * i_out + vin * iq
-            basis[ref] = (
-                f"ldo_loss: ({vin:.3g}V-{vout:.3g}V)*{i_out:.4g}A + {vin:.3g}V*{iq:.3g}A"
-            )
+            basis[ref] = f"ldo_loss: ({vin:.3g}V-{vout:.3g}V)*{i_out:.4g}A + {vin:.3g}V*{iq:.3g}A"
             if p_reg > 0.0:
                 diss[ref] += p_reg
         else:
@@ -1587,9 +1565,7 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
                 r_dcr = max(float(ph.get("resistance_ohm", 0.0)), 0.0)
                 if r_dcr > 0.0 and i_out > 0.0:
                     i_ph = (
-                        (p_out / max(eta * vin, 1e-6)) / n_ph
-                        if vout > vin > 0.0
-                        else i_out / n_ph
+                        (p_out / max(eta * vin, 1e-6)) / n_ph if vout > vin > 0.0 else i_out / n_ph
                     )
                     p_c = (i_ph * i_ph) * r_dcr
                     coils.append((ph["refdes"], p_c, i_ph, r_dcr))
@@ -1881,7 +1857,9 @@ def _category_limit_from_reason(reason: str, current_a: float) -> float:
     return _snap_nice_limit_a(max(0.02, current_a * 2.5))
 
 
-def _led_series_resistor_ohm(part, rail_net: str, parts: dict | None, grounds: set[str]) -> float | None:
+def _led_series_resistor_ohm(
+    part, rail_net: str, parts: dict | None, grounds: set[str]
+) -> float | None:
     if not part or not parts or len(part.pins) != 2:
         return None
     other_pins = [p for p in part.pins if p.net and p.net != rail_net and p.net not in grounds]
@@ -2021,7 +1999,11 @@ def _estimate_component_load_for_rail(
     if _INDICATOR_LED_RE.search(ref) or _INDICATOR_LED_RE.search(desc):
         r_ohm = _led_series_resistor_ohm(part, net, parts, grounds)
         if r_ohm is not None:
-            vf = 1.8 if v_rail <= 2.5 else (3.0 if re.search(r"BLUE|WHITE|蓝|白", desc, re.I) else 2.0)
+            vf = (
+                1.8
+                if v_rail <= 2.5
+                else (3.0 if re.search(r"BLUE|WHITE|蓝|白", desc, re.I) else 2.0)
+            )
             i_led = round(min(0.03, max(0.0005, max(v_rail - vf, 0.3) / r_ohm)), 5)
             lim = max(0.02, round(i_led * 1.5, 4))
             return (
@@ -2115,7 +2097,11 @@ def _estimate_source_capability(
         if getattr(sl, "refdes", None) == ref and getattr(sl, "output_net", None) == net:
             in_net = getattr(sl, "input_net", "") or ""
             up_lim = upstream_limits.get(in_net)
-            rating = float(up_lim) if up_lim and up_lim > 0 else _snap_nice_limit_a(max(1.0, total_load_a * 1.5))
+            rating = (
+                float(up_lim)
+                if up_lim and up_lim > 0
+                else _snap_nice_limit_a(max(1.0, total_load_a * 1.5))
+            )
             return (
                 rating,
                 "串联导通支路",
@@ -2188,7 +2174,12 @@ def _estimate_source_capability(
     )
     if re.match(r"^USB\d", ref, re.I) or "USB" in desc.upper() or "VBUS" in net.upper():
         if _TYPE_C_RE.search(desc):
-            return 1.5, "USB Type-C 供电入口", "interface_profile", "USB Type-C native VBUS budget 1.5 A"
+            return (
+                1.5,
+                "USB Type-C 供电入口",
+                "interface_profile",
+                "USB Type-C native VBUS budget 1.5 A",
+            )
         return 0.5, "USB 供电入口", "interface_profile", "USB 2.0 VBUS default budget 0.5 A"
     if re.search(r"XT90", desc, re.I):
         return 45.0, "大电流电源接口", "interface_profile", "XT90 connector rated budget 45 A"
@@ -2204,7 +2195,12 @@ def _estimate_source_capability(
             "DC power entry connector budget",
         )
     if net.upper().endswith("VBAT") and total_load_a <= 0.01:
-        return 0.05, "备份电池供电口", "heuristic_default", "Backup battery rail default budget 50 mA"
+        return (
+            0.05,
+            "备份电池供电口",
+            "heuristic_default",
+            "Backup battery rail default budget 50 mA",
+        )
     if re.match(r"^(?:BAT|BT)\d", ref, re.I):
         return (
             _snap_nice_limit_a(max(1.0, total_load_a * 1.5)),
@@ -2273,7 +2269,9 @@ def compute_relative_load_weights(
     pos_vals = [
         float(currents_by_ref[r])
         for r in sink_refs
-        if r in currents_by_ref and isfinite(float(currents_by_ref[r])) and float(currents_by_ref[r]) > 0
+        if r in currents_by_ref
+        and isfinite(float(currents_by_ref[r]))
+        and float(currents_by_ref[r]) > 0
     ]
     out: dict[str, float] = {}
     if len(sink_refs) == 1 or not pos_vals or max(pos_vals) <= min(pos_vals) * 1.02:
@@ -2313,13 +2311,15 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
 
     inf = intent.analysis.setdefault("inference", {})
     existing_load_flow = inf.get("load_flow_a") if isinstance(inf.get("load_flow_a"), dict) else {}
-    load_prov_map = inf.get("load_provenance") if isinstance(inf.get("load_provenance"), dict) else {}
+    load_prov_map = (
+        inf.get("load_provenance") if isinstance(inf.get("load_provenance"), dict) else {}
+    )
     role_defaults: dict[str, dict] = {}
     upstream_limits: dict[str, float] = {}
 
-    power_tree_stages = {
-        x.refdes for x in (*intent.regulators, *intent.series_links)
-    } | {p.refdes for r in intent.regulators for p in r.phases}
+    power_tree_stages = {x.refdes for x in (*intent.regulators, *intent.series_links)} | {
+        p.refdes for r in intent.regulators for p in r.phases
+    }
     diss_map = inf.setdefault("device_dissipation_w", {})
     basis_map = inf.setdefault("device_power_basis", {})
     unresolved_loads: dict[str, list[tuple[float, float]]] = defaultdict(list)
@@ -2360,7 +2360,9 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
         )
         cap_set = set(rail.decoupling_cap_refs)
         src_set = set(rail.source_refs)
-        net_flow = existing_load_flow.get(net) if isinstance(existing_load_flow.get(net), dict) else {}
+        net_flow = (
+            existing_load_flow.get(net) if isinstance(existing_load_flow.get(net), dict) else {}
+        )
 
         load_currents: dict[str, float] = {}
         load_limits: dict[str, float] = {}
@@ -2374,9 +2376,7 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
             comp = comp_by_ref.get(ref)
             if ref in rail.sink_currents and rail.sink_currents[ref] > 0:
                 cur = float(rail.sink_currents[ref])
-                lim = float(
-                    rail.load_limits_a.get(ref) or _snap_nice_limit_a(max(0.02, cur * 2.0))
-                )
+                lim = float(rail.load_limits_a.get(ref) or _snap_nice_limit_a(max(0.02, cur * 2.0)))
                 src_tag = "user"
                 basis = "Declared sink_currents"
             else:

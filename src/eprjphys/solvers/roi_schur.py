@@ -308,7 +308,8 @@ def _expand_necks(
         )
         expanded.append(rim)
     joined = [
-        w for w in merge_windows(expanded, net.footprints)
+        w
+        for w in merge_windows(expanded, net.footprints)
         if any(w.overlaps(seed) for seed in windows)
     ]
     if sum(w.cells for w in joined) * grid.layer_count * cfg.factor**2 > cfg.max_fine_cells:

@@ -55,18 +55,12 @@ class Aggressor(NoisePort):
         None, description="Waveform."
     )
     current_peak_a: NonNegativeFloat | None = Field(None, description="Peak I (A).")
-    fundamental_mhz: float | None = Field(
-        None, ge=0.001, description="Fundamental (MHz)."
-    )
+    fundamental_mhz: float | None = Field(None, ge=0.001, description="Fundamental (MHz).")
     fundamental_hz: float | None = Field(None, ge=1000, description="Fundamental (Hz).")
     rise_time_ns: float | None = Field(None, ge=0.05, description="Rise time (ns).")
-    duty_cycle: float | None = Field(
-        None, ge=0.05, le=0.95, description="High duty fraction."
-    )
+    duty_cycle: float | None = Field(None, ge=0.05, le=0.95, description="High duty fraction.")
     trace_layer: str | None = Field(None, description="Trace layer.")
-    trace_path_mm: list[Point2] | None = Field(
-        None, description="Polyline [x, y] (mm)."
-    )
+    trace_path_mm: list[Point2] | None = Field(None, description="Polyline [x, y] (mm).")
 
     @model_validator(mode="after")
     def select_frequency_unit(self):
@@ -93,9 +87,7 @@ class Decap(Contact):
     esl_h: NonNegativeFloat | None = Field(None, description="ESL (H).")
     esl_nh: NonNegativeFloat | None = Field(None, description="ESL (nH).")
     mounting_esl_nh: NonNegativeFloat | None = Field(None, description="Mounting L (nH).")
-    mounting_area_mm2: NonNegativeFloat | None = Field(
-        None, description="Loop area (mm^2)."
-    )
+    mounting_area_mm2: NonNegativeFloat | None = Field(None, description="Loop area (mm^2).")
     power_contact: tuple[str, float, float] | None = Field(
         None, description="Supply [layer, x, y]."
     )
@@ -118,9 +110,7 @@ class Decap(Contact):
 
 
 class AcOptions(McpRequestModel):
-    frequency_hz: PositiveFloat | None = Field(
-        None, description="Single freq (Hz)."
-    )
+    frequency_hz: PositiveFloat | None = Field(None, description="Single freq (Hz).")
     frequencies_hz: list[NonNegativeFloat] | None = Field(
         None, min_length=1, max_length=81, description="Explicit freqs (Hz)."
     )
@@ -130,9 +120,7 @@ class AcOptions(McpRequestModel):
     aggressors: list[Aggressor] | None = Field(None, description="Aggressor ports.")
     victims: list[Victim] | None = Field(None, description="Victim ports.")
     reference_point: Contact | None = Field(None, description="GND reference point.")
-    include_skin_effect: bool | None = Field(
-        None, description="Model skin effect."
-    )
+    include_skin_effect: bool | None = Field(None, description="Model skin effect.")
     include_inductance: bool | None = Field(None, description="Model inductance.")
     include_plane_capacitance: bool | None = Field(None, description="Model plane C.")
     include_trace_mutual: bool | None = Field(None, description="Model trace mutual L.")
@@ -154,12 +142,8 @@ class AcOptions(McpRequestModel):
 
 
 class JointAcOptions(AcOptions):
-    include_decaps: Literal[True] | None = Field(
-        None, description="Include routed decap sites."
-    )
-    frequency_hz: PositiveFloat | None = Field(
-        None, le=1e9, description="Single freq (Hz)."
-    )
+    include_decaps: Literal[True] | None = Field(None, description="Include routed decap sites.")
+    frequency_hz: PositiveFloat | None = Field(None, le=1e9, description="Single freq (Hz).")
     frequencies_hz: list[Annotated[PositiveFloat, Field(le=1e9)]] | None = Field(
         None, min_length=1, max_length=81, description="Explicit freqs (Hz)."
     )
@@ -219,18 +203,14 @@ class JointCandidates(McpRequestModel):
     vias: list[JointVia] | None = Field(None, max_length=128, description="Candidate vias.")
     widths: list[Width] | None = Field(None, max_length=128, description="Candidate widths.")
     straps: list[Strap] | None = Field(None, max_length=128, description="Candidate straps.")
-    mlcc: list[Mlcc] | None = Field(
-        None, max_length=128, description="Candidate MLCCs."
-    )
+    mlcc: list[Mlcc] | None = Field(None, max_length=128, description="Candidate MLCCs.")
 
 
 class SinkOptions(McpRequestModel):
     sink_currents: dict[str, NonNegativeFloat] | None = Field(
         None, description="Sink currents (A)."
     )
-    sink_weights: dict[str, NonNegativeFloat] | None = Field(
-        None, description="Sink weights."
-    )
+    sink_weights: dict[str, NonNegativeFloat] | None = Field(None, description="Sink weights.")
     dx_mm: PositiveFloat | None = Field(None, description="Cell pitch (mm).")
     gnd_net: str | None = Field(None, description="Return net.")
 
@@ -247,31 +227,17 @@ class JointSynthesis(SinkOptions):
     ) = Field(None, description="Objective weights.")
     ac: JointAcOptions | None = Field(None, description="AC ports and sweep.")
     pdn: PdnOptions | None = Field(None, description="PDN options.")
-    catalog: dict[str, CapacitorModel] | None = Field(
-        None, description="Capacitor catalog by MPN."
-    )
+    catalog: dict[str, CapacitorModel] | None = Field(None, description="Capacitor catalog by MPN.")
     candidates: JointCandidates | None = Field(None, description="Explicit candidates.")
-    auto_limit: NonNegativeInt | None = Field(
-        None, ge=1, le=64, description="Auto candidate cap."
-    )
-    via_source: Literal["field", "stitch", "hybrid"] | None = Field(
-        None, description="Via source."
-    )
+    auto_limit: NonNegativeInt | None = Field(None, ge=1, le=64, description="Auto candidate cap.")
+    via_source: Literal["field", "stitch", "hybrid"] | None = Field(None, description="Via source.")
     include_return_dc: bool | None = Field(None, description="Include return DC drop.")
     temp_c: float | None = Field(None, description="Temp (C).")
-    max_exact_sets: NonNegativeInt | None = Field(
-        None, le=10000, description="Exact search cap."
-    )
-    swap_passes: NonNegativeInt | None = Field(
-        None, le=20, description="Swap passes."
-    )
+    max_exact_sets: NonNegativeInt | None = Field(None, le=10000, description="Exact search cap.")
+    swap_passes: NonNegativeInt | None = Field(None, le=20, description="Swap passes.")
     include_curves: bool | None = Field(None, description="Include Z curves.")
-    include_singleton_summary: bool | None = Field(
-        None, description="Include singleton summary."
-    )
-    singleton_top_n: NonNegativeInt | None = Field(
-        None, le=64, description="Max singleton rows."
-    )
+    include_singleton_summary: bool | None = Field(None, description="Include singleton summary.")
+    singleton_top_n: NonNegativeInt | None = Field(None, le=64, description="Max singleton rows.")
 
 
 class CopperCell(Contact):
@@ -285,9 +251,7 @@ class WidenGeometry(McpRequestModel):
     end_mm: Point2 | None = Field(None, description="End [x, y] (mm).")
     x_mm: float | None = Field(None, description="Probe X (mm).")
     y_mm: float | None = Field(None, description="Probe Y (mm).")
-    segments_mm: list[Segment] | None = Field(
-        None, description="Endpoint pairs (mm)."
-    )
+    segments_mm: list[Segment] | None = Field(None, description="Endpoint pairs (mm).")
     target_width_mm: PositiveFloat | None = Field(None, description="Target width (mm).")
 
 
@@ -314,9 +278,7 @@ class WidenPatch(WidenGeometry):
 
 
 class TrialOptions(SinkOptions):
-    intent_path: str | None = Field(
-        None, description="Fallback power-intent path."
-    )
+    intent_path: str | None = Field(None, description="Fallback power-intent path.")
     net: str | None = Field(None, description="Rail net.")
     source_refs: list[str] | None = Field(None, description="Source refdes.")
     sink_refs: list[str] | None = Field(None, description="Load refdes.")
@@ -326,9 +288,7 @@ class TrialOptions(SinkOptions):
     candidate_vias: list[ViaTrial] | None = Field(None, description="Via trials (mm).")
     candidate_patches: list[WidenPatch] | None = Field(None, description="Widen edits.")
     copper_cells: list[CopperCell] | None = Field(None, description="Copper scaling cells.")
-    joint_synthesis: JointSynthesis | None = Field(
-        None, description="Joint search options."
-    )
+    joint_synthesis: JointSynthesis | None = Field(None, description="Joint search options.")
 
     @model_validator(mode="after")
     def check_edits(self):
@@ -352,16 +312,12 @@ class LoopOptions(TrialOptions, AcOptions):
     max_refinement_points: NonNegativeInt | None = Field(
         None, le=32, description="Adaptive freq budget."
     )
-    full_sweep: bool | None = Field(
-        None, description="Run full sweep."
-    )
+    full_sweep: bool | None = Field(None, description="Run full sweep.")
     include_fields: bool | None = Field(None, description="Include fields.")
     include_dc: bool | None = Field(None, description="Include DC.")
     include_decaps: bool | None = Field(None, description="Model decaps.")
     decaps: list[Decap] | None = Field(None, description="Explicit decaps.")
-    cursor_freq_hz: NonNegativeFloat | None = Field(
-        None, description="Field report freq (Hz)."
-    )
+    cursor_freq_hz: NonNegativeFloat | None = Field(None, description="Field report freq (Hz).")
     capacitance_f: dict[str, NonNegativeFloat] | None = Field(
         None, description="Revised C (F) by refdes."
     )

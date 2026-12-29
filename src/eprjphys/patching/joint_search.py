@@ -154,7 +154,8 @@ class Search:
         self.cache = {}
         self.singleton_top_n = (
             config.get("singleton_top_n", 16)
-            if config.get("include_singleton_summary", True) else 0
+            if config.get("include_singleton_summary", True)
+            else 0
         )
         self.singleton_rows = {}
         self.rejected = Counter()
@@ -167,9 +168,7 @@ class Search:
         active_weights = {k: v for k, v in self.weights.items() if v > 0}
         if active_weights.keys() - self.scale.keys():
             raise ValueError("A requested metric has no connected port or enabled study.")
-        if not any(
-            self.weights.get(k, 0.0 if k == "loss" else 1.0) > 0 for k in self.scale
-        ):
+        if not any(self.weights.get(k, 0.0 if k == "loss" else 1.0) > 0 for k in self.scale):
             raise ValueError("Enable at least one objective weight.")
         self.cache[()] = self._score(self.base)
 

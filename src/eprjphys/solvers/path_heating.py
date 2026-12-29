@@ -65,7 +65,11 @@ def _extract_poly(geom):
         return sh.Polygon()
     if isinstance(geom, (sh.Polygon, sh.MultiPolygon)):
         return geom
-    parts = [p for p in sh.get_parts(geom) if isinstance(p, (sh.Polygon, sh.MultiPolygon)) and not p.is_empty]
+    parts = [
+        p
+        for p in sh.get_parts(geom)
+        if isinstance(p, (sh.Polygon, sh.MultiPolygon)) and not p.is_empty
+    ]
     return sh.union_all(parts) if parts else sh.Polygon()
 
 

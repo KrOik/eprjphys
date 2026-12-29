@@ -36,9 +36,7 @@ _SCALE: dict[str, float] = {
 }
 
 # Digit + prefix letter + digit ("4k7", "4n7F", "4k7Ω"), matched first.
-_SHORTHAND_RE = re.compile(
-    r"^(\d+)([pnuUμµkKMRrgGm])(\d+)\s*(?:F|f|H|h|Ω|Ω|ohms?|OHMS?|Ohms?)?$"
-)
+_SHORTHAND_RE = re.compile(r"^(\d+)([pnuUμµkKMRrgGm])(\d+)\s*(?:F|f|H|h|Ω|Ω|ohms?|OHMS?|Ohms?)?$")
 _PLAIN_RE = re.compile(
     r"^(\d+(?:\.\d+)?|\.\d+)\s*"
     r"(p|n|u|U|μ|µ|k|K|M|m|R|r|G|g)?\s*"

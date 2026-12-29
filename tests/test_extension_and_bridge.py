@@ -599,9 +599,10 @@ def test_jlc_extension_build_eext_if_present(tmp_path: Path) -> None:
 def _repack_zip_with_new_timestamps(raw_zip: bytes) -> bytes:
     """Re-pack a ZIP archive with modified timestamps/comment so raw bytes differ."""
     buf = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin, zipfile.ZipFile(
-        buf, "w", compression=zipfile.ZIP_DEFLATED
-    ) as zout:
+    with (
+        zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zin,
+        zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zout,
+    ):
         zout.comment = b"re-exported-at-different-time"
         for info in zin.infolist():
             new_info = zipfile.ZipInfo(info.filename, date_time=(2030, 6, 15, 12, 34, 56))
@@ -633,9 +634,7 @@ def test_geometry_hash_and_cache_survive_repacked_zip_and_disk_restart(tmp_path:
 
     # 2. Build two .epro2 ZIPs of the connected board with different timestamps/comments
     conn_epcb2 = _make_connected_epcb2_bytes()
-    raw_1 = _wrap_epcb2_as_epro2(
-        conn_epcb2, date_time=(2026, 1, 1, 8, 0, 0), comment=b"export-1"
-    )
+    raw_1 = _wrap_epcb2_as_epro2(conn_epcb2, date_time=(2026, 1, 1, 8, 0, 0), comment=b"export-1")
     raw_2 = _wrap_epcb2_as_epro2(
         conn_epcb2, date_time=(2030, 6, 15, 12, 34, 56), comment=b"export-2"
     )
@@ -1108,4 +1107,3 @@ def test_summary_helpers_layer_names_grading_and_errors() -> None:
 
     cache = AnalysisCache(max_entries=2, cache_dir=None)
     assert cache.stats()["disk_enabled"] is False
-

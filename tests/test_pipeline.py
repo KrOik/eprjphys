@@ -622,7 +622,8 @@ def test_transactional_patch_apply_and_rollback_never_preview_only(
                 # Persist the complete generated LINE/FILL ledger for native readback.
                 assert [op["before"][4] for op in args["ops"] if op["before"]] == [20]
                 records = [
-                    row for row in epcb2.read_text(encoding="utf-8").splitlines()
+                    row
+                    for row in epcb2.read_text(encoding="utf-8").splitlines()
                     if '"id":"l1"' not in row
                 ]
 
@@ -642,10 +643,16 @@ def test_transactional_patch_apply_and_rollback_never_preview_only(
                     append_record("FILL", f"f{i}", path=[path], fillStyle="SOLID")
                     fills.append(dict(id=f"f{i}", points=points))
                 epcb2.write_text("\n".join(records) + "\n", encoding="utf-8")
-                out = {"ok": True, "value": {
-                    "applied": True, "kind": args["kind"], "uuid": args["uuid"],
-                    "ops": ops, "fills": fills,
-                }}
+                out = {
+                    "ok": True,
+                    "value": {
+                        "applied": True,
+                        "kind": args["kind"],
+                        "uuid": args["uuid"],
+                        "ops": ops,
+                        "fills": fills,
+                    },
+                }
             elif "checkDetailed" in code_arg:
                 out = {"ok": True, "value": {"state": "passed", "failedItems": 0, "violations": []}}
             elif "rebuildAllCopperRegions" in code_arg:

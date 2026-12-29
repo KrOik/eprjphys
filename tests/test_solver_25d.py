@@ -265,8 +265,7 @@ def test_antipad_neckdown_dirty_polygon_and_floating_island() -> None:
     assert res_notched.island_cell_count > 0
     assert res_notched.effective_resistance_ohm > res_clean.effective_resistance_ohm
     assert (
-        res_notched.peak_current_density_a_per_mm2
-        > res_clean.peak_current_density_a_per_mm2 * 1.4
+        res_notched.peak_current_density_a_per_mm2 > res_clean.peak_current_density_a_per_mm2 * 1.4
     )
     assert len(res_notched.hotspots) >= 1
     top_spot = res_notched.hotspots[0]
@@ -689,4 +688,3 @@ def test_subcell_smd_pad_and_thin_diagonal_trace_alongside_large_pour() -> None:
     assert res_skip.skipped_sinks == ("U3.1",)
     assert math.isclose(res_skip.source_current_a, 0.5, rel_tol=1e-7)
     assert math.isclose(res_skip.total_current_a, 0.5, rel_tol=1e-7)
-

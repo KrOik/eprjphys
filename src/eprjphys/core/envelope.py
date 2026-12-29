@@ -99,8 +99,9 @@ def canonical_json(obj: Any) -> str:
     keys, and arbitrary non-JSON Python objects.
     """
     try:
-        encoded = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                             allow_nan=False)
+        encoded = json.dumps(
+            obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        )
         if "-0.0" not in encoded and ("{" not in encoded or _string_keys(obj)):
             return encoded
     except (ValueError, TypeError, RecursionError):

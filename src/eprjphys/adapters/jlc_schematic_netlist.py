@@ -114,9 +114,7 @@ def parse_protel2_netlist_pins(
             )
         )
     clean_meta = {
-        k: {mk: mv for mk, mv in v.items() if mv}
-        for k, v in comp_meta.items()
-        if any(v.values())
+        k: {mk: mv for mk, mv in v.items() if mv} for k, v in comp_meta.items() if any(v.values())
     }
     return pins, clean_meta
 
@@ -268,11 +266,7 @@ def extract_pinout_from_eda_netlist(
             props.get("Value") or props.get("Manufacturer Part") or comp.get("value") or ""
         ).strip()
         page_title = str(
-            props.get("Page")
-            or props.get("Sheet")
-            or comp.get("page")
-            or comp.get("sheet")
-            or ""
+            props.get("Page") or props.get("Sheet") or comp.get("page") or comp.get("sheet") or ""
         ).strip()
         if page_title:
             pages.add(page_title)
@@ -426,9 +420,7 @@ def _board_pins(board: BoardGeometry) -> list[PinRecord]:
                 pin_number=pin,
                 net=net,
                 pin_name=comp.pin_functions.get(pin, "") if comp else "",
-                electrical_type=comp.pin_types.get(pin, "unspecified")
-                if comp
-                else "unspecified",
+                electrical_type=comp.pin_types.get(pin, "unspecified") if comp else "unspecified",
                 footprint=comp.footprint if comp else "",
                 value=comp.value if comp else "",
             )
@@ -452,7 +444,8 @@ def classify_pcb_net_mismatches(
     pcb = PinNetIndex((p.designator, p.pin_number, p.net) for p in pcb_pins)
     equivalent = sch.proven_renames(pcb, net_aliases, pcb_aliases)
     alias_names = {
-        s for s, p in equivalent.items()
+        s
+        for s, p in equivalent.items()
         if (net_aliases and net_aliases.get(p) == s) or (pcb_aliases and pcb_aliases.get(s) == p)
     }
     auto_names = equivalent.keys() - alias_names

@@ -24,9 +24,14 @@ def _run(ref="LDO1", family="SOT-23-5", **kwargs):
 def test_demo_mesh_history_and_independent_limits():
     # A deliberately hot, synthetic 2R fixture tests the independent limit
     # flags. The real demo package only publishes theta_JA.
-    trial = _run(mesh_check=True, overrides=dict(
-        theta_jb_c_per_w=42, theta_jc_c_per_w=70, tj_max_c=110,
-    ))
+    trial = _run(
+        mesh_check=True,
+        overrides=dict(
+            theta_jb_c_per_w=42,
+            theta_jc_c_per_w=70,
+            tj_max_c=110,
+        ),
+    )
     assert trial["board_sink_heat_w"] == 0 < trial["edge_heat_w"]
     history = trial["mesh_history"]
     assert len(history) >= 3
@@ -92,6 +97,7 @@ def test_demo_stm32_grade_limit_cannot_be_raised():
     assert row["junction_temp_c"] is row["margin_c"] is None
     assert trial["lowest_tj_margin_c"] is None and not row["derating_curve"]
 
+
 @pytest.mark.parametrize("thickness_mm", [1.6, 0.1, 0.05])
 def test_horizontal_rim_uses_physical_area_and_adjacent_air(thickness_mm):
     import numpy as np
@@ -109,26 +115,33 @@ def test_horizontal_rim_uses_physical_area_and_adjacent_air(thickness_mm):
     edge[[0, -1], :] += 0.001
     m = CachedThermalModel.from_specs(
         [ThermalLayerSpec("top", 18e-6, np.ones_like(edge), 0)],
-        x, x, 1., 1., ambient_temp_c=25,
+        x,
+        x,
+        1.0,
+        1.0,
+        ambient_temp_c=25,
         materials=ThermalMaterialProps(
-            use_temp_dependent_convection=True, small_board_convection=True,
-            include_radiation=False, convection_char_length_m=0.001,
+            use_temp_dependent_convection=True,
+            small_board_convection=True,
+            include_radiation=False,
+            convection_char_length_m=0.001,
         ),
-        default_board_thickness_mm=thickness_mm, edge_perimeter_m=edge,
+        default_board_thickness_mm=thickness_mm,
+        edge_perimeter_m=edge,
     )
-    r = m.solve_with_joule(joule_power_map_w=np.full((1, 4, 4), 1e-4),
-                           rad_tol_c=1e-7, rad_max_iter=80)
+    r = m.solve_with_joule(
+        joule_power_map_w=np.full((1, 4, 4), 1e-4), rad_tol_c=1e-7, rad_max_iter=80
+    )
     dt = r.temperature_c[0] - 25
     r_sub = (thickness_mm / 1000.0) / 0.3
     dt_bot = dt / (1.0 + r.mean_h_conv_bottom_w_per_m2k * r_sub)
     for _ in range(4):
         h_bot = pcb_natural_convection_h(
-            dt_bot, .001, "horizontal_down", ambient_temp_c=25, half_short_side_m=.002
+            dt_bot, 0.001, "horizontal_down", ambient_temp_c=25, half_short_side_m=0.002
         )
         dt_bot = dt / (1.0 + h_bot * r_sub)
     h_top = pcb_natural_convection_h(
-        dt, .001, "horizontal_up", ambient_temp_c=25, half_short_side_m=.002
+        dt, 0.001, "horizontal_up", ambient_temp_c=25, half_short_side_m=0.002
     )
     h = 0.5 * (h_top + h_bot)
-    assert r.edge_heat_w == pytest.approx(
-        np.sum(h * dt * edge) * thickness_mm / 1000, rel=1e-5)
+    assert r.edge_heat_w == pytest.approx(np.sum(h * dt * edge) * thickness_mm / 1000, rel=1e-5)

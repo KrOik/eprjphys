@@ -447,8 +447,7 @@ def test_polarity_units_small_overlap_and_rule_sources_across_all_s4_rules() -> 
     assert tw_by_net["VCC"]["headline"] == "走线过细：VCC 顶层走线"
     assert tw_by_net["VCC"]["measured_text"] == "实测 0.25 mm，要求 ≥ 0.5 mm"
     assert (
-        tw_by_net["VCC"]["rule_source_zh"]
-        == "S4 项目规则：网络 VCC 专属最小线宽（要求 ≥ 0.5 mm）"
+        tw_by_net["VCC"]["rule_source_zh"] == "S4 项目规则：网络 VCC 专属最小线宽（要求 ≥ 0.5 mm）"
     )
 
     assert tw_by_net["SIG"]["headline"] == "走线过细：SIG 底层走线"

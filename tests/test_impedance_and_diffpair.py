@@ -112,9 +112,7 @@ def test_edge_coupled_bounds_and_convergence(topology: str) -> None:
 
     prev_diff = 0.0
     for s in (0.08, 0.1, 0.15, 0.2, 0.3, 0.5, 1.0, 2.0):
-        z_even, z_odd, z_diff, _ = edge_coupled_diff_impedance(
-            w, s, h, t, 4.2, topology=topology
-        )
+        z_even, z_odd, z_diff, _ = edge_coupled_diff_impedance(w, s, h, t, 4.2, topology=topology)
         assert z_odd < z0 < z_even
         assert z_diff == pytest.approx(2.0 * z_odd)
         assert z_diff < 2.0 * z0
@@ -126,8 +124,14 @@ def test_edge_coupled_bounds_and_convergence(topology: str) -> None:
 
 def test_edge_coupled_asymmetric_stripline_and_bad_topology() -> None:
     z_even, z_odd, z_diff, eps = edge_coupled_diff_impedance(
-        0.12, 0.15, 0.15, 0.0175, 4.0,
-        topology="asymmetric_stripline", b_mm=0.15 + 0.4 + 0.0175, h1_mm=0.15,
+        0.12,
+        0.15,
+        0.15,
+        0.0175,
+        4.0,
+        topology="asymmetric_stripline",
+        b_mm=0.15 + 0.4 + 0.0175,
+        h1_mm=0.15,
     )
     assert z_odd < z_even and z_diff == pytest.approx(2 * z_odd) and eps == 4.0
     with pytest.raises(ValueError):
@@ -153,10 +157,31 @@ def test_usb_90_and_pcie_100_ohm_geometries() -> None:
 # ---------------------------------------------------------------------------
 def test_detect_differential_pairs_families() -> None:
     nets = [
-        "USB_DM", "USB_DP", "PCIE_TX0_N", "PCIE_TX0_P", "LVDS_CLK+", "LVDS_CLK-",
-        "D+", "D-", "ETH_TXP", "ETH_TXN", "eth_rxp", "eth_rxn", "MIPI_DP", "MIPI_DN",
-        "CLKP", "CLKN", "GND", "PGND", "+3V3", "VCC_P", "VCC_N", "VDD+", "VDD-",
-        "UNPAIRED_P", "SPI_MOSI",
+        "USB_DM",
+        "USB_DP",
+        "PCIE_TX0_N",
+        "PCIE_TX0_P",
+        "LVDS_CLK+",
+        "LVDS_CLK-",
+        "D+",
+        "D-",
+        "ETH_TXP",
+        "ETH_TXN",
+        "eth_rxp",
+        "eth_rxn",
+        "MIPI_DP",
+        "MIPI_DN",
+        "CLKP",
+        "CLKN",
+        "GND",
+        "PGND",
+        "+3V3",
+        "VCC_P",
+        "VCC_N",
+        "VDD+",
+        "VDD-",
+        "UNPAIRED_P",
+        "SPI_MOSI",
     ]
     pairs = detect_differential_pairs(nets)
     by_name = {name: (p, n) for name, p, n in pairs}
@@ -232,8 +257,9 @@ def test_resolve_layer_geometry_without_dielectrics() -> None:
 # ---------------------------------------------------------------------------
 # Synthetic 4-layer board scan
 # ---------------------------------------------------------------------------
-def _seg(net: str, a: tuple[float, float], b: tuple[float, float], w: float,
-         layer: str = "TopLayer") -> TraceSegment:
+def _seg(
+    net: str, a: tuple[float, float], b: tuple[float, float], w: float, layer: str = "TopLayer"
+) -> TraceSegment:
     return TraceSegment(net=net, layer=layer, start_mm=a, end_mm=b, width_mm=w)
 
 
@@ -612,8 +638,6 @@ def test_non_regex_shared_usb_ic_and_coupled_traces_detect_90_ohm() -> None:
     dp = report.diff_pair_checks[0]
     assert {dp.pos_net, dp.neg_net} == {"NET_10", "NET_11"}
     assert dp.target_z_diff_ohm == 90.0
-
-
 
 
 def test_crossing_and_endpoints_do_not_inflate_parallel_coverage():

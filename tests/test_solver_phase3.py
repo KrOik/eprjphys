@@ -622,7 +622,9 @@ def test_loop_shared_grid_preserves_operating_point_and_load_drops() -> None:
     board = _make_4layer_power_gnd_board(choke_gnd=False)
     grid = CachedDiscretization(board, 0.5, 500_000)
     args = dict(
-        source_refs=["U1"], sink_refs=["U2", "U3"], v_source=3.3,
+        source_refs=["U1"],
+        sink_refs=["U2", "U3"],
+        v_source=3.3,
         sink_currents={"U2": 2.0, "U3": 1.0},
     )
     direct = solve_loop_ir_from_board(board, "VDD_3V3", **args)
@@ -648,11 +650,18 @@ def test_coupled_ground_heat_and_per_load_work(refine) -> None:
 
     board = _make_4layer_power_gnd_board()
     args = dict(
-        source_refs=["U1"], sink_refs=["U2", "U3"], v_source=3.3,
-        sink_currents={"U2": 2.0, "U3": 1.0}, dx_mm=1.0, dy_mm=1.0,
+        source_refs=["U1"],
+        sink_refs=["U2", "U3"],
+        v_source=3.3,
+        sink_currents={"U2": 2.0, "U3": 1.0},
+        dx_mm=1.0,
+        dy_mm=1.0,
     )
     result = solve_coupled_electro_thermal_from_board(
-        board, "VDD_3V3", **args, include_loop_gnd=True,
+        board,
+        "VDD_3V3",
+        **args,
+        include_loop_gnd=True,
         coupled_roi=CoupledRoiConfig(max_rois=1, factor=2) if refine else None,
     )
     ir, ground, th = result.final_ir_result, result.ground_ir_result, result.thermal_result
@@ -671,7 +680,11 @@ def test_coupled_ground_heat_and_per_load_work(refine) -> None:
             assert np.all(dc.node_joule_power_w >= 0)
             assert 0 < dc.node_joule_power_w.sum() <= dc.joule_power_w + 1e-12
     loop = solve_loop_ir_from_board(
-        board, "VDD_3V3", **args, _power_result=ir, _ground_result=ground,
+        board,
+        "VDD_3V3",
+        **args,
+        _power_result=ir,
+        _ground_result=ground,
     )
     assert loop.thermal_feedback and loop.gnd_result is ground
     work = sum(c.current_a * c.loop_drop_mv / 1000 for c in loop.component_drops)
@@ -680,8 +693,12 @@ def test_coupled_ground_heat_and_per_load_work(refine) -> None:
 
 def test_coupled_ground_rejects_missing_and_double_counted_return() -> None:
     args = dict(
-        board=_make_4layer_power_gnd_board(), net="VDD_3V3", source_refs=["U1"],
-        sink_refs=["U2"], total_current_a=1.0, include_loop_gnd=True,
+        board=_make_4layer_power_gnd_board(),
+        net="VDD_3V3",
+        source_refs=["U1"],
+        sink_refs=["U2"],
+        total_current_a=1.0,
+        include_loop_gnd=True,
     )
     with pytest.raises(ValueError, match="NO_SUCH_GND"):
         solve_coupled_electro_thermal_from_board(**args, gnd_net="NO_SUCH_GND")
@@ -737,12 +754,8 @@ def test_roi_zoom_analytical_narrow_neck_accuracy_and_uniform_plane() -> None:
         name="analytical_narrow_neck",
         stackup=[StackupLayer("TopLayer", 1, "copper", oz_to_m(1.0))],
         polygons=[
-            CopperPolygon(
-                "VDD", "TopLayer", ((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0))
-            ),
-            CopperPolygon(
-                "VDD", "TopLayer", ((20.0, 0.0), (30.0, 0.0), (30.0, 8.0), (20.0, 8.0))
-            ),
+            CopperPolygon("VDD", "TopLayer", ((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0))),
+            CopperPolygon("VDD", "TopLayer", ((20.0, 0.0), (30.0, 0.0), (30.0, 8.0), (20.0, 8.0))),
         ],
         traces=[TraceSegment("VDD", "TopLayer", (10.0, 4.0), (20.0, 4.0), width_mm=0.2)],
         pads=[
@@ -835,9 +848,7 @@ def test_roi_zoom_analytical_narrow_neck_accuracy_and_uniform_plane() -> None:
         name="uniform_wide_strip",
         stackup=[StackupLayer("TopLayer", 1, "copper", oz_to_m(1.0))],
         polygons=[
-            CopperPolygon(
-                "VDD", "TopLayer", ((0.0, 0.0), (24.0, 0.0), (24.0, 4.0), (0.0, 4.0))
-            )
+            CopperPolygon("VDD", "TopLayer", ((0.0, 0.0), (24.0, 0.0), (24.0, 4.0), (0.0, 4.0)))
         ],
         pads=[
             Pad("U1", "1", "VDD", "TopLayer", 0.5, 2.0, 1.0, 4.0),

@@ -361,8 +361,7 @@ def evaluate_calibration_suite(
 ) -> CalibrationReport:
     """Evaluate a sequence of reference cases against actual solver outputs."""
     results = tuple(
-        evaluate_reference_case(case, actuals_by_case.get(case.case_id, {}))
-        for case in cases
+        evaluate_reference_case(case, actuals_by_case.get(case.case_id, {})) for case in cases
     )
     total_cases = len(results)
     passed_cases = sum(1 for r in results if r.passed)
@@ -553,9 +552,7 @@ def run_jlc_impedance_calibration() -> CaseComparisonResult:
         )
         val = res.z_diff_ohm if s_mil is not None else res.z0_ohm
         assert val is not None
-        metrics.append(
-            ReferenceMetric(name=name, expected=expected_ohm, unit="ohm", tolerance=tol)
-        )
+        metrics.append(ReferenceMetric(name=name, expected=expected_ohm, unit="ohm", tolerance=tol))
         actuals[name] = float(val)
 
     # Inverse width synthesis roundtrip on canonical JLC presets:

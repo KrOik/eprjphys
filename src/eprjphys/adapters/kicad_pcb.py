@@ -662,8 +662,10 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
                     n for n in _atoms(_first_indexed(by_tag, "layers")) if n in copper_set
                 ]
                 start_layer = via_layers[0] if via_layers else top_cu
-                end_layer = via_layers[-1] if len(via_layers) >= 2 else (
-                    via_layers[0] if len(via_layers) == 1 else bot_cu
+                end_layer = (
+                    via_layers[-1]
+                    if len(via_layers) >= 2
+                    else (via_layers[0] if len(via_layers) == 1 else bot_cu)
                 )
                 via_flags = {a.lower() for a in _atoms(item)[1:]}
                 hole_type = _classify_via_hole_type(

@@ -145,9 +145,7 @@ def _build_rails_payload(
             "net": rail.net,
             "source_refs": sorted(dict.fromkeys(src_refs)),
             "load_refs": sorted(dict.fromkeys(load_refs)),
-            "nominal_voltage_v": (
-                _q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3
-            ),
+            "nominal_voltage_v": (_q0(rail.nominal_voltage_v, PREC_V) if not v_is_default else 3.3),
             "max_current_a": (_q0(rail.max_current_a, PREC_A) if not i_is_default else None),
             "stress_current_a": rail.stress_current_a,
             "operating_current_a": (
@@ -285,8 +283,10 @@ def _inspect_board_bytes(
                 source.write_bytes(raw_bytes)
                 docs = pcb_documents(source)
             if len(docs) != 1 or not document_uuid or docs[0].document_uuid != document_uuid:
-                raise BridgeValidationError("Expected a single PCB matching document_uuid.",
-                                            error_code="TARGET_DOCUMENT_MISMATCH")
+                raise BridgeValidationError(
+                    "Expected a single PCB matching document_uuid.",
+                    error_code="TARGET_DOCUMENT_MISMATCH",
+                )
 
         entry = None if force_refresh else cache.get(board_token)
         cache_hit = entry is not None
@@ -299,7 +299,8 @@ def _inspect_board_bytes(
                     if is_kicad:
                         board = load_kicad_board(tmp_path)
                     elif (
-                        document_uuid and not verify_document
+                        document_uuid
+                        and not verify_document
                         and safe_suffix in {".epro2", ".eprj3"}
                     ):
                         from eprjphys.adapters.pcb_documents import load_document, pcb_documents
@@ -313,7 +314,8 @@ def _inspect_board_bytes(
                             )
                         board = (
                             load_document(tmp_path, matches[0])
-                            if len(docs) > 1 else load_jlc_board(tmp_path)
+                            if len(docs) > 1
+                            else load_jlc_board(tmp_path)
                         )
                     else:
                         board = load_jlc_board(tmp_path)

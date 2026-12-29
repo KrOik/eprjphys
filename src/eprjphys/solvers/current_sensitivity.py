@@ -262,7 +262,9 @@ def _unit_columns(matrix, loads, columns, cache):
             yield j, rhs[:, col], fields[:, col]
 
 
-def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float, *, discretization=None) -> Response:
+def unit_response(
+    board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float, *, discretization=None
+) -> Response:
     """Factor once and stream each unit right-hand side (never a dense n×n inverse).
 
     Use voltage *loss* as the unknown, so every source is at zero. B uses the same

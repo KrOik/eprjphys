@@ -361,9 +361,12 @@ def _solve(board: BoardGeometry, spec: EnvelopeSpec, *, discretization=None) -> 
 
     def solve(pitch):
         kwargs = {}
-        if (discretization is not None and pitch == spec.dx_mm == discretization.requested_dx_mm
-                and spec.max_grid_cells == discretization.max_grid_cells
-                and len(board.copper_layers()) < 6):
+        if (
+            discretization is not None
+            and pitch == spec.dx_mm == discretization.requested_dx_mm
+            and spec.max_grid_cells == discretization.max_grid_cells
+            and len(board.copper_layers()) < 6
+        ):
             discretization.check_board(board)
             kwargs["discretization"] = discretization
         return Capacity(spec, [unit_response(board, spec, net, pitch, **kwargs) for net in nets])
@@ -622,7 +625,9 @@ def envelope_health(health: str, report: dict) -> str:
     return health
 
 
-def solve_safe_current_envelope(board: BoardGeometry, spec: EnvelopeSpec, *, discretization=None) -> dict[str, Any]:
+def solve_safe_current_envelope(
+    board: BoardGeometry, spec: EnvelopeSpec, *, discretization=None
+) -> dict[str, Any]:
     """Report local capacity, never a substituted operating point or a sign-off."""
     start = perf_counter()
     status = "error"

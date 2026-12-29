@@ -2443,9 +2443,7 @@ def test_small_radius_kicad_arc_self_coupling_crowding_loop_and_fanout(tmp_path)
 
 
 @pytest.mark.parametrize("arm_h", [0.0, 0.06876, 0.35])
-def test_exact_3_5w_arc_uturn_zero_false_positive_and_tight_blocked(
-    tmp_path, arm_h: float
-) -> None:
+def test_exact_3_5w_arc_uturn_zero_false_positive_and_tight_blocked(tmp_path, arm_h: float) -> None:
     """Exact 3.5*W straight-arm + 90-deg arc U-turn passes; tighter U-turn still blocks."""
     from eprjphys.adapters import load_kicad_board
 
@@ -2477,9 +2475,7 @@ def test_exact_3_5w_arc_uturn_zero_false_positive_and_tight_blocked(
                 _kicad_seg_sexpr(xm + 3.0 * r, cy_u, xm + 3.0 * r, y_n - r, width=w, net="LANE_N")
             )
         # Exit 90-deg arc: (xm + 3r, y_n - r) -> (xm + 4r, y_n), center (xm + 4r, y_n - r)
-        items.append(
-            _kicad_arc_sexpr(xm + 4.0 * r, y_n - r, r, 180.0, 90.0, width=w, net="LANE_N")
-        )
+        items.append(_kicad_arc_sexpr(xm + 4.0 * r, y_n - r, r, 180.0, 90.0, width=w, net="LANE_N"))
         items.append(_kicad_seg_sexpr(xm + 4.0 * r, y_n, x_end, y_n, width=w, net="LANE_N"))
 
         pcb_text = f"""(kicad_pcb (version 20260101) (generator "pcbnew") (generator_version "10.0")

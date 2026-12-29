@@ -325,7 +325,8 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
         assert data["manifest"]["project"]["name"] == board_path.stem
         assert data["manifest"]["targets"]["pr-fast"]["stages"] == ["netcheck", "native_drc"]
         _, named = _post_json(
-            base_url, "/api/v1/ci/manifest/read",
+            base_url,
+            "/api/v1/ci/manifest/read",
             {"board_path": str(board_path), "project_name": "DV: Board #3"},
         )
         assert yaml.safe_load(named["yaml_text"])["project"]["name"] == "DV: Board #3"

@@ -526,7 +526,8 @@ def run_study(board, intent, action, config=None, *, surface="cli"):
                     "available": False,
                     "reason": str(exc),
                     "warnings": ["overlapping_coplanar_pour_omitted"]
-                    if section.ignored_overlapping_pour else [],
+                    if section.ignored_overlapping_pour
+                    else [],
                 }
             result["section"] = dict(net=net, layer=seg.layer, **data)
         return result

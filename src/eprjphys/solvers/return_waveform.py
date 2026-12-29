@@ -219,7 +219,10 @@ def frequency_derating_sweep(freqs, transfer, aggressors, victims, fsw_grid_hz, 
     grid = [
         float(f_sw)
         for f_sw in fsw_grid_hz
-        if math.isfinite(f_sw) and f_sw > 0.0 and len(f_arr) >= 2 and max(f_arr[0], 1.0) <= f_sw <= f_arr[-1]
+        if math.isfinite(f_sw)
+        and f_sw > 0.0
+        and len(f_arr) >= 2
+        and max(f_arr[0], 1.0) <= f_sw <= f_arr[-1]
     ]
     swept = _swept(aggressors)
     if not grid or not enabled or not victims or not swept:
@@ -290,8 +293,10 @@ def frequency_derating_sweep(freqs, transfer, aggressors, victims, fsw_grid_hz, 
                 y0, y1 = float(vals[k]), float(vals[k + 1])
                 if y0 <= budget < y1:
                     frac = (budget - y0) / max(y1 - y0, 1e-12)
-                    log_f = math.log10(grid[k]) + frac * (math.log10(grid[k + 1]) - math.log10(grid[k]))
-                    safe_hz = 10.0 ** log_f
+                    log_f = math.log10(grid[k]) + frac * (
+                        math.log10(grid[k + 1]) - math.log10(grid[k])
+                    )
+                    safe_hz = 10.0**log_f
                     break
                 if y1 <= budget:
                     safe_hz = grid[k + 1]

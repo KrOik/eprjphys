@@ -261,12 +261,7 @@ def undo_args(args, receipt):
             if not isinstance(recorded, dict):
                 raise ValueError("Invalid FILL receipt row")
             fid = recorded.get("id")
-            if (
-                not isinstance(fid, str)
-                or not fid
-                or fid in ids
-                or recorded.get("points") != sent
-            ):
+            if not isinstance(fid, str) or not fid or fid in ids or recorded.get("points") != sent:
                 raise ValueError("Invalid FILL receipt")
             ids.add(fid)
     out = dict(args, uuid=receipt["uuid"], ops=receipt["ops"], undo=True)

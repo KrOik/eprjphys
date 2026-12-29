@@ -76,8 +76,19 @@ def _board() -> BoardGeometry:
     ]
     nets = {
         n: NetInfo(n, is_ground=n == "GND")
-        for n in ("GND", "3V3", "VBUS", "FB", "EN", "USB_DP", "USB_DM", "CLK", "DATA0",
-                  "DATA1", "UNROUTED_NET")
+        for n in (
+            "GND",
+            "3V3",
+            "VBUS",
+            "FB",
+            "EN",
+            "USB_DP",
+            "USB_DM",
+            "CLK",
+            "DATA0",
+            "DATA1",
+            "UNROUTED_NET",
+        )
     }
     return BoardGeometry(
         name="assert_board",
@@ -126,7 +137,10 @@ def test_normalize_official_design_json_converts_mil_and_merges_expect_pairs() -
     assert review["rows"][0]["tolerance_mm"] == pytest.approx(10 * MIL)
     fx = review["fixed"][0]
     assert (fx["ref"], fx["x_mm"], fx["y_mm"], fx["angle_deg"]) == (
-        "J1", pytest.approx(100 * MIL), pytest.approx(200 * MIL), 90.0
+        "J1",
+        pytest.approx(100 * MIL),
+        pytest.approx(200 * MIL),
+        90.0,
     )
     assert fx["tolerance_mm"] is None  # the reference has no fixed tolerance key
     assert review["services"][0]["max_distance_mm"] == pytest.approx(50 * MIL)
@@ -221,11 +235,22 @@ def test_no_declaration_is_not_runnable() -> None:
 def test_clean_declarations_pass() -> None:
     review = {
         "rows": [
-            {"name": "rr", "refs": ["R1", "R2", "R3"], "axis": "x", "toleranceMil": 2,
-             "pitchMil": 5.0 / MIL},
+            {
+                "name": "rr",
+                "refs": ["R1", "R2", "R3"],
+                "axis": "x",
+                "toleranceMil": 2,
+                "pitchMil": 5.0 / MIL,
+            },
         ],
-        "fixed": [{"ref": "J1", "pose_mm": [2.0, 15.0, 0.0], "tolerance_mm": 0.01,
-                   "angle_tolerance_deg": 0.5}],
+        "fixed": [
+            {
+                "ref": "J1",
+                "pose_mm": [2.0, 15.0, 0.0],
+                "tolerance_mm": 0.01,
+                "angle_tolerance_deg": 0.5,
+            }
+        ],
         "services": [{"from": "C1", "to": "U1.5", "max_distance_mm": 0.6}],
         "edges": [{"ref": "J1", "edge": "left", "max_inset_mm": 1.1}],
         "length_groups": [{"name": "g", "nets": ["CLK", "DATA0"], "tolerance_mm": 0.2}],
@@ -254,8 +279,13 @@ def test_review_failures_cover_every_r_code() -> None:
     board.traces.append(TraceSegment("USB_DP", "TopLayer", (19.0, 14.5), (21.0, 14.5), 0.2))
     review = {
         "rows": [
-            {"name": "rr", "refs": ["R1", "R2", "R3"], "axis": "x", "tolerance_mm": 0.2,
-             "pitch_mm": 5.0},
+            {
+                "name": "rr",
+                "refs": ["R1", "R2", "R3"],
+                "axis": "x",
+                "tolerance_mm": 0.2,
+                "pitch_mm": 5.0,
+            },
             {"name": "ghost", "refs": ["R1", "NOPE"], "axis": "x", "tolerance_mm": 0.2},
         ],
         "fixed": [{"ref": "J1", "x_mm": 5.0, "y_mm": 15.0, "tolerance_mm": 0.1}],
@@ -273,8 +303,7 @@ def test_review_failures_cover_every_r_code() -> None:
     }
     rep = run_assertions(board, review=review, intent=None)
     codes = set(_codes(rep))
-    for code in ("R001", "R002", "R003", "R004", "R005", "R006", "R101", "R102", "R103",
-                 "R104"):
+    for code in ("R001", "R002", "R003", "R004", "R005", "R006", "R101", "R102", "R103", "R104"):
         assert code in codes, (code, sorted(codes))
     by_code = {f["code"]: f for f in rep["findings"]}
     # C1 rotated 90 deg: pad 1 is 0.6 mm wide, left edge 22.7 vs U1.5 right edge 21.5.
@@ -354,8 +383,12 @@ def _official_intent_design() -> dict[str, Any]:
             {"id": "D1", "polarity": {"1": "+", "2": "-"}, "role": "shunt"},
             {"id": "D2", "polarity": {"1": "+", "2": "-"}},
             {"id": "U7", "value": "STM32G0", "symbol": {"pins": gpio_pins}},
-            {"id": "U8", "value": "STM32G0", "symbol": {"pins": gpio_pins},
-             "pinoutSource": "datasheet rev 3, table 12"},
+            {
+                "id": "U8",
+                "value": "STM32G0",
+                "symbol": {"pins": gpio_pins},
+                "pinoutSource": "datasheet rev 3, table 12",
+            },
             {"id": "U9", "value": "STM32G0", "symbol": {"pins": gpio_pins}, "ic": "lib"},
             {
                 "id": "U1",
@@ -373,10 +406,23 @@ def _official_intent_design() -> dict[str, Any]:
                 {"ref": "NOPE", "min": "1k"},
             ],
             "divider": [
-                {"input": "3V3", "output": "FB", "top": "R1", "bottom": "R2",
-                 "ratio": 0.25, "vref": 0.8, "vout": 3.2},
-                {"input": "3V3", "output": "FB", "top": "R1", "bottom": "R2",
-                 "vref": 0.8, "vout": 5.0},
+                {
+                    "input": "3V3",
+                    "output": "FB",
+                    "top": "R1",
+                    "bottom": "R2",
+                    "ratio": 0.25,
+                    "vref": 0.8,
+                    "vout": 3.2,
+                },
+                {
+                    "input": "3V3",
+                    "output": "FB",
+                    "top": "R1",
+                    "bottom": "R2",
+                    "vref": 0.8,
+                    "vout": 5.0,
+                },
                 {"input": "3V3", "output": "FB", "top": "R1", "bottom": "R2", "vref": 0.8},
                 {"input": "3V3", "output": "FB", "top": "R2", "bottom": "R1"},
             ],
@@ -422,8 +468,7 @@ def test_intent_rules_i001_to_i008_official_design() -> None:
 def test_divider_ratio_uses_default_tol_and_reports_source() -> None:
     intent = {
         "powers": {"GND": "down"},
-        "divider": [{"input": "3V3", "output": "FB", "top": "R1", "bottom": "R2",
-                     "ratio": 0.5}],
+        "divider": [{"input": "3V3", "output": "FB", "top": "R1", "bottom": "R2", "ratio": 0.5}],
     }
     rep = run_assertions(_board(), review=None, intent=intent)
     (f,) = rep["findings"]
@@ -438,8 +483,7 @@ def test_yaml_design_intent_and_netlist_override() -> None:
         "polarity": [{"ref": "D1", "plus_pin": "1", "role": "shunt"}],
         "decoupling": [{"net": "3V3", "min_caps": 1}],
         "value_range": [{"ref": "R3", "min": "4k7", "max": "4k7"}],
-        "divider": [{"rt": "R1", "rb": "R2", "vref_v": 0.8, "vout_v": 3.2,
-                     "tolerance_pct": 1.0}],
+        "divider": [{"rt": "R1", "rb": "R2", "vref_v": 0.8, "vout_v": 3.2, "tolerance_pct": 1.0}],
     }
     rep = run_assertions(_board(), review=None, intent=intent)
     assert rep["findings"] == []
@@ -496,10 +540,13 @@ def test_report_is_deterministic() -> None:
 def test_run_declarative_assertions_wrapper_merges_design_and_yaml() -> None:
     res = run_declarative_assertions(
         _board(),
-        design={"pcb": {"review": {"pairMaxSkewMil": 1}}, "expect": {"pairs": [["USB_DP",
-                                                                               "USB_DM"]]}},
-        placement_review={"length_groups": [{"name": "g", "nets": ["CLK", "DATA1"],
-                                             "tolerance_mm": 0.5}]},
+        design={
+            "pcb": {"review": {"pairMaxSkewMil": 1}},
+            "expect": {"pairs": [["USB_DP", "USB_DM"]]},
+        },
+        placement_review={
+            "length_groups": [{"name": "g", "nets": ["CLK", "DATA1"], "tolerance_mm": 0.5}]
+        },
         design_intent={"ground_nets": ["GND"]},
     )
     out = res.to_dict()
@@ -513,7 +560,10 @@ def test_run_declarative_assertions_wrapper_merges_design_and_yaml() -> None:
 def test_solver_never_imports_adapters() -> None:
     path = (
         Path(__file__).resolve().parents[1]
-        / "src" / "eprjphys" / "solvers" / "declarative_assertions.py"
+        / "src"
+        / "eprjphys"
+        / "solvers"
+        / "declarative_assertions.py"
     )
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):

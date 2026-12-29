@@ -385,11 +385,7 @@ class BoardGeometry:
         return [p for p in self.pads if p.net == net]
 
     def polygons_on_layer(self, layer: str, net: str | None = None) -> list[CopperPolygon]:
-        return [
-            p
-            for p in self.polygons
-            if p.layer == layer and (net is None or p.net == net)
-        ]
+        return [p for p in self.polygons if p.layer == layer and (net is None or p.net == net)]
 
     def net_to_refs(self) -> dict[str, list[str]]:
         """Build a deterministic net -> sorted unique component refdes map from pads."""

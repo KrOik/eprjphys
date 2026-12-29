@@ -434,12 +434,15 @@ class _ResidentPool:
         # Serial streaming and parallel bands commonly alternate on the same
         # board. Keep compatible interpreters, but immediately retire surplus
         # ones when the CPU or memory budget shrinks. The lease is exclusive.
-        if (self.plan is None or self.plan.blas_threads != plan.blas_threads
-                or any(not proc.is_alive() for proc, _ in self.workers)):
+        if (
+            self.plan is None
+            or self.plan.blas_threads != plan.blas_threads
+            or any(not proc.is_alive() for proc, _ in self.workers)
+        ):
             self._stop()
         if len(self.workers) > plan.workers:
-            self._retire(self.workers[plan.workers:])
-            del self.workers[plan.workers:]
+            self._retire(self.workers[plan.workers :])
+            del self.workers[plan.workers :]
         ready = len(self.workers)
         if ready == plan.workers:
             self.plan = plan

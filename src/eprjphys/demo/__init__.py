@@ -53,7 +53,14 @@ def _demo_reference():
 
 def _parts_key(board):
     return sorted(
-        (c.refdes, c.component_id, c.footprint, c.footprint_name, c.attributes.get("model", ""), c.dnp)
+        (
+            c.refdes,
+            c.component_id,
+            c.footprint,
+            c.footprint_name,
+            c.attributes.get("model", ""),
+            c.dnp,
+        )
         for c in board.components
     )
 

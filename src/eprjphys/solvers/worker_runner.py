@@ -519,9 +519,7 @@ class TerminableSolverRunner:
         self._idle_pool = kept
         return matched, stale
 
-    def _return_persistent_slot(
-        self, slot: _PersistentWorkerSlot, eff_max_workers: int
-    ) -> None:
+    def _return_persistent_slot(self, slot: _PersistentWorkerSlot, eff_max_workers: int) -> None:
         evicted: list[_PersistentWorkerSlot] = []
         if not slot.alive():
             slot.kill_and_close()
@@ -570,13 +568,10 @@ class TerminableSolverRunner:
         if slot is None:
             creationflags = 0
             if sys.platform == "win32":
-                creationflags = (
-                    getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
-                    | getattr(
-                        subprocess,
-                        "BELOW_NORMAL_PRIORITY_CLASS",
-                        BELOW_NORMAL_PRIORITY_CLASS,
-                    )
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW) | getattr(
+                    subprocess,
+                    "BELOW_NORMAL_PRIORITY_CLASS",
+                    BELOW_NORMAL_PRIORITY_CLASS,
                 )
             check_solver_cancelled()
             try:
@@ -678,10 +673,7 @@ class TerminableSolverRunner:
         except OverflowError as exc:
             keep_alive = False
             raise SolverWorkerError(
-                (
-                    f"Solver worker output exceeded {eff_max_output_bytes} UTF-8 bytes "
-                    f"({exc})."
-                ),
+                (f"Solver worker output exceeded {eff_max_output_bytes} UTF-8 bytes ({exc})."),
                 error_code="SOLVER_RESULT_SIZE_LIMIT",
             ) from exc
         except Exception as exc:
@@ -737,11 +729,7 @@ class TerminableSolverRunner:
             "--max-output-bytes",
             str(eff_output_bytes),
         ]
-        if (
-            eff_memory_mb is not None
-            and eff_memory_mb > 0
-            and sys.platform != "win32"
-        ):
+        if eff_memory_mb is not None and eff_memory_mb > 0 and sys.platform != "win32":
             cmd.extend(["--memory-limit-mb", str(eff_memory_mb)])
         for mod in self.plugin_modules:
             cmd.extend(["--plugin-module", mod])
@@ -800,9 +788,7 @@ class TerminableSolverRunner:
         error_code: str | None = None
         input_len = 0
         budget = (
-            performance_budget
-            if performance_budget is not None
-            else current_performance_budget()
+            performance_budget if performance_budget is not None else current_performance_budget()
         )
         if budget is not None and not budget.enabled:
             budget = None
@@ -899,13 +885,12 @@ class TerminableSolverRunner:
                     )
                     creationflags = 0
                     if sys.platform == "win32":
-                        creationflags = (
-                            getattr(subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW)
-                            | getattr(
-                                subprocess,
-                                "BELOW_NORMAL_PRIORITY_CLASS",
-                                BELOW_NORMAL_PRIORITY_CLASS,
-                            )
+                        creationflags = getattr(
+                            subprocess, "CREATE_NO_WINDOW", CREATE_NO_WINDOW
+                        ) | getattr(
+                            subprocess,
+                            "BELOW_NORMAL_PRIORITY_CLASS",
+                            BELOW_NORMAL_PRIORITY_CLASS,
                         )
                     check_solver_cancelled()
                     proc = subprocess.Popen(
@@ -913,7 +898,8 @@ class TerminableSolverRunner:
                             max_input_bytes=eff_max_input_bytes,
                             max_output_bytes=eff_max_output_bytes,
                             memory_limit_mb=eff_memory_limit_mb,
-                        ) + flags,
+                        )
+                        + flags,
                         creationflags=creationflags,
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,

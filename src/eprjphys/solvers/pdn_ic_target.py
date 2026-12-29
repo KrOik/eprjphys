@@ -147,7 +147,9 @@ def _spreading(cap, pads, height, *, radius_mm: float = 0.2, targets_xy=None, ca
     return max(0.0, value - self_term)
 
 
-def _cap_cavity_entry(cap, z_map: dict[str, float]) -> tuple[list[tuple[tuple, float]], float, float]:
+def _cap_cavity_entry(
+    cap, z_map: dict[str, float]
+) -> tuple[list[tuple[tuple, float]], float, float]:
     """Identify which rail barrel(s) of *cap* pierce into the PWR-GND plane cavity.
 
     Returns ``(entry_contacts, contact_radius_mm, redundant_lower_barrel_h)`` so
@@ -259,7 +261,9 @@ def _plane_cavity_overlap(
     return c_total, c_td_num / c_total, c_h_num / c_total
 
 
-def _crossover_point(f: np.ndarray, y_shunt: np.ndarray, y_ref: np.ndarray) -> tuple[float | None, float | None]:
+def _crossover_point(
+    f: np.ndarray, y_shunt: np.ndarray, y_ref: np.ndarray
+) -> tuple[float | None, float | None]:
     """First frequency where ``|Z_shunt(f)| <= |Z_ref(f)|`` (i.e. ``|Y_shunt| >= |Y_ref|``)."""
     mag_s = np.abs(y_shunt)
     mag_r = np.abs(y_ref)
@@ -400,8 +404,7 @@ def evaluate_pdn_targets(
                     delta,
                     "power_tree_derived",
                     "low",
-                    f"Equal share of rail max_current_a "
-                    f"({rail.max_current_a:g} A / {len(loads)})",
+                    f"Equal share of rail max_current_a ({rail.max_current_a:g} A / {len(loads)})",
                 )
             elif load_spec is not None:
                 if load_spec.params.get("step_di_a") is not None:
@@ -485,10 +488,7 @@ def evaluate_pdn_targets(
                 if not gnd_pads:
                     continue
                 same_layer_pairs = [
-                    (pp, gp)
-                    for pp in pads[:4]
-                    for gp in gnd_pads[:4]
-                    if pp.layer == gp.layer
+                    (pp, gp) for pp in pads[:4] for gp in gnd_pads[:4] if pp.layer == gp.layer
                 ]
                 if same_layer_pairs:
                     ic_best_pairs[rail.net, ref] = min(
@@ -505,9 +505,7 @@ def evaluate_pdn_targets(
         if ic_best_pairs:
             pair_keys = list(ic_best_pairs)
             pair_vals = [ic_best_pairs[k] for k in pair_keys]
-            for k, m_res in zip(
-                pair_keys, extract_mountings(board, z_map, pair_vals), strict=True
-            ):
+            for k, m_res in zip(pair_keys, extract_mountings(board, z_map, pair_vals), strict=True):
                 ic_mountings[k] = m_res
 
     r_sheet_skin = np.array(
@@ -598,7 +596,9 @@ def evaluate_pdn_targets(
             ic_pad_r_mm = max(
                 0.10,
                 float(
-                    np.mean([math.sqrt(max(p.width_mm * p.height_mm, 0.01) / math.pi) for p in pads])
+                    np.mean(
+                        [math.sqrt(max(p.width_mm * p.height_mm, 0.01) / math.pi) for p in pads]
+                    )
                 ),
             )
             if two_terminal_ic and len(layers) >= 2 and (rail.net, ref) in ic_mountings:

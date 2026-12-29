@@ -51,6 +51,7 @@ def _tessellate_arc_mm(
     a1 = math.atan2(p1[1] - cy, p1[0] - cx)
     if n_segs >= 32:
         import numpy as np
+
         angles = a1 + theta * (np.arange(1, n_segs) / n_segs)
         xs = cx + radius * np.cos(angles)
         ys = cy + radius * np.sin(angles)

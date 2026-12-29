@@ -82,9 +82,7 @@ def _build_synthetic_wheel(
     record_lines: list[str] = []
     for path, content in sorted(files.items()):
         b64_sha = (
-            base64.urlsafe_b64encode(hashlib.sha256(content).digest())
-            .rstrip(b"=")
-            .decode("ascii")
+            base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode("ascii")
         )
         record_lines.append(f"{path},sha256={b64_sha},{len(content)}")
     record_path = f"{dist_info}/RECORD"
@@ -961,6 +959,7 @@ def test_execute_switch_plan_installs_atomically_and_rolls_back_on_failure(
     assert read_installed_wheel_sha256(site_dir / "eprjphys", runtime_dir=rdir) == wheel_sha
     assert read_last_update_error(rdir) is None
 
+
 def test_cancelled_waiter_still_releases_reclaimed_http_request(tmp_path):
     # No service thread. Force the waiter itself to discover the expired read.
     with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path, quiet=True) as server:
@@ -998,15 +997,24 @@ def test_live_slow_job_never_forced_out_by_watcher(bridge, tmp_path, monkeypatch
     cfg = daemon.DaemonConfig(port=bridge.port)
     original = daemon.status(cfg)
     item = dict(id="slow", state="RUNNING", lane="normal", subscribers=1, heartbeat_age_s=0)
-    probe = replace(original, payload={
-        **original.payload, "clients": {"eda": 1},
-        "jobs": {"running": 1, "queued": 0, "items": [item]},
-    })
+    probe = replace(
+        original,
+        payload={
+            **original.payload,
+            "clients": {"eda": 1},
+            "jobs": {"running": 1, "queued": 0, "items": [item]},
+        },
+    )
     monkeypatch.setattr(daemon, "status", lambda cfg: probe)
     monkeypatch.setattr(daemon, "ensure_daemon", lambda *a, **kw: pytest.fail("forced switch"))
     result = daemon._run_deferred_rollover_loop(
-        cfg, target_abi="next", expected_instance=probe.payload["instance_id"],
-        max_wait_s=0.5, poll_interval_s=0.03, stuck_timeout_s=0.2, runtime_dir=tmp_path,
+        cfg,
+        target_abi="next",
+        expected_instance=probe.payload["instance_id"],
+        max_wait_s=0.5,
+        poll_interval_s=0.03,
+        stuck_timeout_s=0.2,
+        runtime_dir=tmp_path,
     )
     assert result["reason"] == "timeout"
 
@@ -1016,12 +1024,16 @@ def test_switch_rechecks_work_after_staging_and_recovers_spawn_failure(tmp_path,
     with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True) as server:
         spawn = Mock(side_effect=OSError("cannot start helper"))
         upg = server.upgrade_coordinator = EngineUpgradeCoordinator(
-            server, runtime_dir=tmp_path, switcher_spawner=spawn, quiet_window_s=0,
+            server,
+            runtime_dir=tmp_path,
+            switcher_spawner=spawn,
+            quiet_window_s=0,
         )
         monkeypatch.setattr(server, "schedule_shutdown", Mock())
         wheel, sha = _build_synthetic_wheel(version="9.9.9")
-        data = dict(target_version="9.9.9", sha256=sha,
-                    wheel_base64=base64.b64encode(wheel).decode("ascii"))
+        data = dict(
+            target_version="9.9.9", sha256=sha, wheel_base64=base64.b64encode(wheel).decode("ascii")
+        )
         with server.track_active_request():
             # busy_now was sampled while idle, before package verification.
             assert upg.handle_upgrade(data, busy_now=False)["state"] == "DEFERRED"

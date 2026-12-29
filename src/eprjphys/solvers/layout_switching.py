@@ -595,9 +595,7 @@ def check_crystal_keepout(ctx):
                     continue
                 if is_unassigned_net_name(tr.net):
                     seg = sh.LineString([tr.start_mm, tr.end_mm])
-                    tr_geom = (
-                        seg.buffer(hw) if seg.length > 0 else sh.Point(tr.start_mm).buffer(hw)
-                    )
+                    tr_geom = seg.buffer(hw) if seg.length > 0 else sh.Point(tr.start_mm).buffer(hw)
                     unassigned_geoms.append(tr_geom)
                 else:
                     cand_nets.add(tr.net)
@@ -625,9 +623,7 @@ def check_crystal_keepout(ctx):
                 if not u_inter.is_empty and u_inter.area > 1e-6:
                     overlaps.append((float(u_inter.area), "", u_inter))
 
-            total_area = (
-                float(sh.union_all([g for _, _, g in overlaps]).area) if overlaps else 0.0
-            )
+            total_area = float(sh.union_all([g for _, _, g in overlaps]).area) if overlaps else 0.0
             if total_area > 1e-3:
                 overlaps.sort(key=lambda item: (-item[0], item[1]))
                 _, primary_net, primary_geom = overlaps[0]

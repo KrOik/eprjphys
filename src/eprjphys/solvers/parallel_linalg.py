@@ -858,10 +858,9 @@ class _BuiltinSchurStencilHierarchy:
         out_buf = np.empty(self.n_b_tot, dtype=np.float64)
         out_g = out_buf[: self.n_b_grid].reshape(self.nl, self.nb)
         tmp_z = (
-            np.empty((self.nl - 1, self.nb), dtype=np.float64)
-            if self.oz_b is not None
-            else None
+            np.empty((self.nl - 1, self.nb), dtype=np.float64) if self.oz_b is not None else None
         )
+
         def local_schur(x_b: np.ndarray) -> np.ndarray:
             cx = self.c_mat @ x_b
             self._solve_z_inplace(cx.reshape(self.nl, self.nr), self.ls_r, self.idp_r)

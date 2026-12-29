@@ -348,9 +348,7 @@ def test_ci_s5_skipped_gives_conditional_and_require_full_signoff_exits_1(
     parser = build_parser()
     parsed_default = parser.parse_args(["ci", "run", str(connected_mini)])
     assert parsed_default.require_full_signoff is False
-    parsed_strict = parser.parse_args(
-        ["ci", "run", str(connected_mini), "--require-full-signoff"]
-    )
+    parsed_strict = parser.parse_args(["ci", "run", str(connected_mini), "--require-full-signoff"])
     assert parsed_strict.require_full_signoff is True
 
     rc_default = cli_main(
@@ -447,9 +445,7 @@ def test_ci_waiver_only_pass_gives_waived_and_finding_blocks_signoff(
                 "delta_drop_mv": 25.0,
             }
         ],
-        "summary_deltas": [
-            {"name": "return_path_crossings", "before": 1, "after": 3, "delta": 2}
-        ],
+        "summary_deltas": [{"name": "return_path_crossings", "before": 1, "after": 3, "delta": 2}],
     }
     monkeypatch.setattr(ci_runner, "run_board_diff", lambda *a, **kw: fake_diff)
 
@@ -639,9 +635,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
 
         # Changing a condition changes conditions_hash and solves fresh
         req_changed = dict(req_body, current_a=3.5)
-        st_3, resp_3 = _http_json(
-            f"{base_url}/api/v1/analyze", method="POST", payload=req_changed
-        )
+        st_3, resp_3 = _http_json(f"{base_url}/api/v1/analyze", method="POST", payload=req_changed)
         assert st_3 == 200
         assert resp_3["provenance"]["source"] == "solved"
         assert resp_3["provenance"]["conditions_hash"] != prov_1["conditions_hash"]
@@ -669,8 +663,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
 
 
 def test_bridge_ci_diff_and_visual_diff_provenance(
-    connected_mini: Path,
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    connected_mini: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(ci_runner, "inspect_lceda_cli", _fake_unavailable_drc)
 

@@ -128,9 +128,7 @@ def test_physical_thermal_ordering_trends() -> None:
     ]
     assert lqfp_rjb == sorted(lqfp_rjb, reverse=True)
 
-    bga_rjb = [
-        get_package_template(f).theta_jb_c_per_w for f in ("BGA-64", "BGA-100", "BGA-256")
-    ]
+    bga_rjb = [get_package_template(f).theta_jb_c_per_w for f in ("BGA-64", "BGA-100", "BGA-256")]
     assert bga_rjb == sorted(bga_rjb, reverse=True)
 
     # Power tabs: TO-263 < TO-252 < SOT-223 < SOT-89 < SOT-23-3
@@ -389,7 +387,9 @@ def test_ota_substring_does_not_hijack_exact_builtin_key(monkeypatch: pytest.Mon
             },
         }
     }
-    monkeypatch.setattr(tp, "get_ota_domain", lambda domain: ota_domain if domain == "thermal_packages" else {})
+    monkeypatch.setattr(
+        tp, "get_ota_domain", lambda domain: ota_domain if domain == "thermal_packages" else {}
+    )
 
     # Exact built-in "SOT-23-5" must NOT be hijacked by OTA alias "SOT-23"
     sot23_5 = match_package_template("SOT-23-5")

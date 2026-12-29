@@ -569,9 +569,8 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
             if isinstance(region, list) and all(isinstance(v, (int, float)) for v in region):
                 region = tuple(float(v) for v in region)
             epad_region = item.get("epad_region")
-            if (
-                isinstance(epad_region, list)
-                and all(isinstance(v, (int, float)) for v in epad_region)
+            if isinstance(epad_region, list) and all(
+                isinstance(v, (int, float)) for v in epad_region
             ):
                 epad_region = tuple(float(v) for v in epad_region)
             out.append(
@@ -595,13 +594,9 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
                         if item.get("heatsink_rth_c_per_w") is None
                         else float(item["heatsink_rth_c_per_w"])
                     ),
-                    tj_max_c=(
-                        None if item.get("tj_max_c") is None else float(item["tj_max_c"])
-                    ),
+                    tj_max_c=(None if item.get("tj_max_c") is None else float(item["tj_max_c"])),
                     body_area_mm2=(
-                        None
-                        if item.get("body_area_mm2") is None
-                        else float(item["body_area_mm2"])
+                        None if item.get("body_area_mm2") is None else float(item["body_area_mm2"])
                     ),
                     epad_region=epad_region,
                     contact_wkb_hex=item.get("contact_wkb_hex"),
@@ -669,9 +664,7 @@ def _coerce_materials(raw: Any) -> ThermalMaterialProps | None:
             ),
             convection_orientation=str(raw.get("convection_orientation", "horizontal")),
             airflow_m_per_s=(
-                None
-                if raw.get("airflow_m_per_s") is None
-                else float(raw["airflow_m_per_s"])
+                None if raw.get("airflow_m_per_s") is None else float(raw["airflow_m_per_s"])
             ),
             airflow_side=str(raw.get("airflow_side", "both")),
             forced_h_conv_top_override_w_per_m2k=(
@@ -760,8 +753,7 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
                 for vc in value.via_currents
             ],
             "hotspots": [
-                serialize_solver_result(hs, include_fields=include_fields)
-                for hs in value.hotspots
+                serialize_solver_result(hs, include_fields=include_fields) for hs in value.hotspots
             ],
             "solver_used": value.solver_used,
             "residual_norm": _json_safe_float(value.residual_norm),
@@ -784,7 +776,8 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "board_temp_c": _json_safe_float(value.board_temp_c),
             "junction_temp_c": (
                 _json_safe_float(value.junction_temp_c)
-                if value.junction_temp_c is not None else None
+                if value.junction_temp_c is not None
+                else None
             ),
             "tj_max_c": None if value.tj_max_c is None else _json_safe_float(value.tj_max_c),
             "margin_c": None if value.margin_c is None else _json_safe_float(value.margin_c),
@@ -807,8 +800,7 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "peak_temp_rise_c": _json_safe_float(value.peak_temp_rise_c),
             "mean_temp_c": _json_safe_float(value.mean_temp_c),
             "hotspots": [
-                serialize_solver_result(hs, include_fields=include_fields)
-                for hs in value.hotspots
+                serialize_solver_result(hs, include_fields=include_fields) for hs in value.hotspots
             ],
             "solver_used": value.solver_used,
             "residual_norm": _json_safe_float(value.residual_norm),
@@ -1053,9 +1045,7 @@ class Thermal25DPlugin:
                 extra_thermal_vias=_coerce_thermal_vias(payload.get("extra_thermal_vias", ())),
                 include_board_outline=bool(payload.get("include_board_outline", True)),
                 edge_cooling=(
-                    None
-                    if payload.get("edge_cooling") is None
-                    else bool(payload["edge_cooling"])
+                    None if payload.get("edge_cooling") is None else bool(payload["edge_cooling"])
                 ),
                 include_connector_sinks=bool(payload.get("include_connector_sinks", True)),
                 connector_cooling=(
@@ -1166,9 +1156,7 @@ class ReturnPathPlugin:
                 board=board,
                 high_speed_nets=None if hs_nets is None else tuple(str(n) for n in hs_nets),
                 min_gap_mm=float(payload.get("min_gap_mm", 0.05)),
-                max_transition_via_dist_mm=float(
-                    payload.get("max_transition_via_dist_mm", 2.5)
-                ),
+                max_transition_via_dist_mm=float(payload.get("max_transition_via_dist_mm", 2.5)),
                 require_all_stripline_refs=bool(payload.get("require_all_stripline_refs", False)),
             )
         if action == "check_trace":

@@ -658,7 +658,11 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path) -> Non
         report = ci_res["report"]
         assert report["source_integrity_verified"] is True
         assert report["target"] == "physics-full"
-        assert [stage["name"] for stage in report["stages"]] == ["semantic_diff", "physics", "constraints"]
+        assert [stage["name"] for stage in report["stages"]] == [
+            "semantic_diff",
+            "physics",
+            "constraints",
+        ]
         assert (ci_out_dir / "visual-diff.html").is_file()
 
         emitters = ci_res["emitters"]
@@ -1083,8 +1087,15 @@ def test_version_panel_copy_restore_and_protected_overwrite(tmp_path):
     current = repo.commit(board, "second")["commit_id"]
     route = "/api/v1/vcs/revision"
     with _running_bridge(tmp_path) as url:
-        args = dict(repo_root=str(root), board_path=board.name, ref=old, branch="main",
-                    expected_head=current, expected_source=repo.status(board)["source_sha256"])
+        args = dict(
+            repo_root=str(root),
+            board_path=board.name,
+            ref=old,
+            branch="main",
+            expected_head=current,
+            expected_source=repo.status(board)["source_sha256"],
+        )
+
         def post(action, **extra):
             return _post_json(url, route, dict(args, action=action, **extra))
 
@@ -1126,10 +1137,16 @@ def test_version_panel_managed_editor_sync_and_retry(tmp_path, monkeypatch):
         binding = dict(project_uuid="p1", document_uuid="d1")
 
         def inspect(text, source):
-            status, _, res = _post_json(url, "/api/v1/inspect", dict(
-                binding, filename="test.kicad_pcb", editor_source=source,
-                content_base64=base64.b64encode(text.encode()).decode(),
-            ))
+            status, _, res = _post_json(
+                url,
+                "/api/v1/inspect",
+                dict(
+                    binding,
+                    filename="test.kicad_pcb",
+                    editor_source=source,
+                    content_base64=base64.b64encode(text.encode()).decode(),
+                ),
+            )
             assert status == 200, res
             return res
 
@@ -1142,10 +1159,18 @@ def test_version_panel_managed_editor_sync_and_retry(tmp_path, monkeypatch):
         status = _post_json(url, "/api/v1/vcs/status", args)[2]
         current = inspect(KICAD_HEAD_BOARD, "editor-b")
         source = _post_json(url, "/api/v1/vcs/status", args)[2]["board_status"]["source_sha256"]
-        req = dict(args, **binding, board_token=current["board_token"], branch=status["branch"],
-                   action="overwrite", confirmed=True, overwrite_confirmed=True,
-                   expected_head=status["head_commit"]["commit_id"],
-                   ref=status["head_commit"]["commit_id"], expected_source=source)
+        req = dict(
+            args,
+            **binding,
+            board_token=current["board_token"],
+            branch=status["branch"],
+            action="overwrite",
+            confirmed=True,
+            overwrite_confirmed=True,
+            expected_head=status["head_commit"]["commit_id"],
+            ref=status["head_commit"]["commit_id"],
+            expected_source=source,
+        )
         route = "/api/v1/vcs/revision"
         assert _post_json(url, route, dict(req, document_uuid="other"))[0] != 200
         code, _, result = _post_json(url, route, req)
@@ -1161,7 +1186,9 @@ def test_version_panel_managed_editor_sync_and_retry(tmp_path, monkeypatch):
         assert not _post_json(url, "/api/v1/vcs/status", args)[2]["editor_pending"]
 
 
-def _make_epro2_bytes(epru_bytes: bytes, *, update_time: int = 1000, thumb: bytes = b"PNG1") -> bytes:
+def _make_epro2_bytes(
+    epru_bytes: bytes, *, update_time: int = 1000, thumb: bytes = b"PNG1"
+) -> bytes:
     import io
     import zipfile
 
@@ -1635,8 +1662,3 @@ def test_vcs_revision_resume_force_editor_sync_and_pending_fence_status(
         st_cleared = _post_json(url, "/api/v1/vcs/status", args)[2]
         assert st_cleared["editor_pending"] is False
         assert "pending_fence" not in st_cleared
-
-
-
-
-

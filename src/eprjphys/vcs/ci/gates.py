@@ -143,9 +143,7 @@ def _evaluate_rail_gates(
                 ),
                 measured="OPEN_OR_UNSOLVABLE",
                 limit=(
-                    float(gates.max_ir_drop_mv)
-                    if gates.max_ir_drop_mv is not None
-                    else "connected"
+                    float(gates.max_ir_drop_mv) if gates.max_ir_drop_mv is not None else "connected"
                 ),
             )
         )
@@ -167,9 +165,7 @@ def _evaluate_rail_gates(
                     severity="error",
                     stage=stage_id,
                     net=clean_net,
-                    message=(
-                        f"Rail '{clean_net}' failed DC IR / thermal gate solve ({detail})."
-                    ),
+                    message=(f"Rail '{clean_net}' failed DC IR / thermal gate solve ({detail})."),
                     measured="OPEN_OR_UNSOLVABLE",
                     limit=(
                         float(gates.max_ir_drop_mv)

@@ -91,9 +91,7 @@ PROBE_FIELDS_BY_ACTION: dict[str, frozenset[str]] = {
 def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Invoke `fn` forwarding only keyword arguments supported by its signature."""
     sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
+    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
     if accepts_varkw:
         filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
         return fn(*args, **filtered)

@@ -389,10 +389,18 @@ def _is_default_impedance_params(
 
 
 def _impedance_cache_key(
-    geometry_hash: str, *, nets=None, default_er=DEFAULT_IMPEDANCE_ER,
-    se_target_ohm=DEFAULT_SE_TARGET_OHM, dp_target_ohm=None, dp_override_protocol=False,
-    tolerance_pct=DEFAULT_IMPEDANCE_TOL_PCT, max_skew_ps=DEFAULT_MAX_SKEW_PS,
-    include_soldermask=True, detect_cpwg=True, top_n=CACHE_ITEM_CAP,
+    geometry_hash: str,
+    *,
+    nets=None,
+    default_er=DEFAULT_IMPEDANCE_ER,
+    se_target_ohm=DEFAULT_SE_TARGET_OHM,
+    dp_target_ohm=None,
+    dp_override_protocol=False,
+    tolerance_pct=DEFAULT_IMPEDANCE_TOL_PCT,
+    max_skew_ps=DEFAULT_MAX_SKEW_PS,
+    include_soldermask=True,
+    detect_cpwg=True,
+    top_n=CACHE_ITEM_CAP,
 ) -> str:
     # None selects automatic high-speed detection; [] explicitly selects no nets.
     options = {
@@ -423,10 +431,12 @@ def _limit_impedance_report(report: BoardImpedanceReport, top_n: int) -> BoardIm
     if omitted:
         extra_se += int(omitted[1])
         extra_dp += int(omitted[2])
-        note = note[:omitted.start()]
+        note = note[: omitted.start()]
     suffix = f"另有 {extra_se} 条单端线、{extra_dp} 对差分线未列出"
     return replace(
-        report, single_ended_checks=se[:top_n], diff_pair_checks=dp[:top_n],
+        report,
+        single_ended_checks=se[:top_n],
+        diff_pair_checks=dp[:top_n],
         note=f"{note}；{suffix}" if note else suffix,
     )
 
@@ -450,10 +460,17 @@ def _scan_board_impedance_cached(
     schedule=None,
 ) -> tuple[BoardImpedanceReport, bool]:
     cache_key = _impedance_cache_key(
-        geometry_hash, nets=nets, default_er=default_er, se_target_ohm=se_target_ohm,
-        dp_target_ohm=dp_target_ohm, dp_override_protocol=dp_override_protocol,
-        tolerance_pct=tolerance_pct, max_skew_ps=max_skew_ps,
-        include_soldermask=include_soldermask, detect_cpwg=detect_cpwg, top_n=top_n,
+        geometry_hash,
+        nets=nets,
+        default_er=default_er,
+        se_target_ohm=se_target_ohm,
+        dp_target_ohm=dp_target_ohm,
+        dp_override_protocol=dp_override_protocol,
+        tolerance_pct=tolerance_pct,
+        max_skew_ps=max_skew_ps,
+        include_soldermask=include_soldermask,
+        detect_cpwg=detect_cpwg,
+        top_n=top_n,
     )
     if impedance_cache is not None and not force_refresh:
         cached = impedance_cache.get(cache_key)

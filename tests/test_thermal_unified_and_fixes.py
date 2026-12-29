@@ -84,9 +84,7 @@ def test_cut_cell_secondary_island_has_vertical_and_surface_cooling() -> None:
     )
     xs = np.array([0.5, 1.5], dtype=np.float64)
     ys = np.array([1.0], dtype=np.float64)
-    fill = compute_board_thermal_copper_fill(
-        board, ("TopLayer", "BottomLayer"), xs, ys, 1.0, 2.0
-    )
+    fill = compute_board_thermal_copper_fill(board, ("TopLayer", "BottomLayer"), xs, ys, 1.0, 2.0)
     hs = HeatSourceSpec(
         name="U_ISL",
         layer="TopLayer",
@@ -480,7 +478,9 @@ def test_shared_thermal_env_roundtrip_and_4layer_all_layers(tmp_path: Path) -> N
             emissivity=0.88,
             edge_cooling=True,
         ),
-        rails=[PowerRailIntent("VDD", 3.3, 1.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)],
+        rails=[
+            PowerRailIntent("VDD", 3.3, 1.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)
+        ],
         devices=[
             DevicePowerIntent(
                 "U1",
@@ -505,18 +505,19 @@ def test_shared_thermal_env_roundtrip_and_4layer_all_layers(tmp_path: Path) -> N
         rails=intent_forced.rails,
         devices=intent_forced.devices,
     )
-    et_still = solve_coupled_electro_thermal_from_board(board, "VDD", intent=intent_still, dx_mm=1.0)
+    et_still = solve_coupled_electro_thermal_from_board(
+        board, "VDD", intent=intent_still, dx_mm=1.0
+    )
     et_forced = solve_coupled_electro_thermal_from_board(board, "VDD", intent=reloaded, dx_mm=1.0)
     assert et_forced.peak_temp_c < et_still.peak_temp_c - 5.0
 
     # Thermal workbench: all_layers=False -> 2 outer layers; all_layers=True -> all 4 copper layers
     def disc_fn(pitch):
         return BoardDiscretization(board, pitch, max_grid_cells=200_000)
+
     dev_req = [{"refdes": "U1", "package_family": "QFN-4x4-EP", "dissipation_w": 1.8}]
     outer_only = thermal_trial(board, {"dx_mm": 1.0, "devices": dev_req}, disc_fn)
-    all_four = thermal_trial(
-        board, {"dx_mm": 1.0, "all_layers": True, "devices": dev_req}, disc_fn
-    )
+    all_four = thermal_trial(board, {"dx_mm": 1.0, "all_layers": True, "devices": dev_req}, disc_fn)
     assert len(outer_only["fields"]) == 2
     assert [f["layer"] for f in all_four["fields"]] == [
         "TopLayer",
@@ -604,7 +605,9 @@ def test_cache_key_invalidation_and_phy_device_tj_finding() -> None:
         components=[Component("U1", "c_u1", "TopLayer", 14.0, 8.0, footprint="SOT-23-5")],
     )
     hot_intent = PowerIntent(
-        rails=[PowerRailIntent("VDD", 3.3, 0.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)],
+        rails=[
+            PowerRailIntent("VDD", 3.3, 0.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)
+        ],
         devices=[
             DevicePowerIntent(
                 "U1",
@@ -659,8 +662,12 @@ def test_mcp_power_thermal_catalog_and_solve() -> None:
             "airflow": 2.0,
             "devices": [
                 {
-                    "refdes": "LDO1", "package_family": "SOT-23-5", "dissipation_w": 0.4,
-                    "theta_jb_c_per_w": 42, "theta_jc_c_per_w": 70, "tj_max_c": 125,
+                    "refdes": "LDO1",
+                    "package_family": "SOT-23-5",
+                    "dissipation_w": 0.4,
+                    "theta_jb_c_per_w": 42,
+                    "theta_jc_c_per_w": 70,
+                    "tj_max_c": 125,
                 }
             ],
         },
@@ -797,8 +804,12 @@ def test_review_fix_device_overrides_v3_v6_and_inner_transient() -> None:
 
     # 1. device_thermal_overrides dissipation_w & pad_heat_only win over device_powers_w fallback
     base_intent = PowerIntent(
-        rails=[PowerRailIntent("VDD", 3.3, 0.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)],
-        devices=[DevicePowerIntent("U1", dissipation_w=1.5, package_family="QFN-4x4-EP", confirmed=True)],
+        rails=[
+            PowerRailIntent("VDD", 3.3, 0.5, source_refs=["J1"], load_refs=["U1"], confirmed=True)
+        ],
+        devices=[
+            DevicePowerIntent("U1", dissipation_w=1.5, package_family="QFN-4x4-EP", confirmed=True)
+        ],
     )
     bundle = run_board_analysis(
         board,

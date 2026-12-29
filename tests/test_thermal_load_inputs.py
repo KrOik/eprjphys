@@ -42,15 +42,25 @@ def _board(attrs=None):
     }
     components, pads = [], []
     for x, (ref, (value, fp, pins)) in enumerate(parts.items()):
-        components.append(Component(
-            ref, ref, "Top", x, 1, value=value, footprint_name=fp,
-            attributes=device_attributes((attrs or {}).get(ref, {})),
-        ))
+        components.append(
+            Component(
+                ref,
+                ref,
+                "Top",
+                x,
+                1,
+                value=value,
+                footprint_name=fp,
+                attributes=device_attributes((attrs or {}).get(ref, {})),
+            )
+        )
         for y, net in enumerate(pins):
             pads.append(Pad(ref, str(y + 1), net, "Top", x, y, 0.5, 0.5))
     return BoardGeometry(
-        name="power-load-regression", stackup=[StackupLayer("Top", 0, "copper", 35e-6)],
-        components=components, pads=pads,
+        name="power-load-regression",
+        stackup=[StackupLayer("Top", 0, "copper", 35e-6)],
+        components=components,
+        pads=pads,
         nets={p.net: NetInfo(p.net, is_ground=p.net == "GND") for p in pads},
     )
 
@@ -61,7 +71,9 @@ def _catalog(board, **kwargs):
 
 def _chosen(catalog):
     return {
-        ref: row["estimated_dissipation_w"] for ref, row in catalog.items() if row["auto_enable_heat"]
+        ref: row["estimated_dissipation_w"]
+        for ref, row in catalog.items()
+        if row["auto_enable_heat"]
     }
 
 
@@ -78,8 +90,12 @@ def test_same_example_on_import_with_or_without_intent_and_pinout():
     builtin = load_power_intent(path.with_name("power-intent.yaml"))
     assert builtin.get_rail("3V3").stress_current_a == 0.5
     plan = resolve_precheck(
-        builtin.get_rail("3V3"), voltage_v=3.3, current_a=None, sink_currents=None,
-        sink_weights=None, temp_c=25,
+        builtin.get_rail("3V3"),
+        voltage_v=3.3,
+        current_a=None,
+        sink_currents=None,
+        sink_weights=None,
+        temp_c=25,
     )
     assert plan.operating_current_a is None
     assert plan.excitation_a == plan.stress_current_a == 0.5
@@ -98,7 +114,10 @@ def test_same_example_on_import_with_or_without_intent_and_pinout():
     assert _chosen(_catalog(board, intent=builtin)) == pytest.approx({"U1": 0.0132, "LDO1": 0.007})
     # A different assembly must never inherit the example's teaching point,
     # and instead falls back to unconfirmed typical active priors.
-    changed = [replace(c, footprint_name="new footprint") if c.refdes == "U1" else c for c in board.components]
+    changed = [
+        replace(c, footprint_name="new footprint") if c.refdes == "U1" else c
+        for c in board.components
+    ]
     changed_rows = _catalog(replace(board, components=changed))
     assert _chosen(changed_rows) == pytest.approx({"U1": 0.0957, "LDO1": 0.0495}, rel=0.05)
     assert "4 mA" not in (changed_rows["U1"]["power_basis"] or "")
@@ -112,16 +131,26 @@ def test_no_stress_rating_topology_or_legacy_guesses_become_heat():
         "load_provenance": {"U1.3V3": {"current_a": {"source": "board_attribute", "value": 0.5}}},
         "device_dissipation_w": {"U139": 2, "Q1": 5, "FB1": 0.5, "U2": 0.85},
         "device_power_basis": {
-            "U139": "converter_est_loss: 12%", "Q1": "load_power: 5V*1A",
-            "FB1": "converter_est_loss: 12%", "U2": "ldo_est_loss: 0.5A",
+            "U139": "converter_est_loss: 12%",
+            "Q1": "load_power: 5V*1A",
+            "FB1": "converter_est_loss: 12%",
+            "U2": "ldo_est_loss: 0.5A",
         },
     }
     intent = PowerIntent(
-        rails=[PowerRailIntent(
-            "3V3", 3.3, max_current_a=0.5, supply_limit_a=3, suggested_current_a=0.2,
-            sink_currents={"U1": 1}, load_limits_a={"U1": 2}, source_refs=["U2"],
-            field_provenance={"max_current_a": {"purpose": "copper_stress", "value": 0.5}},
-        )],
+        rails=[
+            PowerRailIntent(
+                "3V3",
+                3.3,
+                max_current_a=0.5,
+                supply_limit_a=3,
+                suggested_current_a=0.2,
+                sink_currents={"U1": 1},
+                load_limits_a={"U1": 2},
+                source_refs=["U2"],
+                field_provenance={"max_current_a": {"purpose": "copper_stress", "value": 0.5}},
+            )
+        ],
         loads=[LoadGroupIntent("U1", "3V3", 0.5)],
         devices=[DevicePowerIntent("U2", dissipation_w=0.85, power_source="power_tree_derived")],
         analysis={"inference": legacy},
@@ -153,10 +182,17 @@ def test_selected_power_including_zero_overrides_load_and_retains_provenance():
         loads=[LoadGroupIntent("U1", "3V3", 0.5)],
         devices=[
             DevicePowerIntent("U1", 0, confirmed=True),
-            DevicePowerIntent("U139", 2.5, confirmed=True, power_source="circuit_derived",
-                              power_basis="actual load"),
+            DevicePowerIntent(
+                "U139",
+                2.5,
+                confirmed=True,
+                power_source="circuit_derived",
+                power_basis="actual load",
+            ),
             DevicePowerIntent("Q1", 0.4),  # hand-written intent
-            DevicePowerIntent("Q3", 1, estimated_dissipation_w=1, power_source="power_tree_derived"),
+            DevicePowerIntent(
+                "Q3", 1, estimated_dissipation_w=1, power_source="power_tree_derived"
+            ),
         ],
     )
     rows = _catalog(board, intent=intent)
@@ -170,20 +206,34 @@ def test_selected_power_including_zero_overrides_load_and_retains_provenance():
 
 def test_legacy_bulk_confirmed_estimates_and_source_only_in_field_provenance():
     board = _board()
-    intent = PowerIntent(devices=[
-        DevicePowerIntent(
-            "U2", 0.85, estimated_dissipation_w=0.85, power_source="power_tree_derived", confirmed=True,
-        ),
-        DevicePowerIntent(
-            "U139", 0.2975, field_provenance={"dissipation_w": {"source": "power_tree_derived"}},
-        ),
-        DevicePowerIntent(
-            "Q1", 0.001, field_provenance={"estimated_dissipation_w": {"source": "heuristic_default"}},
-        ),
-        DevicePowerIntent(
-            "Q3", 0.001, estimated_dissipation_w=0.001, power_source="measured", confirmed=True,
-        ),
-    ])
+    intent = PowerIntent(
+        devices=[
+            DevicePowerIntent(
+                "U2",
+                0.85,
+                estimated_dissipation_w=0.85,
+                power_source="power_tree_derived",
+                confirmed=True,
+            ),
+            DevicePowerIntent(
+                "U139",
+                0.2975,
+                field_provenance={"dissipation_w": {"source": "power_tree_derived"}},
+            ),
+            DevicePowerIntent(
+                "Q1",
+                0.001,
+                field_provenance={"estimated_dissipation_w": {"source": "heuristic_default"}},
+            ),
+            DevicePowerIntent(
+                "Q3",
+                0.001,
+                estimated_dissipation_w=0.001,
+                power_source="measured",
+                confirmed=True,
+            ),
+        ]
+    )
     assert intent.device_powers_dict() == _chosen(_catalog(board, intent=intent)) == {"Q3": 0.001}
     # The panel explicitly adopts a suggestion by preserving source and basis,
     # and removing its preview value. Editing the preview is a manual override.
@@ -209,20 +259,28 @@ def test_reopening_unconfirmed_draft_does_not_convert_estimates_to_real_loads(tm
 
 
 def test_current_converts_to_self_heat_only():
-    board = _board({
-        "U1": {"Operating Current A": "10 mA"},
-        "U139": {"Actual Current A": "100 mA max"},
-        "Q1": {"Rds(on)": "20mΩ", "实际工作电流": "2 A"},
-        "FB1": {"DCR": "100mΩ", "Actual Current": "0.1 A"},
-    })
+    board = _board(
+        {
+            "U1": {"Operating Current A": "10 mA"},
+            "U139": {"Actual Current A": "100 mA max"},
+            "Q1": {"Rds(on)": "20mΩ", "实际工作电流": "2 A"},
+            "FB1": {"DCR": "100mΩ", "Actual Current": "0.1 A"},
+        }
+    )
     assert _chosen(_catalog(board)) == pytest.approx({"U1": 0.033, "Q1": 0.08, "FB1": 0.001})
     assert _power(board, "U1", operating_current_a=0.01) == pytest.approx(0.033)
     assert _power(board, "U139", operating_current_a=1, operating_voltage_v=1.8) == 1.8
     assert _power(board, "U139", dissipation_w=5) == 5
     assert _power(board, "U2", output_current_a=0.1) == pytest.approx(1.7 * 0.1 + 5 * 0.005)
     assert _power(board, "U2", operating_current_a=0) == pytest.approx(5 * 0.005)
-    assert _power(board, "Q3", operating_current_a=2, resistance_ohm=0.025,
-                  operating_voltage_v=5, dissipation_w=0.1) == pytest.approx(0.1)
+    assert _power(
+        board,
+        "Q3",
+        operating_current_a=2,
+        resistance_ohm=0.025,
+        operating_voltage_v=5,
+        dissipation_w=0.1,
+    ) == pytest.approx(0.1)
     with pytest.raises(ValueError, match="不一致"):
         _power(board, "Q3", operating_current_a=2, resistance_ohm=0.025, dissipation_w=10)
     with pytest.raises(ValueError, match="工作电压"):
@@ -272,14 +330,25 @@ def test_ldo_requires_output_current_and_uses_declared_quiescent_current():
 def test_typed_power_chain_conserves_input_across_link_ldo_and_terminal_load():
     tree = SimpleNamespace(
         models={},
-        series_links=[dict(refdes="FB1", input_net="5V", output_net="RAW",
-                           resistance_ohm=0.2, diode=None)],
-        regulators=[dict(refdes="U2", input_net="RAW", output_net="3V3", voltage_v=3.3,
-                         kind="ldo", quiescent_current_a=0.005)],
+        series_links=[
+            dict(refdes="FB1", input_net="5V", output_net="RAW", resistance_ohm=0.2, diode=None)
+        ],
+        regulators=[
+            dict(
+                refdes="U2",
+                input_net="RAW",
+                output_net="3V3",
+                voltage_v=3.3,
+                kind="ldo",
+                quiescent_current_a=0.005,
+            )
+        ],
         loads=[dict(refdes="U1", net="3V3", current_a=0.1)],
     )
     heat, basis = _compute_device_dissipations(
-        tree, ["5V", "RAW", "3V3"], {"5V": 5, "RAW": 5, "3V3": 3.3},
+        tree,
+        ["5V", "RAW", "3V3"],
+        {"5V": 5, "RAW": 5, "3V3": 3.3},
         {"RAW": {"U2": 0.105}, "3V3": {"U1": 0.1}},
     )
     assert heat["U1"] == pytest.approx(0.33)
@@ -295,11 +364,18 @@ def test_efficiency_budget_is_spent_once_including_coil_and_duplicate_sink_roles
     tree = SimpleNamespace(
         models={},
         series_links=[dict(refdes="L1", input_net="SW", output_net="3V3", resistance_ohm=dcr)],
-        regulators=[dict(
-            refdes="U2", input_net="12V", output_net="3V3", voltage_v=3.3, kind="switcher",
-            efficiency_pct=90.0, quiescent_current_a=0.003,
-            phases=[dict(refdes="L1", resistance_ohm=dcr)],
-        )],
+        regulators=[
+            dict(
+                refdes="U2",
+                input_net="12V",
+                output_net="3V3",
+                voltage_v=3.3,
+                kind="switcher",
+                efficiency_pct=90.0,
+                quiescent_current_a=0.003,
+                phases=[dict(refdes="L1", resistance_ohm=dcr)],
+            )
+        ],
         loads=[
             dict(refdes="U1", net="3V3", current_a=2.0),
             dict(refdes="U2", net="12V", current_a=0.614),
@@ -307,7 +383,9 @@ def test_efficiency_budget_is_spent_once_including_coil_and_duplicate_sink_roles
         ],
     )
     heat, basis = _compute_device_dissipations(
-        tree, ["12V", "SW", "3V3"], {"12V": 12, "SW": 3.3, "3V3": 3.3},
+        tree,
+        ["12V", "SW", "3V3"],
+        {"12V": 12, "SW": 3.3, "3V3": 3.3},
         {"3V3": {"U1": 2}},
     )
     assert sum(heat.values()) == pytest.approx(3.3 * 2 / 0.9 + 12 * 0.003)

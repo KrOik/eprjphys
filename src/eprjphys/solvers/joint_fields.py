@@ -215,7 +215,12 @@ class JointFields:
             frequencies = _sample_ac(ac, self.targets)
             ac_gnd_cfg = {k: v for k, v in ac.items() if k != "band_hz"}
             cfg = parse_gnd_scan_config(
-                {**ac_gnd_cfg, "gnd_net": self.ground, "dx_mm": self.dx, "ambient_temp_c": self.temp}
+                {
+                    **ac_gnd_cfg,
+                    "gnd_net": self.ground,
+                    "dx_mm": self.dx,
+                    "ambient_temp_c": self.temp,
+                }
             )
             cfg.dx_mm = self.dx
             cfg.decaps = list(self.caps.values())
@@ -230,10 +235,10 @@ class JointFields:
     def _edited_traces(self, widths, edits):
         replacements = {old: new for old, new in edits if old is not None}
         tracks = [
-            replace(t, width_mm=widths[t]) if t in widths else replacements.get(t,t)
+            replace(t, width_mm=widths[t]) if t in widths else replacements.get(t, t)
             for t in self.board.traces
         ]
-        tracks.extend(new for old,new in edits if old is None)
+        tracks.extend(new for old, new in edits if old is None)
         return tracks
 
     def _changed_caps(self, vias, parts, widths, edits, polygons=()):
@@ -284,11 +289,8 @@ class JointFields:
                 delta, area, pc, gc, details = cached[ref]
                 site = self.caps[ref]
                 cap = changed.get(ref, site)
-                if (
-                    (pc, gc) != (site.power_contact, site.ground_contact)
-                    or not math.isclose(
-                        delta, site.mounting_esl_h, rel_tol=1e-12, abs_tol=1e-18
-                    )
+                if (pc, gc) != (site.power_contact, site.ground_contact) or not math.isclose(
+                    delta, site.mounting_esl_h, rel_tol=1e-12, abs_tol=1e-18
                 ):
                     changed[ref] = replace(
                         cap,

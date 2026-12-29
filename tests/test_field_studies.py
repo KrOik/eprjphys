@@ -548,22 +548,23 @@ def test_native_return_fields_and_paired_preview_match_refactored_solution():
     # 1 A injected on Bot, 0 V reference on Top. Both segments are oriented Top -> Bot.
     np.testing.assert_allclose(before, [-1, 0], atol=1e-6)
     assert -1 < after[1].real < 0 and sum(after) == pytest.approx(-1, abs=1e-6)
-    updated = replace(
-        board, vias=board.vias + [Via("GND", 9.5, 4.0, 0.3, 0.6, "Top", "Bot")]
-    )
+    updated = replace(board, vias=board.vias + [Via("GND", 9.5, 4.0, 0.3, 0.6, "Top", "Bot")])
     rebuilt = solve_gnd_return_noise_scan(
         updated, replace(cfg, decaps=[replace(cfg.decaps[0], capacitance_f=22e-9)])
     )
     for i in (0, -1):
         for layer in ("Top", "Bot"):
             np.testing.assert_allclose(
-                unpack(pair["before"][i], layer), unpack(fs["frames"][i], layer),
-                rtol=2e-5, atol=2e-6,
+                unpack(pair["before"][i], layer),
+                unpack(fs["frames"][i], layer),
+                rtol=2e-5,
+                atol=2e-6,
             )
             np.testing.assert_allclose(
                 unpack(pair["after"][i], layer),
                 unpack(rebuilt.field_snapshots["frames"][i], layer),
-                rtol=2e-5, atol=2e-6,
+                rtol=2e-5,
+                atol=2e-6,
             )
 
 

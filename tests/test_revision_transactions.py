@@ -117,16 +117,22 @@ def test_incomplete_quick_signoff_does_not_revert_a_passing_commit(project, monk
     changed = board.read_bytes()
     monkeypatch.setattr(transactions, "read_gate", lambda *args: {})
     monkeypatch.setattr(
-        transactions, "run_ci_pipeline",
+        transactions,
+        "run_ci_pipeline",
         lambda *args, **kwargs: dict(
-            report_id="incomplete", status="pass", exit_code=0,
+            report_id="incomplete",
+            status="pass",
+            exit_code=0,
             source_integrity_verified=True,
             signoff=dict(level="fail", required_skipped=["S6:netcheck"], blocking_count=0),
         ),
     )
     result = rpc(
-        "workbench_transaction", expected_head=parent["commit_id"], board_path=str(board),
-        message="edit PCB", target="pr-fast",
+        "workbench_transaction",
+        expected_head=parent["commit_id"],
+        board_path=str(board),
+        message="edit PCB",
+        target="pr-fast",
     )
     assert result["ok"] and not result["passed"]
     assert result["rollback"]["skipped"] == "signoff_incomplete"
@@ -476,4 +482,3 @@ def test_guard_upload_accepts_canonical_equivalent_post_restore(tmp_path, monkey
     assert guard_upload(repo, board, repacked.read_bytes(), bridge._canonical_upload_digest) is True
     with pytest.raises(ValueError, match="EDITOR_SYNC_PENDING"):
         guard_upload(repo, board, edited.read_bytes(), bridge._canonical_upload_digest)
-

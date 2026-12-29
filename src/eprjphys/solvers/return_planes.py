@@ -52,9 +52,7 @@ def is_power(board: BoardGeometry, net: str) -> bool:
         or _NON_DC_PLANE_RE.search(net)
     ):
         return False
-    return bool(
-        (net in board.nets and board.nets[net].is_power) or is_power_net_name(net)
-    )
+    return bool((net in board.nets and board.nets[net].is_power) or is_power_net_name(net))
 
 
 @dataclass(slots=True)
@@ -333,8 +331,10 @@ class SheetCoupling:
             else:
                 w_l = np.maximum(inductive_geom[edges], 1e-12)
                 wl_inv_sqrt = 1.0 / np.sqrt(w_l)
-                z_s = 1j * omega * (
-                    wl_inv_sqrt[:, :, None] * inductance[None, :, :] * wl_inv_sqrt[:, None, :]
+                z_s = (
+                    1j
+                    * omega
+                    * (wl_inv_sqrt[:, :, None] * inductance[None, :, :] * wl_inv_sqrt[:, None, :])
                 )
                 idx = np.arange(len(inductance))
                 z_s[:, idx, idx] += internal[layer[edges]] / np.maximum(widths, 1e-12)

@@ -536,9 +536,7 @@ def screen_board(
             seen_matched = set()
             missing_nets = []
 
-            def _record_match(
-                ep_net, ep_left, ep_right, _seen=seen_matched, _out=matched
-            ):
+            def _record_match(ep_net, ep_left, ep_right, _seen=seen_matched, _out=matched):
                 key = (ep_net, ep_left, ep_right)
                 if key not in _seen:
                     _seen.add(key)
@@ -576,8 +574,7 @@ def screen_board(
 
             if stage.switch and stage.coil:
                 coil_sw_terms = {
-                    _terminal(p)
-                    for p in _unique_terminal_reps(contacts[stage.coil, stage.switch])
+                    _terminal(p) for p in _unique_terminal_reps(contacts[stage.coil, stage.switch])
                 }
                 sw_peers = [
                     peer

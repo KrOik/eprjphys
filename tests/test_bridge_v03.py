@@ -330,7 +330,9 @@ def test_impedance_endpoint_alias_caching_and_validation() -> None:
         assert st_404 == 404
 
 
-def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(enable_trace_widening) -> None:
+def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(
+    enable_trace_widening,
+) -> None:
     assert CACHE_SCHEMA_VERSION.endswith(":bridge_v12")
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
@@ -420,7 +422,9 @@ def test_analyze_embeds_impedance_parse_warnings_and_widen_trace_coords(enable_t
         assert ana_skip["parse_warnings"] == insp["parse_warnings"]
 
 
-def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board(enable_trace_widening) -> None:
+def test_what_if_widen_trace_reduces_ir_drop_without_mutating_cached_board(
+    enable_trace_widening,
+) -> None:
     server = BridgeServer("127.0.0.1", 0, quiet=True)
     with _serve(server) as (_, base_url):
         st, _, body = _http(

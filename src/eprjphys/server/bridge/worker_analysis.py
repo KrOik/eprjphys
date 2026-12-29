@@ -309,9 +309,7 @@ def _analyze_cached_board_via_worker(
             via_kw["warning_utilization"] = float(rule_ov["via_warn_util_pct"]) / 100.0
         if rule_ov.get("via_error_util_pct") is not None:
             via_kw["overload_utilization"] = float(rule_ov["via_error_util_pct"]) / 100.0
-        v_rep_obj = check_via_currents(
-            v_objs, ambient_temp_c=ambient_temp_c, top_n=top_n, **via_kw
-        )
+        v_rep_obj = check_via_currents(v_objs, ambient_temp_c=ambient_temp_c, top_n=top_n, **via_kw)
         return (
             None,
             d_ir,
@@ -438,9 +436,7 @@ def _analyze_cached_board_via_worker(
                 "convection_orientation": mats.convection_orientation,
                 "airflow_m_per_s": mats.airflow_m_per_s,
                 "airflow_side": mats.airflow_side,
-                "forced_h_conv_top_override_w_per_m2k": (
-                    mats.forced_h_conv_top_override_w_per_m2k
-                ),
+                "forced_h_conv_top_override_w_per_m2k": (mats.forced_h_conv_top_override_w_per_m2k),
                 "forced_h_conv_bottom_override_w_per_m2k": (
                     mats.forced_h_conv_bottom_override_w_per_m2k
                 ),
@@ -473,9 +469,7 @@ def _analyze_cached_board_via_worker(
         or force_refresh_worker
         or return_path_cache.get(rp_cache_key) is None
     )
-    needed_actions = (
-        1 + int(precomputed_safe_current is None) + int(rp_needs_worker)
-    )
+    needed_actions = 1 + int(precomputed_safe_current is None) + int(rp_needs_worker)
     can_parallelize_actions = parallel_slots >= 2 and needed_actions >= 2
 
     rp_screened_escapes = 0
@@ -507,9 +501,7 @@ def _analyze_cached_board_via_worker(
                     warning_vias_count,
                     peak_temp_c,
                 ) = fut_primary.result()
-                safe_current = (
-                    fut_env.result() if fut_env is not None else precomputed_safe_current
-                )
+                safe_current = fut_env.result() if fut_env is not None else precomputed_safe_current
                 if fut_rp is not None:
                     _, rp_screened_escapes, rp_crossings_objs = fut_rp.result()
             except BaseException:
@@ -702,9 +694,7 @@ def _analyze_cached_board_via_worker(
         else False
     )
     coupled_converged = (
-        bool(coupled_dict.get("converged", False))
-        if coupled and coupled_dict is not None
-        else None
+        bool(coupled_dict.get("converged", False)) if coupled and coupled_dict is not None else None
     )
     if thermal_dict is not None:
         from eprjphys.report.rule_catalog import (
@@ -856,11 +846,7 @@ def _analyze_cached_board_via_worker(
                 if dr.get("junction_temp_c") is not None
                 else dr["board_temp_c"]
             )
-            t_lim = (
-                float(dr["tj_max_c"])
-                if dr.get("tj_max_c") is not None
-                else float(TEMP_ERROR_C)
-            )
+            t_lim = float(dr["tj_max_c"]) if dr.get("tj_max_c") is not None else float(TEMP_ERROR_C)
             t_board = float(dr["board_temp_c"])
             p_w = float(dr["power_w"])
             temp_label = "结温" if dr.get("junction_temp_c") is not None else "表面温度"
@@ -922,9 +908,7 @@ def _analyze_cached_board_via_worker(
         _append_manual_layout_findings(findings, layout)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    heatmaps = _build_heatmaps_payload_from_dicts(
-        ir_dict, thermal_dict, coupled_requested=coupled
-    )
+    heatmaps = _build_heatmaps_payload_from_dicts(ir_dict, thermal_dict, coupled_requested=coupled)
     actual_dx_mm = _q0(float(ir_dict.get("dx_mm") or dx_mm), 4)
     auto_coarsened = actual_dx_mm > (dx_mm * 1.01)
     split_crossings_total = len(rp_rows)
@@ -973,9 +957,7 @@ def _analyze_cached_board_via_worker(
         "max_drop_mv": round(max_drop_mv, 3),
         "voltage_drop_pct": overall["voltage_drop_pct"],
         "min_voltage_v": round(min_voltage_v, 5),
-        "peak_j_a_per_mm2": round(
-            float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0), 3
-        ),
+        "peak_j_a_per_mm2": round(float(ir_dict.get("peak_current_density_a_per_mm2") or 0.0), 3),
         "peak_temp_c": peak_temp_c,
         "max_junction_temp_c": max_junction_temp_c,
         "over_temp_devices": over_temp_devices,

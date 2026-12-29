@@ -99,8 +99,8 @@ def _q_pt(pt: Sequence[Any]) -> list[float]:
 
 def _coordinate(value):
     if type(value) is float and value and abs(value) < 1e7:
-        scaled = value * (10 ** PREC_MM)
-        if scaled.is_integer() and scaled / (10 ** PREC_MM) == value:
+        scaled = value * (10**PREC_MM)
+        if scaled.is_integer() and scaled / (10**PREC_MM) == value:
             return value
     return _q(value)
 

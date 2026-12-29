@@ -185,17 +185,27 @@ def detect_git_revision(path: Path | str | None = None) -> dict[str, object] | N
 
 @lru_cache(maxsize=64)
 def _git_status(cwd, run, stamp, period):
-    options = dict(cwd=str(cwd), stdin=subprocess.DEVNULL,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                   capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   timeout=5.0, check=False)
+    options = dict(
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5.0,
+        check=False,
+    )
     try:
         proc = run(["git", "status", "--porcelain=v2", "--branch"], **options)
         if proc.returncode:
             return None
         lines = proc.stdout.splitlines()
-        fields = dict(line[2:].split(" ", 1) for line in lines
-                      if line.startswith("# branch.") and " " in line[2:])
+        fields = dict(
+            line[2:].split(" ", 1)
+            for line in lines
+            if line.startswith("# branch.") and " " in line[2:]
+        )
         if "branch.oid" in fields:
             short_commit = fields["branch.oid"][:7].lower()
             branch = fields.get("branch.head", "HEAD")
@@ -376,8 +386,13 @@ def get_abi_fingerprint(
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     compiled_module = sys.modules.get("eprjphys.server._compiled_build_info")
     calculate = _abi if repo_root is None else _abi.__wrapped__
-    return calculate(tool_catalog_hash, resolved_root, _load_compiled_build_constants,
-                     _compute_source_tree_digest, compiled_module)
+    return calculate(
+        tool_catalog_hash,
+        resolved_root,
+        _load_compiled_build_constants,
+        _compute_source_tree_digest,
+        compiled_module,
+    )
 
 
 @lru_cache(maxsize=32)

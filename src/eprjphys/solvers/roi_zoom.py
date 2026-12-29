@@ -864,21 +864,37 @@ def solve_roi_refined_ir(
             dx_coarse_mm, dy_coarse_mm = coarse_result.dx_mm, coarse_result.dy_mm
             bounds = _grid_bounds(coarse_result)
         model = CachedDCIRModel.from_board(
-            board, net, sources, sinks, source_refs=source_refs, sink_refs=sink_refs,
-            v_source=v_source, total_current_a=total_current_a,
-            sink_currents=sink_currents, sink_weights=sink_weights,
-            dx_mm=dx_coarse_mm, dy_mm=dy_coarse_mm, bounds_mm=bounds,
+            board,
+            net,
+            sources,
+            sinks,
+            source_refs=source_refs,
+            sink_refs=sink_refs,
+            v_source=v_source,
+            total_current_a=total_current_a,
+            sink_currents=sink_currents,
+            sink_weights=sink_weights,
+            dx_mm=dx_coarse_mm,
+            dy_mm=dy_coarse_mm,
+            bounds_mm=bounds,
             subtract_foreign_via_antipads=subtract_foreign_via_antipads,
             antipad_clearance_mm=antipad_clearance_mm,
             default_board_thickness_mm=default_board_thickness_mm,
-            top_n_hotspots=top_n_hotspots, max_grid_cells=max_grid_cells,
-            auto_coarsen=auto_coarsen, solver=solver,
+            top_n_hotspots=top_n_hotspots,
+            max_grid_cells=max_grid_cells,
+            auto_coarsen=auto_coarsen,
+            solver=solver,
             ignore_disconnected_sinks=ignore_disconnected_sinks,
         )
-        halo = max(0, math.ceil((roi_half_size_mm or 0.)/min(model.dx_mm, model.dy_mm)-0.5))
+        halo = max(0, math.ceil((roi_half_size_mm or 0.0) / min(model.dx_mm, model.dy_mm) - 0.5))
         cfg = CoupledRoiConfig.from_spacing(
-            model.dx_mm, model.dy_mm, dx_fine_mm, dy_fine_mm, max_rois=max_rois,
-            rois=None if rois is None else tuple(rois), halo_cells=halo,
+            model.dx_mm,
+            model.dy_mm,
+            dx_fine_mm,
+            dy_fine_mm,
+            max_rois=max_rois,
+            rois=None if rois is None else tuple(rois),
+            halo_cells=halo,
         )
         return model.solve_with_temperature(
             temp_c, coupled_roi=cfg, contact_calibration=contact_calibration
@@ -967,9 +983,12 @@ def solve_roi_refined_ir(
     # Independent window corrections are not series drops: take the envelope
     # of retained coarse and replaced fine potentials in that common reference.
     polarity = -1.0 if coarse_result.reference_voltage_v < 0 else 1.0
+
     def max_drop_mv(values):
         valid = values[np.isfinite(values)]
-        return float(np.max(polarity * (coarse_result.reference_voltage_v - valid), initial=0.) * 1e3)
+        return float(
+            np.max(polarity * (coarse_result.reference_voltage_v - valid), initial=0.0) * 1e3
+        )
 
     # Combine fine ROI peak J with coarse cells outside all ROIs.
     outside_mask = coarse_result.active_mask.copy()
@@ -980,10 +999,14 @@ def solve_roi_refined_ir(
         in_y = (ys_c >= r.roi_box.ymin_mm) & (ys_c <= r.roi_box.ymax_mm)
         outside_mask[:, np.ix_(in_y, in_x)[0], np.ix_(in_y, in_x)[1]] = False
 
-    refined_max_drop_mv = max(
-        [max_drop_mv(coarse_result.voltage_v[outside_mask])]
-        + [max_drop_mv(r.fine_result.voltage_v[r.fine_result.active_mask]) for r in sub_results]
-    ) if sub_results else coarse_max_drop_mv
+    refined_max_drop_mv = (
+        max(
+            [max_drop_mv(coarse_result.voltage_v[outside_mask])]
+            + [max_drop_mv(r.fine_result.voltage_v[r.fine_result.active_mask]) for r in sub_results]
+        )
+        if sub_results
+        else coarse_max_drop_mv
+    )
     total_dv_corr_mv = refined_max_drop_mv - coarse_max_drop_mv
     coarse_out_j = (
         float(np.nanmax(coarse_result.current_density_a_per_mm2[outside_mask]))
