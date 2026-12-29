@@ -9,7 +9,6 @@ from typing import Any
 from pydantic import Field
 
 from eprjphys.mcp.schemas.common import (
-    BoardSourceMixin,
     IndexedBoardSourceMixin,
     McpOutputModel,
     ResultDetailMixin,
@@ -25,7 +24,7 @@ from .design_inputs import (
 from .gate_inputs import GateIntent, HostDrc, LayoutLimits, RuleOverrides
 
 
-class GateVerdictRequest(BoardSourceMixin):
+class GateVerdictRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_ci_run`."""
 
     board_source_alternatives = ("manifest_path",)
@@ -177,7 +176,7 @@ class GateDfmResponse(McpOutputModel):
     verdict: str | None = None
 
 
-class GateCollisionRequest(BoardSourceMixin):
+class GateCollisionRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_ci_collision`."""
 
     board_source_alternatives = ("obj_path", "obj_zip_base64")
@@ -207,7 +206,7 @@ class GateCollisionResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class GateAssertionsRequest(BoardSourceMixin):
+class GateAssertionsRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_ci_assertions`."""
 
     board_source_alternatives = None
@@ -239,7 +238,7 @@ class GateAssertionsResponse(McpOutputModel):
     board_ref: str | None = None
 
 
-class GateElectricalRequest(BoardSourceMixin):
+class GateElectricalRequest(IndexedBoardSourceMixin):
     """Input schema for `eprjphys_ci_electrical`."""
 
     design_path: str | None = Field(
