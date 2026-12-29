@@ -356,12 +356,136 @@ def _maybe_cache_board_metadata(runtime: McpRuntimeContext, payload: Mapping[str
             )
 
 
+_FALLBACK_WRITE_RECEIPT_TOOLS: frozenset[str] = frozenset(
+    {
+        "eprjphys_workbench_transaction",
+    }
+)
+_FALLBACK_WRITE_RECEIPT_PREFIXES: tuple[str, ...] = (
+    "eprjphys_patch_apply_",
+    "eprjphys_workbench_apply_",
+)
+_COMPACT_RECEIPT_PRIORITY: tuple[str, ...] = (
+    "apply_status",
+    "status",
+    "applied",
+    "committed",
+    "ok",
+    "passed",
+    "created",
+    "updated",
+    "deleted",
+    "reused",
+    "dry_run",
+    "retry_safe",
+    "execution_state",
+    "attempts",
+    "exit_code",
+    "applied_count",
+    "rolled_back_count",
+    "failed_count",
+    "patch_count",
+    "commit_id",
+    "report_id",
+    "run_id",
+    "plan_id",
+    "error_code",
+)
+
+
+def _resolve_tool_meta(
+    runtime: McpRuntimeContext | None,
+    tool_name: str,
+    meta: ToolExecutionMeta | None,
+) -> ToolExecutionMeta | None:
+    if meta is not None:
+        return meta
+    catalog = getattr(runtime, "catalog", None) if runtime is not None else None
+    if catalog is not None and hasattr(catalog, "get"):
+        reg = catalog.get(tool_name)
+        reg_meta = getattr(reg, "meta", None)
+        if isinstance(reg_meta, ToolExecutionMeta):
+            return reg_meta
+    return None
+
+
+def _is_non_read_only(meta: ToolExecutionMeta | None, tool_name: str) -> bool:
+    if meta is not None:
+        annotations = getattr(meta, "annotations", None)
+        return not bool(getattr(annotations, "read_only_hint", False))
+    return tool_name in _FALLBACK_WRITE_RECEIPT_TOOLS or tool_name.startswith(
+        _FALLBACK_WRITE_RECEIPT_PREFIXES
+    )
+
+
+def _is_non_idempotent_write(meta: ToolExecutionMeta | None, tool_name: str) -> bool:
+    if meta is not None:
+        annotations = getattr(meta, "annotations", None)
+        read_only = bool(getattr(annotations, "read_only_hint", False))
+        idempotent = bool(getattr(annotations, "idempotent_hint", False))
+        return not read_only and not idempotent
+    return tool_name.startswith("eprjphys_patch_apply_")
+
+
+def _shrink_write_receipt_to_budget(
+    compact_envelope: dict[str, Any],
+    receipt: Mapping[str, Any],
+    payload_dict: Mapping[str, Any],
+    max_inline_chars: int,
+) -> str:
+    compact_envelope.pop("board_ref", None)
+    tx = receipt.get("transaction") if isinstance(receipt.get("transaction"), Mapping) else None
+
+    candidate: dict[str, Any] = {}
+    for key in _COMPACT_RECEIPT_PRIORITY:
+        if key not in receipt:
+            continue
+        trial = {**candidate, key: receipt[key]}
+        compact_envelope["summary"] = trial
+        trial_json = ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+            exclude_unset=True
+        )
+        if len(trial_json) <= max_inline_chars:
+            candidate = trial
+
+    if tx and "status" in tx:
+        trial = {**candidate, "transaction": {"status": tx["status"]}}
+        compact_envelope["summary"] = trial
+        trial_json = ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+            exclude_unset=True
+        )
+        if len(trial_json) <= max_inline_chars:
+            candidate = trial
+
+    if candidate:
+        compact_envelope["summary"] = candidate
+        return ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+            exclude_unset=True
+        )
+
+    status = (
+        receipt.get("apply_status")
+        or receipt.get("status")
+        or (tx.get("status") if tx else None)
+    )
+    if isinstance(status, str) and status.strip():
+        compact_envelope["summary"] = {"status": status.strip()[:32]}
+    elif "applied" in receipt:
+        compact_envelope["summary"] = {"applied": bool(receipt["applied"])}
+    else:
+        compact_envelope["summary"] = {"ok": bool(payload_dict.get("ok", True))}
+    return ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
+        exclude_unset=True
+    )
+
+
 def apply_payload_budget_guardrail(
     runtime: McpRuntimeContext,
     tool_name: str,
     raw_result: Any,
     *,
     response_detail: str = "compact",
+    meta: ToolExecutionMeta | None = None,
 ) -> tuple[types.CallToolResult, str | None]:
     """Layer 5: enforce `runtime.max_inline_chars` (default 24,000 chars) and spill to artifacts."""
     images = []
@@ -411,11 +535,12 @@ def apply_payload_budget_guardrail(
     if original is not payload_dict:
         serialized = json.dumps(original, ensure_ascii=False, separators=(",", ":"), default=str)
     preview = _extract_compact_preview(payload_dict)
-    receipt = {}
-    if tool_name.startswith("eprjphys_patch_apply_"):
-        from eprjphys.mcp.compact_views import patch_write_receipt
+    resolved_meta = _resolve_tool_meta(runtime, tool_name, meta)
+    receipt: dict[str, Any] = {}
+    if _is_non_read_only(resolved_meta, tool_name):
+        from eprjphys.mcp.compact_views import write_outcome_receipt
 
-        receipt = patch_write_receipt(tool_name, payload_dict)
+        receipt = write_outcome_receipt(tool_name, payload_dict)
         preview.update(receipt)
     board_ref = _normalize_optional_str(payload_dict.get("board_ref"))
     if board_ref and len(board_ref) > 200:
@@ -435,6 +560,13 @@ def apply_payload_budget_guardrail(
         if tool_available
         else ""
     )
+    read_instructions = (
+        f"Check summary first. {tool_hint}read {resource_uri}/slice/<json_pointer>. "
+        f"For sequential access start at {resource_uri}/chunk/0/4096. "
+        "Follow next_offset or next_uri only as needed. Join text chunks before parsing JSON."
+    )
+    if receipt:
+        read_instructions += " Read resource_uri before any retry."
     compact_envelope: dict[str, Any] = {
         "ok": bool(payload_dict.get("ok", True)),
         "truncated": True,
@@ -447,11 +579,7 @@ def apply_payload_budget_guardrail(
         "budget_char_limit": runtime.max_inline_chars,
         "top_level_keys": [str(k) for k in list(payload_dict.keys())[:32] if len(str(k)) <= 80],
         "summary": preview,
-        "read_instructions": (
-            f"Check summary first. {tool_hint}read {resource_uri}/slice/<json_pointer>. "
-            f"For sequential access start at {resource_uri}/chunk/0/4096. "
-            "Follow next_offset or next_uri only as needed. Join text chunks before parsing JSON."
-        ),
+        "read_instructions": read_instructions,
     }
     if board_ref:
         compact_envelope["board_ref"] = board_ref
@@ -481,10 +609,11 @@ def apply_payload_budget_guardrail(
             exclude_unset=True
         )
         if receipt and len(compact_json) > runtime.max_inline_chars:
-            status = receipt.get("apply_status") or receipt.get("transaction", {}).get("status")
-            compact_envelope["summary"] = {"status": status}
-            compact_json = ArtifactSpillEnvelope.model_validate(compact_envelope).model_dump_json(
-                exclude_unset=True
+            compact_json = _shrink_write_receipt_to_budget(
+                compact_envelope,
+                receipt,
+                payload_dict,
+                runtime.max_inline_chars,
             )
     return (
         types.CallToolResult(
@@ -543,6 +672,8 @@ def map_exception_to_error_result(
     *,
     tool_name: str,
     correlation_id: str,
+    meta: ToolExecutionMeta | None = None,
+    execution_started: bool | None = None,
 ) -> tuple[types.CallToolResult, str, Literal["error", "timeout"]]:
     """Layer 6: convert domain and validation errors into `CallToolResult(isError=True)`."""
     error_code = "INTERNAL_TOOL_ERROR"
@@ -551,6 +682,9 @@ def map_exception_to_error_result(
     retry_safe = True
     details: dict[str, Any] | None = None
     metric_status: Literal["error", "timeout"] = "error"
+    is_non_idempotent_write = _is_non_idempotent_write(meta, tool_name)
+    proven_pre_dispatch = execution_started is False
+    unexpected_runtime_error = False
 
     if isinstance(exc, ServiceError):
         error_code = exc.error_code
@@ -563,6 +697,7 @@ def map_exception_to_error_result(
         details = {"handle": exc.handle, **exc.details}
         retry_safe = False
     elif isinstance(exc, PydanticValidationError):
+        proven_pre_dispatch = True
         error_code = "INVALID_ARGUMENT"
         issues: list[dict[str, Any]] = []
         field_names: list[str] = []
@@ -613,6 +748,7 @@ def map_exception_to_error_result(
                 "Narrow the query scope (smaller bounding box, fewer nets, or lower mesh density).",
             ]
         elif "QUEUE_FULL" in reason:
+            proven_pre_dispatch = True
             error_code = "QUEUE_FULL"
             message = "Local computation scheduler queue is full."
             hints = ["Await in-flight solver runs before submitting new batch requests."]
@@ -673,6 +809,7 @@ def map_exception_to_error_result(
             "Check argument values, board references (`c_*`), or pagination cursors and retry."
         ]
     else:
+        unexpected_runtime_error = True
         custom_code = getattr(exc, "error_code", None)
         if isinstance(custom_code, str) and custom_code.strip():
             error_code = custom_code.strip()
@@ -687,9 +824,47 @@ def map_exception_to_error_result(
             if details.get("reason") != "route_dispatched" or not hints:
                 hints = [hint]
             message = message.removesuffix(hint).strip()
-    if tool_name.startswith("eprjphys_patch_apply_"):
-        retry_safe = False
-        hints.append("Read back the saved PCB before attempting another write.")
+
+    execution_state: str | None = None
+    executed_flag: bool | None = None
+    if is_non_idempotent_write:
+        if proven_pre_dispatch:
+            executed_flag = False
+            if tool_name.startswith("eprjphys_patch_apply_"):
+                retry_safe = False
+                patch_hint = "Read back the saved PCB before attempting another write."
+                if patch_hint not in hints:
+                    hints.append(patch_hint)
+        else:
+            retry_safe = False
+            if (
+                metric_status == "timeout"
+                or error_code in {"TOOL_TIMEOUT", "JOB_CANCELLED", "EXECUTION_UNCERTAIN"}
+                or unexpected_runtime_error
+            ):
+                execution_state = "uncertain"
+                if metric_status == "timeout" or error_code == "TOOL_TIMEOUT":
+                    write_hint = (
+                        "Inspect the target PCB or workspace state before retrying; "
+                        "the timed-out write may have already applied."
+                    )
+                elif error_code == "JOB_CANCELLED":
+                    write_hint = (
+                        "Inspect the target PCB or workspace state before retrying; "
+                        "the write may have been dispatched before cancellation."
+                    )
+                else:
+                    write_hint = (
+                        "Inspect the target PCB or workspace state before retrying; "
+                        "the write outcome is uncertain after an unexpected error."
+                    )
+                if write_hint not in hints:
+                    hints.append(write_hint)
+            if tool_name.startswith("eprjphys_patch_apply_"):
+                patch_hint = "Read back the saved PCB before attempting another write."
+                if patch_hint not in hints:
+                    hints.append(patch_hint)
+
     safe_message = redact_pii(message) if message else type(exc).__name__
     safe_hints = [redact_pii(str(hint)) for hint in hints]
     error_payload: dict[str, Any] = {
@@ -700,6 +875,12 @@ def map_exception_to_error_result(
         "correlation_id": correlation_id,
         "retry_safe": retry_safe,
     }
+    if metric_status == "timeout":
+        error_payload["timeout"] = True
+    if execution_state is not None:
+        error_payload["execution_state"] = execution_state
+    if executed_flag is not None:
+        error_payload["executed"] = executed_flag
     if details:
         error_payload["details"] = _redact_pii_value(details)
 
@@ -891,6 +1072,7 @@ async def execute_tool_pipeline(
     owner = session_state.session_id or "MCP"
     cancelled_exc_cls = anyio.get_cancelled_exc_class()
 
+    execution_started = False
     try:
         # Layer 6 wraps Layers 3 -> 4 -> 5 so any validation, routing, scheduler, or solver error
         # becomes an actionable `CallToolResult(isError=True)` instead of a JSON-RPC -32603 crash.
@@ -903,6 +1085,7 @@ async def execute_tool_pipeline(
             outer_scheduler = None if tool_name in _ORCHESTRATOR_TOOLS else scheduler
             try:
                 with anyio.fail_after(meta.timeout_s):
+                    execution_started = True
                     if is_async and (outer_scheduler is None or loop_token is None):
                         raw_output = await bound_fn()
                     else:
@@ -940,6 +1123,7 @@ async def execute_tool_pipeline(
             tool_name,
             raw_output,
             response_detail=args_dict.get("response_detail", "compact"),
+            meta=meta,
         )
         if tool_result.is_error:
             status = "error"
@@ -960,6 +1144,8 @@ async def execute_tool_pipeline(
             exc,
             tool_name=tool_name,
             correlation_id=correlation_id,
+            meta=meta,
+            execution_started=execution_started,
         )
         return tool_result
 
@@ -1019,11 +1205,16 @@ def _map_exception_to_error_payload(
     exc: Exception,
     tool_name: str,
     correlation_id: str | None,
+    *,
+    meta: ToolExecutionMeta | None = None,
+    execution_started: bool | None = None,
 ) -> dict[str, Any]:
     err_result, _, _ = map_exception_to_error_result(
         exc,
         tool_name=tool_name,
-        correlation_id=correlation_id,
+        correlation_id=correlation_id or "",
+        meta=meta,
+        execution_started=execution_started,
     )
     return dict(err_result.structured_content or {"ok": False, "error": str(exc)})
 

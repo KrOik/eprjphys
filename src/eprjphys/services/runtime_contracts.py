@@ -213,22 +213,57 @@ def _default_map_exception(
     exc: Exception,
     _tool_name: str,
     _correlation_id: str | None,
+    *,
+    meta: Any = None,
+    execution_started: bool | None = None,
 ) -> dict[str, Any]:
+    annotations = getattr(meta, "annotations", None) if meta is not None else None
+    is_non_idempotent_write = (
+        meta is not None
+        and not bool(getattr(annotations, "read_only_hint", False))
+        and not bool(getattr(annotations, "idempotent_hint", False))
+    )
     if isinstance(exc, ServiceError):
-        return {
+        retry_safe = exc.retry_safe
+        if is_non_idempotent_write and execution_started is not False:
+            retry_safe = False
+        payload: dict[str, Any] = {
             "ok": False,
             "error_code": exc.error_code,
             "message": exc.message,
             "recovery_hints": list(exc.recovery_hints),
-            "retry_safe": exc.retry_safe,
+            "retry_safe": retry_safe,
             **({"details": exc.details} if exc.details is not None else {}),
         }
-    return {
+        if is_non_idempotent_write and execution_started is False:
+            payload["executed"] = False
+        elif is_non_idempotent_write and exc.error_code == "EXECUTION_UNCERTAIN":
+            payload["execution_state"] = "uncertain"
+        return payload
+    if isinstance(exc, TimeoutError):
+        payload = {
+            "ok": False,
+            "error_code": "TOOL_TIMEOUT",
+            "message": str(exc) or "TimeoutError",
+            "error": str(exc) or "TimeoutError",
+            "timeout": True,
+            "retry_safe": not (is_non_idempotent_write and execution_started is not False),
+        }
+        if is_non_idempotent_write and execution_started is not False:
+            payload["execution_state"] = "uncertain"
+        return payload
+    payload = {
         "ok": False,
-        "error_code": "TOOL_EXECUTION_ERROR",
-        "message": str(exc),
-        "error": str(exc),
+        "error_code": "INTERNAL_TOOL_ERROR",
+        "message": str(exc) or type(exc).__name__,
+        "error": str(exc) or type(exc).__name__,
     }
+    if is_non_idempotent_write and execution_started is not False:
+        payload["retry_safe"] = False
+        payload["execution_state"] = "uncertain"
+    elif is_non_idempotent_write and execution_started is False:
+        payload["executed"] = False
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,9 +275,7 @@ class MacroExecutionHooks:
         _default_cache_board_metadata
     )
     get_correlation_id: Callable[[], str | None] = _default_get_correlation_id
-    map_exception_to_error_payload: Callable[[Exception, str, str | None], dict[str, Any]] = (
-        _default_map_exception
-    )
+    map_exception_to_error_payload: Callable[..., dict[str, Any]] = _default_map_exception
     create_call_context: Callable[..., Any] = DefaultToolCallContext
     create_default_runtime: Callable[[], Any] = DefaultRuntimeContext
     execute_step: Callable[..., Any] = _default_execute_step
