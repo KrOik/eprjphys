@@ -5,18 +5,18 @@ import json
 import pytest
 
 from eprjphys.adapters.jlc_eprj3 import _parse_board_design_rules, load_jlc_board
-from eprjphys.core.ir import BoardDesignRules, BoardGeometry, BoardOutline, Pad, TraceSegment, Via
+from eprjphys.core.ir import BoardDesignRules, Pad, TraceSegment, Via
 from eprjphys.solvers.copper_dfm import run_copper_dfm
 from eprjphys.solvers.padcheck_2d import run_padcheck
+from helpers.board_builders import make_board
+from helpers.gate_assertions import findings_for_code
 
 
 def _board(**kwargs):
-    outline = BoardOutline(((0, 0), (20, 0), (20, 20), (0, 20), (0, 0)))
-    return BoardGeometry(name="spacing", outline=outline, **kwargs)
+    return make_board(name="spacing", width=20.0, height=20.0, with_stackup=False, **kwargs)
 
 
-def _hits(report, code):
-    return [item for item in report["findings"] if item["code"] == code]
+_hits = findings_for_code
 
 
 @pytest.mark.parametrize("gap", [0.1389, 0.1396, 0.1448])

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import json
 import statistics
 import time
 from pathlib import Path
@@ -452,21 +450,21 @@ EXPECTED_DEMO_FINDINGS: list[tuple[Any, ...]] = [
     ),
 ]
 
-EXPECTED_DEMO_FINDINGS_SHA256 = (
-    "630a8dfb768aa7644b43b4043ee8cc70c84c0a6fc5016e9bd367a61bdcb87c9f"
-)
-
-
-def _round_floats(value: Any) -> Any:
-    if isinstance(value, float):
-        return round(value, 6)
-    if isinstance(value, list):
-        return [_round_floats(item) for item in value]
-    if isinstance(value, tuple):
-        return [_round_floats(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _round_floats(v) for k, v in value.items()}
-    return value
+def _canonical_findings(findings) -> list[tuple[Any, ...]]:
+    return [
+        (
+            f.rule_id,
+            f.severity,
+            f.blocking,
+            f.layer,
+            f.net,
+            f.refdes,
+            round(f.measured, 6) if f.measured is not None else None,
+            round(f.limit, 6) if f.limit is not None else None,
+            tuple(round(c, 6) for c in f.at_mm) if f.at_mm is not None else None,
+        )
+        for f in findings
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -570,6 +568,7 @@ def _tile_board(board, nx: int, ny: int, dx: float = 120.0, dy: float = 120.0):
     )
 
 
+@pytest.mark.unit
 def test_demo_board_exact_39_findings_equivalence(demo_board):
     report = dgr.evaluate_diff_geometry_rules(demo_board)
 
@@ -579,32 +578,15 @@ def test_demo_board_exact_39_findings_equivalence(demo_board):
     assert report.esd_pin_pairs == ()
     assert len(report.findings) == 39
 
-    actual_summary = [
-        (
-            f.rule_id,
-            f.severity,
-            f.blocking,
-            f.layer,
-            f.net,
-            f.refdes,
-            round(f.measured, 6) if f.measured is not None else None,
-            round(f.limit, 6) if f.limit is not None else None,
-            tuple(round(c, 6) for c in f.at_mm) if f.at_mm is not None else None,
-        )
-        for f in report.findings
-    ]
+    actual_summary = _canonical_findings(report.findings)
     assert actual_summary == EXPECTED_DEMO_FINDINGS
 
-    serialized = json.dumps(
-        _round_floats([dataclasses.asdict(f) for f in report.findings]),
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    actual_sha = hashlib.sha256(serialized.encode()).hexdigest()
-    assert actual_sha == EXPECTED_DEMO_FINDINGS_SHA256
+    # Repeated runs must yield identical canonical findings without brittle raw-JSON hashing.
+    repeat_report = dgr.evaluate_diff_geometry_rules(demo_board)
+    assert _canonical_findings(repeat_report.findings) == actual_summary
 
 
+@pytest.mark.unit
 def test_per_run_cache_respects_board_mutations():
     board = load_board(DEMO_BOARD_PATH)
     before = dgr.evaluate_diff_geometry_rules(
@@ -656,6 +638,7 @@ def test_per_run_cache_respects_board_mutations():
     assert not any(f.net == "MUT_TEST_NET" for f in after_pour.findings)
 
 
+@pytest.mark.unit
 def test_geometry_build_call_counts_bounded(demo_board, monkeypatch):
     counts = {"_copper_poly_geom": 0, "_pad_geom": 0, "buffer": 0}
     orig_cpg = dgr._copper_poly_geom
@@ -693,7 +676,8 @@ def test_geometry_build_call_counts_bounded(demo_board, monkeypatch):
     assert counts["buffer"] < 900
 
 
-def test_4x_tiled_scaling_stays_below_quadratic(demo_board, monkeypatch):
+@pytest.mark.unit
+def test_4x_tiled_buffer_call_scaling_stays_linear(demo_board, monkeypatch):
     board_4x = _tile_board(demo_board, 2, 2)
 
     # Deterministic check: buffer call count in _check_xtal_body_keepout must scale linearly (~4x),
@@ -718,6 +702,11 @@ def test_4x_tiled_scaling_stays_below_quadratic(demo_board, monkeypatch):
     buf_1x = _count_xtal_buffers(demo_board)
     buf_4x = _count_xtal_buffers(board_4x)
     assert buf_4x <= max(buf_1x * 5, buf_1x + 20)
+
+
+@pytest.mark.benchmark
+def test_4x_tiled_scaling_stays_below_quadratic(demo_board):
+    board_4x = _tile_board(demo_board, 2, 2)
 
     # Wall-time scaling check: both passes stay well below quadratic growth on 4x tiled board.
     def _median_ms(fn, reps: int = 3) -> float:

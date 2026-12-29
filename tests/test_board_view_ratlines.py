@@ -13,12 +13,12 @@ from eprjphys.core.ir import (
     CopperPolygon,
     NetInfo,
     Pad,
-    StackupLayer,
     TraceSegment,
     Via,
 )
 from eprjphys.demo import demo_board_path
 from eprjphys.report.board_view import build_pcb_scene
+from helpers.board_builders import four_layer_stackup, two_layer_stackup
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DAPLINK_ROUTED = (
@@ -39,30 +39,15 @@ _DAPLINK_UNROUTED = (
 )
 
 
-def _two_layer_stackup() -> list[StackupLayer]:
-    return [
-        StackupLayer(name="Top Layer", index=0, kind="copper", thickness_m=35e-6, layer_id=1),
-        StackupLayer(name="Core", index=1, kind="dielectric", thickness_m=1.53e-3, material="FR4"),
-        StackupLayer(name="Bottom Layer", index=2, kind="copper", thickness_m=35e-6, layer_id=2),
-    ]
+def _two_layer_stackup():
+    return two_layer_stackup(dielectric_thickness_m=1.53e-3, include_layer_ids=True)
 
 
-def _four_layer_stackup() -> list[StackupLayer]:
-    return [
-        StackupLayer(name="Top Layer", index=0, kind="copper", thickness_m=35e-6, layer_id=1),
-        StackupLayer(
-            name="Prepreg1", index=1, kind="dielectric", thickness_m=0.2e-3, material="FR4"
-        ),
-        StackupLayer(name="Inner1", index=2, kind="copper", thickness_m=17.5e-6, layer_id=15),
-        StackupLayer(name="Core", index=3, kind="dielectric", thickness_m=1.1e-3, material="FR4"),
-        StackupLayer(name="Inner2", index=4, kind="copper", thickness_m=17.5e-6, layer_id=16),
-        StackupLayer(
-            name="Prepreg2", index=5, kind="dielectric", thickness_m=0.2e-3, material="FR4"
-        ),
-        StackupLayer(name="Bottom Layer", index=6, kind="copper", thickness_m=35e-6, layer_id=2),
-    ]
+def _four_layer_stackup():
+    return four_layer_stackup()
 
 
+@pytest.mark.unit
 def test_synthetic_routed_vs_partially_unrouted_two_layer_board() -> None:
     """Verify exact pad, total ratline, and unconnected ratline counts on a 2-layer board."""
     pads = [
@@ -137,6 +122,7 @@ def test_synthetic_routed_vs_partially_unrouted_two_layer_board() -> None:
     assert routed_scene["counts"]["ratlines_unconnected"] == 0
 
 
+@pytest.mark.unit
 def test_blind_via_span_and_tht_pad_bridging() -> None:
     """Blind vias only bridge spanned layers, whereas plated THT pads bridge all layers."""
     board = BoardGeometry(
@@ -172,6 +158,7 @@ def test_blind_via_span_and_tht_pad_bridging() -> None:
     assert counts["ratlines_unconnected"] == 1
 
 
+@pytest.mark.unit
 def test_builtin_demo_board_scene_ratlines() -> None:
     """Official packaged STM32 demo board is 100% routed.
 
@@ -185,6 +172,7 @@ def test_builtin_demo_board_scene_ratlines() -> None:
     assert counts["ratlines_unconnected"] == 0
 
 
+@pytest.mark.private_corpus
 @pytest.mark.skipif(
     not _DAPLINK_ROUTED.exists(), reason="Local CH32V305 DAP-Link fixture not present"
 )

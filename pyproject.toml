@@ -115,6 +115,13 @@ exclude = [
 testpaths = ["tests"]
 addopts = "-q"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: fast deterministic unit tests without subprocesses, live HTTP bridges, or private fixtures",
+    "integration: CLI, MCP, or live HTTP bridge integration tests",
+    "benchmark: wall-clock timing and large-scale performance regression tests",
+    "private_corpus: optional tests requiring local private board exports",
+    "ui_contract: extension iframe and JS layout/style contract checks",
+]
 
 [tool.ruff]
 line-length = 100
