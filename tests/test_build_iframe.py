@@ -226,6 +226,11 @@ def test_build_eext_check_only_is_read_only_on_stale_artifacts(tmp_path: Path) -
         tmp_path / "src" / "eprjphys" / "report",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
+    (tmp_path / "src" / "eprjphys" / "vcs").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
+        tmp_path / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
+    )
 
     dist_js = fixture_ext / "dist" / "index.js"
     iframe_html = fixture_ext / "iframe" / "index.html"
