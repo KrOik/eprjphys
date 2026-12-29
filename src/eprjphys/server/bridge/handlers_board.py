@@ -61,7 +61,6 @@ from eprjphys.report.summary import translate_bridge_error
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
 from eprjphys.server.progressive_jobs import (
-    HAS_PROGRESSIVE_CORE,
     job_stages,
     progressive_tracker_scope,
 )
@@ -1918,9 +1917,6 @@ class _BoardHandlersMixin:
                     grid = entry.get_discretization(cfg.dx_mm, cfg.max_ac_cells)
                     if job is not None:
                         job.check()
-                    if job is not None and not HAS_PROGRESSIVE_CORE:
-                        job.tracker.finish_stage("mesh_ports")
-                        job.start("freq_batch", f"正在求解地回流频响（{cfg.n_points} 个频点）")
                     result = run_gnd_noise_scan(
                         entry.board,
                         port_cache=entry.port_cache,
@@ -1936,8 +1932,6 @@ class _BoardHandlersMixin:
                     )
                 payload = _response(result)
                 if job is not None:
-                    if not HAS_PROGRESSIVE_CORE:
-                        job.tracker.finish_stage("freq_batch")
                     job.start("gnd_scan_full")
                     job.publish("gnd_scan_full", payload, immutable=True)
                     return {}
