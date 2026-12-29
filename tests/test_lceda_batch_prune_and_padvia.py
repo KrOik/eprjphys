@@ -238,3 +238,55 @@ const eda={
     )
     module = Path(__file__).resolve().parents[1] / "jlc-extension" / "task_module.js"
     subprocess.run(["node", str(harness), str(module)], check=True, timeout=20)
+
+
+def test_batch_prune_returns_uncertain_and_isolates_on_failed_undo_or_restore(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "copy.epcb2"
+    path.write_bytes(b"original")
+
+    # 1. Failed editor undo after commit/save failure -> status="uncertain", adapter isolated
+    class SaveAndUndoFailClient(MockClient):
+        def __init__(self, p):
+            super().__init__(p, 0, 0)
+            self.reports = iter([DrcReport(True), DrcReport(True)])
+
+        def save_document(self, sid):
+            self.log.append("save")
+            return False
+
+        def invoke(self, sid, api, **kw):
+            if api == "eda.pcb_Document.undoLastCommandGroup":
+                self.log.append(api)
+                return SimpleNamespace(value=False)
+            return super().invoke(sid, api, **kw)
+
+    client1 = SaveAndUndoFailClient(path)
+    adapter1 = LcedaCliAdapter(client1, epcb2_path=path, session_id="live")
+    res1 = adapter1.apply_batch_patches_with_prune(batch())
+    assert res1["status"] == "uncertain"
+    assert res1["editor_rollback"] is False
+    assert res1["rollback_verified"] is False
+    calls_before = len(client1.log)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter1.apply_batch_patches_with_prune(batch())
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter1.apply_patch(batch()[0])
+    assert adapter1.apply_patch_transactionally(batch()[0]).status == "uncertain"
+    assert len(client1.log) == calls_before
+
+    # 2. Failed disk restore (PermissionError) -> status="uncertain", adapter isolated
+    path.write_bytes(b"original")
+    client2 = MockClient(path, 42, 80)
+    adapter2 = LcedaCliAdapter(client2, epcb2_path=path, session_id="owned")
+
+    def _raise_perm(src, dst):
+        raise PermissionError("Locked")
+
+    monkeypatch.setattr("eprjphys.adapters.lceda_cli.os.replace", _raise_perm)
+    res2 = adapter2.apply_batch_patches_with_prune(batch())
+    assert res2["status"] == "uncertain"
+    assert res2["rollback_verified"] is False
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter2.apply_batch_patches_with_prune(batch())

@@ -412,3 +412,68 @@ def test_board_schema_strict_int_rejects_booleans() -> None:
         {"board_path": str(MINI_2L_FIXTURE), "limit": 2},
     )
     assert ok_res.is_error is False
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.name == "nt", reason="POSIX selector polling for non-FIFO stdin")
+def test_stdin_chunks_exits_promptly_on_socketpair_pty_and_devnull() -> None:
+    """Regression: `_stdin_chunks` must poll socketpairs/PTYs and fall back cleanly on /dev/null."""
+    import socket
+
+    from eprjphys.mcp.stdio_tunnel import _stdin_chunks
+
+    # 1. Socketpair (S_ISSOCK): reads data and exits promptly when stopped while peer stays open.
+    sock_r, sock_w = socket.socketpair()
+    try:
+        sock_w.sendall(b"hello-sock\n")
+        stopped = threading.Event()
+        chunks: list[bytes] = []
+        first_chunk = threading.Event()
+
+        def _read_sock() -> None:
+            for chunk in _stdin_chunks(sock_r.fileno(), stopped):
+                chunks.append(chunk)
+                first_chunk.set()
+
+        t = threading.Thread(target=_read_sock, daemon=True)
+        t.start()
+        assert first_chunk.wait(timeout=1.0)
+        assert b"".join(chunks) == b"hello-sock\n"
+        stopped.set()
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+    finally:
+        sock_r.close()
+        sock_w.close()
+
+    # 2. PTY (S_ISCHR): reads data and exits promptly when stopped while master stays open.
+    master_fd, slave_fd = os.openpty()
+    try:
+        os.write(master_fd, b"hello-pty\n")
+        stopped = threading.Event()
+        chunks = []
+        first_chunk = threading.Event()
+
+        def _read_pty() -> None:
+            for chunk in _stdin_chunks(slave_fd, stopped):
+                chunks.append(chunk)
+                first_chunk.set()
+
+        t = threading.Thread(target=_read_pty, daemon=True)
+        t.start()
+        assert first_chunk.wait(timeout=1.0)
+        assert b"hello-pty" in b"".join(chunks)
+        stopped.set()
+        t.join(timeout=1.0)
+        assert not t.is_alive()
+    finally:
+        os.close(slave_fd)
+        os.close(master_fd)
+
+    # 3. /dev/null (S_ISCHR unpollable by Linux epoll): falls back to os.read and yields EOF.
+    devnull_fd = os.open(os.devnull, os.O_RDONLY)
+    try:
+        stopped = threading.Event()
+        assert list(_stdin_chunks(devnull_fd, stopped)) == [b""]
+    finally:
+        os.close(devnull_fd)

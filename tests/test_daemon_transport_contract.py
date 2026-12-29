@@ -613,6 +613,123 @@ def test_stdio_http_stream_failure_releases_lease_and_fails(bridge, monkeypatch,
     assert "mcp" not in bridge.life.snapshot()["clients"]
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "scenario",
+    ["connect_error", "http_409_rollover", "instance_mismatch", "draining"],
+)
+def test_stdio_heartbeat_failure_unwinds_tunnel(bridge, monkeypatch, scenario):
+    from contextlib import asynccontextmanager
+
+    import httpx2
+
+    from eprjphys.mcp import stdio_tunnel
+
+    actions: list[str] = []
+    heartbeat_headers: list[dict[str, str]] = []
+    orig_instance = bridge.life.instance
+    orig_post = httpx2.AsyncClient.post
+
+    @asynccontextmanager
+    async def idle_stream(*args, **kwargs):
+        incoming, source = anyio.create_memory_object_stream(1)
+        sink, outgoing = anyio.create_memory_object_stream(1)
+        async with incoming, outgoing:
+            yield source, sink
+
+    async def fake_post(self, url, *args, **kwargs):
+        action = str(url).rsplit("/", 1)[-1]
+        actions.append(action)
+        if action == "heartbeat":
+            req_headers = dict(self.headers)
+            if kwargs.get("headers"):
+                req_headers.update(kwargs["headers"])
+            heartbeat_headers.append({k.lower(): v for k, v in req_headers.items()})
+            req = httpx2.Request("POST", str(url))
+            if scenario == "connect_error":
+                raise httpx2.ConnectError("daemon stopped", request=req)
+            if scenario == "http_409_rollover":
+                bridge.life.instance = "rolled-over-instance"
+                return await orig_post(self, url, *args, **kwargs)
+            if scenario == "instance_mismatch":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "instance_id": "different-instance",
+                        "lifecycle_state": "READY",
+                    },
+                    request=req,
+                )
+            if scenario == "draining":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "instance_id": orig_instance,
+                        "lifecycle_state": "DRAINING",
+                    },
+                    request=req,
+                )
+        return await orig_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(stdio_tunnel, "stdio_server", idle_stream)
+    monkeypatch.setattr(stdio_tunnel, "streamable_http_client", idle_stream)
+    monkeypatch.setattr(httpx2.AsyncClient, "post", fake_post)
+
+    try:
+        with pytest.raises(daemon.DaemonError) as caught:
+            anyio.run(
+                lambda: run_stdio_tunnel_async(
+                    port=bridge.port,
+                    expected_abi=bridge.abi_fingerprint,
+                    ensure_running=False,
+                    heartbeat_interval_s=0.02,
+                )
+            )
+    finally:
+        bridge.life.instance = orig_instance
+
+    assert caught.value.code == "MCP_HTTP_RELAY_FAILED"
+    hb_err = caught.value.__cause__
+    assert isinstance(hb_err, daemon.DaemonError)
+    assert hb_err.code == "MCP_HEARTBEAT_FAILED"
+    assert heartbeat_headers
+    assert heartbeat_headers[0].get("x-eprjphys-instance-id") == orig_instance
+
+    if scenario == "connect_error":
+        assert isinstance(hb_err.__cause__, httpx2.ConnectError)
+        assert "release" not in actions
+    elif scenario == "http_409_rollover":
+        assert isinstance(hb_err.__cause__, httpx2.HTTPStatusError)
+        assert hb_err.__cause__.response.status_code == 409
+        assert "release" in actions
+    else:
+        assert isinstance(hb_err.__cause__, ValueError)
+        assert "release" in actions
+
+
+@pytest.mark.integration
+def test_post_lifecycle_release_remains_best_effort():
+    import httpx2
+
+    from eprjphys.mcp.stdio_tunnel import _post_lifecycle
+
+    class _FailingClient:
+        async def post(self, url, *args, **kwargs):
+            raise httpx2.ConnectError("gone", request=httpx2.Request("POST", url))
+
+    anyio.run(
+        lambda: _post_lifecycle(
+            _FailingClient(),  # type: ignore[arg-type]
+            "http://127.0.0.1:1",
+            "release",
+            client_id="mcp-stdio-test",
+            instance_id="inst-1",
+        )
+    )
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX advisory lock")
 def test_startup_lock_serializes_forked_callers(tmp_path, monkeypatch):
     import multiprocessing
