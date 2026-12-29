@@ -492,12 +492,34 @@
     renderHeatmap();
   }
 
+  function physicsCanvasGuideSignature() {
+    const isStd = typeof PhysicsPanel !== 'undefined' && typeof PhysicsPanel.standard === 'function' && PhysicsPanel.standard();
+    const snap = typeof EngineController !== 'undefined' && typeof EngineController.getReadinessSnapshot === 'function'
+      ? EngineController.getReadinessSnapshot()
+      : null;
+    if (!isStd) return 'adv';
+    return [
+      'std',
+      snap ? snap.phase : (state.connected ? 'READY' : 'UNAVAILABLE'),
+      snap ? (snap.ready ? '1' : '0') : (state.connected ? '1' : '0'),
+      state.connected ? '1' : '0',
+      snap ? snap.reason : (state.engineBlockReason || ''),
+      snap ? snap.origin : '',
+      snap ? (snap.hasBootstrapper ? '1' : '0') : '0',
+      snap ? snap.bundledWheelName : '',
+      snap ? snap.engineVersion : (state.engineDisplayVersion || state.engineVersion || ''),
+      state.boardToken || '',
+      state.filename || '',
+    ].join('|');
+  }
+
   function renderPhysicsCanvasGuide(mode, primary) {
     let overlay = $('phyCanvasGuideOverlay');
     if (!mode) {
       if (overlay) {
         overlay.hidden = true;
         overlay.className = 'phy-canvas-guide';
+        delete overlay.dataset.guideSignature;
       }
       return;
     }
@@ -510,8 +532,12 @@
       host.appendChild(overlay);
     }
     overlay.hidden = false;
-    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) return;
     const empty = mode === 'empty';
+    const nextSig = empty ? ('empty|' + String(primary || '')) : physicsCanvasGuideSignature();
+    if (mode === 'intro' && overlay.querySelector('.phy-guide-card') && overlay.dataset.guideSignature === nextSig) {
+      return;
+    }
+    overlay.dataset.guideSignature = nextSig;
     overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
     // Standalone build without the quick bar stylesheet: never displace the canvas.
     if (!$('railQuickBar')) {
@@ -525,6 +551,14 @@
     overlay.innerHTML = '<button type="button" id="btnPhyGuideReturn" class="btn btn-xs phy-guide-return">' +
       '当前网络在此层无铜皮·切回主铜层</button>';
     overlay.querySelector('button').addEventListener('click', () => pickPhysicsLayer(primary, null));
+  }
+
+  function refreshPhysicsCanvasGuide() {
+    const overlay = $('phyCanvasGuideOverlay');
+    if (!overlay || overlay.hidden || overlay.classList.contains('is-net-empty')) return;
+    if (!state.boardToken && !state.analysis) {
+      renderPhysicsCanvasGuide('intro');
+    }
   }
 
   function physicsLayerNames(scene, heatmaps) {

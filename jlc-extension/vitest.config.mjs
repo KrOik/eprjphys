@@ -155,6 +155,19 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
+  'panel:standard-hero': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
+      'engine_version', 'build_trust', 'engine_controller',
+    ],
+    exports: [
+      'state', 'EngineController', 'PhysicsPanel', 'renderPhysicsCanvasGuide',
+      'refreshPhysicsCanvasGuide', 'setConnStatus', 'handleReadCurrentPcb',
+      'engineSetupCommands', 'EDA_PERMISSION_HINT',
+    ],
+    mocks: ['bridgeRequest', 'getValidatedBridgeBase', 'copyTextToClipboard', 'handleOpenBuiltinDemo', 'showBanner'],
+  },
 };
 
 export default defineConfig({
