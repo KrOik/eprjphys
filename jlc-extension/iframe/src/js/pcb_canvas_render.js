@@ -547,20 +547,21 @@
         if (drillCount > 0) ctx.fill();
       },
 
-      // Cache the parsed vector stack independently of the scalar field. The
-      // exact same geometry, highlight sets and camera feed every result mode.
-      // During active pan/zoom, reproject the cached bitmap in O(1) when covered,
-      // then rebuild at the settled zoom tier once the gesture stops.
-      _drawBoardBase(ctx, theme, copper, components) {
+      // Cache the parsed vector stack per layer independently of the scalar field and
+      // active highlight sets. During active pan/zoom, reproject the cached bitmap in O(1)
+      // when covered, then rebuild at the settled zoom tier once the gesture stops.
+      _drawBoardBase(ctx, theme, copper, _components) {
         const effLayer = this._effectiveLayer();
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         const anyOverlayActive = this._isHeatmapOverlayActive();
         const overlayActive = !theme.paper && anyOverlayActive;
         const outlineField = Boolean(overlayActive && this.overlay && this.overlay.maskMode === 'outline');
+        const hasCopperDim = Boolean(!isGndProfile && copper && copper.size > 0);
         const substratePalette = theme.paper
           ? theme
           : (overlayActive ? { bg: SUBSTRATE_STYLE.fr4OverlayFill, edge: SUBSTRATE_STYLE.fr4Edge } : null);
+        const emptySet = new Set();
         const draw = target => {
           this._drawSubstrate(target, substratePalette);
           if (hideCopper) return;
@@ -576,9 +577,9 @@
               target.globalAlpha = 0.42;
             }
           }
-          this._drawPours(target, copper, copper.size > 0);
-          this._drawTraces(target, copper, copper.size > 0);
-          this._drawPads(target, components, copper, copper.size > 0);
+          this._drawPours(target, emptySet, hasCopperDim);
+          this._drawTraces(target, emptySet, hasCopperDim);
+          this._drawPads(target, emptySet, emptySet, hasCopperDim);
           target.restore();
         };
         if (typeof document === 'undefined') return draw(ctx);
@@ -588,15 +589,19 @@
         const lodTier = lod ? lod.tier : 'detail';
         const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
         const staticKey = JSON.stringify([effLayer, anyOverlayActive, outlineField, Boolean(theme.paper),
-          theme.bg, theme.edge, voKey, [...copper], [...components]]);
+          theme.bg, theme.edge, voKey, hasCopperDim]);
+        const cache = this._boardBaseCache;
+        let entry = cache.get(staticKey) || null;
 
         // Fast-path during active wheel-zoom / pan: GPU-reproject cached board bitmap in <1ms
-        if (this._interacting && this._boardBase && this._boardBaseMeta && this._boardBaseMeta.staticKey === staticKey) {
-          const rect = this._computeReprojectRect(this._boardBaseMeta);
+        if (this._interacting && entry && entry.canvas && entry.meta && entry.meta.staticKey === staticKey) {
+          const rect = this._computeReprojectRect(entry.meta);
           if (rect) {
+            cache.delete(staticKey);
+            cache.set(staticKey, entry);
             ctx.save();
             ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(this._boardBase, rect[0], rect[1], rect[2], rect[3]);
+            ctx.drawImage(entry.canvas, rect[0], rect[1], rect[2], rect[3]);
             ctx.restore();
             return;
           }
@@ -607,21 +612,259 @@
         const fullH = height + pad.top + pad.bottom;
         const key = JSON.stringify([fullW, fullH, pad.left, pad.top, baseDpr, lodTier,
           this.cam.scale, this.cam.offsetX, this.cam.offsetY, staticKey]);
-        const base = this._boardBase || (this._boardBase = document.createElement('canvas'));
-        if (this._boardBaseKey !== key) {
-          base.width = Math.max(1, Math.floor(fullW * baseDpr));
-          base.height = Math.max(1, Math.floor(fullH * baseDpr));
+        if (!entry || entry.key !== key) {
+          const base = (entry && entry.canvas) || document.createElement('canvas');
+          const pw = Math.max(1, Math.floor(fullW * baseDpr));
+          const ph = Math.max(1, Math.floor(fullH * baseDpr));
+          if (base.width !== pw) base.width = pw;
+          if (base.height !== ph) base.height = ph;
           const bg = base.getContext('2d');
           bg.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
+          bg.clearRect(0, 0, fullW, fullH);
+          let meta = null;
           this._withPaddedView(pad, () => {
             draw(bg);
-            this._boardBaseMeta = this._viewMeta(staticKey);
+            meta = this._viewMeta(staticKey);
           });
-          this._boardBaseKey = key;
+          entry = { canvas: base, key, meta };
+        }
+        cache.delete(staticKey);
+        cache.set(staticKey, entry);
+        const limit = this._boardBaseCacheLimit();
+        while (cache.size > limit) {
+          const oldestKey = cache.keys().next().value;
+          const evicted = cache.get(oldestKey);
+          cache.delete(oldestKey);
+          if (evicted && evicted.canvas) {
+            evicted.canvas.width = 0;
+            evicted.canvas.height = 0;
+          }
         }
         ctx.save();
         ctx.imageSmoothingEnabled = baseDpr < dpr;
-        ctx.drawImage(base, -pad.left, -pad.top, fullW, fullH);
+        ctx.drawImage(entry.canvas, -pad.left, -pad.top, fullW, fullH);
+        ctx.restore();
+      },
+
+      _drawBoardBaseHighlights(ctx, theme, copper, components) {
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        if (isGndProfile || hideCopper) return;
+        const hasCopper = Boolean(copper && copper.size > 0);
+        const hasComponents = Boolean(components && components.size > 0);
+        if (!hasCopper && !hasComponents) return;
+
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const pal = this._getLayerPalette(effLayer);
+        const anyOverlayActive = this._isHeatmapOverlayActive();
+        const overlayActive = !theme.paper && anyOverlayActive;
+        const outlineField = Boolean(overlayActive && this.overlay && this.overlay.maskMode === 'outline');
+        const substrateFill = theme.paper
+          ? (theme.bg || SUBSTRATE_STYLE.fr4Fill)
+          : (overlayActive ? SUBSTRATE_STYLE.fr4OverlayFill : SUBSTRATE_STYLE.fr4Fill);
+
+        ctx.save();
+        if (theme.paper) {
+          ctx.globalAlpha = 0.22;
+        } else if (outlineField) {
+          ctx.globalAlpha = 0.72;
+        } else if (overlayActive) {
+          ctx.globalAlpha = 0.42;
+        }
+
+        // 1. Highlighted pours (repaint opaque substrate fill first to avoid alpha double-blending)
+        if (hasCopper) {
+          const pourFrustum = this._getWorldFrustum(24);
+          const paintHiPour = (p) => {
+            if (!this._pourInFrustum(p, pourFrustum)) return;
+            this._tracePour(ctx, p, pourFrustum);
+            const prevAlpha = ctx.globalAlpha;
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = substrateFill;
+            ctx.fill('evenodd');
+            ctx.globalAlpha = prevAlpha;
+            ctx.fillStyle = pal.pourHi;
+            ctx.fill('evenodd');
+            ctx.strokeStyle = SUBSTRATE_STYLE.netHiRim;
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+          };
+          if (bucket && bucket.poursByNet) {
+            for (const net of copper) {
+              const list = bucket.poursByNet.get(net);
+              if (!list) continue;
+              for (let i = 0; i < list.length; i += 1) paintHiPour(list[i]);
+            }
+          } else {
+            const pours = this.scene && Array.isArray(this.scene.pours) ? this.scene.pours : [];
+            for (let i = 0; i < pours.length; i += 1) {
+              const p = pours[i];
+              if (!p || !this._matchLayer(p.layer, effLayer) || !copper.has(p.net)) continue;
+              paintHiPour(p);
+            }
+          }
+
+          // 2. Highlighted traces
+          const hiTraces = [];
+          if (bucket && bucket.tracesByNet) {
+            for (const net of copper) {
+              const list = bucket.tracesByNet.get(net);
+              if (!list) continue;
+              for (let i = 0; i < list.length; i += 1) hiTraces.push(list[i]);
+            }
+          } else {
+            const traces = this.scene && Array.isArray(this.scene.traces) ? this.scene.traces : [];
+            for (let i = 0; i < traces.length; i += 1) {
+              const tr = traces[i];
+              if (!tr || !this._matchLayer(tr.layer, effLayer) || !copper.has(tr.net)) continue;
+              hiTraces.push(tr);
+            }
+          }
+          if (hiTraces.length > 0) {
+            this._renderFlatTracePass(ctx, hiTraces, pal.traceHi, 0.98);
+          }
+        }
+
+        // 3. Highlighted pads (copper net highlights and/or component highlights)
+        const hiPads = [];
+        const needDedup = hasCopper && hasComponents;
+        const seenPads = needDedup ? new Set() : null;
+        const addHiPad = (pad) => {
+          if (seenPads) {
+            if (seenPads.has(pad)) return;
+            seenPads.add(pad);
+          }
+          hiPads.push(pad);
+        };
+        if (bucket && bucket.padsByNet && bucket.padsByRef) {
+          if (hasCopper) {
+            for (const net of copper) {
+              const list = bucket.padsByNet.get(net);
+              if (!list) continue;
+              for (let i = 0; i < list.length; i += 1) addHiPad(list[i]);
+            }
+          }
+          if (hasComponents) {
+            for (const ref of components) {
+              const list = bucket.padsByRef.get(ref);
+              if (!list) continue;
+              for (let i = 0; i < list.length; i += 1) addHiPad(list[i]);
+            }
+          }
+        } else {
+          const pads = this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : [];
+          for (let i = 0; i < pads.length; i += 1) {
+            const p = pads[i];
+            if (!p || !this._matchLayer(p.layer, effLayer)) continue;
+            if ((hasCopper && copper.has(p.net)) || (hasComponents && components.has(p.ref))) {
+              hiPads.push(p);
+            }
+          }
+        }
+
+        if (hiPads.length > 0) {
+          const frustum = this._getWorldFrustum(16);
+          const bbox = this.getBoardBbox();
+          const lod = this._activeLod;
+          const padRectThresh = lod ? lod.padRectThresholdPx : 1.8;
+          const minX = bbox[0];
+          const maxY = bbox[3];
+          const ox = this.cam.offsetX;
+          const oy = this.cam.offsetY;
+          const scale = this.cam.scale;
+          const styleBuckets = new Map();
+          const pushBucket = (style, pad) => {
+            let arr = styleBuckets.get(style);
+            if (!arr) { arr = []; styleBuckets.set(style, arr); }
+            arr.push(pad);
+          };
+          const complexPads = [];
+
+          for (let i = 0; i < hiPads.length; i += 1) {
+            const p = hiPads[i];
+            if (!this._padInFrustum(p, frustum)) continue;
+            const isTht = p.drill > 0;
+            const isCompHi = hasComponents && components.has(p.ref);
+            const isNetHi = hasCopper && copper.has(p.net);
+            const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+            const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+            const maxDim = Math.max(sw, sh);
+
+            let fillStyle;
+            if (isCompHi) {
+              fillStyle = SUBSTRATE_STYLE.compPadHi;
+            } else if (isTht) {
+              fillStyle = SUBSTRATE_STYLE.multiPad;
+            } else {
+              fillStyle = pal.padHi;
+            }
+
+            const hasCopperHoles = Boolean(
+              p.copper && p.copper.length && maxDim > padRectThresh
+              && p.copper.some((poly) => poly && Array.isArray(poly.holes) && poly.holes.length > 0),
+            );
+            if (isNetHi || hasCopperHoles) {
+              complexPads.push([p, fillStyle, isNetHi, maxDim <= padRectThresh]);
+            } else {
+              pushBucket(fillStyle, p);
+            }
+          }
+
+          for (const [fillStyle, group] of styleBuckets) {
+            ctx.fillStyle = fillStyle;
+            ctx.beginPath();
+            for (let i = 0; i < group.length; i += 1) {
+              const p = group[i];
+              const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+              const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+              if (Math.max(sw, sh) <= padRectThresh) {
+                const cx = p._bbox ? ox + ((p._bbox[0] + p._bbox[2]) * 0.5 - minX) * scale : ox + (p.x - minX) * scale;
+                const cy = p._bbox ? oy + (maxY - (p._bbox[1] + p._bbox[3]) * 0.5) * scale : oy + (maxY - p.y) * scale;
+                ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+              } else if (p.copper && p.copper.length) {
+                for (let j = 0; j < p.copper.length; j += 1) {
+                  this._tracePolygonRing(ctx, p.copper[j].ext);
+                }
+              } else {
+                const cx = ox + (p.x - minX) * scale;
+                const cy = oy + (maxY - p.y) * scale;
+                if (p.drill > 0 && Math.abs(p.w - p.h) < 0.001) {
+                  ctx.moveTo(cx + sw * 0.5, cy);
+                  ctx.arc(cx, cy, sw * 0.5, 0, Math.PI * 2);
+                } else if (typeof ctx.roundRect === 'function') {
+                  ctx.roundRect(cx - sw * 0.5, cy - sh * 0.5, sw, sh, Math.min(sw, sh) * 0.18);
+                } else {
+                  ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+                }
+              }
+            }
+            ctx.fill();
+          }
+
+          for (let i = 0; i < complexPads.length; i += 1) {
+            const [p, fillStyle, isNetHi, useRect] = complexPads[i];
+            ctx.fillStyle = fillStyle;
+            if (useRect) {
+              const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
+              const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
+              const cx = p._bbox ? ox + ((p._bbox[0] + p._bbox[2]) * 0.5 - minX) * scale : ox + (p.x - minX) * scale;
+              const cy = p._bbox ? oy + (maxY - (p._bbox[1] + p._bbox[3]) * 0.5) * scale : oy + (maxY - p.y) * scale;
+              ctx.beginPath();
+              ctx.rect(cx - sw * 0.5, cy - sh * 0.5, sw, sh);
+              ctx.fill();
+            } else {
+              this._tracePad(ctx, p);
+              ctx.fill('evenodd');
+            }
+            if (isNetHi) {
+              ctx.strokeStyle = SUBSTRATE_STYLE.netHiRim;
+              ctx.lineWidth = 1.1;
+              ctx.stroke();
+            }
+          }
+        }
+
         ctx.restore();
       },
 
