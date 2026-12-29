@@ -205,13 +205,6 @@ class _ThermalSpansMap(dict):
 
 
 _EMPTY_GEOM = sh.GeometryCollection()
-_WORLD_RING = [
-    (-1.0e6, -1.0e6),
-    (1.0e6, -1.0e6),
-    (1.0e6, 1.0e6),
-    (-1.0e6, 1.0e6),
-    (-1.0e6, -1.0e6),
-]
 
 
 def _fast_disjoint_union(geoms):
@@ -317,19 +310,6 @@ def _fast_disjoint_union(geoms):
         return polys[0]
     polys.sort(key=lambda g: g.area, reverse=True)
     return sh.MultiPolygon(polys)
-
-
-def _pt_in_ring(x: float, y: float, ring) -> bool:
-    inside = False
-    n = len(ring)
-    if n < 3:
-        return False
-    x0, y0 = ring[-1]
-    for x1, y1 in ring:
-        if (y1 > y) != (y0 > y) and x < (x0 - x1) * (y - y1) / (y0 - y1) + x1:
-            inside = not inside
-        x0, y0 = x1, y1
-    return inside
 
 
 def _ring_bounds(ring):
@@ -2355,7 +2335,6 @@ class _Network:
         self.cache = {}
         self.roots = {}
         self._target_roots = {}
-        self._cones = {}
         self._pull_idx = {}
         barrels = defaultdict(list)
         raw_spans = atlas._via_spans.get(net, ())
@@ -3602,50 +3581,6 @@ class _Network:
             self.roots.pop(next(iter(self.roots)))
         self.roots[start] = (dist, prev)
         return dist, prev
-
-    def _vertex_cones(self, poly):
-        pid = id(poly)
-        cones = self._cones.get(pid)
-        if cones is not None:
-            return cones
-        cones = {}
-        dup = set()
-        for ring in (poly.exterior, *poly.interiors):
-            arr = sh.get_coordinates(ring)[:-1]
-            m = len(arr)
-            if m < 3:
-                continue
-            prev_arr = np.roll(arr, 1, axis=0)
-            next_arr = np.roll(arr, -1, axis=0)
-            ax_arr = prev_arr[:, 0] - arr[:, 0]
-            ay_arr = prev_arr[:, 1] - arr[:, 1]
-            bx_arr = next_arr[:, 0] - arr[:, 0]
-            by_arr = next_arr[:, 1] - arr[:, 1]
-            na_arr = np.hypot(ax_arr, ay_arr)
-            nb_arr = np.hypot(bx_arr, by_arr)
-            cross_ba = bx_arr * ay_arr - by_arr * ax_arr
-            for k in range(m):
-                pt = (float(arr[k, 0]), float(arr[k, 1]))
-                if pt in dup:
-                    continue
-                if pt in cones:
-                    del cones[pt]
-                    dup.add(pt)
-                    continue
-                na = float(na_arr[k])
-                nb = float(nb_arr[k])
-                if na > 1e-9 and nb > 1e-9:
-                    cones[pt] = (
-                        float(ax_arr[k]),
-                        float(ay_arr[k]),
-                        float(bx_arr[k]),
-                        float(by_arr[k]),
-                        na,
-                        nb,
-                        float(cross_ba[k]),
-                    )
-        self._cones[pid] = cones
-        return cones
 
     def _pull(self, path):
         i = 0

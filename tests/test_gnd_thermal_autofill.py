@@ -709,8 +709,6 @@ def test_real_boards_smoke_from_sample_40() -> None:
     if not SAMPLE_40_PATH.exists():
         pytest.skip("Local calibration sample_40.json not available")
 
-    from dataclasses import replace as _dc_replace
-
     from eprjphys.adapters import load_board
     from eprjphys.adapters.jlc_schematic import extract_project_pinout
     from eprjphys.adapters.pcb_documents import load_document, pcb_documents
