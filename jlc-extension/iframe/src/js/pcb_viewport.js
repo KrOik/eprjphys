@@ -162,20 +162,37 @@
       const [ox, oy] = hm.origin_mm || [0, 0];
       const x = (xMm - ox) / hm.dx_mm;
       const y = (yMm - oy) / (hm.dy_mm || hm.dx_mm);
-      const mask = engine.getCopperMask();
       let onCopper;
-      if (mask) {
-        if (typeof engine.isCopperAt === 'function') {
-          onCopper = engine.isCopperAt(px, py);
+      if (typeof engine.copperMaskSample === 'function') {
+        const sample = engine.copperMaskSample();
+        if (sample) {
+          const { width, height } = engine.viewport;
+          if (width > 0 && height > 0) {
+            const sx = Math.floor((px / width) * sample.width);
+            const sy = Math.floor((py / height) * sample.height);
+            onCopper = sx >= 0 && sy >= 0 && sx < sample.width && sy < sample.height
+              && sample.data[((sy * sample.width + sx) << 2) + 3] > 100;
+          } else {
+            onCopper = false;
+          }
         } else {
-          const dpr = engine.viewport.dpr;
-          const mx = Math.floor(px * dpr), my = Math.floor(py * dpr);
-          const inMask = Boolean(mx >= 0 && my >= 0 && mx < mask.width && my < mask.height);
-          const pixel = inMask ? (my * mask.width + mx) : -1;
-          onCopper = inMask && engine.copperPixels()[4 * pixel + 3] > 100;
+          onCopper = Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
         }
       } else {
-        onCopper = Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
+        const mask = engine.getCopperMask();
+        if (mask) {
+          if (typeof engine.isCopperAt === 'function') {
+            onCopper = engine.isCopperAt(px, py);
+          } else {
+            const dpr = engine.viewport.dpr;
+            const mx = Math.floor(px * dpr), my = Math.floor(py * dpr);
+            const inMask = Boolean(mx >= 0 && my >= 0 && mx < mask.width && my < mask.height);
+            const pixel = inMask ? (my * mask.width + mx) : -1;
+            onCopper = inMask && engine.copperPixels()[4 * pixel + 3] > 100;
+          }
+        } else {
+          onCopper = Number.isFinite(fieldArr[Math.floor(y) * hm.nx + Math.floor(x)]);
+        }
       }
       if (onCopper && x >= 0 && y >= 0 && x < hm.nx && y < hm.ny) {
         const v = PcbCanvasEngine.sampleScalar(fieldArr, hm.nx, hm.ny, x - 0.5, y - 0.5);

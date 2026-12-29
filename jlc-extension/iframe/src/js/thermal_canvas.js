@@ -10,8 +10,37 @@
 
     let scene = null, result = null, field = null, face = 0, devices = [], selected = null;
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
+    let scaleLog = false, overlayOpacity = 0.78, overlayRamp = null;
     let cachedHm = null, cachedHmField = null, cachedHmLayer = '';
     let frame = 0, hits = [], hoveredRef = null, externalHoverTemp = null;
+    let moveFrame = 0, pendingMove = null;
+    let cachedCanvasRect = null, cachedBadgeRects = [];
+    let lastTipSig = '', tipWidth = 0, tipHeight = 0, lastTipLeft = null, lastTipTop = null;
+    let lastCursor = '';
+
+    function invalidateCanvasRect() {
+      cachedCanvasRect = null;
+    }
+
+    function hideTooltip() {
+      const tip = $('thTip');
+      if (tip && !tip.hidden) tip.hidden = true;
+    }
+
+    const getDefaultOpacity = () => (!$('thTraces') || $('thTraces').checked ? 0.78 : 0.94);
+    const scaleCtrl = (typeof CanvasScaleController !== 'undefined' && CanvasScaleController)
+      ? CanvasScaleController.create({
+          id: 'thScale',
+          getTrigger: () => $('thScaleBtn'),
+          getLegendGrad: () => $('thScale')?.querySelector('.legend-grad') || null,
+          defaultOpacity: getDefaultOpacity,
+          onChange: () => {
+            syncScaleRange();
+            paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
+            draw();
+          },
+        })
+      : null;
 
     function isVisible() {
       return Boolean(canvas && canvas.offsetParent !== null);
@@ -45,8 +74,30 @@
       for (const r of result.devices || []) {
         if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
       }
-      scaleLow = fMin;
-      scaleHigh = Math.max(scaleLow + 0.2, fMax);
+      const defOpacity = getDefaultOpacity();
+      if (scaleCtrl) {
+        const resolved = scaleCtrl.resolve({
+          mode: 'temp_c',
+          fieldArr: field.temp_c,
+          rawMin: fMin,
+          rawMax: fMax,
+          hasData: true,
+          unit: '°C',
+          defaultOpacity: defOpacity,
+          minSpan: 0.2,
+        });
+        scaleLow = resolved.vmin;
+        scaleHigh = resolved.vmax;
+        scaleLog = resolved.logScale;
+        overlayOpacity = resolved.opacity;
+        overlayRamp = resolved.colorRamp;
+      } else {
+        scaleLow = fMin;
+        scaleHigh = Math.max(scaleLow + 0.2, fMax);
+        scaleLog = false;
+        overlayOpacity = defOpacity;
+        overlayRamp = null;
+      }
       texLow = scaleLow;
       texHigh = scaleHigh;
 
@@ -67,9 +118,16 @@
         }
         return;
       }
-      const span = Math.max(0.1, scaleHigh - scaleLow);
+      const isLog = Boolean(scaleLog && scaleLow > 0 && scaleHigh > scaleLow);
+      const span = Math.max(1e-6, scaleHigh - scaleLow);
       const isOverflow = tempC > scaleHigh + 0.05;
-      const norm = clamp((tempC - scaleLow) / span, 0, 1);
+      let frac = 0;
+      if (scaleHigh > scaleLow) {
+        frac = isLog
+          ? Math.log(Math.max(scaleLow, tempC) / scaleLow) / Math.log(scaleHigh / scaleLow)
+          : (tempC - scaleLow) / span;
+      }
+      const norm = clamp(frac, 0, 1);
       pointer.style.setProperty('--legend-position', (norm * 100).toFixed(2) + '%');
       pointer.classList.toggle('is-overflow', isOverflow);
       const overflowText = '读数 ' + tempC.toFixed(1) + ' °C (>板温图上限 ' + scaleHigh.toFixed(1) + ' °C)';
@@ -200,9 +258,11 @@
 
     function syncHitTargets(metaByRef) {
       hits = [];
+      cachedBadgeRects = [];
       const boxes = typeof engine.getComponentHitboxes === 'function' ? engine.getComponentHitboxes() : [];
       for (let i = 0; i < boxes.length; i += 1) {
         const hb = boxes[i];
+        if (hb?.badgeRect) cachedBadgeRects.push(hb.badgeRect);
         const meta = metaByRef.get(hb.ref);
         if (!meta) continue;
         hits.push({
@@ -248,6 +308,7 @@
 
     function draw() {
       frame = 0;
+      invalidateCanvasRect();
       if (!isVisible()) return;
       const parent = canvas.parentElement;
       const rect = parent ? parent.getBoundingClientRect() : canvas.getBoundingClientRect();
@@ -284,6 +345,7 @@
               origin_mm: result.origin_mm,
             };
           }
+          cachedHm.logScale = scaleLog;
           plot = {
             hm: cachedHm,
             mode: 'temp_c',
@@ -293,8 +355,9 @@
             vmax: texHigh,
             unit: '°C',
             visible: true,
-            opacity: showTraces ? 0.78 : 0.94,
+            opacity: overlayOpacity,
             contours: showContours,
+            colorRamp: overlayRamp || undefined,
           };
         }
       }
@@ -361,7 +424,7 @@
     }
 
     const point = ev => {
-      const r = canvas.getBoundingClientRect();
+      const r = cachedCanvasRect || (cachedCanvasRect = canvas.getBoundingClientRect());
       const cw = engine.viewport.width || canvas.clientWidth || r.width || 1;
       const ch = engine.viewport.height || canvas.clientHeight || r.height || 1;
       return [
@@ -382,22 +445,29 @@
       if (!tip) return;
       const parts = Array.isArray(lines) ? lines.filter(Boolean) : [lines].filter(Boolean);
       if (!parts.length) {
-        tip.hidden = true;
+        hideTooltip();
         return;
       }
-      tip.innerHTML = parts.map((text, idx) =>
-        '<div class="' + (idx === 0 ? 'th-tip-main' : 'th-tip-sub') + '">' + escapeHtml(String(text)) + '</div>'
-      ).join('');
-      tip.hidden = false;
+      const sig = parts.join('\n');
+      const contentChanged = sig !== lastTipSig;
+      if (contentChanged) {
+        tip.innerHTML = parts.map((text, idx) =>
+          '<div class="' + (idx === 0 ? 'th-tip-main' : 'th-tip-sub') + '">' + escapeHtml(String(text)) + '</div>'
+        ).join('');
+        lastTipSig = sig;
+        tipWidth = 0;
+        tipHeight = 0;
+      }
+      if (tip.hidden) tip.hidden = false;
       const rBand = (cw >= 120 && ch >= 80) ? 20 : 4;
       const rightEdge = cw - 4;
-      const tw = tip.offsetWidth || 180;
-      const th = tip.offsetHeight || 26;
-      const boxes = typeof engine.getComponentHitboxes === 'function' ? engine.getComponentHitboxes() : [];
-      const badgeRects = [];
-      for (let i = 0; i < boxes.length; i += 1) {
-        if (boxes[i]?.badgeRect) badgeRects.push(boxes[i].badgeRect);
+      if (!(tipWidth > 0 && tipHeight > 0)) {
+        tipWidth = tip.offsetWidth || 180;
+        tipHeight = tip.offsetHeight || 26;
       }
+      const tw = tipWidth;
+      const th = tipHeight;
+      const badgeRects = cachedBadgeRects;
 
       const candidates = [
         [px + 14, py + 18],
@@ -450,13 +520,24 @@
         }
       }
       const [fx, fy] = best || [clamp(Math.round(px + 14), minX, maxX), clamp(Math.round(py + 18), minY, maxY)];
-      tip.style.left = fx + 'px';
-      tip.style.top = fy + 'px';
+      if (fx !== lastTipLeft) {
+        tip.style.left = fx + 'px';
+        lastTipLeft = fx;
+      }
+      if (fy !== lastTipTop) {
+        tip.style.top = fy + 'px';
+        lastTipTop = fy;
+      }
     }
 
     function leave(keepExternal = true) {
-      const tip = $('thTip');
-      if (tip) tip.hidden = true;
+      if (moveFrame) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      pendingMove = null;
+      invalidateCanvasRect();
+      hideTooltip();
       const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));
       if (clearedCursor) {
         syncThermalProbeReadout();
@@ -533,10 +614,10 @@
     // (K = fit_view, Escape = clear_selection, mouse pan/zoom/history, ResizeObserver, Bus).
     bindPcbViewport(canvas, redraw, handleThermalDblClick, handleThermalAction);
 
-    canvas.addEventListener('mousemove', ev => {
+    function processMouseMove(ev) {
       if (!scene || !isVisible()) return;
       if (ev.buttons) {
-        if ($('thTip')) $('thTip').hidden = true;
+        hideTooltip();
         return;
       }
       const [px, py] = point(ev);
@@ -570,7 +651,11 @@
         hoveredRef = nextHover;
         redraw();
       }
-      canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+      const nextCursor = hit ? 'pointer' : 'crosshair';
+      if (nextCursor !== lastCursor) {
+        canvas.style.cursor = nextCursor;
+        lastCursor = nextCursor;
+      }
 
       const [qx, qy] = engine.screenToWorld(px, py);
       const readout = $('thReadout');
@@ -611,8 +696,8 @@
         }
         if (tipLines.length) {
           showTooltip(tipLines, px, py, cw, ch, hit);
-        } else if ($('thTip')) {
-          $('thTip').hidden = true;
+        } else {
+          hideTooltip();
         }
         return;
       }
@@ -632,14 +717,42 @@
         if (readout) {
           readout.textContent = 'X ' + qx.toFixed(2) + '  Y ' + qy.toFixed(2) + ' mm';
         }
-        if ($('thTip')) $('thTip').hidden = true;
+        hideTooltip();
         paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
         return;
       }
 
-      if ($('thTip')) $('thTip').hidden = true;
+      hideTooltip();
       if (readout) readout.textContent = IDLE_HINT;
       paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
+    }
+
+    canvas.addEventListener('mouseenter', invalidateCanvasRect);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', invalidateCanvasRect, { passive: true });
+      window.addEventListener('scroll', invalidateCanvasRect, { passive: true, capture: true });
+    }
+
+    canvas.addEventListener('mousemove', ev => {
+      if (!scene || !isVisible()) return;
+      if (ev.buttons) {
+        if (moveFrame) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = 0;
+        }
+        pendingMove = null;
+        hideTooltip();
+        return;
+      }
+      pendingMove = { clientX: ev.clientX, clientY: ev.clientY, buttons: ev.buttons };
+      if (!moveFrame) {
+        moveFrame = requestAnimationFrame(() => {
+          moveFrame = 0;
+          const next = pendingMove;
+          pendingMove = null;
+          if (next) processMouseMove(next);
+        });
+      }
     });
 
     canvas.addEventListener('mouseleave', () => leave(true));
@@ -710,7 +823,10 @@
       };
     }
     if ($('thContours')) $('thContours').onchange = redraw;
-    if ($('thTraces')) $('thTraces').onchange = redraw;
+    if ($('thTraces')) $('thTraces').onchange = () => {
+      syncScaleRange();
+      redraw();
+    };
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       Bus.on('theme', redraw);
     }
@@ -775,7 +891,13 @@
         if (field) {
           syncScaleRange();
         }
-        if ($('thTip')) $('thTip').hidden = true;
+        if (moveFrame) {
+          cancelAnimationFrame(moveFrame);
+          moveFrame = 0;
+        }
+        pendingMove = null;
+        invalidateCanvasRect();
+        hideTooltip();
         if ($('thReadout') && !(engine && typeof engine.hasProbe === 'function' && engine.hasProbe())) {
           $('thReadout').textContent = IDLE_HINT;
         }
