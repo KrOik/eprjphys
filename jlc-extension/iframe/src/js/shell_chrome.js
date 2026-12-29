@@ -1364,6 +1364,7 @@
       }
       if ($('btnUiZoomReset')) {
         $('btnUiZoomReset').textContent = clamped + '%';
+        $('btnUiZoomReset').setAttribute('aria-label', clamped + '% 重置界面缩放');
       }
       if ($('btnUiZoomOut')) $('btnUiZoomOut').disabled = clamped <= UI_SCALE_MIN;
       if ($('btnUiZoomIn')) $('btnUiZoomIn').disabled = clamped >= UI_SCALE_MAX;
