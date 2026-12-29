@@ -793,6 +793,25 @@
       !state.boardDirty && net === ($('railSelect')?.value || '');
   }
 
+  function prefetchIntentFromBridge(opts) {
+    const o = opts || {};
+    if (!o.boardToken) return null;
+    const params = new URLSearchParams();
+    params.set('board_token', o.boardToken);
+    if (o.net) params.set('net', o.net);
+    if (o.reset) params.set('reset', '1');
+    else if (o.intentPath) params.set('intent_path', o.intentPath);
+    const promise = bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
+    promise.catch(() => {});
+    return {
+      boardToken: o.boardToken,
+      net: o.net || '',
+      intentPath: o.intentPath || '',
+      reset: Boolean(o.reset),
+      promise,
+    };
+  }
+
   async function loadIntentFromBridge(opts) {
     const o = opts || {};
     if (!state.boardToken) {
@@ -810,8 +829,18 @@
     if (net) params.set('net', net);
     if (o.reset) params.set('reset', '1');
     else if (pathInput) params.set('intent_path', pathInput);
+    const canUsePrefetch = Boolean(
+      o.prefetched &&
+      o.prefetched.promise &&
+      o.prefetched.boardToken === state.boardToken &&
+      o.prefetched.net === net &&
+      o.prefetched.intentPath === pathInput &&
+      Boolean(o.prefetched.reset) === Boolean(o.reset)
+    );
     try {
-      const resp = await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
+      const resp = canUsePrefetch
+        ? await o.prefetched.promise
+        : await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
       if (!current() || editVersion !== branchCurrentEditVersion
           || (o.silent && !o.reset && state.intentDirty)
           || (!o.reset && pathInput !== ($('intentPathInput')?.value.trim() || ''))) return false;
@@ -1640,18 +1669,22 @@
     const body = $('intentFullSheetBody');
     const toggleBtn = $('btnIntentFullMode');
     if (toggleBtn) {
-      toggleBtn.setAttribute('aria-expanded', String(intentFullSheetOpen));
+      if (typeof toggleBtn.setAttribute === 'function') {
+        toggleBtn.setAttribute('aria-expanded', String(intentFullSheetOpen));
+      }
       toggleBtn.textContent = intentFullSheetOpen ? '收起完整意图 ▴' : '完整电源意图 ▾';
     }
     if (!sheet) return;
     sheet.hidden = !intentFullSheetOpen;
     if (!intentFullSheetOpen || !body) return;
     const tabsEl = $('intentFullTabs');
-    if (tabsEl) {
+    if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
       tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
-        const isAct = tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab;
-        tabBtn.classList.toggle('active', isAct);
-        tabBtn.setAttribute('aria-selected', String(isAct));
+        const isAct = typeof tabBtn.getAttribute === 'function' && tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab;
+        tabBtn.classList?.toggle?.('active', isAct);
+        if (typeof tabBtn.setAttribute === 'function') {
+          tabBtn.setAttribute('aria-selected', String(isAct));
+        }
       });
     }
     if (typeof ManifestRulesIntent !== 'undefined' && ManifestRulesIntent && typeof ManifestRulesIntent.renderIntentView === 'function') {
@@ -1669,7 +1702,7 @@
     const btnSaveFull = $('btnSaveFullIntent');
     if (!btnToggle && !tabsEl && !btnSaveFull) return;
     intentFullSheetBound = true;
-    if (btnToggle) {
+    if (btnToggle && typeof btnToggle.addEventListener === 'function') {
       btnToggle.addEventListener('click', () => {
         intentFullSheetOpen = !intentFullSheetOpen;
         if (intentFullSheetOpen && typeof ManifestRulesIntent !== 'undefined' && ManifestRulesIntent && typeof ManifestRulesIntent.resetIntentDraftFromState === 'function') {
@@ -1678,15 +1711,16 @@
         renderFullIntentSheet();
       });
     }
-    if (tabsEl) {
+    if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
       tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
+        if (typeof tabBtn.addEventListener !== 'function') return;
         tabBtn.addEventListener('click', () => {
           intentFullSheetTab = tabBtn.getAttribute('data-pi-subtab') || 'rails';
           renderFullIntentSheet();
         });
       });
     }
-    if (btnSaveFull) {
+    if (btnSaveFull && typeof btnSaveFull.addEventListener === 'function') {
       btnSaveFull.addEventListener('click', async () => {
         if (typeof ManifestRulesIntent === 'undefined' || !ManifestRulesIntent || typeof ManifestRulesIntent.saveIntentIfDirty !== 'function') return;
         try {
@@ -1705,15 +1739,17 @@
         }
       });
     }
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape' || !state.intentOpen) return;
-      if ($('rulesModalBackdrop')?.classList?.contains('open')) return;
-      if ($('edsConnectBackdrop')?.classList?.contains('open')) return;
-      if ($('edsConfirmBackdrop')?.classList?.contains('open')) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      closeIntentDrawer({ restoreFocus: true });
-    });
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || !state.intentOpen) return;
+        if ($('rulesModalBackdrop')?.classList?.contains('open')) return;
+        if ($('edsConnectBackdrop')?.classList?.contains('open')) return;
+        if ($('edsConfirmBackdrop')?.classList?.contains('open')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeIntentDrawer({ restoreFocus: true });
+      });
+    }
   }
 
   function openIntentDrawer(opts) {
