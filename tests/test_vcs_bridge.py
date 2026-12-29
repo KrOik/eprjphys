@@ -978,8 +978,7 @@ def test_managed_workspace_auto_sync_and_board_token_fallback(
         assert ws["project_name"] == "PowerCtrl"
         assert ws["vcs_initialized"] is True
         repo = HardwareRepo(ws["repo_root"])
-        (baseline,) = repo.log(limit=1)
-        assert baseline["message"].startswith("自动基线：首次读取")
+        assert repo.log(limit=1) == []
         assert Path(ws["repo_root"]).is_dir()
         assert Path(ws["board_path"]).is_file()
         assert Path(ws["repo_root"]).parent == ws_root.resolve()
@@ -996,6 +995,8 @@ def test_managed_workspace_auto_sync_and_board_token_fallback(
         assert st == 200
         assert ci_resp["ok"] is True
         assert ci_resp["report"]["target"] == "pr-fast"
+        (baseline,) = repo.log(limit=1)
+        assert baseline["message"].startswith("自动基线：首次读取")
 
         # Re-reading identical bytes retains the first snapshot.
         st, _, repeated = _post_json(

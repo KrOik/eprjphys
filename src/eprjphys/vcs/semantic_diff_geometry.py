@@ -67,6 +67,8 @@ _PASSIVE_PREFIXES: frozenset[str] = frozenset(
     {"R", "C", "L", "D", "FB", "TP", "FID", "H", "MH", "RN", "LED", "F"}
 )
 _ZERO_TOL_BY_DECIMALS: dict[int, float] = {d: 0.5 * (10.0 ** (-d)) for d in range(7)}
+_COORD_SCALE: float = float(10**PREC_MM)
+_COORD_LIMIT: float = 1e7 * _COORD_SCALE
 
 
 def _q(val: float | int | None, decimals: int = PREC_MM) -> float:
@@ -97,12 +99,97 @@ def _q_pt(pt: Sequence[Any]) -> list[float]:
     return [_coordinate(pt[0]), _coordinate(pt[1])]
 
 
-def _coordinate(value):
-    if type(value) is float and value and abs(value) < 1e7:
-        scaled = value * (10 ** PREC_MM)
-        if scaled.is_integer() and scaled / (10 ** PREC_MM) == value:
+def _coordinate(value: Any) -> float:
+    if type(value) is float:
+        if not value:
+            return 0.0
+        scaled = value * _COORD_SCALE
+        if (
+            -_COORD_LIMIT < scaled < _COORD_LIMIT
+            and scaled.is_integer()
+            and scaled / _COORD_SCALE == value
+        ):
             return value
     return _q(value)
+
+
+def _normalize_points(raw_pts: Sequence[Any]) -> list[list[float]]:
+    scale = _COORD_SCALE
+    limit = _COORD_LIMIT
+    pts: list[list[float]] = []
+    append = pts.append
+    for p in raw_pts:
+        if type(p) is list and len(p) == 2:
+            x, y = p
+            if type(x) is float and type(y) is float:
+                if not x:
+                    qx = 0.0
+                else:
+                    sx = x * scale
+                    qx = (
+                        x
+                        if (-limit < sx < limit and sx.is_integer() and sx / scale == x)
+                        else _q(x)
+                    )
+                if not y:
+                    qy = 0.0
+                else:
+                    sy = y * scale
+                    qy = (
+                        y
+                        if (-limit < sy < limit and sy.is_integer() and sy / scale == y)
+                        else _q(y)
+                    )
+                append([qx, qy])
+                continue
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            append(_q_pt(p))
+    return pts
+
+
+def _normalize_bbox4(bbox: Sequence[Any]) -> list[float]:
+    scale = _COORD_SCALE
+    limit = _COORD_LIMIT
+    x0, y0, x1, y1 = bbox
+    if type(x0) is float and type(y0) is float and type(x1) is float and type(y1) is float:
+        if not x0:
+            qx0 = 0.0
+        else:
+            sx0 = x0 * scale
+            qx0 = (
+                x0
+                if (-limit < sx0 < limit and sx0.is_integer() and sx0 / scale == x0)
+                else _q(x0)
+            )
+        if not y0:
+            qy0 = 0.0
+        else:
+            sy0 = y0 * scale
+            qy0 = (
+                y0
+                if (-limit < sy0 < limit and sy0.is_integer() and sy0 / scale == y0)
+                else _q(y0)
+            )
+        if not x1:
+            qx1 = 0.0
+        else:
+            sx1 = x1 * scale
+            qx1 = (
+                x1
+                if (-limit < sx1 < limit and sx1.is_integer() and sx1 / scale == x1)
+                else _q(x1)
+            )
+        if not y1:
+            qy1 = 0.0
+        else:
+            sy1 = y1 * scale
+            qy1 = (
+                y1
+                if (-limit < sy1 < limit and sy1.is_integer() and sy1 / scale == y1)
+                else _q(y1)
+            )
+        return [qx0, qy0, qx1, qy1]
+    return [_q(x0), _q(y0), _q(x1), _q(y1)]
 
 
 def _bbox_from_points(points: Sequence[Sequence[float]], pad: float = 0.0) -> list[float] | None:
@@ -272,16 +359,20 @@ def _normalize_bom_item(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_trace(tr: Mapping[str, Any]) -> dict[str, Any]:
-    raw_pts = tr.get("points") or []
-    pts = [_q_pt(p) for p in raw_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    raw_pts = tr.get("points") or ()
+    pts = _normalize_points(raw_pts)
     if len(pts) == 2 and pts[1] < pts[0]:
         pts = [pts[1], pts[0]]
-    width = _q(tr.get("width_mm", 0.0))
+    width = _coordinate(tr.get("width_mm", 0.0))
     bbox = _bbox_from_points(pts, pad=max(width * 0.5, 0.05)) or [0.0, 0.0, 0.0, 0.0]
+    raw_id = tr.get("id")
+    raw_net = tr.get("net")
+    raw_layer = tr.get("layer")
     return {
-        "id": _norm_str(tr.get("id")),
-        "net": _norm_net(tr.get("net")),
-        "layer": _norm_str(tr.get("layer")) or "TopLayer",
+        "id": raw_id.strip() if type(raw_id) is str else _norm_str(raw_id),
+        "net": raw_net.strip() if type(raw_net) is str else _norm_net(raw_net),
+        "layer": (raw_layer.strip() if type(raw_layer) is str else _norm_str(raw_layer))
+        or "TopLayer",
         "width_mm": width,
         "points": pts,
         "bbox_mm": bbox,
@@ -376,29 +467,36 @@ def _normalize_pad(pad: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_pour(pour: Mapping[str, Any]) -> dict[str, Any]:
-    raw_pts = pour.get("points") or pour.get("exterior_mm") or []
-    pts = [_q_pt(p) for p in raw_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    raw_pts = pour.get("points") or pour.get("exterior_mm") or ()
+    pts = _normalize_points(raw_pts)
     bbox = pour.get("bbox_mm")
-    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-        norm_bbox = [_q(bbox[0]), _q(bbox[1]), _q(bbox[2]), _q(bbox[3])]
+    if (type(bbox) is list or type(bbox) is tuple) and len(bbox) == 4:
+        norm_bbox = _normalize_bbox4(bbox)
     else:
         norm_bbox = _bbox_from_points(pts) or [0.0, 0.0, 0.0, 0.0]
+    raw_id = pour.get("id")
+    raw_net = pour.get("net")
+    raw_layer = pour.get("layer")
     return {
-        "id": _norm_str(pour.get("id")),
-        "net": _norm_net(pour.get("net")),
-        "layer": _norm_str(pour.get("layer")) or "TopLayer",
+        "id": raw_id.strip() if type(raw_id) is str else _norm_str(raw_id),
+        "net": raw_net.strip() if type(raw_net) is str else _norm_net(raw_net),
+        "layer": (raw_layer.strip() if type(raw_layer) is str else _norm_str(raw_layer))
+        or "TopLayer",
         "points": pts,
         "bbox_mm": norm_bbox,
     }
 
 
 def _normalize_keepout(ko: Mapping[str, Any]) -> dict[str, Any]:
-    raw_pts = ko.get("points") or ko.get("exterior_mm") or []
-    pts = [_q_pt(p) for p in raw_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    raw_pts = ko.get("points") or ko.get("exterior_mm") or ()
+    pts = _normalize_points(raw_pts)
     bbox = _bbox_from_points(pts) or [0.0, 0.0, 0.0, 0.0]
+    raw_id = ko.get("id")
+    raw_layer = ko.get("layer")
     return {
-        "id": _norm_str(ko.get("id")),
-        "layer": _norm_str(ko.get("layer")) or "Multi-Layer",
+        "id": raw_id.strip() if type(raw_id) is str else _norm_str(raw_id),
+        "layer": (raw_layer.strip() if type(raw_layer) is str else _norm_str(raw_layer))
+        or "Multi-Layer",
         "points": pts,
         "bbox_mm": bbox,
     }
@@ -411,7 +509,7 @@ def _normalize_outline(raw_outline: Any) -> list[list[list[float]]]:
     for ring in raw_outline:
         if not isinstance(ring, (list, tuple)):
             continue
-        pts = [_q_pt(p) for p in ring if isinstance(p, (list, tuple)) and len(p) >= 2]
+        pts = _normalize_points(ring)
         if pts:
             rings.append(pts)
     return rings
@@ -445,14 +543,32 @@ def _normalize_geometry(
     bom: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
     geom = snapshot.get("geometry")
-    geom_map: Mapping[str, Any] = geom if isinstance(geom, Mapping) else {}
+    geom_map: Mapping[str, Any] = geom if (type(geom) is dict or isinstance(geom, Mapping)) else {}
     outline = _normalize_outline(geom_map.get("outline"))
-    traces = [_normalize_trace(t) for t in (geom_map.get("traces") or []) if isinstance(t, Mapping)]
-    vias = [_normalize_via(v) for v in (geom_map.get("vias") or []) if isinstance(v, Mapping)]
-    pads = [_normalize_pad(p) for p in (geom_map.get("pads") or []) if isinstance(p, Mapping)]
-    pours = [_normalize_pour(p) for p in (geom_map.get("pours") or []) if isinstance(p, Mapping)]
+    traces = [
+        _normalize_trace(t)
+        for t in (geom_map.get("traces") or ())
+        if type(t) is dict or isinstance(t, Mapping)
+    ]
+    vias = [
+        _normalize_via(v)
+        for v in (geom_map.get("vias") or ())
+        if type(v) is dict or isinstance(v, Mapping)
+    ]
+    pads = [
+        _normalize_pad(p)
+        for p in (geom_map.get("pads") or ())
+        if type(p) is dict or isinstance(p, Mapping)
+    ]
+    pours = [
+        _normalize_pour(p)
+        for p in (geom_map.get("pours") or ())
+        if type(p) is dict or isinstance(p, Mapping)
+    ]
     keepouts = [
-        _normalize_keepout(k) for k in (geom_map.get("keepouts") or []) if isinstance(k, Mapping)
+        _normalize_keepout(k)
+        for k in (geom_map.get("keepouts") or ())
+        if type(k) is dict or isinstance(k, Mapping)
     ]
     comp_boxes = _component_bboxes(bom, pads)
     components = [
