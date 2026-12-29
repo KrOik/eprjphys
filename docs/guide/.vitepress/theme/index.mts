@@ -3,6 +3,7 @@ import { h, onMounted, onBeforeUnmount, watch, nextTick, shallowRef, Teleport } 
 import { useRoute, withBase } from 'vitepress'
 import mediumZoom from 'medium-zoom'
 import { annotateHomeFeatureTerms, installGuideHoverTooltips } from './tooltips.mts'
+import { initPostHog } from './posthog.mts'
 import './style.css'
 
 // VitePress moves its top link into the outline when a page has headings.
@@ -58,6 +59,7 @@ export default {
     }
 
     onMounted(() => {
+      initPostHog()
       disposeTooltips = installGuideHoverTooltips()
       refreshPageEnhancements()
     })
