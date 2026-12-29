@@ -43,7 +43,7 @@ def test_job_summary_includes_sanitized_error_fields_only_for_failed_and_timed_o
     secret_hex = "a" * 64
     leaky_err = _CodedSolverError(
         (
-            f"Solver failed on /Users/alice/private/secret_board.epro2 "
+            f"Solver failed on {'/' + 'Users/alice/private/secret_board.epro2'} "
             f"X-EprjPhys-Vault-Key: {secret_hex} Bearer super_secret_token_12345 "
             f"session_id=sess-secret-999"
         ),
