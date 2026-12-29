@@ -37,6 +37,27 @@
 .engineJob {
   justify-content: space-between;
 }
+.engineJobMeta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.engineJobHead {
+  overflow-wrap: anywhere;
+}
+.engineJobReason {
+  margin-top: 2px;
+  font-size: var(--fs-meta, 11px);
+  line-height: 1.45;
+  color: var(--verdict-fail-fg, var(--text-secondary));
+  overflow-wrap: anywhere;
+}
+.engineJobActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
 #engineDrawer h2 {
   font-size: var(--fs-title);
   margin: 0;

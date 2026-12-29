@@ -497,6 +497,87 @@
       }
     }
 
+    const jobRetryHandlers = new Map();
+
+    function registerJobRetry(key, handler) {
+      const k = String(key || '').trim();
+      if (!k) return;
+      if (typeof handler === 'function') {
+        jobRetryHandlers.set(k, handler);
+        jobRetryHandlers.set(k.toLowerCase(), handler);
+      } else {
+        jobRetryHandlers.delete(k);
+        jobRetryHandlers.delete(k.toLowerCase());
+      }
+    }
+
+    function resolveJobRetryHandler(item) {
+      if (!item || typeof item !== 'object') return null;
+      const id = String(item.id || '').trim();
+      if (id && jobRetryHandlers.has(id)) return jobRetryHandlers.get(id);
+      const rawLabel = String(item.label || item.kind || '').trim();
+      if (rawLabel) {
+        if (jobRetryHandlers.has(rawLabel)) return jobRetryHandlers.get(rawLabel);
+        const low = rawLabel.toLowerCase();
+        if (jobRetryHandlers.has(low)) return jobRetryHandlers.get(low);
+        if ((low === '物理分析' || low === 'analyze') && typeof handleAnalyze === 'function') {
+          return () => handleAnalyze({ triggerSource: 'manual' });
+        }
+        if ((low === '扫描电源轨' || low === 'scan-rails' || low === 'scan_rails') && typeof handleScanAllRails === 'function') {
+          return () => handleScanAllRails();
+        }
+        if ((low === 'impedance' || low === '阻抗') && typeof handleRescanImpedance === 'function') {
+          return () => handleRescanImpedance();
+        }
+        if (
+          (low === '扫描地回流' || low === 'gnd_return_scan' || low === 'gnd-return/scan') &&
+          typeof GndWorkbench !== 'undefined' &&
+          GndWorkbench &&
+          typeof GndWorkbench.runScan === 'function'
+        ) {
+          return () => GndWorkbench.runScan({ triggerSource: 'manual' });
+        }
+        if ((low === 'what_if' || low === 'what-if' || low === '试算') && typeof handleWhatIfPrecheck === 'function') {
+          return () => handleWhatIfPrecheck();
+        }
+      }
+      return null;
+    }
+
+    function buildJobDiagnosticText(item, stKey) {
+      const label = String(item?.label || item?.kind || '计算任务');
+      const errorCode = String(item?.error_code || stKey || 'JOB_FAILED');
+      const summary = String(item?.error_summary || '').trim();
+      const detailParts = [
+        'job_label: ' + label,
+        'job_state: ' + stKey,
+      ];
+      if (Number.isFinite(item?.elapsed_s)) detailParts.push('elapsed_s: ' + item.elapsed_s);
+      if (summary) detailParts.push('error_summary: ' + summary);
+      const detail = detailParts.join('\n');
+      if (typeof buildSanitizedDiagnosticReport === 'function') {
+        return buildSanitizedDiagnosticReport({
+          errorCode,
+          httpStatus: null,
+          engineVersion: current?.display_version || current?.version || state?.engineDisplayVersion || state?.engineVersion || 'unknown',
+          title: label,
+          message: summary || stKey,
+          detail,
+        });
+      }
+      return [
+        'EprjPhys Diagnostics',
+        'timestamp: ' + new Date().toISOString(),
+        'error_code: ' + errorCode,
+        'http_status: none',
+        'engine_version: ' + String(current?.display_version || current?.version || state?.engineVersion || 'unknown'),
+        'workspace: unknown',
+        'host_class: loopback',
+        'detail:',
+        detail,
+      ].join('\n');
+    }
+
     function renderJobsList(activeItems, recentItems) {
       const jobs = $('engineJobs');
       if (!jobs) return;
@@ -529,10 +610,36 @@
         const row = document.createElement('div');
         row.className = 'engineJob';
         const stKey = String(item.state || item.status || '').toUpperCase();
+        const isFailure = finished && (stKey === 'FAILED' || stKey === 'TIMED_OUT');
+        if (isFailure) row.classList.add('is-error');
         const status = finished ? (statusMap[stKey] || '已结束')
           : item.cancelling ? '正在取消' : item.position ? '排队第 ' + item.position + ' 位' : statusMap[stKey] || '处理中';
-        row.textContent = (item.label || item.kind || '计算任务') + ' · ' + status;
-        if (finished && Number.isFinite(item.elapsed_s)) row.textContent += ' · 用时 ' + item.elapsed_s + ' 秒';
+
+        const meta = document.createElement('div');
+        meta.className = 'engineJobMeta';
+        let headText = (item.label || item.kind || '计算任务') + ' · ' + status;
+        if (finished && Number.isFinite(item.elapsed_s)) headText += ' · 用时 ' + item.elapsed_s + ' 秒';
+        const head = document.createElement('div');
+        head.className = 'engineJobHead';
+        head.textContent = headText;
+        meta.append(head);
+
+        if (isFailure) {
+          const reasonParts = [];
+          if (item.error_summary) reasonParts.push(String(item.error_summary));
+          if (item.error_code && (!item.error_summary || !String(item.error_summary).includes(String(item.error_code)))) {
+            reasonParts.push('[' + String(item.error_code) + ']');
+          }
+          const reasonText = reasonParts.join(' ') || (stKey === 'TIMED_OUT' ? '计算超时，已自动终止' : '任务执行失败');
+          const reason = document.createElement('div');
+          reason.className = 'engineJobReason';
+          reason.textContent = reasonText;
+          meta.append(reason);
+        }
+        row.append(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'engineJobActions';
         if (!finished && !item.cancelling && item.id && item.lane !== 'write' && item.mine !== false) {
           const button = document.createElement('button');
           button.className = 'btn btn-xs';
@@ -542,8 +649,48 @@
             bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: item.id, job_id: item.id })
               .then(() => { fetchAndRenderJobs(); return refresh(); })
               .catch(failure);
-          row.append(button);
+          actions.append(button);
         }
+        if (isFailure) {
+          const retryHandler = item.mine === true ? resolveJobRetryHandler(item) : null;
+          if (typeof retryHandler === 'function') {
+            const btnRetry = document.createElement('button');
+            btnRetry.className = 'btn btn-xs btn-primary';
+            btnRetry.type = 'button';
+            if (btnRetry.dataset) btnRetry.dataset.jobAction = 'retry';
+            btnRetry.textContent = '重试';
+            let running = false;
+            btnRetry.onclick = async () => {
+              if (running) return;
+              running = true;
+              btnRetry.disabled = true;
+              btnRetry.textContent = '重试中…';
+              try {
+                await Promise.resolve(retryHandler());
+              } finally {
+                running = false;
+                btnRetry.disabled = false;
+                btnRetry.textContent = '重试';
+              }
+            };
+            actions.append(btnRetry);
+          }
+          const btnDiag = document.createElement('button');
+          btnDiag.className = 'btn btn-xs';
+          btnDiag.type = 'button';
+          if (btnDiag.dataset) btnDiag.dataset.jobAction = 'copy-diagnostics';
+          btnDiag.textContent = '复制诊断';
+          btnDiag.onclick = async () => {
+            const report = buildJobDiagnosticText(item, stKey);
+            const ok = typeof copyTextToClipboard === 'function'
+              ? await copyTextToClipboard(report, { skipWatermark: true, source: 'diagnostics' })
+              : false;
+            btnDiag.textContent = ok ? '已复制' : '请手动复制';
+            setTimeout(() => { btnDiag.textContent = '复制诊断'; }, 1800);
+          };
+          actions.append(btnDiag);
+        }
+        if (actions.childNodes.length) row.append(actions);
         jobs.append(row);
       }
     }
@@ -2102,6 +2249,8 @@
       isSwitching,
       waitForReady,
       recoverAndWaitForReady,
+      registerJobRetry,
+      renderJobsList,
       _setStuckTimeoutMsForTest,
       get phase() {
         return phase;

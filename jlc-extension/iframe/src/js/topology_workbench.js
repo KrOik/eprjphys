@@ -545,7 +545,7 @@
         results = reply.query_paths;
         render();
       } catch (err) {
-        if (ticket === generation) showErrorBanner(err,'寻路失败');
+        if (ticket === generation) showErrorBanner(err, '寻路失败', { onRetry: () => find() });
       } finally {
         if (pendingFind === ticket) {
           pendingFind = null;
@@ -570,7 +570,7 @@
         updateExport();
       };
       const onError = (err) => {
-        if (ticket === generation) showErrorBanner(err,'导出失败');
+        if (ticket === generation) showErrorBanner(err, '导出失败', { onRetry: () => download(ext) });
       };
       if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
         await EDS.runAsyncAction(EXPORT_GUARD_KEY, run, {
