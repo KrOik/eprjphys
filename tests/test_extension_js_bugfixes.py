@@ -319,6 +319,7 @@ function mkEl(id) {{
     title: '', className: '', scrollTop: 0, dataset: {{}},
     classList: {{ toggle() {{}}, add() {{}}, remove() {{}}, contains: () => false }},
     setAttribute(k, v) {{ attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete attrs[k]; }},
     getAttribute(k) {{ return attrs[k] ?? null; }},
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -361,6 +362,12 @@ const sandbox = {{
   EpTelemetry: {{ track() {{}}, recordCanvasInteraction() {{}}, trackWorkspaceSwitch() {{}} }},
   Bus: {{ on() {{}} }},
   Router: {{ current: () => 'physics' }},
+  EDS: {{
+    EmptyState: () => '',
+    BoardLoadActions: () => '',
+    bindBoardLoadActions() {{}},
+    syncBoardLoadActions() {{}},
+  }},
   GndWorkbench: {{ isOpen: () => false, close() {{}} }},
   PerformanceGuard: {{
     confirmBeforeSolve: () => Promise.resolve({{ allowed: true, performanceMode: false }}),
@@ -770,6 +777,7 @@ function mkNode(id) {{
       contains: (c) => cls.has(c),
     }},
     setAttribute(k, v) {{ attrs[k] = String(v); }},
+    removeAttribute(k) {{ delete attrs[k]; }},
     getAttribute(k) {{ return attrs[k] ?? null; }},
     addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
     click() {{
