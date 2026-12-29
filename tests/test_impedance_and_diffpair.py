@@ -375,10 +375,40 @@ def test_compact_dict_canonical_and_deterministic() -> None:
 
 def test_scan_empty_board() -> None:
     report = _scan(BoardGeometry(name="empty", stackup=_stackup_4layer()))
-    assert report.passed and report.violations_count == 0
+    assert report.passed is False and report.violations_count == 0
     assert report.scanned_nets == []
+    assert "没有找到已布线的高速网络" in report.note
     payload = report.to_compact_dict()
+    assert payload["passed"] is False
     assert payload["single_ended"] == [] and payload["diff_pairs"] == []
+
+
+def test_scan_explicit_unrouted_or_partial_missing_nets_fails_closed() -> None:
+    board = BoardGeometry(
+        name="compliant_clk_only",
+        stackup=_stackup_4layer(4.2),
+        traces=[_seg("SYS_CLK", (0.0, 0.0), (30.0, 0.0), 0.36)],
+    )
+
+    # Compliant routed high-speed net still passes.
+    good = _scan(board)
+    assert good.scanned_nets == ["SYS_CLK"]
+    assert good.violations_count == 0
+    assert good.passed is True
+
+    # Explicitly requesting unrouted high-speed nets must fail closed.
+    missing_all = _scan(board, nets=["USB_DP", "USB_DM"])
+    assert missing_all.scanned_nets == []
+    assert missing_all.violations_count == 0
+    assert missing_all.passed is False
+    assert "USB_DM" in missing_all.note and "USB_DP" in missing_all.note
+
+    # Partially missing explicit nets must also fail closed even if routed nets pass.
+    missing_some = _scan(board, nets=["SYS_CLK", "USB_DP"])
+    assert missing_some.scanned_nets == ["SYS_CLK"]
+    assert missing_some.violations_count == 0
+    assert missing_some.passed is False
+    assert "USB_DP" in missing_some.note
 
 
 # ---------------------------------------------------------------------------
