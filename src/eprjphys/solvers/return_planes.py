@@ -20,11 +20,13 @@ from eprjphys.core.net_classification import (
 from eprjphys.solvers.mesh_25d import (
     CopperMesh,
     ViaClearances,
-    _coerce_via_spec,
-    _rasterize_geometry,
-    _to_polygon_geom,
-    _trace_to_polygon,
     via_stencils,
+)
+from eprjphys.solvers.mesh_geometry import (
+    coerce_via_spec,
+    rasterize_geometry,
+    to_polygon_geom,
+    trace_to_polygon,
 )
 
 MU_0 = 4e-7 * math.pi
@@ -143,13 +145,13 @@ def build_planes(
     if enabled:
         for p in board.polygons:
             if p.layer in names and p.net != gnd and is_power(board, p.net):
-                pours[p.net, names.index(p.layer)].append(_to_polygon_geom(p))
+                pours[p.net, names.index(p.layer)].append(to_polygon_geom(p))
         # A real via may land on a trace that then reaches a distant pour.
         # Rasterize that conductor rather than teleporting the port to the pour.
         # Do not include the pad-side fanout already integrated into mounting L.
         for t in board.traces:
             if (t.net, t.layer) in trace_layers and t.layer in names and t.net != gnd:
-                pours[t.net, names.index(t.layer)].append(_trace_to_polygon(t))
+                pours[t.net, names.index(t.layer)].append(trace_to_polygon(t))
     rails = sorted({net for net, _ in pours})
     clearances = {}
     for i, ((net, li), polys) in enumerate(sorted(pours.items())):
@@ -169,7 +171,7 @@ def build_planes(
                 ]
                 clearances[li] = ViaClearances(vias, clearance_mm)
             geom = clearances[li].subtract(geom, net, quad_segs=8)
-        mask = _rasterize_geometry(geom, x, y, dx, dy)
+        mask = rasterize_geometry(geom, x, y, dx, dy)
         rail[li, mask & ~copper.copper_mask[li] & (rail[li] == 0)] = rails.index(net) + 1
     coords = np.argwhere(rail)
     nodes = np.full_like(rail, -1)
@@ -188,7 +190,7 @@ def build_planes(
     segments = []
     for ri, net in enumerate(rails, 1):
         vias = [
-            _coerce_via_spec(v, i)
+            coerce_via_spec(v, i)
             for i, v in enumerate(board.vias)
             if v.net == net and v.start_layer in names and v.end_layer in names
         ]

@@ -947,7 +947,7 @@
         kind,
         net: p.net,
         layer: p.layer,
-        layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p),
+        layer_id: p.layer_id != null ? p.layer_id : resolveLayerId(p),
         routes_mm: p.routes_mm || params.routes_mm,
         routes_mil: p.routes_mil || params.routes_mil,
         start_mm: p.start_mm || params.start_mm,
@@ -969,11 +969,13 @@
         kind,
         net: p.net,
         layer: p.layer,
-        layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p),
+        layer_id: p.layer_id != null ? p.layer_id : resolveLayerId(p),
         start_mil: wg.start ? [wg.start.x, wg.start.y] : p.start_mil,
         end_mil: wg.end ? [wg.end.x, wg.end.y] : p.end_mil,
         x_mil: wg.mid ? wg.mid.x : p.x_mil,
         y_mil: wg.mid ? wg.mid.y : p.y_mil,
+        segments_mil: p.segments_mil,
+        segments_mm: p.segments_mm,
         target_width_mil: Number.isFinite(wg.targetW) ? wg.targetW : p.target_width_mil,
         match_tol_mil: p.match_tol_mil,
       };
@@ -1757,7 +1759,7 @@
     }
     if (!rec?.board_token || !rec.analysis || typeof rec.analysis !== 'object' || rec.ok === false || !current() ||
         !sameCanvas(identity, await readEdaProjectContext()) || signature !== await readCanvasSignature(identity) ||
-        !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, identity }, current) ||
+        !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, bytes: buffer, identity }, current) ||
         !current()) return false;
     invalidateSignoff();
     state.canvasSignature = signature;
@@ -2264,7 +2266,7 @@
     const v = p.params;
     return {kind:p.kind,patch_id:p.patch_id,net:p.net,x_mil:v.x_mm*MIL_PER_MM,
       y_mil:v.y_mm*MIL_PER_MM,hole_mil:v.drill_mm*MIL_PER_MM,diameter_mil:v.pad_mm*MIL_PER_MM,
-      layer_id:v.stub_layer_id || wtLayerId({layer:(v.stub_layer||'').replace(/ /g,'')}),
+      layer_id:v.stub_layer_id || resolveLayerId({layer:(v.stub_layer||'').replace(/ /g,'')}),
       stub_width_mil:v.stub_width_mm*MIL_PER_MM,
       stub_points_mil:v.stub_points_mm?.map(pt=>pt.map(x=>x*MIL_PER_MM))};
   }
