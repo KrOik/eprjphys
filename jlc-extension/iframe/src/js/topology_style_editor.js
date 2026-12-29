@@ -1,20 +1,27 @@
-  function renderTopologyEditor(pane,config,lines) {
+  function renderTopologyEditor(pane, config, lines, opts) {
     const styles = TopologyStyles;
-    const select = $('rulesStyleProfile');
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const select = /** @type {HTMLSelectElement | null} */ (o.selectEl || $('topoStyleProfileSelect') || $('rulesStyleProfile'));
     const profile = () => styles.selected(config);
     const esc = escapeHtml;
     const groups = lines ? styles.domains : styles.types;
     const group = lines ? 'lines' : 'cards';
-    const row = (p,key) => key ? p[group][key] : p;
-    const rerender = () => { styles.preview(config); renderTopologyEditor(pane,config,lines); };
+    const row = (p, key) => key ? p[group][key] : p;
+    const notifyChange = () => {
+      if (typeof o.onChange === 'function') o.onChange(config);
+      else styles.preview(config);
+    };
+    const rerender = () => { notifyChange(); renderTopologyEditor(pane, config, lines, o); };
     function profiles() {
-      const entry = (p,id) => '<option value="'+id+'">'+esc(p.name)+'</option>';
-      select.innerHTML = '<optgroup label="预设">'+styles.presets.map((p,i) => entry(p,-i)).join('')+'</optgroup>'+
-        (config.profiles.length ? '<optgroup label="自定义配置">'+config.profiles.map((p,i) => entry(p,i+1)).join('')+'</optgroup>' : '')+
-        '<optgroup label="配置管理"><option value="save">另存为…</option>'+
-        (config.active>0 ? '<option value="rename">重命名…</option><option value="delete">删除配置…</option>' : '')+'</optgroup>';
-      select.value = String(config.active);
-      $('topoStyleName').textContent = profile().name;
+      const entry = (p, id) => '<option value="' + id + '">' + esc(p.name) + '</option>';
+      if (select) {
+        select.innerHTML = '<optgroup label="预设">' + styles.presets.map((p, i) => entry(p, -i)).join('') + '</optgroup>' +
+          (config.profiles.length ? '<optgroup label="自定义配置">' + config.profiles.map((p, i) => entry(p, i + 1)).join('') + '</optgroup>' : '') +
+          '<optgroup label="配置管理"><option value="save">另存为…</option>' +
+          (config.active > 0 ? '<option value="rename">重命名…</option><option value="delete">删除配置…</option>' : '') + '</optgroup>';
+        select.value = String(config.active);
+      }
+      if ($('topoStyleName')) $('topoStyleName').textContent = profile().name;
     }
     function choice(key,field,label,options) {
       const value = row(profile(),key)[field];
@@ -54,8 +61,8 @@
         rerender();
         return;
       }
-      row(draft,key)[field] = value;
-      styles.preview(config);
+      row(draft, key)[field] = value;
+      notifyChange();
       update();
     }
     function cells(key) {
@@ -93,12 +100,14 @@
         action==='rename' ? '重命名' : '另存为';
       if (!name.hidden) { name.focus(); name.select(); }
     }
-    select.onchange = () => {
-      const action = select.value;
-      select.value = String(config.active);
-      if (/^-?\d+$/.test(action)) { config.active = Number(action); rerender(); }
-      else manage(action);
-    };
+    if (select) {
+      select.onchange = () => {
+        const action = select.value;
+        select.value = String(config.active);
+        if (/^-?\d+$/.test(action)) { config.active = Number(action); rerender(); }
+        else manage(action);
+      };
+    }
     $('btnTopoStyleSaveAs').onclick = () => manage('save');
     /** @type {HTMLButtonElement} */ (form.querySelector('[type=button]')).onclick = () => { form.hidden = true; };
     form.onsubmit = ev => {

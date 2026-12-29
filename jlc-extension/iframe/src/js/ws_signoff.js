@@ -1863,9 +1863,10 @@
             ? '<button type="button" class="btn btn-xs" id="btnInsSoEditRuleFromFinding">修改此项规则…</button>'
             : '') +
           (!f._waived && f.rule_id
-            ? '<button type="button" class="btn btn-xs" id="btnInsSoWaiveFinding">豁免此项…</button>'
+            ? '<button type="button" class="btn btn-xs" id="btnInsSoWaiveFinding" aria-controls="soWaiverDrawer" aria-expanded="false">豁免此项…</button>'
             : '') +
-        '</div>'
+        '</div>' +
+        '<div id="soWaiverDrawer" class="so-waiver-drawer" role="dialog" aria-modal="false" aria-labelledby="soWaiverDrawerTitle" hidden></div>'
       );
 
       const techHtml = EDS.TechDetails('技术详情', [
@@ -2176,7 +2177,7 @@
     }
 
     function ensurePanelDelegation(panel) {
-      if (!panel || delegatedPanels.has(panel)) return;
+      if (!panel || typeof panel.addEventListener !== 'function' || delegatedPanels.has(panel)) return;
       delegatedPanels.add(panel);
       panel.addEventListener('click', (ev) => handlePanelClick(panel, ev));
       panel.addEventListener('keydown', (ev) => handlePanelKeydown(panel, ev));
@@ -2855,15 +2856,15 @@
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
-              title: hasBoard ? '尚未运行当前方案' : '请先连接工程与板文件',
+              title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',
               description: hasBoard
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
                   : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
-                : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
+                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
-                : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
+                : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
             }) +
             renderPipelineGuideCard(panel) +
             renderGeometryGates() +
@@ -2871,6 +2872,9 @@
             renderTemplatesDrawer() +
           '</div>';
 
+          if (typeof EDS.bindBoardLoadActions === 'function') {
+            EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
+          }
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
@@ -3064,19 +3068,115 @@
           btnJump.addEventListener('click', () => navigateToFinding(resolveSelectedItem()));
         }
         const btnWaive = body.querySelector('#btnInsSoWaiveFinding');
-        if (btnWaive && sel && sel.item) {
-          btnWaive.addEventListener('click', () => {
+        const waiverDrawer = body.querySelector('#soWaiverDrawer');
+        if (btnWaive && waiverDrawer && sel && sel.item) {
+          let waiverKeydownHandler = null;
+          const closeWaiverDrawer = (restoreFocus = true) => {
+            waiverDrawer.hidden = true;
+            waiverDrawer.innerHTML = '';
+            btnWaive.setAttribute('aria-expanded', 'false');
+            if (waiverKeydownHandler) {
+              document.removeEventListener('keydown', waiverKeydownHandler, true);
+              waiverKeydownHandler = null;
+            }
+            if (restoreFocus && btnWaive.isConnected !== false && typeof btnWaive.focus === 'function') {
+              try { btnWaive.focus(); } catch (_e) {}
+            }
+          };
+          const openWaiverDrawer = () => {
             const f = resolveSelectedItem();
             const parsedLoc = parseFindingMessageAndLocation(f);
-            if (typeof openDesignRulesModal === 'function') {
-              openDesignRulesModal('mf_waivers', {
-                prefillWaiver: {
-                  rule_id: findingCode(f),
-                  scope: f.net || f.refdes || parsedLoc.fileLoc || '*',
-                  reason: '',
-                },
+            const prefillRuleId = findingCode(f);
+            const prefillScope = f.net || f.refdes || parsedLoc.fileLoc || '*';
+            const prefillApprover = (state.vcs && state.vcs.owner) || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
+            const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+            waiverDrawer.innerHTML =
+              '<div class="so-waiver-drawer-head">' +
+                '<strong id="soWaiverDrawerTitle">添加签核豁免</strong>' +
+                '<button type="button" class="btn btn-xs btn-ghost" id="btnSoWaiverClose" aria-label="关闭豁免面板">✕</button>' +
+              '</div>' +
+              '<form id="soWaiverForm" class="so-waiver-form">' +
+                '<label class="so-waiver-field"><span>规则编号</span><input id="soWaiverRuleId" type="text" class="mono" value="' + escapeHtml(prefillRuleId) + '" required /></label>' +
+                '<label class="so-waiver-field"><span>适用范围</span><input id="soWaiverScope" type="text" class="mono" value="' + escapeHtml(prefillScope) + '" placeholder="* 或网络/位号" required /></label>' +
+                '<label class="so-waiver-field"><span>豁免理由</span><textarea id="soWaiverReason" rows="2" placeholder="必填：说明为何此违例可控或已评审通过" required></textarea></label>' +
+                '<div class="so-waiver-row">' +
+                  '<label class="so-waiver-field"><span>审批人</span><input id="soWaiverApprover" type="text" value="' + escapeHtml(prefillApprover) + '" /></label>' +
+                  '<label class="so-waiver-field"><span>到期日</span><input id="soWaiverExpires" type="date" value="' + escapeHtml(defaultExp) + '" /></label>' +
+                '</div>' +
+                '<div id="soWaiverError" class="so-waiver-error" role="alert" hidden></div>' +
+                '<div class="so-waiver-actions">' +
+                  '<button type="button" class="btn btn-xs" id="btnSoWaiverCancel">取消</button>' +
+                  '<button type="submit" class="btn btn-xs btn-primary" id="btnSoWaiverSave">保存豁免</button>' +
+                '</div>' +
+              '</form>';
+            waiverDrawer.hidden = false;
+            btnWaive.setAttribute('aria-expanded', 'true');
+            const closeBtn = waiverDrawer.querySelector('#btnSoWaiverClose');
+            const cancelBtn = waiverDrawer.querySelector('#btnSoWaiverCancel');
+            const form = waiverDrawer.querySelector('#soWaiverForm');
+            const reasonEl = /** @type {HTMLTextAreaElement | null} */ (waiverDrawer.querySelector('#soWaiverReason'));
+            const errEl = /** @type {HTMLElement | null} */ (waiverDrawer.querySelector('#soWaiverError'));
+            if (closeBtn) closeBtn.addEventListener('click', () => closeWaiverDrawer(true));
+            if (cancelBtn) cancelBtn.addEventListener('click', () => closeWaiverDrawer(true));
+            if (waiverKeydownHandler) document.removeEventListener('keydown', waiverKeydownHandler, true);
+            waiverKeydownHandler = (ev) => {
+              if (ev.key !== 'Escape' || waiverDrawer.hidden) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              closeWaiverDrawer(true);
+            };
+            document.addEventListener('keydown', waiverKeydownHandler, true);
+            if (form) {
+              form.addEventListener('submit', async (ev) => {
+                ev.preventDefault();
+                const ruleId = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverRuleId'))?.value || '').trim();
+                const scope = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverScope'))?.value || '*').trim() || '*';
+                const reason = String(reasonEl?.value || '').trim();
+                const approvedBy = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverApprover'))?.value || '').trim();
+                const expiresOn = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverExpires'))?.value || '').trim();
+                if (!ruleId || !reason) {
+                  if (errEl) {
+                    errEl.textContent = !ruleId ? '请填写规则编号。' : '请填写豁免理由。';
+                    errEl.hidden = false;
+                  }
+                  if (!reason && reasonEl) reasonEl.focus();
+                  return;
+                }
+                if (errEl) errEl.hidden = true;
+                const saveBtn = /** @type {HTMLButtonElement | null} */ (waiverDrawer.querySelector('#btnSoWaiverSave'));
+                if (saveBtn) saveBtn.disabled = true;
+                try {
+                  if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function') {
+                    const res = await ManifestRulesEditor.addWaiverAndSave({
+                      rule_id: ruleId,
+                      scope,
+                      reason,
+                      approved_by: approvedBy,
+                      expires_on: expiresOn || null,
+                    });
+                    const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
+                      ? res.changedDomains
+                      : ['manifest'];
+                    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+                      EpConfigBus.emitChange(domains, { source: 'signoff_waiver_drawer' });
+                    }
+                    closeWaiverDrawer(true);
+                    showBanner('已添加豁免（' + ruleId + '），正在刷新签核状态…', 'ok');
+                  }
+                } catch (err) {
+                  if (saveBtn) saveBtn.disabled = false;
+                  if (errEl) {
+                    errEl.textContent = '保存豁免失败：' + ((err && err.message) || String(err));
+                    errEl.hidden = false;
+                  }
+                }
               });
             }
+            if (reasonEl) reasonEl.focus();
+          };
+          btnWaive.addEventListener('click', () => {
+            if (!waiverDrawer.hidden) closeWaiverDrawer(true);
+            else openWaiverDrawer();
           });
         }
         const btnEditRule = body.querySelector('#btnInsSoEditRuleFromFinding');

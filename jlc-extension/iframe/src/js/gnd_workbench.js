@@ -370,6 +370,26 @@
       scheduleField();
     }
 
+    function syncEmptyState() {
+      const panel = $('gndWorkbenchPanel');
+      const host = $('gndEmptyState');
+      const empty = !state.boardToken;
+      if (panel) panel.classList.toggle('is-board-empty', empty);
+      if (!host) return;
+      host.hidden = !empty;
+      if (!empty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可识别噪声注入源并运行 2.5D 铜层 GND 回流与噪声扫描。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function setBusy(isBusy, label) {
       gndState.busy = Boolean(isBusy);
       gndState.busyLabel = isBusy ? (label || gndState.busyLabel) : '';
@@ -386,6 +406,7 @@
       if (btnReset) btnReset.disabled = gndState.busy || !state.boardToken;
       syncViaButton();
       if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
+      syncEmptyState();
       scheduleField();
     }
 
@@ -657,7 +678,7 @@
             detail: [err.error_code, err.message || err.technical_detail].filter(Boolean).join(': '),
           });
         } else {
-          showErrorBanner(err, context.title);
+          showErrorBanner(err, context.title, { onRetry: () => runReturnStudyPreview(opts) });
         }
         return null;
       } finally {
@@ -2318,7 +2339,7 @@
         if (!current()) return null;
         if ($('gndMeshInfo')) $('gndMeshInfo').textContent = run.controller.signal.aborted ? '已取消端口识别' : '端口识别失败，请重试';
         if (run.controller.signal.aborted) return null;
-        showErrorBanner(err, '自动识别地回流噪声端口失败');
+        showErrorBanner(err, '自动识别地回流噪声端口失败', { onRetry: () => runAutoIdentify(opts) });
         return null;
       } finally {
         clearInterval(timer);
@@ -2587,7 +2608,9 @@
           showBanner(run.points.size ? '已停止扫描，已完成频点的曲线仍可查看。' : '已停止频域扫描。', 'info');
         } else {
           if ($('gndMeshInfo')) $('gndMeshInfo').textContent = '扫描失败 · 请查看错误信息';
-          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
+          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败', {
+            onRetry: () => runScan(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
+          });
         }
         return null;
       } finally {
@@ -2673,6 +2696,7 @@
       if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
       if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
+      syncEmptyState();
       renderAll();
       ensureScan(o);
     }
@@ -2964,13 +2988,18 @@
           stopAnimation();
         }
         if (gndState.open && state.boardToken && gndState.identifiedToken !== state.boardToken && !gndState.busy) {
+          syncEmptyState();
+          setBusy(gndState.busy);
           ensureBoardScene(state.boardToken);
           syncMapLayerSelect();
           scheduleField();
           runAutoIdentify({ resetNet: true, autoScan: Boolean(state.autoAnalyzeOnLoad) });
         } else if (gndState.open) {
+          syncEmptyState();
           syncMapLayerSelect();
           setBusy(gndState.busy);
+        } else {
+          syncEmptyState();
         }
       });
 

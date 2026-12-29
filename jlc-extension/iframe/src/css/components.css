@@ -578,6 +578,43 @@
   margin-top: var(--sp-1);
 }
 
+.eds-board-load-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.eds-board-load-actions.is-compact {
+  gap: var(--sp-1);
+}
+
+.eds-board-load-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.eds-board-load-actions.is-compact .eds-board-load-buttons {
+  gap: var(--sp-1);
+}
+
+.eds-board-load-secondary {
+  display: flex;
+  justify-content: center;
+}
+
+.eds-board-settings-link {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.eds-board-settings-link:hover:enabled {
+  color: var(--text-primary);
+}
+
 /* --- 9b. Error State (normalized error card with inline recovery) --- */
 .eds-error-state {
   display: flex;
@@ -683,7 +720,7 @@
 
 .eds-error-state .eds-tech-details {
   margin-top: 2px;
-  background: var(--bg-panel);
+  background: var(--bg-recessed);
 }
 
 .eds-term-trigger, [data-term]:not(:disabled) {

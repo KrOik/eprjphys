@@ -226,11 +226,11 @@
       <button id="btnUiZoomIn" class="eds-status-btn" type="button" title="放大界面（Ctrl++）" aria-label="放大界面">+</button>
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
-    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="连接工程、引擎地址与界面主题设置">设置</button>
+    <button id="btnOpenSettings" class="eds-status-btn" type="button" title="工作台偏好、求解器选项与本地维护设置">设置</button>
   </footer>
 </div>
 
-<!-- Connect Project & Engine Settings Drawer (moves engineering directory / board file / owner / engine URL out of main UI) -->
+<!-- Connect Project & Engine Dialog (workspace binding, paths, collaborator ID, engine URL & trust) -->
 <dialog class="eds-dialog eds-drawer-dialog" id="edsConnectBackdrop" aria-labelledby="edsConnectTitle">
   <div class="eds-drawer">
     <div class="eds-drawer-head">
@@ -238,14 +238,6 @@
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseConnectDrawer" aria-label="关闭">✕</button>
     </div>
     <div class="eds-drawer-body">
-      <div class="eds-form-row">
-        <label for="cfgPhysicsPanel">工作台布局</label>
-        <select id="cfgPhysicsPanel">
-          <option value="standard">标准版（默认）</option>
-          <option value="advanced">高级版（原有布局）</option>
-        </select>
-        <span class="eds-form-hint">适用于所有工作区。标准版按任务分组，按需展开详情。高级版保留原有布局和工具栏。</span>
-      </div>
       <div class="eds-form-row" id="cfgBuildTrustRow" style="padding:var(--sp-2);border:1px solid var(--border-control);border-radius:var(--radius);">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);">
           <strong>引擎运行状态</strong>
@@ -314,93 +306,6 @@
         <span id="cfgBridgeCheckStatus" class="eds-form-hint" role="status" aria-live="polite" style="display:none;"></span>
         <span class="eds-form-hint">默认本机回环 <code>http://127.0.0.1:49620</code>（省略 <code>http://</code> 或仅填端口会自动补全）；本机启动命令：<code>eprjphys daemon start --host 127.0.0.1 --port 49620</code>。外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
       </div>
-      <div class="eds-form-row">
-        <label for="cfgThemeMode">界面主题</label>
-        <select id="cfgThemeMode">
-          <option value="auto">跟随宿主（默认）</option>
-          <option value="light">浅色工作台</option>
-          <option value="dark">深色工作台</option>
-        </select>
-      </div>
-      <div class="eds-form-row">
-        <label for="cfgAutoAnalyze">自动检查与热重载</label>
-        <label style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgAutoAnalyze" type="checkbox" checked />
-          <span>打开面板或切换 PCB 时自动运行检查</span>
-        </label>
-        <label style="display:flex;gap:var(--sp-1);align-items:center;margin-top:4px;">
-          <input id="cfgAutoHotReload" type="checkbox" checked />
-          <span>修改规则后自动热重载当前视图</span>
-        </label>
-        <span class="eds-form-hint">默认开启：修改设计规则、版图阈值、项目签核或电源意图后，自动重算当前工作区并在切换标签时刷新后台视图。</span>
-      </div>
-      <div class="eds-form-row">
-        <label for="cfgBridgeTimeoutSec">求解请求超时 (秒)</label>
-        <input id="cfgBridgeTimeoutSec" type="number" min="15" max="600" step="15" value="120" style="width:110px;" />
-        <span class="eds-form-hint">单次物理求解或签核 HTTP 请求的等待上限（15–600 秒，默认 120 秒）。</span>
-      </div>
-      <div class="eds-form-row" id="cfgPerfModeRow">
-        <label for="cfgPerfModeEnabled">性能模式</label>
-        <label style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgPerfModeEnabled" type="checkbox" />
-          <span>开启性能模式</span>
-        </label>
-        <span class="eds-form-hint">默认关闭。开启后解除大型工程的网格粗化与扫描截断，以原生精度全量求解，占用更高 CPU 与内存。</span>
-      </div>
-      <div class="eds-form-row" id="cfgWatermarkSection">
-        <strong>隐式水印</strong>
-        <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
-        <span id="cfgWatermarkStatus" role="status"></span>
-        <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。开启后将实时生效于剪贴板、导出文件与画布覆盖层。</span>
-        <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-            <span>构建标识</span>
-            <input id="cfgWmBuild" type="text" placeholder="默认当前构建" spellcheck="false" disabled />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-            <span>分发渠道</span>
-            <input id="cfgWmChannel" type="text" placeholder="例如 internal / release" spellcheck="false" disabled />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-            <span>作者署名</span>
-            <input id="cfgWmAuthor" type="text" placeholder="例如 engineer" spellcheck="false" disabled />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
-            <span>工程标识</span>
-            <input id="cfgWmProject" type="text" placeholder="例如 rev-a" spellcheck="false" disabled />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);grid-column:1 / -1;">
-            <span>自定义载荷</span>
-            <input id="cfgWmCustom" type="text" placeholder="可选附加编码信息" spellcheck="false" disabled />
-          </label>
-        </div>
-      </div>
-      <div class="eds-form-row">
-        <strong>本地缓存</strong>
-        <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;margin:4px 0;">
-          <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
-            <input id="cfgClearBoards" type="checkbox" checked />
-            <span>含板卡缓存</span>
-          </label>
-          <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
-            <input id="cfgClearWorkspaces" type="checkbox" />
-            <span>含空工作区</span>
-          </label>
-        </div>
-        <div>
-          <button type="button" class="btn" id="btnClearVault">清理本地缓存</button>
-        </div>
-        <span class="eds-form-hint">保留本地版本历史、待同步的板卡和未提交的工作文件。</span>
-      </div>
-      <details class="eds-tech-details" data-eds-tech>
-        <summary>技术详情</summary>
-        <div class="eds-tech-details-body">
-          <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
-          <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
-          <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
-          <div>签名指纹：<span id="buildAttestationBadge" class="mono">--</span></div>
-        </div>
-      </details>
     </div>
     <div class="eds-drawer-foot">
       <button type="button" class="btn" id="btnDrawerInitRepo">初始化工程仓库</button>
@@ -408,6 +313,133 @@
       <span class="spacer"></span>
       <button type="button" class="btn" id="btnCancelConnectDrawer">取消</button>
       <button type="button" class="btn btn-primary" id="btnSaveConnectDrawer">保存并连接</button>
+    </div>
+  </div>
+</dialog>
+<!-- Dedicated Workspace Settings Dialog (General Preferences & Solver / Maintenance) -->
+<dialog class="eds-dialog eds-drawer-dialog" id="edsSettingsBackdrop" aria-labelledby="edsSettingsTitle">
+  <div class="eds-drawer">
+    <div class="eds-drawer-head">
+      <h2 id="edsSettingsTitle">工作台设置</h2>
+      <button type="button" class="btn btn-xs btn-ghost" id="btnCloseSettingsDrawer" aria-label="关闭">✕</button>
+    </div>
+    <div class="eds-drawer-body">
+      <section class="eds-settings-section" aria-labelledby="edsSettingsGeneralHeading">
+        <h3 class="eds-settings-section-title" id="edsSettingsGeneralHeading">常规偏好</h3>
+        <div class="eds-form-row">
+          <label for="cfgPhysicsPanel">工作台布局</label>
+          <select id="cfgPhysicsPanel">
+            <option value="standard">标准版（默认）</option>
+            <option value="advanced">高级版（原有布局）</option>
+          </select>
+          <span class="eds-form-hint">适用于所有工作区。标准版按任务分组，按需展开详情。高级版保留原有布局和工具栏。</span>
+        </div>
+        <div class="eds-form-row">
+          <label for="cfgThemeMode">界面主题</label>
+          <select id="cfgThemeMode">
+            <option value="auto">跟随宿主（默认）</option>
+            <option value="light">浅色工作台</option>
+            <option value="dark">深色工作台</option>
+          </select>
+        </div>
+        <details class="eds-tech-details" id="cfgInteractionSection">
+          <summary>画布交互与快捷键</summary>
+          <div class="eds-tech-details-body">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);margin-bottom:var(--sp-2);">
+              <span class="eds-form-hint" style="margin:0;">修改鼠标操作与快捷键后立即生效并自动保存（默认与嘉立创 EDA 一致）。</span>
+              <button type="button" class="btn btn-xs" id="btnResetCanvasControls">恢复默认绑定</button>
+            </div>
+            <div id="cfgCanvasControlsBody"></div>
+          </div>
+        </details>
+        <div class="eds-form-row">
+          <label for="cfgAutoAnalyze">自动检查与热重载</label>
+          <label style="display:flex;gap:var(--sp-1);align-items:center;">
+            <input id="cfgAutoAnalyze" type="checkbox" checked />
+            <span>打开面板或切换 PCB 时自动运行检查</span>
+          </label>
+          <label style="display:flex;gap:var(--sp-1);align-items:center;margin-top:4px;">
+            <input id="cfgAutoHotReload" type="checkbox" checked />
+            <span>修改规则后自动热重载当前视图</span>
+          </label>
+          <span class="eds-form-hint">默认开启：修改设计规则、版图阈值、项目签核或电源意图后，自动重算当前工作区并在切换标签时刷新后台视图。</span>
+        </div>
+      </section>
+      <section class="eds-settings-section" aria-labelledby="edsSettingsSolverHeading">
+        <h3 class="eds-settings-section-title" id="edsSettingsSolverHeading">求解与维护</h3>
+        <div class="eds-form-row">
+          <label for="cfgBridgeTimeoutSec">求解请求超时 (秒)</label>
+          <input id="cfgBridgeTimeoutSec" type="number" min="15" max="600" step="15" value="120" style="width:110px;" />
+          <span class="eds-form-hint">单次物理求解或签核 HTTP 请求的等待上限（15–600 秒，默认 120 秒）。</span>
+        </div>
+        <div class="eds-form-row" id="cfgPerfModeRow">
+          <label for="cfgPerfModeEnabled">性能模式</label>
+          <label style="display:flex;gap:var(--sp-1);align-items:center;">
+            <input id="cfgPerfModeEnabled" type="checkbox" />
+            <span>开启性能模式</span>
+          </label>
+          <span class="eds-form-hint">默认关闭。开启后解除大型工程的网格粗化与扫描截断，以原生精度全量求解，占用更高 CPU 与内存。</span>
+        </div>
+        <div class="eds-form-row" id="cfgWatermarkSection" style="display:none;">
+          <strong>隐式水印</strong>
+          <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
+          <span id="cfgWatermarkStatus" role="status"></span>
+          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。开启后将实时生效于剪贴板、导出文件与画布覆盖层。</span>
+          <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+              <span>构建标识</span>
+              <input id="cfgWmBuild" type="text" placeholder="默认当前构建" spellcheck="false" disabled />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+              <span>分发渠道</span>
+              <input id="cfgWmChannel" type="text" placeholder="例如 internal / release" spellcheck="false" disabled />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+              <span>作者署名</span>
+              <input id="cfgWmAuthor" type="text" placeholder="例如 engineer" spellcheck="false" disabled />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
+              <span>工程标识</span>
+              <input id="cfgWmProject" type="text" placeholder="例如 rev-a" spellcheck="false" disabled />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);grid-column:1 / -1;">
+              <span>自定义载荷</span>
+              <input id="cfgWmCustom" type="text" placeholder="可选附加编码信息" spellcheck="false" disabled />
+            </label>
+          </div>
+        </div>
+        <div class="eds-form-row">
+          <strong>本地缓存</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;margin:4px 0;">
+            <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
+              <input id="cfgClearBoards" type="checkbox" checked />
+              <span>含板卡缓存</span>
+            </label>
+            <label style="display:inline-flex;gap:4px;align-items:center;font-size:var(--fs-meta);">
+              <input id="cfgClearWorkspaces" type="checkbox" />
+              <span>含空工作区</span>
+            </label>
+          </div>
+          <div>
+            <button type="button" class="btn" id="btnClearVault">清理本地缓存</button>
+          </div>
+          <span class="eds-form-hint">保留本地版本历史、待同步的板卡和未提交的工作文件。</span>
+        </div>
+        <details class="eds-tech-details" data-eds-tech>
+          <summary>技术详情</summary>
+          <div class="eds-tech-details-body">
+            <div>参数映射：工程目录 → repo_root · 板文件 → board_path · 锁租期 → TTL</div>
+            <div id="cfgTechSummary">引擎地址：http://127.0.0.1:49620</div>
+            <div>构建标识：<span id="buildStampBadge" class="mono"></span></div>
+            <div>签名指纹：<span id="buildAttestationBadge" class="mono">--</span></div>
+          </div>
+        </details>
+      </section>
+    </div>
+    <div class="eds-drawer-foot">
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="btnCancelSettingsDrawer">取消</button>
+      <button type="button" class="btn btn-primary" id="btnSaveSettingsDrawer">保存设置</button>
     </div>
   </div>
 </dialog>

@@ -291,6 +291,24 @@
         btn.textContent = pathsCollapsed ? '展开 ▾' : '收起 ▴';
       }
     }
+    function syncEmptyState() {
+      const host = $('topoEmptyState');
+      if (!host) return;
+      const showEmpty = !state.boardToken && !data;
+      host.hidden = !showEmpty;
+      if (!showEmpty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可解析电源树、数据流级联与器件通路。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
       const match = text => !search || text.toUpperCase().includes(search);
@@ -309,7 +327,7 @@
       $('topoTech').textContent = data ? [data.source_kind, ...data.parse_warnings].join(' · ') : '';
       let edges = [], nodes = [];
       rows = [];
-      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '先同步 PCB 或打开本地工程。';
+      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '';
       if (data) {
         const queryIds = new Set(results.flatMap(p => p.edge_ids));
         edges = data.edges.filter(e => layers.accept(e) && (mode!=='query' || queryIds.has(e.edge_id)) &&
@@ -370,6 +388,7 @@
         }
       }
       $('topoMessage').textContent = message;
+      syncEmptyState();
       $('topoListCount').textContent = String(rows.length);
       $('topoPaths').innerHTML = rows.map((r,i) => '<button type="button" class="topo-row" data-index="'+i+'"><span>' +
         (r.node ? esc(r.node.supplier_part) : r.refs.length + ' 颗') + '</span><strong>' + esc(r.title) + '</strong><small>' + esc(r.info) +
@@ -547,7 +566,7 @@
         results = reply.query_paths;
         render();
       } catch (err) {
-        if (ticket === generation) showErrorBanner(err,'寻路失败');
+        if (ticket === generation) showErrorBanner(err, '寻路失败', { onRetry: () => find() });
       } finally {
         if (pendingFind === ticket) {
           pendingFind = null;
@@ -572,7 +591,7 @@
         updateExport();
       };
       const onError = (err) => {
-        if (ticket === generation) showErrorBanner(err,'导出失败');
+        if (ticket === generation) showErrorBanner(err, '导出失败', { onRetry: () => download(ext) });
       };
       if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
         await EDS.runAsyncAction(EXPORT_GUARD_KEY, run, {
@@ -700,6 +719,7 @@
       toggle(true);
       if (graph && typeof graph.connectObservers === 'function') graph.connectObservers();
       if (data && currentToken !== state.boardToken) invalidate();
+      else syncEmptyState();
       graph.fit();
       if (state.autoAnalyzeOnLoad && state.boardToken && (!data || currentToken !== state.boardToken) && !$('btnTopoExtract').disabled) {
         extract({ triggerSource: 'auto' });
@@ -751,10 +771,94 @@
         graph.requestDraw();
       });
       TopologyStyles.preview(getActiveDesignRules().topologyStyle);
-      $('btnTopoStyles').addEventListener('click',() => {
+      let topoStyleTab = 'cards';
+      let topoStyleReturnFocus = null;
+      const stylePopover = $('topoStylePopover');
+      const styleBody = $('topoStyleEditorBody');
+      const styleProfileSel = /** @type {HTMLSelectElement | null} */ ($('topoStyleProfileSelect'));
+
+      function renderTopoStylePopover() {
+        if (!stylePopover || !styleBody || stylePopover.hidden) return;
+        stylePopover.querySelectorAll('[data-topo-style-tab]').forEach((tabBtn) => {
+          const isAct = tabBtn.getAttribute('data-topo-style-tab') === topoStyleTab;
+          tabBtn.classList.toggle('active', isAct);
+          tabBtn.setAttribute('aria-selected', String(isAct));
+        });
+        const cfg = TopologyStyles.normalize(getActiveDesignRules().topologyStyle);
+        if (typeof renderTopologyEditor === 'function') {
+          renderTopologyEditor(styleBody, cfg, topoStyleTab === 'lines', {
+            selectEl: styleProfileSel,
+            onChange: (nextCfg) => {
+              if (typeof updateTopologyStyle === 'function') updateTopologyStyle(nextCfg);
+              else TopologyStyles.preview(nextCfg);
+            },
+          });
+        }
+      }
+
+      function closeTopoStylePopover(restoreFocus = true) {
+        if (!stylePopover || stylePopover.hidden) return;
+        if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+        stylePopover.hidden = true;
+        if (restoreFocus && topoStyleReturnFocus && topoStyleReturnFocus.isConnected !== false && typeof topoStyleReturnFocus.focus === 'function') {
+          try { topoStyleReturnFocus.focus(); } catch (_e) {}
+        }
+        topoStyleReturnFocus = null;
+      }
+
+      function openTopoStylePopover(returnFocusEl) {
+        if (!stylePopover) return;
+        topoStyleReturnFocus = returnFocusEl || $('btnTopoDisplay') || $('btnTopoStyles');
+        stylePopover.hidden = false;
+        renderTopoStylePopover();
+        const firstFocus = /** @type {HTMLElement | null} */ (stylePopover.querySelector('[data-topo-style-tab].active') || $('btnTopoStyleClose'));
+        if (firstFocus && typeof firstFocus.focus === 'function') {
+          try { firstFocus.focus(); } catch (_e) {}
+        }
+      }
+
+      $('btnTopoStyles').addEventListener('click', () => {
         closeMenus();
-        openDesignRulesModal('topo_cards', {returnFocus:$('btnTopoDisplay')});
+        if (stylePopover && !stylePopover.hidden) closeTopoStylePopover(true);
+        else openTopoStylePopover($('btnTopoDisplay'));
       });
+      if ($('btnTopoStyleClose')) {
+        $('btnTopoStyleClose').addEventListener('click', () => closeTopoStylePopover(true));
+      }
+      if ($('btnTopoStyleReset')) {
+        $('btnTopoStyleReset').addEventListener('click', () => {
+          const cfg = TopologyStyles.normalize(getActiveDesignRules().topologyStyle);
+          cfg.active = 0;
+          if (typeof updateTopologyStyle === 'function') updateTopologyStyle(cfg);
+          else TopologyStyles.preview(cfg);
+          renderTopoStylePopover();
+        });
+      }
+      if (stylePopover) {
+        stylePopover.querySelectorAll('[data-topo-style-tab]').forEach((tabBtn) => {
+          tabBtn.addEventListener('click', () => {
+            topoStyleTab = tabBtn.getAttribute('data-topo-style-tab') === 'lines' ? 'lines' : 'cards';
+            renderTopoStylePopover();
+          });
+        });
+        stylePopover.addEventListener('pointerdown', (ev) => {
+          const picker = $('topoColorPicker');
+          if (picker && !picker.hidden && !picker.contains(/** @type {Node} */ (ev.target))) {
+            if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+          }
+        }, true);
+      }
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || !stylePopover || stylePopover.hidden) return;
+        const picker = $('topoColorPicker');
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (picker && !picker.hidden && typeof closeTopologyColorPicker === 'function') {
+          closeTopologyColorPicker(true);
+        } else {
+          closeTopoStylePopover(true);
+        }
+      }, true);
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;
         center = selection.node.refdes;
@@ -901,6 +1005,10 @@
       });
       Bus.on('context',() => {
         if (data && currentToken !== state.boardToken) invalidate();
+        else if (!data) {
+          $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
+          render();
+        }
         if (opened && state.autoAnalyzeOnLoad && state.boardToken && currentToken !== state.boardToken && !$('btnTopoExtract').disabled) {
           extract({ triggerSource: 'auto' });
         }

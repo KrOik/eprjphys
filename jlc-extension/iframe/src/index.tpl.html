@@ -103,7 +103,9 @@
       syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
       confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
       copyTextToClipboard, prepareWatermarkedDownload,
-      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
+      MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+      truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -118,7 +120,9 @@
     syncBridgeUrlInputDisplay, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
     confirmAndApplyBridgeUrl, makeInvalidBridgeUrlError, needsRemoteBridgeConfirmation, probeBridgeHealth,
     copyTextToClipboard, prepareWatermarkedDownload,
-    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
+    MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport,
+    truncateErrorText, showBanner, hideBanner, clearRecoveredBanner,
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
@@ -139,8 +143,8 @@
       vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
+      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
     };
   }
   const {
@@ -151,8 +155,8 @@
     vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
+    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -183,14 +187,24 @@
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
     return {
-      TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-      ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+      TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+      EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+      ManifestRulesIntent, ManifestRulesEditor,
+      DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+      getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+      syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+      buildRuleOverridesPayload,
       openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
     };
   }
   const {
-    TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-    ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+    TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+    EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+    ManifestRulesIntent, ManifestRulesEditor,
+    DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+    getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+    syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+    buildRuleOverridesPayload,
     openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
   } = createRulesModule();
 
@@ -206,7 +220,7 @@
       seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
       buildIntentPayloadForSave,
       captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-      renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+      renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
       clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
       switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
       beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
@@ -226,7 +240,7 @@
     seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
     buildIntentPayloadForSave,
     captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-    renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+    renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
     clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
     switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
     beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
@@ -275,6 +289,7 @@
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
 @@include js/physics_warnings.js
+@@include js/physics_readiness.js
 @@include js/physics_impedance.js
 @@include js/physics_widen.js
 @@include js/physics_inspector.js
@@ -288,14 +303,15 @@
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
+      refreshPhysicsCanvasGuide,
       canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
       updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-      fmtSignedPct, mountBoardStudies, blockedWidening,
+      collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
+      fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
       evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
     };
@@ -304,14 +320,15 @@
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
+    refreshPhysicsCanvasGuide,
     canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
     updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
-    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-    fmtSignedPct, mountBoardStudies, blockedWidening,
+    collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
+    fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
     evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
   } = createRenderingModule();

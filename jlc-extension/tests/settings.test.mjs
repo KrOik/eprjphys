@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import engineHtml from '../iframe/src/html/engine.html?raw';
+import rulesModalHtml from '../iframe/src/html/rules_modal.html?raw';
 import shellHtml from '../iframe/src/html/shell_body.html?raw';
 
 const byId = id => document.getElementById(id);
@@ -11,14 +12,34 @@ const daemonHealth = {
   protocol_version: 1, instance_id: 'healthy', lifecycle_state: 'READY',
 };
 
+const trackedListeners = [];
+const origDocAddListener = document.addEventListener.bind(document);
+const origWinAddListener = window.addEventListener.bind(window);
+
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   localStorage.clear();
   sessionStorage.clear();
-  document.body.innerHTML = shellHtml + engineHtml;
+  document.body.innerHTML = shellHtml + rulesModalHtml + engineHtml;
+  document.addEventListener = (type, listener, options) => {
+    trackedListeners.push([document, type, listener, options]);
+    return origDocAddListener(type, listener, options);
+  };
+  window.addEventListener = (type, listener, options) => {
+    trackedListeners.push([window, type, listener, options]);
+    return origWinAddListener(type, listener, options);
+  };
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  while (trackedListeners.length) {
+    const [target, type, listener, options] = trackedListeners.pop();
+    target.removeEventListener(type, listener, options);
+  }
+  document.addEventListener = origDocAddListener;
+  window.addEventListener = origWinAddListener;
+  vi.useRealTimers();
+});
 
 test('path visibility and edit locks are independent for both inputs', async () => {
   const settings = await import('panel:settings');
@@ -208,7 +229,7 @@ test('remote probe consent is separate from saving and sends public health only'
   byId('bridgeUrl').value = remote;
   let pending = api.handleSettingsCheckBridge();
   expect(byId('edsConfirmBody').textContent).toContain('明文 HTTP');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('none');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(true);
   api.closeSettingsConfirmModal(false);
   await pending;
   expect(request).not.toHaveBeenCalled();
@@ -222,7 +243,7 @@ test('remote probe consent is separate from saving and sends public health only'
 
   const save = api.confirmAndApplyBridgeUrl(remote);
   expect(byId('edsConfirmBody').textContent).toContain('完整 PCB 工程文件');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('flex');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(false);
   api.closeSettingsConfirmModal(false);
   expect(await save).toMatchObject({ accepted: false });
   expect(api.getValidatedBridgeBase()).toBe(local);
@@ -250,4 +271,409 @@ test('Escape forwarding dispatches one key pair to the PCB target', async () => 
   }
   dispatchEscapeToHost(window, document, canvas);
   expect(keys).toEqual([['keydown', 'Escape', 'Escape'], ['keyup', 'Escape', 'Escape']]);
+});
+
+test('connect and settings dialogs separate project/engine controls from workspace preferences', () => {
+  const connect = byId('edsConnectBackdrop');
+  const settings = byId('edsSettingsBackdrop');
+  expect(connect).toBeTruthy();
+  expect(settings).toBeTruthy();
+  expect(connect.tagName).toBe('DIALOG');
+  expect(settings.tagName).toBe('DIALOG');
+  expect(connect.classList.contains('eds-drawer-dialog')).toBe(true);
+  expect(settings.classList.contains('eds-drawer-dialog')).toBe(true);
+
+  for (const id of ['cfgBuildTrustRow', 'cfgWorkspaceModeHint', 'cfgRepoRoot', 'cfgBoardPath', 'cfgOwner', 'bridgeUrl', 'btnCheck', 'btnDrawerInitRepo']) {
+    expect(connect.querySelector('#' + id), 'connect should contain #' + id).toBeTruthy();
+    expect(settings.querySelector('#' + id), 'settings should not contain #' + id).toBeNull();
+  }
+  for (const id of ['cfgPhysicsPanel', 'cfgThemeMode', 'cfgAutoAnalyze', 'cfgAutoHotReload', 'cfgBridgeTimeoutSec', 'cfgPerfModeEnabled', 'cfgWatermarkSection', 'btnClearVault']) {
+    expect(settings.querySelector('#' + id), 'settings should contain #' + id).toBeTruthy();
+    expect(connect.querySelector('#' + id), 'connect should not contain #' + id).toBeNull();
+  }
+});
+
+test('opening either dialog closes the other and watermark section stays hidden by default', async () => {
+  const api = await import('panel:settings');
+  const { EpWatermark } = await import('panel:telemetry');
+  vi.stubGlobal('EpWatermark', EpWatermark);
+
+  expect(EpWatermark.getSettingsLockMode()).toBe('hidden');
+  api.openSettingsDrawer();
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('cfgWatermarkSection').style.display).toBe('none');
+
+  api.openConnectDrawer();
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
+
+  vi.stubGlobal('EpWatermark', {
+    getSettingsLockMode: () => 'readonly',
+    getSettingsState: () => ({ enabled: false, lockMode: 'readonly', fields: {} }),
+  });
+  api.openSettingsDrawer();
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('cfgWatermarkSection').style.display).toBe('');
+  expect(byId('cfgWatermarkEnabled').disabled).toBe(true);
+});
+
+test('saving Settings dialog persists preferences without engine URL checks or project path reload prompts', async () => {
+  const applyTheme = vi.fn();
+  const setMode = vi.fn();
+  const setAutoReload = vi.fn();
+  const syncStatusPill = vi.fn();
+  const appRefresh = vi.fn();
+  vi.stubGlobal('applyTheme', applyTheme);
+  vi.stubGlobal('detectSystemTheme', () => 'dark');
+  vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode });
+  vi.stubGlobal('EpConfigBus', { setAutoReload });
+  vi.stubGlobal('PerformanceGuard', { syncStatusPill });
+  vi.stubGlobal('AppStore', { refresh: appRefresh });
+
+  const api = await import('panel:settings');
+  api.state.vcs.repoRoot = '/repo/a';
+  api.state.vcs.boardPath = 'a.eprj3';
+  api.state.vcs.owner = 'alice';
+  byId('bridgeUrl').value = 'javascript:invalid';
+  byId('cfgRepoRoot').value = '/repo/changed';
+
+  api.openSettingsDrawer();
+  byId('cfgPhysicsPanel').value = 'advanced';
+  byId('cfgThemeMode').value = 'dark';
+  byId('cfgAutoAnalyze').checked = false;
+  byId('cfgAutoHotReload').checked = false;
+  byId('cfgBridgeTimeoutSec').value = '180';
+  byId('cfgPerfModeEnabled').checked = false;
+
+  await api.saveSettingsDrawer();
+
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
+  expect(applyTheme).toHaveBeenCalledWith('dark', 'manual');
+  expect(setMode).toHaveBeenCalledWith('advanced');
+  expect(setAutoReload).toHaveBeenCalledWith(false);
+  expect(syncStatusPill).toHaveBeenCalled();
+  expect(api.state.autoAnalyzeOnLoad).toBe(false);
+  expect(api.state.bridgeTimeoutSec).toBe(180);
+  expect(api.state.perfModeEnabled).toBe(false);
+  expect(api.state.vcs.repoRoot).toBe('/repo/a');
+  expect(api.state.vcs.boardPath).toBe('a.eprj3');
+  expect(api.state.vcs.owner).toBe('alice');
+  expect(appRefresh).toHaveBeenCalled();
+});
+
+test('saving Connect dialog updates project/engine fields without modifying workspace preferences', async () => {
+  const applyTheme = vi.fn();
+  const setMode = vi.fn();
+  const persistVcsInputs = vi.fn();
+  const appRefresh = vi.fn();
+  vi.stubGlobal('applyTheme', applyTheme);
+  vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode });
+  vi.stubGlobal('persistVcsInputs', persistVcsInputs);
+  vi.stubGlobal('AppStore', { refresh: appRefresh });
+
+  const api = await import('panel:settings');
+  api.initBridgeUrl();
+  api.state.vcs.repoRoot = '/repo/a';
+  api.state.vcs.boardPath = 'a.eprj3';
+  api.state.vcs.owner = 'alice';
+  api.state.autoAnalyzeOnLoad = true;
+  api.state.bridgeTimeoutSec = 120;
+  api.state.perfModeEnabled = false;
+
+  byId('cfgThemeMode').value = 'dark';
+  byId('cfgPhysicsPanel').value = 'advanced';
+  byId('cfgAutoAnalyze').checked = false;
+  byId('cfgBridgeTimeoutSec').value = '300';
+  byId('cfgPerfModeEnabled').checked = true;
+
+  api.openConnectDrawer();
+  byId('cfgOwner').value = 'bob';
+  byId('bridgeUrl').value = 'http://127.0.0.1:49620';
+
+  await api.saveConnectDrawerAndRefresh();
+
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(api.state.vcs.owner).toBe('bob');
+  expect(persistVcsInputs).toHaveBeenCalled();
+  expect(applyTheme).not.toHaveBeenCalled();
+  expect(setMode).not.toHaveBeenCalled();
+  expect(api.state.autoAnalyzeOnLoad).toBe(true);
+  expect(api.state.bridgeTimeoutSec).toBe(120);
+  expect(api.state.perfModeEnabled).toBe(false);
+});
+
+function stubShellChromeDeps() {
+  vi.stubGlobal('Bus', { on: vi.fn(), emit: vi.fn() });
+  vi.stubGlobal('currentThemeMode', 'auto');
+  vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode: vi.fn() });
+  vi.stubGlobal('Router', {
+    current: () => 'physics',
+    navigate: vi.fn(),
+    updateToolbar: vi.fn(),
+    updateBadges: vi.fn(),
+    renderInspector: vi.fn(),
+  });
+  vi.stubGlobal('AppStore', { refresh: vi.fn() });
+  vi.stubGlobal('renderContextBar', vi.fn());
+  vi.stubGlobal('scheduleHeatmapRender', vi.fn());
+  vi.stubGlobal('syncPanelCollapsedFocusState', vi.fn());
+  vi.stubGlobal('releaseFocusToHostCanvas', vi.fn());
+}
+
+async function flushMicrotasks() {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+test('design rules modal closes immediately when clean across all four dismiss triggers', async () => {
+  stubShellChromeDeps();
+  const api = await import('panel:rules-modal');
+  api.bindShellChrome();
+  api.bindDesignRulesModal();
+
+  const rulesBd = byId('rulesModalBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+  const triggers = [
+    () => byId('btnRulesCloseX').click(),
+    () => byId('btnRulesCancel').click(),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => rulesBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => rulesBd.dispatchEvent(new Event('cancel', { cancelable: true })),
+  ];
+
+  for (const trigger of triggers) {
+    api.openDesignRulesModal('drop');
+    expect(rulesBd.classList.contains('open')).toBe(true);
+    expect(api.hasUnsavedDesignRuleChanges()).toBe(false);
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(rulesBd.classList.contains('open')).toBe(false);
+  }
+});
+
+test('design rules modal prompts before discarding dirty rule edits across all dismiss triggers and resets manifest dirty state', async () => {
+  stubShellChromeDeps();
+  const api = await import('panel:rules-modal');
+  api.bindShellChrome();
+  api.bindDesignRulesModal();
+
+  const rulesBd = byId('rulesModalBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+  const triggers = [
+    () => byId('btnRulesCloseX').click(),
+    () => byId('btnRulesCancel').click(),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => rulesBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => rulesBd.dispatchEvent(new Event('cancel', { cancelable: true })),
+  ];
+
+  for (const trigger of triggers) {
+    api.openDesignRulesModal('drop');
+    const dropInput = /** @type {HTMLInputElement} */ (byId('rulesEditorPane').querySelector('[data-rkey="dropWarnPct"]'));
+    expect(dropInput).not.toBeNull();
+    dropInput.value = '4.2';
+    dropInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+    // Dismissing opens confirm modal; canceling keeps modal open and preserves edit
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    expect(rulesBd.classList.contains('open')).toBe(true);
+    byId('btnConfirmCancel').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(rulesBd.classList.contains('open')).toBe(true);
+    expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+    // Dismissing again and confirming closes modal and discards changes
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    byId('btnConfirmOk').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(rulesBd.classList.contains('open')).toBe(false);
+    expect(api.hasUnsavedDesignRuleChanges()).toBe(false);
+  }
+
+  // Dirty rulerUnit, canvasControls, and ManifestRulesEditor changes are also guarded and reset on discard
+  api.openDesignRulesModal('drop');
+  const rulerSel = /** @type {HTMLSelectElement} */ (byId('rulesRulerUnitSelect'));
+  expect(rulerSel).not.toBeNull();
+  rulerSel.value = 'mil';
+  rulerSel.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+  byId('btnRulesCancel').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmOk').click();
+  await flushMicrotasks();
+  expect(rulesBd.classList.contains('open')).toBe(false);
+
+  api.openDesignRulesModal('power');
+  const widthInput = /** @type {HTMLInputElement | null} */ (byId('rulesEditorPane').querySelector('[data-rdim="maxTraceWidthMm"]'));
+  expect(widthInput).not.toBeNull();
+  widthInput.value = String((Number(widthInput.value) || 0) + 0.5);
+  widthInput.dispatchEvent(new Event('input', { bubbles: true }));
+  widthInput.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+  byId('btnRulesCancel').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmOk').click();
+  await flushMicrotasks();
+  expect(rulesBd.classList.contains('open')).toBe(false);
+
+  api.openDesignRulesModal('mf_yaml');
+  const yamlArea = /** @type {HTMLTextAreaElement | null} */ (byId('rulesEditorPane').querySelector('textarea'));
+  expect(yamlArea).not.toBeNull();
+  yamlArea.value = 'version: 2\n';
+  yamlArea.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(api.ManifestRulesEditor.hasDirtyChanges()).toBe(true);
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+  byId('btnRulesCancel').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmOk').click();
+  await flushMicrotasks();
+  expect(rulesBd.classList.contains('open')).toBe(false);
+  expect(api.ManifestRulesEditor.hasDirtyChanges()).toBe(false);
+
+  // Reopening starts clean and closes immediately without prompting
+  api.openDesignRulesModal('mf_yaml');
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(false);
+  byId('btnRulesCancel').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(false);
+  expect(rulesBd.classList.contains('open')).toBe(false);
+});
+
+test('Escape closes #edsConfirmBackdrop before #rulesModalBackdrop and prevents concurrent discard prompts', async () => {
+  stubShellChromeDeps();
+  const api = await import('panel:rules-modal');
+  api.bindShellChrome();
+  api.bindDesignRulesModal();
+
+  const rulesBd = byId('rulesModalBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+
+  api.openDesignRulesModal('drop');
+  const dropInput = /** @type {HTMLInputElement} */ (byId('rulesEditorPane').querySelector('[data-rkey="dropWarnPct"]'));
+  dropInput.value = '4.5';
+  dropInput.dispatchEvent(new Event('input', { bubbles: true }));
+
+  // First Escape opens confirm modal
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(rulesBd.classList.contains('open')).toBe(true);
+
+  // Clicking Cancel again while confirm modal is open does not replace/close the confirm modal
+  byId('btnRulesCancel').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(rulesBd.classList.contains('open')).toBe(true);
+
+  // Second Escape closes #edsConfirmBackdrop (canceling discard) while keeping #rulesModalBackdrop open
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(false);
+  expect(rulesBd.classList.contains('open')).toBe(true);
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+});
+
+test('rules_config_ota_sync refreshes active rules but preserves open dirty draft', async () => {
+  stubShellChromeDeps();
+  const api = await import('panel:rules-modal');
+  api.bindShellChrome();
+  api.bindDesignRulesModal();
+
+  // Open modal and edit draft
+  api.openDesignRulesModal('drop');
+  const dropInput = /** @type {HTMLInputElement} */ (byId('rulesEditorPane').querySelector('[data-rkey="dropWarnPct"]'));
+  dropInput.value = '4.8';
+  dropInput.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+  // Simulate updated stored/OTA design rules arriving in background
+  localStorage.setItem('eprjphys_design_rules_v1', JSON.stringify({ dropWarnPct: 2.5, dropErrorPct: 5.0 }));
+  api.EpConfigBus.emitChange(['ota_catalogs'], { source: 'test_ota' });
+
+  // Active rules updated, but open dirty draft is preserved
+  expect(api.getActiveDesignRules().dropWarnPct).toBe(2.5);
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+  // When modal is closed, OTA sync updates both active and draft cleanly
+  api.closeDesignRulesModal();
+  localStorage.setItem('eprjphys_design_rules_v1', JSON.stringify({ dropWarnPct: 1.8, dropErrorPct: 4.5 }));
+  api.EpConfigBus.emitChange(['ota_catalogs'], { source: 'test_ota' });
+  expect(api.getActiveDesignRules().dropWarnPct).toBe(1.8);
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(false);
+});
+
+test('connect drawer closes immediately when clean and prompts before discarding dirty edits', async () => {
+  stubShellChromeDeps();
+  const api = await import('panel:settings');
+  api.bindShellChrome();
+
+  const connectBd = byId('edsConnectBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+  const triggers = [
+    () => byId('btnCloseConnectDrawer').click(),
+    () => byId('btnCancelConnectDrawer').click(),
+    () => connectBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => connectBd.dispatchEvent(new Event('cancel', { cancelable: true })),
+  ];
+
+  // Clean close across all 4 triggers
+  for (const trigger of triggers) {
+    api.openConnectDrawer();
+    expect(connectBd.classList.contains('open')).toBe(true);
+    expect(api.hasUnsavedConnectDrawerChanges()).toBe(false);
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(connectBd.classList.contains('open')).toBe(false);
+  }
+
+  // Dirty close across all 4 triggers
+  for (const trigger of triggers) {
+    api.openConnectDrawer();
+    const ownerInp = /** @type {HTMLInputElement} */ (byId('cfgOwner'));
+    ownerInp.value = 'human:modified-owner';
+    expect(api.hasUnsavedConnectDrawerChanges()).toBe(true);
+
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    expect(connectBd.classList.contains('open')).toBe(true);
+
+    // Concurrent click while confirm modal is open is ignored
+    byId('btnCancelConnectDrawer').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+
+    // Escape closes confirm modal first, keeping drawer open
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(connectBd.classList.contains('open')).toBe(true);
+    expect(ownerInp.value).toBe('human:modified-owner');
+
+    // Confirm discard closes drawer
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    byId('btnConfirmOk').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(connectBd.classList.contains('open')).toBe(false);
+  }
 });
