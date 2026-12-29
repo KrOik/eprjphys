@@ -1275,6 +1275,17 @@ dialog::backdrop {
   z-index: 1000;
 }
 
+#pinoutPreviewDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+#pinoutPreviewDialog > :not(.pinout-preview-table-wrap) {
+  flex-shrink: 0;
+}
+#pinoutPreviewDialog .pinout-preview-table-wrap {
+  min-height: min(64px, 18vh);
+}
+
 #pinoutPreviewDialog::backdrop,
 .pinout-preview-dialog::backdrop {
   background: rgba(0, 0, 0, 0.56);
@@ -1282,6 +1293,8 @@ dialog::backdrop {
 
 .pinout-preview-head {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
@@ -1303,7 +1316,8 @@ dialog::backdrop {
 .pinout-preview-actions {
   display: flex;
   gap: var(--sp-2);
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
 }
 
 .pinout-preview-table-wrap {

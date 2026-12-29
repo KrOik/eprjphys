@@ -17,6 +17,8 @@
   // Raise only when the panel requires a newer daemon API.
   const MIN_ENGINE_VERSION = '0.4.0';
   const MIN_THERMAL_VERSION = '0.4.1';
+  // Raise only when an engine update is needed, independently of the bundled installer.
+  const ENGINE_AUTO_UPGRADE_BELOW = '0.4.2';
   const EXTENSION_BASE_VERSION = '__EPRJPHYS_VERSION__';
   const ENGINE_PACKAGE_VERSION = EXTENSION_BASE_VERSION;
   const GLOSSARY = {

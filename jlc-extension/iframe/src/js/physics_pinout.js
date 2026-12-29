@@ -1,5 +1,8 @@
   // ===== Schematic & Project Pinout Extraction, Preview, and Export =====
   const pendingPinouts = new Map();
+  const PINOUT_JSON_PAGE_SIZE = 2000;
+  const PINOUT_PAGE_SIZE = 120;
+
   function pinoutContext() {
     // A board can be reloaded with the same token while an earlier read is pending.
     return JSON.stringify([state.bridgeGeneration, state.boardReadVersion, state.boardToken,
@@ -255,6 +258,17 @@
     return { projectName, totalComponents, totalPins, totalNets };
   }
 
+  function resolvePinoutPageMeta(data, pins) {
+    const project = resolvePinoutMeta(data, pins);
+    return { ...project, matchedPins: Number(data?.page_info?.total_matched_pins ?? project.totalPins) };
+  }
+
+  function pinoutClipboardCell(value) {
+    // Preserve the five-column table and keep imported names from becoming formulas.
+    const cell = String(value ?? '').replace(/[\r\n\t]+/g, ' ');
+    return /^\s*[=+@-]/.test(cell) ? "'" + cell : cell;
+  }
+
   async function exportProjectPinout(format, preview = null) {
     const fmt = String(format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
     const context = pinoutContext();
@@ -269,12 +283,12 @@
       const data = await requestProjectPinout({
         includeCsvFull: fmt === 'csv',
         fullJson: fmt === 'json',
-        limit: fmt === 'json' ? 2000 : 200,
+        limit: fmt === 'json' ? PINOUT_JSON_PAGE_SIZE : 200,
       }, context);
       if (!data || context !== pinoutContext()) return null;
       if (preview?.digest && preview.digest !== data.project_digest?.content_hash) return expired();
       const pins = Array.isArray(data.pins) ? data.pins : [];
-      const meta = resolvePinoutMeta(data, pins);
+      const meta = resolvePinoutPageMeta(data, pins);
       const fileName = sanitizePinoutFilename(meta.projectName, fmt);
 
       if (fmt === 'csv') {
@@ -289,10 +303,8 @@
         triggerPinoutBlobDownload(JSON.stringify(jsonOut, null, 2), 'application/json;charset=utf-8', fileName);
       }
 
-      showBanner(
-        '已导出引脚表 ' + fileName + '（' + meta.totalComponents + ' 个器件 · ' + meta.totalPins + ' 个引脚 · ' + meta.totalNets + ' 条网络）。',
-        'ok',
-      );
+      showBanner('已导出引脚表 ' + fileName + '（' + meta.totalComponents + ' 个器件 · ' +
+        (fmt === 'json' ? pins.length : meta.totalPins) + ' 个引脚 · ' + meta.totalNets + ' 条网络）。', 'ok');
       return data;
     } catch (err) {
       if (context === pinoutContext()) showErrorBanner(err, '导出引脚表失败');
@@ -304,10 +316,10 @@
     const context = pinoutContext();
     try {
       showBanner('正在读取工程引脚预览…', 'info');
-      const data = await requestProjectPinout({ includeCsvFull: false, limit: 120 }, context);
+      const data = await requestProjectPinout({ includeCsvFull: false, limit: PINOUT_PAGE_SIZE }, context);
       if (!data || context !== pinoutContext()) return null;
       const pins = Array.isArray(data.pins) ? data.pins : [];
-      const meta = resolvePinoutMeta(data, pins);
+      const meta = resolvePinoutPageMeta(data, pins);
 
       let dlg = /** @type {HTMLDialogElement} */ ($('pinoutPreviewDialog'));
       if (!dlg) {
@@ -319,20 +331,17 @@
         dlg.classList.add('pinout-preview-dialog');
       }
 
-      const shownCount = Math.min(pins.length, 120);
-      const rowsHtml = pins.slice(0, 120).map((p) => (
-        '<tr>' +
-          '<td class="mono">' + escapeHtml(p.designator || '') + '</td>' +
-          '<td class="mono">' + escapeHtml(p.pin_number || p.pin || '') + '</td>' +
-          '<td>' + escapeHtml(p.pin_name || '') + '</td>' +
-          '<td class="mono">' + escapeHtml(p.net || 'NC') + '</td>' +
-          '<td>' + escapeHtml(p.net_class || '') + '</td>' +
-        '</tr>'
-      )).join('');
-
-      const previewNote = meta.totalPins > shownCount
-        ? ('（预览前 ' + shownCount + ' / 共 ' + meta.totalPins + ' 个引脚）')
+      const headings = ['器件', '引脚号', '引脚名', '网络', '类别'];
+      const rows = pins.slice(0, PINOUT_PAGE_SIZE).map(p => [
+        p.designator, p.pin_number ?? p.pin, p.pin_name, p.net || 'NC', p.net_class,
+      ]);
+      const rowsHtml = rows.map(row => '<tr>' + row.map((value, index) =>
+        ([0, 1, 3].includes(index) ? '<td class="mono">' : '<td>') + escapeHtml(value) + '</td>'
+      ).join('') + '</tr>').join('');
+      const previewNote = meta.matchedPins > rows.length
+        ? ('（预览前 ' + rows.length + ' / 共 ' + meta.matchedPins + ' 个匹配引脚）')
         : '';
+      const jsonScope = '全部 ' + meta.matchedPins + ' 个匹配引脚';
 
       dlg.innerHTML =
         '<div class="pinout-preview-head">' +
@@ -345,8 +354,11 @@
               meta.totalNets + ' 条网络' +
               escapeHtml(previewNote) +
             '</div>' +
+            '<div class="pinout-preview-sub">CSV 导出全部引脚 · JSON 导出' + jsonScope + '</div>' +
           '</div>' +
           '<div class="pinout-preview-actions">' +
+            '<button type="button" class="btn btn-xs" data-copy-pinout title="复制表头和当前预览行，可直接粘贴到 Excel"' +
+              (rows.length ? '' : ' disabled') + '>复制预览</button>' +
             '<button type="button" class="btn btn-xs btn-primary" id="btnPinoutDlCsv">导出 CSV</button>' +
             '<button type="button" class="btn btn-xs" id="btnPinoutDlJson">导出 JSON</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnPinoutClose">关闭</button>' +
@@ -354,11 +366,19 @@
         '</div>' +
         '<div class="pinout-preview-table-wrap">' +
           '<table class="pinout-preview-table">' +
-            '<thead><tr><th>器件</th><th>引脚号</th><th>引脚名</th><th>网络</th><th>类别</th></tr></thead>' +
+            '<thead><tr>' + headings.map(label => '<th>' + label + '</th>').join('') + '</tr></thead>' +
             '<tbody>' + (rowsHtml || '<tr><td colspan="5">未解析到引脚数据</td></tr>') + '</tbody>' +
           '</table>' +
         '</div>';
 
+      const btnCopy = dlg.querySelector('[data-copy-pinout]');
+      btnCopy.addEventListener('click', async () => {
+        const text = [headings, ...rows].map(row => row.map(pinoutClipboardCell).join('\t')).join('\r\n');
+        const copied = await copyTextToClipboard(text, { skipWatermark: true, source: 'pinout_preview' });
+        if (dlg.open && btnCopy.isConnected) {
+          showBanner(copied ? '已复制表头及 ' + rows.length + ' 行引脚，可粘贴到 Excel。' : '复制失败，请手动选取表格内容。', copied ? 'ok' : 'warn');
+        }
+      });
       const btnCsv = dlg.querySelector('#btnPinoutDlCsv');
       const btnJson = dlg.querySelector('#btnPinoutDlJson');
       const btnClose = dlg.querySelector('#btnPinoutClose');

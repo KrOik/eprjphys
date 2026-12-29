@@ -278,13 +278,24 @@
 
     const installKind = String(daemon.install_kind || '').toLowerCase();
     if (cmp < 0) {
-      // Editable checkout at an older base version is not overwritten with a wheel unless ABI fails,
-      // unless it's a wheel/frozen/unmarked install.
       if (installKind === 'editable') {
         return {
           needed: false,
           alreadyPending: false,
           reason: 'editable_dev',
+          targetVersion,
+          canControlUpgrade,
+          canUriLaunch,
+        };
+      }
+      // A newer installer can ship with a panel-only update. Keep compatible engines
+      // running unless an ABI failure or an already staged update took precedence above.
+      if (!engineVersionMismatch(daemonBase, ENGINE_AUTO_UPGRADE_BELOW) &&
+          !engineVersionMismatch(daemonBase)) {
+        return {
+          needed: false,
+          alreadyPending: false,
+          reason: 'compatible_version',
           targetVersion,
           canControlUpgrade,
           canUriLaunch,

@@ -269,6 +269,68 @@ test('version comparison, dev coexistence, and wheel archive verification protec
   });
 });
 
+test('newer panel bundles reuse compatible engines without suppressing actual recovery', async () => {
+  const { evaluateEngineUpgradeNeed, engineVersionMismatch } = await import('panel:bridge');
+  const daemon = {
+    service: 'eprjphys-daemon',
+    version: '0.4.2',
+    install_kind: 'wheel',
+    installed_wheel_sha256: '0'.repeat(64),
+    capabilities: ['control-upgrade'],
+  };
+  const opts = { targetBaseVersion: '0.4.42', extIsRelease: true, wheelBundle: makeMinimalWheelZip() };
+  for (const version of ['0.4.2', '0.4.2-dev', '0.4.3', '0.4.10', '0.4.41']) {
+    expect(engineVersionMismatch(version)).toBe(false);
+    expect(evaluateEngineUpgradeNeed({ ...daemon, version }, opts)).toMatchObject({
+      needed: false, alreadyPending: false, reason: 'compatible_version',
+    });
+  }
+  expect(evaluateEngineUpgradeNeed({ ...daemon, version: '0.4.1' }, opts)).toMatchObject({
+    needed: true, reason: 'version_drift', targetVersion: '0.4.42',
+  });
+  expect(evaluateEngineUpgradeNeed(daemon, { ...opts, forceAbiRecovery: true })).toMatchObject({
+    needed: true, reason: 'abi_mismatch',
+  });
+  expect(evaluateEngineUpgradeNeed({
+    ...daemon, pending_update: { state: 'DEFERRED', target_version: '0.4.3' },
+  }, opts)).toMatchObject({ needed: false, alreadyPending: true, targetVersion: '0.4.3' });
+});
+
+test('registers the 0.4.2 wheel with no replacement, warning, or deferred update', async () => {
+  const wheel = makeMinimalWheelZip();
+  const open = vi.fn();
+  vi.stubGlobal('eda', { sys_FileSystem: makeBundledEdaFs(wheel), sys_Window: { open } });
+  vi.stubGlobal('getValidatedBridgeBase', () => localOrigin);
+  vi.stubGlobal('onEngineReady', vi.fn());
+  const { EngineController: engine, state } = await import('panel:engine');
+  vi.stubGlobal('setConnStatus', (ready) => { state.connected = ready; });
+  const request = vi.fn(async (path) => {
+    if (path === '/health') {
+      return {
+        ok: true, service: 'eprjphys-daemon', protocol_version: 1,
+        instance_id: 'existing-engine', version: '0.4.2', base_version: '0.4.2',
+        install_kind: 'wheel', ownership: 'managed', capabilities: ['control-upgrade', 'uri-launcher'],
+      };
+    }
+    if (path === '/api/v1/lifecycle/register' || path === '/api/v1/lifecycle/heartbeat') {
+      return {
+        ok: true, instance_id: 'existing-engine', lifecycle_state: 'READY',
+        jobs: { running: 0, queued: 0, items: [], recent: [] }, clients: { eda: 1 },
+      };
+    }
+    throw Error('Unexpected request ' + path);
+  });
+  vi.stubGlobal('bridgeRequest', request);
+  await engine.retryNow();
+  expect(engine.phase).toBe('READY');
+  expect(state.engineVersion).toBe('0.4.2');
+  expect(state.engineBlockReason).toBe('');
+  expect(state.thermalUnavailableReason).toBe('');
+  expect(state.enginePendingUpdate).toBeFalsy();
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/health', '/api/v1/lifecycle/register']);
+  expect(open).not.toHaveBeenCalled();
+});
+
 test('idle outdated daemon is upgraded silently via /control/upgrade across restart gap without opening dialogs', async () => {
   const wheel = makeMinimalWheelZip();
   vi.stubGlobal('eda', { sys_FileSystem: makeBundledEdaFs(wheel) });
