@@ -451,9 +451,9 @@
       EDS.DialogFocus.open(bd);
     } else {
       showNativeDialog(bd);
-    }
-    if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
-      try { $('btnConfirmOk').focus(); } catch (_e) {}
+      if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
+        try { $('btnConfirmOk').focus(); } catch (_e) {}
+      }
     }
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
@@ -627,6 +627,112 @@
     }
   }
 
+  let connectDrawerPrevFocus = null;
+
+  function renderCanvasControlsSettings() {
+    const body = $('cfgCanvasControlsBody');
+    if (!body) return;
+    const cc = typeof getCanvasControls === 'function'
+      ? getCanvasControls()
+      : {
+          leftClick: 'select',
+          leftDblClick: 'locate_eda',
+          leftDrag: 'pan',
+          middleDrag: 'pan',
+          middleClick: 'fit_view',
+          rightDrag: 'pan',
+          rightClick: 'clear_selection',
+          sideBackClick: 'view_back',
+          sideForwardClick: 'view_forward',
+          fitKey: 'k',
+          clearKey: 'Escape',
+        };
+    const optHtml = (choices, current) => choices.map(([val, label]) =>
+      '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
+    ).join('');
+    const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
+    const leftClickChoices = [
+      ['select', '选中 / 查看对象'],
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['none', '无操作'],
+    ];
+    const dblClickChoices = [
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['select', '选中 / 查看对象'],
+      ['none', '无操作'],
+    ];
+    const auxClickChoices = [
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['view_back', '视图后退'],
+      ['view_forward', '视图前进'],
+      ['prev_layer', '切换到上一铜层'],
+      ['next_layer', '切换到下一铜层'],
+      ['prev_finding', '定位上一条问题'],
+      ['next_finding', '定位下一条问题'],
+      ['zoom_in', '放大画布'],
+      ['zoom_out', '缩小画布'],
+      ['none', '无操作'],
+    ];
+    const makeSelect = (rowLabel, key, choices, current) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          tag: 'select',
+          className: 'jlc-rules-unit-select',
+          rowLabel,
+          colLabel: '绑定功能',
+          attrs: { 'data-ckey': key },
+          optionsHtml: optHtml(choices, current),
+        });
+      }
+      return '<select class="jlc-rules-unit-select" data-ckey="' + escapeHtml(key) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '">' + optHtml(choices, current) + '</select>';
+    };
+    const makeInput = (rowLabel, key, value, placeholder) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          type: 'text',
+          className: 'jlc-rules-cell-input mono',
+          rowLabel,
+          colLabel: '绑定功能',
+          placeholder,
+          value,
+          attrs: { 'data-ckey': key },
+        });
+      }
+      return '<input type="text" class="jlc-rules-cell-input mono" data-ckey="' + escapeHtml(key) + '" value="' + escapeHtml(value) + '" placeholder="' + escapeHtml(placeholder) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '" />';
+    };
+    const rows = [
+      ['鼠标中键按住拖动', makeSelect('鼠标中键按住拖动', 'middleDrag', dragChoices, cc.middleDrag)],
+      ['鼠标右键按住拖动', makeSelect('鼠标右键按住拖动', 'rightDrag', dragChoices, cc.rightDrag)],
+      ['鼠标左键按住拖动', makeSelect('鼠标左键按住拖动', 'leftDrag', dragChoices, cc.leftDrag)],
+      ['鼠标左键单击', makeSelect('鼠标左键单击', 'leftClick', leftClickChoices, cc.leftClick)],
+      ['鼠标左键双击', makeSelect('鼠标左键双击', 'leftDblClick', dblClickChoices, cc.leftDblClick)],
+      ['鼠标右键单击', makeSelect('鼠标右键单击', 'rightClick', auxClickChoices, cc.rightClick)],
+      ['鼠标中键单击', makeSelect('鼠标中键单击', 'middleClick', auxClickChoices, cc.middleClick)],
+      ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
+      ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
+      ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
+      ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
+    ];
+    body.innerHTML =
+      '<table class="jlc-rules-table" style="width:100%;"><thead><tr><th>交互方式</th><th>绑定功能</th></tr></thead><tbody>' +
+      rows.map(([label, ctrl]) => '<tr><td>' + escapeHtml(label) + '</td><td>' + ctrl + '</td></tr>').join('') +
+      '</tbody></table>';
+    /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (body.querySelectorAll('[data-ckey]')).forEach((el) => {
+      el.addEventListener('change', () => {
+        const key = el.getAttribute('data-ckey');
+        const val = String(el.value || '').trim();
+        if (!key || !val) return;
+        if (typeof updateCanvasControls === 'function') {
+          updateCanvasControls({ [key]: val });
+        }
+      });
+    });
+  }
+
   function openConnectDrawer() {
     closeSettingsDrawer();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
@@ -637,6 +743,9 @@
     }
     const bd = $('edsConnectBackdrop');
     if (!bd) return;
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      connectDrawerPrevFocus = document.activeElement;
+    }
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
     if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
@@ -826,6 +935,11 @@
         EDS.DialogFocus.close(bd);
       } else {
         closeNativeDialog(bd);
+        const prev = connectDrawerPrevFocus;
+        connectDrawerPrevFocus = null;
+        if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+          try { prev.focus(); } catch (_e) {}
+        }
       }
     }
   }
@@ -920,6 +1034,7 @@
   function openSettingsDrawer() {
     closeConnectDrawer();
     syncWatermarkSettingsUi();
+    renderCanvasControlsSettings();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
       EpTelemetry.syncWithBridge();
     }
@@ -930,9 +1045,6 @@
     if (!bd) return;
     if ($('cfgThemeMode')) {
       $('cfgThemeMode').value = (typeof currentThemeMode !== 'undefined' && currentThemeMode) ? currentThemeMode : 'auto';
-    }
-    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.mode === 'function') {
-      $('cfgPhysicsPanel').value = PhysicsPanel.mode();
     }
     if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
     if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
@@ -950,7 +1062,7 @@
       EDS.DialogFocus.open(bd);
     } else {
       showNativeDialog(bd);
-      const firstFocus = $('cfgPhysicsPanel') || $('cfgThemeMode');
+      const firstFocus = $('cfgThemeMode');
       if (firstFocus) firstFocus.focus();
     }
   }
@@ -1023,9 +1135,6 @@
         PerformanceGuard.syncStatusPill();
       }
     }
-    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.setMode === 'function') {
-      PhysicsPanel.setMode($('cfgPhysicsPanel').value);
-    }
     closeSettingsDrawer();
     if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
       AppStore.refresh();
@@ -1039,10 +1148,10 @@
     const HOLD_MS = 250;
     const MOVE_CANCEL_PX = 6;
 
-    const itemKey = (el) => (el && (el.getAttribute('data-ws') || el.id)) || '';
-    const getItems = () => Array.from(railNav.querySelectorAll(':scope > .eds-rail-item'));
+    const itemKey = (el) => (el && el.getAttribute('data-ws')) || '';
+    const getItems = () => Array.from(railNav.querySelectorAll(':scope > .eds-rail-item[data-ws]'));
 
-    // Restore saved order from localStorage, appending any newly added items at the end.
+    // Restore saved order from localStorage, ignoring stale non-workspace keys and appending any missing core tabs.
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -1062,18 +1171,8 @@
             const k = itemKey(el);
             if (!seen.has(k)) ordered.push(el);
           }
-          const divider = railNav.querySelector(':scope > .eds-rail-divider');
           for (const el of ordered) {
             railNav.appendChild(el);
-          }
-          if (divider) {
-            // Keep divider after the 5th item when present for visual grouping
-            const afterIdx = Math.min(5, ordered.length);
-            if (afterIdx < ordered.length) {
-              railNav.insertBefore(divider, ordered[afterIdx]);
-            } else {
-              railNav.appendChild(divider);
-            }
           }
         }
       }
@@ -1156,7 +1255,7 @@
     railNav.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || ev.isPrimary === false || pointerId != null) return;
       suppressNextClick = false;
-      const btn = ev.target && ev.target.closest ? ev.target.closest('.eds-rail-item') : null;
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.eds-rail-item[data-ws]') : null;
       if (!btn || btn.parentNode !== railNav) return;
       clearHoldTimer();
       startX = ev.clientX;
@@ -1196,8 +1295,57 @@
     }
   }
 
+  function setToolsPopoverOpen(open, opts) {
+    const popover = $('edsToolsPopover');
+    const btn = $('btnRailTools');
+    if (!popover || !btn) return false;
+    const next = Boolean(open);
+    const wasOpen = !popover.hidden;
+    if (wasOpen === next) return wasOpen;
+    popover.hidden = !next;
+    btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (!next && opts && opts.restoreFocus && popover.contains(document.activeElement)) {
+      btn.focus({ preventScroll: true });
+    }
+    return next;
+  }
+
+  function isToolsPopoverOpen() {
+    const popover = $('edsToolsPopover');
+    return Boolean(popover && !popover.hidden);
+  }
+
+  function bindToolsLauncher() {
+    const btn = $('btnRailTools');
+    const popover = $('edsToolsPopover');
+    if (!btn || !popover) return;
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      setToolsPopoverOpen(!isToolsPopoverOpen());
+    });
+    popover.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest('[data-tool-view]') : null;
+      if (!target) return;
+      const viewId = target.getAttribute('data-tool-view');
+      setToolsPopoverOpen(false);
+      if (viewId) Router.navigate(viewId, { trigger: 'tools' });
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      if (!isToolsPopoverOpen()) return;
+      const target = ev.target;
+      if (target instanceof Node && (popover.contains(target) || btn.contains(target))) return;
+      setToolsPopoverOpen(false);
+    }, true);
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('navigate', () => {
+        if (isToolsPopoverOpen()) setToolsPopoverOpen(false);
+      });
+    }
+  }
+
   function bindShellChrome() {
     bindReturnToPcb();
+    bindToolsLauncher();
     // Rail workspace navigation
     const rail = $('edsRail');
     if (rail) {
@@ -1206,16 +1354,7 @@
       rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const ws = btn.getAttribute('data-ws');
-          if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
-            GndWorkbench.close();
-          }
-          if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen()) {
-            SilkscreenWorkbench.close();
-          }
-          if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) {
-            FilterWorkbench.close();
-          }
-          if (ws) Router.navigate(ws);
+          if (ws) Router.navigate(ws, { trigger: 'rail' });
         });
       });
     }
@@ -1240,8 +1379,9 @@
       if (panelFoldedState) syncPanelCollapsedFocusState(event);
     }, true);
 
-    // Esc closes the connect drawer even while focus is inside one of its inputs;
-    // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
+    // Esc closes modals / drawers / tools popover cleanly without trapping host canvas focus;
+    // Alt+1..5 switches core workspaces, Alt+6..9 opens full-width utilities via Router.
+    const SHORTCUT_TOOL_VIEWS = ['gnd_return', 'topology', 'silkscreen', 'filter'];
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         if (ev.defaultPrevented) return;
@@ -1261,6 +1401,11 @@
         if (settingsBd && settingsBd.classList.contains('open')) {
           ev.preventDefault();
           closeSettingsDrawer();
+          return;
+        }
+        if (isToolsPopoverOpen()) {
+          ev.preventDefault();
+          setToolsPopoverOpen(false, { restoreFocus: true });
         }
         return;
       }
@@ -1272,28 +1417,13 @@
       const idx = Number(m[1]) - 1;
       if (idx < WS_ORDER.length) {
         ev.preventDefault();
-        if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
-          GndWorkbench.close();
+        Router.navigate(WS_ORDER[idx], { trigger: 'shortcut' });
+      } else {
+        const toolView = SHORTCUT_TOOL_VIEWS[idx - WS_ORDER.length];
+        if (toolView && Router.isFullWidth(toolView)) {
+          ev.preventDefault();
+          Router.navigate(toolView, { trigger: 'shortcut' });
         }
-        if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen()) {
-          SilkscreenWorkbench.close();
-        }
-        if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) {
-          FilterWorkbench.close();
-        }
-        Router.navigate(WS_ORDER[idx]);
-      } else if (idx === WS_ORDER.length && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
-        ev.preventDefault();
-        GndWorkbench.open();
-      } else if (idx === WS_ORDER.length + 1) {
-        ev.preventDefault();
-        TopologyWorkbench.open('shortcut');
-      } else if (idx === WS_ORDER.length + 2 && typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) {
-        ev.preventDefault();
-        SilkscreenWorkbench.open('shortcut');
-      } else if (idx === WS_ORDER.length + 3 && typeof FilterWorkbench !== 'undefined' && FilterWorkbench) {
-        ev.preventDefault();
-        FilterWorkbench.open('shortcut');
       }
     });
 
@@ -1442,6 +1572,14 @@
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
+    if ($('btnOpenEngineDrawer')) {
+      $('btnOpenEngineDrawer').addEventListener('click', () => {
+        closeConnectDrawer();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open();
+        }
+      });
+    }
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('edsConnectBackdrop')) {
@@ -1456,6 +1594,28 @@
         void requestCloseConnectDrawer();
       });
     }
+    if ($('btnResetCanvasControls')) {
+      $('btnResetCanvasControls').addEventListener('click', () => {
+        if (typeof updateCanvasControls === 'function' && typeof DEFAULT_CANVAS_CONTROLS !== 'undefined') {
+          updateCanvasControls(DEFAULT_CANVAS_CONTROLS, { replace: true });
+        }
+        renderCanvasControlsSettings();
+        showBanner('已恢复默认画布交互与快捷键绑定。', 'ok');
+      });
+    }
+    if (!(typeof EDS !== 'undefined' && EDS?.DialogFocus)) {
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+        const bd = $('edsConnectBackdrop');
+        const confirmBd = $('edsConfirmBackdrop');
+        if (confirmBd && confirmBd.classList.contains('open')) return;
+        if (bd && bd.classList.contains('open')) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeConnectDrawer();
+        }
+      });
+    }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
     }
@@ -1463,7 +1623,7 @@
     if ($('btnCancelSettingsDrawer')) $('btnCancelSettingsDrawer').addEventListener('click', closeSettingsDrawer);
     if ($('edsSettingsBackdrop')) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
-        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgPhysicsPanel', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
+        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgThemeMode', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
       }
       $('edsSettingsBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsSettingsBackdrop')) closeSettingsDrawer();

@@ -1438,7 +1438,7 @@
       put('load_line_ohm', a.load_line_ohm ?? reg?.load_line_ohm ?? afProv.load_line_ohm?.value,
         afProv.load_line_ohm || reg?.field_provenance?.load_line_ohm || null);
       const rules=typeof getActiveDesignRules==='function' ? getActiveDesignRules() : {};
-      put('ambient_temp_c',a.ambient_temp_c ?? valueOf('phyAdvAmbientTempC') ?? projectData.ambient_temp_c ?? rules?.ambientTempC ?? 25, null);
+      put('ambient_temp_c',a.ambient_temp_c ?? valueOf('phyAdvAmbientTempC') ?? rules?.ambientTempC ?? projectData.ambient_temp_c ?? 25, null);
       const thermal=a.thermal || {};
       const h=thermal.h_conv_top_w_per_m2k;
       put('h_conv_w_m2k',a.h_conv_w_m2k ?? (h===thermal.h_conv_bottom_w_per_m2k ? h : undefined), null);

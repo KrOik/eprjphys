@@ -187,15 +187,25 @@
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
     return {
-      TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-      ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
-      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+      TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+      EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+      ManifestRulesIntent, ManifestRulesEditor,
+      DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+      getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+      syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+      buildRuleOverridesPayload,
+      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
     };
   }
   const {
-    TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-    ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
-    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+    TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+    EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+    ManifestRulesIntent, ManifestRulesEditor,
+    DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+    getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+    syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+    buildRuleOverridesPayload,
+    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
   } = createRulesModule();
 
   function createAnalysisModule() {
@@ -210,7 +220,7 @@
       seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
       buildIntentPayloadForSave,
       captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-      renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+      renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
       clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
       switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
       beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
@@ -230,7 +240,7 @@
     seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
     buildIntentPayloadForSave,
     captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-    renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+    renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
     clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
     switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
     beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
@@ -404,11 +414,11 @@
 @@include js/about_scale_preview.js
 @@include js/about_workbench.js
     return {
-      AboutWorkbench
+      MechanicalExportWorkbench, AboutWorkbench
     };
   }
   const {
-    AboutWorkbench
+    MechanicalExportWorkbench, AboutWorkbench
   } = createAboutModule();
 
   function createEngineModule() {

@@ -849,6 +849,9 @@
         state.railRolesByNet = seedRailRolesFromRails(state.rails);
       }
       applyIntentResponseToState(resp, net);
+      if (resp && resp.intent && Number.isFinite(Number(resp.intent.ambient_temp_c)) && typeof setCanonicalAmbientTempC === 'function') {
+        setCanonicalAmbientTempC(Number(resp.intent.ambient_temp_c), { silent: true });
+      }
       if (!o.silent) {
         const srcText = resp.source === 'file'
           ? ('文件 ' + (resp.intent_path || 'power-intent.yaml'))
@@ -1656,13 +1659,155 @@
     else toolbar.appendChild(btn);
   }
 
+  let intentDrawerReturnFocus = null;
+  let intentFullSheetOpen = false;
+  let intentFullSheetTab = 'rails';
+  let intentFullSheetBound = false;
+
+  function renderFullIntentSheet() {
+    const sheet = $('intentFullSheet');
+    const body = $('intentFullSheetBody');
+    const toggleBtn = $('btnIntentFullMode');
+    if (toggleBtn) {
+      if (typeof toggleBtn.setAttribute === 'function') {
+        toggleBtn.setAttribute('aria-expanded', String(intentFullSheetOpen));
+      }
+      toggleBtn.textContent = intentFullSheetOpen ? '收起完整意图 ▴' : '完整电源意图 ▾';
+    }
+    if (!sheet) return;
+    sheet.hidden = !intentFullSheetOpen;
+    if (!intentFullSheetOpen || !body) return;
+    const tabsEl = $('intentFullTabs');
+    if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
+      tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
+        const isAct = typeof tabBtn.getAttribute === 'function' && tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab;
+        tabBtn.classList?.toggle?.('active', isAct);
+        if (typeof tabBtn.setAttribute === 'function') {
+          tabBtn.setAttribute('aria-selected', String(isAct));
+        }
+      });
+    }
+    if (typeof ManifestRulesIntent !== 'undefined' && ManifestRulesIntent && typeof ManifestRulesIntent.renderIntentView === 'function') {
+      if (typeof ManifestRulesIntent.setSubTab === 'function') {
+        ManifestRulesIntent.setSubTab(intentFullSheetTab);
+      }
+      ManifestRulesIntent.renderIntentView(body, {});
+    }
+  }
+
+  function bindIntentFullSheetOnce() {
+    if (intentFullSheetBound) return;
+    const btnToggle = $('btnIntentFullMode');
+    const tabsEl = $('intentFullTabs');
+    const btnSaveFull = $('btnSaveFullIntent');
+    if (!btnToggle && !tabsEl && !btnSaveFull) return;
+    intentFullSheetBound = true;
+    if (btnToggle && typeof btnToggle.addEventListener === 'function') {
+      btnToggle.addEventListener('click', () => {
+        intentFullSheetOpen = !intentFullSheetOpen;
+        if (intentFullSheetOpen && typeof ManifestRulesIntent !== 'undefined' && ManifestRulesIntent && typeof ManifestRulesIntent.resetIntentDraftFromState === 'function') {
+          if (!ManifestRulesIntent.isDirty()) ManifestRulesIntent.resetIntentDraftFromState();
+        }
+        renderFullIntentSheet();
+      });
+    }
+    if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
+      tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
+        if (typeof tabBtn.addEventListener !== 'function') return;
+        tabBtn.addEventListener('click', () => {
+          intentFullSheetTab = tabBtn.getAttribute('data-pi-subtab') || 'rails';
+          renderFullIntentSheet();
+        });
+      });
+    }
+    if (btnSaveFull && typeof btnSaveFull.addEventListener === 'function') {
+      btnSaveFull.addEventListener('click', async () => {
+        if (typeof ManifestRulesIntent === 'undefined' || !ManifestRulesIntent || typeof ManifestRulesIntent.saveIntentIfDirty !== 'function') return;
+        try {
+          const res = await ManifestRulesIntent.saveIntentIfDirty();
+          if (res && res.saved) {
+            if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+              EpConfigBus.emitChange(res.changedDomains || ['power_intent'], { source: 'intent_drawer_full' });
+            }
+            renderIntentDrawer();
+            showBanner('已保存完整电源意图配置。', 'ok');
+          } else {
+            showBanner('完整电源意图暂无未保存修改。', 'info');
+          }
+        } catch (err) {
+          showErrorBanner(err, '保存完整电源意图失败');
+        }
+      });
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || !state.intentOpen) return;
+        if ($('rulesModalBackdrop')?.classList?.contains('open')) return;
+        if ($('edsConnectBackdrop')?.classList?.contains('open')) return;
+        if ($('edsConfirmBackdrop')?.classList?.contains('open')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeIntentDrawer({ restoreFocus: true });
+      });
+    }
+  }
+
+  function openIntentDrawer(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (!state.intentOpen) {
+      intentDrawerReturnFocus = o.returnFocus || (typeof document !== 'undefined' ? document.activeElement : null) || $('btnIntentToggle');
+    } else if (o.returnFocus) {
+      intentDrawerReturnFocus = o.returnFocus;
+    }
+    state.intentOpen = true;
+    $('intentDrawer')?.classList?.add('show');
+    if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
+      EDS.SpotlightGuide.dismiss(false);
+    }
+    if (o.fullSheet || o.subTab) {
+      intentFullSheetOpen = true;
+      if (o.subTab && o.subTab !== 'ambient') {
+        intentFullSheetTab = String(o.subTab);
+      }
+      if (typeof ManifestRulesIntent !== 'undefined' && ManifestRulesIntent && typeof ManifestRulesIntent.resetIntentDraftFromState === 'function') {
+        if (!ManifestRulesIntent.isDirty()) ManifestRulesIntent.resetIntentDraftFromState();
+      }
+    }
+    updateIntentToggleLabel();
+    renderIntentDrawer();
+    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {
+      PhysicsPanel.drawer('intentDrawer', true);
+    }
+    if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+    $('intentDrawer')?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function closeIntentDrawer(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (!state.intentOpen) return;
+    state.intentOpen = false;
+    $('intentDrawer')?.classList?.remove('show');
+    updateIntentToggleLabel();
+    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {
+      PhysicsPanel.drawer('intentDrawer', false);
+    }
+    if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+    const target = intentDrawerReturnFocus || $('btnIntentToggle');
+    intentDrawerReturnFocus = null;
+    if (o.restoreFocus !== false && target && target.isConnected !== false && typeof target.focus === 'function') {
+      try { target.focus(); } catch (_e) {}
+    }
+  }
+
   function renderIntentDrawer() {
     ensureSmartFillIntentButton();
+    bindIntentFullSheetOnce();
     const smartFill = /** @type {HTMLButtonElement} */ ($('btnSmartFillIntent'));
     if (smartFill) smartFill.disabled = !state.boardToken;
     renderAutoPowerTreeSummary();
     renderRoleEditor();
     renderDevicePowerEditor();
+    renderFullIntentSheet();
     updateIntentToggleLabel();
   }
 

@@ -95,6 +95,7 @@ const StitchCanvas = (() => {
     }
     for (const patch of plan?.patches || []) {
       const p = patch.params;
+      if (!p) continue;
       const color = p.stub_points_mm?'pcb-layer-silk-top':
         p.stitch_role==='return_via'?'heat-8':'pcb-layer-silk-bottom';
       if (p.stub_points_mm) {

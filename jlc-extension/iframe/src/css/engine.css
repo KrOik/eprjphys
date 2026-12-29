@@ -144,6 +144,20 @@
   border-bottom: 0;
   padding-bottom: 0;
 }
+.engineBuildTrust {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  font-size: var(--fs-meta);
+}
+.engineBuildTrust .btn {
+  align-self: flex-start;
+}
 .engineTabs {
   display: flex;
   gap: var(--sp-1);

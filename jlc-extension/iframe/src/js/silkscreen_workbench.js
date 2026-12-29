@@ -1858,10 +1858,10 @@
 
     function renderHistory() {
       $('silkHistoryCount').textContent = String(sState.history.length);
-      const badge = $('railBadgeSilkscreen');
+      const badge = $('toolsBadgeSilkscreen');
       if (badge) {
         badge.textContent = sState.history.length ? String(sState.history.length) : '';
-        badge.className = 'eds-rail-badge' + (sState.history.length ? ' show info' : '');
+        badge.className = 'eds-tools-item-badge' + (sState.history.length ? ' show info' : '');
       }
       if (!sState.history.length) {
         $('silkHistoryList').innerHTML = '<div class="silk-muted">尚未在当前会话中放置丝印。</div>';
@@ -2372,16 +2372,9 @@
 
     function toggle(value) {
       sState.opened = Boolean(value);
-      const body = document.querySelector('.eds-body');
-      if (body) body.classList.toggle('silk-standalone-active', sState.opened);
-      const btn = $('btnRailSilkscreen');
-      if (btn) {
-        btn.classList.toggle('active', sState.opened);
-        btn.setAttribute('aria-pressed', String(sState.opened));
-      }
     }
 
-    function close() {
+    function deactivate() {
       if (!sState.opened) return;
       if (typeof cancelBoardFrame === 'function') cancelBoardFrame();
       cancelScheduledCustomRender();
@@ -2393,37 +2386,33 @@
       toggle(false);
     }
 
-    function open(trigger = 'rail') {
+    function activate() {
       if (sState.opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
-      const prev = (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen())
-        ? 'gnd_return'
-        : ((typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
-            ? 'topology'
-            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
-                ? 'filter'
-                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
-                    ? 'about'
-                    : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics'))));
-      if (typeof GndWorkbench !== 'undefined' && GndWorkbench) GndWorkbench.close();
-      if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) TopologyWorkbench.close();
-      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
-      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
       connectPreviewStageObserver();
-      const rail = $('edsRail');
-      if (rail) {
-        rail.querySelectorAll('[data-ws]').forEach((b) => {
-          b.classList.remove('active');
-          b.removeAttribute('aria-current');
-        });
-      }
       syncEdaAvailability();
       applyAnchorCoords();
       renderPreview();
-      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
-        EpTelemetry.trackWorkspaceSwitch(prev, 'silkscreen', trigger);
+    }
+
+    function close() {
+      if (!sState.opened) return;
+      if (typeof Router !== 'undefined' && Router && Router.current() === 'silkscreen') {
+        Router.navigate(Router.lastWorkspace(), { trigger: 'close' });
+        return;
       }
+      deactivate();
+    }
+
+    function open(trigger = 'tools') {
+      const opts = typeof trigger === 'object' && trigger !== null
+        ? trigger
+        : { trigger: typeof trigger === 'string' && trigger ? trigger : 'tools' };
+      if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+        Router.navigate('silkscreen', opts);
+        return;
+      }
+      activate();
     }
 
     function mountDfmQcControls() {
@@ -2478,8 +2467,14 @@
       renderPreview();
       renderHistory();
 
-      if ($('btnRailSilkscreen')) {
-        $('btnRailSilkscreen').addEventListener('click', () => open('rail'));
+      if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
+        Router.registerFullWidth('silkscreen', {
+          title: '合规丝印',
+          bodyClass: 'silk-standalone-active',
+          activate,
+          deactivate,
+          isOpen: () => sState.opened,
+        });
       }
 
       $('silkModes').addEventListener('click', (ev) => {
@@ -3020,7 +3015,6 @@
 
       lastCommittedSnap = captureSnapshot();
 
-      Bus.on('navigate', close);
       Bus.on('context', () => {
         if (sState.anchor !== 'manual') applyAnchorCoords();
         if (sState.opened) renderBoardPreview();

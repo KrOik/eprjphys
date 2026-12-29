@@ -280,38 +280,20 @@
     }
 
     function updateRailState() {
-      const body = document.querySelector('.eds-body');
-      if (body) body.classList.toggle('gnd-standalone-active', gndState.open);
-
-      const rail = $('edsRail');
-      if (rail) {
-        const gBtn = $('btnRailGndReturn');
-        if (gBtn) {
-          gBtn.classList.toggle('active', gndState.open);
-          gBtn.setAttribute('aria-pressed', gndState.open ? 'true' : 'false');
-        }
-        if (gndState.open) {
-          rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((b) => {
-            b.classList.remove('active');
-            b.removeAttribute('aria-current');
-          });
-        }
-      }
-
-      const badge = $('railBadgeGndReturn');
+      const badge = $('toolsBadgeGndReturn');
       if (badge) {
         const res = gndState.scanResult;
         const cnt = res && res.summary ? Number(res.summary.findings_count || 0) : 0;
         if (cnt > 0) {
           const lvl = res.summary.health_level === 'error' ? 'fail' : 'warn';
           badge.textContent = String(cnt);
-          badge.className = 'eds-rail-badge show ' + lvl;
+          badge.className = 'eds-tools-item-badge show ' + lvl;
         } else if (res && !res.partial) {
           badge.textContent = '✓';
-          badge.className = 'eds-rail-badge show pass';
+          badge.className = 'eds-tools-item-badge show pass';
         } else {
           badge.textContent = '';
-          badge.className = 'eds-rail-badge';
+          badge.className = 'eds-tools-item-badge';
         }
       }
     }
@@ -2706,25 +2688,9 @@
       renderPortList();
     }
 
-    function open(opts) {
+    function activate(opts) {
       const o = opts || {};
       const wasOpen = gndState.open;
-      if (!wasOpen && typeof hideBanner === 'function') hideBanner();
-      const prevWs = (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
-        ? 'topology'
-        : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
-            ? 'silkscreen'
-            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
-                ? 'filter'
-                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
-                    ? 'about'
-                    : ((typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
-                        ? Router.current()
-                        : 'physics'))));
-      TopologyWorkbench.close();
-      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
-      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
-      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       gndState.open = true;
       attachFieldObservers();
       if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
@@ -2732,10 +2698,29 @@
       updateRailState();
       syncEmptyState();
       renderAll();
-      if (!wasOpen && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
-        EpTelemetry.trackWorkspaceSwitch(prevWs, 'gnd_return', o.focusSplitNet ? 'split_link' : 'rail');
-      }
       ensureScan(o);
+    }
+
+    function deactivate() {
+      if (!gndState.open) return;
+      if (typeof hideBanner === 'function') hideBanner();
+      gndState.open = false;
+      detachFieldObservers();
+      abortAllInFlight();
+      leaveField();
+      fieldViewport = null;
+      updateRailState();
+      if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+    }
+
+    function open(opts) {
+      const o = opts && typeof opts === 'object' ? Object.assign({}, opts) : {};
+      if (!o.trigger) o.trigger = o.focusSplitNet ? 'split_link' : 'tools';
+      if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+        Router.navigate('gnd_return', o);
+        return;
+      }
+      activate(o);
     }
 
     function ensureScan(o = {}) {
@@ -2752,14 +2737,11 @@
 
     function close() {
       if (!gndState.open) return;
-      if (typeof hideBanner === 'function') hideBanner();
-      gndState.open = false;
-      detachFieldObservers();
-      abortAllInFlight();
-      leaveField();
-      fieldViewport = null;
-      updateRailState();
-      scheduleHeatmapRender();
+      if (typeof Router !== 'undefined' && Router && Router.current() === 'gnd_return') {
+        Router.navigate(Router.lastWorkspace(), { trigger: 'close' });
+        return;
+      }
+      deactivate();
     }
 
     function bind() {
@@ -2858,9 +2840,14 @@
         };
         el.addEventListener('type' in el && el.type === 'number' ? 'input' : 'change', markChanged);
       }
-      const railBtn = $('btnRailGndReturn');
-      if (railBtn) {
-        railBtn.addEventListener('click', () => open());
+      if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
+        Router.registerFullWidth('gnd_return', {
+          title: '地回流分析',
+          bodyClass: 'gnd-standalone-active',
+          activate,
+          deactivate,
+          isOpen: () => gndState.open,
+        });
       }
       if ($('btnGndRunScan')) {
         // The bridge fingerprints the full port and mesh configuration. A change
@@ -2957,14 +2944,10 @@
         });
       }
 
-      // Close standalone GND workbench whenever the user switches back to any of the 5 workspaces.
       Bus.on('theme', scheduleField);
       Bus.on('progressive-job-state', (ev) => {
         if (ev && ev.active) stopAnimation();
         else if (isFieldActive()) scheduleField();
-      });
-      Bus.on('navigate', () => {
-        if (gndState.open) close();
       });
 
       // Keep in sync when a new board is loaded.

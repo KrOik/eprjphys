@@ -30,11 +30,9 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 .wb-standard .ws-rev-chk-group { flex-wrap:wrap; }
 
 /* Signoff keeps the verdict and any running progress visible. */
-.wb-standard #edsApp:has(#wbSignoff) #btnSoCollision3d, .wb-standard #btnSoEmptyRun,
+.wb-standard #btnSoEmptyRun,
 .wb-standard #btnWsaRefreshEmpty { display:none; }
 .wb-standard .so-root { gap:var(--sp-2); padding:var(--sp-2); }
-.wb-standard #wbSignoff { margin:calc(-1 * var(--sp-2)) calc(-1 * var(--sp-2)) 0; }
-.wb-standard .so-root:has(#wbSignoff) > [data-integrity-open="margins"] { display:none; }
 .wb-standard .so-root .so-gate-actions { flex-wrap:wrap; }
 .wb-checks { display:flex; gap:var(--sp-1); flex-wrap:wrap; }
 .wb-standard .so-root > .so-section[data-so-geometry]:has([data-prog-cancel]) { display:flex !important; }
@@ -84,15 +82,19 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 .wb-standard .silk-topbar { flex-wrap:wrap; height:auto; min-height:var(--toolbar-h); }
 .wb-standard .silk-topbar .silk-actions { margin-left:auto; }
 
-/* Filter and port protection keep the selected parameters and output in view. */
+/* Filter and port protection keep parameters and output in a flat two-level layout. */
 .wb-standard #fltTopMeta { display:none; }
 .wb-standard .flt-workarea { grid-template-columns: minmax(282px,31%) minmax(0,1fr); }
 .wb-standard .flt-card { flex:none; }
-.wb-standard .flt-left .wb-tabs,.wb-standard .flt-main .wb-tabs { position:sticky; top:0; z-index:2; }
-.wb-standard .flt-left .wb-tabs .tab { flex:1; }
-.wb-standard .flt-main .flt-card:has(#fltBodeChart) h3,
-.wb-standard .flt-main .flt-sch-card h3 { display:none; }
-.wb-standard .flt-main .flt-card:has(#fltBodeChart) .flt-card-head { justify-content:flex-end; }
+.wb-standard .flt-disclosure > summary {
+  cursor:pointer;
+  font-weight:var(--fw-strong);
+  font-size:var(--fs-section);
+  color:var(--text-primary);
+  list-style-position:inside;
+  user-select:none;
+}
+.wb-standard .flt-disclosure[open] > summary { margin-bottom:var(--sp-2); }
 .wb-standard #wbRuleSearch { margin-left:auto; align-self:center; max-width:158px; min-width:95px; }
 .wb-standard .jlc-rules-tabs-bar { flex-wrap:wrap; min-height:var(--toolbar-h); height:auto; }
 .wb-standard .jlc-rules-tabs { flex-wrap:wrap; min-height:var(--toolbar-h); height:auto; }

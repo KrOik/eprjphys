@@ -341,13 +341,9 @@ ctx.handleJointSynthesisPreview();
 assert.equal(banners.length, 3);
 assert.ok(banners.every(([m, l]) => m.includes('画布已变更') && l === 'warn'));
 
-// 5. Physics Overview (Standard verdict + Advanced Overview banner) & Patches & Inspector & Subtitle
+// 5. Physics Overview & Patches & Inspector & Subtitle
 ctx.renderRightPane();
 assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上次结果。'), 'Shared warning must identify stale results');
-physicsPanel.setMode('advanced');
-ctx.renderRightPane();
-assert.ok(getEl('rightBody').innerHTML.includes('画布已变更'), 'Advanced Overview must show stale warning');
-assert.ok(getEl('rightBody').innerHTML.includes('当前显示上次计算结果'));
 state.activeRightTab = 'patches';
 ctx.renderRightPane();
 assert.ok(getEl('rightBody').innerHTML.includes('id="btnApplyTransaction" class="btn btn-amber" type="button" disabled'), 'apply button must be disabled when dirty');

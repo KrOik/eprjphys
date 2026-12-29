@@ -649,6 +649,7 @@
             d.EDS.VerdictBadge(verdictLvl, { label: verdictLabel }) +
             '<span class="so-verdict-chip mono">模型覆盖率 ' + esc(stats.covPctText) + '</span>' +
             '<label class="so-verdict-chip" style="cursor:pointer;"><input type="checkbox" id="chkSoCollisionStrict"' + (ui.collision3dStrict ? ' checked' : '') + '> 严格模式（缺模型/接触阻断）</label>' +
+            '<button type="button" class="btn btn-xs" id="btnSo3dMechanicalExport" title="打开机械导出（3D 模型、顶/背板图纸与 1:1 尺寸预览）">机械导出</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnSoToggleCollision3d" aria-expanded="' + String(!ui.collision3dCollapsed) + '" title="' + (ui.collision3dCollapsed ? '展开 3D 干涉核验明细' : '收起 3D 干涉核验明细') + '">' +
               (ui.collision3dCollapsed ? '展开 ▾' : '收起 ▴') +
             '</button>' +
@@ -668,6 +669,12 @@
       paintCollision3DProgress(panel, d);
       const ui = d.ui || {};
       const st = d.state || {};
+      const mechExportBtn = typeof panel.querySelector === 'function' ? panel.querySelector('#btnSo3dMechanicalExport') : null;
+      if (mechExportBtn) {
+        mechExportBtn.addEventListener('click', () => {
+          d.Router?.navigate?.('mechanical_export', { trigger: 'signoff_3d_link' });
+        });
+      }
       const retryBtn = typeof panel.querySelector === 'function'
         ? panel.querySelector('#btnSoCollision3dRetry, #soCollision3dSection [data-error-action="retry-3d"]')
         : null;

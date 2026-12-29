@@ -287,7 +287,9 @@ test('connect and settings dialogs separate project/engine controls from workspa
     expect(connect.querySelector('#' + id), 'connect should contain #' + id).toBeTruthy();
     expect(settings.querySelector('#' + id), 'settings should not contain #' + id).toBeNull();
   }
-  for (const id of ['cfgPhysicsPanel', 'cfgThemeMode', 'cfgAutoAnalyze', 'cfgAutoHotReload', 'cfgBridgeTimeoutSec', 'cfgPerfModeEnabled', 'cfgWatermarkSection', 'btnClearVault']) {
+  expect(connect.querySelector('#cfgPhysicsPanel')).toBeNull();
+  expect(settings.querySelector('#cfgPhysicsPanel')).toBeNull();
+  for (const id of ['cfgThemeMode', 'cfgAutoAnalyze', 'cfgAutoHotReload', 'cfgBridgeTimeoutSec', 'cfgPerfModeEnabled', 'cfgWatermarkSection', 'btnClearVault']) {
     expect(settings.querySelector('#' + id), 'settings should contain #' + id).toBeTruthy();
     expect(connect.querySelector('#' + id), 'connect should not contain #' + id).toBeNull();
   }
@@ -340,7 +342,6 @@ test('saving Settings dialog persists preferences without engine URL checks or p
   byId('cfgRepoRoot').value = '/repo/changed';
 
   api.openSettingsDrawer();
-  byId('cfgPhysicsPanel').value = 'advanced';
   byId('cfgThemeMode').value = 'dark';
   byId('cfgAutoAnalyze').checked = false;
   byId('cfgAutoHotReload').checked = false;
@@ -352,7 +353,7 @@ test('saving Settings dialog persists preferences without engine URL checks or p
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
   expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
   expect(applyTheme).toHaveBeenCalledWith('dark', 'manual');
-  expect(setMode).toHaveBeenCalledWith('advanced');
+  expect(setMode).not.toHaveBeenCalled();
   expect(setAutoReload).toHaveBeenCalledWith(false);
   expect(syncStatusPill).toHaveBeenCalled();
   expect(api.state.autoAnalyzeOnLoad).toBe(false);
@@ -384,7 +385,6 @@ test('saving Connect dialog updates project/engine fields without modifying work
   api.state.perfModeEnabled = false;
 
   byId('cfgThemeMode').value = 'dark';
-  byId('cfgPhysicsPanel').value = 'advanced';
   byId('cfgAutoAnalyze').checked = false;
   byId('cfgBridgeTimeoutSec').value = '300';
   byId('cfgPerfModeEnabled').checked = true;
@@ -515,13 +515,12 @@ test('design rules modal prompts before discarding dirty rule edits across all d
   await flushMicrotasks();
   expect(rulesBd.classList.contains('open')).toBe(false);
 
-  api.openDesignRulesModal('canvas_mouse');
-  const canvasSel = /** @type {HTMLSelectElement | null} */ (byId('rulesEditorPane').querySelector('[data-ckey]'));
-  expect(canvasSel).not.toBeNull();
-  const nextOption = Array.from(canvasSel.options).find(opt => opt.value !== canvasSel.value);
-  expect(nextOption).toBeDefined();
-  canvasSel.value = nextOption.value;
-  canvasSel.dispatchEvent(new Event('change', { bubbles: true }));
+  api.openDesignRulesModal('power');
+  const widthInput = /** @type {HTMLInputElement | null} */ (byId('rulesEditorPane').querySelector('[data-rdim="maxTraceWidthMm"]'));
+  expect(widthInput).not.toBeNull();
+  widthInput.value = String((Number(widthInput.value) || 0) + 0.5);
+  widthInput.dispatchEvent(new Event('input', { bubbles: true }));
+  widthInput.dispatchEvent(new Event('change', { bubbles: true }));
   expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
   byId('btnRulesCancel').click();
   await flushMicrotasks();
