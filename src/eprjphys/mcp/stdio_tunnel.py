@@ -84,10 +84,11 @@ def _stdin_fileno() -> int | None:
 
 
 def _stdin_chunks(fd: int, stopped: threading.Event) -> Iterator[bytes]:
-    """Yield input without leaving an idle pipe read blocked after relay shutdown."""
+    """Yield input without leaving an idle descriptor read blocked after relay shutdown."""
     limit = 65536
-    if stat.S_ISFIFO(os.fstat(fd).st_mode):
-        if os.name == "nt":
+    mode = os.fstat(fd).st_mode
+    if os.name == "nt":
+        if stat.S_ISFIFO(mode):
             import _winapi
             import msvcrt
 
@@ -102,22 +103,35 @@ def _stdin_chunks(fd: int, stopped: threading.Event) -> Iterator[bytes]:
                     yield b""
                     return
                 if available:
-                    yield os.read(fd, min(available, limit))
+                    chunk = os.read(fd, min(available, limit))
+                    yield chunk
+                    if not chunk:
+                        return
                 else:
                     stopped.wait(0.05)
             return
-
+    elif stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode):
         import selectors
 
         with selectors.DefaultSelector() as selector:
-            selector.register(fd, selectors.EVENT_READ)
-            while not stopped.is_set():
-                if selector.select(0.05):
-                    yield os.read(fd, limit)
-        return
+            try:
+                selector.register(fd, selectors.EVENT_READ)
+            except OSError:
+                pass
+            else:
+                while not stopped.is_set():
+                    if selector.select(0.05):
+                        chunk = os.read(fd, limit)
+                        yield chunk
+                        if not chunk:
+                            return
+                return
 
     while not stopped.is_set():
-        yield os.read(fd, limit)
+        chunk = os.read(fd, limit)
+        yield chunk
+        if not chunk:
+            return
 
 
 @asynccontextmanager
@@ -305,16 +319,19 @@ async def _post_lifecycle(
     instance_id: str | None = None,
     timeout_s: float = 5.0,
 ) -> None:
-    """Confirm registration against the probed instance. Cleanup is best-effort."""
+    """Confirm registration and heartbeats against the pinned instance. Cleanup is best-effort."""
     url = f"{base_url}/api/v1/lifecycle/{action}"
+    req_headers = {"X-EprjPhys-Client-Id": client_id}
+    if instance_id is not None:
+        req_headers["X-EprjPhys-Instance-Id"] = instance_id
     try:
         response = await client.post(
             url,
             json={"kind": "mcp"},
-            headers={"X-EprjPhys-Client-Id": client_id},
+            headers=req_headers,
             timeout=timeout_s,
         )
-        if action == "register":
+        if action in {"register", "heartbeat"}:
             response.raise_for_status()
             data = response.json()
             if (
@@ -329,17 +346,28 @@ async def _post_lifecycle(
             raise daemon.DaemonError(
                 f"MCP registration failed at {url}: {exc}", code="MCP_REGISTRATION_FAILED"
             ) from exc
+        if action == "heartbeat":
+            raise daemon.DaemonError(
+                f"MCP heartbeat failed at {url}: {exc}", code="MCP_HEARTBEAT_FAILED"
+            ) from exc
 
 
 async def _heartbeat_loop(
     client: httpx2.AsyncClient,
     base_url: str,
     client_id: str,
+    instance_id: str,
     interval_s: float,
 ) -> None:
     while True:
         await anyio.sleep(interval_s)
-        await _post_lifecycle(client, base_url, "heartbeat", client_id=client_id)
+        await _post_lifecycle(
+            client,
+            base_url,
+            "heartbeat",
+            client_id=client_id,
+            instance_id=instance_id,
+        )
 
 
 def _extract_envelope_protocol_version(msg: Any) -> str | None:
@@ -491,6 +519,7 @@ async def run_stdio_tunnel_async(
                                     http_client,
                                     base_url,
                                     tunnel_client_id,
+                                    instance_id,
                                     heartbeat_interval_s,
                                 )
 
@@ -638,7 +667,9 @@ async def run_stdio_tunnel_async(
             except _RelayShutdownError:
                 pass
         finally:
-            if not isinstance(relay_failure, httpx2.ConnectError):
+            if not isinstance(relay_failure, httpx2.ConnectError) and not isinstance(
+                getattr(relay_failure, "__cause__", None), httpx2.ConnectError
+            ):
                 with anyio.CancelScope(shield=True):
                     await _post_lifecycle(
                         http_client,

@@ -327,10 +327,17 @@ class McpAsgiHost:
 
     @property
     def asgi_app(self) -> ASGIApp:
-        if self._asgi_app is None:
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("McpAsgiHost is closed.")
+            app = self._asgi_app
+        if app is None:
             self.start()
-        assert self._asgi_app is not None
-        return self._asgi_app
+            with self._lifecycle_lock:
+                if self._closed or self._asgi_app is None:
+                    raise RuntimeError("McpAsgiHost is closed.")
+                app = self._asgi_app
+        return app
 
     @property
     def tool_catalog_sha256(self) -> str:
@@ -347,33 +354,33 @@ class McpAsgiHost:
     def start(self, timeout_s: float = 10.0) -> None:
         """Start the dedicated background `asyncio` loop and enter session manager lifespans."""
         with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("McpAsgiHost is closed and cannot be restarted.")
             if self._loop is not None and self._thread is not None and self._thread.is_alive():
                 return
-            self._closed = False
-            with self._streams_lock:
-                self._draining = False
-            self._ready_event.clear()
-            self._startup_error = None
-            self._asgi_app, self._managers = create_mcp_asgi_app(
-                self.server,
-                dynamic_server=self.dynamic_server,
-                static_server=self.static_server,
-                probes_server=self.probes_server,
-                mcp_path=self.mcp_path,
-                dynamic_path=self.dynamic_path,
-                static_path=self.static_path,
-                probes_path=self.probes_path,
-                json_response=self._json_response,
-                stateless_http=self._stateless_http,
-            )
+            if self._thread is None or not self._thread.is_alive():
+                self._ready_event.clear()
+                self._startup_error = None
+                self._asgi_app, self._managers = create_mcp_asgi_app(
+                    self.server,
+                    dynamic_server=self.dynamic_server,
+                    static_server=self.static_server,
+                    probes_server=self.probes_server,
+                    mcp_path=self.mcp_path,
+                    dynamic_path=self.dynamic_path,
+                    static_path=self.static_path,
+                    probes_path=self.probes_path,
+                    json_response=self._json_response,
+                    stateless_http=self._stateless_http,
+                )
 
-            thread = threading.Thread(
-                target=self._run_loop_thread,
-                name="eprjphys-mcp-asgi",
-                daemon=True,
-            )
-            self._thread = thread
-            thread.start()
+                thread = threading.Thread(
+                    target=self._run_loop_thread,
+                    name="eprjphys-mcp-asgi",
+                    daemon=True,
+                )
+                self._thread = thread
+                thread.start()
 
         if not self._ready_event.wait(timeout=timeout_s):
             raise TimeoutError(f"McpAsgiHost failed to start within {timeout_s:.1f}s.")
@@ -381,15 +388,23 @@ class McpAsgiHost:
             raise RuntimeError(f"McpAsgiHost startup failed: {self._startup_error}") from (
                 self._startup_error
             )
+        with self._lifecycle_lock:
+            if self._closed:
+                raise RuntimeError("McpAsgiHost is closed and cannot be restarted.")
 
     def _run_loop_thread(self) -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        self._loop = loop
 
         async def _host_main() -> None:
             stop_event = asyncio.Event()
-            self._shutdown_trigger = lambda: loop.call_soon_threadsafe(stop_event.set)
+            with self._lifecycle_lock:
+                self._loop = loop
+                self._shutdown_trigger = lambda: loop.call_soon_threadsafe(stop_event.set)
+                already_closed = self._closed
+            if already_closed:
+                self._ready_event.set()
+                return
             try:
                 async with AsyncExitStack() as stack:
                     for mgr in self._managers:
@@ -444,6 +459,12 @@ class McpAsgiHost:
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=max(0.1, float(timeout_s)))
 
+        with self._lifecycle_lock:
+            self._loop = None
+            self._asgi_app = None
+            self._shutdown_trigger = None
+            self._thread = None
+
     def _register_disconnect(
         self,
         callback: Callable[[], None],
@@ -470,10 +491,24 @@ class McpAsgiHost:
         profile: str | None = None,
     ) -> tuple[str, dict[str, Any], str | None]:
         """Bridge an incoming `BaseHTTPRequestHandler` request (`GET`/`POST`/`DELETE`) to ASGI."""
-        self.start()
-        loop = self._loop
-        app = self._asgi_app
-        if loop is None or app is None or self._closed:
+        with self._lifecycle_lock:
+            closed = self._closed
+            loop = self._loop
+            app = self._asgi_app
+
+        if not closed and (loop is None or app is None):
+            try:
+                self.start()
+            except RuntimeError:
+                with self._lifecycle_lock:
+                    if not self._closed:
+                        raise
+            with self._lifecycle_lock:
+                closed = self._closed
+                loop = self._loop
+                app = self._asgi_app
+
+        if closed or loop is None or app is None:
             return self._write_static_json(
                 handler,
                 int(HTTPStatus.SERVICE_UNAVAILABLE),

@@ -770,6 +770,168 @@ async def test_old_private_header_cannot_change_catalog(tmp_path: pathlib.Path) 
                 assert (await session.list_tools()).tools == tools
 
 
+def test_closed_mcp_asgi_host_returns_503_and_does_not_restart(tmp_path: pathlib.Path) -> None:
+    with running_bridge_with_mcp(tmp_path) as bridge:
+        host = bridge.mcp_host
+        assert isinstance(host, McpAsgiHost)
+        original_thread = host._thread
+        assert original_thread is not None and original_thread.is_alive()
+
+        host.close()
+        # Repeated close() calls remain idempotent.
+        host.close()
+
+        assert host._closed is True
+        assert not original_thread.is_alive()
+        assert host._loop is None
+        assert host._asgi_app is None
+        assert host._shutdown_trigger is None
+        assert host._thread is None
+
+        base_url = f"http://127.0.0.1:{bridge.port}"
+        init_payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": LATEST_MODERN_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "closed-host-test", "version": "1.0.0"},
+                },
+            }
+        ).encode("utf-8")
+
+        for method in ("GET", "POST", "DELETE"):
+            req = urllib.request.Request(
+                f"{base_url}/mcp",
+                data=init_payload if method == "POST" else None,
+                method=method,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                },
+            )
+            code, hdrs, raw = _no_proxy_open(req)
+            assert code == 503, f"Expected 503 for {method} /mcp on closed host"
+            assert hdrs.get("retry-after") == "1"
+            payload = json.loads(raw.decode("utf-8"))
+            assert payload["ok"] is False
+            assert payload["error_code"] == "MCP_HOST_UNAVAILABLE"
+
+            assert host._closed is True
+            assert host._thread is None
+            assert host._loop is None
+            assert host._asgi_app is None
+            assert host._shutdown_trigger is None
+
+
+def test_mcp_asgi_host_autostart_false_lazy_start_and_post_close_rejection(
+    tmp_path: pathlib.Path,
+) -> None:
+    runtime = McpRuntimeContext(profile=STANDARD_PROFILE, dynamic_toolsets=False)
+    app = McpAppBuilder().include_routers(_make_test_routers()).build(runtime)
+
+    # 1. Lazy startup via asgi_app before close(), then RuntimeError after close().
+    host_app = McpAsgiHost(app, autostart=False)
+    assert host_app._thread is None
+    assert host_app._loop is None
+    assert host_app._asgi_app is None
+
+    asgi_callable = host_app.asgi_app
+    assert callable(asgi_callable)
+    assert host_app._thread is not None and host_app._thread.is_alive()
+    assert host_app._loop is not None
+
+    host_app.close()
+    assert host_app._closed is True
+    assert host_app._thread is None
+
+    with pytest.raises(RuntimeError):
+        host_app.start()
+    with pytest.raises(RuntimeError):
+        _ = host_app.asgi_app
+    assert host_app._closed is True
+    assert host_app._thread is None
+
+    # 2. Lazy startup via handle_http before close(), then 503 after close().
+    with running_bridge_with_mcp(tmp_path) as bridge:
+        assert bridge.mcp_host is not None
+        bridge.mcp_host.close()
+        lazy_host = McpAsgiHost(app, autostart=False)
+        bridge.mcp_host = lazy_host
+        assert lazy_host._thread is None
+
+        base_url = f"http://127.0.0.1:{bridge.port}"
+        init_payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": LATEST_MODERN_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "lazy-host-test", "version": "1.0.0"},
+                },
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/mcp",
+            data=init_payload,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        code, _, _ = _no_proxy_open(req)
+        assert code == 200
+        assert lazy_host._thread is not None and lazy_host._thread.is_alive()
+
+        lazy_host.close()
+        code_after, hdrs_after, raw_after = _no_proxy_open(req)
+        assert code_after == 503
+        assert hdrs_after.get("retry-after") == "1"
+        assert json.loads(raw_after.decode("utf-8"))["error_code"] == "MCP_HOST_UNAVAILABLE"
+        assert lazy_host._thread is None
+
+
+def test_mcp_asgi_host_handle_http_concurrent_close_during_lazy_start(
+    tmp_path: pathlib.Path,
+) -> None:
+    runtime = McpRuntimeContext(profile=STANDARD_PROFILE, dynamic_toolsets=False)
+    app = McpAppBuilder().include_routers(_make_test_routers()).build(runtime)
+
+    with running_bridge_with_mcp(tmp_path) as bridge:
+        assert bridge.mcp_host is not None
+        bridge.mcp_host.close()
+        racy_host = McpAsgiHost(app, autostart=False)
+        original_start = racy_host.start
+
+        def _racing_start(timeout_s: float = 10.0) -> None:
+            racy_host.close()
+            original_start(timeout_s=timeout_s)
+
+        racy_host.start = _racing_start  # type: ignore[method-assign]
+        bridge.mcp_host = racy_host
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{bridge.port}/mcp",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        code, hdrs, raw = _no_proxy_open(req)
+        assert code == 503
+        assert hdrs.get("retry-after") == "1"
+        assert json.loads(raw.decode("utf-8"))["error_code"] == "MCP_HOST_UNAVAILABLE"
+        assert racy_host._closed is True
+        assert racy_host._thread is None
+
+
 class _FakeHttpHandler:
     """Minimal handler stub for direct `McpAsgiHost.handle_http` tests."""
 
@@ -893,17 +1055,17 @@ def test_draining_rejects_mcp_get_with_session_id_and_preserves_delete_and_tools
         assert del_code in (200, 204)
 
 
-def _make_test_mcp_host() -> McpAsgiHost:
+def _make_test_mcp_host(*, autostart: bool = True) -> McpAsgiHost:
     runtime = McpRuntimeContext(
         profile=STANDARD_PROFILE,
         dynamic_toolsets=False,
         log_stream=io.StringIO(),
     )
     mcp_server = McpAppBuilder().include_routers(_make_test_routers()).build(runtime)
-    return McpAsgiHost(mcp_server, autostart=True)
+    return McpAsgiHost(mcp_server, autostart=autostart)
 
 
-def test_asgi_host_persists_draining_for_idle_get_and_resets_on_restart() -> None:
+def test_asgi_host_persists_draining_for_idle_get() -> None:
     host = _make_test_mcp_host()
     try:
         host.begin_drain()
@@ -924,13 +1086,26 @@ def test_asgi_host_persists_draining_for_idle_get_and_resets_on_restart() -> Non
             "DAEMON_DRAINING"
         )
         assert host._active_disconnects == {}
-
-        # Restarting the host resets _draining back to False.
-        host.close()
-        host.start()
-        assert host._draining is False
     finally:
         host.close()
+
+    # Draining before lazy start on an autostart=False host must also persist across start().
+    lazy_host = _make_test_mcp_host(autostart=False)
+    try:
+        lazy_host.begin_drain()
+        assert lazy_host._draining is True
+        lazy_handler = _FakeHttpHandler(
+            command="GET",
+            path="/mcp",
+            headers={"Accept": "text/event-stream", "Mcp-Session-Id": "sess-lazy"},
+        )
+        obs_status, obs_result, obs_error = lazy_host.handle_http(lazy_handler)  # type: ignore[arg-type]
+        assert obs_status == "failed"
+        assert obs_result["http_status"] == 503
+        assert obs_error == "DAEMON_DRAINING"
+        assert lazy_host._draining is True
+    finally:
+        lazy_host.close()
 
 
 def test_asgi_host_latches_disconnect_when_begin_drain_races_drive_asgi_startup() -> None:
