@@ -681,7 +681,7 @@ def test_legacy_mismatched_daemon_without_drain_or_working_stop_is_replaced_sile
 
     def _spawn_replacement(_cmd: Any, _log: Path, _env: Any) -> None:
         state_box["abi"] = "abi1-fresh-042"
-        state_box["ver"] = "0.4.2-dev"
+        state_box["ver"] = f"{daemon.__version__}-dev"
         state_box["busy"] = False
         repl = ThreadingHTTPServer(("127.0.0.1", port), _LegacyDaemonHandler)
         new_servers.append(repl)
@@ -726,7 +726,7 @@ def test_legacy_mismatched_daemon_without_drain_or_working_stop_is_replaced_sile
         assert deferred["_result_box"]["switched"] is True
         assert terminated == [999991]
         after = daemon.status(cfg)
-        assert after.state == "running" and after.version == "0.4.2-dev"
+        assert after.state == "running" and after.version == f"{daemon.__version__}-dev"
         assert (after.payload or {})["abi_fingerprint"] == "abi1-fresh-042"
     finally:
         legacy_srv.shutdown()
@@ -765,11 +765,11 @@ def test_cli_run_daemon_auto_switches_standalone_mismatched_daemon_and_blocks_do
     target_abi = build_info.get_abi_fingerprint()
     new_st = replace(
         old_st,
-        version="0.4.2-dev",
+        version=f"{daemon.__version__}-dev",
         payload={
             **(old_st.payload or {}),
             "abi_fingerprint": target_abi,
-            "base_version": "0.4.2",
+            "base_version": daemon.__version__,
             "instance_id": "c" * 32,
         },
     )
