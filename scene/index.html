@@ -33,9 +33,9 @@
     </div>
   </header>
 
-  <main id="display" class="glass" aria-roledescription="轮播图" aria-label="EprjPhys 的五项核心功能">
+  <main id="display" class="glass" aria-label="EprjPhys 的五项核心功能">
     <i class="pin"></i><i class="pin"></i><i class="pin"></i><i class="pin"></i>
-    <div class="screen">
+    <div class="screen" role="region" aria-roledescription="轮播图" aria-label="核心功能展示">
       <div class="grid-paper" aria-hidden="true"></div>
       <div class="slides" aria-live="polite" aria-atomic="false">
         <article id="thermal" class="slide" aria-labelledby="thermal-name">
@@ -155,7 +155,7 @@
       </button>
       <button class="round close" aria-label="关闭界面预览" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button>
     </header>
-    <button class="photo" aria-label="放大查看截图" aria-pressed="false"></button>
+    <figure class="photo" data-zoomed="false"></figure>
     <section class="caption" aria-labelledby="viewer-topic"></section>
   </dialog>
   <script type="module" src="./main.js"></script>

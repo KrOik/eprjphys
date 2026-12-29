@@ -1,51 +1,40 @@
   // ===== Bug 1: Clean Canvas Highlight Clear + Target Tracking =====
   async function clearEdaHighlights() {
+    const trackedNets = Array.from(state.highlightedNets);
+    state.highlightedNets.clear();
     if (!hasEda()) {
-      state.highlightedNets.clear();
       return;
     }
-    // 1. Official EasyEDA Pro SDK: clear all net highlights
-    if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
-      try {
-        await eda.pcb_Net.unhighlightAllNets();
-      } catch (_e) {
-        // Fallback below
-      }
-    }
-    // 2. Fallback: explicitly unhighlight every tracked net
-    if (state.highlightedNets.size > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
-      for (const prevNet of Array.from(state.highlightedNets)) {
+    const tasks = [];
+    // 1. Official EasyEDA Pro SDK: clear all net highlights; only fall back to per-net unhighlight on failure/absence
+    tasks.push((async () => {
+      let clearedAll = false;
+      if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
         try {
-          await eda.pcb_Net.unhighlightNet(prevNet);
+          await eda.pcb_Net.unhighlightAllNets();
+          clearedAll = true;
         } catch (_e) {
-          // Ignore individual net errors
+          // Fallback below
         }
       }
-    }
-    state.highlightedNets.clear();
-    // 3. Clear any residual primitive / net selection
-    if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
-      try {
-        await eda.pcb_SelectControl.clearSelected();
-      } catch (_e) {
-        // Ignore
+      if (!clearedAll && trackedNets.length > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
+        await Promise.allSettled(
+          trackedNets.map((prevNet) => Promise.resolve().then(() => eda.pcb_Net.unhighlightNet(prevNet)))
+        );
       }
+    })());
+    // 2. Clear any residual primitive / net selection concurrently
+    if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
+      tasks.push(Promise.resolve().then(() => eda.pcb_SelectControl.clearSelected()));
     }
     if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
-      try {
-        await eda.pcb_Net.unselectAllNets();
-      } catch (_e) {
-        // Ignore
-      }
+      tasks.push(Promise.resolve().then(() => eda.pcb_Net.unselectAllNets()));
     }
-    // 4. Clear any temporary defect location indicator markers
+    // 3. Clear any temporary defect location indicator markers concurrently
     if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
-      try {
-        await eda.dmt_EditorControl.removeIndicatorMarkers();
-      } catch (_e) {
-        // Ignore
-      }
+      tasks.push(Promise.resolve().then(() => eda.dmt_EditorControl.removeIndicatorMarkers()));
     }
+    await Promise.allSettled(tasks);
   }
 
   async function handleClearHighlightClick() {

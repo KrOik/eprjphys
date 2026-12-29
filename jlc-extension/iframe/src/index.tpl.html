@@ -36,10 +36,13 @@
 {
   // A lexical block keeps the module interfaces private to this panel.
 @@include js/bridge_protocol.js
+@@include js/board_load_worker.js
 @@include js/about_export_3d_catalog.js
+@@metric-catalog
 
   function createFoundationModule() {
 @@include js/core_state.js
+@@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
     return {
@@ -55,7 +58,7 @@
       EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
       state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
       translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-      stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
     };
   }
   const {
@@ -71,7 +74,7 @@
     EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
     state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
     translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-    stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
   } = createFoundationModule();
 @@include js/core_theme.js
 
@@ -103,6 +106,7 @@
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+      getBridgeSessionToken,
       updateServerCacheInfo, setConnStatus,
       updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
       setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -117,6 +121,7 @@
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+    getBridgeSessionToken,
     updateServerCacheInfo, setConnStatus,
     updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
     setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -239,17 +244,20 @@
   function createCanvasModule() {
 @@include js/pcb_canvas_palette.js
 @@include js/pcb_canvas_field.js
+@@include js/pcb_canvas_field_worker.js
 @@include js/pcb_canvas_render.js
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
     return {
       PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+      formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
     PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+    formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();
   function createTaskBundle() {
 @@task-module
@@ -261,6 +269,7 @@
 @@stitch-canvas
 
   function createRenderingModule() {
+@@include js/canvas_scale_popover.js
 @@include js/physics_heatmap_overlays.js
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
@@ -278,14 +287,14 @@
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-      canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
       updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-      fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+      fmtSignedPct, mountBoardStudies, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
       evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
     };
@@ -294,14 +303,14 @@
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-    canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
     updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-    fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+    fmtSignedPct, mountBoardStudies, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
     evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
   } = createRenderingModule();
