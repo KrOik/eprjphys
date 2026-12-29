@@ -147,6 +147,7 @@ class LcedaCliAdapter:
         self._line_digest: dict[str, str] = {}
         self._line_readback = line_readback
         self._line_uncertain = False
+        self._uncertain = False
         # Board-specific layer map used to resolve patch layer names -> JLC layer IDs.
         # Populated explicitly or from the last successful `load_board()`.
         self._layer_id_to_name: dict[int, str] | None = (
@@ -334,11 +335,18 @@ class LcedaCliAdapter:
                     result.status = "uncertain"
         return result
 
+    def _uncertain_message(self) -> str | None:
+        if self._line_uncertain:
+            return "Reconcile the unverified LINE edit first"
+        if self._uncertain:
+            return "Reconcile the unverified rollback state first"
+        return None
+
     def apply_patch(self, patch: AdditivePatch) -> None:
         if widening_disabled(patch.kind):
             raise LcedaValidationError("Unsupported patch kind")
-        if self._line_uncertain:
-            raise LcedaValidationError("Reconcile the unverified LINE edit first")
+        if msg := self._uncertain_message():
+            raise LcedaValidationError(msg)
         if is_line_plan(patch):
             self._apply_lines(patch)
             return
@@ -350,12 +358,15 @@ class LcedaCliAdapter:
         invoked = False
         try:
             sid = self._ensure_session()
+            if self._owns_session:
+                self._activate_batch_target(sid, snap)
             code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
             self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
             invoked = True
             if self._auto_repour:
                 self._client.rebuild_copper_pours(sid)
-            self._client.save_document(sid)
+            if not self._client.save_document(sid):
+                raise LcedaCliError("Document save failed")
 
             if self._epcb2_path is not None and self._epcb2_path.is_file():
                 validation = self._client.validate_format(self._epcb2_path)
@@ -369,19 +380,32 @@ class LcedaCliAdapter:
                     )
         except Exception:
             popped = self._snapshots.pop(patch.patch_id, None) or snap
+            disk_ok = False
             if popped is not None:
-                with contextlib.suppress(OSError):
-                    restore_snapshot(popped)
+                try:
+                    disk_ok = restore_snapshot(popped)
+                except OSError:
+                    disk_ok = False
+            undo_ok = True
             if invoked and self._session_id is not None:
-                with contextlib.suppress(LcedaCliError):
-                    self._client.invoke(
+                try:
+                    undo_resp = self._client.invoke(
                         self._session_id,
                         LCEDA_API_METHODS["doc_undo_last_command_group"],
                         code="return await eda.pcb_Document.undoLastCommandGroup();",
                     )
+                    undo_ok = undo_resp.value is not False
+                except LcedaCliError:
+                    undo_ok = False
+            if (invoked and (not undo_ok or popped is None or not disk_ok)) or (
+                popped is not None and not disk_ok
+            ):
+                self._uncertain = True
             raise
 
     def rollback_patch(self, patch: AdditivePatch) -> None:
+        if self._uncertain:
+            raise LcedaValidationError("Reconcile the unverified rollback state first")
         if self._line_uncertain and patch.patch_id not in self._line_undo:
             raise LcedaValidationError("Reconcile the unverified LINE edit first")
         if is_line_plan(patch) or patch.patch_id in self._line_undo:
@@ -429,8 +453,8 @@ class LcedaCliAdapter:
         self, patches: Any, *, max_prune_rounds: int = 3, allow_pour_splits: bool = False
     ) -> dict[str, Any]:
         """Keep each trial group open through detailed DRC. Save only the clean subset."""
-        if self._line_uncertain:
-            raise LcedaValidationError("Reconcile the unverified LINE edit first")
+        if msg := self._uncertain_message():
+            raise LcedaValidationError(msg)
         pending = list(patches)
         if not pending:
             return {"status": "no_changes", "applied_ids": [], "pruned_ids": []}
@@ -569,19 +593,25 @@ class LcedaCliAdapter:
             if self._owns_session:
                 with contextlib.suppress(LcedaCliError):
                     self.close()
-            verified = (
-                snapshot.path.is_file()
-                and compute_sha256(snapshot.path.read_bytes()) == snapshot.sha256
-            )
-            if not verified:
-                verified = restore_snapshot(snapshot)
+            try:
+                verified = (
+                    snapshot.path.is_file()
+                    and compute_sha256(snapshot.path.read_bytes()) == snapshot.sha256
+                )
+                if not verified:
+                    verified = restore_snapshot(snapshot)
+            except OSError:
+                verified = False
+            rollback_ok = bool(editor_rollback and verified)
+            if not rollback_ok:
+                self._uncertain = True
             return {
-                "status": "rolled_back",
+                "status": "rolled_back" if rollback_ok else "uncertain",
                 "applied_ids": [],
                 "pruned_ids": pruned,
                 "message": str(exc),
                 "violations": violations,
-                "rollback_verified": verified,
+                "rollback_verified": rollback_ok,
                 "editor_rollback": editor_rollback,
             }
 
@@ -602,12 +632,13 @@ class LcedaCliAdapter:
                 message=f"Dry-run preview: {patch.kind.value} on {patch.net} ({patch.layer}).",
             )
 
-        if self._line_uncertain:
+        if msg := self._uncertain_message():
             return TransactionalPatchResult(
                 patch.patch_id,
                 "uncertain",
                 validation_ok=False,
-                message="Reconcile the unverified LINE edit first",
+                rollback_verified=False,
+                message=msg,
             )
         if is_line_plan(patch):
             if patch_writer is not None:
@@ -621,6 +652,7 @@ class LcedaCliAdapter:
         snapshot: FileSnapshot | None = None
         sid: str | None = None
         invoked_editor = False
+        mutated = False
 
         def _restore_disk() -> tuple[bool, str | None]:
             if snapshot is None:
@@ -636,30 +668,45 @@ class LcedaCliAdapter:
                 return False, "Disk snapshot SHA-256 verification mismatch after restore."
             return True, None
 
-        def _best_effort_undo_or_abort(abort_session: bool = False) -> None:
+        def _best_effort_undo_or_abort(abort_session: bool = False) -> tuple[bool, str | None]:
             if sid is None:
-                return
+                return True, None
+            editor_ok = True
+            undo_err: str | None = None
             if invoked_editor and patch_writer is None:
-                with contextlib.suppress(LcedaCliError):
-                    self._client.invoke(
+                try:
+                    undo_resp = self._client.invoke(
                         sid,
                         LCEDA_API_METHODS["doc_undo_last_command_group"],
                         code="return await eda.pcb_Document.undoLastCommandGroup();",
                     )
+                    if undo_resp.value is False:
+                        editor_ok = False
+                        undo_err = "Editor undoLastCommandGroup returned False."
+                except LcedaCliError as undo_exc:
+                    editor_ok = False
+                    undo_err = f"Editor undo failed ({type(undo_exc).__name__}): {undo_exc}"
+            elif mutated and patch_writer is None and not (abort_session and self._owns_session):
+                editor_ok = False
+                undo_err = "Editor mutation outcome is unverified."
             if abort_session and self._owns_session:
                 with contextlib.suppress(LcedaCliError):
                     self._client.abort_session(sid)
                 self._session_id = None
                 self._owns_session = False
+            return editor_ok, undo_err
 
-        def _with_restore_note(base_msg: str, restore_err: str | None) -> str:
-            return f"{base_msg} [{restore_err}]" if restore_err else base_msg
+        def _with_restore_note(base_msg: str, *notes: str | None) -> str:
+            joined = "; ".join(n for n in notes if n)
+            return f"{base_msg} [{joined}]" if joined else base_msg
 
         try:
             if self._epcb2_path is not None and self._epcb2_path.is_file():
                 snapshot = capture_snapshot(self._epcb2_path)
 
             sid = self._ensure_session()
+            if self._owns_session:
+                self._activate_batch_target(sid, snapshot)
             baseline = self._client.run_detailed_drc(sid)
             if not complete_drc(baseline):
                 return TransactionalPatchResult(
@@ -675,28 +722,35 @@ class LcedaCliAdapter:
             if patch_writer is not None:
                 if self._epcb2_path is None:
                     raise ValueError("epcb2_path is required when patch_writer is supplied.")
+                mutated = True
                 patch_writer(self._epcb2_path, patch)
             else:
                 code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
+                mutated = True
                 self._client.invoke(sid, f"patch:{patch.kind.value}", args=args, code=code)
                 invoked_editor = True
-                self._client.save_document(sid)
+                if not self._client.save_document(sid):
+                    raise LcedaCliError("Document save failed")
 
             if self._epcb2_path is not None and self._epcb2_path.is_file():
                 val = self._client.validate_format(self._epcb2_path)
                 if not val.ok:
-                    _best_effort_undo_or_abort()
+                    editor_ok, undo_err = _best_effort_undo_or_abort()
                     restored, restore_err = _restore_disk()
+                    rollback_verified = bool(editor_ok and restored)
+                    if not rollback_verified:
+                        self._uncertain = True
                     first = val.problems[0].message if val.problems else "format validation error"
                     return TransactionalPatchResult(
                         patch_id=patch.patch_id,
-                        status="validation_failed",
+                        status="validation_failed" if rollback_verified else "uncertain",
                         validation_ok=False,
                         baseline_drc_errors=baseline.error_count,
                         after_drc_errors=baseline.error_count,
-                        rollback_verified=restored,
+                        rollback_verified=rollback_verified,
                         message=_with_restore_note(
                             f"Format validation failed ({val.error_count} errors): {first}",
+                            undo_err,
                             restore_err,
                         ),
                     )
@@ -710,8 +764,11 @@ class LcedaCliAdapter:
             new_errors = [item for item in new_issues if item.severity.lower() == "error"]
 
             if not complete_drc(after) or new_errors or (baseline.passed and not after.passed):
-                _best_effort_undo_or_abort()
+                editor_ok, undo_err = _best_effort_undo_or_abort()
                 restored, restore_err = _restore_disk()
+                rollback_verified = bool(editor_ok and restored)
+                if not rollback_verified:
+                    self._uncertain = True
                 base_msg = (
                     patch.fallback_advice
                     if complete_drc(after)
@@ -719,17 +776,18 @@ class LcedaCliAdapter:
                 )
                 return TransactionalPatchResult(
                     patch_id=patch.patch_id,
-                    status="rolled_back",
+                    status="rolled_back" if rollback_verified else "uncertain",
                     validation_ok=True,
                     repour_count=repour_count,
                     baseline_drc_errors=baseline.error_count,
                     after_drc_errors=after.error_count,
                     new_drc_issues=new_errors or new_issues,
-                    rollback_verified=restored,
-                    message=_with_restore_note(base_msg, restore_err),
+                    rollback_verified=rollback_verified,
+                    message=_with_restore_note(base_msg, undo_err, restore_err),
                 )
 
-            self._client.save_document(sid)
+            if not self._client.save_document(sid):
+                raise LcedaCliError("Document save failed")
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,
                 status="applied",
@@ -743,15 +801,23 @@ class LcedaCliAdapter:
             )
 
         except Exception as exc:
-            _best_effort_undo_or_abort(abort_session=isinstance(exc, LcedaCliTimeoutError))
+            editor_ok, undo_err = _best_effort_undo_or_abort(
+                abort_session=isinstance(exc, LcedaCliTimeoutError)
+            )
             restored, restore_err = _restore_disk()
+            rollback_verified = bool(editor_ok and restored)
+            status = "cli_error"
+            if mutated and not rollback_verified:
+                self._uncertain = True
+                status = "uncertain"
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,
-                status="cli_error",
+                status=status,
                 validation_ok=False,
-                rollback_verified=restored,
+                rollback_verified=rollback_verified,
                 message=_with_restore_note(
                     f"{type(exc).__name__}: {sanitize_error_text(str(exc))}",
+                    sanitize_error_text(undo_err) if undo_err else None,
                     sanitize_error_text(restore_err) if restore_err else None,
                 ),
             )
