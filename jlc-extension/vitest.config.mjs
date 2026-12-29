@@ -136,6 +136,10 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:canvas-probe': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
+    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
+  },
   'panel:scale-popover': {
     files: [
       'core_state', 'components', 'pcb_canvas_palette', 'pcb_canvas_field',

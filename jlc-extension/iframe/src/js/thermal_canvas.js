@@ -371,11 +371,35 @@
         target: null,
         viewOptions,
       });
+      syncThermalProbeReadout();
       if (!rendered || !scene) {
         hits = [];
         return;
       }
       syncHitTargets(metaByRef);
+    }
+
+    function syncThermalProbeReadout() {
+      if (!engine || typeof renderProbeFooter !== 'function') return false;
+      const meas = typeof engine.getProbeMeasurement === 'function'
+        ? engine.getProbeMeasurement({
+            unit: '°C',
+            sampleFn: (xMm, yMm) => {
+              if (!field || !engine.isPointOnBoard(xMm, yMm)) {
+                return { value: null, unit: '°C', onCopper: false };
+              }
+              const v = sampleBoardTemp(xMm, yMm);
+              return { value: Number.isFinite(v) ? v : null, unit: '°C', onCopper: true };
+            },
+          })
+        : null;
+      return renderProbeFooter({
+        container: $('thProbeReadout'),
+        metricsEl: $('thProbeMetrics'),
+        hoverEl: $('thReadout'),
+        measurement: meas,
+        variant: 'thermal',
+      });
     }
 
     function redraw() {
@@ -514,8 +538,15 @@
       pendingMove = null;
       invalidateCanvasRect();
       hideTooltip();
+      const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));
+      if (clearedCursor) {
+        syncThermalProbeReadout();
+        redraw();
+      }
       const readout = $('thReadout');
-      if (readout) readout.textContent = IDLE_HINT;
+      if (readout && !(engine && typeof engine.hasProbe === 'function' && engine.hasProbe())) {
+        readout.textContent = IDLE_HINT;
+      }
       if (hoveredRef !== null) {
         hoveredRef = null;
         redraw();
@@ -529,8 +560,24 @@
 
     function handleThermalAction(action) {
       if (!isVisible()) return;
+      if (action === 'toggle_probe') {
+        if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+        syncThermalProbeReadout();
+        redraw();
+        return;
+      }
       if (action === 'clear_selection') {
         if ($('thTip')) $('thTip').hidden = true;
+        if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
+          engine.clearProbe();
+          syncThermalProbeReadout();
+          if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
+          redraw();
+        } else if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+          engine.setInteractionMode('select');
+          if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+          redraw();
+        }
         if (typeof cb.onClear === 'function') cb.onClear();
         return;
       }
@@ -545,6 +592,7 @@
 
     function handleThermalDblClick(info) {
       if (!isVisible() || !scene || !info) return;
+      if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) return;
       const hit = targetAt(info.px, info.py);
       const xMm = hit && Number.isFinite(hit.device?.x) ? Number(hit.device.x) : info.xMm;
       const yMm = hit && Number.isFinite(hit.device?.y) ? Number(hit.device.y) : info.yMm;
@@ -573,6 +621,27 @@
         return;
       }
       const [px, py] = point(ev);
+      if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+        if ($('thTip')) $('thTip').hidden = true;
+        if (hoveredRef !== null) hoveredRef = null;
+        canvas.style.cursor = 'crosshair';
+        const resolved = engine.resolveProbePoint(px, py);
+        engine.setProbeCursor(resolved.xMm, resolved.yMm, resolved);
+        const onBoard = engine.isPointOnBoard(resolved.xMm, resolved.yMm);
+        const val = field && onBoard ? sampleBoardTemp(resolved.xMm, resolved.yMm) : NaN;
+        paintPointer(val);
+        if (engine.hasProbe()) {
+          syncThermalProbeReadout();
+        } else {
+          const readout = $('thReadout');
+          if (readout) {
+            const valText = Number.isFinite(val) ? ('Tb ' + val.toFixed(1) + ' °C · 单击固定 A 点') : 'N/A · 单击固定 A 点';
+            showReading(readout, resolved.xMm, resolved.yMm, valText);
+          }
+        }
+        redraw();
+        return;
+      }
       const cw = engine.viewport.width || canvas.clientWidth || 640;
       const ch = engine.viewport.height || canvas.clientHeight || 420;
       const inRuler = cw >= 120 && ch >= 80 && (px < 18 || py < 18);
@@ -691,6 +760,14 @@
     canvas.addEventListener('click', ev => {
       if (!scene || !isVisible()) return;
       if (typeof engine.wasRecentDrag === 'function' && engine.wasRecentDrag()) return;
+      if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+        const [px, py] = point(ev);
+        const resolved = engine.resolveProbePoint(px, py);
+        engine.setProbePoint(resolved.xMm, resolved.yMm, resolved);
+        syncThermalProbeReadout();
+        redraw();
+        return;
+      }
       const ctrl = typeof getCanvasControls === 'function' ? getCanvasControls() : { leftClick: 'select' };
       if (ctrl.leftClick === 'none') return;
       if (ctrl.leftClick === 'fit_view') {
@@ -712,6 +789,39 @@
     });
 
     if ($('thFit')) $('thFit').onclick = fit;
+    if ($('thProbe')) {
+      $('thProbe').onclick = () => {
+        if (!engine || typeof engine.toggleProbeMode !== 'function') return;
+        engine.toggleProbeMode();
+        if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+        if (!engine.isProbeMode()) syncThermalProbeReadout();
+        redraw();
+      };
+    }
+    if ($('btnThProbeCopy')) {
+      $('btnThProbeCopy').onclick = async () => {
+        const btn = $('btnThProbeCopy');
+        const box = $('thProbeReadout');
+        const text = box && box.dataset ? (box.dataset.copyText || '') : '';
+        if (!text) return;
+        const ok = typeof copyTextToClipboard === 'function'
+          ? await copyTextToClipboard(text, { skipWatermark: true })
+          : false;
+        if (btn && ok) {
+          const orig = btn.textContent;
+          btn.textContent = '已复制';
+          setTimeout(() => { if (btn.textContent === '已复制') btn.textContent = orig; }, 1400);
+        }
+      };
+    }
+    if ($('btnThProbeClear')) {
+      $('btnThProbeClear').onclick = () => {
+        if (engine && typeof engine.clearProbe === 'function') engine.clearProbe();
+        syncThermalProbeReadout();
+        if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
+        redraw();
+      };
+    }
     if ($('thContours')) $('thContours').onchange = redraw;
     if ($('thTraces')) $('thTraces').onchange = () => {
       syncScaleRange();
@@ -788,7 +898,9 @@
         pendingMove = null;
         invalidateCanvasRect();
         hideTooltip();
-        if ($('thReadout')) $('thReadout').textContent = IDLE_HINT;
+        if ($('thReadout') && !(engine && typeof engine.hasProbe === 'function' && engine.hasProbe())) {
+          $('thReadout').textContent = IDLE_HINT;
+        }
         paintPointer(externalHoverTemp !== null ? externalHoverTemp : NaN);
         if (frame) {
           cancelAnimationFrame(frame);

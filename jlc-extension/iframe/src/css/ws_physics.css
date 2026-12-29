@@ -836,6 +836,65 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
   border-left: 1px solid var(--border-control-hi);
   padding-left: var(--sp-2);
 }
+:is(#hoverReadout, #thReadout)[hidden] {
+  display: none !important;
+}
+:is(#btnCanvasProbe, #btnStdCanvasProbe, #thProbe)[aria-pressed="true"] {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+canvas.is-probe-mode {
+  cursor: crosshair !important;
+}
+.probe-readout {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  max-width: 100%;
+  min-width: 0;
+  color: var(--text-primary);
+}
+.probe-readout[hidden] {
+  display: none !important;
+}
+.probe-readout-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--sp-2);
+  row-gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.probe-readout-metrics > .probe-seg + .probe-seg {
+  border-left: 1px solid var(--border-control-hi);
+  padding-left: var(--sp-2);
+}
+.probe-seg-delta {
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+}
+.probe-val-na {
+  color: var(--text-secondary);
+}
+.probe-seg-hint {
+  color: var(--text-secondary);
+}
+.probe-readout-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.probe-action-btn {
+  height: 18px;
+  padding: 0 6px;
+  font-size: var(--fs-meta);
+  line-height: 16px;
+}
 .legend-side {
   display: flex;
   align-items: center;

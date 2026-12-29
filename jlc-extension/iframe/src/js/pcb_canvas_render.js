@@ -867,6 +867,7 @@
           if (base.width !== bw) base.width = bw;
           if (base.height !== bh) base.height = bh;
           const bg = base.getContext('2d');
+          if (!bg) return draw(ctx);
           bg.setTransform(1, 0, 0, 1, 0, 0);
           bg.clearRect(0, 0, bw, bh);
           bg.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
@@ -1199,6 +1200,10 @@
           if (detail.width !== sw) detail.width = sw;
           if (detail.height !== sh) detail.height = sh;
           const dctx = detail.getContext('2d');
+          if (!dctx) {
+            draw(ctx);
+            return;
+          }
           dctx.setTransform(1, 0, 0, 1, 0, 0);
           dctx.clearRect(0, 0, sw, sh);
           dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2967,6 +2972,186 @@
         ctx.strokeStyle = accentOn;
         ctx.stroke();
         ctx.restore();
+      },
+
+      _drawProbeOverlay(ctx, theme) {
+        const probe = this.probe;
+        if (!probe) return;
+        const hasA = Boolean(probe.a);
+        const isProbeMode = typeof this.isProbeMode === 'function' ? this.isProbeMode() : this.interactionMode === 'probe';
+        if (!hasA) {
+          // Show subtle snap ring when hovering a via/pad in probe mode before click 1
+          if (isProbeMode && probe.cursor && probe.cursor.snapKind) {
+            const [sx, sy] = this.worldToScreen(probe.cursor.xMm, probe.cursor.yMm);
+            if (Number.isFinite(sx) && Number.isFinite(sy)) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+              ctx.lineWidth = 3.2;
+              ctx.strokeStyle = SUBSTRATE_STYLE.blackOverlay;
+              ctx.stroke();
+              ctx.lineWidth = 1.6;
+              ctx.strokeStyle = SUBSTRATE_STYLE.modFocus;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          return;
+        }
+
+        const meas = typeof this.getProbeMeasurement === 'function' ? this.getProbeMeasurement() : null;
+        if (!meas || !meas.a) return;
+        const [ax, ay] = this.worldToScreen(meas.a.xMm, meas.a.yMm);
+        if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
+
+        const accentOn = (theme && theme.accentOn) || SUBSTRATE_STYLE.white;
+        const colA = SUBSTRATE_STYLE.modFocus || 'rgb(0, 229, 255)';
+        const colB = SUBSTRATE_STYLE.modWarn || 'rgb(250, 173, 20)';
+        const halo = SUBSTRATE_STYLE.blackOverlay || 'rgba(0, 0, 0, 0.72)';
+        const badgeBg = SUBSTRATE_STYLE.badgeBgDark || 'rgba(28, 33, 42, 0.90)';
+
+        const drawPin = (x, y, tag, color, isLiveTarget, snapped) => {
+          ctx.save();
+          if (snapped) {
+            ctx.beginPath();
+            ctx.arc(x, y, 11, 0, Math.PI * 2);
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = color;
+            ctx.setLineDash([2.5, 2]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          // Crosshair ticks
+          ctx.beginPath();
+          ctx.moveTo(x - 12, y); ctx.lineTo(x - 6, y);
+          ctx.moveTo(x + 6, y); ctx.lineTo(x + 12, y);
+          ctx.moveTo(x, y - 12); ctx.lineTo(x, y - 6);
+          ctx.moveTo(x, y + 6); ctx.lineTo(x, y + 12);
+          ctx.lineWidth = 2.8;
+          ctx.strokeStyle = halo;
+          ctx.stroke();
+          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = accentOn;
+          ctx.stroke();
+
+          // Center pin circle
+          ctx.beginPath();
+          ctx.arc(x, y, isLiveTarget ? 4.5 : 5.5, 0, Math.PI * 2);
+          if (isLiveTarget) {
+            ctx.lineWidth = 3.2;
+            ctx.strokeStyle = halo;
+            ctx.stroke();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = color;
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = halo;
+            ctx.stroke();
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = accentOn;
+            ctx.stroke();
+          }
+
+          if (tag) {
+            ctx.font = 'bold 11px Consolas, monospace';
+            const tw = ctx.measureText(tag).width + 8;
+            const th = 16;
+            const cw = this.viewport.width || 640;
+            const ch = this.viewport.height || 420;
+            const band = this._showRulers && cw >= 120 && ch >= 80 ? 20 : 4;
+            let bx = x + 10;
+            let by = y - th - 6;
+            if (bx + tw > cw - 4) bx = x - tw - 10;
+            if (by < band) by = y + 8;
+            bx = Math.max(band, Math.min(cw - tw - 4, bx));
+            by = Math.max(band, Math.min(ch - th - 4, by));
+            ctx.fillStyle = badgeBg;
+            ctx.fillRect(bx, by, tw, th);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.1;
+            ctx.strokeRect(bx, by, tw, th);
+            ctx.fillStyle = accentOn;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(tag, bx + tw * 0.5, by + th * 0.5 + 0.5);
+          }
+          ctx.restore();
+        };
+
+        if (meas.b) {
+          const [bx, by] = this.worldToScreen(meas.b.xMm, meas.b.yMm);
+          if (Number.isFinite(bx) && Number.isFinite(by)) {
+            // Dashed connecting line (dark halo + crisp foreground)
+            ctx.save();
+            ctx.lineCap = 'round';
+            const dash = meas.isLive ? [4, 4] : [6, 4];
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            ctx.setLineDash(dash);
+            ctx.lineWidth = 3.4;
+            ctx.strokeStyle = halo;
+            ctx.stroke();
+            ctx.lineWidth = 1.7;
+            ctx.strokeStyle = meas.isLive ? colA : accentOn;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+
+            // Compact midpoint label pill
+            const parts = [];
+            if (meas.delta !== null && Number.isFinite(meas.delta)) {
+              const prefix = meas.maskMode === 'outline' ? 'ΔTb ' : 'Δ ';
+              const sign = meas.delta > 0 ? '+' : '';
+              const digits = meas.maskMode === 'outline' ? 1 : 2;
+              parts.push(prefix + sign + meas.delta.toFixed(digits) + (meas.unit ? (' ' + meas.unit) : ''));
+            }
+            if (meas.dMm !== null && Number.isFinite(meas.dMm)) {
+              parts.push(meas.dMm.toFixed(2) + ' mm');
+            }
+            if (parts.length > 0) {
+              const labelText = parts.join(' · ');
+              ctx.save();
+              ctx.font = 'bold 11px Consolas, monospace';
+              const tw = ctx.measureText(labelText).width + 10;
+              const th = 18;
+              const cw = this.viewport.width || 640;
+              const ch = this.viewport.height || 420;
+              const band = this._showRulers && cw >= 120 && ch >= 80 ? 20 : 4;
+              const mx = (ax + bx) * 0.5;
+              const my = (ay + by) * 0.5;
+              const segLen = Math.hypot(bx - ax, by - ay);
+              let ox = 0;
+              let oy = -16;
+              if (segLen > 1) {
+                const nx = -(by - ay) / segLen;
+                const ny = (bx - ax) / segLen;
+                ox = nx * 14;
+                oy = ny * 14;
+                if (oy > 0) { ox = -ox; oy = -oy; }
+              }
+              const lx = Math.max(band, Math.min(cw - tw - 4, mx + ox - tw * 0.5));
+              const ly = Math.max(band, Math.min(ch - th - 4, my + oy - th * 0.5));
+              ctx.fillStyle = badgeBg;
+              ctx.fillRect(lx, ly, tw, th);
+              ctx.strokeStyle = meas.isLive ? colA : colB;
+              ctx.lineWidth = 1.1;
+              ctx.strokeRect(lx, ly, tw, th);
+              ctx.fillStyle = accentOn;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(labelText, lx + tw * 0.5, ly + th * 0.5 + 0.5);
+              ctx.restore();
+            }
+
+            drawPin(bx, by, meas.isLive ? '' : 'B', colB, meas.isLive, Boolean(meas.b.snapKind));
+          }
+        }
+
+        drawPin(ax, ay, 'A', colA, false, Boolean(meas.a.snapKind));
       },
 
       _drawRulers(ctx, cw, ch, ruler = this._rulerMetrics()) {
