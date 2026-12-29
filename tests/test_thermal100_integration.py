@@ -17,7 +17,6 @@ from eprjphys.core.thermal_packages import (
     match_package_template,
     resolve_component_thermal_spec,
 )
-from eprjphys.core.thermal_ratings import evidence_for, rating_for
 from eprjphys.server.thermal_study import thermal_catalog, thermal_trial
 from eprjphys.solvers.thermal_25d import (
     _AIR_K_300K,
@@ -286,7 +285,7 @@ def test_frozen_physics_boundary_constants_unchanged():
     assert props.k_fr4_xy_w_per_mk == pytest.approx(0.8)
     assert props.k_fr4_z_w_per_mk == pytest.approx(0.3)
     assert props.emissivity == pytest.approx(0.85)
-    assert STEFAN_BOLTZMANN == pytest.approx(5.670374419e-8)
-    assert _AIR_NU_300K == pytest.approx(1.589e-5)
-    assert _AIR_K_300K == pytest.approx(0.0263)
-    assert _AIR_PR == pytest.approx(0.707)
+    assert pytest.approx(5.670374419e-8) == STEFAN_BOLTZMANN
+    assert pytest.approx(1.589e-5) == _AIR_NU_300K
+    assert pytest.approx(0.0263) == _AIR_K_300K
+    assert pytest.approx(0.707) == _AIR_PR

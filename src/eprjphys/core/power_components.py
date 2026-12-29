@@ -1491,7 +1491,8 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
             )
         return dual_stages
 
-    # 4. Primary-side sensing isolated flyback driving external transformer (e.g. LT8306 -> ZA9672BED -> SS56).
+    # 4. Primary-side sensing isolated flyback driving external transformer
+    # (e.g. LT8306 -> ZA9672BED -> SS56).
     if len(inputs) == 1 and len(switches) == 1 and len(grounds) >= 2:
         sw = switches[0]
         src = inputs[0]
@@ -1526,7 +1527,7 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
 
 
 def _sensed_output_targets(stage, attached) -> set[str]:
-    """Return `{stage.dst}` plus any rail 1 hop past a series bead / 0-ohm jumper from `stage.dst`."""
+    """Return `{stage.dst}` plus any rail 1 hop past a series bead / 0-ohm jumper."""
     targets = {stage.dst}
     for c in attached[stage.dst]:
         if series_model(c) is not None:
@@ -1556,7 +1557,8 @@ def _select_stage_fb_nets(part, stage, attached) -> list[str]:
             pol_fbs = ordered(p.net for p in fb_pins if (p.pin_name or "").strip().endswith(pol))
             if len(pol_fbs) == 1:
                 return pol_fbs
-    # Disambiguate by checking which FB net's resistor divider connects to stage.dst (or 1-hop post-filter).
+    # Disambiguate by checking which FB net's resistor divider connects to
+    # stage.dst (or 1-hop post-filter).
     valid_targets = _sensed_output_targets(stage, attached)
     matching_fbs: list[str] = []
     for fb_net in ordered(p.net for p in fb_pins):

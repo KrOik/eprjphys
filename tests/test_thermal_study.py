@@ -333,7 +333,9 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
 
 def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
     board = _make_compact_usb_probe_board()
-    grid_fn = lambda d: BoardDiscretization(board, d)
+
+    def grid_fn(d):
+        return BoardDiscretization(board, d)
     stress = dict(
         board_end_cooling=True, dx_mm=0.5,
         devices=_probe_2r_sources(0.510, 0.150),
@@ -387,7 +389,9 @@ def test_board_end_cooling_heatsink_unpoured_zones_and_mcpcb():
 
 def test_forced_air_adjustable_parameters_and_validation():
     board = _make_compact_usb_probe_board()
-    grid_fn = lambda d: BoardDiscretization(board, d)
+
+    def grid_fn(d):
+        return BoardDiscretization(board, d)
     stress = dict(
         dx_mm=0.5,
         devices=[
@@ -527,7 +531,7 @@ def test_thermal_study_validation_and_cancellation_and_schema_parity():
 
 
 def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
-    """Worker-isolated coupled solve preserves forced convection, edge/connector BCs & health_level."""
+    """Worker-isolated coupled solve preserves forced convection, edge BCs & health_level."""
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
 
@@ -592,7 +596,8 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
         assert res_wk["summary"]["coupled_converged"] is True
         assert res_wk["summary"]["thermal_runaway_risk"] is False
 
-        # Also verify parity WITH solder_mask layers in board.stackup (no double-counted coating Rth)
+        # Also verify parity WITH solder_mask layers in board.stackup
+        # (no double-counted coating Rth)
         # and verify board-level PHY_TEMP finding parity when peak_temp_c exceeds warning threshold.
         from eprjphys.core.ir import StackupLayer
 

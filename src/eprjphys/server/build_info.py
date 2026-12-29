@@ -8,16 +8,16 @@ the HTTP bridge server and standalone packaging scripts.
 from __future__ import annotations
 
 import hashlib
-import time
-from functools import lru_cache
 import importlib
 import importlib.metadata
 import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 ABI_FINGERPRINT_ENV: str = "EPRJPHYS_ABI_FINGERPRINT"

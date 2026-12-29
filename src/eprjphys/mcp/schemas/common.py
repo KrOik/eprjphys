@@ -5,12 +5,12 @@ or any sibling `schemas/*.py` module so runtime type annotations stay concrete c
 after Cython `.pyd` compilation.
 """
 
-from copy import deepcopy
-from functools import lru_cache
 import base64
 import binascii
 import json
 from collections.abc import Sequence
+from copy import deepcopy
+from functools import lru_cache
 from typing import Any, ClassVar, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field

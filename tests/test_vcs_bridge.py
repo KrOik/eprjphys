@@ -1443,7 +1443,8 @@ def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
             assert st == 400, (bad_out, st, err)
             assert err["error"]["code"] == "bad_request"
 
-        # 2. /api/v1/vcs/visual-diff rejects traversal, non-HTML suffix, .git/.eprjphys, and CWD writes
+        # 2. /api/v1/vcs/visual-diff rejects traversal, non-HTML suffix, .git/.eprjphys,
+        #    and CWD writes
         for bad_vdiff in (
             {"repo_root": str(repo_root), "out_path": "../escape.html"},
             {"repo_root": str(repo_root), "out_path": ".eprjphys/diff.html"},

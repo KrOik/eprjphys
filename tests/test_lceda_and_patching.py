@@ -1237,7 +1237,7 @@ def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_p
 
 
 def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
-    """Regression: thermal vias near board edges must never drift outside the outline or onto bare FR4."""
+    """Regression: thermal vias near board edges must stay inside outline and off bare FR4."""
     from eprjphys.core.ir import BoardOutline
     from eprjphys.report.summary import describe_downgraded
     from eprjphys.solvers.thermal_25d import _extract_thermal_hotspots
@@ -1352,7 +1352,8 @@ def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
     assert len(res_open.downgrade_advice) == 1
     assert res_open.downgrade_advice[0].blocking_reason == "no_same_net_copper"
 
-    # 3) Overloaded current via near the board edge must also respect board outline & edge clearance.
+    # 3) Overloaded current via near the board edge must also respect board outline
+    #    & edge clearance.
     res_cvia = generate_additive_patches(
         board_open,
         overloaded_vias=[

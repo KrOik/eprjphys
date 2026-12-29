@@ -283,7 +283,8 @@ def frequency_derating_sweep(freqs, transfer, aggressors, victims, fsw_grid_hz, 
             derating_needed = True
         else:
             derating_needed = True
-            # Highest operating frequency before exceeding budget (first upward crossing or last safe point).
+            # Highest operating frequency before exceeding budget
+            # (first upward crossing or last safe point).
             safe_hz = grid[0]
             for k in range(len(grid) - 1):
                 y0, y1 = float(vals[k]), float(vals[k + 1])

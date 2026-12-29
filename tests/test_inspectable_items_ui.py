@@ -213,9 +213,15 @@ def test_release_hides_legacy_widening_in_both_editions() -> None:
         "filterAnalysisPatches(state.analysis); state.activeLayer = 'Top';",
     )
     _run_playwright(probe + r"""
-      assert.deepEqual(await page.evaluate(() => __test.state.analysis.patches.map(p => p.patch_id)), ['p_via_bot']);
+      assert.deepEqual(
+        await page.evaluate(() => __test.state.analysis.patches.map(p => p.patch_id)),
+        ['p_via_bot'],
+      );
       assert.equal(await page.evaluate(() => __test.state.analysis.downgraded.length), 0);
-      assert.equal(await page.locator('.apply-widen, #jointBudgetW, [data-target-id="patch_p_td"]').count(), 0);
+      assert.equal(
+        await page.locator('.apply-widen, #jointBudgetW, [data-target-id="patch_p_td"]').count(),
+        0,
+      );
       assert.equal(await page.locator('[data-target-id="patch_p_via_bot"]').count() > 0, true);
       await page.close();
     }

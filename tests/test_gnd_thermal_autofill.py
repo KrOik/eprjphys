@@ -61,7 +61,7 @@ def _base_4layer_stackup() -> list[StackupLayer]:
 
 
 def test_gnd_return_switcher_datasheet_fsw_duty_and_autonamed_sw_node() -> None:
-    """Buck (SY8089A1) & Boost (MT3608) derive f_sw/D from catalog + rails, even without SW net name."""
+    """Buck (SY8089A1) & Boost (MT3608) derive f_sw/D from catalog + rails without SW net."""
     board = BoardGeometry(
         name="switcher_autofill",
         stackup=_base_4layer_stackup(),
@@ -141,7 +141,7 @@ def test_gnd_return_switcher_datasheet_fsw_duty_and_autonamed_sw_node() -> None:
 
 
 def test_gnd_return_motor_gate_hs_io_load_and_precision_victims() -> None:
-    """Detect motor/gate drivers, HS-IO interface profiles, datasheet loads, and precision victims."""
+    """Detect motor/gate drivers, HS-IO interface profiles, loads, and precision victims."""
     board = BoardGeometry(
         name="mixed_signal_motor_eth",
         stackup=_base_4layer_stackup(),
@@ -294,7 +294,7 @@ def test_gnd_return_motor_gate_hs_io_load_and_precision_victims() -> None:
 
 
 def test_gnd_return_unified_decap_rl_bulk_caps_and_split_ground_domains() -> None:
-    """Verify PACKAGE_CAP_RL single source of truth, no mounting double-counting, bulk caps & split GND."""
+    """Verify PACKAGE_CAP_RL single source of truth, bulk caps & split GND (no double-count)."""
     # Single source of truth against passive_fields.PACKAGE_CAP_RL (0603, 0805, bulk CASE-B, CAP-TH)
     c0603, esl0603, esr0603 = parse_capacitance_farads("100nF", "C_0603")
     assert c0603 == pytest.approx(100e-9)
@@ -394,7 +394,8 @@ def test_gnd_return_unified_decap_rl_bulk_caps_and_split_ground_domains() -> Non
     assert c1["dielectric"] == "X7R"
     assert c1["decap_source"] in {"board_attribute", "datasheet_catalog", "package_template"}
 
-    # C2 Tantalum bulk cap: 1.0 DC bias factor (only 10% K tolerance, zero MLCC collapse!) & ~1000 mOhm ESR
+    # C2 Tantalum bulk cap: 1.0 DC bias factor (only 10% K tolerance, zero MLCC collapse!)
+    # & ~1000 mOhm ESR
     c2 = decaps_by_ref["C2"]
     assert c2["nominal_nf"] == pytest.approx(47_000.0, rel=1e-3)
     assert c2["derating"]["factors"]["bias"] == pytest.approx(1.0)
@@ -424,7 +425,7 @@ def test_gnd_return_unified_decap_rl_bulk_caps_and_split_ground_domains() -> Non
 
 
 def test_thermal_catalog_estimates_watts_on_non_daplink_board() -> None:
-    """thermal_catalog() computes LDO, Buck, and catalog load watts + theta_ja/tj_max/role_label_zh."""
+    """thermal_catalog() computes LDO, Buck, and load watts + theta_ja/tj_max/role_label_zh."""
     board = BoardGeometry(
         name="custom_eth_motor_ctrl",
         stackup=_base_4layer_stackup(),
@@ -709,7 +710,6 @@ def test_real_boards_smoke_from_sample_40() -> None:
     if not SAMPLE_40_PATH.exists():
         pytest.skip("Local calibration sample_40.json not available")
 
-    from dataclasses import replace as _dc_replace
 
     from eprjphys.adapters import load_board
     from eprjphys.adapters.jlc_schematic import extract_project_pinout

@@ -47,8 +47,8 @@ def test_direct_batches_preserve_dc_order_and_short_refinements(monkeypatch):
 
 
 def test_one_geometry_scan_per_sweep_and_no_rescan_of_supplied_report(monkeypatch):
-    from test_field_studies import board_case, scan_config
     from eprjphys.solvers import gnd_return as gnd
+    from test_field_studies import board_case, scan_config
 
     board = board_case()
     reports = []

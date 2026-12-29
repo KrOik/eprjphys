@@ -18,7 +18,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto} = require('node:crypto');
 const scripts = ['bridge_protocol', 'core_state', 'vault_security', 'components', 'bridge_client',
-                 'performance_guard', 'progressive_runner', 'physics_intent', 'physics_board', 'physics_analysis'];
+                 'performance_guard', 'progressive_runner', 'physics_intent',
+                 'physics_board', 'physics_analysis'];
 const source = scripts.map(name => fs.readFileSync(name + '.js', 'utf8')).join('\n');
 
 function storage() {
@@ -84,7 +85,9 @@ function page(localStorage, desktop = true, sessionStorage = storage()) {
   vm.runInContext("'use strict';\n" + source, ctx);
   // Run the real intent reset on board changes, without rendering the drawer or
   // sending unrelated intent requests through the analysis-only mock bridge.
-  Object.assign(ctx, {renderRoleEditor: noop, renderIntentDrawer: noop, loadIntentFromBridge: noop});
+  Object.assign(ctx, {
+    renderRoleEditor: noop, renderIntentDrawer: noop, loadIntentFromBridge: noop,
+  });
   ctx.s = vm.runInContext('state', ctx);
   ctx.s.connected = true;
   ctx.guard = vm.runInContext('PerformanceGuard', ctx);

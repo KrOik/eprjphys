@@ -1488,10 +1488,13 @@ def run_padcheck(
                                 "TRACK_CLEAR",
                                 (
                                     f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
-                                    f"{dist:.4f} mm from diff-net track ({ta.trace.net or 'unnetted'}) "
+                                    f"{dist:.4f} mm from diff-net track "
+                                    f"({ta.trace.net or 'unnetted'}) "
                                     f"on {layer} (< {cfg['track_clear_error_mm']:.4f} mm)."
                                 ),
-                                fix="Rebuild copper pour or clear polygon away from diff-net track.",
+                                fix=(
+                                    "Rebuild copper pour or clear polygon away from diff-net track."
+                                ),
                                 nets=tuple(sorted({n for n in (ca.poly.net, ta.trace.net) if n})),
                                 layer=layer,
                                 at_mm=_midpoint(ca.geom, ta.geom),

@@ -268,7 +268,9 @@ const scripts = ['core_state','store','components','term_help','physics_analysis
       const panel=document.querySelector('#rightBody');
       const result=panel.querySelector('.si-results');
       return [panel.scrollTop, panel.getBoundingClientRect().top + panel.clientTop,
-        result.querySelector('th').getBoundingClientRect().top, result.scrollHeight-result.clientHeight];
+        result.querySelector('th').getBoundingClientRect().top,
+        result.scrollHeight - result.clientHeight,
+      ];
     });
     assert(pos[0]>400 && Math.abs(pos[1]-pos[2])<1 && pos[3]<=1,JSON.stringify(pos));
     await page.selectOption('[data-rd=category]','stackup');

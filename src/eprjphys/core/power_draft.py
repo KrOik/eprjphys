@@ -719,7 +719,8 @@ def _mechanical_switch_bridges(parts, grounds, excluded, blocked, targets):
                     if s_n != t_n:
                         bridges[s_n].append((t_n, part, "switch", 0.005, 0.3e-9, prov))
         elif len(live) == 3:
-            # SPDT selector switch: pin '2' is center pole; connect throws -> pole without shorting throws.
+            # SPDT selector switch: pin '2' is center pole; connect throws -> pole
+            # without shorting throws.
             pole = next(
                 (p.net for p in part.pins if p.pin_number == "2" and p.net in live),
                 next((n for n in live if n in targets), live[1]),
@@ -1502,7 +1503,8 @@ def _compute_device_dissipations(draft, source_order, volts, currents):
 
     - LDO self-dissipation: `max(0, Vin_eff - Vout) * Iout + Vin_eff * Iq` (never `Vout * Iout`).
     - Switcher / isolated loss: `Pout * (1/eta - 1) + Vin_eff * Iq`, partitioning known external
-      phase-inductor `I^2 * R_dcr` out of the converter IC so total stage loss is never counted twice.
+      phase-inductor `I^2 * R_dcr` out of the converter IC so total stage loss is
+      never counted twice.
     - Series diode / resistive link: `Vf(I) * I` or `I^2 * R`, propagating `Vin_eff = Vin - Vdrop`
       downstream so `sum(P_devices) == sum(P_sources)` without double-counting link drops.
     - Load IC dissipation: `sum(|Vrail_eff| * I_load)` across powered supply rails.
@@ -2294,7 +2296,7 @@ def compute_relative_load_weights(
 
 
 def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -> dict[str, dict]:
-    """Populate `analysis['inference']['role_defaults']` so every rail's source/load UI is pre-filled."""
+    """Populate `analysis['inference']['role_defaults']` to pre-fill rail source/load UI."""
     comp_by_ref = (
         {c.refdes: c for c in board.components if c.refdes and not c.dnp}
         if board is not None
@@ -2414,14 +2416,12 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
                 )
                 if x
             )
-            if re.match(r"^(?:D|TVS|ESD|ZD)\d", r_ref, re.I) or (
-                p_obj is not None and p_obj.kind == "diode_esd"
-            ):
-                if not re.match(r"^LED\d", r_ref, re.I) and "LED" not in meta.upper():
-                    return True
-            if re.search(r"CAP[-_]TH|\d+\s*[uUnNpP][fF]\b|SMTSO|螺丝|定位孔|安装孔", meta):
+            if (
+                re.match(r"^(?:D|TVS|ESD|ZD)\d", r_ref, re.I)
+                or (p_obj is not None and p_obj.kind == "diode_esd")
+            ) and (not re.match(r"^LED\d", r_ref, re.I) and "LED" not in meta.upper()):
                 return True
-            return False
+            return bool(re.search(r"CAP[-_]TH|\d+\s*[uUnNpP][fF]\b|SMTSO|螺丝|定位孔|安装孔", meta))
 
         active_sinks = [
             r

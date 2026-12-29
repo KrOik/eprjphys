@@ -11,7 +11,6 @@ import pytest
 import shapely
 
 from conftest import McpSyncTestClient
-from eprjphys.adapters import load_board
 from eprjphys.core.intent import (
     DevicePowerIntent,
     PowerIntent,
@@ -233,7 +232,7 @@ def test_analytical_1d_z_series_and_1d_convective_fin() -> None:
     # (B) 1D lateral convective fin: L = 40 mm, dx = 0.5 mm, adiabatic bottom, uniform h_top
     dx = 0.5
     nx = 80
-    L_m = nx * dx * 1e-3
+    fin_len_m = nx * dx * 1e-3
     x_fin = (np.arange(nx, dtype=np.float64) + 0.5) * dx
     y_fin = np.array([0.5], dtype=np.float64)
     h_top = 40.0
@@ -261,14 +260,14 @@ def test_analytical_1d_z_series_and_1d_convective_fin() -> None:
     dt_num = res_fin.temperature_c[0, 0, :] - 25.0
     x_m = x_fin * 1e-3
     x_ref_m = x_m[2]
-    ratio_exact = np.cosh(m * (L_m - x_m[2:])) / math.cosh(m * (L_m - x_ref_m))
+    ratio_exact = np.cosh(m * (fin_len_m - x_m[2:])) / math.cosh(m * (fin_len_m - x_ref_m))
     ratio_num = dt_num[2:] / dt_num[2]
     np.testing.assert_allclose(ratio_num, ratio_exact, rtol=1.5e-2)
     assert abs(res_fin.heat_balance_error_w) < 1e-8
 
 
 def test_transient_backward_euler_heating_and_cooling_monotonicity() -> None:
-    """Backward-Euler transient thermal FVM rises monotonically to steady state and cools cleanly."""
+    """Backward-Euler transient thermal FVM rises monotonically and cools cleanly."""
     xs = np.arange(10, dtype=np.float64) + 0.5
     layers = [ThermalLayerSpec("TopLayer", T_1OZ, 0.5)]
     hs = [
@@ -318,7 +317,7 @@ def test_transient_backward_euler_heating_and_cooling_monotonicity() -> None:
 
 
 def test_multirail_coupled_joule_and_verify_thermal_grid() -> None:
-    """extra_rail_currents_a couples secondary DC rail Joule heat; verify_thermal_grid certifies h vs h/2."""
+    """extra_rail_currents_a couples secondary Joule heat; verify_thermal_grid certifies h/2."""
     board = BoardGeometry(
         name="multirail_and_grid_check",
         outline=BoardOutline(_rect(0.0, 0.0, 20.0, 16.0)),
@@ -392,7 +391,7 @@ def test_multirail_coupled_joule_and_verify_thermal_grid() -> None:
 
 
 def test_extract_device_heat_sources_honors_v1_and_v6_guardrails() -> None:
-    """V1 theta_ja-only parts stay surface/pad-heat-only; V6 operating Tj_max overrides generic 125/150C."""
+    """V1 theta_ja-only parts stay pad-heat-only; V6 operating Tj_max overrides 125/150C."""
     board = BoardGeometry(
         name="v1_v6_guardrails",
         outline=BoardOutline(_rect(0.0, 0.0, 30.0, 20.0)),
@@ -402,7 +401,8 @@ def test_extract_device_heat_sources_honors_v1_and_v6_guardrails() -> None:
             StackupLayer("BottomLayer", 2, "copper", T_1OZ),
         ],
         components=[
-            # V1 in thermal_evidence_db.json: AD8317ACPZ-R7 publishes theta_ja only -> no fabricated 2R
+            # V1 in thermal_evidence_db.json: AD8317ACPZ-R7 publishes theta_ja only
+            # -> no fabricated 2R
             Component(
                 refdes="U_V1",
                 component_id="c1",
@@ -412,7 +412,8 @@ def test_extract_device_heat_sources_honors_v1_and_v6_guardrails() -> None:
                 footprint="LFCSP-8_L3.0-W2.0-EP",
                 value="AD8317ACPZ-R7",
             ),
-            # V6 in thermal_ratings: STM32F103C8T6 grade 6 has operating Tj_max = 105 C (< 150 C abs max)
+            # V6 in thermal_ratings: STM32F103C8T6 grade 6 has operating Tj_max = 105 C
+            # (< 150 C abs max)
             Component(
                 refdes="U_V6",
                 component_id="c2",
@@ -439,7 +440,7 @@ def test_extract_device_heat_sources_honors_v1_and_v6_guardrails() -> None:
 
 
 def test_shared_thermal_env_roundtrip_and_4layer_all_layers(tmp_path: Path) -> None:
-    """PowerIntent.thermal_env roundtrips via YAML, cools both pipelines, and all_layers returns 4 layers."""
+    """PowerIntent.thermal_env roundtrips via YAML, cools pipelines, and returns 4 layers."""
     clear_thermal_study_cache()
     board = BoardGeometry(
         name="unified_4l",
@@ -509,7 +510,8 @@ def test_shared_thermal_env_roundtrip_and_4layer_all_layers(tmp_path: Path) -> N
     assert et_forced.peak_temp_c < et_still.peak_temp_c - 5.0
 
     # Thermal workbench: all_layers=False -> 2 outer layers; all_layers=True -> all 4 copper layers
-    disc_fn = lambda pitch: BoardDiscretization(board, pitch, max_grid_cells=200_000)
+    def disc_fn(pitch):
+        return BoardDiscretization(board, pitch, max_grid_cells=200_000)
     dev_req = [{"refdes": "U1", "package_family": "QFN-4x4-EP", "dissipation_w": 1.8}]
     outer_only = thermal_trial(board, {"dx_mm": 1.0, "devices": dev_req}, disc_fn)
     all_four = thermal_trial(
@@ -530,7 +532,7 @@ def test_shared_thermal_env_roundtrip_and_4layer_all_layers(tmp_path: Path) -> N
 
 
 def test_cache_key_invalidation_and_phy_device_tj_finding() -> None:
-    """2R / heatsink / thermal_env edits invalidate _build_analysis_cache_key; over-temp emits PHY_DEVICE_TJ."""
+    """2R/heatsink/thermal_env edits invalidate cache key; over-temp emits PHY_DEVICE_TJ."""
     base_intent = PowerIntent(
         devices=[
             DevicePowerIntent(
@@ -671,7 +673,7 @@ def test_mcp_power_thermal_catalog_and_solve() -> None:
 
 
 def test_review_fix_intent_io_and_mcp_exclude_unset_thermal_env(tmp_path: Path) -> None:
-    """intent_from_dict preserves thermal_env/thermal_model_source; MCP inherits intent.thermal_env."""
+    """intent_from_dict preserves thermal_env/source; MCP inherits intent.thermal_env."""
     clear_thermal_study_cache()
     parsed, _ = intent_from_dict(
         {
@@ -696,7 +698,8 @@ def test_review_fix_intent_io_and_mcp_exclude_unset_thermal_env(tmp_path: Path) 
     assert preserved.thermal_env is not None
     assert preserved.thermal_env.convection == "forced"
 
-    # MCP eprjphys_power_thermal_solve must NOT clobber intent.thermal_env / ambient_temp_c with defaults
+    # MCP eprjphys_power_thermal_solve must NOT clobber intent.thermal_env / ambient_temp_c
+    # with defaults
     intent_yaml = tmp_path / "env_intent.yaml"
     dump_power_intent(
         PowerIntent(
@@ -860,7 +863,7 @@ def test_review_fix_device_overrides_v3_v6_and_inner_transient() -> None:
 
 
 def test_zero_drill_via_ambient_validation_nonsquare_grid_and_electro_thermal_guards() -> None:
-    """Regression tests for zero-drill via NaN guard, non-square shared lattice, ambient bounds, and 2D electro-thermal guards."""
+    """Regression tests for zero-drill via NaN, non-square lattice, and thermal guards."""
     from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
     from eprjphys.solvers.thermal_25d import (
         ThermalViaSpec,

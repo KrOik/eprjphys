@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -238,15 +238,19 @@ def resolve_capacitor_derating(
         pkg = ""
         if comp is not None:
             _, explicit_rating, pkg = capacitor_properties(comp)
-            if abs(float(voltage_v)) > 0.0 and spec.rated_v is not None:
-                if explicit_rating is None and math.isclose(
+            if (
+                abs(float(voltage_v)) > 0.0
+                and spec.rated_v is not None
+                and explicit_rating is None
+                and math.isclose(
                     spec.rated_v,
                     assumed_mlcc_rating(0.0, float(spec.nominal_f), pkg),
                     rel_tol=1e-6,
-                ):
-                    upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
-                    if upgraded > spec.rated_v:
-                        spec = replace(spec, rated_v=upgraded)
+                )
+            ):
+                upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
+                if upgraded > spec.rated_v:
+                    spec = replace(spec, rated_v=upgraded)
         rating_src = (
             "board"
             if (explicit_rating is not None or (comp is None and spec.rated_v is not None))

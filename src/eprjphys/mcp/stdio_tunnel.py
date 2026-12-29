@@ -24,20 +24,24 @@ from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import anyio.from_thread
 import httpx2
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mcp_types import JSONRPCRequest
 
 from eprjphys.mcp.arguments import resolve_dynamic
 from eprjphys.mcp.constants import (
-    DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_MCP_PATH, DEFAULT_PCB_PROBES_PATH,
-    DEFAULT_STATIC_MCP_PATH, DISPATCH_NAMES, PCB_PROBES_PROFILE, STANDARD_PROFILE,
+    DEFAULT_DYNAMIC_MCP_PATH,
+    DEFAULT_MCP_PATH,
+    DEFAULT_PCB_PROBES_PATH,
+    DEFAULT_STATIC_MCP_PATH,
+    DISPATCH_NAMES,
+    PCB_PROBES_PROFILE,
+    STANDARD_PROFILE,
     validate_client_info,
 )
 from eprjphys.server import daemon
@@ -372,8 +376,11 @@ async def run_stdio_tunnel_async(
 ) -> int:
     """Run the bidirectional `stdio` <-> Streamable HTTP relay until `stdin` closes."""
     from mcp.shared.inbound import (
-        MCP_METHOD_HEADER, MCP_NAME_HEADER, MCP_PROTOCOL_VERSION_HEADER,
-        NAME_BEARING_METHODS, encode_header_value,
+        MCP_METHOD_HEADER,
+        MCP_NAME_HEADER,
+        MCP_PROTOCOL_VERSION_HEADER,
+        NAME_BEARING_METHODS,
+        encode_header_value,
     )
     from mcp.shared.message import ClientMessageMetadata, SessionMessage
     from mcp_types import JSONRPCRequest, JSONRPCResponse, RequestId

@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.mcp.project_cache import Project
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.server import build_info as build_info_mod
 from eprjphys.server.board_studies import file_study
 from eprjphys.services.board_service import run_probe, validate_output_path

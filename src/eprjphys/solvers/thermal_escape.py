@@ -103,7 +103,8 @@ def evaluate(ctx):
                             center.buffer(v.drill_mm / 2)
                         )
                     else:
-                        # Padless / non-functional-pad-removed inner plane: barrel wall connects directly.
+                        # Padless / non-functional-pad-removed inner plane:
+                        # barrel wall connects directly.
                         contact = center.buffer(max(v.drill_mm, 0.0) / 2 + 1e-4)
                     # Count a real connection to filled copper, not an isolated disc.
                     for index in sorted(tree.query(contact)):
@@ -194,7 +195,8 @@ def evaluate(ctx):
                     scope="Exposed lands & power tabs (GND and non-GND nets); via centres in pad. "
                     "Independent isothermal sink per connected layer/island. Assumed plating and "
                     "stackup, copper 385 W/m/K, 2.3e-8 ohm m. Barrel only. No solder, spreading, "
-                    "package or ambient model. Verify via-in-pad fill, cap and paste process separately.",
+                    "package or ambient model. Verify via-in-pad fill, "
+                    "cap and paste process separately.",
                 )
             )
     return out

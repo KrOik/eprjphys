@@ -57,7 +57,7 @@ _RAIL_CU_CACHE: OrderedDict[tuple, tuple[object, object, dict[str, int], int, np
 
 
 def _is_capacitor_component(ref: str, comp) -> bool:
-    """Return True for standard `C1` and named capacitors (`CL1`, `CR2`, `CE1`), excluding connectors/resistors."""
+    """Return True for standard `C1` and named capacitors (`CL1`, `CR2`, `CE1`)."""
     if comp is None or comp.dnp or _NON_CAP_C_REF_RE.match(ref):
         return False
     if _CAP_REF_RE.match(ref):
@@ -171,7 +171,8 @@ def _target_pad_self_radius_mm(region) -> float | None:
         return None
     geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
     if geom is not None and not geom.is_empty and geom.area > 1.0e-9:
-        # Uniform-current self-radius of a filled 2D pad of area A (exact to <0.5% for squares/disks).
+        # Uniform-current self-radius of a filled 2D pad of area A
+        # (exact to <0.5% for squares/disks).
         return max(0.02, math.sqrt(float(geom.area) / math.pi) * math.exp(-0.25) * 1.0210)
     # Point terminal regularization floor (0.3 mm drill equivalent radius = 0.15 mm).
     return 0.15
@@ -213,7 +214,7 @@ def _has_surrounding_plane(mesh, layer_idx: int, x_mm: float, y_mm: float, inner
     sub = mesh.copper_mask[layer_idx][np.ix_(rr, cc)]
     return float(np.mean(sub[ring])) >= 0.75
 def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
-    """True only when the stencil sits inside a continuous 2D copper sheet (not an isolated SMD pad/trace)."""
+    """True only when stencil sits inside a continuous 2D copper sheet (not isolated pad/trace)."""
     ny, nx = mesh.copper_mask.shape[1:]
     r_min, c_min = int(rc[:, 0].min()) - 1, int(rc[:, 1].min()) - 1
     r_max, c_max = int(rc[:, 0].max()) + 1, int(rc[:, 1].max()) + 1
@@ -232,7 +233,7 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
 
 
 def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
-    """Distribute a point/sub-cell contact over an intact disk of radius >= r_target so r_eff >= r_target."""
+    """Distribute a point/sub-cell contact over an intact disk of radius >= r_target."""
     geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
     if geom is not None and not geom.is_empty:
         c_pt = geom.centroid
@@ -567,8 +568,8 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
                                         delta_r += sq_r * r_sq
                                     break
                             if in_cavity and r_eff_cav is not None:
-                                # Sub-cell coaxial core complement to the 2.5D SheetCoupling cavity mesh:
-                                # L_mesh(d/r_eff) + L_sub(r_eff/r_drill) = mu0*h/(2*pi) * ln(d/r_drill).
+                                # Sub-cell coaxial core complement to 2.5D SheetCoupling mesh:
+                                # L_mesh(d/r_eff)+L_sub(r_eff/r_drill)=mu0*h/(2*pi)*ln(d/r_drill).
                                 sq_cav = math.log(max(r_eff_cav, 0.35 * r_drill_mm) / r_drill_mm) / (
                                     2.0 * math.pi
                                 )

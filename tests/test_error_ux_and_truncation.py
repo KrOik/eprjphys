@@ -275,7 +275,8 @@ async function main() {
     bannerCalls.length = 0;
     await handleReadCurrentPcb();
     const last = bannerCalls.at(-1);
-    if (last.level !== 'warn' || !last.msg.includes('打开工程的 PCB 页面') || !last.msg.includes('同步并检查') ||
+    if (last.level !== 'warn' || !last.msg.includes('打开工程的 PCB 页面')
+        || !last.msg.includes('同步并检查') ||
         last.msg.includes('TypeError')) {
       throw new Error('Unexpected export failure guidance: ' + JSON.stringify(last));
     }

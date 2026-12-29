@@ -2164,11 +2164,8 @@ def resolve_component_thermal_spec(
             operating_max_c = float(ev["operating_max_c"])
         if ev.get("abs_max_c") is not None:
             abs_max_c = float(ev["abs_max_c"])
-        if not is_passive_ev and temp_type == "junction":
-            ds_tj_max = operating_max_c
-        else:
-            # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
-            ds_tj_max = None
+        # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
+        ds_tj_max = operating_max_c if not is_passive_ev and temp_type == "junction" else None
 
     if rating.get("theta_ja_datasheet") is not None:
         ds_theta_ja = rating["theta_ja_datasheet"]
@@ -2206,7 +2203,8 @@ def resolve_component_thermal_spec(
             "pad_heat_only enforced."
         )
 
-    # V1 guardrail: if exact manufacturer rating gave ONLY theta_ja (no verified 2R), forbid template 2R
+    # V1 guardrail: if exact manufacturer rating gave ONLY theta_ja (no verified 2R),
+    # forbid template 2R
     if (
         not is_passive_ev
         and rating.get("theta_ja_datasheet") is not None
@@ -2270,7 +2268,8 @@ def resolve_component_thermal_spec(
         elif rating.get("tj_operating_max_c") is not None and identity_status == "exact_mpn_verified":
             temp_limit_status = "suffix_verified_operating"
         else:
-            # V5/V6: family-matched or unknown-suffix parts must never claim suffix_verified_operating
+            # V5/V6: family-matched or unknown-suffix parts must never claim
+            # suffix_verified_operating
             temp_limit_status = "template_default_estimate"
     elif abs_max_c is not None:
         # V6: abs_max_only must not be promoted to operating_max_c
@@ -2327,7 +2326,8 @@ def resolve_component_thermal_spec(
         thermal_model_status = "template_estimate" if (theta_jb is not None and theta_jc_top is not None) else "pad_heat_only"
         if thermal_model_status == "template_estimate" and fallback_reason is None:
             fallback_reason = (
-                f"No manufacturer 2R model; using generic JEDEC {tpl.package_family} template estimate"
+                "No manufacturer 2R model; using generic JEDEC "
+                f"{tpl.package_family} template estimate"
                 if tpl is not None
                 else "No manufacturer 2R model"
             )

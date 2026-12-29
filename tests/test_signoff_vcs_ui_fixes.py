@@ -58,10 +58,13 @@ const panel = {{ innerHTML: '', querySelector: () => null, querySelectorAll: () 
 const ctx = {{ project: {{ connected: true }} }};
 const render = (conditions) => {{
   state.vcs.ledger = commits.map((commit, i) => ({{
-    ...commit, conditions_hash: conditions[i], metrics: {{ worst_ir_drop_mv: [8, 3][i], components: [4, 5][i] }},
+    ...commit, conditions_hash: conditions[i],
+    metrics: {{ worst_ir_drop_mv: [8, 3][i], components: [4, 5][i] }},
   }}));
   analytics.render(panel, ctx);
-  const inspector = analytics.renderInspector({{ ws: 'analytics', kind: 'metric', id: 'worst_ir_drop_mv' }});
+  const inspector = analytics.renderInspector({{
+    ws: 'analytics', kind: 'metric', id: 'worst_ir_drop_mv',
+  }});
   return {{ html: panel.innerHTML, inspector }};
 }};
 console.log(JSON.stringify({{
@@ -1269,7 +1272,9 @@ const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8
     `);
     const registration = "Router.register('versions', WsVersions);";
     assert.ok(fixture.includes(registration));
-    const withVersions = fixture.replace(registration, registration + ' window.testVersions = WsVersions;');
+    const withVersions = fixture.replace(
+      registration, registration + ' window.testVersions = WsVersions;',
+    );
     await page.setContent(withVersions.replace('EngineController.init();', `
       const WsVersions = window.testVersions;
       window.sent = [];
@@ -1277,7 +1282,8 @@ const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8
       const old = {commit_id:'aaaa1111', message:'old'};
       const current = {commit_id:'bbbb2222', message:'new'};
       window.fixtureHead = current;
-      Object.assign(state.vcs, { repoRoot:'workspace', boardPath:'test.epcb2', branch:'main', initialized:true,
+      Object.assign(state.vcs, {
+        repoRoot: 'workspace', boardPath: 'test.epcb2', branch: 'main', initialized: true,
         headCommit:current, commits:[current,old], boardStatus:{source_sha256:'live'} });
       const selection = {ws:'versions',kind:'commit',id:old.commit_id,item:old};
       const panel = document.createElement('div');
@@ -1340,7 +1346,10 @@ const sandbox = {{
   URL: {{ createObjectURL: () => '', revokeObjectURL() {{}} }},
   Blob: function() {{}},
   window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
-  document: {{ createElement: () => ({{ click() {{}}, remove() {{}} }}), body: {{ appendChild() {{}}, removeChild() {{}} }} }},
+  document: {{
+    createElement: () => ({{ click() {{}}, remove() {{}} }}),
+    body: {{ appendChild() {{}}, removeChild() {{}} }},
+  }},
   hasEda: () => false,
   VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
   VCS_REPO_STORAGE_KEY: 'vcs_repo',
@@ -1376,7 +1385,10 @@ const sandbox = {{
   showErrorBanner(err, ctx) {{ banners.push({{ err: String(err && err.message || err), ctx }}); }},
   bridgeRequest: async (path, method, body) => {{
     requests.push({{ path, method, body }});
-    if (path.endsWith('/status')) return {{ initialized: true, branch: 'main', head_commit: {{ commit_id: 'head9999' }}, locks: [], branches: [], tags: [] }};
+    if (path.endsWith('/status')) return {{
+      initialized: true, branch: 'main', head_commit: {{ commit_id: 'head9999' }},
+      locks: [], branches: [], tags: [],
+    }};
     if (path.endsWith('/log')) return {{ commits: [] }};
     if (path.endsWith('/ledger')) return {{ ledger: [] }};
     return {{ ok: true }};
@@ -1386,7 +1398,10 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
 
 (async () => {{
-  const invalidNames = ['-leading-dash', '--exec=evil', 'HEAD', '@', '.hidden', 'feat/.dot', 'release.lock', 'feat/x.lock'];
+  const invalidNames = [
+    '-leading-dash', '--exec=evil', 'HEAD', '@', '.hidden',
+    'feat/.dot', 'release.lock', 'feat/x.lock',
+  ];
   const invalidResults = {{}};
   for (const nm of invalidNames) {{
     invalidResults[nm] = {{
@@ -1401,7 +1416,8 @@ vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
   const badCreate = await sandbox.vcsCreateBranch('-evil-branch');
   const reqsAfterBad = requests.length;
 
-  // Tag creation with gateTarget sends required_checks=['ci/tapeout-signoff'] and defaults ref='HEAD'
+  // Tag creation with gateTarget sends required_checks=['ci/tapeout-signoff']
+  // and defaults ref='HEAD'
   const tagOk = await sandbox.vcsCreateReleaseTag({{ name: 'v1.0.0' }});
   const tagReq = requests.find((r) => r.path === '/api/v1/vcs/tags');
 
@@ -1548,7 +1564,11 @@ const sandbox = {{
       return await diffGates.shift().promise;
     }}
     if (path === '/api/v1/vcs/status') {{
-      return {{ initialized: true, branch: sandbox.state.vcs.branch, head_commit: sandbox.state.vcs.headCommit, locks: [], branches: sandbox.state.vcs.branches, tags: [] }};
+      return {{
+        initialized: true, branch: sandbox.state.vcs.branch,
+        head_commit: sandbox.state.vcs.headCommit,
+        locks: [], branches: sandbox.state.vcs.branches, tags: [],
+      }};
     }}
     if (path === '/api/v1/vcs/log') return {{ commits: sandbox.state.vcs.commits }};
     if (path === '/api/v1/vcs/ledger') return {{ ledger: [] }};
@@ -1573,7 +1593,8 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   const commitReqs = requests.filter((r) => r.path === '/api/v1/vcs/commit').length;
   const commitBusyAfter = sandbox.state.vcs.commitBusy;
 
-  // 2) Out-of-order vcsRefreshAll: older finishes after newer -> newer wins, stale HEAD diff invalidated
+  // 2) Out-of-order vcsRefreshAll: older finishes after newer -> newer wins,
+  // stale HEAD diff invalidated
   sandbox.state.vcs.diffBaseRef = 'HEAD';
   sandbox.state.vcs.diffHeadRef = '__WORKDIR__';
   sandbox.state.vcs.diffData = {{ summary: {{ total_changes: 9 }} }};
@@ -1582,11 +1603,17 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   statusGates.push(sg1, sg2);
   const pRef1 = sandbox.vcsRefreshAll({{ silent: true }});
   const pRef2 = sandbox.vcsRefreshAll({{ silent: true }});
-  sg2.resolve({{ initialized: true, branch: 'feat/new', head_commit: {{ commit_id: 'new99999' }}, locks: [], branches: [], tags: [] }});
+  sg2.resolve({{
+    initialized: true, branch: 'feat/new', head_commit: {{ commit_id: 'new99999' }},
+    locks: [], branches: [], tags: [],
+  }});
   await pRef2;
   const branchAfterNew = sandbox.state.vcs.branch;
   const diffInvalidated = sandbox.state.vcs.diffData === null;
-  sg1.resolve({{ initialized: true, branch: 'stale-old', head_commit: {{ commit_id: 'old00000' }}, locks: [], branches: [], tags: [] }});
+  sg1.resolve({{
+    initialized: true, branch: 'stale-old', head_commit: {{ commit_id: 'old00000' }},
+    locks: [], branches: [], tags: [],
+  }});
   await pRef1;
   const branchAfterStale = sandbox.state.vcs.branch;
   const headAfterStale = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
@@ -1601,7 +1628,9 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   const d2 = await pDiff2;
   dg1.resolve({{ summary: {{ total_changes: 99 }}, ecn_items: [] }});
   const d1 = await pDiff1;
-  const finalDiffChanges = sandbox.state.vcs.diffData && sandbox.state.vcs.diffData.summary.total_changes;
+  const finalDiffChanges = (
+    sandbox.state.vcs.diffData && sandbox.state.vcs.diffData.summary.total_changes
+  );
 
   // 4) Switch branch blocked when editorPending is true
   sandbox.state.vcs.editorPending = true;
@@ -1701,7 +1730,9 @@ const sandbox = {{
     boardDirty: true,
     loadedDocumentUuid: 'doc-1',
     loadedBoardIdentity: {{ projectUuid: 'proj-1' }},
-    gitRevision: {{ branch: 'main', short_commit: 'ea7f230', dirty: true, display: 'main @ea7f230*' }},
+    gitRevision: {{
+      branch: 'main', short_commit: 'ea7f230', dirty: true, display: 'main @ea7f230*',
+    }},
     vcs: {{
       repoRoot: '/repo',
       boardPath: 'PCB.epro2',
@@ -1710,7 +1741,10 @@ const sandbox = {{
       editorPending: true,
       boardStatus: {{ state: 'clean' }},
       headCommit: {{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert' }},
-      commits: [{{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert', parent_ids: [], timestamp_utc: '2026-12-22T09:00:00Z' }}],
+      commits: [{{
+        commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert',
+        parent_ids: [], timestamp_utc: '2026-12-22T09:00:00Z',
+      }}],
       branches: [{{ name: 'main', commit_id: 'ea7f230b1234', is_current: true }}],
       tags: [],
       locks: [],
@@ -1757,7 +1791,9 @@ const sandbox = {{
 }};
 sandbox.window = sandbox;
 let liveSrc = 'DRIFTED_CANVAS_SRC';
-sandbox.readEdaProjectContext = async () => ({{ hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1' }});
+sandbox.readEdaProjectContext = async () => ({{
+  hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1',
+}});
 sandbox.verifyCanvasBeforeWrite = async () => {{}};
 sandbox.markCanvasDirty = () => {{ sandbox.state.boardDirty = true; }};
 sandbox.handleReadCurrentPcb = async () => {{
@@ -1784,7 +1820,8 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   registered.versions.render(panel, ctx);
   const insHtml = registered.versions.renderInspector(sandbox.AppStore.selection, ctx);
 
-  // Top bar with editorPending=true -> dirty asterisk; with editorPending=false (even though outer gitRevision.dirty=true) -> clean!
+  // Top bar with editorPending=true -> dirty asterisk; with editorPending=false
+  // (even though outer gitRevision.dirty=true) -> clean!
   sandbox.renderContextBar(ctx);
   const chipPending = revEl.innerHTML;
   sandbox.state.vcs.editorPending = false;
@@ -1858,10 +1895,17 @@ const pcbCanvas = {{
   tagName: 'CANVAS',
   tabIndex: 0,
   hasAttribute: (n) => n === 'tabindex',
-  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }}),
+  getBoundingClientRect: () => ({{
+    left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800,
+  }}),
   closest: () => null,
   focus: () => {{ canvasFocused += 1; hostDoc.activeElement = pcbCanvas; }},
-  dispatchEvent: (ev) => {{ canvasEvents.push({{ type: ev.type, key: ev.key, forwarded: Boolean(ev.__eprjphysForwarded) }}); return true; }},
+  dispatchEvent: (ev) => {{
+    canvasEvents.push({{
+      type: ev.type, key: ev.key, forwarded: Boolean(ev.__eprjphysForwarded),
+    }});
+    return true;
+  }},
 }};
 
 const attrs = new Map();
@@ -1879,14 +1923,23 @@ const makeEl = (tag, extra) => Object.assign({{
   closest: () => null,
   querySelector: () => null,
   querySelectorAll: () => [],
-  getBoundingClientRect: () => ({{ left: 100, top: 20, right: 260, bottom: 56, width: 160, height: 36 }}),
+  getBoundingClientRect: () => ({{
+    left: 100, top: 20, right: 260, bottom: 56, width: 160, height: 36,
+  }}),
   addEventListener() {{}},
   removeEventListener() {{}},
   blur: () => {{ hostDoc.activeElement = hostDoc.body; }},
 }}, extra || {{}});
 
-const collapseBtn = makeEl('I', {{ id: 'btnFold', dataset: {{ test: 'fold-down' }}, getBoundingClientRect: () => ({{ left: 220, top: 24, right: 240, bottom: 44, width: 20, height: 20 }}) }});
-const titleEl = makeEl('SPAN', {{ id: 'title', textContent: 'EprjPhys', matches: (s) => s === '.dialog-title' }});
+const collapseBtn = makeEl('I', {{
+  id: 'btnFold', dataset: {{ test: 'fold-down' }},
+  getBoundingClientRect: () => ({{
+    left: 220, top: 24, right: 240, bottom: 44, width: 20, height: 20,
+  }}),
+}});
+const titleEl = makeEl('SPAN', {{
+  id: 'title', textContent: 'EprjPhys', matches: (s) => s === '.dialog-title',
+}});
 const header = makeEl('DIV', {{
   id: 'header',
   children: [titleEl, collapseBtn],
@@ -1899,7 +1952,9 @@ const iframe = makeEl('IFRAME', {{
   id: 'eprjphys_main_panel',
   src: '/iframe/index.html',
   inert: false,
-  getAttribute: (k) => (k === 'src' ? '/iframe/index.html' : (attrs.get('eprjphys_main_panel:' + k) ?? null)),
+  getAttribute: (k) => (
+    k === 'src' ? '/iframe/index.html' : (attrs.get('eprjphys_main_panel:' + k) ?? null)
+  ),
   getBoundingClientRect: () => ({{ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }}),
   contentWindow: {{ document: {{ activeElement: {{ blur() {{}} }} }}, blur() {{}} }},
 }});
@@ -1915,14 +1970,19 @@ header.parentElement = nativeDialog;
 const dialog = makeEl('DIV', {{
   id: 'eprjphys_main_panel_dialog_box',
   children: [nativeDialog],
-  contains: (el) => el === dialog || el === nativeDialog || el === header || el === body || el === iframe || el === collapseBtn || el === titleEl,
+  contains: (el) => (
+    el === dialog || el === nativeDialog || el === header || el === body
+    || el === iframe || el === collapseBtn || el === titleEl
+  ),
   querySelector: (s) => {{
     if (s.includes('lc_modal_dialog__body')) return body;
     if (s.includes('lc_modal_dialog__header')) return header;
     return null;
   }},
   addEventListener: (ev, fn) => {{ (dialogListeners[ev] ||= []).push(fn); }},
-  removeEventListener: (ev, fn) => {{ dialogListeners[ev] = (dialogListeners[ev] || []).filter((f) => f !== fn); }},
+  removeEventListener: (ev, fn) => {{
+    dialogListeners[ev] = (dialogListeners[ev] || []).filter((f) => f !== fn);
+  }},
 }});
 nativeDialog.parentElement = dialog;
 iframe.closest = (s) => (s.includes('dialog_box') ? dialog : null);
@@ -1934,12 +1994,17 @@ const hostDoc = {{
   hidden: false,
   hasFocus: () => true,
   activeElement: collapseBtn,
-  getElementById: (id) => (id === 'eprjphys_main_panel_dialog_box' ? dialog : (id === 'eprjphys_main_panel' ? iframe : null)),
+  getElementById: (id) => (
+    id === 'eprjphys_main_panel_dialog_box' ? dialog
+      : (id === 'eprjphys_main_panel' ? iframe : null)
+  ),
   querySelector: () => null,
   querySelectorAll: (s) => (s === 'canvas' ? [pcbCanvas] : (s === 'iframe' ? [iframe] : [])),
   createElement: () => makeEl('STYLE'),
   addEventListener: (ev, fn) => {{ (docListeners[ev] ||= []).push(fn); }},
-  removeEventListener: (ev, fn) => {{ docListeners[ev] = (docListeners[ev] || []).filter((f) => f !== fn); }},
+  removeEventListener: (ev, fn) => {{
+    docListeners[ev] = (docListeners[ev] || []).filter((f) => f !== fn);
+  }},
 }};
 const hostWin = {{
   document: hostDoc,
@@ -1995,7 +2060,7 @@ assert.equal(hostDoc.activeElement, editor);
 assert.equal(canvasEvents.length, 0);
 assert.equal((docListeners.keydown || []).length, 0);
 
-// Simulate focus returning to collapseBtn inside collapsed dialog, then Escape pressed during PCB routing
+// Simulate focus returning to collapseBtn inside collapsed dialog, then Escape during routing
 hostDoc.activeElement = collapseBtn;
 let escPrevented = false;
 let escStopped = false;
@@ -2041,7 +2106,8 @@ console.log(JSON.stringify({{
 
 def test_workbench_bridge_canonical_jsonl_readback_and_reserialization() -> None:
     """EasyEDA Pro re-serializing HEAD/CANVAS/updateTime/floats after setDocumentSource must not
-    abort restore with '恢复后源码回读不一致。', while a true no-op setDocumentSource still fails."""
+    abort restore with '恢复后源码回读不一致。', while a true no-op
+    setDocumentSource still fails."""
     protocol_path = json.dumps(str(SRC_JS / "bridge_protocol.js"))
     wb_path = json.dumps(str(SRC_JS / "workbench_bridge.js"))
     script = f"""
@@ -2077,7 +2143,9 @@ const sandbox = {{
     loadedDocumentUuid: 'doc-1',
     loadedBoardIdentity: {{ projectUuid: 'proj-1' }},
   }},
-  readEdaProjectContext: async () => ({{ hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1' }}),
+  readEdaProjectContext: async () => ({{
+    hasOpenPcb: true, documentUuid: 'doc-1', projectUuid: 'proj-1',
+  }}),
   verifyCanvasBeforeWrite: async () => {{}},
   markCanvasDirty: () => {{ sandbox.state.boardDirty = true; }},
   handleReadCurrentPcb: async () => {{
@@ -2113,7 +2181,7 @@ const wb = vm.runInContext('WorkbenchBridge', sandbox);
   mode = 'reserialize';
   const r1 = await wb.execute(cmd, false);
 
-  // 2) Force resume where EasyEDA adds extra transient record still proceeds to save + backend inspect
+  // 2) Force resume where EasyEDA adds extra transient record still proceeds to save + inspect
   liveSrc = '["DOCTYPE","PCB","1.8"]\\n["LINE","e3","3V3",1,1,1,2,2]\\n';
   sandbox.state.boardToken = 'tok-stale';
   sandbox.state.boardDirty = true;
@@ -2160,7 +2228,9 @@ const pcbCanvas = {{
   tagName: 'CANVAS',
   tabIndex: 0,
   hasAttribute: (n) => n === 'tabindex',
-  getBoundingClientRect: () => ({{ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }}),
+  getBoundingClientRect: () => ({{
+    left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800,
+  }}),
   closest: () => null,
   focus: () => {{ canvasFocused += 1; hostDoc.activeElement = pcbCanvas; }},
 }};
@@ -2181,13 +2251,25 @@ function makeEl(tag) {{
     setAttribute: (k, v) => attrs.set(k, String(v)),
     removeAttribute: (k) => attrs.delete(k),
     appendChild(child) {{ child.parentElement = el; el.children.push(child); return child; }},
-    removeChild(child) {{ const idx = el.children.indexOf(child); if (idx >= 0) el.children.splice(idx, 1); child.parentElement = null; }},
+    removeChild(child) {{
+      const idx = el.children.indexOf(child);
+      if (idx >= 0) el.children.splice(idx, 1);
+      child.parentElement = null;
+    }},
     remove() {{ if (el.parentElement) el.parentElement.removeChild(el); el.isConnected = false; }},
     contains: (node) => node === el || el.children.some((c) => c.contains(node)),
     addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
-    removeEventListener(ev, fn) {{ listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); }},
-    click() {{ (listeners.click || []).forEach((fn) => fn({{ stopPropagation() {{}}, preventDefault() {{}} }})); }},
-    getBoundingClientRect: () => ({{ left: 1000, top: 44, right: 1152, bottom: 76, width: 152, height: 32 }}),
+    removeEventListener(ev, fn) {{
+      listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn);
+    }},
+    click() {{
+      (listeners.click || []).forEach((fn) => fn({{
+        stopPropagation() {{}}, preventDefault() {{}},
+      }}));
+    }},
+    getBoundingClientRect: () => ({{
+      left: 1000, top: 44, right: 1152, bottom: 76, width: 152, height: 32,
+    }}),
   }};
   return el;
 }}
@@ -2195,15 +2277,25 @@ function makeEl(tag) {{
 const iframe = makeEl('iframe');
 iframe.id = 'eprjphys_main_panel';
 iframe.setAttribute('src', '/iframe/index.html');
-iframe.contentWindow = {{ Router: {{ current: () => 'versions' }}, document: {{ activeElement: {{ blur() {{}} }} }}, blur() {{}} }};
+iframe.contentWindow = {{
+  Router: {{ current: () => 'versions' }},
+  document: {{ activeElement: {{ blur() {{}} }} }},
+  blur() {{}},
+}};
 
 const hostDoc = {{
   body: {{
     tagName: 'BODY',
     clientWidth: 1280,
     clientHeight: 800,
-    appendChild(child) {{ child.parentElement = hostDoc.body; bodyChildren.push(child); return child; }},
-    removeChild(child) {{ const idx = bodyChildren.indexOf(child); if (idx >= 0) bodyChildren.splice(idx, 1); child.parentElement = null; }},
+    appendChild(child) {{
+      child.parentElement = hostDoc.body; bodyChildren.push(child); return child;
+    }},
+    removeChild(child) {{
+      const idx = bodyChildren.indexOf(child);
+      if (idx >= 0) bodyChildren.splice(idx, 1);
+      child.parentElement = null;
+    }},
   }},
   documentElement: {{ tagName: 'HTML', clientWidth: 1280, clientHeight: 800 }},
   head: {{ appendChild() {{}} }},
@@ -2230,7 +2322,9 @@ const hostWin = {{
     setItem: (k, v) => storage.set(k, String(v)),
     removeItem: (k) => storage.delete(k),
   }},
-  getComputedStyle: () => ({{ display: 'block', visibility: 'visible', opacity: '1', position: 'fixed' }}),
+  getComputedStyle: () => ({{
+    display: 'block', visibility: 'visible', opacity: '1', position: 'fixed',
+  }}),
   focus() {{}},
   addEventListener() {{}},
   removeEventListener() {{}},

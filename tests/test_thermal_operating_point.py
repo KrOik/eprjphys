@@ -95,8 +95,11 @@ def test_demo_stm32_grade_limit_cannot_be_raised():
 @pytest.mark.parametrize("thickness_mm", [1.6, 0.1, 0.05])
 def test_horizontal_rim_uses_physical_area_and_adjacent_air(thickness_mm):
     import numpy as np
+
     from eprjphys.solvers.thermal_25d import (
-        CachedThermalModel, ThermalLayerSpec, ThermalMaterialProps,
+        CachedThermalModel,
+        ThermalLayerSpec,
+        ThermalMaterialProps,
         pcb_natural_convection_h,
     )
 

@@ -26,8 +26,11 @@ EPS0 = 8.8541878128e-12
 C = 299792458.0
 
 
-class NoReferenceGround(ValueError):
+class NoReferenceGroundError(ValueError):
     """No single-ended potential reference exists in the modeled section."""
+
+
+NoReferenceGround = NoReferenceGroundError
 
 
 @dataclass(frozen=True)

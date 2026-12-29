@@ -89,12 +89,14 @@ _MECH_SWITCH_META_RE = re.compile(
     re.I,
 )
 _RJ45_CONNECTOR_RE = re.compile(
-    r"(?:^|[\s_./-])(?:RJ45|R-RJ45\w*|HR9111\w*|MAGJACK|ETHERNET[-_ ]?JACK|LAN[-_ ]?JACK)(?:$|[\s_./\d-])|"
+    r"(?:^|[\s_./-])(?:RJ45|R-RJ45\w*|HR9111\w*|MAGJACK|"
+    r"ETHERNET[-_ ]?JACK|LAN[-_ ]?JACK)(?:$|[\s_./\d-])|"
     r"网口|以太网插座",
     re.I,
 )
 _MOUNT_HOLE_TP_RE = re.compile(
-    r"(?:^|[\s_./-])(?:MH\d*|MOUNT(?:ING)?[-_ ]?HOLE|M[2345][-_ ]?HOLE|FIDUCIAL|MARK\d*|TEST[-_ ]?POINT|TP\d+|PAD[-_ ]?TP|STANDOFF|SMTSO|QRCODE)(?:$|[\s_./-])|"
+    r"(?:^|[\s_./-])(?:MH\d*|MOUNT(?:ING)?[-_ ]?HOLE|M[2345][-_ ]?HOLE|FIDUCIAL|MARK\d*|"
+    r"TEST[-_ ]?POINT|TP\d+|PAD[-_ ]?TP|STANDOFF|SMTSO|QRCODE)(?:$|[\s_./-])|"
     r"安装孔|定位孔|测试点|螺丝孔|邮票孔",
     re.I,
 )
@@ -600,7 +602,8 @@ def _classify_component_role(
     # Bipolar junction transistors (S8050/SS8050/SS8550/DTC143/UMH3N) -> bjt, NOT mosfet.
     if _BJT_TOKEN_RE.search(meta):
         return ("bjt", False, False)
-    # Explicit switching converters that might otherwise be misclassified as LDO (BL9342/RY8411/SGM6623).
+    # Explicit switching converters that might otherwise be misclassified as LDO
+    # (BL9342/RY8411/SGM6623).
     if re.search(r"\b(?:BL9342|RY8411|SGM6623)\w*", meta, re.I):
         return ("dcdc", False, True)
     # Explicit power Schottky rectifiers (SS34/SS54/B550C) -> power_diode, NOT esd_protection.
@@ -845,9 +848,7 @@ def _component_catalog_index(
         is_non_semi = role in _NON_SEMICONDUCTOR_ROLES
         if role in {"non_heat_source", "test_point"}:
             id_status = "dnp_or_mechanical"
-        elif resolved is not None and resolved.identity_status == "exact_mpn_verified":
-            id_status = "exact_mpn_verified"
-        elif ratings.get("rating_source"):
+        elif resolved is not None and resolved.identity_status == "exact_mpn_verified" or ratings.get("rating_source"):
             id_status = "exact_mpn_verified"
         elif spec is not None:
             id_status = "family_matched_suffix_unknown"
@@ -883,7 +884,10 @@ def _component_catalog_index(
             fallback_reason = (
                 resolved.fallback_reason
                 if resolved is not None and resolved.fallback_reason
-                else "Non-semiconductor component: no junction model (V3); evaluate body/terminal/hotspot temperature"
+                else (
+                    "Non-semiconductor component: no junction model (V3); "
+                    "evaluate body/terminal/hotspot temperature"
+                )
             )
         else:
             temp_type = resolved.temp_type if resolved is not None else "junction"
@@ -1739,8 +1743,11 @@ THERMAL_MESH_MAX_CELLS = 1_600_000
 _MIB = 1024 ** 2
 
 
-class _ThermalMemoryLimit(ValueError):
+class _ThermalMemoryLimitError(ValueError):
     """A proposed lattice cannot fit in the current working memory."""
+
+
+_ThermalMemoryLimit = _ThermalMemoryLimitError
 
 
 def _thermal_workspace(cells, copper):
@@ -2121,7 +2128,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         "mesh_check",
         "all_layers",
     ):
-        if not isinstance(data.get(flag, False if flag == "all_layers" else True), bool):
+        if not isinstance(data.get(flag, flag != "all_layers"), bool):
             raise ValueError(f"{flag} 必须为布尔值")
     if "small_board_convection" in data and not isinstance(data["small_board_convection"], bool):
         raise ValueError("small_board_convection 必须为布尔值")
@@ -2449,7 +2456,7 @@ _MAX_CACHED_TRIAL_FIELD_SAMPLES = 1_000_000
 
 
 def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
+    """Clone a cached thermal trial dict without deepcopy overhead on large 2D float lists."""
     out = {k: (v if k == "fields" else copy.deepcopy(v)) for k, v in payload.items()}
     if isinstance(payload.get("fields"), list):
         out["fields"] = [
@@ -2535,7 +2542,7 @@ def cached_thermal_catalog(
     intent: PowerIntent | None = None,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """Return a deep-copied `thermal_catalog` response cached by `(vault, geometry, components, pinout, intent)`."""
+    """Return a deep-copied `thermal_catalog` response cached by board/intent inputs."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
 
     key = _json_digest(

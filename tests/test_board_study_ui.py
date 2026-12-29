@@ -126,7 +126,10 @@ async function bridgeRequest(path,method,body) {
       const before=calls;
       const field=eqBar.querySelector('input[type="number"]:invalid');
       let reported=false;
-      Object.assign(field,{validity:{valid:false},closest:()=>null,reportValidity:()=>{reported=true},validationMessage:'bad CTLE'});
+      Object.assign(field, {
+        validity: {valid: false}, closest: () => null,
+        reportValidity: () => { reported = true; }, validationMessage: 'bad CTLE',
+      });
       await b.onclick();
       assert(reported);
       assert.equal(calls,before);
@@ -137,7 +140,9 @@ async function bridgeRequest(path,method,body) {
       const bar=host.child.querySelector('[data-study-bar="pdntarget"]');
       const mask=bar.querySelector('[data-pdn="mask"]');
       const before=calls;
-      for (const value of ['invalid-mask','[]','null','0.05','[[1,0]]','[[2,0.1],[1,0.2]]','[[1,1e999]]']) {
+      for (const value of [
+        'invalid-mask', '[]', 'null', '0.05', '[[1,0]]', '[[2,0.1],[1,0.2]]', '[[1,1e999]]',
+      ]) {
         mask.value=value;
         await b.onclick();
         assert.equal(calls,before);

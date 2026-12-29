@@ -506,13 +506,19 @@ def test_gnd_unified_scan_button_and_export_label() -> None:
     $('gndFieldCanvas').classList = $('gndTrialBar').classList = {toggle() {}};
     let clickRun, clickReset;
     $('btnGndRunScan').addEventListener = (event, fn) => { if (event === 'click') clickRun = fn; };
-    $('btnGndResetPorts').addEventListener = (event, fn) => { if (event === 'click') clickReset = fn; };
+    $('btnGndResetPorts').addEventListener = (event, fn) => {
+      if (event === 'click') clickReset = fn;
+    };
     GndWorkbench.bind();
     const trace = [];
     global.bridgeRequest = async (path, method, payload) => {
       if (path.endsWith('identify')) {
         trace.push('identify');
-        return {primary_gnd_net:'GND', aggressors:[{port_id:'a1', enabled:true, label:'U1'}], victims:[]};
+        return {
+          primary_gnd_net: 'GND',
+          aggressors: [{port_id: 'a1', enabled: true, label: 'U1'}],
+          victims: [],
+        };
       }
       trace.push('scan:' + Boolean(payload.force_refresh));
       return {ok:true, status:'done', layer_names:['GND'], frequencies_hz:[0], curves:{},

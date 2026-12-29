@@ -754,7 +754,7 @@ def build_shared_thermal_materials(
     ambient_temp_c: float = 25.0,
     char_length_override_m: float | None = None,
 ):
-    """Construct `ThermalMaterialProps` via `thermal_25d.build_thermal_material_props` (or fallback)."""
+    """Construct `ThermalMaterialProps` via `thermal_25d.build_thermal_material_props`."""
     import eprjphys.solvers.thermal_25d as th25d
 
     mode = str(getattr(env, "convection", "horizontal") or "horizontal").strip().lower()

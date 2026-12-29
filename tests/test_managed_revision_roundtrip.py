@@ -615,7 +615,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       window.startTest = async ({url, a, b}) => {
         const report = window.report = {errors:[], writes:0, saves:0};
         let live = 'A';
-        window.editorContext = {hasOpenPcb:true, documentUuid:'d', projectUuid:'p', boardName:'test'};
+        window.editorContext = {
+          hasOpenPcb: true, documentUuid: 'd', projectUuid: 'p', boardName: 'test',
+        };
         window.eda = {
           sys_FileManager: {
             getDocumentSource: async () => live,

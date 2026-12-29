@@ -8,14 +8,14 @@ Provides:
 - `run_telemetry_summary` / `run_telemetry_privacy`
 """
 
-import time
-from copy import deepcopy
-from functools import lru_cache
 import contextlib
 import importlib
 import importlib.util
 import inspect
+import time
 from collections.abc import Mapping
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 

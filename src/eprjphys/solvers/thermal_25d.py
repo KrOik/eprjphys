@@ -137,19 +137,19 @@ class ThermalMaterialProps:
     def __post_init__(self):
         if self.airflow_side not in {"both", "top", "bottom"}:
             raise ValueError(
-                f"Unsupported airflow_side {self.airflow_side!r}; expected 'both', 'top', or 'bottom'."
+                f"Unsupported airflow_side {self.airflow_side!r}; "
+                "expected 'both', 'top', or 'bottom'."
             )
         for attr in ("forced_h_conv_top_override_w_per_m2k", "forced_h_conv_bottom_override_w_per_m2k"):
             val = getattr(self, attr)
             if val is not None and (not math.isfinite(val) or val <= 0.0):
                 raise ValueError(f"{attr} must be a positive finite number.")
-        if self.airflow_m_per_s is not None:
-            if (
-                not math.isfinite(self.airflow_m_per_s)
-                or self.airflow_m_per_s < 0
-                or self.use_temp_dependent_convection
-            ):
-                raise ValueError("Use either nonnegative forced air or natural convection")
+        if self.airflow_m_per_s is not None and (
+            not math.isfinite(self.airflow_m_per_s)
+            or self.airflow_m_per_s < 0
+            or self.use_temp_dependent_convection
+        ):
+            raise ValueError("Use either nonnegative forced air or natural convection")
 
         for side, still in (("top", 10.), ("bottom", 8.)):
             attr = f"h_conv_{side}_w_per_m2k"
@@ -179,7 +179,7 @@ class ThermalMaterialProps:
         if not sig or self._coated_signature == sig:
             return self
         resistance = [self.coating_top_m2k_per_w, self.coating_bottom_m2k_per_w]
-        for idx, kind, thick, cov, k in sig:
+        for idx, _kind, thick, cov, k in sig:
             side = int(idx > copper[0].index)
             resistance[side] += thick * cov / k
         return replace(
@@ -380,7 +380,7 @@ class ThermalViaSpec:
 
 @dataclass(frozen=True, slots=True)
 class BoardHeatSinkSpec:
-    """External connector, pin-header, or mounting-hole Robin thermal conductance to ambient/host."""
+    """External connector, pin-header, or mounting-hole Robin thermal conductance to ambient."""
 
     name: str
     region: Any
@@ -1026,13 +1026,11 @@ def _is_mechanical_only_pad(pad: Any) -> bool:
         return True
     pin_str = str(getattr(pad, "pin", "") or "").strip()
     net_str = str(getattr(pad, "net", "") or "").strip()
-    if pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str:
-        return True
-    return False
+    return bool(pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str)
 
 
 def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
-    """Preserve all physical solder contacts (EPAD/Tab + peripheral leads), excluding mechanical-only pads.
+    """Preserve physical solder contacts (EPAD/Tab + leads), excluding mechanical-only pads.
 
     Preserves disconnected lands and cutouts, counting overlapping copper only once.
     When an EPAD/Tab is present, peripheral electrical solder pads are retained rather than
@@ -1678,7 +1676,7 @@ def _region_overlap_weights(
     dy_mm: float,
     board_area_fraction: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Normalized 2D cell-overlap weights (`sum == 1.0`) eliminating `2*dx` cliffs and point singularities."""
+    """Normalized 2D cell-overlap weights (`sum == 1.0`) without `2*dx` cliffs."""
     if (
         isinstance(region, tuple)
         and len(region) == 4
@@ -2402,12 +2400,16 @@ class CachedThermalModel:
                 raise ValueError(f"edge_perimeter_m shape {edge_perim.shape} != {(ny, nx)}.")
 
         char_len_override: float | None = None
-        if a_board is not None and edge_perim is not None and mats.convection_char_length_m is None:
-            if mats.convection_orientation != "vertical":
-                perim_tot = float(edge_perim.sum())
-                area_tot = float(a_board.sum()) * cell_area_m2
-                if perim_tot > 1.0e-6 and area_tot > 1.0e-8:
-                    char_len_override = max(area_tot / perim_tot, 1.0e-4)
+        if (
+            a_board is not None
+            and edge_perim is not None
+            and mats.convection_char_length_m is None
+            and mats.convection_orientation != "vertical"
+        ):
+            perim_tot = float(edge_perim.sum())
+            area_tot = float(a_board.sum()) * cell_area_m2
+            if perim_tot > 1.0e-6 and area_tot > 1.0e-8:
+                char_len_override = max(area_tot / perim_tot, 1.0e-4)
 
         if a_board is not None:
             # No dielectric bridge across a slot or outside the outline.
@@ -3781,7 +3783,7 @@ class CachedThermalModel:
         top_n_hotspots: int | None = None,
         record_snapshots: bool = False,
     ) -> TransientThermal25DResult:
-        """Backward-Euler transient / pulsed 2.5D thermal FVM: (C/dt + G(T)) dT^{n+1} = (C/dt) dT^n + P(t^{n+1})."""
+        """Backward-Euler transient 2.5D thermal FVM: (C/dt + G) dT^{n+1} = (C/dt) dT^n + P."""
         if time_points_s is not None:
             raw_t = np.asarray(time_points_s, dtype=np.float64).ravel()
             if raw_t.size == 0 or not np.all(np.isfinite(raw_t)):
@@ -4514,7 +4516,7 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
         return []
     top_name = cu_layers[0].name
     bot_name = cu_layers[-1].name
-    layer_set = {l.name for l in cu_layers}
+    layer_set = {layer.name for layer in cu_layers}
 
     out: list[ThermalViaSpec] = []
     tol = 0.05
@@ -4583,11 +4585,11 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
 
 
 def extract_board_end_heat_sinks(board: BoardGeometry) -> list[BoardHeatSinkSpec]:
-    """Extract Robin thermal conductances to ambient/host for external connectors, headers, and mounts."""
+    """Extract Robin thermal conductances to ambient/host for external connectors and mounts."""
     cu_layers = board.copper_layers()
     if not cu_layers:
         return []
-    layer_set = {l.name for l in cu_layers}
+    layer_set = {layer.name for layer in cu_layers}
     multilayer_tokens = frozenset({"multi-layer", "multilayer", "multi", "all", "through", "tht"})
     comp_map = {c.refdes: c for c in board.components if c.refdes}
     pads_by_ref: dict[str, list[Any]] = {}
@@ -5561,7 +5563,8 @@ def solve_coupled_electro_thermal_from_board(
                     if np.any(major)
                     else 0.0
                 )
-                # Use the actual minimum solved effective surface film coefficient (never static defaults).
+                # Use the actual minimum solved effective surface film coefficient
+                # (never static defaults).
                 active_h_min = last_h_min
                 if active_h_min is None:
                     active_h_min = min(
@@ -5583,7 +5586,8 @@ def solve_coupled_electro_thermal_from_board(
                     + 1.0 / (h_min * eff_cell_area_m2)
                 )
                 if eta * last_th.peak_temp_rise_c + minor_q * r_1d_max <= 0.25 * tol_c:
-                    # Refresh power_map_w, total_power_w, and heat_balance_error_w so th_res is never stale.
+                    # Refresh power_map_w, total_power_w, and heat_balance_error_w
+                    # so th_res is never stale.
                     new_pmap = last_th.power_map_w + (combined_joule_map_w - last_joule_map_w)
                     new_tot_p = last_th.total_power_w + (combined_joule_w - last_joule_w)
                     new_err = abs(

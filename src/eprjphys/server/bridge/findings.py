@@ -465,7 +465,7 @@ def _filter_low_speed_crossings(
 
 
 class _LayerTraceLookup:
-    """Vectorized per-layer trace bbox + segment projection lookup for fast O(1)/O(k) hotspot keys."""
+    """Vectorized per-layer trace bbox + segment projection lookup for fast hotspot keys."""
 
     __slots__ = ("_by_layer",)
 
@@ -978,7 +978,9 @@ def _build_findings_list(
                     "rule": "器件结温超限",
                     "rule_code": "PHY_DEVICE_TJ",
                     "refdes": ref,
-                    "headline": f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C",
+                    "headline": (
+                        f"器件 {ref} 预测{temp_label} {t_meas:.1f} °C 超过上限 {t_lim:g} °C"
+                    ),
                     "measured": round(t_meas, 2),
                     "limit": round(t_lim, 2),
                     "unit": "°C",
@@ -989,9 +991,18 @@ def _build_findings_list(
                     "limit_text": f"器件允许工作{temp_label} ≤ {t_lim:g} °C",
                     "why": "半导体结温超过额定工作上限会加速老化、引发热关断甚至导致永久失效。",
                     "fix_steps": [
-                        f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，将热量导通至内层/底层完整地平面",
-                        f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm 附近散热铺铜或加装顶部散热片",
-                        f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，必要时降低压差或分担负载电流",
+                        (
+                            f"在 {ref} 散热焊盘或周边铜皮补充散热过孔阵列，"
+                            "将热量导通至内层/底层完整地平面"
+                        ),
+                        (
+                            f"扩大 {dlayer_cn} ({dx_x:.1f}, {dx_y:.1f}) mm "
+                            "附近散热铺铜或加装顶部散热片"
+                        ),
+                        (
+                            f"核对 {ref} 功耗（{p_w:.3f} W）与封装热阻参数，"
+                            "必要时降低压差或分担负载电流"
+                        ),
                     ],
                     "severity_level": "error",
                     "title": f"器件 {ref} {temp_label}超限（{t_meas:.1f}°C > {t_lim:g}°C）",

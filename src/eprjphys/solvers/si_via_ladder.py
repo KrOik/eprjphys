@@ -38,8 +38,9 @@ class ViaSpec:
     entry_stub_return_radius_mm: float | None = None
     stub_tip_er: float = 1.0
     entry_stub_tip_er: float = 1.0
-    # Per-copper-level local reference plane flags along the active signal span (len == len(spans_mm) + 1).
-    # None preserves synthetic/standalone ViaSpec behavior where every level is treated as a plane crossing.
+    # Per-copper-level local reference plane flags along the active signal span
+    # (len == len(spans_mm) + 1). None preserves synthetic/standalone ViaSpec
+    # behavior where every level is treated as a plane crossing.
     plane_crossings: tuple[bool, ...] | None = None
 
     def __post_init__(self):

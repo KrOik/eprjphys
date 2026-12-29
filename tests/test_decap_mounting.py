@@ -35,6 +35,7 @@ from eprjphys.solvers.pdn_ic_target import evaluate_pdn_targets
 
 def test_dense_fanout_clips_before_traversing_landing_connections():
     import shapely
+
     from eprjphys.solvers.decap_mounting import MountingIndex
 
     # The arms are connected outside the window. Only the near arm reaches

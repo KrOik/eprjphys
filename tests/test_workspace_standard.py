@@ -62,12 +62,20 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         } finally { window.requestFixture=original; state.vcs.ciTplOpen=false; }
       };
       window.requestFixture=async path=>path.endsWith('/diff')
-        ? {summary:{total_changes:1},ecn_items:[{id:'ecn1',action:'modified',type:'component',label:'U1',refdes:'U1'}]}
+        ? {
+            summary: {total_changes: 1},
+            ecn_items: [{
+              id: 'ecn1', action: 'modified', type: 'component', label: 'U1', refdes: 'U1',
+            }],
+          }
         : {ok:true};
       AppStore.refresh();
     };
     const body = html
-      .replace('function createTransportModule() {', '$& bridgeRequest=(...args)=>window.requestFixture(...args);')
+      .replace(
+        'function createTransportModule() {',
+        '$& bridgeRequest=(...args)=>window.requestFixture(...args);',
+      )
       .replace('function createWorkspaceModule() {', '$& vcsRefreshAll=async()=>{};')
       .replace('EngineController.init();','('+setup.toString()+')();');
     await page.route('**/*',r=>r.request().resourceType()==='document'
