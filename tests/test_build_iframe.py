@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -210,6 +212,64 @@ def test_development_iframe_derives_version_from_manifest() -> None:
     version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
     assert "__EPRJPHYS_VERSION__" not in page
     assert f"const EXTENSION_BASE_VERSION = '{version}'" in page
+
+
+def test_build_eext_check_only_is_read_only_on_stale_artifacts(tmp_path: Path) -> None:
+    fixture_ext = tmp_path / "jlc-extension"
+    shutil.copytree(
+        EXT_DIR,
+        fixture_ext,
+        ignore=shutil.ignore_patterns("node_modules", "__pycache__"),
+    )
+    shutil.copytree(
+        REPO_ROOT / "src" / "eprjphys" / "report",
+        tmp_path / "src" / "eprjphys" / "report",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (tmp_path / "src" / "eprjphys" / "vcs").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
+        tmp_path / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
+    )
+
+    dist_js = fixture_ext / "dist" / "index.js"
+    iframe_html = fixture_ext / "iframe" / "index.html"
+    orig_dist = dist_js.read_bytes()
+    orig_iframe = iframe_html.read_bytes()
+
+    # Mutate both an iframe partial and host source so both generated outputs are stale.
+    shell_css = fixture_ext / "iframe" / "src" / "css" / "shell.css"
+    shell_css.write_text(
+        shell_css.read_text(encoding="utf-8") + "\n/* stale-check-fixture */\n",
+        encoding="utf-8",
+    )
+    host_src = fixture_ext / "src" / "index.js"
+    host_src.write_text(
+        host_src.read_text(encoding="utf-8") + "\n// stale-check-fixture\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        [sys.executable, str(fixture_ext / "build_eext.py"), "--check-only", "--precheck"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "stale" in proc.stderr.lower()
+    assert dist_js.read_bytes() == orig_dist
+    assert iframe_html.read_bytes() == orig_iframe
+
+    # Normal prepare_extension(..., rebuild=True) still refreshes stale bundles.
+    spec = importlib.util.spec_from_file_location(
+        "_fixture_build_eext", fixture_ext / "build_eext.py"
+    )
+    assert spec is not None and spec.loader is not None
+    be = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(be)
+    assert be.prepare_extension(fixture_ext, rebuild=True) > 0
+    assert dist_js.read_bytes() != orig_dist
+    assert iframe_html.read_bytes() != orig_iframe
 
 
 def test_embedded_metric_catalog_matches_python_and_rejects_stale_bundle(tmp_path: Path) -> None:
