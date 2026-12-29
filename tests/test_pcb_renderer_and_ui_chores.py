@@ -639,16 +639,17 @@ assert.equal(show('stream',140,0,0),0);
 
 // Measure the actual painted paths, including the warm frame and subsequent motion.
 const count = show('stream',140);
-let heads, length, last;
+let heads, length, last, arrowSegs;
 const ctx = {
   clearRect(){}, save(){}, restore(){}, stroke(){},
-  beginPath(){ last=null; length=0; },
+  beginPath(){ last=null; length=0; arrowSegs=0; },
   moveTo(x,y) {
-    if (!last) { heads.push([x,y]); last=[x,y]; }
-    else { assert(length <= 40.001); last=null; } // Start of the arrowhead.
+    if (!last && !arrowSegs) { heads.push([x,y]); last=[x,y]; length=0; }
+    else { assert(length <= 40.001); last=null; arrowSegs=1; } // Start of the arrowhead.
   },
   lineTo(x,y) {
     if (last) { length += Math.hypot(x-last[0],y-last[1]); last=[x,y]; }
+    else if (arrowSegs > 0 && ++arrowSegs >= 3) { arrowSegs=0; length=0; }
   },
 };
 for (let frame=0; frame<120; frame++) {
@@ -972,6 +973,341 @@ console.log(JSON.stringify({ ok: true, qOverview, qInter, qMed, qDetail }));
     )
     assert proc.returncode == 0, (
         f"Adaptive PPI/LOD unit check failed:\n{proc.stderr}\n{proc.stdout}"
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["ok"] is True
+
+
+def test_pcb_copper_mask_scalar_cache_and_invalidation() -> None:
+    """Verify zero JSON.stringify on copper mask lookups, scalar invalidation, LRU reuse,
+    and single-sample reuse in GndField.Flow and samplePcbViewport."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available on PATH")
+    assert PCB_ENGINE_JS.exists(), f"Missing {PCB_ENGINE_JS}"
+
+    test_script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const mod = require(process.argv[1]);
+const PcbCanvasEngine = typeof mod === 'function' ? mod : globalThis.PcbCanvasEngine;
+const gndFieldSrc = fs.readFileSync(process.argv[2], 'utf8');
+const viewportSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+let getImageDataCalls = 0;
+function makeMockCanvas() {
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    imageSmoothingEnabled: true,
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    roundRect() {},
+    ellipse() {},
+    arc() {},
+    clip() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    setTransform() {},
+    clearRect() {},
+    fillRect() {},
+    fill() {},
+    stroke() {},
+    drawImage() {},
+    getImageData(x, y, w, h) {
+      getImageDataCalls += 1;
+      const data = new Uint8ClampedArray(w * h * 4);
+      // Mark left half as copper (alpha=255), right half empty (alpha=0)
+      for (let py = 0; py < h; py += 1) {
+        for (let px = 0; px < Math.floor(w / 2); px += 1) {
+          data[((py * w + px) << 2) + 3] = 255;
+        }
+      }
+      return { data, width: w, height: h };
+    },
+  };
+  return {
+    width: 0,
+    height: 0,
+    getContext() { return ctx; },
+  };
+}
+
+globalThis.document = {
+  createElement(tag) {
+    assert.equal(tag, 'canvas');
+    return makeMockCanvas();
+  },
+};
+
+const origStringify = JSON.stringify;
+let stringifyCalls = 0;
+JSON.stringify = function (...args) {
+  stringifyCalls += 1;
+  return origStringify.apply(this, args);
+};
+
+try {
+  const sceneA = {
+    bbox_mm: [0, 0, 100, 80],
+    layers: [{ name: 'TopLayer' }, { name: 'BottomLayer' }],
+    outline: { exterior: [[0, 0], [100, 0], [100, 80], [0, 80]], cutouts: [] },
+    pours: [{
+      layer: 'TopLayer', net: 'GND', ext: [[2, 2], [98, 2], [98, 78], [2, 78]], holes: [],
+    }],
+    traces: [],
+    pads: [],
+    vias: [],
+    components: [],
+  };
+  const sceneB = { ...sceneA, pours: [...sceneA.pours] };
+
+  const engine = new PcbCanvasEngine({ width: 640, height: 400 });
+  engine.viewport.dpr = 1;
+  engine.setScene(sceneA, { fit: false });
+  engine.fitToBoard(640, 400, 20);
+
+  let paintCalls = 0;
+  const origPaint = engine._paintCopperMask.bind(engine);
+  engine._paintCopperMask = function (ctx) {
+    paintCalls += 1;
+    return origPaint(ctx);
+  };
+
+  // Initial miss + hot hits: zero JSON.stringify calls
+  stringifyCalls = 0;
+  const mask1 = engine.getCopperMask();
+  assert(mask1, 'Expected mask canvas');
+  assert.equal(paintCalls, 1);
+  assert.equal(stringifyCalls, 0, 'getCopperMask miss must not call JSON.stringify');
+
+  const sample1 = engine.copperMaskSample();
+  assert(sample1, 'Expected mask sample');
+  assert.equal(getImageDataCalls, 1);
+  assert.equal(engine.isCopperAt(100, 200), true);
+  assert.equal(engine.isCopperAt(500, 200), false);
+
+  for (let i = 0; i < 200; i += 1) {
+    assert.equal(engine.getCopperMask(), mask1);
+    assert.equal(engine.copperMaskSample(), sample1);
+    assert.equal(engine.isCopperAt(100, 200), true);
+  }
+  assert.equal(paintCalls, 1, 'Hot hits must not repaint copper mask');
+  assert.equal(getImageDataCalls, 1, 'Hot hits must not re-read pixels');
+  assert.equal(stringifyCalls, 0, 'Hot hits must perform zero JSON.stringify calls');
+
+  // Verify invalidation on each scalar field
+  const expectInvalidates = (label, mutate) => {
+    const before = paintCalls;
+    mutate();
+    engine.getCopperMask();
+    assert.equal(paintCalls, before + 1, `Expected cache invalidation when ${label} changes`);
+    // Subsequent call must hit cache without repainting
+    engine.getCopperMask();
+    assert.equal(paintCalls, before + 1, `Expected cache hit after ${label} settles`);
+  };
+
+  expectInvalidates('cam.scale', () => { engine.cam.scale += 0.5; });
+  expectInvalidates('cam.offsetX', () => { engine.cam.offsetX += 10; });
+  expectInvalidates('cam.offsetY', () => { engine.cam.offsetY -= 5; });
+  expectInvalidates('viewport.width', () => { engine.viewport.width = 600; });
+  expectInvalidates('viewport.height', () => { engine.viewport.height = 380; });
+  expectInvalidates('viewport.dpr', () => { engine.viewport.dpr = 2; });
+  expectInvalidates('activeLayer', () => { engine.setActiveLayer('BottomLayer'); });
+  expectInvalidates('overlay.net', () => { engine.overlay.net = 'GND'; });
+  expectInvalidates('clearance', () => { engine.overlay.hm = { antipad_mm: 0.25 }; });
+  expectInvalidates('lodTier', () => { engine._activeLod.tier = 'detail'; });
+
+  // Edge case: NaN clearance must invalidate once and not thrash on subsequent hits
+  expectInvalidates('NaN clearance', () => { engine.overlay.hm = { antipad_mm: NaN }; });
+  // Edge case: null/undefined/'' net normalization must not thrash
+  expectInvalidates('cleared net', () => { engine.overlay.net = ''; });
+  const paintsBeforeUndefinedNet = paintCalls;
+  engine.overlay.net = undefined;
+  engine.getCopperMask();
+  assert.equal(
+    paintCalls,
+    paintsBeforeUndefinedNet,
+    'undefined net should normalize to empty string',
+  );
+
+  // Edge case: setScene must always invalidate even with identical camera/viewport
+  expectInvalidates('setScene', () => { engine.setScene(sceneB, { fit: false }); });
+
+  // LRU reuse via _maskSampleCache when switching back to a previously sampled view
+  engine.overlay.hm = { antipad_mm: 0.1 };
+  engine.overlay.net = '';
+  engine.setActiveLayer('TopLayer');
+  const readbacksBeforeLru = getImageDataCalls;
+  const topSample = engine.copperMaskSample();
+  assert.equal(getImageDataCalls, readbacksBeforeLru + 1);
+  engine.setActiveLayer('BottomLayer');
+  const botSample = engine.copperMaskSample();
+  assert.equal(getImageDataCalls, readbacksBeforeLru + 2);
+  assert.notEqual(topSample, botSample);
+  engine.setActiveLayer('TopLayer');
+  const topSampleAgain = engine.copperMaskSample();
+  assert.equal(
+    topSampleAgain,
+    topSample,
+    'Expected _maskSampleCache LRU hit when returning to TopLayer',
+  );
+  assert.equal(
+    getImageDataCalls,
+    readbacksBeforeLru + 2,
+    'LRU hit must not call getImageData again',
+  );
+  assert.equal(
+    stringifyCalls,
+    0,
+    'Zero JSON.stringify calls across all invalidation and LRU paths',
+  );
+
+  // Verify GndField.Flow reuses one copperMaskSample per frame in stream mode
+  const { Flow } = new Function(gndFieldSrc + ';return GndField;')();
+  const flow = new Flow();
+  let flowSampleCalls = 0;
+  let flowIsCopperCalls = 0;
+  const sampleBuf = new Uint8ClampedArray(64 * 40 * 4);
+  for (let i = 0; i < 64 * 40; i += 1) sampleBuf[(i << 2) + 3] = 255;
+  const mockFlowEngine = {
+    viewport: { width: 640, height: 400, dpr: 1 },
+    cam: { scale: 10 },
+    worldToScreen: () => [0, 400],
+    getCopperMask: () => ({ width: 640, height: 400 }),
+    copperMaskSample() {
+      flowSampleCalls += 1;
+      return { data: sampleBuf, width: 64, height: 40 };
+    },
+    isCopperAt() {
+      flowIsCopperCalls += 1;
+      return true;
+    },
+  };
+  const n = 32;
+  const cells = Array.from({ length: n * n }, (_, i) => i);
+  const field = {
+    hm: { origin_mm: [0, 0], dx_mm: 2, dy_mm: 2, nx: n, ny: n, cells: { Top: cells } },
+    cells,
+    values: new Float32Array(n * n).fill(1),
+    jMax: 1,
+    vias: [],
+    components: [1, 0, 0, 0].map((v) => new Float32Array(n * n).fill(v)),
+  };
+  flow.setField(mockFlowEngine, field, false, 'stream');
+  assert(flow.points.length > 20, 'Expected stream particles to be seeded');
+  assert.equal(
+    flowSampleCalls,
+    1,
+    'setField should fetch copperMaskSample once for all seed points',
+  );
+  assert.equal(
+    flowIsCopperCalls,
+    0,
+    'setField should not call isCopperAt when copperMaskSample is available',
+  );
+
+  const noopCtx = {
+    clearRect() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() {}, drawImage() {},
+  };
+  flowSampleCalls = 0;
+  flow.draw(noopCtx, 1 / 60);
+  flow.draw(noopCtx, 1 / 60);
+  assert.equal(flowSampleCalls, 2, 'draw() should fetch copperMaskSample once per frame');
+  assert.equal(flowIsCopperCalls, 0, 'draw() must not call isCopperAt per particle substep');
+
+  // Verify samplePcbViewport calls copperMaskSample once without duplicate getCopperMask/isCopperAt
+  const { samplePcbViewport } = new Function(
+    'PcbCanvasEngine', 'Bus', 'state', 'hasEda', 'eda', 'bridgeRequest', 'MIL_PER_MM',
+    viewportSrc + ';return { samplePcbViewport };',
+  )(PcbCanvasEngine, { on() {}, emit() {} }, {}, () => false, {}, () => {}, 39.3701);
+
+  let vpMaskCalls = 0;
+  let vpSampleCalls = 0;
+  let vpIsCopperCalls = 0;
+  const vpSampleData = new Uint8ClampedArray(10 * 10 * 4);
+  for (let i = 0; i < 50; i += 1) vpSampleData[(i << 2) + 3] = 255; // top half copper
+  const vpEngine = {
+    viewport: { width: 100, height: 100, dpr: 1 },
+    screenToWorld: (x, y) => [x / 10, y / 10],
+    hitTestFeature: () => null,
+    getCopperMask() { vpMaskCalls += 1; return { width: 100, height: 100 }; },
+    copperMaskSample() {
+      vpSampleCalls += 1;
+      return { data: vpSampleData, width: 10, height: 10 };
+    },
+    isCopperAt() { vpIsCopperCalls += 1; return true; },
+  };
+  const pr = {
+    engine: vpEngine,
+    canvas: { getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    hm: { origin_mm: [0, 0], dx_mm: 1, dy_mm: 1, nx: 10, ny: 10 },
+    fieldArr: new Float32Array(100).fill(42),
+    unit: 'mV',
+  };
+  const hitRes = samplePcbViewport(pr, { clientX: 25, clientY: 25 }, { hitTest: false });
+  assert.equal(hitRes.val, 42);
+  const missRes = samplePcbViewport(pr, { clientX: 25, clientY: 75 }, { hitTest: false });
+  assert.equal(missRes.val, null);
+  assert.equal(vpSampleCalls, 2, 'Expected exactly one copperMaskSample call per pointer event');
+  assert.equal(vpMaskCalls, 0, 'samplePcbViewport must not call getCopperMask separately');
+  assert.equal(vpIsCopperCalls, 0, 'samplePcbViewport must not call isCopperAt separately');
+
+  // Fallback path for mock engines implementing only getCopperMask + copperPixels
+  const legacyPixels = new Uint8ClampedArray(100 * 100 * 4);
+  legacyPixels[4 * (25 * 100 + 25) + 3] = 255;
+  const legacyPr = {
+    ...pr,
+    engine: {
+      viewport: { width: 100, height: 100, dpr: 1 },
+      screenToWorld: (x, y) => [x / 10, y / 10],
+      hitTestFeature: () => null,
+      getCopperMask: () => ({ width: 100, height: 100 }),
+      copperPixels: () => legacyPixels,
+    },
+  };
+  assert.equal(
+    samplePcbViewport(legacyPr, { clientX: 25, clientY: 25 }, { hitTest: false }).val,
+    42,
+  );
+  assert.equal(
+    samplePcbViewport(legacyPr, { clientX: 25, clientY: 75 }, { hitTest: false }).val,
+    null,
+  );
+} finally {
+  JSON.stringify = origStringify;
+  delete globalThis.document;
+}
+
+console.log(JSON.stringify({ ok: true }));
+"""
+    proc = subprocess.run(
+        [
+            node_bin,
+            "-e",
+            test_script,
+            str(PCB_ENGINE_JS),
+            str(PCB_ENGINE_JS.with_name("gnd_field.js")),
+            str(PCB_ENGINE_JS.with_name("pcb_viewport.js")),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Copper mask scalar cache unit check failed:\n{proc.stderr}\n{proc.stdout}"
     )
     result = json.loads(proc.stdout.strip().splitlines()[-1])
     assert result["ok"] is True
