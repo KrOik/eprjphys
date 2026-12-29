@@ -17,7 +17,8 @@ from scipy.sparse import block_diag, csr_matrix, diags, vstack
 from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.dc_contacts import ContactSheet, Projection
 from eprjphys.solvers.dc_types import ContactCalibration, TerminalSpec
-from eprjphys.solvers.mesh_25d import NodeSet, _terminal_geometry
+from eprjphys.solvers.mesh_25d import NodeSet
+from eprjphys.solvers.mesh_geometry import terminal_geometry
 from eprjphys.solvers.roi_mesh import CopperGrid, TraceMesh, Window
 
 if TYPE_CHECKING:
@@ -98,7 +99,7 @@ def _electrodes(model: CachedDCIRModel, grid: CopperGrid) -> list[Electrode]:
         for term in terms:
             layer = model.layer_names.index(term.layer)
             parents, weights = model.terminal_nodes(term, layer)
-            geom = None if isinstance(term.region, NodeSet) else _terminal_geometry(term.region)
+            geom = None if isinstance(term.region, NodeSet) else terminal_geometry(term.region)
             ids, coeff = [], []
             for parent, share in zip(parents, weights, strict=True):
                 if parent not in descendants:
@@ -265,7 +266,7 @@ class Network:
                 self.fallback.append(reps[0])
             return
         geometry = (
-            None if isinstance(port.term.region, NodeSet) else _terminal_geometry(port.term.region)
+            None if isinstance(port.term.region, NodeSet) else terminal_geometry(port.term.region)
         )
         projection = None
         if geometry is not None and not geometry.is_empty:

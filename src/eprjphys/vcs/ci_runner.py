@@ -353,6 +353,7 @@ def _seed_context_from_base(
 def run_ci_pipeline(
     board_path: str | Path,
     *,
+    pcb_index: int | None = None,
     manifest_path: str | Path | None = None,
     manifest: ProjectManifest | None = None,
     target: str = "pr-fast",
@@ -402,6 +403,7 @@ def run_ci_pipeline(
         base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
         return _run_ci_pipeline(
             board,
+            pcb_index=pcb_index,
             base_board=base,
             manifest_path=manifest_path,
             manifest=manifest,
@@ -433,6 +435,7 @@ def run_ci_pipeline(
 def _run_ci_pipeline(
     board_path: str | Path,
     *,
+    pcb_index: int | None = None,
     manifest_path: str | Path | None = None,
     manifest: ProjectManifest | None = None,
     target: str = "pr-fast",
@@ -562,6 +565,7 @@ def _run_ci_pipeline(
             intent_override=intent,
             intent_override_path=intent_path,
             inspected_board=_inspected_board,
+            pcb_index=pcb_index,
         )
 
         base_stage_by_name: dict[str, dict[str, Any]] = {}
@@ -671,6 +675,8 @@ def _run_ci_pipeline(
             "target_label": format_target_label_zh(target),
             "project": ctx.manifest.project.name,
             "board": board_p.name,
+            **({"board_name": ctx.board.name} if ctx.board is not None else {}),
+            **({"pcb_index": pcb_index} if pcb_index is not None else {}),
             "source_sha256": source_sha256,
             "source_integrity_verified": source_verified,
             "stages": merged_records,

@@ -197,7 +197,15 @@
       }
       return false;
     }
-    if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) return true;
+    if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) {
+      state.lastVerifiedCanvasExport = {
+        boardToken: state.boardToken,
+        canvasSignature: state.canvasSignature,
+        canvasRevision: state.canvasRevision,
+        boardReadVersion: state.boardReadVersion,
+      };
+      return true;
+    }
     if (state.lastBoardSyncError) {
       vcsShowErrorBanner(state.lastBoardSyncError, '同步当前 PCB 失败', { recovery: 'board-sync' });
     } else {
@@ -1397,6 +1405,13 @@
     const initialTarget = state.vcs.ciTarget;
     if (!await ensureFreshBoardSyncedForVcs() || attempt !== ciStartSeq ||
         state.vcs.ciTarget !== initialTarget || state.vcs.ciBusy) return null;
+    const verifiedSync = state.lastVerifiedCanvasExport &&
+      state.lastVerifiedCanvasExport.boardToken === state.boardToken &&
+      state.lastVerifiedCanvasExport.canvasSignature === state.canvasSignature &&
+      state.lastVerifiedCanvasExport.canvasRevision === state.canvasRevision &&
+      state.lastVerifiedCanvasExport.boardReadVersion === state.boardReadVersion
+      ? { ...state.lastVerifiedCanvasExport }
+      : null;
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
       showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
@@ -1531,8 +1546,14 @@
         body.commit_id = state.vcs.headCommit.commit_id;
       }
       requireCurrent();
+      const preDrcRevision = state.canvasRevision;
       const hostDrc = activeStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
-      if (hasEda()) await verifyCanvasBeforeWrite();
+      const canReuseVerified = Boolean(
+        verifiedSync &&
+        state.canvasRevision === preDrcRevision &&
+        state.canvasRevision === verifiedSync.canvasRevision
+      );
+      if (hasEda()) await verifyCanvasBeforeWrite(canReuseVerified ? { verifiedSync } : undefined);
       if (hostDrc) {
         body.host_drc = hostDrc;
       }

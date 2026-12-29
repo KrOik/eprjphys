@@ -25,36 +25,30 @@
     };
   })();
 
-  const DEFAULT_METRIC_CATALOG = {
-    worst_ir_drop_mv: { key: 'worst_ir_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 3, condition_sensitive: true },
-    max_drop_mv: { key: 'max_drop_mv', label_zh: '最大压降', unit: 'mV', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 3, condition_sensitive: true },
-    peak_j_a_per_mm2: { key: 'peak_j_a_per_mm2', label_zh: '峰值电流密度', unit: 'A/mm²', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 1, condition_sensitive: true },
-    peak_temp_c: { key: 'peak_temp_c', label_zh: '最高温度 Tmax', unit: '°C', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 1, condition_sensitive: true },
-    worst_peak_temp_c: { key: 'worst_peak_temp_c', label_zh: '最高温度 Tmax', unit: '°C', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 1, condition_sensitive: true },
-    peak_temp_rise_c: { key: 'peak_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'net', digits: 2, condition_sensitive: true },
-    worst_temp_rise_c: { key: 'worst_temp_rise_c', label_zh: '最大温升 ΔT', unit: 'K', polarity: 'lower_better', kind: 'delta', scope: 'board', digits: 2, condition_sensitive: true },
-    overloaded_vias_count: { key: 'overloaded_vias_count', label_zh: '过载过孔', unit: '个', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 0, condition_sensitive: true },
-    split_crossings_count: { key: 'split_crossings_count', label_zh: '地平面跨分割', unit: '处', polarity: 'lower_better', kind: 'absolute', scope: 'net', digits: 0, condition_sensitive: true },
-    return_path_crossings: { key: 'return_path_crossings', label_zh: '地平面跨分割', unit: '处', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: true },
-    return_path_delta: { key: 'return_path_delta', label_zh: '回流跨分割变化', unit: '', polarity: 'lower_better', kind: 'delta', scope: 'board', digits: 0, condition_sensitive: true },
-    constraint_violations: { key: 'constraint_violations', label_zh: '约束违例', unit: '项', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    diff_geometry_blocking: { key: 'diff_geometry_blocking', label_zh: '差分几何阻断', unit: '', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    diff_geometry_errors: { key: 'diff_geometry_errors', label_zh: '差分几何错误', unit: '', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    diff_geometry_warnings: { key: 'diff_geometry_warnings', label_zh: '差分几何警告', unit: '', polarity: 'lower_better', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    component_count: { key: 'component_count', label_zh: '元件数', unit: '个', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    components: { key: 'components', label_zh: '元件数', unit: '个', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    net_count: { key: 'net_count', label_zh: '网络数', unit: '个', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    nets: { key: 'nets', label_zh: '网络数', unit: '个', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    copper_layers: { key: 'copper_layers', label_zh: '铜层数', unit: '层', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    total_changes: { key: 'total_changes', label_zh: '总变更数', unit: '项', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-    total_ecn_changes: { key: 'total_ecn_changes', label_zh: 'ECN 变更数', unit: '项', polarity: 'neutral', kind: 'absolute', scope: 'board', digits: 0, condition_sensitive: false },
-  };
-
-  let metricCatalogMap = Object.assign({}, DEFAULT_METRIC_CATALOG);
-  let metricCatalogAliases = {
-    worst_max_drop_mv: 'worst_ir_drop_mv',
+  const LEGACY_METRIC_ALIASES = {
     ir_drop_mv: 'max_drop_mv',
   };
+
+  const DEFAULT_METRIC_CATALOG = (
+    typeof BUILT_IN_METRIC_CATALOG !== 'undefined' &&
+    BUILT_IN_METRIC_CATALOG &&
+    BUILT_IN_METRIC_CATALOG.metrics &&
+    typeof BUILT_IN_METRIC_CATALOG.metrics === 'object'
+  ) ? BUILT_IN_METRIC_CATALOG.metrics : {};
+
+  const DEFAULT_METRIC_ALIASES = Object.assign(
+    {},
+    LEGACY_METRIC_ALIASES,
+    (
+      typeof BUILT_IN_METRIC_CATALOG !== 'undefined' &&
+      BUILT_IN_METRIC_CATALOG &&
+      BUILT_IN_METRIC_CATALOG.aliases &&
+      typeof BUILT_IN_METRIC_CATALOG.aliases === 'object'
+    ) ? BUILT_IN_METRIC_CATALOG.aliases : {}
+  );
+
+  let metricCatalogMap = Object.assign({}, DEFAULT_METRIC_CATALOG);
+  let metricCatalogAliases = Object.assign({}, DEFAULT_METRIC_ALIASES);
 
   function edsBaseName(p) {
     const s = String(p || '').replace(/[\\/]+$/, '');
@@ -189,7 +183,7 @@
         metricCatalogMap = Object.assign({}, DEFAULT_METRIC_CATALOG, payload.metrics);
       }
       if (payload.aliases && typeof payload.aliases === 'object') {
-        metricCatalogAliases = Object.assign({}, metricCatalogAliases, payload.aliases);
+        metricCatalogAliases = Object.assign({}, DEFAULT_METRIC_ALIASES, metricCatalogAliases, payload.aliases);
       }
       Bus.emit('catalog', metricCatalogMap);
       this.refresh();
@@ -202,6 +196,9 @@
     },
     getMetricCatalog() {
       return metricCatalogMap;
+    },
+    getMetricAliases() {
+      return metricCatalogAliases;
     },
     qualityDirection(key, delta) {
       const n = edsNum(delta);

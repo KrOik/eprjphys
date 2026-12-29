@@ -347,3 +347,317 @@ def test_controlled_route_source_selects_one_document_and_never_merges_boards(tm
     second, second_uuid = route_source(archive, 2)
     assert (first_uuid, second_uuid) == ("pcb_int", "pcb_two")
     assert first.traces != second.traces
+
+
+def _make_dual_board_gate_fixture(tmp_path: Path) -> Path:
+    """Create a 2-PCB .eprj3 project where PCB #1 ('First') is compliant and PCB #2 ('Second')
+    violates placement spacing (~50.0 mm vs ~1.0 mm) and net assignment.
+    (EasyEDA .epcb2 coordinates are in mil: 1 unit = 0.0254 mm.)
+    """
+    source = _write_mini_eprj3(tmp_path / "dual_gates.eprj3")
+    base = (source / "PCB" / "board.epcb2").read_text(encoding="utf-8")
+
+    # PCB #1 ("First"): J1 at x=100 (2.54 mm), U1 at x=159 (4.04 mm -> ~1.50 mm apart),
+    # both on +3V3, outline 1200x600 (30.48 x 15.24 mm)
+    first = (
+        base.replace("mcp_cli_int_board", "First")
+        .replace(
+            '"id":"c_u1"}||{"layerId":1,"x":1000,"y":300',
+            '"id":"c_u1"}||{"layerId":1,"x":159,"y":300',
+        )
+        .replace('"endX":1000,"endY":300', '"endX":159,"endY":300')
+    )
+
+    # PCB #2 ("Second"): J1 at x=100 (2.54 mm), U1 at x=2069 (52.55 mm -> ~50.01 mm apart),
+    # U1.1 on GND (breaks +3V3), outline 2500x600 (63.5 x 15.24 mm)
+    second = (
+        base.replace("mcp_cli_int_board", "Second")
+        .replace("pcb_int", "pcb_two")
+        .replace('"path":["R",0,600,1200,600,0,0]', '"path":["R",0,600,2500,600,0,0]')
+        .replace(
+            '"id":"c_u1"}||{"layerId":1,"x":1000,"y":300',
+            '"id":"c_u1"}||{"layerId":1,"x":2069,"y":300',
+        )
+        .replace('"endX":1000,"endY":300', '"endX":2069,"endY":300')
+        .replace(
+            '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+            '{"padNet":"+3V3"}|',
+            '{"type":"PAD_NET","ticket":61,"id":"[\\"PAD_NET\\",\\"c_u1\\",\\"1\\",\\"p1\\"]"}||'
+            '{"padNet":"GND"}|',
+        )
+    )
+
+    (source / "PCB" / "board.epcb2").write_text(first, encoding="utf-8")
+    (source / "PCB" / "second.epcb2").write_text(second, encoding="utf-8")
+
+    # Minimal schematic sheet connecting J1.1 and U1.1 on +3V3 so electrical gate passes
+    # on PCB #1 ("First") and detects pin-net mismatch (E006 / NET_MISMATCH) on PCB #2 ("Second").
+    sym_dir = source / "SYMBOL"
+    sheet_dir = source / "SHEET"
+    sym_dir.mkdir(parents=True, exist_ok=True)
+    sheet_dir.mkdir(parents=True, exist_ok=True)
+    (sym_dir / "pin1.esym2").write_text(
+        "\n".join(
+            [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SYMBOL","uuid":"SYM_1P"}|',
+                '{"type":"PART","ticket":2,"id":"SYM_1P.1"}||{"title":"SYM_1P"}|',
+                '{"type":"PIN","ticket":3,"id":"p1"}||'
+                '{"partId":"SYM_1P.1","x":0,"y":0,"length":5,"rotation":0,"electric":5}|',
+                '{"type":"ATTR","ticket":4,"id":"a1"}||'
+                '{"partId":"SYM_1P.1","parentId":"p1","key":"Pin Number","value":"1"}|',
+                '{"type":"ATTR","ticket":5,"id":"a2"}||'
+                '{"partId":"SYM_1P.1","parentId":"p1","key":"Name","value":"VDD"}|',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sheet_dir / "main.esch2").write_text(
+        "\n".join(
+            [
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"pg1"}|',
+                '{"type":"META","ticket":2,"id":"m1"}||{"title":"Main"}|',
+                '{"type":"COMPONENT","ticket":3,"id":"sc_j1"}||'
+                '{"partId":"SYM_1P.1","x":100,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":4,"id":"sa1"}||'
+                '{"parentId":"sc_j1","key":"Designator","value":"J1"}|',
+                '{"type":"COMPONENT","ticket":5,"id":"sc_u1"}||'
+                '{"partId":"SYM_1P.1","x":200,"y":100,"rotation":0}|',
+                '{"type":"ATTR","ticket":6,"id":"sa2"}||'
+                '{"parentId":"sc_u1","key":"Designator","value":"U1"}|',
+                '{"type":"WIRE","ticket":7,"id":"sw1"}||'
+                '{"dots":[100,100,200,100],"net":"+3V3"}|',
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return source
+
+
+def _write_collision_test_obj(
+    path: Path, boxes: list[tuple[str, float, float, float, float, float, float]]
+) -> Path:
+    """Write a minimal OBJ mesh from axis-aligned boxes (name, x0, y0, z0, x1, y1, z1)."""
+    lines: list[str] = []
+    v_offset = 0
+    for name, x0, y0, z0, x1, y1, z1 in boxes:
+        lines.append(f"o {name}")
+        verts = [
+            (x0, y0, z0),
+            (x1, y0, z0),
+            (x1, y1, z0),
+            (x0, y1, z0),
+            (x0, y0, z1),
+            (x1, y0, z1),
+            (x1, y1, z1),
+            (x0, y1, z1),
+        ]
+        lines.extend(f"v {x:.3f} {y:.3f} {z:.3f}" for x, y, z in verts)
+        faces = [
+            (1, 2, 3, 4),
+            (5, 6, 7, 8),
+            (1, 2, 6, 5),
+            (2, 3, 7, 6),
+            (3, 4, 8, 7),
+            (4, 1, 5, 8),
+        ]
+        lines.extend(
+            f"f {a + v_offset} {b + v_offset} {c + v_offset} {d + v_offset}"
+            for a, b, c, d in faces
+        )
+        v_offset += 8
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_gate_service_propagates_pcb_index_and_preserves_board_ref_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eprjphys.services import gate_service
+
+    project = _make_dual_board_gate_fixture(tmp_path)
+    runtime = McpRuntimeContext()
+    ref_pcb1 = runtime.mint_board_ref(project, pcb_index=1, board_name="First")
+    ref_pcb2 = runtime.mint_board_ref(project, pcb_index=2, board_name="Second")
+
+    # 1) run_gate_assertions: First (~1.0 mm) passes, Second (~50.0 mm) fails 2.0 mm limit
+    review = {"services": [{"from": "J1.1", "to": "U1.1", "max_distance_mm": 2.0}]}
+    res_a1 = gate_service.run_gate_assertions(
+        board_ref=ref_pcb1, placement_review=review, runtime=runtime
+    )
+    res_a2 = gate_service.run_gate_assertions(
+        board_ref=ref_pcb2, placement_review=review, runtime=runtime
+    )
+    assert res_a1["passed"] is True
+    assert res_a2["passed"] is False
+    assert any(f["code"] == "R003" for f in res_a2["findings"])
+    assert runtime.resolve_board_ref(ref_pcb2).payload["board_name"] == "Second"
+    assert runtime.resolve_board_ref(ref_pcb2).payload["pcb_index"] == 2
+
+    # Direct pcb_index=2 without board_ref also evaluates Second
+    res_a2_idx = gate_service.run_gate_assertions(
+        board_path=project, pcb_index=2, placement_review=review
+    )
+    assert res_a2_idx["passed"] is False
+
+    # 2) run_gate_collision: loads Second, passes board.name="Second" to 3D OBJ exporter,
+    #    and preserves ref_pcb2 metadata. OBJ places J1 & U1 at First's coordinates (25.4, 26.4),
+    #    so First maps both components cleanly while Second (U1 at 75.4 mm) reports NO_3D_MODEL.
+    exported_names: list[str | None] = []
+    obj_file = _write_collision_test_obj(
+        tmp_path / "bodies.obj",
+        [
+            ("BOARD", 0.0, 0.0, 0.0, 30.48, 15.24, 1.6),
+            ("J1", 2.24, 7.32, 1.6, 2.84, 7.92, 3.0),
+            ("U1", 3.74, 7.32, 1.6, 4.34, 7.92, 3.0),
+        ],
+    )
+
+    def _fake_export(self, project_path: Path, board_name: str | None, out_file: Path):
+        exported_names.append(board_name)
+        return {"out_path": str(obj_file)}
+
+    monkeypatch.setattr(gate_service.LcedaCliClient, "export_3d_component_obj", _fake_export)
+    res_c1 = gate_service.run_gate_collision(
+        board_ref=ref_pcb1, strict=True, refresh_3d=True, runtime=runtime
+    )
+    res_c2 = gate_service.run_gate_collision(
+        board_ref=ref_pcb2, strict=True, refresh_3d=True, runtime=runtime
+    )
+    assert exported_names == ["First", "Second"]
+    assert res_c1["passed"] is True
+    assert res_c2["passed"] is False
+    assert any(f["code"] == "NO_3D_MODEL" for f in res_c2["findings"])
+    assert runtime.resolve_board_ref(ref_pcb2).payload["board_name"] == "Second"
+
+    # 3) run_gate_electrical: evaluates Second's pad nets (U1.1 is GND on Second, +3V3 on First)
+    res_e1 = gate_service.run_gate_electrical(board_ref=ref_pcb1, runtime=runtime)
+    res_e2 = gate_service.run_gate_electrical(board_ref=ref_pcb2, runtime=runtime)
+    assert res_e1["passed"] is True
+    assert res_e2["passed"] is False
+    assert any(f["code"] in {"E006", "NET_MISMATCH"} for f in res_e2["findings"])
+    assert runtime.resolve_board_ref(ref_pcb2).payload["board_name"] == "Second"
+
+    # 4) run_ci_signoff: forwards pcb_index into run_ci_pipeline and preserves ref_pcb2 board_name
+    manifest_yaml = tmp_path / "eprjphys.yaml"
+    manifest_yaml.write_text(
+        "version: 1\n"
+        "project:\n"
+        "  name: dual_gates\n"
+        f"  board: {project.as_posix()}\n"
+        "constraints:\n"
+        "  placement_review:\n"
+        "    services:\n"
+        "      - from: J1.1\n"
+        "        to: U1.1\n"
+        "        max_distance_mm: 2.0\n"
+        "targets:\n"
+        "  pr-fast:\n"
+        "    stages: [integrity, constraints]\n",
+        encoding="utf-8",
+    )
+    res_s1 = gate_service.run_ci_signoff(
+        board_ref=ref_pcb1, manifest_path=manifest_yaml, target="pr-fast", runtime=runtime
+    )
+    res_s2 = gate_service.run_ci_signoff(
+        board_ref=ref_pcb2, manifest_path=manifest_yaml, target="pr-fast", runtime=runtime
+    )
+    assert res_s1["passed"] is True
+    assert res_s1["exit_code"] == 0
+    assert res_s2["passed"] is False
+    assert res_s2["exit_code"] == 1
+    assert runtime.resolve_board_ref(ref_pcb2).payload["board_name"] == "Second"
+    assert runtime.resolve_board_ref(ref_pcb2).payload["pcb_index"] == 2
+
+
+def test_cli_gates_propagate_pcb_index_and_reject_out_of_bounds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from eprjphys.services import gate_service
+
+    project = _make_dual_board_gate_fixture(tmp_path)
+    design_file = tmp_path / "design.json"
+    design_file.write_text(
+        json.dumps(
+            {
+                "nets": {"+3V3": ["J1.1", "U1.1"]},
+                "pcb": {
+                    "review": {
+                        "services": [{"from": "J1.1", "to": "U1.1", "max_distance_mm": 2.0}]
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    obj_file = _write_collision_test_obj(
+        tmp_path / "bodies.obj",
+        [
+            ("BOARD", 0.0, 0.0, 0.0, 30.48, 15.24, 1.6),
+            ("J1", 2.24, 7.32, 1.6, 2.84, 7.92, 3.0),
+            ("U1", 3.74, 7.32, 1.6, 4.34, 7.92, 3.0),
+        ],
+    )
+
+    # CLI assertions: PCB #1 passes (0), PCB #2 fails (1)
+    assert (
+        main(["ci", "assertions", str(project), "--design", str(design_file), "--pcb-index", "1"])
+        == 0
+    )
+    a1_out = json.loads(capsys.readouterr().out)
+    assert a1_out["ok"] is True
+
+    assert (
+        main(["ci", "assertions", str(project), "--design", str(design_file), "--pcb-index", "2"])
+        == 1
+    )
+    a2_out = json.loads(capsys.readouterr().out)
+    assert a2_out["ok"] is False
+    assert any(f["code"] == "R003" for f in a2_out["findings"])
+
+    # CLI collision: PCB #1 passes (0), PCB #2 fails (1) on NO_3D_MODEL
+    col_cmd = ["ci", "collision", str(project), "--obj", str(obj_file), "--strict", "--pcb-index"]
+    assert main([*col_cmd, "1"]) == 0
+    c1_out = json.loads(capsys.readouterr().out)
+    assert c1_out["ok"] is True
+
+    assert main([*col_cmd, "2"]) == 1
+    c2_out = json.loads(capsys.readouterr().out)
+    assert c2_out["ok"] is False
+    assert any(f["code"] == "NO_3D_MODEL" for f in c2_out["findings"])
+
+    # CLI electrical: PCB #1 passes (0), PCB #2 fails (1) on pin-net parity mismatch
+    assert main(["ci", "electrical", str(project), "--pcb-index", "1"]) == 0
+    e1_out = json.loads(capsys.readouterr().out)
+    assert e1_out["ok"] is True
+
+    assert main(["ci", "electrical", str(project), "--pcb-index", "2"]) == 1
+    e2_out = json.loads(capsys.readouterr().out)
+    assert e2_out["ok"] is False
+    assert any(f["code"] in {"E006", "NET_MISMATCH"} for f in e2_out["findings"])
+
+    # Out-of-bounds pcb_index must fail explicitly across all 3 CLI subcommands and 4 services
+    for subcmd, extra in (
+        ("collision", ["--obj", str(obj_file)]),
+        ("assertions", ["--design", str(design_file)]),
+        ("electrical", ["--design", str(design_file)]),
+    ):
+        for bad_idx in ("0", "99"):
+            assert main(["ci", subcmd, str(project), *extra, "--pcb-index", bad_idx]) == 2
+            err_out = json.loads(capsys.readouterr().out)
+            assert err_out["runnable"] is False
+            assert "pcb_index" in json.dumps(err_out)
+
+    for bad_idx in (0, 99):
+        with pytest.raises(ValueError, match="pcb_index"):
+            gate_service.run_gate_assertions(board_path=project, pcb_index=bad_idx)
+        with pytest.raises(ValueError, match="pcb_index"):
+            gate_service.run_gate_collision(
+                board_path=project, obj_path=str(obj_file), pcb_index=bad_idx
+            )
+        with pytest.raises(ValueError, match="pcb_index"):
+            gate_service.run_gate_electrical(board_path=project, pcb_index=bad_idx)
+        with pytest.raises(ValueError, match="pcb_index"):
+            gate_service.run_ci_signoff(board_path=project, pcb_index=bad_idx)
+
