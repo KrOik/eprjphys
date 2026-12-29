@@ -1312,7 +1312,8 @@
     }
 
     function drawRuler(ctx, h) {
-      const r = ensureRulerState();
+      const r = state.vcs.diffRuler;
+      if (!r || (!r.active && !r.p1)) return;
       const t = tok();
       ctx.save();
       if (r.active && r.snapPoint) {
@@ -1393,8 +1394,9 @@
     }
 
     function drawReviewPins(ctx, h) {
-      const pins = currentReviewData().pins || [];
-      if (!pins.length) return;
+      const rd = state.vcs.reviewData;
+      const pins = rd && rd.pins;
+      if (!pins || !pins.length) return;
       const t = tok();
       ctx.save();
       pins.forEach((pin, idx) => {
@@ -1492,7 +1494,16 @@
         drawRuler(pB.ctx, pB.h);
         drawCrosshair(pB.ctx, pB.w, pB.h);
       } else {
-        const cv = revUi.panel ? revUi.panel.querySelector('#wsRevCanvas') : null;
+        const panel = revUi.panel;
+        if (!panel) return;
+        let cv = revUi.canvasEl;
+        if (!cv || revUi.canvasPanel !== panel || !cv.isConnected) {
+          cv = panel.querySelector('#wsRevCanvas');
+          revUi.canvasEl = cv;
+          revUi.canvasPanel = panel;
+          revUi.zoomEl = null;
+          revUi.lastZoomText = null;
+        }
         if (!cv) return;
         const p = prepCanvas(cv);
         if (!p) {
@@ -1548,8 +1559,21 @@
         drawReviewPins(ctx, h);
       }
 
-      const zoomEl = revUi.panel && revUi.panel.querySelector('#wsRevZoom');
-      if (zoomEl) zoomEl.textContent = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
+      const panel = revUi.panel;
+      if (panel) {
+        let zoomEl = revUi.zoomEl;
+        if (!zoomEl || revUi.canvasPanel !== panel || !zoomEl.isConnected) {
+          zoomEl = panel.querySelector('#wsRevZoom');
+          revUi.zoomEl = zoomEl;
+        }
+        if (zoomEl) {
+          const zoomText = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
+          if (zoomText !== revUi.lastZoomText) {
+            revUi.lastZoomText = zoomText;
+            zoomEl.textContent = zoomText;
+          }
+        }
+      }
 
       if (state.vcs.diffTargetCam) {
         revUi.rafId = requestAnimationFrame(drawFrame);
