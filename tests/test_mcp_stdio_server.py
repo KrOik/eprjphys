@@ -456,3 +456,59 @@ def test_mcp_services_delegate_to_eprjphys_pipeline(
         "run_recheck",
     ):
         assert expected in called_names
+
+
+@pytest.mark.asyncio
+async def test_subprocess_mcp_stdio_plan_run_blocks_vcs_metadata_and_overwrites(
+    tmp_path: Path,
+) -> None:
+    ws_dir = tmp_path / "ws"
+    meta_dir = ws_dir / ".eprjphys"
+    meta_dir.mkdir(parents=True)
+    locks_json = meta_dir / "locks.json"
+    locks_json.write_text('{"locks":["board"]}\n', encoding="utf-8")
+    locks_jsonl = meta_dir / "locks.jsonl"
+    locks_jsonl.write_text('{"event":"canary"}\n', encoding="utf-8")
+    canary_json = ws_dir / "existing-canary.json"
+    canary_json.write_text('{"canary":true}\n', encoding="utf-8")
+    existing_jsonl = ws_dir / "existing-journal.jsonl"
+    existing_jsonl.write_text('{"event":"existing"}\n', encoding="utf-8")
+
+    minimal_plan = {"steps": [{"id": "s1", "tool": "eprjphys_kit_doctor"}]}
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "eprjphys.mcp.server", "--dynamic-toolsets", "false"],
+        cwd=str(ws_dir),
+        env=_subprocess_env(),
+    )
+    async with (
+        stdio_client(params) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
+    ):
+        await session.initialize()
+
+        for bad_path in (
+            ".eprjphys/locks.json",
+            ".eprjphys/locks.jsonl",
+            "existing-canary.json",
+            "existing-journal.jsonl",
+        ):
+            res = await session.call_tool(
+                "eprjphys_plan_run",
+                {"log_path": bad_path, "plan": minimal_plan},
+            )
+            assert res.is_error is True, f"Expected rejection for {bad_path!r}"
+
+        ok_res = await session.call_tool(
+            "eprjphys_plan_run",
+            {"log_path": "fresh-run.jsonl", "plan": minimal_plan},
+        )
+        assert ok_res.is_error is False
+        assert parse_call_tool_dict(ok_res)["ok"] is True
+
+    assert locks_json.read_text(encoding="utf-8") == '{"locks":["board"]}\n'
+    assert locks_jsonl.read_text(encoding="utf-8") == '{"event":"canary"}\n'
+    assert canary_json.read_text(encoding="utf-8") == '{"canary":true}\n'
+    assert existing_jsonl.read_text(encoding="utf-8") == '{"event":"existing"}\n'
+    assert (ws_dir / "fresh-run.jsonl").is_file()

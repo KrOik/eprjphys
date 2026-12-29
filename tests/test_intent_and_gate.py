@@ -159,3 +159,107 @@ def test_patch_gate_rolls_back_on_swapped_drc_issue_and_drc_exception() -> None:
     assert out2.status == "rolled_back"
     assert crashing.rolled_back == ["p_via_02"]
     assert out2.advice is not None and "DRC process crashed" in out2.advice
+
+
+def test_patch_gate_isolates_non_line_patch_on_mid_write_exception() -> None:
+    """Non-line multi-primitive patch failing mid-write must isolate target and block follow-ups."""
+
+    class _PartialWriteAdapter(_MockBoardAdapter):
+        def __init__(self) -> None:
+            super().__init__(fail_on_patch=False)
+            self.orphaned_vias: list[str] = []
+
+        def apply_patch(self, patch: AdditivePatch) -> None:
+            if patch.patch_id == "pad-via-1":
+                self.orphaned_vias.append("orphan-via-1")
+                raise RuntimeError("IPC disconnected after placing orphan via")
+            super().apply_patch(patch)
+
+    adapter = _PartialWriteAdapter()
+    gate = PatchGate(adapter, target_id="board-pad-via")
+
+    patch1 = AdditivePatch(
+        patch_id="pad-via-1",
+        kind=PatchKind.ADD_PAD_VIA,
+        net="GND",
+        layer="Top",
+        params={"x_mm": 10.0, "y_mm": 12.0},
+        fallback_advice="Inspect board for orphaned vias before retrying.",
+    )
+    patch2 = AdditivePatch(
+        patch_id="pad-via-2",
+        kind=PatchKind.ADD_PAD_VIA,
+        net="GND",
+        layer="Top",
+        params={"x_mm": 14.0, "y_mm": 12.0},
+    )
+
+    out1 = gate.execute(patch1)
+    assert out1.status == "uncertain"
+    assert out1.error is not None and out1.error["error_code"] == "EXECUTION_UNCERTAIN"
+    assert gate.guard.is_isolated("board-pad-via") is True
+    assert adapter.orphaned_vias == ["orphan-via-1"]
+
+    out2 = gate.execute(patch2)
+    assert out2.status == "blocked"
+    assert out2.error is not None and out2.error["error_code"] == "EXECUTION_UNCERTAIN"
+    assert adapter.applied == []
+
+
+def test_patch_gate_verifies_drc_baseline_after_non_line_rollback() -> None:
+    """Silent rollback failure on a non-line patch must isolate target; valid rollback must pass."""
+    clearance_issue = DrcIssue(
+        rule="CLEARANCE",
+        severity="error",
+        message="Pad via violates trace clearance",
+        x_mm=10.0,
+        y_mm=12.0,
+        layer="Top",
+    )
+
+    class _SilentRollbackFailureAdapter(_MockBoardAdapter):
+        def __init__(self) -> None:
+            super().__init__(fail_on_patch=False)
+            self.dirty_clearance = False
+
+        def apply_patch(self, patch: AdditivePatch) -> None:
+            super().apply_patch(patch)
+            self.dirty_clearance = True
+
+        def rollback_patch(self, patch: AdditivePatch) -> None:
+            # Simulates a silent rollback failure: records rollback call but leaves violation.
+            self.rolled_back.append(patch.patch_id)
+
+        def run_drc(self) -> DrcReport:
+            if self.dirty_clearance:
+                return DrcReport(passed=False, issues=[clearance_issue])
+            return DrcReport(passed=True, issues=[])
+
+    patch = AdditivePatch(
+        patch_id="pad-via-clearance",
+        kind=PatchKind.ADD_PAD_VIA,
+        net="GND",
+        layer="Top",
+        params={"x_mm": 10.0, "y_mm": 12.0},
+        fallback_advice="Reconcile pad via placement manually.",
+    )
+
+    dirty_adapter = _SilentRollbackFailureAdapter()
+    dirty_gate = PatchGate(dirty_adapter, target_id="board-silent-rb")
+    dirty_out = dirty_gate.execute(patch)
+
+    assert dirty_out.status == "uncertain"
+    assert dirty_out.error is not None and dirty_out.error["error_code"] == "EXECUTION_UNCERTAIN"
+    assert dirty_gate.guard.is_isolated("board-silent-rb") is True
+    assert dirty_adapter.rolled_back == ["pad-via-clearance"]
+
+    # When rollback genuinely restores baseline DRC, status is rolled_back and target is clean.
+    clean_rb_adapter = _MockBoardAdapter(fail_on_patch=True)
+    clean_rb_gate = PatchGate(clean_rb_adapter, target_id="board-clean-rb")
+    clean_out = clean_rb_gate.execute(patch)
+
+    assert clean_out.status == "rolled_back"
+    assert clean_out.new_drc_errors == 1
+    assert clean_rb_gate.guard.is_isolated("board-clean-rb") is False
+    assert clean_rb_adapter.rolled_back == ["pad-via-clearance"]
+

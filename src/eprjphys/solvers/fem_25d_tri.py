@@ -10,7 +10,11 @@ from scipy.sparse.linalg import splu
 from scipy.spatial import Delaunay, cKDTree
 
 from .analytical import copper_resistivity
-from .mesh_25d import _to_polygon_geom, _trace_to_polygon, build_board_layer_specs
+from .mesh_25d import build_board_layer_specs
+from .mesh_geometry import (
+    to_polygon_geom,
+    trace_to_polygon,
+)
 
 
 def triangulate(geom, spacing, vias=(), grading=3):
@@ -112,11 +116,11 @@ class TriangleBlock:
         size = 0
         for i, spec in enumerate(layers):
             geom = shapely.union_all(
-                [*map(_to_polygon_geom, spec.polygons), *map(_trace_to_polygon, spec.traces)]
+                [*map(to_polygon_geom, spec.polygons), *map(trace_to_polygon, spec.traces)]
             )
             if spec.antipads:
                 geom = geom.difference(
-                    shapely.union_all(list(map(_to_polygon_geom, spec.antipads)))
+                    shapely.union_all(list(map(to_polygon_geom, spec.antipads)))
                 )
             if geom.is_empty:
                 continue
@@ -143,7 +147,7 @@ class TriangleBlock:
         for j, p in enumerate(contacts.values()):
             for term, i, _ in p.entries:
                 pts, tree, offset = nodes[i]
-                inside = shapely.intersects_xy(_to_polygon_geom(term.region), *pts.T)
+                inside = shapely.intersects_xy(to_polygon_geom(term.region), *pts.T)
                 selected = (
                     np.flatnonzero(inside) if inside.any() else [tree.query(term.region[:2])[1]]
                 )

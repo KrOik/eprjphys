@@ -115,21 +115,21 @@ let origGetContext;
 let origToDataURL;
 
 beforeEach(() => {
-  origGetContext = HTMLCanvasElement.prototype.getContext;
-  origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-  HTMLCanvasElement.prototype.getContext = function getContext() {
+  origGetContext = window.HTMLCanvasElement.prototype.getContext;
+  origToDataURL = window.HTMLCanvasElement.prototype.toDataURL;
+  window.HTMLCanvasElement.prototype.getContext = function getContext() {
     if (!this._mockCtx) this._mockCtx = createMock2dContext();
     return this._mockCtx;
   };
-  HTMLCanvasElement.prototype.toDataURL = function toDataURL() {
+  window.HTMLCanvasElement.prototype.toDataURL = function toDataURL() {
     return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   };
   document.body.innerHTML = '';
 });
 
 afterEach(() => {
-  HTMLCanvasElement.prototype.getContext = origGetContext;
-  HTMLCanvasElement.prototype.toDataURL = origToDataURL;
+  window.HTMLCanvasElement.prototype.getContext = origGetContext;
+  window.HTMLCanvasElement.prototype.toDataURL = origToDataURL;
   vi.restoreAllMocks();
 });
 
@@ -600,4 +600,5 @@ test('about_scale_preview.js closeScalePreview releases pcbEngine buffers while 
   expect(() => createdPcbEngine.render(canvas, { width: 300, height: 200 })).not.toThrow();
   expect(createdPcbEngine._boardBase).toBeTruthy();
   expect(createdPcbEngine._boardBase.width).toBeGreaterThan(0);
+  preview.close();
 });

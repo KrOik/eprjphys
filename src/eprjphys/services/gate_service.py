@@ -13,23 +13,44 @@ from typing import Any
 
 import yaml
 
-import eprjphys.mcp.project_cache as project_cache
-from eprjphys.orchestration.board_cache import load_board_cached as load_board
+import eprjphys.orchestration.project_cache as project_cache
 from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
 from eprjphys.adapters.lceda_cli import LcedaCliClient
 from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot
+from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.vault_crypto import MAGIC_EPV1, vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext
-from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
-from eprjphys.server.panel import current_bridge
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    ToolCallContextProtocol as ToolCallContext,
+)
+from eprjphys.services.runtime_contracts import (
+    current_bridge,
+)
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,
     resolve_board_selector,
     validate_output_dir_path,
+)
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    ToolCallContextProtocol as ToolCallContext,
+)
+from eprjphys.services.runtime_contracts import (
+    current_bridge,
 )
 from eprjphys.vcs import (
     emit_junit_xml,
@@ -121,6 +142,7 @@ def run_ci_signoff(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     manifest_path: str | Path | None = None,
     target: str = "pr-fast",
     base_board: str | Path | None = None,
@@ -148,6 +170,7 @@ def run_ci_signoff(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
     m_path = (
@@ -180,34 +203,47 @@ def run_ci_signoff(
 
     eff_repo_root = _resolve_managed_repo_root(resolved_board, repo_root)
 
+    selected_board = (
+        load_board(resolved_board, pcb_index=pcb_idx)
+        if pcb_idx is not None and resolved_board.exists()
+        else None
+    )
+
     minted_ref: str | None = None
     if runtime is not None and resolved_board.exists():
+        eff_board_name = (
+            selected_board.name if selected_board is not None else resolved_board.name
+        )
         minted_ref = mint_runtime_board_ref(
             runtime,
             resolved_board,
             pcb_index=pcb_idx,
-            board_name=resolved_board.name,
+            board_name=eff_board_name,
+            board=selected_board,
         )
 
     if call_ctx is not None:
         call_ctx.report_progress_sync(0.1, 1.0, f"Running CI signoff ({target})")
 
-    raw_report = run_ci_pipeline(
-        resolved_board,
-        manifest_path=m_path,
-        target=target,
-        base_board=base_board,
-        repo_root=eff_repo_root,
-        base_ref=base_ref,
-        out_dir=validated_dir,
-        write_visual_diff=write_visual_diff,
-        commit_id=commit_id,
-        require_full_signoff=require_full_signoff,
-        host_drc=host_drc,
-        intent_override=intent,
-        rule_overrides=rule_overrides,
-        layout_limit_overrides=layout_limits,
-    )
+    pipeline_kwargs: dict[str, Any] = {
+        "manifest_path": m_path,
+        "target": target,
+        "base_board": base_board,
+        "repo_root": eff_repo_root,
+        "base_ref": base_ref,
+        "out_dir": validated_dir,
+        "write_visual_diff": write_visual_diff,
+        "commit_id": commit_id,
+        "require_full_signoff": require_full_signoff,
+        "host_drc": host_drc,
+        "intent_override": intent,
+        "rule_overrides": rule_overrides,
+        "layout_limit_overrides": layout_limits,
+    }
+    if pcb_idx is not None:
+        pipeline_kwargs["pcb_index"] = pcb_idx
+
+    raw_report = run_ci_pipeline(resolved_board, **pipeline_kwargs)
 
     if call_ctx is not None:
         call_ctx.report_progress_sync(1.0, 1.0, "CI signoff complete")
@@ -350,6 +386,7 @@ def run_gate_collision(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     obj_path: str | None = None,
     obj_zip_base64: str | None = None,
     strict: bool = False,
@@ -364,6 +401,7 @@ def run_gate_collision(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
     if resolved_board is None and not obj_path and not obj_zip_base64:
@@ -372,7 +410,11 @@ def run_gate_collision(
             error_code="INVALID_ARGUMENT",
         )
 
-    board = load_board(resolved_board) if resolved_board is not None else None
+    board = (
+        load_board(resolved_board, pcb_index=pcb_idx)
+        if resolved_board is not None
+        else None
+    )
     obj_bytes = base64.b64decode(obj_zip_base64) if obj_zip_base64 else None
 
     def _export_with_cli(project_path: Path) -> Path:
@@ -381,7 +423,9 @@ def run_gate_collision(
         ) / ".tmp" / "audit3d"
         out_file = out_dir / "board.obj"
         client = LcedaCliClient()
-        res = client.export_3d_component_obj(project_path, None, out_file)
+        res = client.export_3d_component_obj(
+            project_path, board.name if board is not None and board.name else None, out_file
+        )
         return Path(res.get("out_path") or res.get("obj_path") or out_file)
 
     mesh = resolve_obj_mesh_snapshot(
@@ -409,6 +453,7 @@ def run_gate_assertions(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     design_path: str | None = None,
     design: Mapping[str, Any] | None = None,
     placement_review: dict[str, Any] | None = None,
@@ -424,9 +469,14 @@ def run_gate_assertions(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=False,
     )
-    board = load_board(resolved_board) if resolved_board is not None else None
+    board = (
+        load_board(resolved_board, pcb_index=pcb_idx)
+        if resolved_board is not None
+        else None
+    )
     schematic = None
     if resolved_board is not None:
         with contextlib.suppress(Exception):
@@ -459,6 +509,7 @@ def run_gate_electrical(
     board_path: str | Path | None = None,
     board_ref: str | None = None,
     board_token: str | None = None,
+    pcb_index: int | None = None,
     design_path: str | None = None,
     design: Mapping[str, Any] | None = None,
     strict: bool = False,
@@ -472,14 +523,18 @@ def run_gate_electrical(
         board_path=board_path,
         board_ref=board_ref,
         board_token=board_token,
+        pcb_index=pcb_index,
         required=True,
     )
     assert resolved_board is not None
     from eprjphys.solvers.electrical_audit import run_electrical_audit
 
     board = None
-    with contextlib.suppress(Exception):
-        board = load_board(resolved_board)
+    if pcb_idx is not None:
+        board = load_board(resolved_board, pcb_index=pcb_idx)
+    else:
+        with contextlib.suppress(Exception):
+            board = load_board(resolved_board)
     schematic = None
     with contextlib.suppress(Exception):
         schematic = extract_schematic_layout_snapshot(resolved_board)
