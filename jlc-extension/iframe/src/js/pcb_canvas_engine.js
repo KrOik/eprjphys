@@ -129,6 +129,8 @@
         this._overlayTexCap = 0;
         this._overlayTexVersion = 0;
         this._wideMask = null;
+        this._maskKey = null;
+        this._maskState = null;
         this._maskSample = null;
         this._maskSampleCache = new Map();
         this._maskReadbackCanvas = null;
@@ -230,6 +232,7 @@
 
       setScene(scene, opts) {
         this._maskKey = null;
+        this._maskState = null;
         this._maskSample = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
@@ -1214,9 +1217,27 @@
       getCopperMask() {
         if (!this.scene || this.scene.gridOnly) return null;
         const { width, height, dpr } = this.viewport;
-        const key = JSON.stringify([width, height, this.cam.scale, this.cam.offsetX,
-          this.cam.offsetY, this._maskStaticKey()]);
-        if (key === this._maskKey) return this._hmMaskCanvas;
+        const { scale, offsetX, offsetY } = this.cam;
+        const layer = this._effectiveLayer();
+        const net = this.overlay.net;
+        const clearance = this._maskClearance();
+        const lodTier = this._activeLod ? this._activeLod.tier : 'detail';
+        const st = this._maskState;
+        if (st && this._hmMaskCanvas && this._maskKey !== null
+          && st.width === width
+          && st.height === height
+          && st.dpr === dpr
+          && st.scale === scale
+          && st.offsetX === offsetX
+          && st.offsetY === offsetY
+          && st.layer === layer
+          && st.net === net
+          && st.clearance === clearance
+          && st.lodTier === lodTier) {
+          return this._hmMaskCanvas;
+        }
+        const key = JSON.stringify([width, height, scale, offsetX, offsetY,
+          dpr, layer, net, clearance, lodTier]);
         const mask = this._hmMaskCanvas || document.createElement('canvas');
         mask.width = Math.max(1, Math.floor(width * dpr));
         mask.height = Math.max(1, Math.floor(height * dpr));
@@ -1233,6 +1254,7 @@
         this._maskPixels = null;
         this._maskPixelsKey = null;
         this._maskKey = key;
+        this._maskState = { width, height, dpr, scale, offsetX, offsetY, layer, net, clearance, lodTier };
         return mask;
       }
 
@@ -1270,6 +1292,9 @@
       copperMaskSample() {
         const mask = this.getCopperMask();
         if (!mask) return null;
+        if (this._maskSample && this._maskKey !== null && this._maskSample.key === this._maskKey) {
+          return this._maskSample;
+        }
         const cacheKey = this._maskKey || (mask.width + 'x' + mask.height);
         if (this._maskSample && this._maskSample.key === cacheKey) {
           return this._maskSample;

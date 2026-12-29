@@ -232,6 +232,7 @@
       stream: { minPitch: 32, maxPitch: 80, maxCount: 640 },
       vectors: { minPitch: 26, maxPitch: 64, maxCount: 960 },
     };
+    const TRAIL_ALPHA_BUCKETS = 10;
 
     function arrowPitch(mode, width, height, hm, scale) {
       const { minPitch, maxPitch, maxCount } = arrowLimits[mode];
@@ -251,13 +252,19 @@
         this.points = [];
         this.labels = [];
         this.warm = true;
+        this.maskSample = undefined;
+        this._projectedDcField = null;
+        this._trailBuckets = Array.from({ length: TRAIL_ALPHA_BUCKETS }, () => /** @type {any[]} */ ([]));
       }
 
       setField(engine, field, ac, mode = 'none', selectedId = null, palette = getFieldPalette()) {
         this.engine = engine;
         this.palette = palette;
         this.mode = mode;
-        if (this.field !== field) this.fresh = true;
+        if (this.field !== field) {
+          this.fresh = true;
+          this._projectedDcField = null;
+        }
         this.field = field;
         this.ac = ac;
         const { width, height, dpr } = engine.viewport;
@@ -274,7 +281,15 @@
           if (x >= 0 && y >= 0 && x < width && y < height) this.selectedVia = { ...via, x, y };
         }
         this.dpr = dpr;
-        this.mask = mode === 'none' ? undefined : engine.getCopperMask();
+        if (mode === 'none') {
+          this.mask = undefined;
+          this.maskSample = undefined;
+        } else {
+          this.mask = engine.getCopperMask();
+          this.maskSample = this.mask && typeof engine.copperMaskSample === 'function'
+            ? engine.copperMaskSample()
+            : null;
+        }
         this.coverage = null;
         const key = [width, height, left, bottom, sx, sy, hm.layer, hm.nx, hm.ny, !!this.mask, mode].join('|');
         if (this.key === key && this.grid === hm.cells) return;
@@ -291,6 +306,7 @@
         if (mode === 'none' || field.legacy || width <= 0 || height <= 0) return;
         this.vx = new Float32Array(hm.nx * hm.ny).fill(NaN);
         this.vy = new Float32Array(hm.nx * hm.ny).fill(NaN);
+        this._projectedDcField = null;
         const pitch = arrowPitch(mode, width, height, hm, engine.cam.scale);
         this.speed = clamp(height * 0.28, 62, 140);
         this.pitch = pitch;
@@ -312,7 +328,7 @@
               this.points.push({ x, y });
             } else {
               const index = this.points.length;
-              const p = { homeX: x, homeY: y, start: 5 + (index * 17) % 21, tail: new Float32Array(126) };
+              const p = { homeX: x, homeY: y, start: 5 + (index * 17) % 21, tail: new Float32Array(126), dirX: 0, dirY: 0 };
               this.seed(p);
               this.points.push(p);
             }
@@ -327,8 +343,20 @@
         const row = Math.floor((this.bottom - y) / this.sy);
         if (col < 0 || row < 0 || col >= hm.nx || row >= hm.ny || !Number.isFinite(values[row * hm.nx + col])) return false;
         // A static map only needs pixel readback when placing a trial via.
-        if (this.mask === undefined) this.mask = this.engine.getCopperMask();
+        if (this.mask === undefined) {
+          this.mask = this.engine.getCopperMask();
+          this.maskSample = this.mask && typeof this.engine.copperMaskSample === 'function'
+            ? this.engine.copperMaskSample()
+            : null;
+        }
         if (!this.mask) return true;
+        const sample = this.maskSample;
+        if (sample) {
+          const sx = Math.floor((x / this.width) * sample.width);
+          const sy = Math.floor((y / this.height) * sample.height);
+          if (sx < 0 || sy < 0 || sx >= sample.width || sy >= sample.height) return false;
+          return sample.data[((sy * sample.width + sx) << 2) + 3] > 100;
+        }
         if (typeof this.engine.isCopperAt === 'function') {
           return this.engine.isCopperAt(x, y);
         }
@@ -443,15 +471,7 @@
         return opacity;
       }
 
-      drawTrail(ctx, p) {
-        if (p.count < 6 || p.light < 0.035) return;
-        const dx = p.x - p.tail[3], dy = p.y - p.tail[4];
-        const len = Math.hypot(dx, dy);
-        if (len < 0.1) return;
-        const opacity = this.headOpacity(p);
-        if (!opacity) return;
-        const u = dx / len, v = dy / len;
-        ctx.beginPath();
+      _appendTrailPath(ctx, p, u, v) {
         ctx.moveTo(p.x, p.y);
         let remaining = this.trailLimit;
         let x = p.x, y = p.y;
@@ -470,13 +490,53 @@
         ctx.moveTo(p.x - 3 * u - 2.2 * v, p.y - 3 * v + 2.2 * u);
         ctx.lineTo(p.x, p.y);
         ctx.lineTo(p.x - 3 * u + 2.2 * v, p.y - 3 * v - 2.2 * u);
-        ctx.globalAlpha = Math.sqrt(p.light) * opacity;
+      }
+
+      drawTrail(ctx, p, buckets) {
+        if (p.count < 6 || p.light < 0.035) return;
+        const dx = p.x - p.tail[3], dy = p.y - p.tail[4];
+        const len = Math.hypot(dx, dy);
+        if (len < 0.1) return;
+        const opacity = this.headOpacity(p);
+        if (!opacity) return;
+        const u = dx / len, v = dy / len;
+        const alpha = Math.sqrt(p.light) * opacity;
+        if (buckets) {
+          p.dirX = u;
+          p.dirY = v;
+          const idx = clamp(Math.round(alpha * TRAIL_ALPHA_BUCKETS) - 1, 0, TRAIL_ALPHA_BUCKETS - 1);
+          buckets[idx].push(p);
+          return;
+        }
+        ctx.beginPath();
+        this._appendTrailPath(ctx, p, u, v);
+        ctx.globalAlpha = alpha;
         ctx.strokeStyle = 'rgba(255,255,255,0.7)';
         ctx.lineWidth = 2.4;
         ctx.stroke();
         ctx.strokeStyle = this.palette.ink;
         ctx.lineWidth = 1.15;
         ctx.stroke();
+      }
+
+      _flushTrailBuckets(ctx, buckets) {
+        for (let i = 0; i < buckets.length; i++) {
+          const bucket = buckets[i];
+          if (!bucket.length) continue;
+          ctx.beginPath();
+          for (let j = 0; j < bucket.length; j++) {
+            const p = bucket[j];
+            this._appendTrailPath(ctx, p, p.dirX, p.dirY);
+          }
+          ctx.globalAlpha = (i + 1) / TRAIL_ALPHA_BUCKETS;
+          ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          ctx.strokeStyle = this.palette.ink;
+          ctx.lineWidth = 1.15;
+          ctx.stroke();
+          bucket.length = 0;
+        }
       }
 
       nearestVia(x, y) {
@@ -528,20 +588,31 @@
         const phase = this.ac ? this.phase : 0;
         ctx.clearRect(0, 0, this.width, this.height);
         if (this.points.length && this.field.jMax > 0) {
-          project(this.field, phase, this.vx, this.vy);
+          if (this.mode !== 'none' && this.engine) {
+            this.mask = this.engine.getCopperMask();
+            this.maskSample = this.mask && typeof this.engine.copperMaskSample === 'function'
+              ? this.engine.copperMaskSample()
+              : null;
+          }
+          if (this.ac || this._projectedDcField !== this.field) {
+            project(this.field, phase, this.vx, this.vy);
+            this._projectedDcField = this.ac ? null : this.field;
+          }
           ctx.save();
           ctx.lineCap = ctx.lineJoin = 'round';
           if (this.mode === 'vectors') {
             this.drawVectors(ctx);
           } else {
             this.headBins.fill(null);
+            const buckets = this._trailBuckets;
             for (const p of this.points) {
               if (this.warm || (!dt && this.fresh)) {
                 this.seed(p);
                 for (let i = 0; i < p.start; i++) this.advance(p, 1 / 30);
               } else if (dt && !this.advance(p, dt)) continue;
-              this.drawTrail(ctx, p);
+              this.drawTrail(ctx, p, buckets);
             }
+            this._flushTrailBuckets(ctx, buckets);
           }
           if (this.mask) {
             ctx.globalCompositeOperation = 'destination-in';

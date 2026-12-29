@@ -134,6 +134,10 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:gnd-field': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'gnd_field'],
+    exports: ['PcbCanvasEngine', 'GndField'],
+  },
   'panel:patching-audit': {
     files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],
     exports: ['state', 'resolveActiveElectricalInputs', 'normalizeJointCatalogPayload',
