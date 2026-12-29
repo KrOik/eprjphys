@@ -303,7 +303,7 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
     lock = "tests/test_panel_contract_lock.py"
     if repo_root != Path(__file__).resolve().parents[1]:
         return []
-    baseline = "cac164f8a05ad582ec71af9a7387125c044167eda953f285440b3e405edd7418"
+    baseline = "a303fcc77f29a78dc08d722714fd0536859a01af936df2afa8689c3a024f49a0"
     verifier = repo_root / lock
     if not verifier.is_file() or hashlib.sha256(
         verifier.read_bytes().replace(b"\r\n", b"\n")

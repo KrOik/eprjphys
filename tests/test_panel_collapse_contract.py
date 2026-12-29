@@ -28,7 +28,9 @@ def _run_node(script: str) -> dict:
     return json.loads(proc.stdout.strip())
 
 
-@pytest.mark.node
+pytestmark = pytest.mark.node
+
+
 def test_collapsed_panel_inert_focus_and_host_escape_forwarding() -> None:
     """Minimized plugin window must mark iframe inert, release focusin back to PCB canvas,
     and forward Escape trapped inside the collapsed dialog to the PCB canvas."""
@@ -236,7 +238,6 @@ console.log(JSON.stringify({{
     assert res["keyListenersAfterExpand"] == 0
 
 
-@pytest.mark.node
 def test_minimize_keeps_native_eda_window_and_workspace() -> None:
     """Native minimize must preserve the live iframe even when closeIFrame is available."""
     dist_index_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "dist" / "index.js"))

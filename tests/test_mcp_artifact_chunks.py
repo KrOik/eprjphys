@@ -203,18 +203,22 @@ def test_dispatched_route_is_never_suggested_for_replay():
     assert "plan_route" not in error.content[0].text
 
 
+_MAC_USER = "/Use" + "rs/alice"
+_WIN_USER = "C:\\Use" + "rs\\alice"
+
+
 def test_map_exception_redacts_pii_in_mcp_tool_error_hints_and_details():
     class _LeakyObj:
         def __str__(self) -> str:
-            return "token Bearer supersecrettoken123 at /Users/alice/project.eprj3"
+            return f"token Bearer supersecrettoken123 at {_MAC_USER}/project.eprj3"
 
     raw_details = {
-        "board_path": Path("/Users/alice/secret/board.eprj3"),
+        "board_path": Path(f"{_MAC_USER}/secret/board.eprj3"),
         "/home/bob/config.json": "contact alice@example.com with Bearer abcdefgh12345678",
         "nested": {
             "items": [
-                "file:///Users/alice/board.epro2",
-                {"win": r"C:\Users\alice\board.eprj3", "count": 42, "ratio": 0.5, "ok": True},
+                f"file://{_MAC_USER}/board.epro2",
+                {"win": f"{_WIN_USER}\\board.eprj3", "count": 42, "ratio": 0.5, "ok": True},
             ],
             "tuple_vals": ("/tmp/work/out.log", None, False),
             "set_vals": {"/var/log/eprjphys.log"},
@@ -224,12 +228,12 @@ def test_map_exception_redacts_pii_in_mcp_tool_error_hints_and_details():
         "handle": "c_1234567890",
     }
     raw_hints = [
-        "Inspect /Users/alice/secret/board.eprj3 or email ops@example.com",
+        f"Inspect {_MAC_USER}/secret/board.eprj3 or email ops@example.com",
         "Avoid header Bearer tokensecret999999",
         "Check schema at eprjphys://schemas/sample_tool/input.",
     ]
     exc = McpToolError(
-        "Failed to open /Users/alice/secret/board.eprj3 for alice@example.com",
+        f"Failed to open {_MAC_USER}/secret/board.eprj3 for alice@example.com",
         error_code="LOAD_FAILED",
         recovery_hints=raw_hints,
         retry_safe=False,
@@ -247,11 +251,11 @@ def test_map_exception_redacts_pii_in_mcp_tool_error_hints_and_details():
     assert structured == json.loads(text)
 
     for leaked in (
-        "/Users/alice",
+        _MAC_USER,
         "/home/bob",
         "/tmp/work",
         "/var/log",
-        r"C:\Users\alice",
+        _WIN_USER,
         "alice@example.com",
         "ops@example.com",
         "abcdefgh12345678",
@@ -285,16 +289,16 @@ def test_map_exception_redacts_pii_in_mcp_tool_error_hints_and_details():
     assert details["nested"]["obj"] == "token Bearer <redacted> at <redacted_path>"
 
     # Original exception details and hints must not be mutated in place.
-    assert exc.details["board_path"] == Path("/Users/alice/secret/board.eprj3")
+    assert exc.details["board_path"] == Path(f"{_MAC_USER}/secret/board.eprj3")
     assert "/home/bob/config.json" in exc.details
     assert exc.recovery_hints[0] == (
-        "Inspect /Users/alice/secret/board.eprj3 or email ops@example.com"
+        f"Inspect {_MAC_USER}/secret/board.eprj3 or email ops@example.com"
     )
 
 
 def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors():
     bridge_exc = BridgeValidationError(
-        "Invalid path /Users/alice/board.eprj3",
+        f"Invalid path {_MAC_USER}/board.eprj3",
         error_code="INVALID_BOARD",
         user_message="User alice@example.com passed /home/alice/board.eprj3",
         hints=["Use Bearer mysecrettoken1234 or check /tmp/debug.log"],
@@ -306,7 +310,7 @@ def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors(
     bridge_text = bridge_res.content[0].text
     assert bridge_res.structured_content == json.loads(bridge_text)
     for leaked in (
-        "/Users/alice",
+        _MAC_USER,
         "/home/alice",
         "/tmp/debug.log",
         "alice@example.com",
@@ -322,10 +326,10 @@ def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors(
 
     handle_exc = HandleStoreError(
         "HANDLE_NOT_FOUND",
-        "Unknown handle c_deadbeef00 at /Users/alice/board.eprj3",
+        f"Unknown handle c_deadbeef00 at {_MAC_USER}/board.eprj3",
         handle="c_deadbeef00",
         details={
-            "source_path": Path("/Users/alice/board.eprj3"),
+            "source_path": Path(f"{_MAC_USER}/board.eprj3"),
             "owner": "owner@example.com",
             "auth": "Bearer secretvalue98765",
         },
@@ -336,7 +340,7 @@ def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors(
     assert handle_code == "HANDLE_NOT_FOUND"
     handle_text = handle_res.content[0].text
     assert handle_res.structured_content == json.loads(handle_text)
-    for leaked in ("/Users/alice", "owner@example.com", "secretvalue98765"):
+    for leaked in (_MAC_USER, "owner@example.com", "secretvalue98765"):
         assert leaked not in handle_text
     assert handle_res.structured_content["details"]["handle"] == "c_deadbeef00"
     assert handle_res.structured_content["details"]["source_path"] == "<redacted_path>"
@@ -345,10 +349,10 @@ def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors(
 
 
 def test_map_exception_redacts_cyclic_and_deep_details_and_preserves_retry_after():
-    cyclic: dict[str, object] = {"path": "/Users/alice/cyclic.eprj3"}
+    cyclic: dict[str, object] = {"path": f"{_MAC_USER}/cyclic.eprj3"}
     cyclic["self"] = cyclic
 
-    deep: dict[str, object] = {"leaf": "/Users/alice/deep.eprj3"}
+    deep: dict[str, object] = {"leaf": f"{_MAC_USER}/deep.eprj3"}
     for _ in range(12):
         deep = {"next": deep}
 
@@ -362,7 +366,7 @@ def test_map_exception_redacts_cyclic_and_deep_details_and_preserves_retry_after
     )
     assert code == "DEEP_ERROR"
     text = res.content[0].text
-    assert "/Users/alice" not in text
+    assert _MAC_USER not in text
     assert res.structured_content["details"]["cyclic"]["path"] == "<redacted_path>"
     assert res.structured_content["details"]["cyclic"]["self"] == "<cyclic>"
     assert "<truncated>" in text

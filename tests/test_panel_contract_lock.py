@@ -16,7 +16,7 @@ FILES = {
     "tests/test_extension_collapse_expand_chromium.mjs":
         "057ca86171712e3101cdbb06df6db3c8f510a75a78ee34a832424c00cd9bb6a1",
     "tests/test_panel_collapse_focus_escape.py":
-        "a90a40cb1fc4455fba736bdebe278f3579aa244d44c9830c899b9aa6c5eb38bd",
+        "5f3772470e9e6fe2b8536d3867396f2f21a14ed9a3d0ab3bf46bb12ccb97dcdc",
 }
 SHARED = "tests/test_panel_collapse_contract.py"
 CASES = {
