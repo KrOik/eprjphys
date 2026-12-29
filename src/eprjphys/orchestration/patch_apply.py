@@ -160,11 +160,15 @@ def apply_patches_transactionally(
                     outcomes_dicts.append(tx_res.to_compact_dict(top_n=top_n))
                     if tx_res.status == "applied":
                         applied_n += 1
-                    elif tx_res.status == "rolled_back":
+                    elif tx_res.status == "rolled_back" and tx_res.rollback_verified:
                         rolled_n += 1
                     else:
                         failed_n += 1
-                        if is_line_plan(patch):
+                        if (
+                            tx_res.status == "uncertain"
+                            or (tx_res.status == "rolled_back" and not tx_res.rollback_verified)
+                            or is_line_plan(patch)
+                        ):
                             # Missing receipts or failed restoration are not safe to retry.
                             failed_n += len(patches) - len(outcomes_dicts)
                             break
