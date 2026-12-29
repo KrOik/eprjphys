@@ -31,10 +31,9 @@ from eprjphys.core.pcb_geometry import (
     via_layer_range,
     via_layers,
 )
+from helpers.board_builders import rect
 
-
-def _rect(x0: float, y0: float, x1: float, y1: float) -> tuple[tuple[float, float], ...]:
-    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))
+_rect = rect
 
 
 def test_layer_normalization_helpers() -> None:

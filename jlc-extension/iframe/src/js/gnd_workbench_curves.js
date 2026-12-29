@@ -101,7 +101,7 @@
                 '<div class="gnd-port-head">' +
                   severityBadgeHtml(f.severity_level) +
                   '<span class="gnd-port-name" title="' + escapeHtml(f.title) + '">' + escapeHtml(f.title) + '</span>' +
-                  '<span class="mono">' + escapeHtml('实测 ' + f.measured + ' · 限值 ' + f.limit) + '</span>' +
+                  '<span class="mono">' + escapeHtml('仿真值 ' + f.measured + ' · 限值 ' + f.limit) + '</span>' +
                 '</div>' +
                 '<div class="gnd-port-meta">' + escapeHtml(typeof stripStandardCitations === 'function' ? stripStandardCitations(f.explanation || '') : (f.explanation || '')) + '</div>' +
                 '<div class="cell-fix">建议：' + escapeHtml(f.fix_suggestion || '') + '</div>' +

@@ -42,7 +42,7 @@
         title: v.title || ('过孔 ' + (v.via_id || ('V' + (i + 1))) + ' 负载率 ' + (u * 100).toFixed(0) + '%'),
         net: v.net || netName,
         layer: '',
-        explanation: (typeof stripStandardCitations === 'function' ? stripStandardCitations(v.explanation) : (v.explanation || '')) || ('实测电流 / 安全额定 ' + EDS.currents([v.current_a, v.max_current_a]) + '。'),
+        explanation: (typeof stripStandardCitations === 'function' ? stripStandardCitations(v.explanation) : (v.explanation || '')) || ('仿真电流 / 安全额定 ' + EDS.currents([v.current_a, v.max_current_a]) + '。'),
         fix_suggestion: v.fix_suggestion || '在附近并联 1~2 个相同网络过孔分担电流，或切到「缝合地过孔」自动放置。',
         x_mm: v.x_mm,
         y_mm: v.y_mm,

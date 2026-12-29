@@ -1,0 +1,42 @@
+EprjPhys User Guide Documentation License (docs/guide/)
+=====================================================
+
+Original documentation content under `docs/guide/` — including original guide
+text, parameter table organization, and numbered visual annotation layers
+authored by the EprjPhys Development Team — is licensed under the:
+
+  Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+  (CC BY-NC-SA 4.0)
+
+Full legal code:
+  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+Human-readable summary:
+  https://creativecommons.org/licenses/by-nc-sa/4.0/
+  https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans
+
+Scope and Boundaries
+--------------------
+
+1. **Original documentation (`docs/guide/`)**:
+   Under CC BY-NC-SA 4.0, you may share and adapt the original guide content
+   for non-commercial purposes provided you give appropriate credit, indicate
+   if changes were made, and distribute any derivative contributions under the
+   same license. For commercial use, enterprise training, or special
+   ecosystem collaborations, please contact the EprjPhys Development Team.
+
+2. **Third-party software UI screenshots and trademarks**:
+   This license applies only to original creative expression authored by the
+   EprjPhys Development Team. It does not extend to third-party host software
+   interfaces, icons, brand marks, or example development board artwork shown
+   in screenshots, which remain the intellectual property of their respective
+   owners.
+
+3. **Source code and third-party components**:
+   EprjPhys source code in this repository is separately licensed under the
+   Apache License, Version 2.0 (see `LICENSE` at the repository root).
+   Third-party software, fonts, and example hardware datasets are attributed
+   with their respective licenses in `THIRD_PARTY_NOTICES.md` and
+   `LICENSES/GPL-3.0-only.txt` at the repository root.
+
+For the complete Chinese licensing statement and usage boundaries, see
+`docs/guide/disclaimer.md`.

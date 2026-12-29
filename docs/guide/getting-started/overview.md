@@ -72,4 +72,4 @@
 - [2.2 安装扩展插件](install-and-menu.md)
 - [3.1 首次物理预检](quickstart.md)
 - [3.3 常用快捷键](shortcuts.md)
-- [4.1 对标测试概览](accuracy-and-ansys-benchmark.md)
+- [4.1 验证测试概览](accuracy-and-benchmarks.md)

@@ -16,6 +16,7 @@ from eprjphys.core.watermark import (
     seal_structured_dict,
     weave_text_watermark,
 )
+from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
 from eprjphys.report.rule_catalog import get_rule
 from eprjphys.vcs.ci.catalog import _RULE_DESCRIPTIONS, PR_COMMENT_MARKER, SARIF_SCHEMA_URL
 from eprjphys.version import __version__
@@ -72,7 +73,7 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                     "text": layout_rule.name
                     if layout_rule
                     else _RULE_DESCRIPTIONS.get(
-                        rule_id, f"EprjPhys hardware signoff rule {rule_id}."
+                        rule_id, f"EprjPhys hardware pre-check rule {rule_id}."
                     )
                 },
                 "defaultConfiguration": {"level": level},
@@ -124,7 +125,10 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                     "driver": {
                         "name": "EprjPhys",
                         "version": __version__,
-                        "informationUri": "https://github.com/eprjphys/eprjphys",
+                        "informationUri": "https://github.com/KrOik/eprjphys",
+                        "properties": {
+                            "disclaimer": NON_CERTIFICATION_DISCLAIMER_EN,
+                        },
                         "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
                     }
                 },
@@ -140,6 +144,7 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                     "status": result.get("status"),
                     "source_sha256": result.get("source_sha256"),
                     "waived_count": len(result.get("waived_findings") or []),
+                    "disclaimer": NON_CERTIFICATION_DISCLAIMER_EN,
                 },
             }
         ],
@@ -176,6 +181,13 @@ def emit_junit_xml(result: Mapping[str, Any]) -> str:
 
     testsuites = ET.Element("testsuites", name="eprjphys-ci")
     testsuite = ET.SubElement(testsuites, "testsuite", name=f"eprjphys.{target}")
+    properties_el = ET.SubElement(testsuite, "properties")
+    ET.SubElement(
+        properties_el,
+        "property",
+        name="disclaimer",
+        value=NON_CERTIFICATION_DISCLAIMER_EN,
+    )
 
     for stage in stages:
         st_id = str(stage.get("id") or stage.get("name") or "stage")
@@ -275,7 +287,7 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
 
     lines: list[str] = [
         PR_COMMENT_MARKER,
-        f"## EprjPhys Hardware CI Signoff — **{_status_badge(status)}**",
+        f"## EprjPhys Hardware CI Pre-check — **{_status_badge(status)}**",
         "",
         (f"- **Project:** `{project}` | **Board:** `{board}` | **Target:** `{target}`"),
         (
@@ -403,6 +415,9 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
         for label, rel_name in sorted(artifacts.items()):
             lines.append(f"- `{label}`: `{rel_name}`")
         lines.append("")
+
+    lines.append(f"> {NON_CERTIFICATION_DISCLAIMER_EN}")
+    lines.append("")
 
     rendered = "\n".join(lines).rstrip() + "\n"
     return weave_text_watermark(

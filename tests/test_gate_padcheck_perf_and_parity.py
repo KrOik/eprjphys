@@ -11,35 +11,24 @@ from shapely import STRtree
 from eprjphys.adapters import load_board
 from eprjphys.core.ir import (
     BoardGeometry,
-    BoardOutline,
     CopperPolygon,
     Pad,
-    StackupLayer,
     TraceSegment,
     Via,
 )
 from eprjphys.solvers import padcheck_2d
 from eprjphys.solvers.padcheck_2d import run_padcheck
+from helpers.board_builders import make_board, rect
 
 DEMO_BOARD = (
     Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
 )
 
-
-def _rect(x0: float, y0: float, x1: float, y1: float) -> tuple[tuple[float, float], ...]:
-    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))
+_rect = rect
 
 
 def _base_board(width: float = 120.0, height: float = 80.0) -> BoardGeometry:
-    return BoardGeometry(
-        name="padcheck_parity_synthetic",
-        stackup=[
-            StackupLayer("Top Layer", 0, "copper", 35e-6),
-            StackupLayer("Core", 1, "dielectric", 1.5e-3),
-            StackupLayer("Bottom Layer", 2, "copper", 35e-6),
-        ],
-        outline=BoardOutline(_rect(0.0, 0.0, width, height)),
-    )
+    return make_board(name="padcheck_parity_synthetic", width=width, height=height)
 
 
 def _synthetic_all_rules_board() -> BoardGeometry:

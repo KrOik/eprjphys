@@ -221,14 +221,24 @@ test('a closed drawer discards even a late uncancellable host response', async (
   expect(byId('btnCheck').disabled).toBe(false);
 });
 
-test('remote probe consent is separate from saving and sends public health only', async () => {
+test('remote probe consent is separate from saving, sends public health only, and blocks plaintext remote HTTP', async () => {
   const api = await import('panel:settings');
   const request = vi.fn().mockResolvedValue({ data: daemonHealth });
   vi.stubGlobal('eda', { sys_ClientUrl: { request } });
-  const remote = 'http://solver.example.test:51234';
+
+  // Plaintext remote HTTP is rejected before any modal or network probe
+  byId('bridgeUrl').value = 'http://solver.example.test:51234';
+  await api.handleSettingsCheckBridge();
+  expect(request).not.toHaveBeenCalled();
+  expect(checkStatus().dataset.tone).toBe('err');
+  expect(checkStatus().textContent).toContain('HTTPS');
+  expect(localStorage.length).toBe(0);
+
+  // Remote HTTPS endpoint uses probe consent modal separate from saving
+  const remote = 'https://solver.example.test:51234';
   byId('bridgeUrl').value = remote;
   let pending = api.handleSettingsCheckBridge();
-  expect(byId('edsConfirmBody').textContent).toContain('明文 HTTP');
+  expect(byId('edsConfirmBody').textContent).toContain('健康检测');
   expect(byId('edsConfirmCheckboxRow').hidden).toBe(true);
   api.closeSettingsConfirmModal(false);
   await pending;

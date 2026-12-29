@@ -212,7 +212,7 @@
     const SOURCE_META = {
       user: { label: '手动', cls: 'ep-prov-user' },
       user_manual: { label: '手动', cls: 'ep-prov-user' },
-      measured: { label: '实测', cls: 'ep-prov-user' },
+      measured: { label: '实测', cls: 'ep-prov-user' }, // eds-allow: copy
       copper_stress: { label: '压力试算', cls: 'ep-prov-assumed' },
       datasheet_catalog: { label: '数据手册', cls: 'ep-prov-datasheet' },
       datasheet: { label: '数据手册', cls: 'ep-prov-datasheet' },

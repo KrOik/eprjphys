@@ -14,3 +14,6 @@ CREATE TABLE IF NOT EXISTS telemetry_batches (
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_batches_received_at
   ON telemetry_batches (received_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_telemetry_batches_identity
+  ON telemetry_batches (distinct_id, install_fp);

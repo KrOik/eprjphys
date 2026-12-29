@@ -837,7 +837,7 @@
         '</details>'+
       '</div>'+
       '<div class="si-study-bar" data-foil-options style="display:none;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:6px 0;font-size:var(--fs-meta);">'+
-        '<label class="field-group"><span>铜箔</span><select data-ch="roughness" class="dx-select"><option value="hvlp">HVLP</option><option value="standard_ed">标准 ED</option><option value="smooth">理想光滑</option><option value="rtf">RTF / 实测</option></select></label>'+
+        '<label class="field-group"><span>铜箔</span><select data-ch="roughness" class="dx-select"><option value="hvlp">HVLP</option><option value="standard_ed">标准 ED</option><option value="smooth">理想光滑</option><option value="rtf">RTF / 实测</option></select></label>'+ // eds-allow: copy
         '<label class="field-group"><span>粗糙度模型</span><select data-ch="roughness_model" class="dx-select"><option value="huray">Huray</option><option value="groisse">Groisse</option><option value="hammerstad">Hammerstad</option></select></label>'+
         '<label class="field-group" title="Groisse 和 Hammerstad 使用均方根粗糙度，填写后覆盖预设"><span>Rq (µm)</span><input type="number" class="num-input" data-ch="rq_um" min="0" step="any" style="width:68px;"/></label>'+
       '</div>'+

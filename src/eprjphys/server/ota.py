@@ -8,26 +8,39 @@ rollback without exposing any HTTP upload or execution endpoints.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from eprjphys import __version__
+from eprjphys.server.release_trust import (
+    OFFICIAL_RELEASE_KEY_ID,
+    OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
+    compute_key_id,
+    ed25519_public_from_seed,
+    ed25519_sign,
+    ed25519_verify,
+)
 
 OTA_ABI_VERSION: int = 1
 MAX_BUNDLE_BYTES: int = 8_000_000
 SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[a-f0-9]{64}$")
 BUNDLE_PATH_RE: re.Pattern[str] = re.compile(r"^/ota/bundles/([a-f0-9]{64})\.js$")
+CATALOG_PACK_PATH_RE: re.Pattern[str] = re.compile(r"^/ota/catalogs/([a-f0-9]{64})\.json$")
 MANIFEST_PATH: str = "/ota/manifest"
+OTA_SIGNATURE_ALG: str = "Ed25519"
+_SIGNATURE_ENVELOPE_KEYS: frozenset[str] = frozenset({"signature", "signature_alg", "key_id"})
 
 OTA_RESPONSE_HEADERS: dict[str, str] = {
     "Cache-Control": "no-store",
@@ -184,8 +197,93 @@ def run_node_precheck(
     return parsed
 
 
+def _format_js_float(value: float) -> str:
+    """Format a finite Python float identically to ES6 JSON.stringify(number)."""
+    if not math.isfinite(value):
+        raise ValueError("Non-finite float is not valid in canonical JSON.")
+    if value == 0.0:
+        return "0"
+    if value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    raw = repr(value)
+    # Python uses e-07 / e+21; JS uses e-7 / e+21 (no leading zero in exponent)
+    if "e" in raw or "E" in raw:
+        mantissa, exp = raw.lower().split("e", 1)
+        sign = exp[0] if exp and exp[0] in "+-" else "+"
+        digits = exp[1:] if exp and exp[0] in "+-" else exp
+        digits = digits.lstrip("0") or "0"
+        return f"{mantissa}e{sign}{digits}"
+    return raw
+
+
+def _canonical_json_str(value: Any) -> str:
+    """Serialize *value* deterministically matching JS canonicalJsonStringify."""
+    if value is None or isinstance(value, bool):
+        return json.dumps(value)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return _format_js_float(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_canonical_json_str(item) for item in value) + "]"
+    if isinstance(value, Mapping):
+        parts: list[str] = []
+        for k in sorted(value.keys(), key=str):
+            key_json = json.dumps(str(k), ensure_ascii=False)
+            parts.append(key_json + ":" + _canonical_json_str(value[k]))
+        return "{" + ",".join(parts) + "}"
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def canonical_manifest_bytes(manifest: Mapping[str, Any]) -> bytes:
+    """Serialize an OTA manifest (excluding signature envelope fields) deterministically."""
+    unsigned = {k: v for k, v in manifest.items() if k not in _SIGNATURE_ENVELOPE_KEYS}
+    return _canonical_json_str(unsigned).encode("utf-8")
+
+
+def sign_ota_manifest(manifest: Mapping[str, Any], private_seed: bytes) -> dict[str, Any]:
+    """Return a copy of *manifest* signed with RFC 8032 Ed25519."""
+    pub_raw = ed25519_public_from_seed(private_seed)
+    key_id = compute_key_id(pub_raw)
+    signed = {k: v for k, v in manifest.items() if k not in _SIGNATURE_ENVELOPE_KEYS}
+    payload = canonical_manifest_bytes(signed)
+    sig_b64 = base64.b64encode(ed25519_sign(private_seed, payload)).decode("ascii")
+    signed["signature_alg"] = OTA_SIGNATURE_ALG
+    signed["key_id"] = key_id
+    signed["signature"] = sig_b64
+    return signed
+
+
+def verify_ota_manifest_signature(
+    manifest: Mapping[str, Any],
+    *,
+    public_key_raw_b64: str = OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
+) -> bool:
+    """Verify the Ed25519 signature on an OTA manifest (fail-closed)."""
+    if not isinstance(manifest, Mapping):
+        return False
+    sig_b64 = manifest.get("signature")
+    if not isinstance(sig_b64, str) or not sig_b64.strip():
+        return False
+    alg = manifest.get("signature_alg")
+    if alg is not None and alg != OTA_SIGNATURE_ALG:
+        return False
+    try:
+        pub_bytes = base64.b64decode(public_key_raw_b64.strip(), validate=True)
+        sig_bytes = base64.b64decode(sig_b64.strip(), validate=True)
+        payload = canonical_manifest_bytes(manifest)
+    except Exception:
+        return False
+    return ed25519_verify(pub_bytes, payload, sig_bytes)
+
+
 class OtaBundleStore:
-    """Loopback-only, live-verified OTA bundle store with atomic manifest flips."""
+    """Loopback-only, live-verified OTA store with Ed25519-signed JSON catalog manifests.
+
+    Serving executable `.js` bundles is disabled by default (`allow_js_bundles=False`).
+    """
 
     def __init__(
         self,
@@ -193,6 +291,8 @@ class OtaBundleStore:
         *,
         allowed_abi: int = OTA_ABI_VERSION,
         max_bytes: int = MAX_BUNDLE_BYTES,
+        allow_js_bundles: bool = False,
+        public_key_raw_b64: str = OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64,
     ) -> None:
         if type(allowed_abi) is not int or allowed_abi <= 0:
             raise ValueError("allowed_abi must be a positive integer.")
@@ -200,10 +300,17 @@ class OtaBundleStore:
             raise ValueError(f"max_bytes must be within 1..{MAX_BUNDLE_BYTES}.")
         self._root_dir = Path(root_dir).resolve()
         self._bundles_dir = self._root_dir / "bundles"
+        self._catalogs_dir = self._root_dir / "catalogs"
         self._manifest_path = self._root_dir / "manifest.json"
         self._allowed_abi = allowed_abi
         self._max_bytes = max_bytes
+        self._allow_js_bundles = bool(allow_js_bundles)
+        self._public_key_raw_b64 = public_key_raw_b64
         self._lock = threading.RLock()
+
+    @property
+    def allow_js_bundles(self) -> bool:
+        return self._allow_js_bundles
 
     @property
     def root_dir(self) -> Path:
@@ -284,8 +391,102 @@ class OtaBundleStore:
             err_msg = str(outcome.get("error") or "Bundle precheck rejected candidate.")
             raise OtaError(err_code, err_msg)
 
+    def _catalog_pack_path(self, sha256: str) -> Path | None:
+        if not isinstance(sha256, str) or not SHA256_HEX_RE.match(sha256):
+            return None
+        candidate = (self._catalogs_dir / f"{sha256}.json").resolve()
+        try:
+            candidate.relative_to(self._catalogs_dir.resolve())
+        except ValueError:
+            return None
+        return candidate
+
+    def _read_verified_catalog_pack(
+        self,
+        sha256: str,
+        *,
+        expected_bytes: int | None = None,
+    ) -> bytes | None:
+        path = self._catalog_pack_path(sha256)
+        if path is None or not path.is_file():
+            return None
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return None
+        if not (1 <= len(raw) <= self._max_bytes):
+            return None
+        if expected_bytes is not None and len(raw) != expected_bytes:
+            return None
+        if hashlib.sha256(raw).hexdigest() != sha256:
+            return None
+        return raw
+
+    def get_catalog_pack(self, sha256: str) -> bytes | None:
+        """Read and live-verify a JSON knowledge pack by 64-hex SHA-256."""
+        with self._lock:
+            return self._read_verified_catalog_pack(sha256)
+
+    def publish_catalog_manifest(
+        self,
+        pack: Mapping[str, Any],
+        *,
+        private_seed: bytes,
+        abi: int = OTA_ABI_VERSION,
+        version: str = __version__,
+        build_stamp: str | None = None,
+    ) -> dict[str, Any]:
+        """Publish a JSON knowledge pack and atomically write its Ed25519-signed manifest."""
+        if not isinstance(pack, Mapping):
+            raise OtaError("OTA_INVALID_PACK", "JSON knowledge pack must be a JSON object.")
+        if type(abi) is not int or abi != self._allowed_abi:
+            raise OtaError(
+                "OTA_ABI_MISMATCH",
+                f"Expected ABI {self._allowed_abi}, got {abi!r}.",
+            )
+        raw = json.dumps(
+            dict(pack),
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if not (1 <= len(raw) <= self._max_bytes):
+            raise OtaError(
+                "INVALID_TASK_MODULE_SIZE",
+                f"Pack size {len(raw)} bytes must be within 1..{self._max_bytes}.",
+            )
+
+        sha256 = hashlib.sha256(raw).hexdigest()
+        manifest: dict[str, Any] = {
+            "kind": "catalog_pack",
+            "abi": abi,
+            "sha256": sha256,
+            "bytes": len(raw),
+            "version": str(version).strip() or __version__,
+            "url": f"/ota/catalogs/{sha256}.json",
+            "published_at": _utc_iso_now(),
+        }
+        if isinstance(pack.get("revision"), str) and pack["revision"].strip():
+            manifest["revision"] = pack["revision"].strip()
+        if isinstance(pack.get("pack_id"), str) and pack["pack_id"].strip():
+            manifest["pack_id"] = pack["pack_id"].strip()
+        if build_stamp is not None and str(build_stamp).strip():
+            manifest["build_stamp"] = str(build_stamp).strip()
+
+        signed_manifest = sign_ota_manifest(manifest, private_seed)
+        manifest_bytes = (
+            json.dumps(signed_manifest, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+
+        with self._lock:
+            pack_path = self._catalogs_dir / f"{sha256}.json"
+            _atomic_write_bytes(pack_path, raw, temp_prefix=f"catalog-{sha256[:12]}")
+            _atomic_write_bytes(self._manifest_path, manifest_bytes, temp_prefix="manifest")
+
+        return signed_manifest
+
     def get_manifest(self) -> dict[str, Any] | None:
-        """Read and live-verify the active OTA manifest and its referenced bundle."""
+        """Read and live-verify the active OTA manifest and its referenced artifact."""
         with self._lock:
             if not self._manifest_path.is_file():
                 return None
@@ -297,6 +498,19 @@ class OtaBundleStore:
             manifest = self._validate_manifest_schema(parsed)
             if manifest is None:
                 return None
+
+            if manifest.get("kind") == "catalog_pack":
+                if not verify_ota_manifest_signature(
+                    manifest, public_key_raw_b64=self._public_key_raw_b64
+                ):
+                    return None
+                verified_pack = self._read_verified_catalog_pack(
+                    manifest["sha256"],
+                    expected_bytes=manifest["bytes"],
+                )
+                if verified_pack is None:
+                    return None
+                return dict(manifest)
 
             verified = self._read_verified_bundle(
                 manifest["sha256"],
@@ -319,6 +533,7 @@ class OtaBundleStore:
         version: str = __version__,
         build_stamp: str | None = None,
         precheck: Callable[[bytes], Any] | None = None,
+        private_seed: bytes | None = None,
     ) -> dict[str, Any]:
         """Validate, optionally precheck, write `<sha256>.js`, and atomically flip manifest."""
         if type(abi) is not int or abi != self._allowed_abi:
@@ -347,6 +562,8 @@ class OtaBundleStore:
         }
         if build_stamp is not None and str(build_stamp).strip():
             manifest["build_stamp"] = str(build_stamp).strip()
+        if private_seed is not None:
+            manifest = sign_ota_manifest(manifest, private_seed)
 
         manifest_bytes = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
@@ -478,10 +695,54 @@ class OtaBundleStore:
                     },
                     base_headers,
                 )
+            if manifest.get("kind") != "catalog_pack" and not self._allow_js_bundles:
+                return _json_response(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "Serving executable JS OTA manifests is disabled by default.",
+                        "error_type": "OtaJsBundlesDisabledError",
+                    },
+                    base_headers,
+                )
             return _json_response(200, manifest, base_headers)
+
+        catalog_match = CATALOG_PACK_PATH_RE.match(clean_path)
+        if catalog_match:
+            sha256 = catalog_match.group(1)
+            raw = self.get_catalog_pack(sha256)
+            if raw is None:
+                return _json_response(
+                    404,
+                    {
+                        "ok": False,
+                        "error": (
+                            "Requested OTA knowledge pack was not found "
+                            "or failed verification."
+                        ),
+                        "error_type": "OtaNotFoundError",
+                    },
+                    base_headers,
+                )
+            return OtaHttpResponse(
+                status=200,
+                content_type="application/json; charset=utf-8",
+                body=raw,
+                headers=base_headers,
+            )
 
         bundle_match = BUNDLE_PATH_RE.match(clean_path)
         if bundle_match:
+            if not self._allow_js_bundles:
+                return _json_response(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "Serving executable JS OTA bundles is disabled by default.",
+                        "error_type": "OtaJsBundlesDisabledError",
+                    },
+                    base_headers,
+                )
             sha256 = bundle_match.group(1)
             raw = self.get_bundle(sha256)
             if raw is None:
@@ -527,14 +788,21 @@ def _json_response(
 
 __all__ = [
     "BUNDLE_PATH_RE",
+    "CATALOG_PACK_PATH_RE",
     "MANIFEST_PATH",
     "MAX_BUNDLE_BYTES",
+    "OFFICIAL_RELEASE_KEY_ID",
+    "OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64",
     "OTA_ABI_VERSION",
     "OTA_RESPONSE_HEADERS",
+    "OTA_SIGNATURE_ALG",
     "SHA256_HEX_RE",
     "OtaBundleStore",
     "OtaError",
     "OtaHttpResponse",
+    "canonical_manifest_bytes",
     "is_loopback_host",
     "run_node_precheck",
+    "sign_ota_manifest",
+    "verify_ota_manifest_signature",
 ]

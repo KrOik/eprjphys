@@ -673,7 +673,13 @@ def _classify_result_outcome(
         or state_val == "uncertain"
         or timed_out
         or native_pending
-        or error_code == "EXECUTION_UNCERTAIN"
+        or error_code
+        in {
+            "EXECUTION_UNCERTAIN",
+            "TOOL_TIMEOUT",
+            "JOB_CANCELLED",
+            "INTERNAL_TOOL_ERROR",
+        }
     ):
         return "uncertain", False, error_msg, error_code
 

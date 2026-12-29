@@ -1,4 +1,3 @@
-import { performance as nodePerf } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const FAKE_TIMERS_OPTS = {
@@ -313,10 +312,23 @@ function freshStats() {
   };
 }
 
-function median(values) {
-  const sorted = values.slice().sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) * 0.5 : sorted[mid];
+function totalDrawOps(stats) {
+  return (
+    stats.stroke +
+    stats.fill +
+    stats.fillRect +
+    stats.strokeRect +
+    stats.arc +
+    stats.fillText +
+    stats.drawImage
+  );
+}
+
+function resetStatsObj(stats) {
+  for (const key of Object.keys(stats)) {
+    if (Array.isArray(stats[key])) stats[key].length = 0;
+    else stats[key] = 0;
+  }
 }
 
 // Baseline (pre-optimization) renderer faithfully mirroring the original ws_review.js:L303-L492
@@ -881,11 +893,11 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
     }
   });
 
-  test('10,000-primitive 6-layer dense board benchmark meets speedup targets for Swipe, Blink, and zoomed pan', () => {
+  test('10,000-primitive 6-layer dense board meets deterministic operation-count bounds for Swipe, Blink, and zoomed pan', () => {
     vi.useFakeTimers(FAKE_TIMERS_OPTS);
     const denseDiff = makeDenseSyntheticDiff(10000);
 
-    // 1. Swipe mode benchmark: baseline (uncached O(2P)) vs optimized (cached 2x drawImage)
+    // 1. Swipe mode: baseline (uncached O(2P)) vs optimized (cached 2x drawImage, zero offscreen redraws)
     const { panel, cv } = mountReviewWithDiff(denseDiff, 'swipe', { scale: 3.5, ox: 40, oy: 20 });
     vi.advanceTimersByTime(10);
     flushAllRafs();
@@ -895,87 +907,93 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
     const baseCtx = createTrackedCanvasContext(baseCtxStats, baseCanvas);
     const filters = mod.state.vcs.filters;
 
-    const baselineSwipeTimes = [];
     for (let i = 0; i < 15; i++) {
-      const t0 = nodePerf.now();
       baseCtx.save();
       runUncachedUnculledBaseline(baseCtx, denseDiff.base_geometry, 800, 600, mod.state.vcs.diffCam, filters, true);
       baseCtx.restore();
       baseCtx.save();
       runUncachedUnculledBaseline(baseCtx, denseDiff.head_geometry, 800, 600, mod.state.vcs.diffCam, filters, true);
       baseCtx.restore();
-      baselineSwipeTimes.push(nodePerf.now() - t0);
     }
+    const baseSwipeDrawOps = totalDrawOps(baseCtxStats);
+    const baseSwipeStateOps = baseCtxStats.save + baseCtxStats.restore;
 
     resetAllCanvasStats();
     const handle = panel.querySelector('#wsRevSwipeHandle');
     handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400 }));
-    const optSwipeTimes = [];
     for (let i = 0; i < 15; i++) {
       window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150 + i * 30 }));
-      const t0 = nodePerf.now();
       flushAllRafs();
-      optSwipeTimes.push(nodePerf.now() - t0);
     }
     window.dispatchEvent(new MouseEvent('mouseup'));
 
-    const baseSwipeMed = median(baselineSwipeTimes);
-    const optSwipeMed = median(optSwipeTimes);
-    expect(optSwipeMed).toBeLessThan(baseSwipeMed * 0.2); // >= 80% reduction
-    expect(canvasStatsByEl.get(cv).drawImage).toBe(30); // 2 drawImage per frame
+    const optSwipeMain = canvasStatsByEl.get(cv);
+    const optSwipeOff = getOffscreenStatsTotal();
+    const optSwipeDrawOps = totalDrawOps(optSwipeMain) + totalDrawOps(optSwipeOff);
+    const optSwipeStateOps =
+      optSwipeMain.save + optSwipeMain.restore + optSwipeOff.save + optSwipeOff.restore;
+    expect(optSwipeMain.drawImage).toBe(30); // 2 drawImage per frame
+    expect(totalDrawOps(optSwipeOff)).toBe(0); // offscreen snapshot cache reused
+    expect(optSwipeDrawOps).toBeLessThan(baseSwipeDrawOps * 0.05);
+    expect(optSwipeStateOps).toBeLessThan(baseSwipeStateOps * 0.05);
 
-    // 2. Blink mode benchmark: baseline (uncached O(P)) vs optimized (cached 1x drawImage)
+    // 2. Blink mode: baseline (uncached O(P)) vs optimized (cached 1x drawImage, zero offscreen redraws)
     const blinkBtn = panel.querySelector('[data-rev-mode="blink"]');
     blinkBtn.click();
     flushAllRafs();
 
-    const baselineBlinkTimes = [];
+    resetStatsObj(baseCtxStats);
     for (let i = 0; i < 15; i++) {
       const geom = i % 2 === 0 ? denseDiff.head_geometry : denseDiff.base_geometry;
-      const t0 = nodePerf.now();
       runUncachedUnculledBaseline(baseCtx, geom, 800, 600, mod.state.vcs.diffCam, filters, true);
-      baselineBlinkTimes.push(nodePerf.now() - t0);
     }
+    const baseBlinkDrawOps = totalDrawOps(baseCtxStats);
+    const baseBlinkStateOps = baseCtxStats.save + baseCtxStats.restore;
 
     resetAllCanvasStats();
-    const optBlinkTimes = [];
     for (let i = 0; i < 15; i++) {
       mod.state.vcs.blinkShowHead = !mod.state.vcs.blinkShowHead;
       blinkBtn.click();
-      const t0 = nodePerf.now();
       flushAllRafs();
-      optBlinkTimes.push(nodePerf.now() - t0);
     }
-    const baseBlinkMed = median(baselineBlinkTimes);
-    const optBlinkMed = median(optBlinkTimes);
-    expect(optBlinkMed).toBeLessThan(baseBlinkMed * 0.2); // >= 80% reduction
-    expect(canvasStatsByEl.get(cv).drawImage).toBe(15); // 1 drawImage per frame
+    const optBlinkMain = canvasStatsByEl.get(cv);
+    const optBlinkOff = getOffscreenStatsTotal();
+    const optBlinkDrawOps = totalDrawOps(optBlinkMain) + totalDrawOps(optBlinkOff);
+    const optBlinkStateOps =
+      optBlinkMain.save + optBlinkMain.restore + optBlinkOff.save + optBlinkOff.restore;
+    expect(optBlinkMain.drawImage).toBe(15); // 1 drawImage per frame
+    expect(totalDrawOps(optBlinkOff)).toBe(0); // offscreen snapshot cache reused
+    expect(optBlinkDrawOps).toBeLessThan(baseBlinkDrawOps * 0.05);
+    expect(optBlinkStateOps).toBeLessThan(baseBlinkStateOps * 0.05);
 
-    // 3. Zoomed pan benchmark: zoomed into ~10% x 10% of the 200x160mm board (scale=32 -> 25x18.75mm viewport)
-    // Panning invalidates camera cache each frame, so speedup comes purely from frustum culling + batched drawGrid + no per-item save/restore
+    // 3. Zoomed pan: zoomed into ~10% x 10% of the 200x160mm board (scale=32 -> 25x18.75mm viewport)
+    // Panning invalidates camera cache each frame, so reduction comes from frustum culling + batched drawGrid + no per-item save/restore
     mod.state.vcs.blinkShowHead = true;
     blinkBtn.click();
     flushAllRafs();
 
     const zoomedCam = { scale: 32, ox: -1600, oy: -1200 };
-    const baselineZoomTimes = [];
+    resetStatsObj(baseCtxStats);
     for (let i = 0; i < 15; i++) {
       const cam = { scale: 32, ox: zoomedCam.ox + i * 5, oy: zoomedCam.oy + i * 3 };
-      const t0 = nodePerf.now();
       runUncachedUnculledBaseline(baseCtx, denseDiff.head_geometry, 800, 600, cam, filters, true);
-      baselineZoomTimes.push(nodePerf.now() - t0);
     }
+    const baseZoomDrawOps = totalDrawOps(baseCtxStats);
+    const baseZoomStateOps = baseCtxStats.save + baseCtxStats.restore;
 
-    const optZoomTimes = [];
+    resetAllCanvasStats();
     for (let i = 0; i < 15; i++) {
       mod.state.vcs.diffCam = { scale: 32, ox: zoomedCam.ox + i * 5, oy: zoomedCam.oy + i * 3 };
       blinkBtn.click();
-      const t0 = nodePerf.now();
       flushAllRafs();
-      optZoomTimes.push(nodePerf.now() - t0);
     }
-    const baseZoomMed = median(baselineZoomTimes);
-    const optZoomMed = median(optZoomTimes);
-    expect(optZoomMed).toBeLessThan(baseZoomMed * 0.5); // >= 50% reduction
+    const optZoomMain = canvasStatsByEl.get(cv);
+    const optZoomOff = getOffscreenStatsTotal();
+    const optZoomDrawOps = totalDrawOps(optZoomMain) + totalDrawOps(optZoomOff);
+    const optZoomStateOps =
+      optZoomMain.save + optZoomMain.restore + optZoomOff.save + optZoomOff.restore;
+    expect(optZoomMain.drawImage).toBe(15);
+    expect(optZoomDrawOps).toBeLessThan(baseZoomDrawOps * 0.25);
+    expect(optZoomStateOps).toBeLessThan(baseZoomStateOps * 0.05);
   });
 });
