@@ -175,10 +175,10 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
-  'panel:silkscreen-audit': {
-    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
-    host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
+  'panel:review-audit': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff'],
   },
 };
 
