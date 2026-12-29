@@ -9,11 +9,11 @@ import shapely as sh
 from shapely import affinity
 
 from eprjphys.core.net_classification import are_same_assigned_net
+from eprjphys.core.pcb_geometry import pad_copper_polygon, pad_drill_polygon
 from eprjphys.core.units import MIL_TO_MM
 
 from .layout_copper import CopperAtlas, layout_pads
 from .pad_probes import MAX_PARTS, PadIndex, fields, items, label, number
-from .padcheck_2d import pad_copper_polygon, pad_drill_polygon
 
 _ABSOLUTE_POSES = {"pose_mm": 1.0, "pose_mil": MIL_TO_MM}
 MOVE_FIELDS = ("about", "dx_mm", "dy_mm", "rotate_deg", *_ABSOLUTE_POSES)

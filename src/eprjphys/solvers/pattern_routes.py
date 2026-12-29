@@ -16,17 +16,17 @@ from eprjphys.core.net_classification import (
     is_ground_like_net,
     paired_routing_nets,
 )
-
-from .copper_dfm import resolve_dfm_rules
-from .padcheck_2d import (
-    _pad_layers,
-    _via_layers,
+from eprjphys.core.pcb_geometry import (
     canonical_layer,
     ordered_copper_layers,
     pad_copper_polygon,
     pad_drill_polygon,
-    physical_vias,
+    pad_layers,
+    via_layers,
 )
+
+from .copper_dfm import resolve_dfm_rules
+from .padcheck_2d import physical_vias
 from .routing_search import _bend, _outline
 
 _EPS = 1e-9
@@ -59,7 +59,7 @@ def _obstacles(board, layer):
             yield _Obstacle("hole", pad_drill_polygon(pad))
         elif pad.drill_mm:
             yield _Obstacle("hole", sh.Point(pad.x_mm, pad.y_mm), radius=pad.drill_mm / 2)
-        if layer in _pad_layers(pad, layers):
+        if layer in pad_layers(pad, layers):
             if pad.copper_polygons:
                 # Do not merge different layer lands or silently substitute a bounding
                 # box for an invalid explicit contour when authoring new metal.
@@ -77,7 +77,7 @@ def _obstacles(board, layer):
                 continue
             yield _Obstacle("pad", geom, pad.net, pin=_pin(pad))
     for via in physical_vias(board):
-        if layer in _via_layers(via, layers):
+        if layer in via_layers(via, layers):
             center = sh.Point(via.x_mm, via.y_mm)
             yield _Obstacle("via", center, via.net, via.pad_mm / 2)
             yield _Obstacle("hole", center, radius=via.drill_mm / 2)
