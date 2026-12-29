@@ -125,7 +125,7 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
                     "driver": {
                         "name": "EprjPhys",
                         "version": __version__,
-                        "informationUri": "https://github.com/eprjphys/eprjphys",
+                        "informationUri": "https://github.com/KrOik/eprjphys",
                         "properties": {
                             "disclaimer": NON_CERTIFICATION_DISCLAIMER_EN,
                         },
