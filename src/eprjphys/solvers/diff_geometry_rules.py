@@ -71,13 +71,13 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
+from eprjphys.core.pcb_geometry import pad_copper_polygon, valid_polygon
 from eprjphys.solvers.impedance import (
     LayerTransmissionGeometry,
     _resolve_layer_transmission_geometry,
     detect_differential_pairs,
     detect_topology_diff_pairs,
 )
-from eprjphys.solvers.padcheck_2d import pad_copper_polygon
 from eprjphys.solvers.si_crosstalk import scan_crosstalk
 
 SI_DIFF_WIDTH_UNIFORMITY: str = "SI_DIFF_WIDTH_UNIFORMITY"
@@ -710,10 +710,14 @@ def _pad_geom(
     _ctx: _DiffGeometryContext | None = None,
 ) -> Any:
     if pad.copper_polygons:
-        parts: list[Any] = []
         layered = layer is not None and len({
             getattr(p, "layer", pad.layer) for p in pad.copper_polygons
         }) > 1
+        if not layered and all(hasattr(item, "exterior_mm") for item in pad.copper_polygons):
+            geom = pad_copper_polygon(pad, allow_placeholder=True)
+            if geom is not None:
+                return geom
+        parts: list[Any] = []
         for item in pad.copper_polygons:
             if layered and not _layers_match(
                 getattr(item, "layer", pad.layer), layer, wildcard_all=True
@@ -722,10 +726,7 @@ def _pad_geom(
             if hasattr(item, "exterior_mm"):
                 g = _ctx.copper_poly_geom(item) if _ctx is not None else _copper_poly_geom(item)
             elif isinstance(item, (list, tuple)) and len(item) >= 3:
-                poly = Polygon(item)
-                if not poly.is_valid:
-                    poly = poly.buffer(0)
-                g = None if poly.is_empty else poly
+                g = valid_polygon(item)
             else:
                 g = None
             if g is not None:
@@ -737,20 +738,15 @@ def _pad_geom(
     hw = 0.5 * max(float(pad.width_mm), 0.0)
     hh = 0.5 * max(float(pad.height_mm), 0.0)
     if hw > 1e-4 and hh > 1e-4:
+        geom = pad_copper_polygon(pad, allow_placeholder=True)
+        if geom is not None:
+            return geom
         return box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
     return Point(pad.x_mm, pad.y_mm).buffer(max(0.5 * float(pad.drill_mm), 0.1))
 
 
 def _copper_poly_geom(poly: CopperPolygon) -> Any | None:
-    if len(poly.exterior_mm) < 3:
-        return None
-    holes = [h for h in poly.holes_mm if len(h) >= 3]
-    geom = Polygon(poly.exterior_mm, holes=holes)
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    if geom.is_empty:
-        return None
-    return geom
+    return valid_polygon(poly.exterior_mm, poly.holes_mm)
 
 
 def _dedup_stroke_facets(segs: Sequence[TraceSegment]) -> list[TraceSegment]:

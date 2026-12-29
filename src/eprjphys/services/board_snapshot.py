@@ -1,5 +1,6 @@
 """Shared panel selection and immutable PCB cache lookup for preview and application."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from eprjphys.mcp.context import McpRuntimeContext
@@ -84,14 +85,16 @@ def bound_live_snapshot(
         target_document_uuid=target_document_uuid,
     )
     for panel in panels:
-        if panel.get("client_id") == peer.client_id and panel.get("board_token"):
-            entry = _cached_board_entry(
-                bridge,
-                board_token=panel.get("board_token"),
-                project_uuid=panel.get("project_uuid"),
-                document_uuid=panel.get("document_uuid"),
-            )
-            return peer.client_id, entry
+        if isinstance(panel, Mapping) and panel.get("client_id") == peer.client_id:
+            tok = panel.get("board_token")
+            if isinstance(tok, str) and tok.strip():
+                entry = _cached_board_entry(
+                    bridge,
+                    board_token=tok.strip(),
+                    project_uuid=panel.get("project_uuid"),
+                    document_uuid=panel.get("document_uuid"),
+                )
+                return peer.client_id, entry
     raise McpToolError(
         "Synchronize the selected PCB with `eprjphys_workbench_sync` first.",
         error_code="BOARD_NOT_SYNCHRONIZED",

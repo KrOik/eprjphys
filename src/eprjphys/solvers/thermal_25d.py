@@ -182,7 +182,7 @@ class ThermalMaterialProps:
         if not sig or self._coated_signature == sig:
             return self
         resistance = [self.coating_top_m2k_per_w, self.coating_bottom_m2k_per_w]
-        for idx, kind, thick, cov, k in sig:
+        for idx, _kind, thick, cov, k in sig:
             side = int(idx > copper[0].index)
             resistance[side] += thick * cov / k
         return replace(

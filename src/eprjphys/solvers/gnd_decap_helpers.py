@@ -24,6 +24,7 @@ from eprjphys.core.passive_fields import (
     PACKAGE_CAP_RL,
     capacitor_fields,
     package_cap_rl,
+    reactive as _parse_passive_reactive,
 )
 from eprjphys.core.passive_fields import (
     _size as _passive_cap_package_size,
@@ -435,34 +436,11 @@ def parse_capacitance_farads(value_text: str, footprint: str = "") -> tuple[floa
     is_bulk = bool(pkg and pkg in _BULK_CAP_PACKAGES)
     text = (value_text or "").strip()
     if text:
-        m = _CAP_VALUE_RE.search(text)
-        if m:
-            unit_scale = {
-                "p": 1.0e-12,
-                "n": 1.0e-9,
-                "u": 1.0e-6,
-                "µ": 1.0e-6,
-                "μ": 1.0e-6,
-                "m": 1.0e-3,
-            }
-            if m.group(1) is not None:
-                num = float(m.group(1))
-                prefix = (m.group(2) or "").lower()
-                if prefix in unit_scale:
-                    c_val = num * unit_scale[prefix]
-                elif "f" in text.lower():
-                    c_val = num
-                else:
-                    c_val = fallback_c
-            else:
-                whole = m.group(3) or "0"
-                prefix = (m.group(4) or "n").lower()
-                frac = m.group(5) or "0"
-                c_val = float(f"{whole}.{frac}") * unit_scale.get(prefix, 1.0e-9)
-            if 1.0e-13 <= c_val <= 1.0:
-                if not is_bulk and c_val <= 10.0e-9:
-                    esr_ohm = max(esr_ohm, 0.035)
-                return c_val, esl_nh * 1.0e-9, esr_ohm
+        c_val = _parse_passive_reactive(text)
+        if c_val is not None and 1.0e-13 <= c_val <= 1.0:
+            if not is_bulk and c_val <= 10.0e-9:
+                esr_ohm = max(esr_ohm, 0.035)
+            return c_val, esl_nh * 1.0e-9, esr_ohm
 
     return fallback_c, esl_nh * 1.0e-9, esr_ohm
 

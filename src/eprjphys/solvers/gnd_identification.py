@@ -29,10 +29,12 @@ from eprjphys.core.net_classification import (
     guess_voltage_from_net_name,
     is_config_or_control_net,
     is_ground_like_net,
+    is_ground_net,
     is_switching_power_node_name,
     is_unassigned_net_name,
     require_assigned_net,
 )
+from eprjphys.core.passive_fields import resistance as _parse_passive_resistance
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.solvers.gnd_decap_helpers import (
     _CAP_REF_RE,
@@ -284,34 +286,9 @@ def _is_ldo_component(
 
 def parse_resistance_ohms(value_text: str) -> float | None:
     """Parse a resistor value string (e.g. ``'10k'``, ``'10kΩ'``, ``'4k7'``) into Ohms."""
-    text = (value_text or "").strip()
-    if not text:
+    if not value_text:
         return None
-    m = _RES_VALUE_RE.match(text)
-    if not m:
-        return None
-    scale_map = {"m": 1.0e-3, "k": 1.0e3, "meg": 1.0e6}
-    if m.group(1) is not None:
-        num = float(m.group(1))
-        raw_prefix = m.group(2) or ""
-        if raw_prefix == "M" or raw_prefix.lower() == "meg":
-            mult = 1.0e6
-        elif raw_prefix.lower() in scale_map:
-            mult = scale_map[raw_prefix.lower()]
-        else:
-            mult = 1.0
-        return num * mult
-    whole = m.group(3) or "0"
-    sep = m.group(4) or "R"
-    frac = m.group(5) or "0"
-    val = float(f"{whole}.{frac}")
-    if sep in ("k", "K"):
-        return val * 1.0e3
-    if sep == "M":
-        return val * 1.0e6
-    if sep == "m":
-        return val * 1.0e-3
-    return val
+    return _parse_passive_resistance(value_text)
 
 
 def _confidence_level_from_score(score: float) -> ConfidenceLevel:
@@ -551,14 +528,7 @@ def _is_plausible_ground_net(board: BoardGeometry, net: str) -> bool:
     Drafted power intents can list Hall, encoder, current-sense, USB data or SMBus nets
     as grounds. Meshing those as a return plane creates spurious multi-ground domains.
     """
-    if not net or is_unassigned_net_name(net):
-        return False
-    info = board.nets.get(net)
-    if info is not None and info.is_ground:
-        return True
-    if is_ground_net_name(net) or is_ground_like_net(net):
-        return True
-    return bool(_GROUND_ALIAS_RE.search(net) or _PACK_NEGATIVE_RE.match(net))
+    return is_ground_net(net, board, include_aliases=True, include_pack_negative=True)
 
 
 def _detect_gnd_nets(board: BoardGeometry, intent: PowerIntent | None = None) -> list[str]:

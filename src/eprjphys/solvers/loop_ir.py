@@ -10,8 +10,9 @@ from typing import Any
 
 import numpy as np
 
-from eprjphys.core.intent import PowerIntent, is_ground_net_name
+from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, Pad
+from eprjphys.core.net_classification import is_ground_net
 from eprjphys.core.net_layers import _polygon_area
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
@@ -165,9 +166,9 @@ def _detect_return_gnd_net(
     candidates: set[str] = set()
     if intent is not None:
         candidates.update(g for g in intent.ground_nets if g)
-    candidates.update(n for n in board.nets if is_ground_net_name(n))
-    candidates.update(n for n in copper_nets if is_ground_net_name(n))
-    candidates.update(p.net for p in board.pads if p.net and is_ground_net_name(p.net))
+    candidates.update(n for n in board.nets if is_ground_net(n, board))
+    candidates.update(n for n in copper_nets if is_ground_net(n, board))
+    candidates.update(p.net for p in board.pads if p.net and is_ground_net(p.net, board))
     candidates.discard(power_net)
 
     copper_candidates = [n for n in candidates if n in copper_nets]
