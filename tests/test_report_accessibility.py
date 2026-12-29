@@ -272,23 +272,33 @@ def test_report_css_focus_visible_print_and_wcag_aa_contrast() -> None:
     assert "@media print" in HTML_REPORT_CSS
     assert ".table-wrap { max-height: none; overflow: visible; }" in HTML_REPORT_CSS
 
-    # Requirement 7: Verify AA contrast (>= 4.5:1) in dark and light themes
-    dark_block = HTML_REPORT_CSS.split(':root, [data-theme="dark"] {', 1)[1].split("}", 1)[0]
+    # Requirement 7: Verify AA contrast (>= 4.5:1) in dark and light themes via EDS_TOKENS_CSS
     light_block = HTML_REPORT_CSS.split('[data-theme="light"] {', 1)[1].split("}", 1)[0]
+    dark_block = HTML_REPORT_CSS.split('[data-theme="dark"] {', 1)[1].split("}", 1)[0]
 
     def _token(block: str, name: str) -> str:
         m = re.search(rf"{re.escape(name)}:\s*(#[0-9a-fA-F]{{6}})\s*;", block)
         assert m is not None, f"Missing token {name}"
         return m.group(1)
 
-    # Active tabs: #ffffff on --accent-solid
-    assert _contrast_ratio("#ffffff", _token(dark_block, "--accent-solid")) >= 4.5
-    assert _contrast_ratio("#ffffff", _token(light_block, "--accent-solid")) >= 4.5
-
-    # .tier-tag badges: --accent on --card-elev
-    assert _contrast_ratio(_token(dark_block, "--accent"), _token(dark_block, "--card-elev")) >= 4.5
+    # Active tabs: --accent-on on --accent-active
     assert (
-        _contrast_ratio(_token(light_block, "--accent"), _token(light_block, "--card-elev")) >= 4.5
+        _contrast_ratio(_token(dark_block, "--accent-on"), _token(dark_block, "--accent-active"))
+        >= 4.5
+    )
+    assert (
+        _contrast_ratio(_token(light_block, "--accent-on"), _token(light_block, "--accent-active"))
+        >= 4.5
+    )
+
+    # .tier-tag badges: --accent-fg on --int-hover-bg
+    assert (
+        _contrast_ratio(_token(dark_block, "--accent-fg"), _token(dark_block, "--int-hover-bg"))
+        >= 4.5
+    )
+    assert (
+        _contrast_ratio(_token(light_block, "--accent-fg"), _token(light_block, "--int-hover-bg"))
+        >= 4.5
     )
 
 

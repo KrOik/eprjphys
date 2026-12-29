@@ -615,9 +615,11 @@
         $('railSelect').value !== net) return;
     state.rulesDirty = false;
     const perfMode = Boolean(guard.performanceMode);
+    const coarsePreview = Boolean(guard.coarsePreview && Number.isFinite(Number(guard.coarseDxMm)) && Number(guard.coarseDxMm) > 0);
+    const effectiveDxMm = coarsePreview ? Number(guard.coarseDxMm) : dxMm;
 
     const geomKey = state.geometryHash || state.boardToken;
-    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, dxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode);
+    const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, effectiveDxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode);
 
     // 1. Check client-side LRU cache first (unless forceRefresh or boardDirty)
     if (!forceRefresh && !state.boardDirty) {
@@ -652,6 +654,7 @@
     AppStore.refresh();
     const modeTags = [];
     if (perfMode) modeTags.push('性能模式 · 全量求解');
+    if (coarsePreview) modeTags.push('粗网格预览 ' + effectiveDxMm.toFixed(1) + ' mm');
     if (isNormalized) modeTags.push('铜路载流估算');
     if (overrides.current_purpose === 'copper_stress') modeTags.push('铜路压力试算');
     if (coupled) modeTags.push('含温升');
@@ -670,7 +673,7 @@
         board_token: state.boardToken,
         net,
         voltage_v: voltageV,
-        dx_mm: dxMm,
+        dx_mm: effectiveDxMm,
         coupled,
         include_loop_gnd: includeLoopGnd,
         roi_zoom: roiZoom,

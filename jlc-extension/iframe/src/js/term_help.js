@@ -86,13 +86,33 @@
     tip.hidden = true;
     tip.setAttribute('popover', 'manual'); // top layer: stays above any showModal() dialog
     document.body.appendChild(tip);
-    let active, timer;
+    const HIDE_DELAY_MS = 200;
+    let active, showTimer, hideTimer;
+    let pointerOverTip = false;
+    function clearHideTimer() {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    function isTriggerFocused() {
+      return Boolean(active && document.activeElement && active.contains(document.activeElement));
+    }
     function hide() {
-      clearTimeout(timer);
+      clearTimeout(showTimer);
+      showTimer = null;
+      clearHideTimer();
+      pointerOverTip = false;
       active?.removeAttribute('aria-describedby');
       active = null;
       try { if (tip.matches(':popover-open')) tip.hidePopover(); } catch (_) {}
       tip.hidden = true;
+    }
+    function scheduleHide() {
+      clearHideTimer();
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        if (pointerOverTip || isTriggerFocused()) return;
+        hide();
+      }, HIDE_DELAY_MS);
     }
     function show(trigger) {
       const term = EDS_TERM_CATALOG[trigger.dataset.term];
@@ -119,14 +139,40 @@
       tip.style.top = Math.max(8, Math.min(y, innerHeight - tip.offsetHeight - 8)) + 'px';
     }
     function enter({ target }) {
-      if (!target.matches?.('[data-term]') || target === active) return;
+      if (!target.matches?.('[data-term]')) return;
+      if (target === active) {
+        clearHideTimer();
+        return;
+      }
       hide();
       active = target;
-      timer = setTimeout(() => show(target), 320);
+      showTimer = setTimeout(() => {
+        showTimer = null;
+        show(target);
+      }, 320);
     }
-    function leave({ target }) {
-      if (target === active) hide();
+    function leave({ target, type }) {
+      if (target !== active) return;
+      if (type === 'focusout') {
+        if (pointerOverTip || active.matches?.(':hover')) return;
+        hide();
+        return;
+      }
+      if (isTriggerFocused()) return;
+      if (tip.hidden) {
+        hide();
+        return;
+      }
+      scheduleHide();
     }
+    tip.addEventListener('pointerenter', () => {
+      pointerOverTip = true;
+      clearHideTimer();
+    });
+    tip.addEventListener('pointerleave', () => {
+      pointerOverTip = false;
+      scheduleHide();
+    });
     document.addEventListener('pointerenter', enter, true);
     document.addEventListener('pointerleave', leave, true);
     document.addEventListener('focusin', enter);

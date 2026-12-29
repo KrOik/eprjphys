@@ -753,7 +753,7 @@ describe('read-only signoff path', () => {
     expect(generate).not.toHaveBeenCalled();
     expect(deps.bridgeRequest).not.toHaveBeenCalled();
     expect(deps.ui.collision3dResult).toBeNull();
-    expect(deps.ui.collision3dError).toContain('--obj');
+    expect(deps.ui.collision3dError).toMatchObject({ message: expect.stringContaining('--obj') });
     expect(signoff.renderCollision3DSection(deps)).toContain('核验未完成');
   });
 
@@ -768,7 +768,7 @@ describe('read-only signoff path', () => {
     };
     await signoff.runCollision3DCheck(deps);
     expect(deps.ui.collision3dResult).toBeNull();
-    expect(deps.ui.collision3dError).toContain('实体');
+    expect(deps.ui.collision3dError).toMatchObject({ message: expect.stringContaining('实体') });
     expect(deps.showBanner).not.toHaveBeenCalled();
   });
 });

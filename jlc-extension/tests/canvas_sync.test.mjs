@@ -469,6 +469,7 @@ test('real board sync and restore retry regressions', async () => {
 
   // 4. ensureFreshBoardSyncedForVcs returns false on workspace_error instead of proceeding.
   const origBridge = ctx.bridgeRequest;
+  state.boardDirty = true;
   ctx.bridgeRequest = async () => ({ board_token: 'tok-err',
     workspace_error: 'EDITOR_SYNC_PENDING', rails: [] });
   assert.equal(await ctx.ensureFreshBoardSyncedForVcs(), false);
@@ -477,6 +478,7 @@ test('real board sync and restore retry regressions', async () => {
   assert.ok(vcsErrors.some(([m]) => m.includes('413')), 'real sync error must be surfaced');
   ctx.bridgeRequest = origBridge;
   state.workspaceError = '';
+  state.boardDirty = false;
   assert.equal(await ctx.ensureFreshBoardSyncedForVcs(), true);
 
   // 5. A failed write must be retryable when live === expected_source.

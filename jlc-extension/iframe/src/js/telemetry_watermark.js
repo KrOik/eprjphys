@@ -32,6 +32,7 @@
     let tileImage = null;
     let tileImageReady = false;
     let tileImageUri = '';
+    const patternCache = typeof WeakMap === 'function' ? new WeakMap() : null;
     let cachedTileDelta = null;
     let cachedDeltaB64 = '';
     let overlayAttrObserver = null;
@@ -504,10 +505,22 @@
       if (!(w > 0 && h > 0)) return false;
       try {
         ctx.save();
-        const pattern = ctx.createPattern(tileImage, 'repeat');
+        let pattern = null;
+        if (patternCache) {
+          const cached = patternCache.get(ctx);
+          if (cached && cached.tileImage === tileImage) {
+            pattern = cached.pattern;
+          }
+        }
         if (!pattern) {
-          ctx.restore();
-          return false;
+          pattern = ctx.createPattern(tileImage, 'repeat');
+          if (!pattern) {
+            ctx.restore();
+            return false;
+          }
+          if (patternCache) {
+            patternCache.set(ctx, { tileImage, pattern });
+          }
         }
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
@@ -1171,6 +1184,12 @@
       if (hostEdaVer) {
         headers['X-EprjPhys-Host-Eda-Version'] = hostEdaVer;
       }
+      if (typeof getBridgeSessionToken === 'function') {
+        const bridgeToken = getBridgeSessionToken(base);
+        if (bridgeToken) {
+          headers['X-EprjPhys-Bridge-Token'] = bridgeToken;
+        }
+      }
       let payload;
       if (bodyObj !== undefined && bodyObj !== null) {
         headers['Content-Type'] = 'application/json';
@@ -1625,6 +1644,29 @@
       }, true);
     }
 
+    let canvasFlushTimer = null;
+    let clickFlushTimer = null;
+    let queueFlushTimer = null;
+
+    function clearFlushTimers() {
+      if (canvasFlushTimer !== null) {
+        clearInterval(canvasFlushTimer);
+        canvasFlushTimer = null;
+      }
+      if (clickFlushTimer !== null) {
+        clearInterval(clickFlushTimer);
+        clickFlushTimer = null;
+      }
+      if (queueFlushTimer !== null) {
+        clearInterval(queueFlushTimer);
+        queueFlushTimer = null;
+      }
+    }
+
+    function destroy() {
+      clearFlushTimers();
+    }
+
     function handlePageUnload() {
       if (unloaded) return;
       unloaded = true;
@@ -1650,6 +1692,8 @@
         flush({ keepalive: true });
       } catch (_e) {
         // Ignore unload errors
+      } finally {
+        clearFlushTimers();
       }
     }
 
@@ -1712,15 +1756,16 @@
         });
       }
 
-      setInterval(() => {
+      clearFlushTimers();
+      canvasFlushTimer = setInterval(() => {
         try { flushCanvasAggregations(); } catch (_e) { /* ignore */ }
       }, CANVAS_FLUSH_INTERVAL_MS);
 
-      setInterval(() => {
+      clickFlushTimer = setInterval(() => {
         try { flushClickAggregations(); } catch (_e) { /* ignore */ }
       }, CLICK_FLUSH_INTERVAL_MS);
 
-      setInterval(() => {
+      queueFlushTimer = setInterval(() => {
         try {
           if (queue.length > 0 && isEnabled()) flush();
         } catch (_e) { /* ignore */ }
@@ -1753,6 +1798,7 @@
 
     return {
       init,
+      destroy,
       isEnabled,
       setEnabled,
       getPrivacyState,

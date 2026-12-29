@@ -101,9 +101,89 @@
     const tip = $('topoHover');
     let clickReady = false, firstTarget, hoverPoint;
     let roles, traces, drawOrder = [];
-    function setTopology(data) { traces = data && topologyPinTraces(data); }
-    function setRoles(next) { roles = next; }
     let scene, selected = new Set(), chosen = new Set(), hits = [];
+    let sceneVersion = 0, selectionVersion = 0, themeVersion = 0;
+    /** @type {CSSStyleDeclaration | null} */
+    let themeCss = null;
+    const themePalette = new Map();
+    const labelCache = new Map();
+    /** @type {CanvasPattern | null} */
+    let gridTile = null;
+    let gridKey = '';
+    /** @type {HTMLCanvasElement | null} */
+    let miniBuffer = null;
+    let miniCacheKey = '';
+    function color(name) {
+      if (name[0] === '#') return name;
+      if (!themePalette.has(name)) {
+        if (!themeCss) themeCss = getComputedStyle(canvas);
+        themePalette.set(name, themeCss.getPropertyValue(name).trim());
+      }
+      return themePalette.get(name);
+    }
+    function invalidateTheme() {
+      themeCss = null;
+      themePalette.clear();
+      labelCache.clear();
+      gridTile = null;
+      gridKey = '';
+      miniCacheKey = '';
+      themeVersion++;
+    }
+    function gridPattern(step, gridColor) {
+      const size = Math.max(1, Math.round(step));
+      const key = size + '|' + gridColor;
+      if (gridTile && gridKey === key) return gridTile;
+      const tile = document.createElement('canvas');
+      tile.width = size;
+      tile.height = size;
+      const tctx = tile.getContext('2d');
+      if (tctx) {
+        tctx.fillStyle = gridColor;
+        tctx.fillRect(0, 0, 1.2, 1.2);
+      }
+      const pattern = typeof ctx.createPattern === 'function' ? ctx.createPattern(tile, 'repeat') : null;
+      gridTile = pattern;
+      gridKey = key;
+      return pattern;
+    }
+    function createSpatialIndex(cellSize = 96) {
+      const cells = new Map();
+      const cellKey = (gx, gy) => (gx >= -33554432 && gx < 33554432 && gy >= -33554432 && gy < 33554432)
+        ? (gx + 33554432) * 67108864 + (gy + 33554432)
+        : gx + ',' + gy;
+      function insert(rect) {
+        const [a, b, c, d] = rect;
+        const x0 = Math.floor(a / cellSize), x1 = Math.floor((a + c) / cellSize);
+        const y0 = Math.floor(b / cellSize), y1 = Math.floor((b + d) / cellSize);
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gy = y0; gy <= y1; gy++) {
+            const key = cellKey(gx, gy);
+            let bucket = cells.get(key);
+            if (!bucket) { bucket = []; cells.set(key, bucket); }
+            bucket.push(rect);
+          }
+        }
+      }
+      function overlaps(x, y, bw, tall) {
+        const x0 = Math.floor((x - 1) / cellSize), x1 = Math.floor((x + bw + 1) / cellSize);
+        const y0 = Math.floor((y - 1) / cellSize), y1 = Math.floor((y + tall + 1) / cellSize);
+        for (let gx = x0; gx <= x1; gx++) {
+          for (let gy = y0; gy <= y1; gy++) {
+            const bucket = cells.get(cellKey(gx, gy));
+            if (!bucket) continue;
+            for (let i = 0; i < bucket.length; i++) {
+              const [a, b, c, d] = bucket[i];
+              if (x < a + c + 1 && x + bw + 1 > a && y < b + d + 1 && y + tall + 1 > b) return true;
+            }
+          }
+        }
+        return false;
+      }
+      return { insert, overlaps };
+    }
+    function setTopology(data) { traces = data && topologyPinTraces(data); labelCache.clear(); }
+    function setRoles(next) { roles = next; }
     let zoom = 1, dx = 0, dy = 0, drag, frame, mapView, mapDrag, fitted = true;
     function requestDraw() {
       if (!frame) frame = requestAnimationFrame(() => { frame = null; draw(); });
@@ -143,6 +223,9 @@
         $(scene.vertical ? 'topoVertical' : 'topoHorizontal').checked = true;
       }
       if (!scene.bus && !scene.blocks) scene.strokes = topologyHarnesses(scene.wires);
+      sceneVersion++;
+      labelCache.clear();
+      miniCacheKey = '';
       prepareWires();
       hits = [];
       fit();
@@ -150,12 +233,14 @@
     function highlight(refs,ids) {
       selected = new Set(refs);
       chosen = new Set(ids);
+      selectionVersion++;
+      miniCacheKey = '';
       prepareWires();
       requestDraw();
     }
     function prepareWires() {
       if (!scene) return;
-      // Cache order and hit text across pan / zoom frames.
+      // Cache order, pre-sorted world segments, and hit text across pan / zoom frames.
       const front = [], back = [];
       for (const wire of scene.strokes || scene.wires) {
         const selectedEdge = wire.edges.find(e => chosen.has(e.edge_id));
@@ -172,7 +257,15 @@
         if (!scene.bus && rows.length>8) details.push('另有 '+(rows.length-8)+' 对引脚');
         const hit = { wire,edge,title:[title,...details].join('\n')+(wire.harness ? '\n单击查看各支路' : wire.bus && !scene.bus ? '\n双击展开连接' : '') };
         wire.thick = bundled;
-        (selectedEdge ? front : back).push({wire,edge,active:!!selectedEdge,hit,name});
+        const worldSegments = [];
+        for (let i = 1; i < wire.points.length; i++) {
+          const [x1, y1] = wire.points[i - 1], [x2, y2] = wire.points[i];
+          if (x1 !== x2 || y1 !== y2) {
+            worldSegments.push({ x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x1 - x2), h: Math.abs(y1 - y2) });
+          }
+        }
+        const sortedSegments = worldSegments.slice().sort((a, b) => b.w - a.w || b.h - a.h);
+        (selectedEdge ? front : back).push({wire,edge,active:!!selectedEdge,hit,name,worldSegments,sortedSegments});
       }
       drawOrder = back.concat(front);
     }
@@ -194,28 +287,54 @@
       c.clearRect(0,0,w,h);
       return [w,h];
     }
-    function paintMap(color,w,h) {
+    function drawStaticMinimap(target, x, y, s, wireColor, boxColor, selColor) {
+      target.save();
+      target.translate(x, y);
+      target.scale(s, s);
+      target.strokeStyle = wireColor;
+      target.lineWidth = 1 / s;
+      target.beginPath();
+      for (const wire of scene.strokes || scene.wires) {
+        target.moveTo(wire.points[0][0], wire.points[0][1]);
+        for (const p of wire.points.slice(1)) target.lineTo(p[0], p[1]);
+      }
+      target.stroke();
+      for (const b of scene.boxes) {
+        target.fillStyle = b.members.some(n => selected.has(n.refdes)) ? selColor : boxColor;
+        target.fillRect(b.x, b.y, b.w, b.h);
+      }
+      target.restore();
+    }
+    function paintMap(w,h) {
       if (map.hidden) return;
       const [mw,mh] = prepare(mini);
+      if (mw <= 0 || mh <= 0) return;
       const s = Math.min((mw-12)/scene.width,(mh-12)/scene.height);
       const x = (mw-scene.width*s)/2, y = (mh-scene.height*s)/2;
       mapView = {x,y,s};
-      mini.save();
-      mini.translate(x,y);
-      mini.scale(s,s);
-      mini.strokeStyle = color('--border-control-hi');
-      mini.lineWidth = 1/s;
-      mini.beginPath();
-      for (const wire of scene.strokes || scene.wires) {
-        mini.moveTo(wire.points[0][0],wire.points[0][1]);
-        for (const p of wire.points.slice(1)) mini.lineTo(p[0],p[1]);
+      const dpr = window.devicePixelRatio || 1;
+      const wireColor = color('--border-control-hi');
+      const boxColor = color('--text-muted');
+      const selColor = color(TopologyStyles.current.selection);
+      const pw = Math.round(mw * dpr), ph = Math.round(mh * dpr);
+      const cacheKey = [sceneVersion, selectionVersion, themeVersion, pw, ph, wireColor, boxColor, selColor].join('|');
+      if (pw > 0 && ph > 0) {
+        if (!miniBuffer) miniBuffer = document.createElement('canvas');
+        const bctx = miniBuffer.getContext('2d');
+        if (bctx && typeof mini.drawImage === 'function') {
+          if (miniCacheKey !== cacheKey) {
+            if (miniBuffer.width !== pw) miniBuffer.width = pw;
+            if (miniBuffer.height !== ph) miniBuffer.height = ph;
+            bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            bctx.clearRect(0, 0, mw, mh);
+            drawStaticMinimap(bctx, x, y, s, wireColor, boxColor, selColor);
+            miniCacheKey = cacheKey;
+          }
+          mini.drawImage(miniBuffer, 0, 0, mw, mh);
+        } else {
+          drawStaticMinimap(mini, x, y, s, wireColor, boxColor, selColor);
+        }
       }
-      mini.stroke();
-      for (const b of scene.boxes) {
-        mini.fillStyle = color(b.members.some(n => selected.has(n.refdes)) ? TopologyStyles.current.selection : '--text-muted');
-        mini.fillRect(b.x,b.y,b.w,b.h);
-      }
-      mini.restore();
       const left = Math.max(2,x-dx*s/zoom), top = Math.max(2,y-dy*s/zoom);
       const right = Math.min(mw-2,x+(w-dx)*s/zoom), bottom = Math.min(mh-2,y+(h-dy)*s/zoom);
       if (right>left && bottom>top) {
@@ -229,15 +348,8 @@
     function draw() {
       if (!scene || !canvas.clientWidth || !canvas.clientHeight) return clearHover();
       const [w,h] = prepare(ctx);
-      const css = getComputedStyle(canvas);
       const style = TopologyStyles.current;
-      const palette = new Map();
-      const color = name => {
-        if (name[0]==='#') return name;
-        if (!palette.has(name)) palette.set(name,css.getPropertyValue(name).trim());
-        return palette.get(name);
-      };
-      const bg = color('--bg-canvas');
+      const bg = color('--bg-recessed');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;
@@ -248,10 +360,21 @@
       }
       function label(text,x,y,max,paint,align='left') {
         if (!text || max < meta) return;
-        let s = text;
-        if (ctx.measureText(s).width > max) {
-          while (s.length && ctx.measureText(s+'…').width > max) s = s.slice(0,-1);
-          s += '…';
+        const key = ctx.font + '\0' + text + '\0' + Math.floor(max);
+        let s = labelCache.get(key);
+        if (s === undefined) {
+          s = text;
+          if (ctx.measureText(s).width > max) {
+            let lo = 0, hi = text.length;
+            while (lo < hi) {
+              const mid = (lo + hi + 1) >> 1;
+              if (ctx.measureText(text.slice(0, mid) + '…').width <= max) lo = mid;
+              else hi = mid - 1;
+            }
+            s = text.slice(0, lo) + '…';
+          }
+          if (labelCache.size >= 4096) labelCache.clear();
+          labelCache.set(key, s);
         }
         ctx.fillStyle = paint;
         ctx.textAlign = align;
@@ -267,16 +390,30 @@
         let step = 20*zoom;
         while (step < 13) step *= 2;
         while (step > 30) step /= 2;
-        ctx.fillStyle = color('--border-seam');
-        for (let x=dx%step; x<w; x+=step) {
-          for (let y=dy%step; y<h; y+=step) ctx.fillRect(Math.round(x),Math.round(y),1.2,1.2);
+        const tileStep = Math.max(1, Math.round(step));
+        const gridColor = color('--border-seam');
+        const pattern = gridPattern(tileStep, gridColor);
+        const ox = ((dx % tileStep) + tileStep) % tileStep;
+        const oy = ((dy % tileStep) + tileStep) % tileStep;
+        if (pattern) {
+          ctx.save();
+          ctx.translate(ox, oy);
+          ctx.fillStyle = pattern;
+          ctx.fillRect(-ox, -oy, w, h);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = gridColor;
+          for (let x=ox; x<w; x+=tileStep) {
+            for (let y=oy; y<h; y+=tileStep) ctx.fillRect(Math.round(x),Math.round(y),1.2,1.2);
+          }
         }
       }
       hits = [];
       const bounds = scene.boxes.map(b => [dx+b.x*zoom,dy+b.y*zoom,b.w*zoom,b.h*zoom]);
-      const occupied = bounds.slice(), annotations = [];
+      const occupied = createSpatialIndex(96), annotations = [];
+      for (let i = 0; i < bounds.length; i++) occupied.insert(bounds[i]);
       const screen = ([x,y]) => [dx+x*zoom,dy+y*zoom];
-      for (const {wire,edge,active,hit,name} of drawOrder) {
+      for (const {wire,edge,active,hit,name,worldSegments,sortedSegments} of drawOrder) {
         const points = wire.points.map(screen);
         if (points.every(p => p[0]<0) || points.every(p => p[0]>w) ||
             points.every(p => p[1]<0) || points.every(p => p[1]>h)) continue;
@@ -287,12 +424,7 @@
         ctx.strokeStyle = paint;
         ctx.beginPath();
         ctx.moveTo(...points[0]);
-        const segments = [];
-        for (let i=1; i<points.length; i++) {
-          const [x1,y1] = points[i-1], [x2,y2] = points[i];
-          ctx.lineTo(x2,y2);
-          if (x1 !== x2 || y1 !== y2) segments.push({x:Math.min(x1,x2),y:Math.min(y1,y2),w:Math.abs(x1-x2),h:Math.abs(y1-y2)});
-        }
+        for (let i=1; i<points.length; i++) ctx.lineTo(points[i][0],points[i][1]);
         ctx.stroke();
         ctx.setLineDash([]);
         const size = Math.min(7,11*zoom);
@@ -308,13 +440,14 @@
         if (wire.startArrow) arrow(points[0],points[1]);
         if (wire.endArrow) arrow(points[points.length-1],points[points.length-2]);
         for (const point of wire.junctions || []) dot(...screen(point),Math.min(3,5*zoom),paint);
-        for (const s of segments) hits.push({...hit,x:s.x-4,y:s.y-4,w:s.w+8,h:s.h+8});
+        for (const s of worldSegments) hits.push({...hit,x:dx+s.x*zoom-4,y:dy+s.y*zoom-4,w:s.w*zoom+8,h:s.h*zoom+8});
         if (wire.hideLabel || (!active && !scene.bus && (name.startsWith('$') || (scene.wires.length>40 && zoom<.65 && !wire.thick)))) continue;
-        if (active || scene.bus || ((zoom>=.4 || wire.thick) && !chosen.size)) annotations.push({name,paint,active,edge,hit,segments});
+        if (active || scene.bus || ((zoom>=.4 || wire.thick) && !chosen.size)) annotations.push({name,paint,active,edge,hit,sortedSegments});
       }
       ctx.globalAlpha = 1;
       ctx.lineWidth = 1;
-      for (const {name,paint,active,edge,hit,segments} of annotations.reverse()) {
+      for (let ai = annotations.length - 1; ai >= 0; ai--) {
+        const {name,paint,active,edge,hit,sortedSegments} = annotations[ai];
         if (scene.bus && zoom < .54) continue;
         const counts = edge.component_counts;
         const count = !scene.bus && hit.wire.edges.length===1 && zoom>=.55 && $('topoPassives').checked && (counts.series || counts.shunt)
@@ -326,14 +459,16 @@
         const size = Math.max(...lines.map(s => ctx.measureText(s).width))+8;
         const lineHeight = Math.max(meta,11*Math.min(zoom,1.65))+3;
         const tall = lineHeight*lines.length;
-        for (const seg of segments.sort((a,b) => b.w-a.w || b.h-a.h)) {
-          if (seg.w && seg.w < 22 || seg.h && seg.h < tall+6) continue;
-          const compact = active && hit.wire.onRoute && seg.w>=27 && size>seg.w-5;
-          const bw = scene.bus ? Math.min(size,seg.w-12) : compact ? seg.w-5 : size;
-          const x = seg.x+(seg.w-bw)/2;
-          const y = seg.w && !scene.bus ? seg.y-tall-3 : seg.y+(seg.h-tall)/2;
-          if (occupied.some(([a,b,c,d]) => x<a+c+1 && x+bw+1>a && y<b+d+1 && y+tall+1>b)) continue;
-          occupied.push([x,y,bw,tall]);
+        for (const ws of sortedSegments) {
+          const sw = ws.w * zoom, sh = ws.h * zoom;
+          if (sw && sw < 22 || sh && sh < tall+6) continue;
+          const sx = dx + ws.x * zoom, sy = dy + ws.y * zoom;
+          const compact = active && hit.wire.onRoute && sw>=27 && size>sw-5;
+          const bw = scene.bus ? Math.min(size,sw-12) : compact ? sw-5 : size;
+          const x = sx+(sw-bw)/2;
+          const y = sw && !scene.bus ? sy-tall-3 : sy+(sh-tall)/2;
+          if (occupied.overlaps(x, y, bw, tall)) continue;
+          occupied.insert([x,y,bw,tall]);
           rect(x,y,bw,tall,bg);
           lines.forEach((s,i) => {
             const cy = y+(i+.5)*lineHeight;
@@ -447,7 +582,7 @@
       }
       $('topoZoom').textContent = Math.round(zoom*100)+'%';
       EpWatermark.stampCanvasTile(ctx);
-      paintMap(color,w,h);
+      paintMap(w,h);
       if (hoverPoint) hover(hoverPoint);
     }
     function hit({offsetX:x,offsetY:y}) {
@@ -613,7 +748,36 @@
     $('topoDisplayMenu').addEventListener('change',requestDraw);
     tool('Select');
     const resize = () => fitted ? fit() : requestDraw();
-    new ResizeObserver(resize).observe(canvas);
-    new MutationObserver(requestDraw).observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
-    return {layout,highlight,fit,resize,requestDraw,setRoles,setTopology,expanded,cancel:() => { endDrag(); tool('Select'); }};
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    const themeObserver = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => { invalidateTheme(); requestDraw(); })
+      : null;
+    let observersConnected = false;
+    function connectObservers() {
+      if (observersConnected) return;
+      observersConnected = true;
+      if (resizeObserver && canvas) resizeObserver.observe(canvas);
+      if (themeObserver && typeof document !== 'undefined' && document.documentElement) {
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+      }
+    }
+    function disconnectObservers() {
+      if (!observersConnected) return;
+      observersConnected = false;
+      if (resizeObserver) resizeObserver.disconnect();
+      if (themeObserver) themeObserver.disconnect();
+    }
+    function destroy() {
+      disconnectObservers();
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+    }
+    connectObservers();
+    return {
+      layout, highlight, fit, resize, requestDraw, setRoles, setTopology, expanded,
+      connectObservers, disconnectObservers, destroy,
+      cancel: () => { endDrag(); tool('Select'); },
+    };
   }

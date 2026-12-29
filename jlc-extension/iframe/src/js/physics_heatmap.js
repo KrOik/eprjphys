@@ -1068,6 +1068,26 @@
     return Number.isFinite(val) ? Number(val) : null;
   }
 
+  let phyScaleCtrl = null;
+  function getPhysicsScaleController() {
+    if (phyScaleCtrl) return phyScaleCtrl;
+    if (typeof CanvasScaleController === 'undefined' || !CanvasScaleController) return null;
+    phyScaleCtrl = CanvasScaleController.create({
+      id: 'phyScale',
+      getTrigger: () => (typeof $ === 'function' ? $('btnPhyScale') : null),
+      getLegendGrad: () => {
+        const bar = typeof $ === 'function' ? $('dropScale') : null;
+        return bar && typeof bar.querySelector === 'function' ? bar.querySelector('.legend-grad') : null;
+      },
+      defaultOpacity: 0.58,
+      onChange: () => {
+        if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+        else renderHeatmap();
+      },
+    });
+    return phyScaleCtrl;
+  }
+
   function scalarPlot(hm) {
     const mode = state.activeMode;
     const lockLbl = typeof $ === 'function' ? $('lblLockTempScale') : null;
@@ -1082,6 +1102,10 @@
         else renderHeatmap();
       });
     }
+    const scaleCtrl = getPhysicsScaleController();
+    const modeState = scaleCtrl ? scaleCtrl.getState(mode) : null;
+    const isManualRange = Boolean(modeState && modeState.rangeMode === 'manual');
+    if (lockEl) lockEl.disabled = isManualRange;
     const fieldArr = hm && hm[mode];
     if (!Array.isArray(fieldArr)) {
       $('legendMin').textContent = $('legendMax').textContent = hm ? '--' : '0';
@@ -1094,7 +1118,8 @@
       if (v > vmax) vmax = v;
     }
     const hasData = Number.isFinite(vmin);
-    if (hasData && mode === 'temp_c' && (!lockEl || lockEl.checked) &&
+    if (hasData && mode === 'temp_c' && (!modeState || modeState.rangeMode === 'auto') &&
+        (!lockEl || lockEl.checked) &&
         state.analysis && Array.isArray(state.analysis.heatmaps)) {
       for (const otherHm of state.analysis.heatmaps) {
         const arr = otherHm && otherHm.temp_c;
@@ -1108,10 +1133,20 @@
     }
     if (!hasData) { vmin = 0; vmax = 1; }
     const unit = mode === 'drop_mv' ? 'mV' : mode === 'j_a_mm2' ? 'A/mm²' : '°C';
-    $('legendMin').textContent = hasData ? EDS.reading(vmin, 2) + ' ' + unit : '—';
-    $('legendMax').textContent = hasData ? EDS.reading(vmax, 2) + ' ' + unit : '—';
+    const resolved = scaleCtrl
+      ? scaleCtrl.resolve({ mode, fieldArr, rawMin: vmin, rawMax: vmax, hasData, unit, defaultOpacity: 0.58 })
+      : null;
+    const effMin = resolved ? resolved.vmin : vmin;
+    const effMax = resolved ? resolved.vmax : vmax;
+    const effOpacity = resolved ? resolved.opacity : 0.58;
+    const effRamp = (resolved && resolved.colorRamp)
+      || (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && PcbCanvasEngine.samplePhysicsHeatRamp)
+      || colorRamp;
+    if (hm) hm.logScale = Boolean(resolved && resolved.logScale);
+    $('legendMin').textContent = hasData ? EDS.reading(effMin, 2) + ' ' + unit : '—';
+    $('legendMax').textContent = hasData ? EDS.reading(effMax, 2) + ' ' + unit : '—';
     return { hm, net: state.analysis.summary && state.analysis.summary.net,
-      mode, fieldArr, vmin, vmax, unit, hasData, opacity: 0.58, colorRamp };
+      mode, fieldArr, vmin: effMin, vmax: effMax, unit, hasData, opacity: effOpacity, colorRamp: effRamp };
   }
 
   function drawRefinementBoxesOverlay(canvas, engine, theme) {
@@ -1163,35 +1198,93 @@
     }
   }
 
+  const legendDisposers = new WeakMap();
+
   function bindCanvasLegend(foot, side) {
-    const [readout, scale] = foot.children;
+    if (!foot || !side) return () => {};
+    const prevDispose = legendDisposers.get(foot);
+    if (typeof prevDispose === 'function') prevDispose();
+    const scale = foot.querySelector('.legend-bar') || foot.children[foot.children.length - 1];
+    const readouts = Array.from(foot.children).filter((el) => el !== scale);
+    if (!scale || !readouts.length) return () => {};
     const low = scale.firstElementChild, high = scale.lastElementChild;
+    if (!low || !high) return () => {};
     let pending = 0;
+    let disposed = false;
     function placeScale() {
       pending = 0;
+      if (disposed) return;
       if (!foot.clientWidth || !scale.offsetWidth) return;
       // Measure the horizontal layout even while the scale is docked vertically.
       const bar = getComputedStyle(scale), row = getComputedStyle(foot);
-      const required = readout.getBoundingClientRect().width + low.getBoundingClientRect().width
+      let readoutWidth = 0;
+      for (const el of readouts) {
+        if (el instanceof HTMLElement && !el.hidden) {
+          readoutWidth += el.getBoundingClientRect().width;
+        }
+      }
+      const required = readoutWidth + low.getBoundingClientRect().width
         + high.getBoundingClientRect().width + parseFloat(bar.getPropertyValue('--legend-length'))
         + 2 * parseFloat(bar.columnGap) + parseFloat(row.columnGap)
         + parseFloat(row.paddingLeft) + parseFloat(row.paddingRight);
       const host = required > foot.getBoundingClientRect().width ? side : foot;
       if (scale.parentElement !== host) host.appendChild(scale);
     }
-    const observer = new ResizeObserver(() => {
-      // Moving the scale also resizes the PCB viewport. Let its observers finish first.
-      if (!pending) pending = requestAnimationFrame(placeScale);
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (disposed) return;
+        // Moving the scale also resizes the PCB viewport. Let its observers finish first.
+        if (!pending) pending = requestAnimationFrame(placeScale);
+      });
+      for (const element of [foot, ...readouts, low, high, scale]) {
+        if (element) observer.observe(element);
+      }
+    }
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (legendDisposers.get(foot) === dispose) {
+        legendDisposers.delete(foot);
+      }
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (pending) {
+        cancelAnimationFrame(pending);
+        pending = 0;
+      }
+    }
+    legendDisposers.set(foot, dispose);
+    return dispose;
+  }
+
+  function syncPhysicsProbeReadout() {
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    if (!engine || typeof renderProbeFooter !== 'function') return false;
+    const meas = typeof engine.getProbeMeasurement === 'function' ? engine.getProbeMeasurement() : null;
+    return renderProbeFooter({
+      container: $('dropProbeReadout'),
+      metricsEl: $('dropProbeMetrics'),
+      hoverEl: $('hoverReadout'),
+      measurement: meas,
+      variant: 'physics',
     });
-    for (const element of [foot, readout, low, high, scale]) observer.observe(element);
   }
 
   function updateLegendPointer(value) {
     const pointer = $('legendPointer');
+    const scaleEl = typeof $ === 'function' ? $('dropScale') : null;
     if (!pointer) return;
     const plot = state.plotRect?.engine.overlay;
     if (!plot?.hm || plot.unit === 'mm' || !Number.isFinite(value)) {
       pointer.hidden = true;
+      pointer.classList?.remove('is-overflow');
+      if (scaleEl) {
+        scaleEl.classList?.remove('has-overflow');
+        if (scaleEl.dataset) delete scaleEl.dataset.overflow;
+      }
       return;
     }
     const { vmin, vmax, hm } = plot;
@@ -1202,7 +1295,23 @@
         ? Math.log(Math.max(vmin, value) / vmin) / Math.log(vmax / vmin)
         : (value - vmin) / (vmax - vmin);
     }
+    const tol = Math.max(1e-6, Math.abs(vmax - vmin) * 1e-4);
+    const isOverflow = vmax > vmin && value > vmax + tol;
     pointer.style.setProperty('--legend-position', (100 * Math.max(0, Math.min(1, fraction))).toFixed(2) + '%');
+    pointer.classList?.toggle('is-overflow', isOverflow);
+    const unitSuffix = plot.unit ? ' ' + plot.unit : '';
+    const readVal = typeof EDS !== 'undefined' && EDS?.reading ? EDS.reading(value, 2) : String(value);
+    const readMax = typeof EDS !== 'undefined' && EDS?.reading ? EDS.reading(vmax, 2) : String(vmax);
+    pointer.title = isOverflow
+      ? ('读数 ' + readVal + unitSuffix + ' (>上限 ' + readMax + unitSuffix + ')')
+      : (readVal + unitSuffix);
+    if (scaleEl) {
+      scaleEl.classList?.toggle('has-overflow', isOverflow);
+      if (scaleEl.dataset) {
+        if (isOverflow) scaleEl.dataset.overflow = '>' + readMax + unitSuffix;
+        else delete scaleEl.dataset.overflow;
+      }
+    }
     pointer.hidden = false;
   }
 
@@ -1237,8 +1346,11 @@
       highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
+    syncPhysicsProbeReadout();
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
+      const gradEl = $('dropScale')?.querySelector('.legend-grad');
+      if (gradEl instanceof HTMLElement) gradEl.style.background = '';
       $('legendMin').textContent = '0 mm';
       $('legendMax').textContent = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';
       StitchCanvas.draw(canvas, report, m, (x,y)=>engine.worldToScreen(x,y),

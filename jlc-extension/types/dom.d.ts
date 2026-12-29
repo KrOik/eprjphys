@@ -31,6 +31,7 @@ interface PanelTags {
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
   "btnCanvasFit": "button";
+  "btnCanvasProbe": "button";
   "btnCheck": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
@@ -49,6 +50,8 @@ interface PanelTags {
   "btnDcViaStudy": "button";
   "btnDrawerInitRepo": "button";
   "btnDriftRecal": "button";
+  "btnDropProbeClear": "button";
+  "btnDropProbeCopy": "button";
   "btnExport3d": "button";
   "btnExport3dHost": "button";
   "btnExport3dLocal": "button";
@@ -98,6 +101,7 @@ interface PanelTags {
   "btnInsPhyGoPatches": "button";
   "btnInsPhyLocate": "button";
   "btnInsRevFocus": "button";
+  "btnInsRevIsolate": "button";
   "btnInsSoEditConstraints": "button";
   "btnInsSoEditRuleFromFinding": "button";
   "btnInsSoFilterStage": "button";
@@ -141,6 +145,7 @@ interface PanelTags {
   "btnPhyIssuesFold": "button";
   "btnPhyKpiExpand": "button";
   "btnPhyKpiFold": "button";
+  "btnPhyScale": "button";
   "btnPiApplyPreset": "button";
   "btnPiSmartFillFromPcb": "button";
   "btnPiToggleYaml": "button";
@@ -213,9 +218,11 @@ interface PanelTags {
   "btnSilkStripClear": "button";
   "btnSilkToggleInsp": "button";
   "btnSilkToggleLib": "button";
+  "btnSoCancelCi": "button";
   "btnSoClearFilter": "button";
   "btnSoCloseTpl": "button";
   "btnSoCollision3d": "button";
+  "btnSoCollision3dRetry": "button";
   "btnSoCopyManifest": "button";
   "btnSoCopyPrMd": "button";
   "btnSoDlJunit": "button";
@@ -230,6 +237,7 @@ interface PanelTags {
   "btnSoToggleCollision3d": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
+  "btnStdCanvasProbe": "button";
   "btnStitchAll": "button";
   "btnStitchApply": "button";
   "btnStitchApplyHint": "button";
@@ -238,6 +246,8 @@ interface PanelTags {
   "btnStitchPlan": "button";
   "btnStitchScan": "button";
   "btnStitchToggle": "button";
+  "btnThProbeClear": "button";
+  "btnThProbeCopy": "button";
   "btnThermal": "button";
   "btnToggleBoardMask": "button";
   "btnTogglePanelWireframe": "button";
@@ -405,6 +415,8 @@ interface PanelTags {
   "devicePowerBody": "div";
   "dirtyTag": "span";
   "dropFoot": "div";
+  "dropProbeMetrics": "span";
+  "dropProbeReadout": "div";
   "dropScale": "span";
   "dropScaleSide": "div";
   "dxSelect": "select";
@@ -1010,6 +1022,9 @@ interface PanelTags {
   "thPitch": "select";
   "thPointer": "span";
   "thPorts": "small";
+  "thProbe": "button";
+  "thProbeMetrics": "span";
+  "thProbeReadout": "div";
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";
@@ -1018,6 +1033,7 @@ interface PanelTags {
   "thRestore": "button";
   "thRetryResistance": "button";
   "thScale": "span";
+  "thScaleBtn": "button";
   "thScaleMax": "span";
   "thScaleMin": "span";
   "thScaleSide": "div";
@@ -1088,14 +1104,27 @@ interface PanelTags {
   "wsRevBlinkHz": "input";
   "wsRevBlinkToggle": "button";
   "wsRevCanvas": "canvas";
+  "wsRevCanvasA": "canvas";
+  "wsRevCanvasB": "canvas";
   "wsRevDiffOnly": "button";
+  "wsRevDrawerStepNext": "button";
+  "wsRevDrawerStepPrev": "button";
   "wsRevEcnSearch": "input";
   "wsRevEmptyConnectBtn": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";
+  "wsRevIsolateBtn": "button";
+  "wsRevIsolateClear": "button";
+  "wsRevIsolateSearch": "button";
   "wsRevLabels": "button";
+  "wsRevLayersAll": "button";
+  "wsRevLayersBtn": "button";
+  "wsRevLayersNone": "button";
   "wsRevMoveTol": "input";
+  "wsRevRuler": "button";
+  "wsRevStepNext": "button";
+  "wsRevStepPrev": "button";
   "wsRevSwap": "button";
   "wsRevToggleDrawer": "button";
   "wsRevToggleFilters": "button";
