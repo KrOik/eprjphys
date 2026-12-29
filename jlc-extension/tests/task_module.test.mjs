@@ -551,3 +551,70 @@ test('physics comparison uses ext for chamfer pours', async () => {
   assert.deepEqual(pair[1].scene.pours[0].ext, ring);
   assert.equal('exterior' in pair[1].scene.pours[0], false);
 });
+
+test('widen trace supports inner layers, millimeter inputs, and multi-segment undoLog rollback', async () => {
+  const MM_TO_MIL = 1 / 0.0254;
+  const lines = [
+    makeLine('L_in1_a', 'VCC_3V3', 15, 0, 0, 2 * MM_TO_MIL, 0, 8),
+    makeLine('L_in1_b', 'VCC_3V3', 15, 2 * MM_TO_MIL, 0, 5 * MM_TO_MIL, 0, 10),
+    makeLine('L_in2', 'VCC_3V3', 16, 0, 100, 200, 100, 12),
+  ];
+
+  // 1) Multi-segment mm widening on InnerLayer1 + single-segment on InnerLayer2.
+  {
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: [] }, { errors: [] }] });
+    const mod = await loadModule(eda);
+    assert.equal(mod.resolveLayerId({ layer: 'InnerLayer1' }), 15);
+    assert.equal(mod.resolveLayerId({ layer: 'InnerLayer2' }), 16);
+    const r = await apply(mod, [
+      {
+        patch_id: 'p_in1',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer1',
+        segments_mm: [[[0, 0], [2, 0]], [[2, 0], [5, 0]]],
+        target_width_mm: 0.5,
+      },
+      {
+        patch_id: 'p_in2',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer2',
+        start_mil: [0, 100],
+        end_mil: [200, 100],
+        target_width_mil: 24,
+      },
+    ]);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.committed, true);
+    assert.deepEqual(r.results[0].primitiveIds, ['L_in1_a', 'L_in1_b']);
+    assert.equal(r.results[0].segmentCount, 2);
+    assert.equal(r.results[1].primitiveId, 'L_in2');
+    assert.ok(log.includes('getAll:VCC_3V3:15'));
+    assert.ok(log.includes('getAll:VCC_3V3:16'));
+  }
+
+  // 2) Multi-segment rollback replays restore_line for every modified segment when group rollback fails.
+  {
+    const newErr = [{ rule: 'Clearance', message: 'Track to Pad', layer: 15, x: 50, y: 0 }];
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: [] }, { errors: newErr }] });
+    eda.pcb_Document.rollbackCommandGroup = async () => false;
+    const mod = await loadModule(eda);
+    const r = await apply(mod, [
+      {
+        patch_id: 'p_rb',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer1',
+        segments_mil: [[[0, 0], [2 * MM_TO_MIL, 0]], [[2 * MM_TO_MIL, 0], [5 * MM_TO_MIL, 0]]],
+        target_width_mil: 20,
+      },
+    ]);
+    assert.equal(r.committed, false);
+    assert.equal(r.error, 'ROLLBACK_FAILED');
+    assert.deepEqual(
+      log.filter((entry) => entry.startsWith('modify:')),
+      ['modify:L_in1_a:20', 'modify:L_in1_b:20', 'modify:L_in1_b:10', 'modify:L_in1_a:8'],
+    );
+  }
+});

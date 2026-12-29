@@ -60,7 +60,7 @@ const groups = {
   },
   'panel:widen': {
     files: ['feature_flags', 'physics_widen'],
-    exports: ['isPatchSelectable', 'applyWidenTracePatchNative'],
+    exports: ['isPatchSelectable', 'resolveWidenGeometry', 'applyPhysicalPatches', 'handleApplySelectedPatches'],
     mocks: ['traceWideningEnabled'],
   },
   'panel:sync-utils': {
@@ -68,10 +68,10 @@ const groups = {
     exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64'],
   },
   'panel:sync': {
-    files: ['canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
+    files: ['task_runtime', 'canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
       'vcs_client', 'physics_intent', 'feature_flags', 'physics_widen'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['WorkbenchBridge', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'applyStitchPlan',
+    exports: ['WorkbenchBridge', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'applyStitchPlan',
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
@@ -153,7 +153,7 @@ const groups = {
   'panel:task-runtime': {
     files: ['core_state', 'bridge_client', 'task_runtime'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
+    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'syncTaskOta', 'resetTaskOta'],
   },
 };
 
