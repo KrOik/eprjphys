@@ -24,6 +24,55 @@
         .replace(/"/g, '&quot;');
     }
 
+    function edsFormField(opts) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.FormField === 'function') {
+        return EDS.FormField(opts);
+      }
+      const o = opts || {};
+      const id = o.id || '';
+      const cls = [o.srOnly ? 'sr-only' : '', o.labelClass || ''].filter(Boolean).join(' ');
+      const attrs = [
+        o.type ? 'type="' + esc(o.type) + '"' : 'type="text"',
+        id ? 'id="' + esc(id) + '"' : '',
+        o.className ? 'class="' + esc(o.className) + '"' : '',
+        o.list ? 'list="' + esc(o.list) + '"' : '',
+        o.step != null ? 'step="' + esc(o.step) + '"' : '',
+        o.min != null ? 'min="' + esc(o.min) + '"' : '',
+        o.max != null ? 'max="' + esc(o.max) + '"' : '',
+        o.placeholder ? 'placeholder="' + esc(o.placeholder) + '"' : '',
+        o.value != null ? 'value="' + esc(o.value) + '"' : '',
+      ].filter(Boolean).join(' ');
+      return '<label' + (cls ? ' class="' + esc(cls) + '"' : '') + (id ? ' for="' + esc(id) + '"' : '') + '>' + esc(o.label || '') + '</label>' +
+        '<input ' + attrs + ' />';
+    }
+
+    function edsTableControl(opts) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.TableControl === 'function') {
+        return EDS.TableControl(opts);
+      }
+      const o = opts || {};
+      const aria = o.label || [o.rowLabel, o.colLabel].filter(Boolean).join(' - ');
+      const extra = Object.entries(o.attrs || {}).map(([k, v]) =>
+        v === true ? k : (v == null || v === false ? '' : k + '="' + esc(v) + '"'),
+      ).filter(Boolean);
+      const attrs = [
+        o.tag === 'select' ? '' : ('type="' + esc(o.type || 'text') + '"'),
+        o.id ? 'id="' + esc(o.id) + '"' : '',
+        o.className ? 'class="' + esc(o.className) + '"' : '',
+        o.list ? 'list="' + esc(o.list) + '"' : '',
+        o.step != null ? 'step="' + esc(o.step) + '"' : '',
+        o.min != null ? 'min="' + esc(o.min) + '"' : '',
+        o.max != null ? 'max="' + esc(o.max) + '"' : '',
+        o.placeholder ? 'placeholder="' + esc(o.placeholder) + '"' : '',
+        o.disabled ? 'disabled' : '',
+        aria ? 'aria-label="' + esc(aria) + '"' : '',
+        o.tag !== 'select' && o.value != null ? 'value="' + esc(o.value) + '"' : '',
+        ...extra,
+      ].filter(Boolean).join(' ');
+      if (o.tag === 'select') return '<select ' + attrs + '>' + (o.optionsHtml || '') + '</select>';
+      return '<input ' + attrs + ' />';
+    }
+
     function notifyBanner(msg, level) {
       if (typeof showBanner === 'function') showBanner(msg, level);
     }
@@ -130,24 +179,32 @@
         ).join('');
         pane.innerHTML = '<datalist id="mfBranches">' + branchOptions + '</datalist>' +
           renderStatusHeader(ctx, '分支保护', '在版本管理中指定需要通过签核的分支。') + table +
-          '<tr><td>默认分支</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjDefBranch" list="mfBranches" value="' + esc(p.default_branch || 'main') + '" /></td></tr>' +
+          '<tr><td><label for="mfProjDefBranch">默认分支</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfProjDefBranch" list="mfBranches" value="' + esc(p.default_branch || 'main') + '" /></td></tr>' +
         '</tbody></table>' +
         '<div class="jlc-rules-sec-title">受保护分支（支持通配符，如 release/*）</div>' +
         '<div class="jlc-mf-chips-wrap">' + (branchesHtml || '<span class="jlc-rules-note">暂无受保护分支</span>') + '</div>' +
         '<div class="jlc-rules-form-row" style="margin-top:var(--sp-2);">' +
-          '<input type="text" id="mfNewProtectedBranch" list="mfBranches" class="jlc-rules-name-input" placeholder="如 main 或 release/*" />' +
+          edsFormField({
+            id: 'mfNewProtectedBranch',
+            type: 'text',
+            label: '新增受保护分支',
+            srOnly: true,
+            list: 'mfBranches',
+            className: 'jlc-rules-name-input',
+            placeholder: '如 main 或 release/*',
+          }) +
           '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfAddPbr">添加保护分支</button>' +
         '</div>';
       } else if (nodeId === 'mf_source') {
         pane.innerHTML = renderStatusHeader(ctx, '电源文件', '通常留空。使用外部文件时填写相对工程目录的 YAML 路径。供电参数请在「电源意图」中选择。') +
           '<datalist id="mfIntentPaths"><option value="power-intent.yaml"><option value="power_intent.yaml"></datalist>' + table +
-          '<tr><td>配置文件路径</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjIntent" list="mfIntentPaths" placeholder="自动查找 power-intent.yaml" value="' + esc(p.intent || '') + '" /></td></tr>' +
+          '<tr><td><label for="mfProjIntent">配置文件路径</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfProjIntent" list="mfIntentPaths" placeholder="自动查找 power-intent.yaml" value="' + esc(p.intent || '') + '" /></td></tr>' +
           '</tbody></table>';
       } else {
         pane.innerHTML = renderStatusHeader(ctx, '工程信息', '新项目自动读取当前工程名称。已有项目沿用保存的名称。') + table +
-          '<tr><td style="width:160px;">工程名称</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjName" value="' + esc(p.name || '') + '" /></td></tr>' +
-          '<tr><td>默认板卡文件</td><td><input type="text" class="jlc-mf-input-wide" id="mfProjBoard" value="' + esc(p.board || '') + '" /></td></tr>' +
-          '<tr><td>板卡格式</td><td><select id="mfProjBackend" class="jlc-rules-unit-select">' +
+          '<tr><td style="width:160px;"><label for="mfProjName">工程名称</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfProjName" value="' + esc(p.name || '') + '" /></td></tr>' +
+          '<tr><td><label for="mfProjBoard">默认板卡文件</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfProjBoard" value="' + esc(p.board || '') + '" /></td></tr>' +
+          '<tr><td><label for="mfProjBackend">板卡格式</label></td><td><select id="mfProjBackend" class="jlc-rules-unit-select">' +
             ['auto', 'jlc'].map((bk) => '<option value="' + bk + '"' + (p.backend === bk ? ' selected' : '') + '>' + ({ auto: '自动识别', jlc: '嘉立创 EDA' })[bk] + '</option>').join('') +
           '</select></td></tr>' +
           '</tbody></table>';
@@ -244,9 +301,9 @@
         '</div>' +
         '<table class="jlc-rules-table"><tbody>' +
           (isBuiltin ? '' : '<tr><td>CI 调用名称</td><td class="mono" data-eds-tech>' + esc(selectedTargetName) + '</td></tr>') +
-          '<tr><td style="width:160px;">用途</td><td><input type="text" class="jlc-mf-input-wide" id="mfTgtDesc" value="' + esc(tgt.description || '') + '" /></td></tr>' +
+          '<tr><td style="width:160px;"><label for="mfTgtDesc">用途</label></td><td><input type="text" class="jlc-mf-input-wide" id="mfTgtDesc" value="' + esc(tgt.description || '') + '" /></td></tr>' +
           '<tr><td>检查项</td><td><div class="jlc-mf-stage-grid">' + stagesHtml + '</div></td></tr>' +
-          '<tr><td>物理网格精度 (mm)</td><td><input type="number" step="0.05" min="0.05" class="jlc-rules-cell-input" id="mfTgtDx" value="' + Number(tgt.dx_mm || 0.5).toFixed(2) + '" /></td></tr>' +
+          '<tr><td><label for="mfTgtDx">物理网格精度 (mm)</label></td><td><input type="number" step="0.05" min="0.05" class="jlc-rules-cell-input" id="mfTgtDx" value="' + Number(tgt.dx_mm || 0.5).toFixed(2) + '" /></td></tr>' +
           '<tr><td>物理求解选项</td><td>' +
             '<div class="jlc-mf-stage-grid">' +
               '<label class="jlc-mf-chk"><input type="checkbox" id="mfTgtCoupled"' + (tgt.coupled ? ' checked' : '') + ' /><span>启用电热耦合</span></label>' +
@@ -389,17 +446,17 @@
       const keepoutOn = c.forbidden_keepout_overlap !== false;
       const rows = {
         mf_constraints:
-          '<tr><td style="vertical-align:top;">最大板宽</td><td style="vertical-align:top;"><input type="number" step="1" min="1" class="jlc-rules-cell-input" id="mfCWidth" placeholder="不限" value="' + (c.board_size_max_mm.width != null ? c.board_size_max_mm.width : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>' +
-          '<tr><td style="vertical-align:top;">最大板高</td><td style="vertical-align:top;"><input type="number" step="1" min="1" class="jlc-rules-cell-input" id="mfCHeight" placeholder="不限" value="' + (c.board_size_max_mm.height != null ? c.board_size_max_mm.height : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>' +
-          '<tr><td style="vertical-align:top;"><div>板边最小净空</div><div class="jlc-rules-note" style="margin-top:var(--sp-1);">铣刀分板常规 0.20–0.30 mm，V-CUT 建议 ≥ 0.40 mm；压边接插件焊盘自动豁免；留空则不检查</div></td><td style="vertical-align:top;"><input type="number" step="0.05" min="0" class="jlc-rules-cell-input" id="mfCEdge" placeholder="不限" value="' + (c.edge_clearance_mm != null ? c.edge_clearance_mm : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>',
+          '<tr><td style="vertical-align:top;"><label for="mfCWidth">最大板宽</label></td><td style="vertical-align:top;"><input type="number" step="1" min="1" class="jlc-rules-cell-input" id="mfCWidth" placeholder="不限" value="' + (c.board_size_max_mm.width != null ? c.board_size_max_mm.width : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>' +
+          '<tr><td style="vertical-align:top;"><label for="mfCHeight">最大板高</label></td><td style="vertical-align:top;"><input type="number" step="1" min="1" class="jlc-rules-cell-input" id="mfCHeight" placeholder="不限" value="' + (c.board_size_max_mm.height != null ? c.board_size_max_mm.height : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>' +
+          '<tr><td style="vertical-align:top;"><div><label for="mfCEdge">板边最小净空</label></div><div class="jlc-rules-note" style="margin-top:var(--sp-1);">铣刀分板常规 0.20–0.30 mm，V-CUT 建议 ≥ 0.40 mm；压边接插件焊盘自动豁免；留空则不检查</div></td><td style="vertical-align:top;"><input type="number" step="0.05" min="0" class="jlc-rules-cell-input" id="mfCEdge" placeholder="不限" value="' + (c.edge_clearance_mm != null ? c.edge_clearance_mm : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>',
         mf_trace:
-          '<tr><td style="vertical-align:top;"><div>全局最小线宽</div><div class="jlc-rules-note" style="margin-top:var(--sp-1);">留空则不限制全局线宽，仍可由下方按网络规则单独约束</div></td><td style="vertical-align:top;"><input type="number" step="0.02" min="0.05" class="jlc-rules-cell-input" id="mfCTwDef" placeholder="不限" value="' + (c.min_trace_width_mm.default != null ? c.min_trace_width_mm.default : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>',
+          '<tr><td style="vertical-align:top;"><div><label for="mfCTwDef">全局最小线宽</label></div><div class="jlc-rules-note" style="margin-top:var(--sp-1);">留空则不限制全局线宽，仍可由下方按网络规则单独约束</div></td><td style="vertical-align:top;"><input type="number" step="0.02" min="0.05" class="jlc-rules-cell-input" id="mfCTwDef" placeholder="不限" value="' + (c.min_trace_width_mm.default != null ? c.min_trace_width_mm.default : '') + '" /></td><td class="mono" style="vertical-align:top;">mm</td></tr>',
         mf_keepout:
           '<tr><td style="vertical-align:top;"><div style="display:flex;align-items:center;gap:var(--sp-1);flex-wrap:wrap;"><span>禁止图元侵入禁布区</span><span class="so-verdict-chip"></span></div><div class="jlc-rules-note" style="margin-top:var(--sp-1);">按禁布区勾选的禁铺铜/禁布线/禁过孔属性分别校验重叠面积（mm²）</div></td><td style="vertical-align:top;"><label class="jlc-mf-chk"><input type="checkbox" id="mfCKeepout"' + (keepoutOn ? ' checked' : '') + ' /><span>启用检查</span></label></td><td class="mono" style="vertical-align:top;">开关</td></tr>',
         mf_bom:
-          '<tr><td style="vertical-align:top;">BOM 必填字段（逗号分隔）</td><td colspan="2" style="vertical-align:top;"><input type="text" class="jlc-mf-input-wide" id="mfCBomFields" placeholder="如参数值、封装或物料编号字段名" value="' + esc((c.required_bom_fields || []).join(', ')) + '" /></td></tr>',
+          '<tr><td style="vertical-align:top;"><label for="mfCBomFields">BOM 必填字段（逗号分隔）</label></td><td colspan="2" style="vertical-align:top;"><input type="text" class="jlc-mf-input-wide" id="mfCBomFields" placeholder="如参数值、封装或物料编号字段名" value="' + esc((c.required_bom_fields || []).join(', ')) + '" /></td></tr>',
         mf_dnp:
-          '<tr><td style="vertical-align:top;">禁止不贴片（DNP）的关键网络（逗号分隔）</td><td colspan="2" style="vertical-align:top;"><input type="text" class="jlc-mf-input-wide" id="mfCDnpNets" placeholder="如 3V3, 5V, GND" value="' + esc((c.disallowed_dnp_nets || []).join(', ')) + '" /></td></tr>',
+          '<tr><td style="vertical-align:top;"><label for="mfCDnpNets">禁止不贴片（DNP）的关键网络（逗号分隔）</label></td><td colspan="2" style="vertical-align:top;"><input type="text" class="jlc-mf-input-wide" id="mfCDnpNets" placeholder="如 3V3, 5V, GND" value="' + esc((c.disallowed_dnp_nets || []).join(', ')) + '" /></td></tr>',
       };
       pane.innerHTML = renderStatusHeader(ctx, CONSTRAINT_PAGES[nodeId] || '项目规则', '在「检查方案」中勾选「项目规则」后执行。') +
         (rows[nodeId]
@@ -414,13 +471,13 @@
               ? '<tr><td colspan="3" class="jlc-rules-note">暂无按网络线宽覆盖</td></tr>'
               : byNetEntries.map(([net, val]) =>
                   '<tr><td class="mono">' + esc(net) + '</td>' +
-                  '<td><input type="number" step="0.05" min="0.05" class="jlc-rules-cell-input" data-tw-net="' + esc(net) + '" value="' + Number(val) + '" /></td>' +
+                  '<td>' + edsTableControl({ type: 'number', step: '0.05', min: '0.05', className: 'jlc-rules-cell-input', rowLabel: net, colLabel: '最小线宽 (mm)', value: Number(val), attrs: { 'data-tw-net': net } }) + '</td>' +
                   '<td><button type="button" class="btn btn-xs" data-del-tw="' + esc(net) + '">删除</button></td></tr>',
                 ).join('')) +
           '</tbody></table>' +
           '<div class="jlc-rules-form-row" style="margin-top:var(--sp-1);">' +
-            '<input type="text" id="mfNewTwNet" class="jlc-rules-name-input" placeholder="网络名，如 VBUS" />' +
-            '<input type="number" id="mfNewTwVal" step="0.05" min="0.05" class="jlc-rules-cell-input" placeholder="0.5" />' +
+            edsFormField({ id: 'mfNewTwNet', type: 'text', label: '新增线宽规则网络名', srOnly: true, className: 'jlc-rules-name-input', placeholder: '网络名，如 VBUS' }) +
+            edsFormField({ id: 'mfNewTwVal', type: 'number', label: '新增最小线宽 (mm)', srOnly: true, step: '0.05', min: '0.05', className: 'jlc-rules-cell-input', placeholder: '0.5' }) +
             '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfAddTw">添加线宽规则</button>' +
           '</div>';
       }
@@ -432,13 +489,13 @@
               ? '<tr><td colspan="3" class="jlc-rules-note">暂无按网络过孔数要求</td></tr>'
               : viaEntries.map(([net, cnt]) =>
                   '<tr><td class="mono">' + esc(net) + '</td>' +
-                  '<td><input type="number" step="1" min="0" class="jlc-rules-cell-input" data-via-net="' + esc(net) + '" value="' + Number(cnt) + '" /></td>' +
+                  '<td>' + edsTableControl({ type: 'number', step: '1', min: '0', className: 'jlc-rules-cell-input', rowLabel: net, colLabel: '最小过孔数', value: Number(cnt), attrs: { 'data-via-net': net } }) + '</td>' +
                   '<td><button type="button" class="btn btn-xs" data-del-via="' + esc(net) + '">删除</button></td></tr>',
                 ).join('')) +
           '</tbody></table>' +
           '<div class="jlc-rules-form-row" style="margin-top:var(--sp-1);">' +
-            '<input type="text" id="mfNewViaNet" class="jlc-rules-name-input" placeholder="网络名，如 GND" />' +
-            '<input type="number" id="mfNewViaCnt" step="1" min="1" class="jlc-rules-cell-input" placeholder="4" />' +
+            edsFormField({ id: 'mfNewViaNet', type: 'text', label: '新增过孔规则网络名', srOnly: true, className: 'jlc-rules-name-input', placeholder: '网络名，如 GND' }) +
+            edsFormField({ id: 'mfNewViaCnt', type: 'number', label: '新增最小过孔数', srOnly: true, step: '1', min: '1', className: 'jlc-rules-cell-input', placeholder: '4' }) +
             '<button type="button" class="jlc-rules-btn jlc-rules-btn-secondary" id="btnMfAddVia">添加过孔规则</button>' +
           '</div>';
       }
@@ -568,12 +625,19 @@
         const enabled = val !== null && val !== undefined && val !== '';
         return '<tr>' +
           '<td><label class="jlc-mf-chk"><input type="checkbox" data-gate-en="' + item.key + '"' + (enabled ? ' checked' : '') + ' /><span>' + esc(item.label) + '</span></label></td>' +
-          '<td><input type="number" class="jlc-rules-cell-input" data-gate-num="' + item.key + '" data-gate-int="' + (item.isInt ? '1' : '0') + '"' +
-            (item.step ? (' step="' + item.step + '"') : '') +
-            (item.min != null ? (' min="' + item.min + '"') : '') +
-            (item.max != null ? (' max="' + item.max + '"') : '') +
-            (!enabled ? ' disabled' : '') +
-            ' value="' + (enabled ? Number(val) : '') + '" placeholder="不启用" /></td>' +
+          '<td>' + edsTableControl({
+            type: 'number',
+            className: 'jlc-rules-cell-input',
+            rowLabel: item.label,
+            colLabel: '设置',
+            step: item.step,
+            min: item.min,
+            max: item.max,
+            disabled: !enabled,
+            value: enabled ? Number(val) : '',
+            placeholder: '不启用',
+            attrs: { 'data-gate-num': item.key, 'data-gate-int': item.isInt ? '1' : '0' },
+          }) + '</td>' +
           '<td class="mono">' + esc(item.unit || '') + '</td>' +
         '</tr>';
       }).join('');
@@ -645,16 +709,17 @@
 
       const rowsHtml = waivers.length === 0
         ? '<tr><td colspan="6" class="jlc-rules-note">暂无豁免记录；点击「新增豁免」或在签核发现检查器中点击「豁免此项…」。</td></tr>'
-        : waivers.map((w, idx) =>
-            '<tr>' +
-              '<td><input type="text" list="mfWaiverRuleList" class="jlc-mf-cell-wide mono" data-w-idx="' + idx + '" data-w-key="rule_id" value="' + esc(w.rule_id || '') + '" placeholder="规则 ID" /></td>' +
-              '<td><input type="text" class="jlc-mf-cell-mid mono" data-w-idx="' + idx + '" data-w-key="scope" value="' + esc(w.scope || '*') + '" placeholder="* 或网络/位号" /></td>' +
-              '<td><input type="text" class="jlc-mf-cell-wide" data-w-idx="' + idx + '" data-w-key="reason" value="' + esc(w.reason || '') + '" placeholder="必填：豁免工程理由" /></td>' +
-              '<td><input type="text" class="jlc-mf-cell-mid" data-w-idx="' + idx + '" data-w-key="approved_by" value="' + esc(w.approved_by || '') + '" placeholder="审批人" /></td>' +
-              '<td><input type="date" class="jlc-mf-cell-mid" data-w-idx="' + idx + '" data-w-key="expires_on" value="' + esc(w.expires_on || '') + '" /></td>' +
+        : waivers.map((w, idx) => {
+            const rowLbl = w.rule_id || ('豁免 #' + (idx + 1));
+            return '<tr>' +
+              '<td>' + edsTableControl({ type: 'text', list: 'mfWaiverRuleList', className: 'jlc-mf-cell-wide mono', rowLabel: rowLbl, colLabel: '规则编号', value: w.rule_id || '', placeholder: '规则 ID', attrs: { 'data-w-idx': idx, 'data-w-key': 'rule_id' } }) + '</td>' +
+              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid mono', rowLabel: rowLbl, colLabel: '范围', value: w.scope || '*', placeholder: '* 或网络/位号', attrs: { 'data-w-idx': idx, 'data-w-key': 'scope' } }) + '</td>' +
+              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-wide', rowLabel: rowLbl, colLabel: '豁免理由', value: w.reason || '', placeholder: '必填：豁免工程理由', attrs: { 'data-w-idx': idx, 'data-w-key': 'reason' } }) + '</td>' +
+              '<td>' + edsTableControl({ type: 'text', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '审批人', value: w.approved_by || '', placeholder: '审批人', attrs: { 'data-w-idx': idx, 'data-w-key': 'approved_by' } }) + '</td>' +
+              '<td>' + edsTableControl({ type: 'date', className: 'jlc-mf-cell-mid', rowLabel: rowLbl, colLabel: '到期日', value: w.expires_on || '', attrs: { 'data-w-idx': idx, 'data-w-key': 'expires_on' } }) + '</td>' +
               '<td><button type="button" class="btn btn-xs" data-w-del="' + idx + '">删除</button></td>' +
-            '</tr>',
-          ).join('');
+            '</tr>';
+          }).join('');
 
       pane.innerHTML =
         renderStatusHeader(ctx, '规则豁免清单', '对已知可控的签核违例登记豁免理由、到期日；保存后自动重跑签核并更新阻断结论。') +
@@ -759,7 +824,7 @@
             '<td><label class="jlc-mf-chk"><input type="checkbox" data-ll-en="' + esc(item.id) + '"' + (stLim.enabled ? ' checked' : '') + ' />' +
               '<span>' + esc(displayTitle) + '</span>' + optInBadge + '</label></td>' +
             '<td>' + esc(pol) + '</td>' +
-            '<td><input type="number" step="' + stepAttr + '" min="0" class="jlc-rules-cell-input" data-ll-val="' + esc(item.id) + '" value="' + stLim.val + '"' + (!stLim.enabled ? ' disabled' : '') + ' /></td>' +
+            '<td>' + edsTableControl({ type: 'number', step: stepAttr, min: '0', className: 'jlc-rules-cell-input', rowLabel: displayTitle, colLabel: '当前阈值', value: stLim.val, disabled: !stLim.enabled, attrs: { 'data-ll-val': item.id } }) + '</td>' +
             '<td class="mono">' + esc(item.unit || 'mm') + '</td>' +
             '<td class="mono">' + esc(String(item.default_value)) + '</td>' +
             '<td>' + (stLim.isModified ? '<button type="button" class="btn btn-xs" data-ll-rst="' + esc(item.id) + '">重置</button>' : '—') + '</td>' +
