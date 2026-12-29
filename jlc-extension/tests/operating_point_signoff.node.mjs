@@ -177,7 +177,7 @@ test('toolbar total scales loads, applies to scan and review, and separates curr
       onDone({summary:{net,current_a:payload.current_a},rails:[]},{fromDirect:true});
     }, paint() {},
   };
-  for (const name of ['showAnalysisProgress','switchRightTab','renderRailScanProgress','updateRailsTabBadge','renderRightPane','withInspectorScroll']) e[name] = () => {};
+  for (const name of ['showAnalysisProgress','switchRightTab','renderRailScanProgress','updateRailsTabBadge','renderRightPane','withInspectorScroll','renderKpis']) e[name] = () => {};
   e.EngineController = {syncComputeHud() {}};
   const origins = [];
   e.applyAnalysisResult = (data,origin) => origins.push(origin);
@@ -267,6 +267,7 @@ test('swap keeps the canvas while re-running in reverse and restores refs on fai
   const v = e.state.vcs;
   const old = {summary:{total_changes:1}};
   Object.assign(v,{repoRoot:'repo',boardPath:'board',headCommit:{commit_id:'abc'},diffBaseRef:'HEAD',diffHeadRef:'__WORKDIR__',diffData:old});
+  vm.runInContext('vcsDiffResultKey = vcsDiffKey()', e);
   const panel = e.document.createElement('div');
   panel.innerHTML = '<button id="wsRevSwap"></button><div id="wsRevBaseSelList"></div><div id="wsRevHeadSelList"></div>';
   e.bindPair(panel,{resolve: x => x});

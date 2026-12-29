@@ -20,6 +20,7 @@ from eprjphys.core.net_classification import (
     is_unassigned_net_name,
 )
 from eprjphys.core.payload import coverage_layer_sort_key, stitch_target_sort_key
+from eprjphys.core.pcb_geometry import pad_copper_polygon
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, flood_void_boundary, geodesic_distance_mm
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
@@ -60,8 +61,9 @@ def _poly(p):
 
 
 def pad_shape(p):
-    if p.copper_polygons:
-        return shp.union_all([_poly(g) for g in p.copper_polygons])
+    geom = pad_copper_polygon(p, allow_placeholder=True)
+    if geom is not None:
+        return geom
     return box(
         p.x_mm - p.width_mm / 2,
         p.y_mm - p.height_mm / 2,

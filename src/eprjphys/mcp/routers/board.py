@@ -8,15 +8,12 @@ import contextlib
 import hashlib
 import json
 import subprocess
-import zipfile
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import mcp.types as types
 
-from eprjphys import pipeline
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.mcp.artifacts import ArtifactNotFoundError
@@ -52,6 +49,27 @@ from eprjphys.mcp.schemas.board import (
     BoardTopologyResponse,
 )
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
+from eprjphys.services.board_selector import (
+    _FALLBACK_HANDLES_ATTR as _FALLBACK_HANDLES_ATTR,
+)
+from eprjphys.services.board_selector import (
+    ResolvedBoardSource,
+)
+from eprjphys.services.board_selector import (
+    get_runtime_handle_store as _get_runtime_handle_store,
+)
+from eprjphys.services.board_selector import (
+    resolve_board_handle_record as _resolve_board_handle_record,
+)
+from eprjphys.services.board_selector import (
+    resolve_board_source as _resolve_board_source,
+)
+from eprjphys.services.board_selector import (
+    resolve_board_token_path as _resolve_board_token_path_impl,
+)
+from eprjphys.services.board_selector import (
+    resolve_live_panel_board_path as _resolve_live_panel_board_path_impl,
+)
 from eprjphys.services.board_service import (
     compute_board_snapshot_fingerprint,
     load_board_for_scope,
@@ -66,31 +84,12 @@ from eprjphys.services.board_service import (
     validate_output_path,
 )
 
-_FALLBACK_HANDLES_ATTR: str = "_eprjphys_fallback_handle_store"
 _ARTIFACT_URI_PREFIX: str = "eprjphys://artifacts/"
-
-
-@dataclass(slots=True)
-class ResolvedBoardSource:
-    """Resolved board filesystem path, optional multi-PCB index, and cached `Project`."""
-
-    board_path: Path
-    pcb_index: int | None = None
-    project: Project | None = None
-    from_handle: str | None = None
 
 
 def get_runtime_handle_store(runtime: McpRuntimeContext) -> HandleStore:
     """Return `runtime.handles` (or an instance-scoped fallback on `runtime.artifacts`)."""
-    handles = getattr(runtime, "handles", None)
-    if isinstance(handles, HandleStore):
-        return handles
-    existing = getattr(runtime.artifacts, _FALLBACK_HANDLES_ATTR, None)
-    if isinstance(existing, HandleStore):
-        return existing
-    created = HandleStore()
-    setattr(runtime.artifacts, _FALLBACK_HANDLES_ATTR, created)
-    return created
+    return _get_runtime_handle_store(runtime)
 
 
 def enforce_pcb_probes_profile_guards(
@@ -126,68 +125,18 @@ def resolve_board_handle_record(
     runtime: McpRuntimeContext, board_ref: str, *, field_prefix: str = ""
 ) -> HandleRecord:
     """Resolve a `c_*` board handle on `runtime` into its `HandleRecord`."""
-    clean_ref = (board_ref or "").strip()
-    resolver = getattr(runtime, "resolve_board_ref", None)
-    try:
-        if callable(resolver):
-            return resolver(clean_ref)
-        return get_runtime_handle_store(runtime).resolve(clean_ref, expected_prefix="c")
-    except HandleStoreError as exc:
-        raise McpToolError(
-            exc.message,
-            error_code=exc.code,
-            recovery_hints=[
-                f"Pass `{field_prefix}board_path` or use `eprjphys_board_validate` to get "
-                f"a fresh handle for `{field_prefix}board_ref`.",
-            ],
-            details={"handle": exc.handle, **exc.details},
-        ) from exc
+    return _resolve_board_handle_record(
+        runtime,
+        board_ref,
+        field_prefix=field_prefix,
+        verify_snapshot=False,
+    )
 
 
 def _resolve_board_token_path(
     runtime: McpRuntimeContext, board_token: str, *, field_prefix: str = ""
 ) -> Path:
-    bridge = runtime.bridge_server
-    if bridge is None:
-        raise McpToolError(
-            f"`{field_prefix}board_token` resolution requires an attached BridgeServer daemon.",
-            error_code="BRIDGE_OFFLINE",
-            recovery_hints=[
-                f"Pass `{field_prefix}board_path` in standalone mode, or use `eprjphys mcp stdio`.",
-            ],
-        )
-    board_cache = getattr(bridge, "board_cache", None)
-    entry: Any = None
-    if board_cache is not None:
-        getter = getattr(board_cache, "latest", None)
-        if callable(getter):
-            entry = getter(board_token=board_token)
-        elif callable(getattr(board_cache, "get", None)):
-            entry = board_cache.get(board_token)
-    if entry is None:
-        raw_map = getattr(bridge, "_board_cache", None)
-        if isinstance(raw_map, Mapping):
-            entry = raw_map.get(board_token)
-    if entry is None:
-        raise McpToolError(
-            f"No synchronized PCB found for {field_prefix}board_token {board_token!r}.",
-            error_code="BOARD_NOT_FOUND",
-            recovery_hints=[
-                "Call `eprjphys_workbench_sync` to synchronize the active PCB first.",
-            ],
-        )
-    managed_path = getattr(entry, "managed_board_path", None)
-    if isinstance(managed_path, (str, Path)) and str(managed_path).strip():
-        resolved = Path(managed_path)
-        if resolved.exists():
-            return resolved
-    raise McpToolError(
-        f"Synchronized board {board_token!r} has no managed workspace file on disk.",
-        error_code="BOARD_NOT_FOUND",
-        recovery_hints=[
-            "Re-synchronize the board with `eprjphys_workbench_sync`.",
-        ],
-    )
+    return _resolve_board_token_path_impl(runtime, board_token, field_prefix=field_prefix)
 
 
 def _resolve_live_bound_board_path(
@@ -196,34 +145,10 @@ def _resolve_live_bound_board_path(
     target_client_id: str | None,
     target_document_uuid: str | None,
 ) -> Path | None:
-    bridge = runtime.bridge_server
-    if bridge is None:
-        raise McpToolError(
-            "Live panel target selectors require an attached BridgeServer daemon.",
-            error_code="BRIDGE_OFFLINE",
-            recovery_hints=[
-                "Pass `board_path` for offline analysis or connect through the shared daemon.",
-            ],
-        )
-    lease_mgr = getattr(bridge, "lease_manager", None)
-    mailbox = getattr(bridge, "panel_mailbox", None)
-    if lease_mgr is None or mailbox is None:
-        return None
-    peer, _, _ = lease_mgr.resolve_target(
+    return _resolve_live_panel_board_path_impl(
+        runtime,
         target_client_id=target_client_id,
         target_document_uuid=target_document_uuid,
-    )
-    for panel in mailbox.peers(lease_mgr):
-        if isinstance(panel, Mapping) and panel.get("client_id") == peer.client_id:
-            tok = panel.get("board_token")
-            if isinstance(tok, str) and tok.strip():
-                return _resolve_board_token_path(runtime, tok.strip())
-    raise McpToolError(
-        "Selected JLC EDA panel has not been synchronized yet.",
-        error_code="BOARD_NOT_SYNCHRONIZED",
-        recovery_hints=[
-            "Synchronize the selected PCB with `eprjphys_workbench_sync` first.",
-        ],
     )
 
 
@@ -243,159 +168,25 @@ def resolve_request_board_source(
     field_prefix: Literal["", "before_", "after_"] = "",
 ) -> ResolvedBoardSource:
     """Resolve `(board_path, pcb_index, project)` from handle, path, or vault token."""
-    clean_path = board_path.strip() if isinstance(board_path, str) and board_path.strip() else None
-    clean_ref = board_ref.strip() if isinstance(board_ref, str) and board_ref.strip() else None
-    clean_tok = (
-        board_token.strip() if isinstance(board_token, str) and board_token.strip() else None
+    source = _resolve_board_source(
+        runtime,
+        board_path=board_path,
+        board_ref=board_ref,
+        board_token=board_token,
+        pcb_index=pcb_index,
+        target_client_id=target_client_id,
+        target_document_uuid=target_document_uuid,
+        indexed=indexed,
+        supports_pcb_index=supports_pcb_index,
+        allow_live_panel=allow_live_bound,
+        invalidate_fresh_path=invalidate_fresh_path,
+        resolve_explicit_path=False,
+        verify_snapshot=True,
+        required=True,
+        field_prefix=field_prefix,
     )
-
-    path_field = f"`{field_prefix}board_path`"
-    ref_field = f"`{field_prefix}board_ref`"
-    if clean_ref is not None:
-        record = resolve_board_handle_record(runtime, clean_ref, field_prefix=field_prefix)
-        raw_rec_path = record.payload.get("board_path")
-        if not isinstance(raw_rec_path, str) or not raw_rec_path.strip():
-            raise McpToolError(
-                f"Handle {clean_ref!r} does not contain a valid board_path.",
-                error_code="HANDLE_CONFLICT",
-                details={"handle": clean_ref},
-            )
-        rec_path = Path(raw_rec_path).resolve()
-        if clean_path is not None:
-            given_resolved = Path(clean_path).resolve()
-            if given_resolved != rec_path and not (
-                given_resolved.is_file()
-                and given_resolved.suffix.lower() == ".eprj3"
-                and given_resolved.parent == rec_path
-            ):
-                raise McpToolError(
-                    f"Explicit {path_field} disagrees with {ref_field} {clean_ref!r}.",
-                    error_code="HANDLE_CONFLICT",
-                    recovery_hints=[
-                        f"Pass {ref_field} alone or use {path_field} to load a new board.",
-                    ],
-                    details={"handle": clean_ref},
-                )
-
-        rec_pcb_index = record.payload.get("pcb_index")
-        if pcb_index is not None and rec_pcb_index is not None and pcb_index != rec_pcb_index:
-            raise McpToolError(
-                f"Explicit `pcb_index={pcb_index}` conflicts with {ref_field} {clean_ref!r} "
-                f"(bound to pcb_index={rec_pcb_index}).",
-                error_code="HANDLE_CONFLICT",
-                details={"handle": clean_ref},
-            )
-        eff_pcb_index = pcb_index if pcb_index is not None else rec_pcb_index
-
-        if eff_pcb_index is not None and not supports_pcb_index:
-            proj_check = read_project(rec_path, eff_pcb_index)
-            if proj_check.pcb_index is not None:
-                raise McpToolError(
-                    "This tool requires a single-PCB export and cannot preserve a multi-PCB "
-                    "`pcb_index` selection.",
-                    error_code="HANDLE_CONFLICT",
-                    recovery_hints=[
-                        "Export the selected PCB as a standalone `.epro2` or `.epcb2` file.",
-                    ],
-                    details={"handle": clean_ref, "reason": "unsupported_pcb_scope"},
-                )
-            eff_pcb_index = None
-
-        expected_fp = record.fingerprint or record.metadata.get("board_fingerprint")
-        loaded_proj: Project | None = None
-        if indexed or expected_fp is not None:
-            try:
-                if indexed:
-                    loaded_proj = read_project(rec_path, eff_pcb_index)
-                    current_fp = loaded_proj.handle_revision
-                    alt_fp = current_fp
-                    if expected_fp is not None and expected_fp != current_fp:
-                        with contextlib.suppress(ValueError, FileNotFoundError):
-                            alt_fp = compute_board_snapshot_fingerprint(rec_path, refresh=True)
-                else:
-                    current_fp = compute_board_snapshot_fingerprint(
-                        rec_path,
-                        pcb_index=eff_pcb_index,
-                        refresh=True,
-                    )
-                    alt_fp = (
-                        read_project(rec_path, eff_pcb_index).handle_revision
-                        if expected_fp is not None and expected_fp != current_fp
-                        else current_fp
-                    )
-            except (OSError, ValueError, zipfile.BadZipFile) as exc:
-                raise McpToolError(
-                    f"Board snapshot bound to {ref_field} can no longer be loaded from disk.",
-                    error_code="HANDLE_CONFLICT",
-                    recovery_hints=[f"Re-run with {path_field} pointing to the saved board."],
-                    details={"handle": clean_ref, "reason": "stale_board_snapshot"},
-                ) from exc
-
-            if expected_fp is not None and expected_fp not in (current_fp, alt_fp):
-                raise McpToolError(
-                    f"Board geometry or BOM changed on disk since {ref_field} was issued.",
-                    error_code="HANDLE_CONFLICT",
-                    recovery_hints=[
-                        f"Re-read the updated board using {path_field} instead of {ref_field}.",
-                    ],
-                    details={"handle": clean_ref, "reason": "stale_board_snapshot"},
-                )
-
-        return ResolvedBoardSource(
-            board_path=rec_path,
-            pcb_index=eff_pcb_index,
-            project=loaded_proj,
-            from_handle=clean_ref,
-        )
-
-    if clean_path is not None:
-        raw_p = Path(clean_path)
-        if invalidate_fresh_path and raw_p.exists():
-            pipeline.invalidate_board_cache(raw_p)
-        loaded_proj = read_project(raw_p, pcb_index) if indexed else None
-        eff_pcb = loaded_proj.pcb_index if loaded_proj is not None else pcb_index
-        return ResolvedBoardSource(
-            board_path=raw_p,
-            pcb_index=eff_pcb,
-            project=loaded_proj,
-        )
-
-    if clean_tok is not None:
-        tok_path = _resolve_board_token_path(runtime, clean_tok, field_prefix=field_prefix)
-        loaded_proj = read_project(tok_path, pcb_index) if indexed else None
-        eff_pcb = loaded_proj.pcb_index if loaded_proj is not None else pcb_index
-        return ResolvedBoardSource(
-            board_path=tok_path,
-            pcb_index=eff_pcb,
-            project=loaded_proj,
-        )
-
-    if allow_live_bound and (target_client_id or target_document_uuid):
-        live_path = _resolve_live_bound_board_path(
-            runtime,
-            target_client_id=target_client_id,
-            target_document_uuid=target_document_uuid,
-        )
-        if live_path is not None:
-            loaded_proj = read_project(live_path, pcb_index) if indexed else None
-            eff_pcb = loaded_proj.pcb_index if loaded_proj is not None else pcb_index
-            return ResolvedBoardSource(
-                board_path=live_path,
-                pcb_index=eff_pcb,
-                project=loaded_proj,
-            )
-
-    choices = [path_field, ref_field]
-    if field_prefix != "after_":
-        choices.append(f"`{field_prefix}board_token`")
-    raise McpToolError(
-        "Missing board input: provide one of " + ", ".join(choices) + ".",
-        error_code="INVALID_ARGUMENT",
-        recovery_hints=[
-            f"Pass {path_field} to a saved .epro2, .eprj3 or project directory.",
-            f"Or pass {ref_field} with a c_* handle from a prior tool call.",
-        ],
-    )
+    assert source is not None
+    return source
 
 
 def resolve_after_board_project(

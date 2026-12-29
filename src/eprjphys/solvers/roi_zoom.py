@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections import deque
 from collections.abc import Mapping, Sequence
 
 import numpy as np
-from shapely.geometry import LineString, box
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
@@ -18,7 +16,6 @@ from eprjphys.solvers.dc_ir_core import (
     TerminalSpec,
     _extract_top_hotspots,
     _solve_spd_system,
-    _terminal_to_mask,
     build_board_layer_specs,
     resolve_board_terminals,
 )
@@ -32,6 +29,7 @@ from eprjphys.solvers.dc_types import (
 )
 from eprjphys.solvers.field_operator import DirichletPattern
 from eprjphys.solvers.mesh_25d import CopperMesh, EmptyCopperError
+from eprjphys.solvers.mesh_geometry import terminal_to_mask
 
 
 def _grid_bounds(res: DcIr25DResult) -> tuple[float, float, float, float]:
@@ -444,12 +442,12 @@ def _solve_single_roi(
         if src.layer not in layer_index or src.voltage_v is None:
             continue
         l_i = layer_index[src.layer]
-        t_mask = _terminal_to_mask(src.region, xs_f, ys_f, dfx, dfy) & copper_mask[l_i]
+        t_mask = terminal_to_mask(src.region, xs_f, ys_f, dfx, dfy) & copper_mask[l_i]
         # Verify terminal geometry actually intersects snapped_box before applying fallback_nearest.
         if np.any(t_mask):
             # Check center distance to snapped_box to ignore sources outside ROI.
             c_t = (
-                _terminal_to_mask(src.region, xs_c, ys_c, dx_c, dy_c)
+                terminal_to_mask(src.region, xs_c, ys_c, dx_c, dy_c)
                 & coarse_result.active_mask[l_i]
             )
             in_roi_c = c_t[r_start:r_end, c_start:c_end]
@@ -463,7 +461,7 @@ def _solve_single_roi(
         if snk.layer not in layer_index or snk.current_a is None:
             continue
         l_i = layer_index[snk.layer]
-        c_t = _terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
+        c_t = terminal_to_mask(snk.region, xs_c, ys_c, dx_c, dy_c) & coarse_result.active_mask[l_i]
         n_total_c = int(np.count_nonzero(c_t))
         if n_total_c == 0:
             continue
@@ -471,7 +469,7 @@ def _solve_single_roi(
         if n_in_c == 0:
             continue
         frac = float(n_in_c) / float(n_total_c)
-        f_mask = _terminal_to_mask(snk.region, xs_f, ys_f, dfx, dfy) & copper_mask[l_i]
+        f_mask = terminal_to_mask(snk.region, xs_f, ys_f, dfx, dfy) & copper_mask[l_i]
         f_mask &= ~dirichlet_mask[l_i]
         if np.any(f_mask):
             i_eff = float(snk.current_a) * frac

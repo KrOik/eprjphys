@@ -40,6 +40,7 @@
 
   function createFoundationModule() {
 @@include js/core_state.js
+@@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
     return {
@@ -55,7 +56,7 @@
       EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
       state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
       translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-      stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
     };
   }
   const {
@@ -71,7 +72,7 @@
     EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
     state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
     translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-    stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
   } = createFoundationModule();
 @@include js/core_theme.js
 
