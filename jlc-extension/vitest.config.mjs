@@ -108,7 +108,8 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'saveConnectDrawerAndRefresh',
+      'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer', 'syncWatermarkSettingsUi', 'closeSettingsConfirmModal',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
   },
   'panel:engine': {

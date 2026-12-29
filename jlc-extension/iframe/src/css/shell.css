@@ -1205,6 +1205,25 @@ table.eds-table tr.row-active,
   gap: var(--sp-1);
 }
 
+.eds-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.eds-settings-section + .eds-settings-section {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-seam);
+}
+
+.eds-settings-section-title {
+  margin: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
 .eds-form-row label {
   font-size: var(--fs-meta);
   font-weight: var(--fw-strong);

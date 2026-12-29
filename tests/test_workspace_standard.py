@@ -90,7 +90,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
-      await click('btnSaveConnectDrawer');
+      await click('btnSaveSettingsDrawer');
       assert.deepEqual(await railIcons(), initialIcons);
     };
     assert.deepEqual(await page.evaluate(()=>checkManifest()),['阻断策略','review','review.epro2']);

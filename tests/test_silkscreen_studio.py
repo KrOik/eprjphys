@@ -715,9 +715,9 @@ function loadWatermark(overrideMode) {
   return ctx.__wm;
 }
 
-// 1) Default OFF + unlocked lock mode
+// 1) Default OFF + hidden lock mode
 const wm = loadWatermark(null);
-assert.equal(wm.getSettingsLockMode(), 'unlocked');
+assert.equal(wm.getSettingsLockMode(), 'hidden');
 assert.equal(wm.isEnabled(), false, 'watermark must default OFF');
 assert.equal(wm.weaveText('hello world'), 'hello world', 'weaveText must no-op when OFF');
 
@@ -736,7 +736,8 @@ wm.setEnabled(false);
 assert.equal(wm.isEnabled(), false);
 assert.equal(wm.weaveText('hello world'), 'hello world', 'weaveText must no-op after hot-disable');
 
-// 4) Source-level lock modes: readonly and hidden
+// 4) Source-level lock modes: unlocked, readonly, and hidden
+assert.equal(loadWatermark('unlocked').getSettingsLockMode(), 'unlocked');
 assert.equal(loadWatermark('readonly').getSettingsLockMode(), 'readonly');
 assert.equal(loadWatermark('hidden').getSettingsLockMode(), 'hidden');
 

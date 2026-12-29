@@ -316,8 +316,24 @@ const connectBackdrop = {{
   }},
 }};
 
+const settingsBackdrop = {{
+  addEventListener: () => {{}},
+  classList: {{
+    _open: false,
+    contains: (c) => c === 'open' && settingsBackdrop.classList._open,
+    remove: (c) => {{
+      if (c === 'open') {{
+        settingsBackdrop.classList._open = false;
+        settingsDrawerClosed = true;
+      }}
+    }},
+  }},
+}};
+let settingsDrawerClosed = false;
+
 const elements = new Map([
   ['edsConnectBackdrop', connectBackdrop],
+  ['edsSettingsBackdrop', settingsBackdrop],
   ['edsApp', {{ dataset: {{}}, style: {{}}, addEventListener: () => {{}} }}],
   ['edsMainCol', {{ addEventListener: () => {{}} }}],
   ['btnClearVault', {{ addEventListener: () => {{}} }}],
@@ -406,12 +422,18 @@ function fireDocKeydown(key) {{
 (async () => {{
   const shell = iframeWin.EprjPhysShell;
 
-  // 1. Expanded panel: Escape closes in-panel drawer and does NOT forward to host canvas.
+  // 1. Expanded panel: Escape closes connect/settings drawers without forwarding to host.
   assert.equal(shell.isPanelCollapsed(), false);
   connectBackdrop.classList._open = true;
   const expRes = fireDocKeydown('Escape');
   assert.equal(expRes.prevented, true);
   assert.equal(connectDrawerClosed, true);
+  assert.equal(dispatchedHostEvents.length, 0);
+
+  settingsBackdrop.classList._open = true;
+  const expSettingsRes = fireDocKeydown('Escape');
+  assert.equal(expSettingsRes.prevented, true);
+  assert.equal(settingsDrawerClosed, true);
   assert.equal(dispatchedHostEvents.length, 0);
 
   // 2. Programmatic foldWorkbenchToPcb blurs iframe and focuses host PCB canvas.

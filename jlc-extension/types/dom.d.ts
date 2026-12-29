@@ -30,6 +30,7 @@ interface PanelTags {
   "btnCancelConnectDrawer": "button";
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
+  "btnCancelSettingsDrawer": "button";
   "btnCanvasFit": "button";
   "btnCheck": "button";
   "btnClearHighlight": "button";
@@ -41,6 +42,7 @@ interface PanelTags {
   "btnCloseExport3dX": "button";
   "btnClosePanelModalX": "button";
   "btnCloseScalePreview": "button";
+  "btnCloseSettingsDrawer": "button";
   "btnConfirmApplyTransaction": "button";
   "btnConfirmCancel": "button";
   "btnConfirmExport3d": "button";
@@ -184,6 +186,7 @@ interface PanelTags {
   "btnRunJointSynth": "button";
   "btnSaveConnectDrawer": "button";
   "btnSaveIntent": "button";
+  "btnSaveSettingsDrawer": "button";
   "btnScanRails": "button";
   "btnScanRailsInline": "button";
   "btnSceBudget": "button";
@@ -433,6 +436,10 @@ interface PanelTags {
   "edsPerfMetricsGrid": "div";
   "edsPerfReasonsList": "ul";
   "edsRail": "nav";
+  "edsSettingsBackdrop": "div";
+  "edsSettingsGeneralHeading": "h3";
+  "edsSettingsSolverHeading": "h3";
+  "edsSettingsTitle": "h2";
   "edsStatusBar": "footer";
   "edsStatusDotCanvas": "canvas";
   "edsStatusDotField": "div";

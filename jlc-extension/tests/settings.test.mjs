@@ -251,3 +251,133 @@ test('Escape forwarding dispatches one key pair to the PCB target', async () => 
   dispatchEscapeToHost(window, document, canvas);
   expect(keys).toEqual([['keydown', 'Escape', 'Escape'], ['keyup', 'Escape', 'Escape']]);
 });
+
+test('connect and settings dialogs separate project/engine controls from workspace preferences', () => {
+  const connect = byId('edsConnectBackdrop');
+  const settings = byId('edsSettingsBackdrop');
+  expect(connect).toBeTruthy();
+  expect(settings).toBeTruthy();
+  expect(connect.classList.contains('eds-drawer-backdrop')).toBe(true);
+  expect(settings.classList.contains('eds-drawer-backdrop')).toBe(true);
+
+  for (const id of ['cfgBuildTrustRow', 'cfgWorkspaceModeHint', 'cfgRepoRoot', 'cfgBoardPath', 'cfgOwner', 'bridgeUrl', 'btnCheck', 'btnDrawerInitRepo']) {
+    expect(connect.querySelector('#' + id), 'connect should contain #' + id).toBeTruthy();
+    expect(settings.querySelector('#' + id), 'settings should not contain #' + id).toBeNull();
+  }
+  for (const id of ['cfgPhysicsPanel', 'cfgThemeMode', 'cfgAutoAnalyze', 'cfgAutoHotReload', 'cfgBridgeTimeoutSec', 'cfgPerfModeEnabled', 'cfgWatermarkSection', 'btnClearVault']) {
+    expect(settings.querySelector('#' + id), 'settings should contain #' + id).toBeTruthy();
+    expect(connect.querySelector('#' + id), 'connect should not contain #' + id).toBeNull();
+  }
+});
+
+test('opening either dialog closes the other and watermark section stays hidden by default', async () => {
+  const api = await import('panel:settings');
+  const { EpWatermark } = await import('panel:telemetry');
+  vi.stubGlobal('EpWatermark', EpWatermark);
+
+  expect(EpWatermark.getSettingsLockMode()).toBe('hidden');
+  api.openSettingsDrawer();
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('cfgWatermarkSection').style.display).toBe('none');
+
+  api.openConnectDrawer();
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
+
+  vi.stubGlobal('EpWatermark', {
+    getSettingsLockMode: () => 'readonly',
+    getSettingsState: () => ({ enabled: false, lockMode: 'readonly', fields: {} }),
+  });
+  api.openSettingsDrawer();
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('cfgWatermarkSection').style.display).toBe('');
+  expect(byId('cfgWatermarkEnabled').disabled).toBe(true);
+});
+
+test('saving Settings dialog persists preferences without engine URL checks or project path reload prompts', async () => {
+  const applyTheme = vi.fn();
+  const setMode = vi.fn();
+  const setAutoReload = vi.fn();
+  const syncStatusPill = vi.fn();
+  const appRefresh = vi.fn();
+  vi.stubGlobal('applyTheme', applyTheme);
+  vi.stubGlobal('detectSystemTheme', () => 'dark');
+  vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode });
+  vi.stubGlobal('EpConfigBus', { setAutoReload });
+  vi.stubGlobal('PerformanceGuard', { syncStatusPill });
+  vi.stubGlobal('AppStore', { refresh: appRefresh });
+
+  const api = await import('panel:settings');
+  api.state.vcs.repoRoot = '/repo/a';
+  api.state.vcs.boardPath = 'a.eprj3';
+  api.state.vcs.owner = 'alice';
+  byId('bridgeUrl').value = 'javascript:invalid';
+  byId('cfgRepoRoot').value = '/repo/changed';
+
+  api.openSettingsDrawer();
+  byId('cfgPhysicsPanel').value = 'advanced';
+  byId('cfgThemeMode').value = 'dark';
+  byId('cfgAutoAnalyze').checked = false;
+  byId('cfgAutoHotReload').checked = false;
+  byId('cfgBridgeTimeoutSec').value = '180';
+  byId('cfgPerfModeEnabled').checked = false;
+
+  await api.saveSettingsDrawer();
+
+  expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
+  expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
+  expect(applyTheme).toHaveBeenCalledWith('dark', 'manual');
+  expect(setMode).toHaveBeenCalledWith('advanced');
+  expect(setAutoReload).toHaveBeenCalledWith(false);
+  expect(syncStatusPill).toHaveBeenCalled();
+  expect(api.state.autoAnalyzeOnLoad).toBe(false);
+  expect(api.state.bridgeTimeoutSec).toBe(180);
+  expect(api.state.perfModeEnabled).toBe(false);
+  expect(api.state.vcs.repoRoot).toBe('/repo/a');
+  expect(api.state.vcs.boardPath).toBe('a.eprj3');
+  expect(api.state.vcs.owner).toBe('alice');
+  expect(appRefresh).toHaveBeenCalled();
+});
+
+test('saving Connect dialog updates project/engine fields without modifying workspace preferences', async () => {
+  const applyTheme = vi.fn();
+  const setMode = vi.fn();
+  const persistVcsInputs = vi.fn();
+  const appRefresh = vi.fn();
+  vi.stubGlobal('applyTheme', applyTheme);
+  vi.stubGlobal('PhysicsPanel', { mode: () => 'standard', setMode });
+  vi.stubGlobal('persistVcsInputs', persistVcsInputs);
+  vi.stubGlobal('AppStore', { refresh: appRefresh });
+
+  const api = await import('panel:settings');
+  api.initBridgeUrl();
+  api.state.vcs.repoRoot = '/repo/a';
+  api.state.vcs.boardPath = 'a.eprj3';
+  api.state.vcs.owner = 'alice';
+  api.state.autoAnalyzeOnLoad = true;
+  api.state.bridgeTimeoutSec = 120;
+  api.state.perfModeEnabled = false;
+
+  byId('cfgThemeMode').value = 'dark';
+  byId('cfgPhysicsPanel').value = 'advanced';
+  byId('cfgAutoAnalyze').checked = false;
+  byId('cfgBridgeTimeoutSec').value = '300';
+  byId('cfgPerfModeEnabled').checked = true;
+
+  api.openConnectDrawer();
+  byId('cfgOwner').value = 'bob';
+  byId('bridgeUrl').value = 'http://127.0.0.1:49620';
+
+  await api.saveConnectDrawerAndRefresh();
+
+  expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+  expect(api.state.vcs.owner).toBe('bob');
+  expect(persistVcsInputs).toHaveBeenCalled();
+  expect(applyTheme).not.toHaveBeenCalled();
+  expect(setMode).not.toHaveBeenCalled();
+  expect(api.state.autoAnalyzeOnLoad).toBe(true);
+  expect(api.state.bridgeTimeoutSec).toBe(120);
+  expect(api.state.perfModeEnabled).toBe(false);
+});

@@ -3,11 +3,11 @@
   // Loopback-only transport validated through getValidatedBridgeBase().
 
   // Source-level lock for implicit watermark settings UI:
-  // 'unlocked' (default: user can toggle and edit encode fields)
+  // 'hidden'   (default: hidden from Settings dialog)
   // 'readonly' (visible in Settings but disabled/grayed out)
-  // 'hidden'   (hidden from Settings drawer)
+  // 'unlocked' (user can toggle and edit encode fields)
   /** @type {'unlocked' | 'readonly' | 'hidden'} */
-  const WATERMARK_SETTINGS_LOCK_MODE = 'unlocked';
+  const WATERMARK_SETTINGS_LOCK_MODE = 'hidden';
 
   var EpWatermark = (() => {
     const OVERLAY_ID = 'epWmOverlay';

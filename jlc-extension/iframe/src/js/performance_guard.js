@@ -243,8 +243,8 @@
         pill.title = '性能模式已在设置中开启 · 点击前往设置调整';
         pill.disabled = false;
         pill.onclick = () => {
-          if (typeof openConnectDrawer === 'function') {
-            openConnectDrawer();
+          if (typeof openSettingsDrawer === 'function') {
+            openSettingsDrawer();
           }
         };
         return;

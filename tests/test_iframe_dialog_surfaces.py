@@ -264,6 +264,9 @@ const SURFACES = [
   ['connect', "document.getElementById('edsConnectBackdrop').classList.add('open')",
     "document.getElementById('edsConnectBackdrop').classList.remove('open')",
     '#edsConnectBackdrop .eds-drawer'],
+  ['settings', "document.getElementById('edsSettingsBackdrop').classList.add('open')",
+    "document.getElementById('edsSettingsBackdrop').classList.remove('open')",
+    '#edsSettingsBackdrop .eds-drawer'],
   ['rules', "document.getElementById('btnRailRules').click()",
     "document.getElementById('btnRulesCloseX').click()", '.jlc-rules-dialog'],
   ['filter-preset', "document.getElementById('btnRailFilter').click();"
