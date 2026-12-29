@@ -134,6 +134,10 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:canvas-probe': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
+    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
+  },
   'panel:patching-audit': {
     files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],
     exports: ['state', 'resolveActiveElectricalInputs', 'normalizeJointCatalogPayload',

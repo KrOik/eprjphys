@@ -31,6 +31,7 @@ interface PanelTags {
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
   "btnCanvasFit": "button";
+  "btnCanvasProbe": "button";
   "btnCheck": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
@@ -49,6 +50,8 @@ interface PanelTags {
   "btnDcViaStudy": "button";
   "btnDrawerInitRepo": "button";
   "btnDriftRecal": "button";
+  "btnDropProbeClear": "button";
+  "btnDropProbeCopy": "button";
   "btnExport3d": "button";
   "btnExport3dHost": "button";
   "btnExport3dLocal": "button";
@@ -230,6 +233,7 @@ interface PanelTags {
   "btnSoToggleCollision3d": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
+  "btnStdCanvasProbe": "button";
   "btnStitchAll": "button";
   "btnStitchApply": "button";
   "btnStitchApplyHint": "button";
@@ -238,6 +242,8 @@ interface PanelTags {
   "btnStitchPlan": "button";
   "btnStitchScan": "button";
   "btnStitchToggle": "button";
+  "btnThProbeClear": "button";
+  "btnThProbeCopy": "button";
   "btnThermal": "button";
   "btnToggleBoardMask": "button";
   "btnTogglePanelWireframe": "button";
@@ -405,6 +411,8 @@ interface PanelTags {
   "devicePowerBody": "div";
   "dirtyTag": "span";
   "dropFoot": "div";
+  "dropProbeMetrics": "span";
+  "dropProbeReadout": "div";
   "dropScale": "span";
   "dropScaleSide": "div";
   "dxSelect": "select";
@@ -1010,6 +1018,9 @@ interface PanelTags {
   "thPitch": "select";
   "thPointer": "span";
   "thPorts": "small";
+  "thProbe": "button";
+  "thProbeMetrics": "span";
+  "thProbeReadout": "div";
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";

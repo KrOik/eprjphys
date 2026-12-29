@@ -244,12 +244,14 @@
 @@include js/pcb_viewport.js
     return {
       PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+      ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+      formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
     PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
-    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport
+    ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
+    formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();
   function createTaskBundle() {
 @@task-module
@@ -278,7 +280,7 @@
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-      canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
@@ -294,7 +296,7 @@
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
-    canvasEventToCoords, bindCanvasLegend, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,

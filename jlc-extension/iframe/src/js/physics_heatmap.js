@@ -1164,15 +1164,25 @@
   }
 
   function bindCanvasLegend(foot, side) {
-    const [readout, scale] = foot.children;
+    if (!foot || !side) return;
+    const scale = foot.querySelector('.legend-bar') || foot.children[foot.children.length - 1];
+    const readouts = Array.from(foot.children).filter((el) => el !== scale);
+    if (!scale || !readouts.length) return;
     const low = scale.firstElementChild, high = scale.lastElementChild;
+    if (!low || !high) return;
     let pending = 0;
     function placeScale() {
       pending = 0;
       if (!foot.clientWidth || !scale.offsetWidth) return;
       // Measure the horizontal layout even while the scale is docked vertically.
       const bar = getComputedStyle(scale), row = getComputedStyle(foot);
-      const required = readout.getBoundingClientRect().width + low.getBoundingClientRect().width
+      let readoutWidth = 0;
+      for (const el of readouts) {
+        if (el instanceof HTMLElement && !el.hidden) {
+          readoutWidth += el.getBoundingClientRect().width;
+        }
+      }
+      const required = readoutWidth + low.getBoundingClientRect().width
         + high.getBoundingClientRect().width + parseFloat(bar.getPropertyValue('--legend-length'))
         + 2 * parseFloat(bar.columnGap) + parseFloat(row.columnGap)
         + parseFloat(row.paddingLeft) + parseFloat(row.paddingRight);
@@ -1183,7 +1193,20 @@
       // Moving the scale also resizes the PCB viewport. Let its observers finish first.
       if (!pending) pending = requestAnimationFrame(placeScale);
     });
-    for (const element of [foot, readout, low, high, scale]) observer.observe(element);
+    for (const element of [foot, ...readouts, low, high, scale]) observer.observe(element);
+  }
+
+  function syncPhysicsProbeReadout() {
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    if (!engine || typeof renderProbeFooter !== 'function') return false;
+    const meas = typeof engine.getProbeMeasurement === 'function' ? engine.getProbeMeasurement() : null;
+    return renderProbeFooter({
+      container: $('dropProbeReadout'),
+      metricsEl: $('dropProbeMetrics'),
+      hoverEl: $('hoverReadout'),
+      measurement: meas,
+      variant: 'physics',
+    });
   }
 
   function updateLegendPointer(value) {
@@ -1237,6 +1260,7 @@
       highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
+    syncPhysicsProbeReadout();
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
       $('legendMin').textContent = '0 mm';

@@ -9,6 +9,10 @@
   let viewportGeometry = null;
   function setViewportScene(engine, scene) {
     const geometry = state.geometryHash || state.boardToken;
+    const boardChanged = Boolean(geometry && viewportGeometry && geometry !== viewportGeometry);
+    if (boardChanged && typeof engine.clearProbe === 'function') {
+      engine.clearProbe();
+    }
     engine.setScene(scene, { fit: !geometry || geometry !== viewportGeometry });
     if (scene) viewportGeometry = geometry;
   }
@@ -183,4 +187,128 @@
       px, py, xMm, yMm, xMil: xMm * MIL_PER_MM, yMil: yMm * MIL_PER_MM,
       val, unit, feature: wantHit ? engine.hitTestFeature(px, py) : null,
     };
+  }
+
+  function formatProbeValue(val, unit, digits) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return 'N/A';
+    return val.toFixed(digits) + (unit ? (' ' + unit) : '');
+  }
+
+  function formatProbeCopyText(meas, opts) {
+    if (!meas || !meas.a) return '';
+    const isThermal = Boolean(opts && opts.variant === 'thermal');
+    const digits = isThermal ? 1 : 2;
+    const labelA = isThermal ? 'Tb(A)' : 'A';
+    const labelB = isThermal ? 'Tb(B)' : 'B';
+    const labelDelta = isThermal ? 'Delta Tb' : 'Delta';
+    const a = meas.a;
+    const lines = [
+      labelA + ': ' + formatProbeValue(a.value, a.unit || meas.unit, digits) +
+        ' @ (' + a.xMm.toFixed(2) + ', ' + a.yMm.toFixed(2) + ') mm' +
+        ' / (' + a.xMil.toFixed(1) + ', ' + a.yMil.toFixed(1) + ') mil' +
+        (a.snapLabel ? (' [' + a.snapLabel + ']') : ''),
+    ];
+    if (meas.b) {
+      const b = meas.b;
+      lines.push(
+        labelB + ': ' + formatProbeValue(b.value, b.unit || meas.unit, digits) +
+          ' @ (' + b.xMm.toFixed(2) + ', ' + b.yMm.toFixed(2) + ') mm' +
+          ' / (' + b.xMil.toFixed(1) + ', ' + b.yMil.toFixed(1) + ') mil' +
+          (b.snapLabel ? (' [' + b.snapLabel + ']') : ''),
+      );
+      if (meas.delta !== null && Number.isFinite(meas.delta)) {
+        const sign = meas.delta > 0 ? '+' : '';
+        lines.push(labelDelta + ': ' + sign + meas.delta.toFixed(digits) + (meas.unit ? (' ' + meas.unit) : ''));
+      }
+      lines.push(
+        'dx: ' + meas.dxMm.toFixed(2) + ' mm (' + meas.dxMil.toFixed(1) + ' mil), ' +
+        'dy: ' + meas.dyMm.toFixed(2) + ' mm (' + meas.dyMil.toFixed(1) + ' mil), ' +
+        'd: ' + meas.dMm.toFixed(2) + ' mm (' + meas.dMil.toFixed(1) + ' mil)',
+      );
+    }
+    return lines.join(' | ');
+  }
+
+  function renderProbeFooter(cfg) {
+    const { container, metricsEl, hoverEl, measurement, variant } = cfg || {};
+    if (!container || !metricsEl) return false;
+    if (!measurement || !measurement.a) {
+      container.hidden = true;
+      delete container.dataset.copyText;
+      if (hoverEl) hoverEl.hidden = false;
+      return false;
+    }
+    const isThermal = variant === 'thermal';
+    const digits = isThermal ? 1 : 2;
+    const labelA = isThermal ? 'Tb(A)' : 'A';
+    const labelB = isThermal ? 'Tb(B)' : 'B';
+    const labelDelta = isThermal ? 'ΔTb' : 'Δ';
+
+    const makeSpan = (text, cls, title) => {
+      const sp = document.createElement('span');
+      if (cls) sp.className = cls;
+      if (title) sp.title = title;
+      sp.textContent = text;
+      return sp;
+    };
+
+    const nodes = [];
+    const a = measurement.a;
+    const aValText = formatProbeValue(a.value, a.unit || measurement.unit, digits);
+    const aCoord = '(' + a.xMm.toFixed(2) + ', ' + a.yMm.toFixed(2) + ')';
+    nodes.push(makeSpan(
+      labelA + ' ' + aValText + ' ' + aCoord,
+      'probe-seg probe-seg-a' + (a.value === null ? ' probe-val-na' : ''),
+      a.snapLabel ? ('吸附: ' + a.snapLabel) : '',
+    ));
+
+    if (!measurement.b) {
+      nodes.push(makeSpan('点击设置 B 点', 'probe-seg probe-seg-hint', ''));
+    } else {
+      const b = measurement.b;
+      const bValText = formatProbeValue(b.value, b.unit || measurement.unit, digits);
+      const bCoord = '(' + b.xMm.toFixed(2) + ', ' + b.yMm.toFixed(2) + ')';
+      nodes.push(makeSpan(
+        labelB + ' ' + bValText + ' ' + bCoord,
+        'probe-seg probe-seg-b' + (b.value === null ? ' probe-val-na' : ''),
+        b.snapLabel ? ('吸附: ' + b.snapLabel) : '',
+      ));
+      if (measurement.delta !== null && Number.isFinite(measurement.delta)) {
+        const sign = measurement.delta > 0 ? '+' : '';
+        nodes.push(makeSpan(
+          labelDelta + ' ' + sign + measurement.delta.toFixed(digits) + (measurement.unit ? (' ' + measurement.unit) : ''),
+          'probe-seg probe-seg-delta',
+          '',
+        ));
+      }
+      nodes.push(makeSpan(
+        'dx ' + measurement.dxMm.toFixed(2) + ', dy ' + measurement.dyMm.toFixed(2) +
+        ', d ' + measurement.dMm.toFixed(2) + ' mm (' + measurement.dMil.toFixed(1) + ' mil)',
+        'probe-seg probe-seg-dist',
+        '',
+      ));
+    }
+
+    metricsEl.replaceChildren(...nodes);
+    container.dataset.copyText = formatProbeCopyText(measurement, { variant });
+    container.hidden = false;
+    if (hoverEl) hoverEl.hidden = true;
+    return true;
+  }
+
+  function syncProbeUiState(engine) {
+    const eng = engine || getPcbCanvasEngine();
+    const active = Boolean(eng && typeof eng.isProbeMode === 'function' && eng.isProbeMode());
+    for (const id of ['btnCanvasProbe', 'btnStdCanvasProbe', 'thProbe']) {
+      const btn = typeof $ === 'function' ? $(id) : null;
+      if (btn) btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const cid of ['heatmapCanvas', 'thCanvas']) {
+      const cv = typeof $ === 'function' ? $(cid) : null;
+      if (cv && cv.classList) {
+        cv.classList.toggle('is-probe-mode', active);
+        if (active) cv.style.cursor = 'crosshair';
+      }
+    }
+    return active;
   }

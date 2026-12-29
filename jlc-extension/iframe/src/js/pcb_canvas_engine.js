@@ -97,6 +97,9 @@
           vias: true,
         };
         this.activeTarget = null;
+        this.interactionMode = 'select';
+        /** @type {{ a: any, b: any, cursor: any }} */
+        this.probe = { a: null, b: null, cursor: null };
         this.patchHitboxes = [];
         this.componentHitboxes = [];
         this._recentDragUntil = 0;
@@ -1221,6 +1224,7 @@
         mask.width = Math.max(1, Math.floor(width * dpr));
         mask.height = Math.max(1, Math.floor(height * dpr));
         const ctx = mask.getContext('2d');
+        if (!ctx) return null;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (this._interacting) {
           const wide = this._gestureMask();
@@ -1508,6 +1512,9 @@
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
         this._drawActiveTarget(ctx, theme);
+        if (typeof this._drawProbeOverlay === 'function') {
+          this._drawProbeOverlay(ctx, theme);
+        }
         if (this._showRulers) this._drawRulers(ctx, cw, ch, ruler);
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
           EpWatermark.stampCanvasTile(ctx, cw, ch);
@@ -1519,6 +1526,225 @@
           hasScene: true,
           cam: Object.assign({}, this.cam),
           patchHitboxes: this.patchHitboxes.length,
+        };
+      }
+
+      setInteractionMode(mode) {
+        const next = mode === 'probe' ? 'probe' : 'select';
+        const changed = this.interactionMode !== next;
+        this.interactionMode = next;
+        if (next !== 'probe' && this.probe && this.probe.cursor) {
+          this.probe.cursor = null;
+        }
+        return changed;
+      }
+
+      getInteractionMode() {
+        return this.interactionMode === 'probe' ? 'probe' : 'select';
+      }
+
+      isProbeMode() {
+        return this.interactionMode === 'probe';
+      }
+
+      toggleProbeMode() {
+        const next = this.isProbeMode() ? 'select' : 'probe';
+        this.setInteractionMode(next);
+        return this.isProbeMode();
+      }
+
+      _normalizeProbePoint(xMm, yMm, meta) {
+        const x = Number(xMm);
+        const y = Number(yMm);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const m = meta && typeof meta === 'object' ? meta : {};
+        return {
+          xMm: x,
+          yMm: y,
+          snapKind: m.snapKind === 'via' || m.snapKind === 'pad' ? m.snapKind : null,
+          snapLabel: typeof m.snapLabel === 'string' && m.snapLabel ? m.snapLabel : '',
+        };
+      }
+
+      resolveProbePoint(px, py) {
+        const [rawX, rawY] = this.screenToWorld(px, py);
+        const hit = this.hitTestFeature(px, py);
+        if (hit && (hit.kind === 'via' || hit.kind === 'pad') && Number.isFinite(hit.xMm) && Number.isFinite(hit.yMm)) {
+          let snapLabel = '';
+          if (hit.kind === 'pad' && hit.item) {
+            const ref = hit.item.ref ? String(hit.item.ref) : '';
+            const pin = hit.item.pin != null && hit.item.pin !== '' ? ('.' + String(hit.item.pin)) : '';
+            snapLabel = ref ? (ref + pin) : 'Pad';
+          } else if (hit.kind === 'via') {
+            snapLabel = (hit.item && hit.item.net) ? ('Via ' + String(hit.item.net)) : 'Via';
+          }
+          return {
+            xMm: Number(hit.xMm),
+            yMm: Number(hit.yMm),
+            snapKind: hit.kind,
+            snapLabel,
+            snapped: true,
+          };
+        }
+        return {
+          xMm: rawX,
+          yMm: rawY,
+          snapKind: null,
+          snapLabel: '',
+          snapped: false,
+        };
+      }
+
+      setProbePoint(xMm, yMm, meta) {
+        const pt = this._normalizeProbePoint(xMm, yMm, meta);
+        if (!pt) return null;
+        if (!this.probe) this.probe = { a: null, b: null, cursor: null };
+        if (!this.probe.a || this.probe.b) {
+          this.probe.a = pt;
+          this.probe.b = null;
+          this.probe.cursor = null;
+          return 'a';
+        }
+        this.probe.b = pt;
+        this.probe.cursor = null;
+        return 'b';
+      }
+
+      setProbeCursor(xMm, yMm, meta) {
+        if (!this.probe) this.probe = { a: null, b: null, cursor: null };
+        if (xMm == null || yMm == null) {
+          const had = Boolean(this.probe.cursor);
+          this.probe.cursor = null;
+          return had;
+        }
+        const pt = this._normalizeProbePoint(xMm, yMm, meta);
+        this.probe.cursor = pt;
+        return Boolean(pt);
+      }
+
+      clearProbe() {
+        const had = Boolean(this.probe && (this.probe.a || this.probe.b || this.probe.cursor));
+        this.probe = { a: null, b: null, cursor: null };
+        return had;
+      }
+
+      hasProbe() {
+        return Boolean(this.probe && this.probe.a);
+      }
+
+      getProbeState() {
+        const p = this.probe || { a: null, b: null, cursor: null };
+        return {
+          mode: this.getInteractionMode(),
+          a: p.a ? Object.assign({}, p.a) : null,
+          b: p.b ? Object.assign({}, p.b) : null,
+          cursor: p.cursor ? Object.assign({}, p.cursor) : null,
+        };
+      }
+
+      sampleOverlayAtWorld(xMm, yMm, opts) {
+        const ov = this.overlay;
+        const unit = (ov && ov.unit) || '';
+        const hm = ov && ov.hm;
+        const fieldArr = ov && ov.fieldArr;
+        if (!hm || !fieldArr || !(hm.dx_mm > 0) || !(hm.nx > 0) || !(hm.ny > 0)) {
+          return { value: null, unit, onCopper: false };
+        }
+        const [ox, oy] = Array.isArray(hm.origin_mm) ? hm.origin_mm : [0, 0];
+        const dy = hm.dy_mm || hm.dx_mm;
+        const gx = (xMm - ox) / hm.dx_mm;
+        const gy = (yMm - oy) / dy;
+        const inGrid = gx >= 0 && gy >= 0 && gx < hm.nx && gy < hm.ny;
+        if (!inGrid) {
+          return { value: null, unit, onCopper: false };
+        }
+        let validRegion = false;
+        if (ov.maskMode === 'outline') {
+          validRegion = this.isPointOnBoard(xMm, yMm);
+        } else {
+          const [px, py] = this.worldToScreen(xMm, yMm);
+          const mask = this.getCopperMask();
+          const inViewport = px >= 0 && py >= 0 && px < this.viewport.width && py < this.viewport.height;
+          const idx = Math.floor(gy) * hm.nx + Math.floor(gx);
+          const cellFinite = Number.isFinite(fieldArr[idx]);
+          if (mask && inViewport) {
+            validRegion = this.isCopperAt(px, py);
+            if (!validRegion && cellFinite && opts && (opts.snapKind === 'via' || opts.snapKind === 'pad')) {
+              const hit = this.hitTestFeature(px, py);
+              if (hit && (hit.kind === 'via' || hit.kind === 'pad')) {
+                validRegion = true;
+              }
+            }
+          } else {
+            validRegion = cellFinite;
+          }
+        }
+        if (!validRegion) {
+          return { value: null, unit, onCopper: false };
+        }
+        const v = sampleScalar(fieldArr, hm.nx, hm.ny, gx - 0.5, gy - 0.5);
+        return {
+          value: Number.isFinite(v) ? v : null,
+          unit,
+          onCopper: true,
+        };
+      }
+
+      getProbeMeasurement(opts) {
+        const p = this.probe;
+        if (!p || !p.a) return null;
+        const o = opts || {};
+        const milPerMm = 1000 / 25.4;
+        const sampler = typeof o.sampleFn === 'function'
+          ? o.sampleFn
+          : (x, y, pt) => this.sampleOverlayAtWorld(x, y, pt);
+        const unitOverride = typeof o.unit === 'string' ? o.unit : null;
+        const samplePoint = (pt) => {
+          if (!pt) return null;
+          const sampled = sampler(pt.xMm, pt.yMm, pt);
+          const rawVal = sampled && typeof sampled === 'object' ? sampled.value : sampled;
+          const val = (rawVal !== null && rawVal !== undefined && Number.isFinite(Number(rawVal)))
+            ? Number(rawVal)
+            : null;
+          const unit = unitOverride != null
+            ? unitOverride
+            : ((sampled && typeof sampled === 'object' && sampled.unit) || (this.overlay && this.overlay.unit) || '');
+          return {
+            xMm: pt.xMm,
+            yMm: pt.yMm,
+            xMil: pt.xMm * milPerMm,
+            yMil: pt.yMm * milPerMm,
+            snapKind: pt.snapKind || null,
+            snapLabel: pt.snapLabel || '',
+            value: val,
+            unit,
+            onCopper: sampled && typeof sampled === 'object' ? Boolean(sampled.onCopper) : val !== null,
+          };
+        };
+        const a = samplePoint(p.a);
+        const rawB = p.b || (this.isProbeMode() ? p.cursor : null);
+        const isLive = Boolean(!p.b && rawB);
+        const b = rawB ? samplePoint(rawB) : null;
+        const unit = (b && b.unit) || (a && a.unit) || (this.overlay && this.overlay.unit) || '';
+        const dxMm = b ? (b.xMm - a.xMm) : null;
+        const dyMm = b ? (b.yMm - a.yMm) : null;
+        const dMm = b ? Math.hypot(dxMm, dyMm) : null;
+        const delta = (a && b && a.value !== null && b.value !== null) ? (b.value - a.value) : null;
+        return {
+          a,
+          b,
+          isLive,
+          delta,
+          unit,
+          dxMm,
+          dyMm,
+          dMm,
+          dxMil: dxMm !== null ? dxMm * milPerMm : null,
+          dyMil: dyMm !== null ? dyMm * milPerMm : null,
+          dMil: dMm !== null ? dMm * milPerMm : null,
+          mode: (this.overlay && this.overlay.mode) || '',
+          maskMode: (this.overlay && this.overlay.maskMode) || 'copper',
+          layer: this.activeLayer || '',
         };
       }
 
@@ -1588,6 +1814,7 @@
           sideForwardClick: 'view_forward',
           fitKey: 'k',
           clearKey: 'Escape',
+          probeKey: 'm',
         };
         const readControls = () => (
           typeof getCanvasControls === 'function'
@@ -1816,6 +2043,10 @@
           if (ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
             ev.preventDefault();
             dispatchAction('fit_view', null);
+          } else if (ctrl.probeKey && key === String(ctrl.probeKey).toLowerCase()) {
+            ev.preventDefault();
+            this.toggleProbeMode();
+            dispatchAction('toggle_probe', null);
           } else if (ctrl.clearKey && key === String(ctrl.clearKey).toLowerCase()) {
             dispatchAction('clear_selection', null);
           }
