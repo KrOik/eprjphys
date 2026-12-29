@@ -389,6 +389,24 @@ class BoardCache:
                 self._entries.move_to_end(token)
             return entry
 
+    def get_by_source_sha256(self, source_sha256: str) -> CachedBoardEntry | None:
+        """Return a cached board matching exact ``source_sha256`` for the active vault."""
+        if not source_sha256:
+            return None
+        owner = vault_key_fingerprint()
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry.vault_fingerprint != owner:
+                    continue
+                if (
+                    entry.source_sha256 == source_sha256
+                    or entry.managed_source_sha256 == source_sha256
+                ):
+                    entry.last_access = time.monotonic()
+                    self._entries.move_to_end(entry.board_token)
+                    return entry
+            return None
+
     def latest(
         self,
         *,

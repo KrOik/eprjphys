@@ -1021,6 +1021,7 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=diff_conditions,
             intent_override=active_intent_obj,
+            board_cache=self.server.board_cache,
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -1072,6 +1073,7 @@ class _VcsHandlersMixin:
             intent_override=(
                 intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
             ),
+            board_cache=self.server.board_cache,
         )
 
         base_label = (

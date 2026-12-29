@@ -259,7 +259,11 @@ class _BoardHandlersMixin:
                 raw_bytes,
                 filename,
                 force_refresh=force_refresh,
-                defer_baseline=bool(routing_data and routing_data.get("defer_baseline")),
+                defer_baseline=(
+                    True
+                    if not routing_data or routing_data.get("defer_baseline") is None
+                    else bool(routing_data.get("defer_baseline"))
+                ),
                 return_path_cache=self.server.return_path_cache,
                 impedance_cache=self.server.impedance_cache,
                 layout_audit_cache=self.server.layout_audit_cache,
