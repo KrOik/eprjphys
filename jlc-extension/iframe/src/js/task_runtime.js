@@ -23,7 +23,16 @@
         headers: { 'Cache-Control': 'no-store' }, redirect: 'error',
       });
     }
-    return window.fetch(url, options);
+    const fetchOpts = options ? Object.assign({}, options) : {};
+    if (typeof getBridgeSessionToken === 'function') {
+      const bridgeToken = getBridgeSessionToken(getValidatedBridgeBase());
+      if (bridgeToken) {
+        fetchOpts.headers = Object.assign({}, fetchOpts.headers || {}, {
+          'X-EprjPhys-Bridge-Token': bridgeToken,
+        });
+      }
+    }
+    return window.fetch(url, fetchOpts);
   }
 
   function resetTaskOta() {

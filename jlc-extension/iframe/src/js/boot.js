@@ -614,7 +614,8 @@
       return;
     }
     if (isLoopback && !state.boardToken && typeof restoreCachedSession === 'function') {
-      restoreCachedSession().then((restored) => {
+      const restoreCtx = {};
+      restoreCachedSession(restoreCtx).then((restored) => {
         if (restored) return;
         if (hasEda()) {
           autoLoadOpenPcbIfReady({
@@ -622,6 +623,7 @@
             silent: true,
             guideIfEmpty: !state.boardToken,
             autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+            preExported: restoreCtx.preExported || undefined,
           });
         } else if (state.vcs && state.vcs.repoRoot) {
           vcsRefreshAll({ silent: true });
