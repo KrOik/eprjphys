@@ -10,6 +10,155 @@
   let boardReplayInFlight = null;
   const LOOPBACK_FETCH_FALLBACK_TTL_MS = 60000;
   const loopbackFetchFallbackUntil = new Map();
+  const BRIDGE_TOKEN_HEADER_NAME =
+    (typeof BridgeProtocol !== 'undefined' && BridgeProtocol?.BRIDGE_TOKEN_HEADER) ||
+    'X-EprjPhys-Bridge-Token';
+  const BRIDGE_TOKEN_BUS_TOPIC =
+    (typeof BridgeProtocol !== 'undefined' && BridgeProtocol?.BRIDGE_TOKEN_TOPIC) ||
+    'eprjphys.bridge.token';
+  // Per-daemon bridge session tokens are strictly in-memory (never persisted to storage).
+  const bridgeSessionTokens = new Map();
+  const bridgeTokenRequests = new Map();
+  const bridgeTokenWaiters = new Map();
+  let bridgeTokenBusBound = false;
+
+  function isNullBrowserOrigin() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const rawOrigin = window.location.origin;
+    return !rawOrigin || rawOrigin === 'null';
+  }
+
+  function setBridgeSessionToken(origin, sessionToken) {
+    const valid = parseEngineEndpointUrl(origin);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return;
+    const cleaned = typeof sessionToken === 'string' ? sessionToken.trim() : '';
+    if (!cleaned) {
+      bridgeSessionTokens.delete(valid);
+      return;
+    }
+    bridgeSessionTokens.set(valid, cleaned);
+    const waiters = bridgeTokenWaiters.get(valid);
+    if (waiters && waiters.size > 0) {
+      bridgeTokenWaiters.delete(valid);
+      for (const resolve of waiters) {
+        try { resolve(cleaned); } catch (_) {}
+      }
+    }
+  }
+
+  function getBridgeSessionToken(origin) {
+    const valid = parseEngineEndpointUrl(origin || activeBridgeOrigin);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    return bridgeSessionTokens.get(valid) || null;
+  }
+
+  function clearBridgeSessionToken(origin) {
+    const valid = parseEngineEndpointUrl(origin || activeBridgeOrigin);
+    if (!valid) return;
+    bridgeSessionTokens.delete(valid);
+  }
+
+  function ensureBridgeTokenBusSubscription() {
+    if (bridgeTokenBusBound) return;
+    if (!hasEda() || !eda.sys_MessageBus || typeof eda.sys_MessageBus.subscribe !== 'function') return;
+    bridgeTokenBusBound = true;
+    try {
+      eda.sys_MessageBus.subscribe(BRIDGE_TOKEN_BUS_TOPIC, (raw) => {
+        let msg = null;
+        if (typeof raw === 'string') {
+          try { msg = JSON.parse(raw); } catch (_) { return; }
+        } else if (raw && typeof raw === 'object') {
+          msg = raw;
+        }
+        if (!msg || typeof msg !== 'object' || msg.type !== 'bridge_token') return;
+        if (typeof msg.origin === 'string' && typeof msg.token === 'string') {
+          setBridgeSessionToken(msg.origin, msg.token);
+        }
+      });
+    } catch (_) {
+      bridgeTokenBusBound = false;
+    }
+  }
+
+  async function ensureLoopbackBridgeSessionToken(baseUrl, options = {}) {
+    const valid = parseEngineEndpointUrl(baseUrl);
+    if (!valid || !isLoopbackEndpointUrl(valid)) return null;
+    ensureBridgeTokenBusSubscription();
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    if (!forceRefresh) {
+      const existing = bridgeSessionTokens.get(valid);
+      if (existing) return existing;
+    } else {
+      bridgeSessionTokens.delete(valid);
+    }
+    const pending = bridgeTokenRequests.get(valid);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const hasBus = Boolean(
+        hasEda() && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function'
+      );
+      if (hasBus) {
+        try {
+          eda.sys_MessageBus.publish(
+            BRIDGE_TOKEN_BUS_TOPIC,
+            JSON.stringify({
+              type: 'bridge_token_request',
+              origin: valid,
+              forceRefresh,
+            }),
+          );
+        } catch (_) {}
+        const syncHit = bridgeSessionTokens.get(valid);
+        if (syncHit) return syncHit;
+      }
+      const hasClientUrl = Boolean(
+        hasEda() && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function'
+      );
+      if (hasClientUrl) {
+        try {
+          const resp = await eda.sys_ClientUrl.request(valid + '/status', 'GET', undefined, {
+            headers: {
+              'X-EprjPhys-Client-Id': CLIENT_ID,
+              'X-EprjPhys-Build-Stamp': BUILD_STAMP,
+            },
+          });
+          const raw = await parseHttpResponse(resp);
+          const unpacked = unpackJsonEnvelope(raw, 'eprjphysResultJson', 'eprjphysHealthJson');
+          if (unpacked && typeof unpacked.bridge_session_token === 'string' && unpacked.bridge_session_token.trim()) {
+            setBridgeSessionToken(valid, unpacked.bridge_session_token);
+            return bridgeSessionTokens.get(valid) || null;
+          }
+        } catch (_) {
+          // Fall through to bus waiter if host answers asynchronously.
+        }
+      }
+      if (hasBus && !bridgeSessionTokens.get(valid)) {
+        return await new Promise((resolve) => {
+          let waiters = bridgeTokenWaiters.get(valid);
+          if (!waiters) {
+            waiters = new Set();
+            bridgeTokenWaiters.set(valid, waiters);
+          }
+          const done = (tok) => {
+            clearTimeout(timer);
+            waiters.delete(done);
+            resolve(tok || null);
+          };
+          const timer = setTimeout(() => done(bridgeSessionTokens.get(valid) || null), 350);
+          waiters.add(done);
+        });
+      }
+      return bridgeSessionTokens.get(valid) || null;
+    })();
+
+    bridgeTokenRequests.set(valid, promise);
+    try {
+      return await promise;
+    } finally {
+      bridgeTokenRequests.delete(valid);
+    }
+  }
 
   function hasPendingBridgeWork() {
     return pendingBridgeWork.size > 0;
@@ -69,7 +218,8 @@
     Object.assign(state.vcs, {
       branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
-      diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
+      diffData: null, reviewData: null, reviewBusy: false, reviewPairKey: null,
+      ciReport: null, ciProgress: null, ciJobId: null, ciLastJobId: null, ciEmitters: null,
       workspaceManaged: false, conflictAlert: null,
     });
     if (typeof _clearQueuedForcedSchematicHarvest === 'function') {
@@ -130,6 +280,16 @@
       input.value = activeBridgeOrigin;
       if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
     }
+    const engineInput = $('engineBridgeUrl');
+    const preserveEngineDraft = preserveDraft || (
+      Boolean($('engineDrawer')?.open) &&
+      Boolean(engineInput) &&
+      document.activeElement === engineInput
+    );
+    if (engineInput && !preserveEngineDraft && engineInput.value !== activeBridgeOrigin) {
+      engineInput.value = activeBridgeOrigin;
+      if (typeof resetBridgeEndpointCheck === 'function') resetBridgeEndpointCheck('engine');
+    }
     syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
     if ($('cfgTechSummary')) {
       const info = classifyEngineEndpoint(activeBridgeOrigin);
@@ -145,8 +305,8 @@
   /**
    * @typedef {Error & {
    *   code?: string, user_title?: string, user_message?: string,
-   *   hints?: string[], technical_detail?: string, level?: string,
-   *   copyCommand?: string, error_code?: string, error_type?: string,
+   *   hints?: string[], technical_detail?: string, raw_technical_detail?: string,
+   *   level?: string, copyCommand?: string, error_code?: string, error_type?: string,
    *   error_details?: unknown, recoverable?: boolean, httpStatus?: number
    * }} BridgeRequestError
    */
@@ -163,8 +323,10 @@
   function adoptLoopbackOrigin(origin) {
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
-    const preserveDraft = $('edsConnectBackdrop')?.classList.contains('open') &&
-      $('bridgeUrl')?.value !== activeBridgeOrigin;
+    const preserveDraft = Boolean(
+      ($('edsConnectBackdrop')?.classList.contains('open') && $('bridgeUrl')?.value !== activeBridgeOrigin) ||
+      ($('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin)
+    );
     activeBridgeOrigin = valid;
     try {
       window.localStorage.setItem(BRIDGE_URL_STORAGE_KEY, valid);
@@ -270,7 +432,7 @@
             checkboxLabel: '保存并记住此外部地址',
             checkboxChecked: false,
           })
-        : { accepted: Boolean(window.confirm(buildRemoteEndpointConfirmMessage(info))), checked: false };
+        : { accepted: false, checked: false };
       if (state.bridgeGeneration !== startGen) {
         syncBridgeUrlInputDisplay();
         return {
@@ -450,6 +612,139 @@
   const MAX_ERROR_MESSAGE_CHARS = 240;
   const MAX_ERROR_HINT_CHARS = 200;
   const MAX_ERROR_DETAIL_CHARS = 800;
+  const MAX_DIAGNOSTIC_DETAIL_CHARS = 4096;
+
+  const TRANSIENT_RETRY_ERROR_CODES = new Set([
+    'TIMEOUT',
+    'ENGINE_BUSY',
+    'SERVER_ERROR',
+    'TRANSPORT_ERROR',
+  ]);
+  const ENGINE_DRAWER_SHORTCUT_CODES = new Set([
+    'TIMEOUT',
+    'ENGINE_BUSY',
+    'CONNECTION_FAILED',
+    'SERVER_ERROR',
+  ]);
+  const ERROR_TROUBLESHOOTING_GUIDANCE = {
+    TIMEOUT: '可点击「重试」或打开「引擎管理」查看计算任务队列与引擎状态。',
+    ENGINE_BUSY: '当前引擎正忙，可打开「引擎管理」查看运行中的任务，或稍后点击「重试」。',
+    CONNECTION_FAILED: '可打开「引擎管理」检查本机守护进程状态、端口配置或复制启动命令。',
+    SERVER_ERROR: '可点击「复制诊断」反馈排查信息，或打开「引擎管理」检查连接排查与最近任务。',
+  };
+
+  const DIAG_SECRET_HEADER_RE = /\b(?:x-eprjphys-vault-key|x-eprjphys-session-id|x-eprjphys-control|authorization)\s*[:=]\s*(?:bearer\s+)?[^\s,;'"}\]]+/gi;
+  const DIAG_BEARER_RE = /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+  const DIAG_SECRET_KV_RE = /(["']?\b(?:vault_key|session_id|session_token|access_token|refresh_token|api_key|auth_token|token|password|secret)\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi;
+  const DIAG_HEX_KEY_RE = /\b[a-f0-9]{64}\b/gi;
+  const DIAG_PCB_PAYLOAD_KV_RE = /(["']?\b(?:eda_netlist|board_base64|board_token|netlist|pcb_json|pcb_data|geometry|tracks|pads|polygons|copper_zones)\b["']?\s*[:=]\s*)(?:\{[^}\n]{0,2048}\}|\[[^\]\n]{0,2048}\]|"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi;
+  const DIAG_PCB_FILE_RE = /[^\s'"`<>|]+\.(?:epro2|epcb2|eprj3)\b/gi;
+  const DIAG_WIN_PATH_RE = /[A-Za-z]:\\[^\s'"`<>|]+/g;
+  const DIAG_UNC_PATH_RE = /\\\\[^\s'"`<>|]+/g;
+  const DIAG_UNIX_PATH_RE = /(?:^|[\s(['"=:])(\/(?:Users|home|root|tmp|var|etc|opt|mnt|Volumes)\/[^\s'"`<>|)\]]+)/g;
+
+  function sanitizeDiagnosticText(raw, maxLen) {
+    const limit = Number.isFinite(Number(maxLen)) && Number(maxLen) > 0
+      ? Math.floor(Number(maxLen))
+      : MAX_DIAGNOSTIC_DETAIL_CHARS;
+    let str = '';
+    try {
+      if (raw == null) str = '';
+      else if (typeof raw === 'string') str = raw;
+      else if (typeof raw === 'object') {
+        if (typeof raw.message === 'string' && raw.message) str = raw.message;
+        else str = safeJsonSnippet(raw, limit);
+      } else {
+        str = String(raw);
+      }
+    } catch (_e) {
+      str = '未知异常对象';
+    }
+    const scanLimit = Math.max(limit * 2, MAX_DIAGNOSTIC_DETAIL_CHARS);
+    const origLen = str.length;
+    let cleaned = (origLen > scanLimit ? str.slice(0, scanLimit) : str)
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
+      .replace(DIAG_BEARER_RE, 'Bearer [REDACTED]')
+      .replace(DIAG_SECRET_HEADER_RE, '[REDACTED]')
+      .replace(DIAG_SECRET_KV_RE, '$1[REDACTED]')
+      .replace(DIAG_PCB_PAYLOAD_KV_RE, '$1[REDACTED_PCB_DATA]')
+      .replace(DIAG_HEX_KEY_RE, '[REDACTED]')
+      .replace(DIAG_PCB_FILE_RE, '<board-file>')
+      .replace(DIAG_WIN_PATH_RE, '<path>')
+      .replace(DIAG_UNC_PATH_RE, '<path>')
+      .replace(DIAG_UNIX_PATH_RE, (match, p1) => match.slice(0, match.length - p1.length) + '<path>')
+      .replace(/[ \t]{4,}/g, '  ')
+      .replace(/\n{4,}/g, '\n\n')
+      .trim();
+    if (cleaned.length > limit || origLen > scanLimit) {
+      cleaned = cleaned.slice(0, limit).trimEnd() + '…（已截断，原长 ' + origLen + ' 字符）';
+    }
+    return cleaned;
+  }
+
+  function resolveDiagnosticHostClass() {
+    try {
+      const base = typeof getValidatedBridgeBase === 'function' ? getValidatedBridgeBase() : DEFAULT_BRIDGE_URL;
+      const ep = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(base) : null;
+      if (ep) {
+        if (ep.isLoopback) return ep.port ? ('loopback:' + ep.port) : 'loopback';
+        if (ep.isRemotePlainHttp) return 'remote-http';
+        if (ep.isHttps) return 'remote-https';
+      }
+      if (typeof isLoopbackEndpointUrl === 'function' && isLoopbackEndpointUrl(base)) {
+        return 'loopback';
+      }
+    } catch (_e) {
+      // Fallback to unknown host class
+    }
+    return 'unknown';
+  }
+
+  function buildSanitizedDiagnosticReport(meta) {
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const timestamp = typeof m.timestamp === 'string' && m.timestamp.trim()
+      ? m.timestamp.trim()
+      : new Date().toISOString();
+    const errorCode = sanitizeDiagnosticText(m.errorCode || m.code || 'UNKNOWN', 64) || 'UNKNOWN';
+    const httpStatus = (m.httpStatus != null && m.httpStatus !== '')
+      ? String(m.httpStatus).replace(/[^\dA-Za-z_-]/g, '').slice(0, 16)
+      : 'none';
+    const engineVersion = sanitizeDiagnosticText(
+      m.engineVersion ||
+      (typeof state !== 'undefined' && state && (state.engineDisplayVersion || state.engineVersion)) ||
+      'unknown',
+      64
+    ) || 'unknown';
+    const workspace = sanitizeDiagnosticText(
+      m.workspace ||
+      (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' ? Router.current() : '') ||
+      'unknown',
+      64
+    ) || 'unknown';
+    const hostClass = sanitizeDiagnosticText(m.hostClass || resolveDiagnosticHostClass(), 32) || 'unknown';
+    const detail = sanitizeDiagnosticText(m.detail || m.diagnosticDetail || '', MAX_DIAGNOSTIC_DETAIL_CHARS);
+    const lines = [
+      'EprjPhys Diagnostics',
+      'timestamp: ' + timestamp,
+      'error_code: ' + errorCode,
+      'http_status: ' + httpStatus,
+      'engine_version: ' + engineVersion,
+      'workspace: ' + workspace,
+      'host_class: ' + hostClass,
+    ];
+    if (m.title) {
+      const cleanTitle = sanitizeDiagnosticText(m.title, MAX_ERROR_TITLE_CHARS);
+      if (cleanTitle) lines.push('title: ' + cleanTitle);
+    }
+    if (m.message) {
+      const cleanMessage = sanitizeDiagnosticText(m.message, MAX_ERROR_MESSAGE_CHARS);
+      if (cleanMessage) lines.push('message: ' + cleanMessage);
+    }
+    if (detail) {
+      lines.push('detail:', detail);
+    }
+    return lines.join('\n');
+  }
 
   const TECH_ERROR_NAME_RE = /^(?:Type|Reference|Syntax|Range|URI|Eval|Internal|Aggregate|Attribute|Key|Value|Runtime|Index|Assertion|ZeroDivision|Memory|Overflow|Recursion|OS|Import|ModuleNotFound|NotImplemented|InvalidState|InvalidArgument|NotSupported|Security|Network|Abort|DataClone|QuotaExceeded|HierarchyRequest)Error$|^DOMException$|^EnvelopeError$|^SolverWorkerError$|^CoordinatorError$|^LeaseRoutingError$/i;
   const TECH_ERROR_TEXT_RE = /\b(?:Type|Reference|Syntax|Range|URI|Eval|Internal|Aggregate|Attribute|Key|Value|Runtime|Index|Assertion|ZeroDivision|Memory|Overflow|Recursion|OS|Import|ModuleNotFound|InvalidState|InvalidArgument|NotSupported)Error\b|\bDOMException\b|cannot read propert|cannot set propert|undefined is not|null is not|is not a function|is not defined|is not iterable|is not a constructor|unexpected token|unexpected end of|maximum call stack|out of memory|traceback \(most recent call last\)|^\s*at\s+[A-Za-z0-9_$.<>]+\s*\(/im;
@@ -521,8 +816,11 @@
     const scanText = origLen > MAX_ERROR_SCAN_CHARS ? rawMsg.slice(0, MAX_ERROR_SCAN_CHARS) : rawMsg;
     const prefix = name && scanText.indexOf(name) !== 0 ? (name + ': ') : '';
     const detail = err?.technical_detail;
-    const fullDetail = truncateErrorText(prefix + rawMsg +
-      (detail && detail !== rawMsg ? ' · ' + detail : ''), MAX_ERROR_DETAIL_CHARS);
+    const rawDetail = err?.raw_technical_detail || detail;
+    const combinedPreview = prefix + rawMsg + (detail && detail !== rawMsg ? ' · ' + detail : '');
+    const combinedDiag = prefix + rawMsg + (rawDetail && rawDetail !== rawMsg ? ' · ' + rawDetail : '');
+    const fullDetail = truncateErrorText(combinedPreview, MAX_ERROR_DETAIL_CHARS);
+    const diagnosticDetail = truncateErrorText(combinedDiag, MAX_DIAGNOSTIC_DETAIL_CHARS);
     return {
       name,
       errType,
@@ -531,6 +829,7 @@
       origLen,
       scanText,
       fullDetail,
+      diagnosticDetail,
     };
   }
 
@@ -560,6 +859,17 @@
       ? o.hints.slice(0, 6).map((h) => truncateErrorText(h, MAX_ERROR_HINT_CHARS)).filter(Boolean)
       : [];
     const safeDetail = o.detail ? truncateErrorText(o.detail, MAX_ERROR_DETAIL_CHARS) : '';
+    const diagText = typeof o.diagnosticText === 'string' && o.diagnosticText.trim()
+      ? o.diagnosticText.trim()
+      : (safeDetail || o.diagnosticDetail
+          ? buildSanitizedDiagnosticReport({
+              errorCode: o.errorCode || '',
+              httpStatus: o.httpStatus,
+              title: safeTitle,
+              message: safeMsg,
+              detail: o.diagnosticDetail || o.detail || safeDetail,
+            })
+          : '');
 
     let html = '<div class="banner-line">';
     if (safeTitle) {
@@ -573,9 +883,39 @@
     if (safeDetail) {
       html += '<details class="banner-tech banner-details"><summary>查看技术详情</summary><pre>' + escapeHtml(safeDetail) + '</pre></details>';
     }
+    let retryInFlight = false;
+    /** @type {HTMLButtonElement[]} */
+    const retryButtons = [];
+    const retryLabel = typeof o.retryLabel === 'string' && o.retryLabel.trim() ? o.retryLabel.trim() : '重试';
     const fill = (bodyEl, actionsEl, withIds) => {
       bodyEl.innerHTML = withIds ? html : html.replace(' id="bannerText"', '');
       actionsEl.innerHTML = '';
+      if (typeof o.onRetry === 'function') {
+        const btnRetry = document.createElement('button');
+        btnRetry.type = 'button';
+        btnRetry.className = 'btn btn-xs btn-primary';
+        if (btnRetry.dataset) btnRetry.dataset.bannerAction = 'retry';
+        btnRetry.textContent = retryLabel;
+        retryButtons.push(btnRetry);
+        btnRetry.addEventListener('click', async () => {
+          if (retryInFlight) return;
+          retryInFlight = true;
+          for (const btn of retryButtons) {
+            btn.disabled = true;
+            btn.textContent = '重试中…';
+          }
+          try {
+            await Promise.resolve(o.onRetry());
+          } finally {
+            retryInFlight = false;
+            for (const btn of retryButtons) {
+              btn.disabled = false;
+              btn.textContent = retryLabel;
+            }
+          }
+        });
+        actionsEl.appendChild(btnRetry);
+      }
       if (o.copyCommand) {
         const btnCopy = document.createElement('button');
         btnCopy.type = 'button';
@@ -588,10 +928,24 @@
         });
         actionsEl.appendChild(btnCopy);
       }
+      if (diagText) {
+        const btnDiag = document.createElement('button');
+        btnDiag.type = 'button';
+        btnDiag.className = 'btn btn-xs';
+        if (btnDiag.dataset) btnDiag.dataset.bannerAction = 'copy-diagnostics';
+        btnDiag.textContent = '复制诊断';
+        btnDiag.addEventListener('click', async () => {
+          const ok = await copyTextToClipboard(diagText, { skipWatermark: true, source: 'diagnostics' });
+          btnDiag.textContent = ok ? '已复制' : '请手动复制';
+          setTimeout(() => { btnDiag.textContent = '复制诊断'; }, 1800);
+        });
+        actionsEl.appendChild(btnDiag);
+      }
       if (o.actionLabel && typeof o.onAction === 'function') {
         const btnAct = document.createElement('button');
         btnAct.type = 'button';
-        btnAct.className = 'btn btn-xs btn-primary';
+        btnAct.className = typeof o.onRetry === 'function' ? 'btn btn-xs' : 'btn btn-xs btn-primary';
+        if (btnAct.dataset) btnAct.dataset.bannerAction = 'action';
         btnAct.textContent = o.actionLabel;
         btnAct.addEventListener('click', o.onAction);
         actionsEl.appendChild(btnAct);
@@ -669,6 +1023,15 @@
 
   function normalizeError(err, context) {
     const rawInfo = extractRawErrorInfo(err);
+    const out = _normalizeErrorCore(err, context, rawInfo);
+    out.httpStatus = err && err.httpStatus != null ? err.httpStatus : null;
+    out.diagnosticDetail = out.detail
+      ? (rawInfo.diagnosticDetail || out.detail)
+      : (err?.raw_technical_detail || err?.technical_detail || '');
+    return out;
+  }
+
+  function _normalizeErrorCore(err, context, rawInfo) {
     if (rawInfo.missingMessage && !err?.cancelled && !err?.canceled && !err?.timedOut && !err?.name && !err?.code && !err?.user_title && !err?.hints) {
       return {
         title: truncateErrorText(context || '操作未能完成', MAX_ERROR_TITLE_CHARS),
@@ -923,15 +1286,35 @@
     if (info.code === 'CONNECTION_FAILED') setConnStatus(false, '引擎未连接');
     const eo = extraOpts || {};
     const level = eo.level || info.level || 'err';
+    const mergedHints = Array.isArray(eo.hints)
+      ? eo.hints.slice()
+      : (Array.isArray(info.hints) ? info.hints.slice() : []);
+    const guidance = ERROR_TROUBLESHOOTING_GUIDANCE[info.code];
+    if (guidance && !mergedHints.includes(guidance)) {
+      mergedHints.push(guidance);
+    }
+    const canRetry = TRANSIENT_RETRY_ERROR_CODES.has(info.code) && typeof eo.onRetry === 'function';
     const baseOpts = {
       recovery: info.code === 'CONNECTION_FAILED' ? 'engine' : '',
       title: info.title,
-      hints: info.hints,
+      hints: mergedHints,
       detail: info.detail,
+      diagnosticDetail: info.diagnosticDetail,
+      errorCode: info.code,
+      httpStatus: info.httpStatus,
       copyCommand: info.copyCommand,
     };
+    if (info.detail || info.diagnosticDetail || info.code) {
+      baseOpts.diagnosticText = buildSanitizedDiagnosticReport({
+        errorCode: info.code,
+        httpStatus: info.httpStatus,
+        title: info.title,
+        message: info.message,
+        detail: info.diagnosticDetail || info.detail,
+      });
+    }
     if (
-      info.code === 'CONNECTION_FAILED' &&
+      ENGINE_DRAWER_SHORTCUT_CODES.has(info.code) &&
       !eo.actionLabel &&
       typeof EngineController !== 'undefined' &&
       EngineController &&
@@ -940,7 +1323,10 @@
       baseOpts.actionLabel = '引擎管理';
       baseOpts.onAction = () => EngineController.open();
     }
-    showBanner(info.message, level, Object.assign(baseOpts, eo));
+    const mergedOpts = Object.assign(baseOpts, eo);
+    mergedOpts.hints = mergedHints;
+    mergedOpts.onRetry = canRetry ? eo.onRetry : undefined;
+    showBanner(info.message, level, mergedOpts);
   }
 
   let _lazyClientBridgeProtocol = null;
@@ -1010,46 +1396,44 @@
       probedPcb: false,
     };
     if (!ctx.hasEda) return ctx;
-    try {
-      if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
-        ctx.probedProject = true;
-        const proj = await eda.dmt_Project.getCurrentProjectInfo();
-        if (proj && typeof proj === 'object') {
-          if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
-            ctx.projectUuid = proj.uuid.trim();
-            ctx.hasOpenProject = true;
-          }
-          const pName = proj.friendlyName || proj.name || proj.title || '';
-          if (typeof pName === 'string' && pName.trim()) {
-            ctx.projectName = pName.trim();
-            ctx.hasOpenProject = true;
-          }
+    const hasProjectApi = Boolean(eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function');
+    const hasPcbApi = Boolean(eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function');
+    if (hasProjectApi) ctx.probedProject = true;
+    if (hasPcbApi) ctx.probedPcb = true;
+    const [projRes, pcbRes] = await Promise.allSettled([
+      hasProjectApi ? Promise.resolve().then(() => eda.dmt_Project.getCurrentProjectInfo()) : Promise.resolve(null),
+      hasPcbApi ? Promise.resolve().then(() => eda.dmt_Pcb.getCurrentPcbInfo()) : Promise.resolve(null),
+    ]);
+    if (projRes.status === 'fulfilled') {
+      const proj = projRes.value;
+      if (proj && typeof proj === 'object') {
+        if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
+          ctx.projectUuid = proj.uuid.trim();
+          ctx.hasOpenProject = true;
+        }
+        const pName = proj.friendlyName || proj.name || proj.title || '';
+        if (typeof pName === 'string' && pName.trim()) {
+          ctx.projectName = pName.trim();
+          ctx.hasOpenProject = true;
         }
       }
-    } catch (_eProj) {
-      // Host API optional or throws when no project is open
     }
-    try {
-      if (eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function') {
-        ctx.probedPcb = true;
-        const pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
-        if (pcb && typeof pcb === 'object') {
-          if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
-            ctx.documentUuid = pcb.uuid.trim();
-            if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
-            ctx.hasOpenPcb = true;
-            ctx.hasOpenProject = true;
-          }
-          const bName = pcb.name || pcb.title || pcb.friendlyName || '';
-          if (typeof bName === 'string' && bName.trim()) {
-            ctx.boardName = bName.trim();
-            ctx.hasOpenPcb = true;
-            ctx.hasOpenProject = true;
-          }
+    if (pcbRes.status === 'fulfilled') {
+      const pcb = pcbRes.value;
+      if (pcb && typeof pcb === 'object') {
+        if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
+          ctx.documentUuid = pcb.uuid.trim();
+          if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
+          ctx.hasOpenPcb = true;
+          ctx.hasOpenProject = true;
+        }
+        const bName = pcb.name || pcb.title || pcb.friendlyName || '';
+        if (typeof bName === 'string' && bName.trim()) {
+          ctx.boardName = bName.trim();
+          ctx.hasOpenPcb = true;
+          ctx.hasOpenProject = true;
         }
       }
-    } catch (_ePcb) {
-      // Host API optional or throws when no PCB is open
     }
     if (!ctx.documentUuid || !ctx.projectUuid) {
       try {
@@ -1335,8 +1719,12 @@
     return _getClientBridgeProtocol().exportedFileBytes(file);
   }
 
-  function fileOrBlobToBase64(fileLike) {
-    return _getClientBridgeProtocol().encodeBoard(fileLike);
+  async function fileOrBlobToBase64(fileLike) {
+    const bytes = await exportedFileBytes(fileLike);
+    if (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker && typeof BoardLoadWorker.encodeBase64 === 'function') {
+      return BoardLoadWorker.encodeBase64(bytes);
+    }
+    return _getClientBridgeProtocol().arrayBufferToBase64(bytes);
   }
 
   async function parseHttpResponse(resp, opts) {
@@ -1593,12 +1981,8 @@
   async function replaySealedBoardUploadOnce(staleToken, signal) {
     if (
       !staleToken ||
-      !state.lastUpload?.sealed ||
       state.requireManualBoardRead ||
-      state.boardDirty ||
-      typeof VaultSecurity === 'undefined' ||
-      typeof VaultSecurity.openUpload !== 'function' ||
-      typeof inspectBoardBase64 !== 'function'
+      state.boardDirty
     ) {
       return null;
     }
@@ -1609,30 +1993,65 @@
       return boardReplayInFlight;
     }
     const origin = getValidatedBridgeBase();
-    if (state.lastUpload.origin !== origin) return null;
+    const canReplaySealed = Boolean(
+      state.lastUpload?.sealed &&
+      state.lastUpload.origin === origin &&
+      typeof VaultSecurity !== 'undefined' &&
+      typeof VaultSecurity.openUpload === 'function' &&
+      typeof inspectBoardBase64 === 'function'
+    );
+    const canFallbackInspect = Boolean(
+      typeof hasEda === 'function' &&
+      hasEda() &&
+      typeof handleReadCurrentPcb === 'function' &&
+      !state.txRunning
+    );
+    if (!canReplaySealed && !canFallbackInspect) {
+      return null;
+    }
     const reqGen = state.bridgeGeneration;
     boardReplayInFlight = (async () => {
-      const recovered = await VaultSecurity.openUpload();
-      if (!recovered || recovered.origin !== origin || reqGen !== state.bridgeGeneration ||
-          state.requireManualBoardRead || state.boardDirty) {
-        return null;
+      if (canReplaySealed) {
+        const recovered = await VaultSecurity.openUpload();
+        if (recovered && recovered.origin === origin && reqGen === state.bridgeGeneration &&
+            !state.requireManualBoardRead && !state.boardDirty) {
+          try {
+            const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+              silent: true,
+              keepAnalysis: true,
+              replayingUpload: true,
+              origin,
+              keepGen: true,
+              sample: recovered.sample,
+              identity: recovered.identity,
+              signal,
+            });
+            if (restored?.board_token && restored.board_token === state.boardToken) {
+              return restored.board_token;
+            }
+          } finally {
+            recovered.base64 = null;
+          }
+        }
       }
-      try {
-        const restored = await inspectBoardBase64(recovered.filename, recovered.base64, {
+      if (canFallbackInspect && reqGen === state.bridgeGeneration &&
+          !state.requireManualBoardRead && !state.txRunning) {
+        if (staleToken === state.boardToken && typeof markCanvasDirty === 'function') {
+          markCanvasDirty();
+        }
+        const reuploaded = await handleReadCurrentPcb({
+          auto: true,
           silent: true,
+          forceRefresh: true,
           keepAnalysis: true,
-          replayingUpload: true,
-          origin,
           keepGen: true,
-          sample: recovered.sample,
-          identity: recovered.identity,
-          signal,
+          autoAnalyze: false,
         });
-        if (!restored?.board_token || restored.board_token !== state.boardToken) return null;
-        return restored.board_token;
-      } finally {
-        recovered.base64 = null;
+        if (reuploaded?.board_token && reuploaded.board_token === state.boardToken) {
+          return reuploaded.board_token;
+        }
       }
+      return null;
     })().finally(() => {
       boardReplayInFlight = null;
     });
@@ -1644,14 +2063,29 @@
     const cleanPath = path.split('?')[0];
     const task = workspaceTasks[cleanPath.slice('/api/v1/'.length)];
     const normOpts = normalizeBridgeOptions(options);
-    if (!task) return sendBridgeRequest(path, method, bodyObj, normOpts);
+    const usedToken = extractRequestBoardToken(path, bodyObj);
+    if (!task) {
+      try {
+        return await sendBridgeRequest(path, method, bodyObj, normOpts);
+      } catch (err) {
+        if (
+          cleanPath !== '/api/v1/inspect' &&
+          usedToken &&
+          usedToken === state.boardToken &&
+          (err?.error_code === 'BOARD_TOKEN_NOT_FOUND' || err?.error_type === 'BoardTokenNotFoundError') &&
+          typeof markCanvasDirty === 'function'
+        ) {
+          markCanvasDirty();
+        }
+        throw err;
+      }
+    }
     const guard = typeof PerformanceGuard !== 'undefined' ? PerformanceGuard : null;
     const performanceMode = bodyObj?.performance_mode ?? (state.perfModeEnabled ||
       (guard?.prefersPerformance && guard.prefersPerformance(guard.assessLargeProject())));
     let end = typeof EngineController !== 'undefined' && EngineController.trackRequest?.(task, performanceMode);
     let switchRecoveryErr = null;
     let boardReplayNeeded = false;
-    const usedToken = extractRequestBoardToken(path, bodyObj);
     try {
       if (performanceMode && guard) {
         if (bodyObj && method === 'POST') bodyObj = guard.applyPayload({ ...bodyObj }, {
@@ -1754,6 +2188,9 @@
           Object.assign({}, normOpts, { _retriedBoardReplay: true }),
         );
       }
+      if (usedToken && usedToken === state.boardToken && typeof markCanvasDirty === 'function') {
+        markCanvasDirty();
+      }
     }
     throw Object.assign(new Error('当前板卡缓存已失效，请重新读取 PCB。'), {
       error_code: 'BOARD_TOKEN_NOT_FOUND',
@@ -1816,7 +2253,21 @@
     // This header belongs to the transport, including legacy options passed as a header map.
     // Loopback uses the engine's OS-user vault; remote engines get only their own derived key.
     for (const name of Object.keys(headers)) {
-      if (name.toLowerCase() === 'x-eprjphys-vault-key') delete headers[name];
+      const lowerName = name.toLowerCase();
+      if (lowerName === 'x-eprjphys-vault-key' || lowerName === 'x-eprjphys-bridge-token') {
+        delete headers[name];
+      }
+    }
+    ensureBridgeTokenBusSubscription();
+    if (isLoopbackEndpointUrl(baseUrl)) {
+      let bridgeToken = getBridgeSessionToken(baseUrl);
+      if (!bridgeToken && isNullBrowserOrigin()) {
+        bridgeToken = await ensureLoopbackBridgeSessionToken(baseUrl);
+        if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
+      }
+      if (bridgeToken) {
+        headers[BRIDGE_TOKEN_HEADER_NAME] = bridgeToken;
+      }
     }
     if ((!control || ciPoll) && state.engineInstanceId && baseUrl === getValidatedBridgeBase()) {
       headers['X-EprjPhys-Instance-Id'] = state.engineInstanceId;
@@ -1828,7 +2279,7 @@
     // The host URL transport has no AbortSignal. Closing a fetch connection
     // also leaves the server computing until its next cancellation check.
     const cancellableSolve = method === 'POST' && isLoopbackEndpointUrl(baseUrl) &&
-      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify))(?:$|[?])/.test(path);
+      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify)|gate\/collision|vcs\/diff)(?:$|[?])/.test(path);
     const requestId = cancellableSolve
       ? 'solve-' + Date.now().toString(36) + '-' + (++solveRequestSequence).toString(36)
       : null;
@@ -2003,7 +2454,32 @@
       'eprjphysIntentJson',
       'eprjphysReportJson'
     );
+    if (
+      data &&
+      typeof data === 'object' &&
+      typeof data.bridge_session_token === 'string' &&
+      data.bridge_session_token.trim() &&
+      isLoopbackEndpointUrl(baseUrl)
+    ) {
+      setBridgeSessionToken(baseUrl, data.bridge_session_token);
+    }
     const httpBad = resp && ((typeof resp.ok === 'boolean' && !resp.ok) || (typeof resp.status === 'number' && resp.status >= 400));
+    if (
+      httpBad &&
+      resp?.status === 403 &&
+      data &&
+      typeof data === 'object' &&
+      data.error_code === 'ORIGIN_FORBIDDEN' &&
+      !opts._retriedBridgeToken &&
+      isLoopbackEndpointUrl(baseUrl) &&
+      requestGeneration === state.bridgeGeneration
+    ) {
+      const refreshedToken = await ensureLoopbackBridgeSessionToken(baseUrl, { forceRefresh: true });
+      if (signal?.aborted || requestGeneration !== state.bridgeGeneration) throw cancellationError();
+      if (refreshedToken) {
+        return sendBridgeRequest(path, method, bodyObj, Object.assign({}, opts, { _retriedBridgeToken: true }));
+      }
+    }
     const softAllowed = !httpBad && data && typeof data === 'object' && data.ok === false &&
       Array.isArray(opts.allowSoftErrorCodes) && (
         (data.error_code && opts.allowSoftErrorCodes.includes(data.error_code)) ||
@@ -2028,6 +2504,9 @@
         err.technical_detail = data.technical_detail
           ? truncateErrorText(data.technical_detail, MAX_ERROR_DETAIL_CHARS)
           : (errObj && errObj.details ? safeJsonSnippet(errObj.details, MAX_ERROR_DETAIL_CHARS) : '');
+        err.raw_technical_detail = data.technical_detail
+          ? truncateErrorText(data.technical_detail, MAX_DIAGNOSTIC_DETAIL_CHARS)
+          : (errObj && errObj.details ? safeJsonSnippet(errObj.details, MAX_DIAGNOSTIC_DETAIL_CHARS) : '');
         err.error_details = (errObj && errObj.details) || data.details || null;
         err.recoverable = Boolean(data.recoverable);
       }
@@ -2134,8 +2613,12 @@
         EpTelemetry.track('bridge.disconnected', {}, { status: 'error' });
       }
     }
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+      Bus.emit('conn:status', { connected: state.connected, wasConnected });
+    }
     if (!state.analysis) {
       renderRightPane();
+      if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
     }
     AppStore.refresh();
   }
@@ -2178,6 +2661,9 @@
           : (state.intentDirty ? '手动编辑' : '自动识别');
       srcPill.textContent = label;
       srcPill.className = 'badge ' + (state.intentSource === 'file' ? 'ok' : (state.intentDirty || state.intentSource === 'memory' ? 'warn' : 'info'));
+    }
+    if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.updateToggleUi === 'function') {
+      PhysicsReadiness.updateToggleUi();
     }
   }
 

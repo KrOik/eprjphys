@@ -588,6 +588,68 @@ canvas { display: block; width: 100%; height: 100%; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* ===== Offline Review & Spatial Pins ===== */
+.canvas-stage.pin-mode { cursor: crosshair; }
+.pin-composer {
+  position: absolute; z-index: 18; width: 256px;
+  background: var(--bg-dialog); color: var(--text-primary);
+  border: 1px solid var(--border-control); border-radius: var(--radius);
+  box-shadow: var(--shadow-pop); padding: var(--sp-2);
+  display: none; flex-direction: column; gap: var(--sp-1);
+}
+.pin-composer.visible { display: flex; }
+.pin-composer-hdr {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: var(--fs-meta); color: var(--text-secondary);
+}
+.pin-composer textarea, .rev-input, .rev-textarea {
+  width: 100%; box-sizing: border-box; font: inherit; font-size: var(--fs-meta);
+  color: var(--text-primary); background: var(--bg-recessed);
+  border: 1px solid var(--border-control); border-radius: var(--radius);
+  padding: 4px 6px; resize: vertical;
+}
+.pin-composer-actions, .rev-status-row, .rev-inline-row {
+  display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap;
+}
+.rev-badge {
+  display: inline-flex; align-items: center; padding: 1px 6px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.rev-badge-pending { background: var(--bg-recessed); color: var(--text-secondary); border: 1px solid var(--border-control); }
+.rev-badge-approved, .rev-badge-resolved, .rev-badge-approve { background: rgba(22, 163, 74, 0.14); color: #15803d; border: 1px solid rgba(22, 163, 74, 0.35); }
+.rev-badge-needs_fix, .rev-badge-request_changes { background: rgba(220, 38, 38, 0.14); color: #b91c1c; border: 1px solid rgba(220, 38, 38, 0.35); }
+.rev-badge-open { background: rgba(217, 119, 6, 0.14); color: #b45309; border: 1px solid rgba(217, 119, 6, 0.35); }
+[data-theme="dark"] .rev-badge-approved, [data-theme="dark"] .rev-badge-resolved, [data-theme="dark"] .rev-badge-approve { color: #4ade80; }
+[data-theme="dark"] .rev-badge-needs_fix, [data-theme="dark"] .rev-badge-request_changes { color: #f87171; }
+[data-theme="dark"] .rev-badge-open { color: #fbbf24; }
+.rev-status-btn.active { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
+.rev-pin-card {
+  border: 1px solid var(--border-control); border-radius: var(--radius);
+  background: var(--bg-recessed); padding: var(--sp-2); margin-bottom: var(--sp-1);
+}
+.rev-pin-meta {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--sp-1);
+  font-size: var(--fs-meta); color: var(--text-secondary); margin-bottom: 4px;
+}
+.rev-pin-body { font-size: var(--fs-body, 12px); white-space: pre-wrap; word-break: break-word; }
+.rev-reply-list {
+  margin-top: var(--sp-1); padding-left: var(--sp-2);
+  border-left: 2px solid var(--border-control); display: flex; flex-direction: column; gap: 4px;
+}
+.rev-reply-item { font-size: var(--fs-meta); }
+.review-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--sp-2); padding: var(--sp-1) 0;
+}
+.review-box {
+  border: 1px solid var(--border-control); border-radius: var(--radius);
+  background: var(--bg-recessed); padding: var(--sp-2);
+  display: flex; flex-direction: column; gap: var(--sp-1);
+}
+.review-chk-row {
+  display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-meta); cursor: pointer;
+}
 """
 
 _WORKBENCH_JS = r"""
@@ -654,6 +716,9 @@ _WORKBENCH_JS = r"""
     targetCam: null,
     focusBox: null,
     selectedEcnId: null,
+    selectedPinId: null,
+    pinMode: false,
+    pendingPin: null,
     cursorWorld: null,
     dragging: false,
     dragMoved: false,
@@ -693,7 +758,170 @@ _WORKBENCH_JS = r"""
   function esc(s) {
     return String(s == null ? "" : s)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  // ===== Offline Review State & localStorage Persistence =====
+  const DEFAULT_CHECKLIST = [
+    { item_id: "chk_power_gnd", label: "电源与地回流路径已核查", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
+    { item_id: "chk_bom_diff", label: "BOM 与器件封装/位号变更已核对", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
+    { item_id: "chk_drc_clearance", label: "间距、过孔与制造规范已确认", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
+    { item_id: "chk_silk_mech", label: "丝印、极性标识与结构干涉已检查", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
+  ];
+
+  function genId(prefix) {
+    return prefix + "_" + Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-6);
+  }
+  function nowIso() { return new Date().toISOString().replace(/\.\d{3}Z$/, "Z"); }
+  function tsMs(iso) {
+    const t = Date.parse(String(iso || ""));
+    return isFinite(t) ? t : 0;
+  }
+
+  const REVIEW_BASE_SHA = String(
+    (DATA.review_state && DATA.review_state.base_canonical_sha256) ||
+    (DATA.base_meta && DATA.base_meta.canonical_sha256) || "base"
+  ).trim().toLowerCase();
+  const REVIEW_HEAD_SHA = String(
+    (DATA.review_state && DATA.review_state.head_canonical_sha256) ||
+    (DATA.head_meta && DATA.head_meta.canonical_sha256) || "head"
+  ).trim().toLowerCase();
+  const REVIEW_STORAGE_KEY = "eprjphys_offline_review_v1:" + REVIEW_BASE_SHA + ":" + REVIEW_HEAD_SHA;
+  const REVIEW_AUTHOR_KEY = "eprjphys_offline_reviewer_name";
+
+  function cloneReviewState(src) {
+    const s = (src && typeof src === "object") ? src : {};
+    return {
+      base_canonical_sha256: REVIEW_BASE_SHA,
+      head_canonical_sha256: REVIEW_HEAD_SHA,
+      pins: Array.isArray(s.pins) ? JSON.parse(JSON.stringify(s.pins)) : [],
+      ecn_statuses: (s.ecn_statuses && typeof s.ecn_statuses === "object")
+        ? JSON.parse(JSON.stringify(s.ecn_statuses)) : {},
+      checklist: (Array.isArray(s.checklist) && s.checklist.length)
+        ? JSON.parse(JSON.stringify(s.checklist))
+        : JSON.parse(JSON.stringify(DEFAULT_CHECKLIST)),
+      signoffs: Array.isArray(s.signoffs) ? JSON.parse(JSON.stringify(s.signoffs)) : [],
+      updated_at_utc: String(s.updated_at_utc || "1970-01-01T00:00:00Z"),
+    };
+  }
+
+  function mergeReviewRecords(baseRec, draftRec) {
+    const out = cloneReviewState(baseRec);
+    if (!draftRec || typeof draftRec !== "object") return out;
+    const pinMap = new Map(out.pins.map(p => [p.pin_id, p]));
+    (Array.isArray(draftRec.pins) ? draftRec.pins : []).forEach(inc => {
+      if (!inc || !inc.pin_id) return;
+      const ex = pinMap.get(inc.pin_id);
+      if (!ex) {
+        const copy = JSON.parse(JSON.stringify(inc));
+        out.pins.push(copy);
+        pinMap.set(copy.pin_id, copy);
+        return;
+      }
+      const repIds = new Set((ex.replies || []).map(r => r.reply_id));
+      (Array.isArray(inc.replies) ? inc.replies : []).forEach(r => {
+        if (r && r.reply_id && !repIds.has(r.reply_id)) {
+          ex.replies = ex.replies || [];
+          ex.replies.push(JSON.parse(JSON.stringify(r)));
+          repIds.add(r.reply_id);
+        }
+      });
+      if (tsMs(inc.updated_at_utc) > tsMs(ex.updated_at_utc)) {
+        ex.status = inc.status || ex.status;
+        if (inc.body) ex.body = inc.body;
+        ex.updated_at_utc = inc.updated_at_utc;
+      }
+    });
+    if (draftRec.ecn_statuses && typeof draftRec.ecn_statuses === "object") {
+      Object.entries(draftRec.ecn_statuses).forEach(([eid, entry]) => {
+        if (!entry || !entry.status) return;
+        const ex = out.ecn_statuses[eid];
+        if (!ex || tsMs(entry.updated_at_utc) > tsMs(ex.updated_at_utc)) {
+          out.ecn_statuses[eid] = JSON.parse(JSON.stringify(entry));
+        }
+      });
+    }
+    const clMap = new Map(out.checklist.map(c => [c.item_id, c]));
+    (Array.isArray(draftRec.checklist) ? draftRec.checklist : []).forEach(item => {
+      if (!item || !item.item_id) return;
+      const ex = clMap.get(item.item_id);
+      if (!ex) {
+        const copy = JSON.parse(JSON.stringify(item));
+        out.checklist.push(copy);
+        clMap.set(copy.item_id, copy);
+      } else if (tsMs(item.updated_at_utc) > tsMs(ex.updated_at_utc)) {
+        ex.checked = Boolean(item.checked);
+        ex.author = item.author || ex.author;
+        ex.updated_at_utc = item.updated_at_utc;
+      }
+    });
+    const sigIds = new Set(out.signoffs.map(s => s.signoff_id));
+    (Array.isArray(draftRec.signoffs) ? draftRec.signoffs : []).forEach(s => {
+      if (s && s.signoff_id && !sigIds.has(s.signoff_id)) {
+        out.signoffs.push(JSON.parse(JSON.stringify(s)));
+        sigIds.add(s.signoff_id);
+      }
+    });
+    return out;
+  }
+
+  let reviewAuthor = "offline-reviewer";
+  try {
+    const savedAuthor = window.localStorage.getItem(REVIEW_AUTHOR_KEY);
+    if (savedAuthor && savedAuthor.trim()) reviewAuthor = savedAuthor.trim();
+  } catch (_e) {}
+
+  let reviewState = cloneReviewState(DATA.review_state);
+  try {
+    const rawDraft = window.localStorage.getItem(REVIEW_STORAGE_KEY);
+    if (rawDraft) {
+      reviewState = mergeReviewRecords(reviewState, JSON.parse(rawDraft));
+    }
+  } catch (_e) {}
+
+  function persistReviewDraft() {
+    reviewState.updated_at_utc = nowIso();
+    try {
+      window.localStorage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(reviewState));
+      if (reviewAuthor) window.localStorage.setItem(REVIEW_AUTHOR_KEY, reviewAuthor);
+    } catch (_e) {}
+  }
+
+  function ecnStatusLabel(st) {
+    if (st === "approved") return "已通过";
+    if (st === "needs_fix") return "需修改";
+    return "待审";
+  }
+
+  function countPinsForEcn(ecn) {
+    if (!ecn) return 0;
+    return (reviewState.pins || []).filter(p =>
+      (p.ecn_id && p.ecn_id === ecn.id) || (ecn.refdes && p.refdes && p.refdes === ecn.refdes)
+    ).length;
+  }
+
+  function buildReviewBundleJson() {
+    return {
+      schema_version: "eprjphys/vcs-review-bundle/v1",
+      base_canonical_sha256: REVIEW_BASE_SHA,
+      head_canonical_sha256: REVIEW_HEAD_SHA,
+      base_label: DATA.base_label || "Base",
+      head_label: DATA.head_label || "Head",
+      exported_at_utc: nowIso(),
+      pins: reviewState.pins || [],
+      ecn_statuses: reviewState.ecn_statuses || {},
+      checklist: reviewState.checklist || [],
+      signoffs: reviewState.signoffs || [],
+    };
+  }
+
+  function exportReviewBundle() {
+    triggerDownload(
+      "eprjphys-review-bundle.json",
+      JSON.stringify(buildReviewBundleJson(), null, 2),
+      "application/json;charset=utf-8"
+    );
   }
 
   function inferChangeKind(ecn) {
@@ -730,6 +958,7 @@ _WORKBENCH_JS = r"""
       netlist: "网表变更",
       routing: "布线",
       via: "过孔",
+      pad: "焊盘",
       pour: "铺铜",
       keepout: "禁布区",
       stackup: "叠层",
@@ -737,6 +966,63 @@ _WORKBENCH_JS = r"""
     };
     return m[cat] || cat || "其他";
   }
+
+  const GEOM_KEYS = ["traces", "vias", "pads", "pours", "keepouts", "components", "outline"];
+
+  function mergePartitionGeometry(shared, only, existing) {
+    const hasPartition = Boolean(
+      (shared && typeof shared === "object") || (only && typeof only === "object")
+    );
+    if (!hasPartition) {
+      return (existing && typeof existing === "object") ? existing : {};
+    }
+    const out = {};
+    if (existing && typeof existing === "object") {
+      Object.assign(out, existing);
+    }
+    if (shared && typeof shared === "object") {
+      for (const k of Object.keys(shared)) {
+        if (!GEOM_KEYS.includes(k)) out[k] = shared[k];
+      }
+    }
+    if (only && typeof only === "object") {
+      for (const k of Object.keys(only)) {
+        if (!GEOM_KEYS.includes(k)) out[k] = only[k];
+      }
+    }
+    for (const k of GEOM_KEYS) {
+      const sArr = (shared && Array.isArray(shared[k])) ? shared[k] : [];
+      const oArr = (only && Array.isArray(only[k])) ? only[k] : [];
+      const eArr = (existing && Array.isArray(existing[k])) ? existing[k] : [];
+      if (sArr.length || oArr.length) {
+        out[k] = sArr.concat(oArr);
+      } else if (eArr.length) {
+        out[k] = eArr;
+      } else if ((shared && k in shared) || (only && k in only) || (existing && k in existing)) {
+        out[k] = [];
+      }
+    }
+    return out;
+  }
+
+  function hydrateSnapshotGeometry() {
+    if (DATA.shared_geometry || DATA.base_only_geometry || DATA.head_only_geometry) {
+      DATA.base_geometry = mergePartitionGeometry(
+        DATA.shared_geometry,
+        DATA.base_only_geometry,
+        DATA.base_geometry
+      );
+      DATA.head_geometry = mergePartitionGeometry(
+        DATA.shared_geometry,
+        DATA.head_only_geometry,
+        DATA.head_geometry
+      );
+    } else {
+      DATA.base_geometry = DATA.base_geometry || {};
+      DATA.head_geometry = DATA.head_geometry || {};
+    }
+  }
+  hydrateSnapshotGeometry();
 
   function collectLayers() {
     const set = new Set(Object.keys(DATA.layer_diff || {}));
@@ -1232,6 +1518,31 @@ _WORKBENCH_JS = r"""
     ctx.restore();
   }
 
+  function drawReviewPins(ctx, h) {
+    const pins = reviewState.pins || [];
+    if (!pins.length) return;
+    ctx.save();
+    pins.forEach((pin, idx) => {
+      const [sx, sy] = worldToScreen(pin.x_mm, pin.y_mm, h);
+      const isSelected = state.selectedPinId === pin.pin_id;
+      const isResolved = pin.status === "resolved";
+      const r = isSelected ? 11 : 9;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fillStyle = isResolved ? "#16a34a" : "#d97706";
+      ctx.fill();
+      ctx.lineWidth = isSelected ? 2.5 : 1.5;
+      ctx.strokeStyle = isSelected ? TOK.focus : "#ffffff";
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 10px " + (TOK.fontMono || "monospace");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(idx + 1), sx, sy + 0.5);
+    });
+    ctx.restore();
+  }
+
   function drawCrosshair(ctx, w, h) {
     if (!state.cursorWorld) return;
     const [sx, sy] = worldToScreen(state.cursorWorld[0], state.cursorWorld[1], h);
@@ -1293,6 +1604,7 @@ _WORKBENCH_JS = r"""
       renderSnapshotGeom(hd.ctx, DATA.head_geometry, hd.w, hd.h, null, 0.9, vh);
       drawFocusRing(b.ctx, b.h);
       drawFocusRing(hd.ctx, hd.h);
+      drawReviewPins(hd.ctx, hd.h);
       drawCrosshair(b.ctx, b.w, b.h);
       drawCrosshair(hd.ctx, hd.w, hd.h);
     } else {
@@ -1322,6 +1634,7 @@ _WORKBENCH_JS = r"""
         }
       }
       drawFocusRing(ctx, h);
+      drawReviewPins(ctx, h);
       drawCrosshair(ctx, w, h);
     }
 
@@ -1344,6 +1657,14 @@ _WORKBENCH_JS = r"""
   }, 50);
 
   function hitTestEcn(wx, wy) {
+    const pinTol = 12 / Math.max(state.cam.scale, 1);
+    const pins = reviewState.pins || [];
+    for (let i = pins.length - 1; i >= 0; i--) {
+      const p = pins[i];
+      if (Math.hypot(wx - p.x_mm, wy - p.y_mm) <= pinTol) {
+        return { kind: "pin", item: p, index: i + 1 };
+      }
+    }
     const tol = 8 / Math.max(state.cam.scale, 1);
     for (const ecn of (DATA.ecn_items || [])) {
       const bb = ecn.bbox_mm;
@@ -1387,7 +1708,11 @@ _WORKBENCH_JS = r"""
       statusCoord.textContent = "X " + wx.toFixed(3) + " mm  Y " + wy.toFixed(3) + " mm";
       const hit = state.dragging ? null : hitTestEcn(wx, wy);
       if (hit) {
-        if (hit.kind === "ecn") {
+        if (hit.kind === "pin") {
+          hoverHud.innerHTML =
+            "<strong>#" + esc(hit.index) + " · " + esc(hit.item.author) + "</strong>" +
+            '<div class="hover-hud-sub">' + esc(hit.item.body) + "</div>";
+        } else if (hit.kind === "ecn") {
           hoverHud.innerHTML =
             "<strong>" + esc(hit.item.id + " · " + hit.item.title) + "</strong>" +
             '<div class="hover-hud-sub">' + esc(hit.item.detail) + "</div>";
@@ -1408,8 +1733,18 @@ _WORKBENCH_JS = r"""
     cv.addEventListener("click", (ev) => {
       if (state.dragMoved) return;
       const rect = cv.getBoundingClientRect();
-      const [wx, wy] = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, rect.height);
+      const sx = ev.clientX - rect.left;
+      const sy = ev.clientY - rect.top;
+      const [wx, wy] = screenToWorld(sx, sy, rect.height);
       const hit = hitTestEcn(wx, wy);
+      if (hit && hit.kind === "pin") {
+        selectPin(hit.item.pin_id, false);
+        return;
+      }
+      if (state.pinMode) {
+        openPinComposer(wx, wy, sx, sy, hit);
+        return;
+      }
       if (hit && hit.kind === "ecn") {
         selectEcn(hit.item.id, false);
       } else if (hit && hit.kind === "comp") {
@@ -1491,6 +1826,76 @@ _WORKBENCH_JS = r"""
   document.getElementById("btn-labels").addEventListener("click", (ev) => {
     state.showLabels = !state.showLabels;
     ev.currentTarget.classList.toggle("active", state.showLabels);
+    scheduleDraw();
+  });
+
+  const pinComposer = document.getElementById("pin-composer");
+  const pinComposerCoord = document.getElementById("pin-composer-coord");
+  const pinComposerInput = document.getElementById("pin-composer-input");
+  const btnPinMode = document.getElementById("btn-pin-mode");
+
+  function setPinMode(enabled) {
+    state.pinMode = Boolean(enabled);
+    btnPinMode.classList.toggle("active", state.pinMode);
+    stage.classList.toggle("pin-mode", state.pinMode);
+    if (!state.pinMode) closePinComposer();
+  }
+  btnPinMode.addEventListener("click", () => setPinMode(!state.pinMode));
+
+  function openPinComposer(wx, wy, sx, sy, hit) {
+    state.pendingPin = {
+      x_mm: Number(wx.toFixed(4)),
+      y_mm: Number(wy.toFixed(4)),
+      ecn_id: (hit && hit.kind === "ecn") ? hit.item.id : (state.selectedEcnId || null),
+      refdes: (hit && hit.kind === "comp") ? hit.item.refdes : ((hit && hit.kind === "ecn") ? (hit.item.refdes || null) : null),
+      layer: (hit && hit.item && hit.item.layer) ? hit.item.layer : null,
+    };
+    const stRect = stage.getBoundingClientRect();
+    pinComposer.style.left = Math.max(8, Math.min(stRect.width - 270, sx + 10)) + "px";
+    pinComposer.style.top = Math.max(8, Math.min(stRect.height - 150, sy + 10)) + "px";
+    pinComposerCoord.textContent = "X " + wx.toFixed(2) + " mm, Y " + wy.toFixed(2) + " mm";
+    pinComposerInput.value = "";
+    pinComposer.classList.add("visible");
+    pinComposerInput.focus();
+  }
+
+  function closePinComposer() {
+    state.pendingPin = null;
+    pinComposer.classList.remove("visible");
+  }
+
+  function addOfflinePin(opts) {
+    const body = String(opts.body || "").trim();
+    if (!body) return null;
+    const ts = nowIso();
+    const pin = {
+      pin_id: genId("pin"),
+      x_mm: Number(Number(opts.x_mm || 0).toFixed(4)),
+      y_mm: Number(Number(opts.y_mm || 0).toFixed(4)),
+      ecn_id: opts.ecn_id || null,
+      refdes: opts.refdes || null,
+      layer: opts.layer || null,
+      status: "open",
+      author: reviewAuthor || "offline-reviewer",
+      body: body,
+      created_at_utc: ts,
+      updated_at_utc: ts,
+      replies: [],
+    };
+    reviewState.pins.push(pin);
+    persistReviewDraft();
+    return pin;
+  }
+
+  document.getElementById("pin-composer-cancel").addEventListener("click", closePinComposer);
+  document.getElementById("pin-composer-save").addEventListener("click", () => {
+    if (!state.pendingPin) return;
+    const pin = addOfflinePin({ ...state.pendingPin, body: pinComposerInput.value });
+    if (!pin) return;
+    closePinComposer();
+    selectPin(pin.pin_id, false);
+    renderEcnTable();
+    renderReviewTab();
     scheduleDraw();
   });
   document.getElementById("blink-speed").addEventListener("input", (ev) => {
@@ -1789,10 +2194,103 @@ _WORKBENCH_JS = r"""
     );
   }
 
+  function selectPin(pinId, shouldFocus) {
+    state.selectedPinId = pinId;
+    if (state.inspectorCollapsed) setInspectorCollapsed(false);
+    const pin = (reviewState.pins || []).find(p => p.pin_id === pinId);
+    if (pin && shouldFocus) {
+      focusBbox([pin.x_mm - 2, pin.y_mm - 2, pin.x_mm + 2, pin.y_mm + 2]);
+    }
+    renderInspector();
+    renderReviewTab();
+    scheduleDraw();
+  }
+
+  function renderPinThreadCard(pin, idx) {
+    const repliesHtml = (pin.replies || []).map(r =>
+      '<div class="rev-reply-item"><strong>' + esc(r.author) + ':</strong> ' + esc(r.body) + "</div>"
+    ).join("");
+    return (
+      '<div class="rev-pin-card" data-pin-card="' + esc(pin.pin_id) + '">' +
+        '<div class="rev-pin-meta">' +
+          '<span><strong>#' + esc(idx) + '</strong> ' + esc(pin.author) +
+          ' (' + esc(Number(pin.x_mm).toFixed(2)) + ', ' + esc(Number(pin.y_mm).toFixed(2)) + ' mm)</span>' +
+          '<span class="rev-badge rev-badge-' + esc(pin.status) + '">' +
+          (pin.status === "resolved" ? "已解决" : "待处理") + "</span>" +
+        "</div>" +
+        '<div class="rev-pin-body">' + esc(pin.body) + "</div>" +
+        (repliesHtml ? '<div class="rev-reply-list">' + repliesHtml + "</div>" : "") +
+        '<div class="rev-inline-row" style="margin-top:6px;">' +
+          '<button type="button" class="btn" data-toggle-pin="' + esc(pin.pin_id) + '">' +
+          (pin.status === "resolved" ? "重新打开" : "标记已解决") + "</button>" +
+          '<button type="button" class="btn" data-focus-pin="' + esc(pin.pin_id) + '">定位</button>' +
+        "</div>" +
+        '<div class="rev-inline-row" style="margin-top:4px;">' +
+          '<input type="text" class="rev-input" placeholder="添加回复…" data-reply-input="' + esc(pin.pin_id) + '" style="flex:1;">' +
+          '<button type="button" class="btn" data-reply-save="' + esc(pin.pin_id) + '">回复</button>' +
+        "</div>" +
+      "</div>"
+    );
+  }
+
+  function bindPinCardActions(container) {
+    container.querySelectorAll("[data-toggle-pin]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const pin = (reviewState.pins || []).find(p => p.pin_id === btn.dataset.togglePin);
+        if (!pin) return;
+        pin.status = pin.status === "resolved" ? "open" : "resolved";
+        pin.updated_at_utc = nowIso();
+        persistReviewDraft();
+        renderInspector();
+        renderReviewTab();
+        scheduleDraw();
+      });
+    });
+    container.querySelectorAll("[data-focus-pin]").forEach(btn => {
+      btn.addEventListener("click", () => selectPin(btn.dataset.focusPin, true));
+    });
+    container.querySelectorAll("[data-reply-save]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.replySave;
+        const inp = container.querySelector('[data-reply-input="' + pid + '"]');
+        const text = inp ? inp.value.trim() : "";
+        if (!text) return;
+        const pin = (reviewState.pins || []).find(p => p.pin_id === pid);
+        if (!pin) return;
+        const ts = nowIso();
+        pin.replies = pin.replies || [];
+        pin.replies.push({
+          reply_id: genId("rep"),
+          author: reviewAuthor || "offline-reviewer",
+          body: text,
+          created_at_utc: ts,
+        });
+        pin.updated_at_utc = ts;
+        persistReviewDraft();
+        renderInspector();
+        renderReviewTab();
+      });
+    });
+  }
+
   function renderInspector() {
     const body = document.getElementById("inspector-body");
     body.innerHTML = "";
     const allAttrs = DATA.physics_attribution || [];
+    const selPin = state.selectedPinId
+      ? (reviewState.pins || []).find(p => p.pin_id === state.selectedPinId) : null;
+    if (selPin) {
+      const pinIdx = (reviewState.pins || []).indexOf(selPin) + 1;
+      statusSel.textContent = "已选图钉 #" + pinIdx;
+      const sec = document.createElement("div");
+      sec.className = "ins-section";
+      sec.innerHTML =
+        '<div class="ins-section-title"><span>图钉批注 #' + esc(pinIdx) + "</span></div>" +
+        renderPinThreadCard(selPin, pinIdx);
+      body.appendChild(sec);
+      bindPinCardActions(sec);
+      return;
+    }
     const ecn = (DATA.ecn_items || []).find(e => e.id === state.selectedEcnId) || null;
 
     if (!ecn) {
@@ -1849,6 +2347,63 @@ _WORKBENCH_JS = r"""
     const focusBtn = s1.querySelector("#ins-focus-btn");
     if (focusBtn) focusBtn.addEventListener("click", () => focusBbox(ecn.bbox_mm));
 
+    // Offline ECN review status & comment pin section
+    const curEcnSt = (reviewState.ecn_statuses && reviewState.ecn_statuses[ecn.id])
+      ? reviewState.ecn_statuses[ecn.id].status : "pending";
+    const linkedPins = (reviewState.pins || [])
+      .map((p, i) => ({ pin: p, idx: i + 1 }))
+      .filter(x => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+    const sRev = document.createElement("div");
+    sRev.className = "ins-section";
+    sRev.innerHTML =
+      '<div class="ins-section-title"><span>审查状态与批注</span>' +
+      '<span class="rev-badge rev-badge-' + esc(curEcnSt) + '">' + esc(ecnStatusLabel(curEcnSt)) + "</span></div>" +
+      '<div class="rev-status-row">' +
+        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "pending" ? " active" : "") + '" data-ecn-st="pending">待审</button>' +
+        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "approved" ? " active" : "") + '" data-ecn-st="approved">通过</button>' +
+        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "needs_fix" ? " active" : "") + '" data-ecn-st="needs_fix">需修改</button>' +
+      "</div>" +
+      (linkedPins.length ? linkedPins.map(x => renderPinThreadCard(x.pin, x.idx)).join("") : "") +
+      '<div class="rev-inline-row" style="margin-top:6px;">' +
+        '<input type="text" id="ins-ecn-comment-input" class="rev-input" placeholder="为此变更添加批注…" style="flex:1;">' +
+        '<button type="button" id="ins-ecn-comment-save" class="btn">添加批注</button>' +
+      "</div>";
+    body.appendChild(sRev);
+    sRev.querySelectorAll("[data-ecn-st]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        reviewState.ecn_statuses[ecn.id] = {
+          status: btn.dataset.ecnSt,
+          author: reviewAuthor || "offline-reviewer",
+          note: "",
+          updated_at_utc: nowIso(),
+        };
+        persistReviewDraft();
+        renderEcnTable();
+        renderInspector();
+        renderReviewTab();
+      });
+    });
+    bindPinCardActions(sRev);
+    const saveCmtBtn = sRev.querySelector("#ins-ecn-comment-save");
+    const cmtInp = sRev.querySelector("#ins-ecn-comment-input");
+    if (saveCmtBtn && cmtInp) {
+      saveCmtBtn.addEventListener("click", () => {
+        const bb = ecn.bbox_mm;
+        const cx = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[0] + bb[2]) : 0;
+        const cy = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[1] + bb[3]) : 0;
+        const pin = addOfflinePin({
+          x_mm: cx, y_mm: cy, body: cmtInp.value,
+          ecn_id: ecn.id, refdes: ecn.refdes || null, layer: ecn.layer || null,
+        });
+        if (!pin) return;
+        cmtInp.value = "";
+        renderEcnTable();
+        renderInspector();
+        renderReviewTab();
+        scheduleDraw();
+      });
+    }
+
     const s2 = document.createElement("div");
     s2.className = "ins-section";
     s2.innerHTML =
@@ -1892,6 +2447,7 @@ _WORKBENCH_JS = r"""
   }
 
   function selectEcn(ecnId, shouldFocus) {
+    state.selectedPinId = null;
     state.selectedEcnId = ecnId;
     if (state.inspectorCollapsed) setInspectorCollapsed(false);
     const ecn = (DATA.ecn_items || []).find(e => e.id === ecnId);
@@ -1937,7 +2493,7 @@ _WORKBENCH_JS = r"""
     });
     if (!items.length) {
       tbody.innerHTML =
-        '<tr><td colspan="6" class="empty-note">当前筛选条件下无 ECN 变更记录。</td></tr>';
+        '<tr><td colspan="8" class="empty-note">当前筛选条件下无 ECN 变更记录。</td></tr>';
       return;
     }
     const frag = document.createDocumentFragment();
@@ -1946,6 +2502,9 @@ _WORKBENCH_JS = r"""
       tr.className = "clickable" + (state.selectedEcnId === item.id ? " selected" : "");
       const kind = inferChangeKind(item);
       const target = [item.refdes, item.net, item.layer].filter(Boolean).join(" · ") || "—";
+      const st = (reviewState.ecn_statuses && reviewState.ecn_statuses[item.id])
+        ? reviewState.ecn_statuses[item.id].status : "pending";
+      const pinCnt = countPinsForEcn(item);
       tr.innerHTML =
         '<td class="mono-cell">' + esc(item.id) + "</td>" +
         "<td>" + changeChipHtml(kind, false) + "</td>" +
@@ -1953,7 +2512,9 @@ _WORKBENCH_JS = r"""
         '<td class="mono-cell">' + esc(target) + "</td>" +
         "<td>" + esc(item.title) + "</td>" +
         '<td><span class="risk-tag risk-' + esc(item.severity) + '">' +
-        esc(riskLabel(item.severity)) + "</span></td>";
+        esc(riskLabel(item.severity)) + "</span></td>" +
+        '<td><span class="rev-badge rev-badge-' + esc(st) + '">' + esc(ecnStatusLabel(st)) + "</span></td>" +
+        '<td class="mono-cell">' + (pinCnt > 0 ? ("💬 " + pinCnt) : "—") + "</td>";
       tr.addEventListener("click", () => selectEcn(item.id, true));
       frag.appendChild(tr);
     });
@@ -2108,9 +2669,105 @@ _WORKBENCH_JS = r"""
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function renderReviewTab() {
+    const wrap = document.getElementById("review-tab-content");
+    const tabBtn = document.getElementById("tab-btn-review");
+    const pins = reviewState.pins || [];
+    const openCnt = pins.filter(p => p.status !== "resolved").length;
+    if (tabBtn) tabBtn.textContent = "审查与签核 (" + pins.length + ")";
+    if (!wrap) return;
+    const cl = reviewState.checklist || [];
+    const clDone = cl.filter(c => c.checked).length;
+    const sigs = reviewState.signoffs || [];
+
+    wrap.innerHTML =
+      '<div class="review-grid">' +
+        '<div class="review-box">' +
+          '<div class="sub-hdr">空间图钉批注（待处理 ' + openCnt + ' / 共 ' + pins.length + '）</div>' +
+          (pins.length
+            ? pins.map((p, i) => renderPinThreadCard(p, i + 1)).join("")
+            : '<div class="empty-note">点击上方「图钉批注」并在画布任意坐标点击即可添加批注。</div>') +
+        "</div>" +
+        '<div class="review-box">' +
+          '<div class="sub-hdr">审查清单（' + clDone + ' / ' + cl.length + '）</div>' +
+          cl.map(item =>
+            '<label class="review-chk-row">' +
+              '<input type="checkbox" data-chk-id="' + esc(item.item_id) + '"' + (item.checked ? " checked" : "") + ">" +
+              '<span>' + esc(item.label) + "</span>" +
+            "</label>"
+          ).join("") +
+          '<div class="sub-hdr" style="margin-top:8px;">版本签核与离线导出</div>' +
+          '<div class="rev-inline-row">' +
+            '<input type="text" id="rev-author-input" class="rev-input" placeholder="审查人姓名" value="' + esc(reviewAuthor) + '" style="flex:1;">' +
+          "</div>" +
+          '<input type="text" id="rev-signoff-note" class="rev-input" placeholder="签核意见（可选）">' +
+          '<div class="rev-inline-row">' +
+            '<button type="button" id="btn-signoff-approve" class="btn btn-primary">批准 (Approve)</button>' +
+            '<button type="button" id="btn-signoff-changes" class="btn">退回修改 (Request Changes)</button>' +
+            '<button type="button" id="btn-export-review" class="btn">导出审查包 JSON</button>' +
+          "</div>" +
+          (sigs.length
+            ? '<div class="sub-hdr" style="margin-top:6px;">签核记录</div>' +
+              sigs.map(s =>
+                '<div class="rev-pin-meta">' +
+                  '<span class="rev-badge rev-badge-' + esc(s.decision) + '">' +
+                  (s.decision === "approve" ? "已批准" : "需修改") + "</span>" +
+                  '<span>' + esc(s.author) + (s.note ? (" · " + esc(s.note)) : "") + "</span>" +
+                "</div>"
+              ).join("")
+            : "") +
+        "</div>" +
+      "</div>";
+
+    bindPinCardActions(wrap);
+    wrap.querySelectorAll("[data-chk-id]").forEach(cb => {
+      cb.addEventListener("change", () => {
+        const item = (reviewState.checklist || []).find(c => c.item_id === cb.dataset.chkId);
+        if (!item) return;
+        item.checked = Boolean(cb.checked);
+        item.author = reviewAuthor || "offline-reviewer";
+        item.updated_at_utc = nowIso();
+        persistReviewDraft();
+        renderReviewTab();
+      });
+    });
+    const authorInp = wrap.querySelector("#rev-author-input");
+    if (authorInp) {
+      authorInp.addEventListener("input", () => {
+        reviewAuthor = authorInp.value.trim() || "offline-reviewer";
+        persistReviewDraft();
+      });
+    }
+    const recordOfflineSignoff = (decision) => {
+      const noteEl = wrap.querySelector("#rev-signoff-note");
+      const note = noteEl ? noteEl.value.trim() : "";
+      const author = (authorInp && authorInp.value.trim()) || reviewAuthor || "offline-reviewer";
+      reviewAuthor = author;
+      reviewState.signoffs.push({
+        signoff_id: genId("sig"),
+        decision: decision,
+        author: author,
+        note: note,
+        unresolved_pins_count: openCnt,
+        checklist_completed: clDone,
+        checklist_total: cl.length,
+        created_at_utc: nowIso(),
+      });
+      persistReviewDraft();
+      renderReviewTab();
+    };
+    const btnApp = wrap.querySelector("#btn-signoff-approve");
+    const btnChg = wrap.querySelector("#btn-signoff-changes");
+    const btnExp = wrap.querySelector("#btn-export-review");
+    if (btnApp) btnApp.addEventListener("click", () => recordOfflineSignoff("approve"));
+    if (btnChg) btnChg.addEventListener("click", () => recordOfflineSignoff("request_changes"));
+    if (btnExp) btnExp.addEventListener("click", exportReviewBundle);
+  }
+
   document.getElementById("btn-export-csv").addEventListener("click", () => {
     triggerDownload("eprjphys-ecn-diff.csv", DATA.ecn_csv || "", "text/csv;charset=utf-8");
   });
+  document.getElementById("btn-export-review-hdr").addEventListener("click", exportReviewBundle);
   document.getElementById("btn-export-json").addEventListener("click", () => {
     const out = (window.__epWatermarkSpec && window.__epWatermarkSpec.seal)
       ? Object.assign({}, DATA, { integrity_seal: window.__epWatermarkSpec.seal })
@@ -2128,6 +2785,7 @@ _WORKBENCH_JS = r"""
   renderBomTable();
   renderNetlistTab();
   renderPhysicsTab();
+  renderReviewTab();
   if ((DATA.ecn_items || []).length > 0) {
     selectEcn(DATA.ecn_items[0].id, false);
   } else {
@@ -2180,6 +2838,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
     <div class="header-actions">
       <button type="button" id="btn-theme" class="btn">深色主题</button>
+      <button type="button" id="btn-export-review-hdr" class="btn">导出审查包</button>
       <button type="button" id="btn-export-json" class="btn">导出 JSON</button>
       <button type="button" id="btn-export-csv" class="btn btn-primary">导出 ECN</button>
     </div>
@@ -2258,6 +2917,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <button type="button" id="btn-grid" class="btn active">网格</button>
             <button type="button" id="btn-diff-only" class="btn">仅变更</button>
             <button type="button" id="btn-labels" class="btn active">位号</button>
+            <button type="button" id="btn-pin-mode" class="btn">图钉批注</button>
             <button type="button" id="btn-toggle-inspector" class="btn active">检查器</button>
           </div>
         </div>
@@ -2282,6 +2942,17 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="swipe-knob">⇄</div>
           </div>
           <div id="hover-hud" class="hover-hud"></div>
+          <div id="pin-composer" class="pin-composer">
+            <div class="pin-composer-hdr">
+              <span>添加图钉批注</span>
+              <span id="pin-composer-coord"></span>
+            </div>
+            <textarea id="pin-composer-input" rows="3" placeholder="输入审查意见…"></textarea>
+            <div class="pin-composer-actions">
+              <button type="button" id="pin-composer-save" class="btn btn-primary">保存图钉</button>
+              <button type="button" id="pin-composer-cancel" class="btn">取消</button>
+            </div>
+          </div>
         </div>
 
         <div class="vp-statusbar">
@@ -2310,6 +2981,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           <button type="button" class="tab-btn" data-tab="bom">BOM 与布局</button>
           <button type="button" class="tab-btn" data-tab="netlist">网表变更</button>
           <button type="button" class="tab-btn" data-tab="physics">物理归因与 QoR 趋势</button>
+          <button type="button" id="tab-btn-review" class="tab-btn" data-tab="review">审查与签核 (0)</button>
         </div>
         <div class="drawer-bar-right">
           <span class="risk-tag risk-critical">高风险 {c_crit}</span>
@@ -2342,6 +3014,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
                 <th>对象</th>
                 <th>说明</th>
                 <th>风险</th>
+                <th>审查状态</th>
+                <th>批注</th>
               </tr>
             </thead>
             <tbody id="ecn-tbody"></tbody>
@@ -2385,6 +3059,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="sub-hdr">历史 QoR 趋势</div>
             <div id="qor-sparklines">{sparklines_html}</div>
           </div>
+        </div>
+
+        <div id="tab-review" class="tab-pane">
+          <div id="review-tab-content"></div>
         </div>
       </div>
     </section>

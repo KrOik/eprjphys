@@ -1043,7 +1043,7 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
         return exit_fn(result)
     if args.command == "topology":
         from eprjphys.core.topology_index import select_topology, topology_response
-        from eprjphys.mcp.project_cache import read_project
+        from eprjphys.orchestration.project_cache import read_project
         from eprjphys.report.topology_report import (
             render_topology_csv,
             render_topology_markdown,
@@ -1096,7 +1096,7 @@ def dispatch_board(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
         print(dumps_canonical(result, pretty=pretty, sort_keys=False))
         return exit_fn(result)
     if args.command == "pinout":
-        from eprjphys.mcp.project_cache import read_project
+        from eprjphys.orchestration.project_cache import read_project
 
         if args.column and args.output is not None:
             raise ValueError("--output exports the entire project. Use --column without --output.")
@@ -1207,7 +1207,7 @@ def _parse_device_powers_cli(
 
 def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
     """Use the same typed inputs as MCP, without letting a config redirect the board."""
-    from eprjphys.mcp.schemas.power import PowerThermalSolveRequest
+    from eprjphys.orchestration.thermal_schemas import ThermalSolveOptions
 
     config = load_json_mapping(args.config) or {}
     for key in ("board_path", "board_ref", "board_token", "intent_path", "response_detail"):
@@ -1233,7 +1233,7 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
         if "devices" in config:
             raise ValueError("Specify heat sources either in --config or on the command line.")
         config["devices"] = devices
-    req = PowerThermalSolveRequest.model_validate(config)
+    req = ThermalSolveOptions.model_validate(config)
     return req.model_dump(mode="json", exclude_unset=True, exclude_none=True)
 
 

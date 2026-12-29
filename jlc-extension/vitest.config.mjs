@@ -44,8 +44,17 @@ const groups = {
   'panel:protocol': {
     files: ['bridge_protocol'], exports: ['BridgeProtocol'],
   },
+  'panel:board-worker': {
+    files: ['bridge_protocol', 'board_load_worker'], exports: ['BridgeProtocol', 'BoardLoadWorker'],
+  },
+  'panel:eda': {
+    files: ['core_state', 'physics_eda'], exports: ['state', 'clearEdaHighlights'],
+  },
   'panel:task': {
-    files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'],
+    files: [],
+    host: ['task_module.js'],
+    exports: ['eprjphysTaskModule'],
+    private: ['uint8ToBase64Safe', 'bytesContainSchematicPayload'],
   },
   'panel:task-enabled': {
     files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'], enableWidening: true,
@@ -60,24 +69,24 @@ const groups = {
   },
   'panel:widen': {
     files: ['feature_flags', 'physics_widen'],
-    exports: ['isPatchSelectable', 'applyWidenTracePatchNative'],
+    exports: ['isPatchSelectable', 'resolveWidenGeometry', 'applyPhysicalPatches', 'handleApplySelectedPatches'],
     mocks: ['traceWideningEnabled'],
   },
   'panel:sync-utils': {
-    files: ['core_state', 'bridge_client'],
-    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64'],
+    files: ['core_state', 'board_load_worker', 'bridge_client'],
+    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64', 'BoardLoadWorker'],
   },
   'panel:sync': {
-    files: ['canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
+    files: ['board_load_worker', 'task_runtime', 'canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
       'vcs_client', 'physics_intent', 'feature_flags', 'physics_widen'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['WorkbenchBridge', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'applyStitchPlan',
+    exports: ['WorkbenchBridge', 'BoardLoadWorker', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'applyStitchPlan',
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
-      'vcsRunCiPipeline', 'verifyCanvasBeforeWrite'],
+      'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
       'notifyVcsUpdated', 'vcsShowErrorBanner', 'ensureFreshBoardSyncedForVcs', 'applyIntentResponseToState',
       'nativeStitchPatch', 'getSelectedCandidatePatches', 'formatLinePatchSpec', 'runPostPatchAutoRecheck',
@@ -95,11 +104,14 @@ const groups = {
     exports: ['engineVersionMismatch', 'parseEngineSemver', 'compareEngineSemver',
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
+      'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
+      'getBridgeSessionToken', 'setBridgeSessionToken', 'clearBridgeSessionToken',
       'engineSetupCommands', 'detectHostThemeFromEda', 'copyTextToClipboard', 'tryHostUi',
-      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol'],
+      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol', 'readEdaProjectContext'],
   },
   'panel:write': {
     files: ['core_state', 'canvas_write'],
@@ -108,8 +120,18 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
+  },
+  'panel:rules-modal': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
+    exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
+      'openDesignRulesModal', 'closeDesignRulesModal', 'requestCloseDesignRulesModal',
+      'hasUnsavedDesignRuleChanges', 'bindDesignRulesModal', 'getActiveDesignRules',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
     files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
@@ -126,34 +148,114 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
-  'panel:filter': {
-    files: ['core_state', 'filter_esd_calc', 'filter_workbench'],
-    exports: ['state', 'FilterEsdCalc', 'FilterWorkbench'],
+  'panel:empty-ctas': {
+    files: ['core_state', 'store', 'components', 'router', 'physics_board'],
+    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
+  },
+  'panel:teardown-viewport': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_canvas'],
+    exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
+      'bindCanvasLegend', 'createThermalCanvas'],
+  },
+  'panel:teardown-topology': {
+    files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
+      'topology_blocks', 'topology_graph', 'topology_workbench'],
+    exports: ['Bus', 'state', 'TopologyGraph', 'TopologyWorkbench'],
+  },
+  'panel:teardown-gnd': {
+    files: ['core_state', 'store', 'components', 'term_help', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport', 'gnd_workbench_ports',
+      'gnd_workbench_curves', 'gnd_workbench'],
+    exports: ['Bus', 'state', 'GndWorkbench'],
+  },
+  'panel:teardown-silkscreen': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'canvas_write', 'physics_board', 'silkscreen_catalog',
+      'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['Bus', 'state', 'SilkscreenWorkbench'],
+  },
+  'panel:signoff': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+  },
+  'panel:canvas-probe': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
+    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
+  },
+  'panel:scale-popover': {
+    files: [
+      'core_state', 'components', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine',
+      'canvas_scale_popover', 'physics_heatmap', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'EDS', 'PcbCanvasEngine', 'PcbCanvasPalette', 'PcbCanvasField',
+      'CanvasScaleController', 'scalarPlot', 'updateLegendPointer',
+      'createThermalCanvas', 'getPhysicsScaleController',
+    ],
+  },
+  'panel:gnd-field': {
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'gnd_field'],
+    exports: ['PcbCanvasEngine', 'GndField'],
+  },
+  'panel:silkscreen-audit': {
+    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'eprjphysTaskModule', 'SilkscreenRenderer', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
+  },
+  'panel:task-runtime': {
+    files: ['core_state', 'bridge_client', 'task_runtime'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'syncTaskOta', 'resetTaskOta'],
+  },
+  'panel:eda-ipc': {
+    files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
+    exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
+    private: ['probeHostBoardStats'],
+  },
+  'panel:standard-hero': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
+      'engine_version', 'build_trust', 'engine_controller',
+    ],
+    exports: [
+      'state', 'EngineController', 'PhysicsPanel', 'renderPhysicsCanvasGuide',
+      'refreshPhysicsCanvasGuide', 'setConnStatus', 'handleReadCurrentPcb',
+      'engineSetupCommands', 'EDA_PERMISSION_HINT',
+    ],
+    mocks: ['bridgeRequest', 'getValidatedBridgeBase', 'copyTextToClipboard', 'handleOpenBuiltinDemo', 'showBanner'],
   },
   'panel:canvas-engine': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
-  'panel:patching-audit': {
-    files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],
-    exports: ['state', 'resolveActiveElectricalInputs', 'normalizeJointCatalogPayload',
-      'handleWhatIfPrecheck', 'handleDcViaStudyPreview', 'handleJointSynthesisPreview',
-      'runPostPatchAutoRecheck', 'handleExportComparisonHtml', 'applyStitchPlan'],
-    private: ['computeStitchFreqHint'],
+  'panel:readiness': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
+      'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EpConfigBus', 'EpProvenance',
+      'PhysicsReadiness', 'PhysicsPanel', 'mountBoardStudies',
+      'hydrateRailRoleDefaults', 'seedRailRolesFromRails', 'buildIntentPayloadForSave',
+      'closeOtherPhysicsDrawers', 'syncPhysicsDrawerChrome', 'initPhysicsPanelCollapsers',
+    ],
   },
-  'panel:silkscreen-audit': {
-    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
-    host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
+  'panel:empty-engine': {
+    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'physics_inspector', 'physics_standard', 'engine_controller'],
+    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+      'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
+      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
   },
   'panel:review-audit': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],
-  },
-  'panel:task-runtime': {
-    files: ['core_state', 'bridge_client', 'task_runtime'],
-    host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
+    mocks: ['vcsCurrentDiff'],
   },
 };
 
@@ -179,9 +281,11 @@ export default defineConfig({
       const group = groups[id.substring(1)];
       const needsProtocol = ['bridge_client', 'physics_board', 'workbench_bridge']
         .some(name => group.files.includes(name));
-      const wanted = needsProtocol && !group.files.includes('bridge_protocol')
-        ? ['bridge_protocol', ...group.files]
-        : group.files;
+      const needsSha256 = ['vault_security', 'engine_version']
+        .some(name => group.files.includes(name));
+      const wanted = [...group.files];
+      if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
+      if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
       const files = source('iframe/src/index.tpl.html').split(/\r?\n/)
         .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
         .filter(name => wanted.includes(name));

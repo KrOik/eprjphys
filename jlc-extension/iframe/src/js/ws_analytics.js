@@ -10,14 +10,25 @@
       'single_pin_nets_count', 'parse_warnings_count', 'parse_warnings',
     ]);
 
-    const CANONICAL_ALIAS = {
-      worst_max_drop_mv: 'worst_ir_drop_mv',
-      critical_ecns: 'critical_ecn',
-      component_count: 'components',
-      net_count: 'nets',
-      total_ecn_changes: 'total_changes',
-      drc_errors: 'native_drc_errors',
-    };
+    function getBuiltInCatalog() {
+      return (
+        typeof BUILT_IN_METRIC_CATALOG !== 'undefined' &&
+        BUILT_IN_METRIC_CATALOG &&
+        typeof BUILT_IN_METRIC_CATALOG === 'object'
+      ) ? BUILT_IN_METRIC_CATALOG : null;
+    }
+
+    function getCatalogSpec(metricKey) {
+      if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getMetricSpec === 'function') {
+        const spec = AppStore.getMetricSpec(metricKey);
+        if (spec) return spec;
+      }
+      const builtIn = getBuiltInCatalog();
+      if (!builtIn || !builtIn.metrics || typeof builtIn.metrics !== 'object') return null;
+      const aliases = builtIn.aliases && typeof builtIn.aliases === 'object' ? builtIn.aliases : null;
+      const resolved = (aliases && aliases[metricKey]) || metricKey;
+      return builtIn.metrics[resolved] || builtIn.metrics[metricKey] || null;
+    }
 
     const METRIC_PRIORITY = [
       'worst_ir_drop_mv',
@@ -113,52 +124,16 @@
       'components',
     ]);
 
-    // Fallback set for physics/electrical/thermal/SI/PDN metrics when backend catalog
-    // has not yet supplied `condition_sensitive`.
-    const CONDITION_SENSITIVE_METRICS = new Set([
-      'worst_ir_drop_mv',
-      'worst_max_drop_mv',
-      'max_ir_drop_mv',
-      'max_drop_mv',
-      'min_voltage_v',
-      'peak_j_a_per_mm2',
-      'worst_temp_rise_c',
-      'peak_temp_rise_c',
-      'max_delta_t_c',
-      'worst_peak_temp_c',
-      'peak_temp_c',
-      'max_temp_c',
-      'total_overloaded_vias',
-      'overloaded_vias_count',
-      'return_path_crossings',
-      'return_path_delta',
-      'split_crossings_count',
-      'impedance_violations',
-      'pdn_target_violations',
-      'pdn_worst_z_margin_db',
-      'pdn_transient_undershoot_mv',
-      'switcher_victim_margin_pct',
-      'tolerance_stack_worst_margin_mv',
-      'worst_lane_insertion_loss_db',
-      'min_lane_eye_height_mv',
-      'max_lane_scd21_db',
-      'max_lane_sdc21_db',
-      'min_lane_sdd21_db',
-      'max_lane_sdd11_db',
-      'min_lane_pda_height_mv',
-      'min_lane_pda_width_ui',
-      'max_next_pct',
-      'max_fext_pct',
-      'fab_band_violations_count',
-      'worst_ic_pdn_ratio',
-      'peak_gnd_transfer_z_mohm',
-      'peak_victim_gnd_noise_mv',
-      'gnd_rl_crossover_mhz',
-      'gnd_impedance_peak_mhz',
-      'gnd_peak_resonance_mhz',
-      'error_rails',
-      'warn_rails',
-    ]);
+    // Derived from the build-time injected Python metric catalog.
+    const CONDITION_SENSITIVE_METRICS = new Set(
+      (() => {
+        const builtIn = getBuiltInCatalog();
+        if (!builtIn || !builtIn.metrics || typeof builtIn.metrics !== 'object') return [];
+        return Object.entries(builtIn.metrics)
+          .filter(([, spec]) => Boolean(spec && spec.condition_sensitive === true))
+          .map(([key]) => key);
+      })()
+    );
 
     // Metrics that already represent a per-commit first-order delta against base
     const STEP_DELTA_METRICS = new Set(['return_path_delta']);
@@ -166,51 +141,16 @@
     // Temperature rise metrics whose kind === 'delta' specifically means ΔT
     const TEMP_DELTA_METRICS = new Set(['worst_temp_rise_c', 'peak_temp_rise_c', 'max_delta_t_c']);
 
-    const FALLBACK_POLARITY = {
-      worst_ir_drop_mv: 'lower_better',
-      max_drop_mv: 'lower_better',
-      min_voltage_v: 'higher_better',
-      peak_j_a_per_mm2: 'lower_better',
-      worst_temp_rise_c: 'lower_better',
-      peak_temp_rise_c: 'lower_better',
-      worst_peak_temp_c: 'lower_better',
-      peak_temp_c: 'lower_better',
-      total_overloaded_vias: 'lower_better',
-      overloaded_vias_count: 'lower_better',
-      constraint_violations: 'lower_better',
-      return_path_delta: 'lower_better',
-      return_path_crossings: 'lower_better',
-      impedance_violations: 'lower_better',
-      critical_ecn: 'lower_better',
-      high_ecn: 'lower_better',
-      floating_nets_count: 'lower_better',
-      native_drc_errors: 'lower_better',
-      drc_warnings: 'lower_better',
-      format_audit_errors: 'lower_better',
-      format_audit_warnings: 'lower_better',
-      padcheck_errors: 'lower_better',
-      padcheck_warnings: 'lower_better',
-      dfm_errors: 'lower_better',
-      dfm_warnings: 'lower_better',
-      dfm_score: 'higher_better',
-      assertions_errors: 'lower_better',
-      collision_3d_errors: 'lower_better',
-      collision_3d_warnings: 'lower_better',
-      diff_geometry_blocking: 'lower_better',
-      diff_geometry_errors: 'lower_better',
-      diff_geometry_warnings: 'lower_better',
-    };
-
     function isConditionSensitive(metricKey) {
-      const spec = AppStore.getMetricSpec(metricKey);
+      const spec = getCatalogSpec(metricKey);
       if (spec && typeof spec.condition_sensitive === 'boolean') {
         return spec.condition_sensitive;
       }
-      return CONDITION_SENSITIVE_METRICS.has(metricKey);
+      return CONDITION_SENSITIVE_METRICS.has(canonicalKey(metricKey));
     }
 
     function isStepDeltaMetric(metricKey) {
-      const spec = AppStore.getMetricSpec(metricKey);
+      const spec = getCatalogSpec(metricKey);
       if (spec && typeof spec.step_delta === 'boolean') {
         return spec.step_delta;
       }
@@ -237,7 +177,17 @@
     let busBound = false;
 
     function canonicalKey(rawKey) {
-      return CANONICAL_ALIAS[rawKey] || rawKey;
+      const k = String(rawKey || '').trim();
+      if (!k) return rawKey;
+      if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.getMetricAliases === 'function') {
+        const aliases = AppStore.getMetricAliases();
+        if (aliases && aliases[k]) return aliases[k];
+      }
+      const builtIn = getBuiltInCatalog();
+      if (builtIn && builtIn.aliases && builtIn.aliases[k]) {
+        return builtIn.aliases[k];
+      }
+      return rawKey;
     }
 
     function shortSha(id) {
@@ -315,15 +265,15 @@
     }
 
     function getPolarityInfo(metricKey) {
-      const spec = AppStore.getMetricSpec(metricKey);
-      const pol = (spec && spec.polarity) || FALLBACK_POLARITY[metricKey] || 'neutral';
+      const spec = getCatalogSpec(metricKey);
+      const pol = (spec && spec.polarity) || 'neutral';
       if (pol === 'lower_better') return { polarity: pol, label: '越低越好', isNeutral: false };
       if (pol === 'higher_better') return { polarity: pol, label: '越高越好', isNeutral: false };
       return { polarity: 'neutral', label: '中性计数', isNeutral: true };
     }
 
     function getMetricDisplayMeta(metricKey) {
-      const spec = AppStore.getMetricSpec(metricKey);
+      const spec = getCatalogSpec(metricKey);
       const condSensitive = isConditionSensitive(metricKey);
       // Keep Tmax (°C, absolute) and ΔT (K, delta) strictly separated
       if (metricKey === 'worst_temp_rise_c' || metricKey === 'peak_temp_rise_c') {
@@ -356,7 +306,7 @@
         unit: spec && spec.unit != null ? spec.unit : '',
         digits: spec && spec.digits != null ? Math.min(spec.digits, 2) : 0,
         kind: (spec && spec.kind) || (isStepDeltaMetric(metricKey) ? 'delta' : 'absolute'),
-        polarity: (spec && spec.polarity) || FALLBACK_POLARITY[metricKey] || 'neutral',
+        polarity: (spec && spec.polarity) || 'neutral',
         condition_sensitive: condSensitive,
       };
     }
@@ -807,11 +757,10 @@
         if (!ctx.project.connected) {
           panel.innerHTML = EDS.EmptyState({
             title: '尚未连接硬件工程',
-            description: '连接本地工程目录后，将自动加载历史签核记录并绘制跨版本指标趋势。',
-            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaConnect">连接工程…</button>',
+            description: '同步当前 PCB、打开本地工程或体验内置示例板后，将自动关联工程并绘制跨版本签核指标趋势。',
+            actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
           });
-          const btn = panel.querySelector('#btnWsaConnect');
-          if (btn) btn.addEventListener('click', () => EDS.openConnectWizard());
+          EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
           return;
         }
 
