@@ -275,6 +275,7 @@
         }
         this.dpr = dpr;
         this.mask = mode === 'none' ? undefined : engine.getCopperMask();
+        this.maskSample = undefined;
         this.coverage = null;
         const key = [width, height, left, bottom, sx, sy, hm.layer, hm.nx, hm.ny, !!this.mask, mode].join('|');
         if (this.key === key && this.grid === hm.cells) return;
@@ -329,6 +330,17 @@
         // A static map only needs pixel readback when placing a trial via.
         if (this.mask === undefined) this.mask = this.engine.getCopperMask();
         if (!this.mask) return true;
+        if (this.maskSample === undefined && typeof this.engine.copperMaskSample === 'function') {
+          this.maskSample = this.engine.copperMaskSample();
+        }
+        if (this.maskSample) {
+          const sample = this.maskSample;
+          const sx = Math.floor((x / this.width) * sample.width);
+          const sy = Math.floor((y / this.height) * sample.height);
+          if (sx < 0 || sy < 0 || sx >= sample.width || sy >= sample.height) return false;
+          return sample.data[((sy * sample.width + sx) << 2) + 3] > 100;
+        }
+        if (this.maskSample === null) return true;
         if (typeof this.engine.isCopperAt === 'function') {
           return this.engine.isCopperAt(x, y);
         }
@@ -534,6 +546,9 @@
           if (this.mode === 'vectors') {
             this.drawVectors(ctx);
           } else {
+            if (this.mask && this.engine && typeof this.engine.copperMaskSample === 'function') {
+              this.maskSample = this.engine.copperMaskSample();
+            }
             this.headBins.fill(null);
             for (const p of this.points) {
               if (this.warm || (!dt && this.fresh)) {
