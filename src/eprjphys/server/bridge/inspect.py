@@ -251,7 +251,7 @@ def _inspect_board_bytes(
     document_uuid: str | None = None,
     project_name: str | None = None,
     intent_text: str | None = None,
-    defer_baseline: bool = False,
+    defer_baseline: bool = True,
     verify_document: bool = False,
     restore_transaction_id: str | None = None,
     accepted_copper: str | None = None,
