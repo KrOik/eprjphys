@@ -126,16 +126,32 @@
   $('chkRoiZoom').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
 
   $('btnIntentToggle').addEventListener('click', () => {
-    state.intentOpen = !state.intentOpen;
-    $('intentDrawer').classList.toggle('show', state.intentOpen);
-    if (state.intentOpen && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
-      EDS.SpotlightGuide.dismiss(false);
+    if (state.intentOpen) {
+      closeIntentDrawer({ restoreFocus: false });
+    } else {
+      openIntentDrawer({ returnFocus: $('btnIntentToggle') });
     }
-    updateIntentToggleLabel();
-    if (state.intentOpen) renderIntentDrawer();
-    PhysicsPanel.drawer('intentDrawer', state.intentOpen);
-    scheduleHeatmapRender();
   });
+  if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+  if ($('phyAdvAmbientTempC')) {
+    $('phyAdvAmbientTempC').addEventListener('input', () => {
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+    $('phyAdvAmbientTempC').addEventListener('change', () => {
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+  }
+  if ($('btnPhyAdvAmbientReset')) {
+    $('btnPhyAdvAmbientReset').addEventListener('click', () => {
+      const inp = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
+      if (inp) {
+        inp.value = '';
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        inp.focus();
+      }
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+  }
   $('btnLoadIntent').addEventListener('click', async () => {
     await loadIntentFromBridge({ silent: false });
     renderRailQuickBar();

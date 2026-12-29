@@ -627,6 +627,112 @@
     }
   }
 
+  let connectDrawerPrevFocus = null;
+
+  function renderCanvasControlsSettings() {
+    const body = $('cfgCanvasControlsBody');
+    if (!body) return;
+    const cc = typeof getCanvasControls === 'function'
+      ? getCanvasControls()
+      : {
+          leftClick: 'select',
+          leftDblClick: 'locate_eda',
+          leftDrag: 'pan',
+          middleDrag: 'pan',
+          middleClick: 'fit_view',
+          rightDrag: 'pan',
+          rightClick: 'clear_selection',
+          sideBackClick: 'view_back',
+          sideForwardClick: 'view_forward',
+          fitKey: 'k',
+          clearKey: 'Escape',
+        };
+    const optHtml = (choices, current) => choices.map(([val, label]) =>
+      '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
+    ).join('');
+    const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
+    const leftClickChoices = [
+      ['select', '选中 / 查看对象'],
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['none', '无操作'],
+    ];
+    const dblClickChoices = [
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['select', '选中 / 查看对象'],
+      ['none', '无操作'],
+    ];
+    const auxClickChoices = [
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['view_back', '视图后退'],
+      ['view_forward', '视图前进'],
+      ['prev_layer', '切换到上一铜层'],
+      ['next_layer', '切换到下一铜层'],
+      ['prev_finding', '定位上一条问题'],
+      ['next_finding', '定位下一条问题'],
+      ['zoom_in', '放大画布'],
+      ['zoom_out', '缩小画布'],
+      ['none', '无操作'],
+    ];
+    const makeSelect = (rowLabel, key, choices, current) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          tag: 'select',
+          className: 'jlc-rules-unit-select',
+          rowLabel,
+          colLabel: '绑定功能',
+          attrs: { 'data-ckey': key },
+          optionsHtml: optHtml(choices, current),
+        });
+      }
+      return '<select class="jlc-rules-unit-select" data-ckey="' + escapeHtml(key) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '">' + optHtml(choices, current) + '</select>';
+    };
+    const makeInput = (rowLabel, key, value, placeholder) => {
+      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
+        return EDS.TableControl({
+          type: 'text',
+          className: 'jlc-rules-cell-input mono',
+          rowLabel,
+          colLabel: '绑定功能',
+          placeholder,
+          value,
+          attrs: { 'data-ckey': key },
+        });
+      }
+      return '<input type="text" class="jlc-rules-cell-input mono" data-ckey="' + escapeHtml(key) + '" value="' + escapeHtml(value) + '" placeholder="' + escapeHtml(placeholder) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '" />';
+    };
+    const rows = [
+      ['鼠标中键按住拖动', makeSelect('鼠标中键按住拖动', 'middleDrag', dragChoices, cc.middleDrag)],
+      ['鼠标右键按住拖动', makeSelect('鼠标右键按住拖动', 'rightDrag', dragChoices, cc.rightDrag)],
+      ['鼠标左键按住拖动', makeSelect('鼠标左键按住拖动', 'leftDrag', dragChoices, cc.leftDrag)],
+      ['鼠标左键单击', makeSelect('鼠标左键单击', 'leftClick', leftClickChoices, cc.leftClick)],
+      ['鼠标左键双击', makeSelect('鼠标左键双击', 'leftDblClick', dblClickChoices, cc.leftDblClick)],
+      ['鼠标右键单击', makeSelect('鼠标右键单击', 'rightClick', auxClickChoices, cc.rightClick)],
+      ['鼠标中键单击', makeSelect('鼠标中键单击', 'middleClick', auxClickChoices, cc.middleClick)],
+      ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
+      ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
+      ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
+      ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
+    ];
+    body.innerHTML =
+      '<table class="jlc-rules-table" style="width:100%;"><thead><tr><th>交互方式</th><th>绑定功能</th></tr></thead><tbody>' +
+      rows.map(([label, ctrl]) => '<tr><td>' + escapeHtml(label) + '</td><td>' + ctrl + '</td></tr>').join('') +
+      '</tbody></table>';
+    /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (body.querySelectorAll('[data-ckey]')).forEach((el) => {
+      el.addEventListener('change', () => {
+        const key = el.getAttribute('data-ckey');
+        const val = String(el.value || '').trim();
+        if (!key || !val) return;
+        if (typeof updateCanvasControls === 'function') {
+          updateCanvasControls({ [key]: val });
+        }
+      });
+    });
+  }
+
   function openConnectDrawer() {
     closeSettingsDrawer();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
@@ -637,6 +743,9 @@
     }
     const bd = $('edsConnectBackdrop');
     if (!bd) return;
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      connectDrawerPrevFocus = document.activeElement;
+    }
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
     if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
@@ -826,6 +935,11 @@
         EDS.DialogFocus.close(bd);
       } else {
         closeNativeDialog(bd);
+        const prev = connectDrawerPrevFocus;
+        connectDrawerPrevFocus = null;
+        if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+          try { prev.focus(); } catch (_e) {}
+        }
       }
     }
   }
@@ -920,6 +1034,7 @@
   function openSettingsDrawer() {
     closeConnectDrawer();
     syncWatermarkSettingsUi();
+    renderCanvasControlsSettings();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
       EpTelemetry.syncWithBridge();
     }
@@ -1454,6 +1569,28 @@
       $('edsConnectBackdrop').addEventListener('cancel', (ev) => {
         ev.preventDefault();
         void requestCloseConnectDrawer();
+      });
+    }
+    if ($('btnResetCanvasControls')) {
+      $('btnResetCanvasControls').addEventListener('click', () => {
+        if (typeof updateCanvasControls === 'function' && typeof DEFAULT_CANVAS_CONTROLS !== 'undefined') {
+          updateCanvasControls(DEFAULT_CANVAS_CONTROLS, { replace: true });
+        }
+        renderCanvasControlsSettings();
+        showBanner('已恢复默认画布交互与快捷键绑定。', 'ok');
+      });
+    }
+    if (!(typeof EDS !== 'undefined' && EDS?.DialogFocus)) {
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+        const bd = $('edsConnectBackdrop');
+        const confirmBd = $('edsConfirmBackdrop');
+        if (confirmBd && confirmBd.classList.contains('open')) return;
+        if (bd && bd.classList.contains('open')) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeConnectDrawer();
+        }
       });
     }
     if ($('btnSaveConnectDrawer')) {

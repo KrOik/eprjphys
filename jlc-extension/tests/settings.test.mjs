@@ -515,13 +515,12 @@ test('design rules modal prompts before discarding dirty rule edits across all d
   await flushMicrotasks();
   expect(rulesBd.classList.contains('open')).toBe(false);
 
-  api.openDesignRulesModal('canvas_mouse');
-  const canvasSel = /** @type {HTMLSelectElement | null} */ (byId('rulesEditorPane').querySelector('[data-ckey]'));
-  expect(canvasSel).not.toBeNull();
-  const nextOption = Array.from(canvasSel.options).find(opt => opt.value !== canvasSel.value);
-  expect(nextOption).toBeDefined();
-  canvasSel.value = nextOption.value;
-  canvasSel.dispatchEvent(new Event('change', { bubbles: true }));
+  api.openDesignRulesModal('power');
+  const widthInput = /** @type {HTMLInputElement | null} */ (byId('rulesEditorPane').querySelector('[data-rdim="maxTraceWidthMm"]'));
+  expect(widthInput).not.toBeNull();
+  widthInput.value = String((Number(widthInput.value) || 0) + 0.5);
+  widthInput.dispatchEvent(new Event('input', { bubbles: true }));
+  widthInput.dispatchEvent(new Event('change', { bubbles: true }));
   expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
   byId('btnRulesCancel').click();
   await flushMicrotasks();

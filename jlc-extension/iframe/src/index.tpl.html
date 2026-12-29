@@ -187,14 +187,24 @@
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
     return {
-      TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-      ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+      TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+      EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+      ManifestRulesIntent, ManifestRulesEditor,
+      DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+      getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+      syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+      buildRuleOverridesPayload,
       openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
     };
   }
   const {
-    TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-    ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
+    TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
+    EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
+    ManifestRulesIntent, ManifestRulesEditor,
+    DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
+    getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
+    syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
+    buildRuleOverridesPayload,
     openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
   } = createRulesModule();
 
@@ -210,7 +220,7 @@
       seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
       buildIntentPayloadForSave,
       captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-      renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+      renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
       clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
       switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
       beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,
@@ -230,7 +240,7 @@
     seedRailRolesFromRails, devicePowerOrigin, isCopperStressCurrent, getActiveBoundaryOverrides, getDeviceThermalOverridesSignature,
     buildIntentPayloadForSave,
     captureIntentRequest, loadIntentFromBridge, saveIntentToBridge, renderDevicePowerEditor,
-    renderIntentDrawer, InspectableItem, InspectableItems, InspectableController,
+    renderIntentDrawer, openIntentDrawer, closeIntentDrawer, InspectableItem, InspectableItems, InspectableController,
     clearEdaHighlights, handleClearHighlightClick, syncActiveRowHighlight,
     switchLayerIfAvailable, locateInEda, locateTarget, collectHost3DMeshForCollision,
     beginCanvasWrite, getNetLayerProfile, renderRailQuickBar,

@@ -88,7 +88,7 @@ test('rules_modal.html keeps #wbRuleSearch outside #rulesTopTabs and sets initia
   expect(topTabs?.contains(search)).toBe(false);
 
   const children = Array.from(topTabs?.children || []);
-  expect(children.length).toBe(9);
+  expect(children.length).toBe(6);
   for (const child of children) {
     expect(child.getAttribute('role')).toBe('tab');
   }
@@ -96,7 +96,7 @@ test('rules_modal.html keeps #wbRuleSearch outside #rulesTopTabs and sets initia
   expect(activeTabs.length).toBe(1);
   expect(activeTabs[0].getAttribute('tabindex')).toBe('0');
   const inactiveTabs = children.filter((c) => c.getAttribute('aria-selected') === 'false');
-  expect(inactiveTabs.length).toBe(8);
+  expect(inactiveTabs.length).toBe(5);
   for (const tab of inactiveTabs) {
     expect(tab.getAttribute('tabindex')).toBe('-1');
   }
