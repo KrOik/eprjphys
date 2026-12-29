@@ -2176,7 +2176,7 @@
     }
 
     function ensurePanelDelegation(panel) {
-      if (!panel || delegatedPanels.has(panel)) return;
+      if (!panel || typeof panel.addEventListener !== 'function' || delegatedPanels.has(panel)) return;
       delegatedPanels.add(panel);
       panel.addEventListener('click', (ev) => handlePanelClick(panel, ev));
       panel.addEventListener('keydown', (ev) => handlePanelKeydown(panel, ev));
