@@ -10,6 +10,7 @@
 
     let scene = null, result = null, field = null, face = 0, devices = [], selected = null;
     let scaleLow = 25, scaleHigh = 26, texLow = 25, texHigh = 26;
+    let scaleLog = false, overlayOpacity = 0.78, overlayRamp = null;
     let cachedHm = null, cachedHmField = null, cachedHmLayer = '';
     let frame = 0, hits = [], hoveredRef = null, externalHoverTemp = null;
     let moveFrame = 0, pendingMove = null;
@@ -25,6 +26,21 @@
       const tip = $('thTip');
       if (tip && !tip.hidden) tip.hidden = true;
     }
+
+    const getDefaultOpacity = () => (!$('thTraces') || $('thTraces').checked ? 0.78 : 0.94);
+    const scaleCtrl = (typeof CanvasScaleController !== 'undefined' && CanvasScaleController)
+      ? CanvasScaleController.create({
+          id: 'thScale',
+          getTrigger: () => $('thScaleBtn'),
+          getLegendGrad: () => $('thScale')?.querySelector('.legend-grad') || null,
+          defaultOpacity: getDefaultOpacity,
+          onChange: () => {
+            syncScaleRange();
+            paintPointer(externalHoverTemp !== null && Number.isFinite(externalHoverTemp) ? externalHoverTemp : NaN);
+            draw();
+          },
+        })
+      : null;
 
     function isVisible() {
       return Boolean(canvas && canvas.offsetParent !== null);
@@ -58,8 +74,30 @@
       for (const r of result.devices || []) {
         if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
       }
-      scaleLow = fMin;
-      scaleHigh = Math.max(scaleLow + 0.2, fMax);
+      const defOpacity = getDefaultOpacity();
+      if (scaleCtrl) {
+        const resolved = scaleCtrl.resolve({
+          mode: 'temp_c',
+          fieldArr: field.temp_c,
+          rawMin: fMin,
+          rawMax: fMax,
+          hasData: true,
+          unit: '°C',
+          defaultOpacity: defOpacity,
+          minSpan: 0.2,
+        });
+        scaleLow = resolved.vmin;
+        scaleHigh = resolved.vmax;
+        scaleLog = resolved.logScale;
+        overlayOpacity = resolved.opacity;
+        overlayRamp = resolved.colorRamp;
+      } else {
+        scaleLow = fMin;
+        scaleHigh = Math.max(scaleLow + 0.2, fMax);
+        scaleLog = false;
+        overlayOpacity = defOpacity;
+        overlayRamp = null;
+      }
       texLow = scaleLow;
       texHigh = scaleHigh;
 
@@ -80,9 +118,16 @@
         }
         return;
       }
-      const span = Math.max(0.1, scaleHigh - scaleLow);
+      const isLog = Boolean(scaleLog && scaleLow > 0 && scaleHigh > scaleLow);
+      const span = Math.max(1e-6, scaleHigh - scaleLow);
       const isOverflow = tempC > scaleHigh + 0.05;
-      const norm = clamp((tempC - scaleLow) / span, 0, 1);
+      let frac = 0;
+      if (scaleHigh > scaleLow) {
+        frac = isLog
+          ? Math.log(Math.max(scaleLow, tempC) / scaleLow) / Math.log(scaleHigh / scaleLow)
+          : (tempC - scaleLow) / span;
+      }
+      const norm = clamp(frac, 0, 1);
       pointer.style.setProperty('--legend-position', (norm * 100).toFixed(2) + '%');
       pointer.classList.toggle('is-overflow', isOverflow);
       const overflowText = '读数 ' + tempC.toFixed(1) + ' °C (>板温图上限 ' + scaleHigh.toFixed(1) + ' °C)';
@@ -300,6 +345,7 @@
               origin_mm: result.origin_mm,
             };
           }
+          cachedHm.logScale = scaleLog;
           plot = {
             hm: cachedHm,
             mode: 'temp_c',
@@ -309,8 +355,9 @@
             vmax: texHigh,
             unit: '°C',
             visible: true,
-            opacity: showTraces ? 0.78 : 0.94,
+            opacity: overlayOpacity,
             contours: showContours,
+            colorRamp: overlayRamp || undefined,
           };
         }
       }
@@ -666,7 +713,10 @@
 
     if ($('thFit')) $('thFit').onclick = fit;
     if ($('thContours')) $('thContours').onchange = redraw;
-    if ($('thTraces')) $('thTraces').onchange = redraw;
+    if ($('thTraces')) $('thTraces').onchange = () => {
+      syncScaleRange();
+      redraw();
+    };
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       Bus.on('theme', redraw);
     }

@@ -569,10 +569,9 @@
         if (!needTex && !needContours) {
           return ov.offscreen;
         }
-        const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
-        const ramp = usePhysicsRamp
-          ? samplePhysicsHeatRamp
-          : (ov.colorRamp || samplePhysicsHeatRamp);
+        const ramp = typeof ov.colorRamp === 'function'
+          ? ov.colorRamp
+          : samplePhysicsHeatRamp;
 
         const client = this._syncOverlayOnly ? null : this._ensureFieldWorker();
         if (!client || !client.isAvailable()) {

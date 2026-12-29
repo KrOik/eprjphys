@@ -136,6 +136,18 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:scale-popover': {
+    files: [
+      'core_state', 'components', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine',
+      'canvas_scale_popover', 'physics_heatmap', 'thermal_canvas',
+    ],
+    exports: [
+      'state', 'EDS', 'PcbCanvasEngine', 'PcbCanvasPalette', 'PcbCanvasField',
+      'CanvasScaleController', 'scalarPlot', 'updateLegendPointer',
+      'createThermalCanvas', 'getPhysicsScaleController',
+    ],
+  },
   'panel:gnd-field': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'gnd_field'],
     exports: ['PcbCanvasEngine', 'GndField'],
