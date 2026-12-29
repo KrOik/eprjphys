@@ -286,7 +286,7 @@
       domains: ['ota_catalogs'],
       isActive: () => true,
       onInvalidate: () => {
-        const bd = $('rulesModalBackdrop');
+        const bd = typeof $ === 'function' ? $('rulesModalBackdrop') : null;
         const keepDraft = Boolean(bd && bd.classList && bd.classList.contains('open') && hasUnsavedDesignRuleChanges());
         activeDesignRules = loadStoredDesignRules();
         if (!keepDraft) {

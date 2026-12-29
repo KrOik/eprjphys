@@ -8,7 +8,7 @@ the HTTP bridge server and standalone packaging scripts.
 from __future__ import annotations
 
 import hashlib
-import importlib
+import importlib.util
 import importlib.metadata
 import os
 import re
@@ -32,16 +32,18 @@ DEFAULT_VERSION: str = "0+unknown"
 # also be loaded directly via importlib by the extension builder.
 DEFAULT_BUILD_STAMP: str | None = None
 DEFAULT_DISTRIBUTION_SEAL: str | None = None
-if __package__:
-    for _dist_mod in (f"{__package__}._distribution", "eprjphys.server._distribution"):
-        try:
-            _dist = importlib.import_module(_dist_mod)
+for _dist_path in (
+    Path(__file__).resolve().with_name("_distribution.py"),
+    Path(__file__).resolve().parents[1] / "server" / "_distribution.py",
+):
+    if _dist_path.is_file():
+        _dist_spec = importlib.util.spec_from_file_location("_eprjphys_dist_meta", _dist_path)
+        if _dist_spec is not None and _dist_spec.loader is not None:
+            _dist = importlib.util.module_from_spec(_dist_spec)
+            _dist_spec.loader.exec_module(_dist)
             DEFAULT_BUILD_STAMP = _dist.DEFAULT_BUILD_STAMP
             DEFAULT_DISTRIBUTION_SEAL = _dist.DEFAULT_DISTRIBUTION_SEAL
             break
-        except ModuleNotFoundError as exc:
-            if exc.name not in (_dist_mod, "eprjphys.server"):
-                raise
 
 _GIT_HEX_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
 
