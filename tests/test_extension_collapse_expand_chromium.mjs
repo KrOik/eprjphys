@@ -1111,8 +1111,8 @@ const TEST_CASES = [
     async run(browser) {
       const { page, frame, pageErrors } = await openHarnessPage(browser);
       try {
-        // 9a. Real visible input focused inside iframe (open Settings drawer -> #cfgOwner)
-        await frame.click('#btnOpenSettings');
+        // 9a. Real visible input focused inside iframe (open Connect dialog -> #cfgOwner)
+        await frame.click('#ctxProjectBtn');
         await frame.locator('#cfgOwner').waitFor({ state: 'visible', timeout: 3000 });
         await frame.click('#cfgOwner');
         await page.click('#btnMin');
@@ -1480,7 +1480,7 @@ const TEST_CASES = [
           } else if (mode === 3) {
             await selectHeaderRange(page);
           } else {
-            await frame.click('#btnOpenSettings');
+            await frame.click('#ctxProjectBtn');
             await frame.locator('#cfgOwner').waitFor({ state: 'visible', timeout: 3000 });
             await frame.click('#cfgOwner');
           }

@@ -30,6 +30,7 @@ interface PanelTags {
   "btnCancelConnectDrawer": "button";
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
+  "btnCancelSettingsDrawer": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnCheck": "button";
@@ -42,11 +43,13 @@ interface PanelTags {
   "btnCloseExport3dX": "button";
   "btnClosePanelModalX": "button";
   "btnCloseScalePreview": "button";
+  "btnCloseSettingsDrawer": "button";
   "btnConfirmApplyTransaction": "button";
   "btnConfirmCancel": "button";
   "btnConfirmExport3d": "button";
   "btnConfirmOk": "button";
   "btnConfirmPanelExport": "button";
+  "btnCtxResync": "button";
   "btnDcViaStudy": "button";
   "btnDrawerInitRepo": "button";
   "btnDriftRecal": "button";
@@ -136,6 +139,7 @@ interface PanelTags {
   "btnParseWarningsDismiss": "button";
   "btnParseWarningsToggle": "button";
   "btnPatchStitch": "button";
+  "btnPerfCoarsePreview": "button";
   "btnPerfConfirm95": "button";
   "btnPerfDeferSolve": "button";
   "btnPerfDialogClose": "button";
@@ -193,6 +197,7 @@ interface PanelTags {
   "btnRunJointSynth": "button";
   "btnSaveConnectDrawer": "button";
   "btnSaveIntent": "button";
+  "btnSaveSettingsDrawer": "button";
   "btnScanRails": "button";
   "btnScanRailsInline": "button";
   "btnSceBudget": "button";
@@ -414,8 +419,8 @@ interface PanelTags {
   "ctxProjectName": "span";
   "ctxRevisionChip": "span";
   "ctxStaleChip": "span";
+  "ctxStaleText": "span";
   "devicePowerBody": "div";
-  "dirtyTag": "span";
   "dropFoot": "div";
   "dropProbeMetrics": "span";
   "dropProbeReadout": "div";
@@ -426,13 +431,16 @@ interface PanelTags {
   "edsComputeHud": "span";
   "edsComputeHudSep": "span";
   "edsComputeHudText": "span";
-  "edsConfirmBackdrop": "div";
+  "edsConfirmBackdrop": "dialog";
   "edsConfirmBody": "p";
   "edsConfirmCheckbox": "input";
   "edsConfirmCheckboxLabel": "span";
   "edsConfirmCheckboxRow": "label";
+  "edsConfirmInput": "input";
+  "edsConfirmInputError": "span";
+  "edsConfirmInputRow": "div";
   "edsConfirmTitle": "h2";
-  "edsConnectBackdrop": "div";
+  "edsConnectBackdrop": "dialog";
   "edsConnectTitle": "h2";
   "edsContextBar": "header";
   "edsCtxCrumbs": "div";
@@ -447,6 +455,10 @@ interface PanelTags {
   "edsPerfMetricsGrid": "div";
   "edsPerfReasonsList": "ul";
   "edsRail": "nav";
+  "edsSettingsBackdrop": "dialog";
+  "edsSettingsGeneralHeading": "h3";
+  "edsSettingsSolverHeading": "h3";
+  "edsSettingsTitle": "h2";
   "edsStatusBar": "footer";
   "edsStatusDotCanvas": "canvas";
   "edsStatusDotField": "div";
@@ -554,7 +566,7 @@ interface PanelTags {
   "fltCustomForm": "form";
   "fltCustomLUnit": "select";
   "fltCustomLVal": "input";
-  "fltCustomModal": "div";
+  "fltCustomModal": "dialog";
   "fltCustomModalTitle": "h3";
   "fltCustomName": "input";
   "fltCustomR1Label": "label";
@@ -853,7 +865,7 @@ interface PanelTags {
   "rulesConfigError": "div";
   "rulesEditorPane": "section";
   "rulesImportFile": "input";
-  "rulesModalBackdrop": "div";
+  "rulesModalBackdrop": "dialog";
   "rulesModalTitle": "span";
   "rulesPhysicalNote": "div";
   "rulesPresetSelect": "select";
@@ -903,7 +915,7 @@ interface PanelTags {
   "silkEdaHint": "div";
   "silkExtHost": "div";
   "silkExtLabel": "div";
-  "silkExtLinkModal": "div";
+  "silkExtLinkModal": "dialog";
   "silkExtLinkTitle": "h3";
   "silkExtUrl": "div";
   "silkHeightError": "div";

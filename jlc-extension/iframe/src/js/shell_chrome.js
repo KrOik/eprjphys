@@ -354,12 +354,6 @@
       cfgBoardPath: $('cfgBoardPath') ? String($('cfgBoardPath').value) : '',
       cfgOwner: $('cfgOwner') ? String($('cfgOwner').value) : '',
       bridgeUrl: $('bridgeUrl') ? String($('bridgeUrl').value) : '',
-      cfgThemeMode: $('cfgThemeMode') ? String($('cfgThemeMode').value) : '',
-      cfgPhysicsPanel: $('cfgPhysicsPanel') ? String($('cfgPhysicsPanel').value) : '',
-      cfgAutoAnalyze: $('cfgAutoAnalyze') ? Boolean($('cfgAutoAnalyze').checked) : false,
-      cfgAutoHotReload: $('cfgAutoHotReload') ? Boolean($('cfgAutoHotReload').checked) : false,
-      cfgBridgeTimeoutSec: $('cfgBridgeTimeoutSec') ? String($('cfgBridgeTimeoutSec').value) : '',
-      cfgPerfModeEnabled: $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : false,
     };
   }
 
@@ -588,7 +582,7 @@
     const wm = (typeof EpWatermark !== 'undefined' && EpWatermark) ? EpWatermark : null;
     const lockMode = (wm && typeof wm.getSettingsLockMode === 'function')
       ? wm.getSettingsLockMode()
-      : 'unlocked';
+      : 'hidden';
     if (lockMode === 'hidden') {
       section.style.display = 'none';
       return;
@@ -634,12 +628,12 @@
   }
 
   function openConnectDrawer() {
-    syncWatermarkSettingsUi();
+    closeSettingsDrawer();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
       EpTelemetry.syncWithBridge();
     }
     if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
-      EpTelemetry.track('ui.drawer_open', { drawer: 'connect_settings' });
+      EpTelemetry.track('ui.drawer_open', { drawer: 'connect_project' });
     }
     const bd = $('edsConnectBackdrop');
     if (!bd) return;
@@ -658,15 +652,9 @@
             connectDrawerInitialValues.cfgOwner = String(code);
           }
         }
-        AppStore.refresh();
+        if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') AppStore.refresh();
       }).catch(() => {});
     }
-    if ($('cfgThemeMode')) $('cfgThemeMode').value = currentThemeMode || 'auto';
-    if ($('cfgPhysicsPanel')) $('cfgPhysicsPanel').value = PhysicsPanel.mode();
-    if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
-    if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
-    if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
-    if ($('cfgPerfModeEnabled')) $('cfgPerfModeEnabled').checked = Boolean(state.perfModeEnabled);
     if ($('cfgWorkspaceModeHint')) {
       const source = !state.boardToken ? '' : state.sample ? '内置示例' :
         state.loadedBoardIdentity?.documentUuid || state.loadedBoardIdentity?.projectUuid ? 'EDA 在线画布' : '本地文件';
@@ -879,20 +867,6 @@
       if (!bridgeRes || !bridgeRes.accepted) return;
       bridgeChanged = Boolean(bridgeRes.changed);
     }
-    const prevPerfMode = Boolean(state.perfModeEnabled);
-    const nextPerfMode = $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : prevPerfMode;
-    if (!prevPerfMode && nextPerfMode) {
-      const okPerf = await openSettingsConfirmModal({
-        title: '开启性能模式警告',
-        message: '开启性能模式会造成高 CPU 与高内存占用，确认开启吗？',
-        confirmLabel: '确认开启',
-        cancelLabel: '取消',
-      });
-      if (!okPerf) {
-        if ($('cfgPerfModeEnabled')) $('cfgPerfModeEnabled').checked = false;
-        return;
-      }
-    }
     const prevRepo = state.vcs.repoRoot;
     const prevBoard = state.vcs.boardPath;
     const prevOwner = state.vcs.owner;
@@ -910,17 +884,102 @@
     }
     if ($('cfgRepoRoot')) state.vcs.repoRoot = nextRepo;
     if ($('cfgBoardPath')) state.vcs.boardPath = nextBoard;
-    if (pathChanged) vcsBoardDiffChanged();
+    if (pathChanged && typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     if ($('cfgOwner')) {
       const nextOwner = $('cfgOwner').value.trim() || state.defaultOwner || 'human:engineer';
       if (nextOwner !== prevOwner) state.ownerCustomized = true;
       state.vcs.owner = nextOwner;
     }
+    const matchesManaged = Boolean(
+      state.vcs.managedRepoRoot &&
+      state.vcs.repoRoot === state.vcs.managedRepoRoot &&
+      (!state.vcs.managedBoardPath || state.vcs.boardPath === state.vcs.managedBoardPath)
+    );
+    if (typeof persistVcsInputs === 'function') {
+      persistVcsInputs({ explicitOverride: pathChanged && !matchesManaged });
+    }
+    closeConnectDrawer();
+    if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
+      AppStore.refresh();
+    }
+    if (bridgeChanged && typeof EngineController !== 'undefined' && EngineController && typeof EngineController.retryNow === 'function') {
+      EngineController.retryNow();
+    }
+    try {
+      if (state.vcs.repoRoot && typeof vcsRefreshAll === 'function') {
+        await vcsRefreshAll({ silent: false });
+      }
+      if (pathChanged && state.connected && typeof handleReadCurrentPcb === 'function' && hasEda()) {
+        await handleReadCurrentPcb({ auto: false, silent: false, forceRefresh: true });
+      }
+    } catch (err) {
+      showErrorBanner(err, '重载目标工程失败，已保留原状态');
+    }
+  }
+
+  function openSettingsDrawer() {
+    closeConnectDrawer();
+    syncWatermarkSettingsUi();
+    if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
+      EpTelemetry.syncWithBridge();
+    }
+    if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+      EpTelemetry.track('ui.drawer_open', { drawer: 'settings' });
+    }
+    const bd = $('edsSettingsBackdrop');
+    if (!bd) return;
     if ($('cfgThemeMode')) {
+      $('cfgThemeMode').value = (typeof currentThemeMode !== 'undefined' && currentThemeMode) ? currentThemeMode : 'auto';
+    }
+    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.mode === 'function') {
+      $('cfgPhysicsPanel').value = PhysicsPanel.mode();
+    }
+    if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
+    if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
+    if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
+    if ($('cfgPerfModeEnabled')) $('cfgPerfModeEnabled').checked = Boolean(state.perfModeEnabled);
+    if (typeof syncBridgeUrlInputDisplay === 'function') {
+      syncBridgeUrlInputDisplay(true);
+    } else if ($('cfgTechSummary') && typeof getValidatedBridgeBase === 'function') {
+      $('cfgTechSummary').textContent = '引擎地址：' + getValidatedBridgeBase();
+    }
+    if (typeof renderBuildTrustUi === 'function') {
+      renderBuildTrustUi();
+    }
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      showNativeDialog(bd);
+      const firstFocus = $('cfgPhysicsPanel') || $('cfgThemeMode');
+      if (firstFocus) firstFocus.focus();
+    }
+  }
+
+  function closeSettingsDrawer() {
+    const bd = $('edsSettingsBackdrop');
+    if (bd) closeNativeDialog(bd);
+  }
+
+  async function saveSettingsDrawer() {
+    const prevPerfMode = Boolean(state.perfModeEnabled);
+    const nextPerfMode = $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : prevPerfMode;
+    if (!prevPerfMode && nextPerfMode) {
+      const okPerf = await openSettingsConfirmModal({
+        title: '开启性能模式警告',
+        message: '开启性能模式会造成高 CPU 与高内存占用，确认开启吗？',
+        confirmLabel: '确认开启',
+        cancelLabel: '取消',
+      });
+      if (!okPerf) {
+        if ($('cfgPerfModeEnabled')) $('cfgPerfModeEnabled').checked = false;
+        return;
+      }
+    }
+    if ($('cfgThemeMode') && typeof applyTheme === 'function') {
       const mode = $('cfgThemeMode').value;
       if (mode === 'auto') {
         applyTheme(detectSystemTheme(), 'auto');
-        refreshHostThemeIfAuto();
+        if (typeof refreshHostThemeIfAuto === 'function') refreshHostThemeIfAuto();
       } else {
         applyTheme(mode, 'manual');
       }
@@ -964,27 +1023,12 @@
         PerformanceGuard.syncStatusPill();
       }
     }
-    const matchesManaged = Boolean(
-      state.vcs.managedRepoRoot &&
-      state.vcs.repoRoot === state.vcs.managedRepoRoot &&
-      (!state.vcs.managedBoardPath || state.vcs.boardPath === state.vcs.managedBoardPath)
-    );
-    persistVcsInputs({ explicitOverride: pathChanged && !matchesManaged });
-    if ($('cfgPhysicsPanel')) PhysicsPanel.setMode($('cfgPhysicsPanel').value);
-    closeConnectDrawer();
-    AppStore.refresh();
-    if (bridgeChanged) {
-      EngineController.retryNow();
+    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.setMode === 'function') {
+      PhysicsPanel.setMode($('cfgPhysicsPanel').value);
     }
-    try {
-      if (state.vcs.repoRoot) {
-        await vcsRefreshAll({ silent: false });
-      }
-      if (pathChanged && state.connected && typeof handleReadCurrentPcb === 'function' && hasEda()) {
-        await handleReadCurrentPcb({ auto: false, silent: false, forceRefresh: true });
-      }
-    } catch (err) {
-      showErrorBanner(err, '重载目标工程失败，已保留原状态');
+    closeSettingsDrawer();
+    if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
+      AppStore.refresh();
     }
   }
 
@@ -1211,6 +1255,12 @@
         if (backdrop && backdrop.classList.contains('open')) {
           ev.preventDefault();
           void requestCloseConnectDrawer();
+          return;
+        }
+        const settingsBd = $('edsSettingsBackdrop');
+        if (settingsBd && settingsBd.classList.contains('open')) {
+          ev.preventDefault();
+          closeSettingsDrawer();
         }
         return;
       }
@@ -1349,7 +1399,7 @@
         });
         if (typeof updateServerCacheInfo === 'function') updateServerCacheInfo(clearResp);
         clearEngineBoardState();
-        closeConnectDrawer();
+        closeSettingsDrawer();
         showBanner('已清理本地缓存，保留版本历史和工作文件。', 'info');
       } catch (err) {
         showErrorBanner(err, '清理本地缓存失败');
@@ -1391,12 +1441,12 @@
     if ($('btnResetBoardPath')) $('btnResetBoardPath').addEventListener('click', () => restoreDefaultPaths('board'));
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
-    if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openConnectDrawer);
+    if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('edsConnectBackdrop')) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
-        EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'btnOpenSettings', closeConnectDrawer, { visibility: 'class' });
+        EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'ctxProjectBtn', () => { void requestCloseConnectDrawer(); }, { visibility: 'class' });
       }
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConnectBackdrop')) void requestCloseConnectDrawer();
@@ -1408,6 +1458,23 @@
     }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
+    }
+    if ($('btnCloseSettingsDrawer')) $('btnCloseSettingsDrawer').addEventListener('click', closeSettingsDrawer);
+    if ($('btnCancelSettingsDrawer')) $('btnCancelSettingsDrawer').addEventListener('click', closeSettingsDrawer);
+    if ($('edsSettingsBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgPhysicsPanel', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
+      }
+      $('edsSettingsBackdrop').addEventListener('click', (ev) => {
+        if (ev.target === $('edsSettingsBackdrop')) closeSettingsDrawer();
+      });
+      $('edsSettingsBackdrop').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeSettingsDrawer();
+      });
+    }
+    if ($('btnSaveSettingsDrawer')) {
+      $('btnSaveSettingsDrawer').addEventListener('click', saveSettingsDrawer);
     }
     if ($('btnRestoreAutoWorkspace')) {
       $('btnRestoreAutoWorkspace').addEventListener('click', async () => {

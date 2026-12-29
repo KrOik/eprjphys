@@ -765,6 +765,13 @@
           $('edsConnectBackdrop').classList.remove('open');
         }
       }
+      if (isBackdropOpen('edsSettingsBackdrop')) {
+        if (typeof closeSettingsDrawer === 'function') {
+          closeSettingsDrawer();
+        } else {
+          $('edsSettingsBackdrop').classList.remove('open');
+        }
+      }
       if (isBackdropOpen('rulesModalBackdrop')) {
         if (typeof closeDesignRulesModal === 'function') {
           closeDesignRulesModal();
@@ -2304,7 +2311,7 @@
           });
         }
       }
-      for (const triggerId of ['btnOpenSettings', 'ctxProjectBtn', 'btnRailRules']) {
+      for (const triggerId of ['btnOpenSettings', 'ctxProjectBtn', 'btnRailRules', 'perfModeStatusPill']) {
         const triggerEl = $(triggerId);
         if (triggerEl) triggerEl.addEventListener('click', closeDrawerIfOpen, true);
       }
@@ -2318,7 +2325,7 @@
             }
           }
         });
-        for (const backdropId of ['edsConnectBackdrop', 'rulesModalBackdrop']) {
+        for (const backdropId of ['edsConnectBackdrop', 'edsSettingsBackdrop', 'rulesModalBackdrop']) {
           const bd = $(backdropId);
           if (bd) backdropObserver.observe(bd, { attributes: true, attributeFilter: ['class'] });
         }

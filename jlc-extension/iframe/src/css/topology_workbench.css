@@ -237,7 +237,7 @@
 .topo-empty-state > .eds-empty {
   pointer-events: auto;
   max-width: min(480px, 100%);
-  padding: var(--sp-5) var(--sp-4);
+  padding: var(--sp-6) var(--sp-4);
   border: 1px solid var(--border-seam);
   border-radius: var(--radius);
   background: var(--bg-dialog);

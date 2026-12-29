@@ -271,6 +271,9 @@ const SURFACES = [
   ['connect', "document.getElementById('edsConnectBackdrop').showModal()",
     "document.getElementById('edsConnectBackdrop').close()",
     '#edsConnectBackdrop .eds-drawer'],
+  ['settings', "document.getElementById('edsSettingsBackdrop').showModal()",
+    "document.getElementById('edsSettingsBackdrop').close()",
+    '#edsSettingsBackdrop .eds-drawer'],
   ['rules', "document.getElementById('btnRailRules').click()",
     "document.getElementById('btnRulesCloseX').click()", '.jlc-rules-dialog'],
   ['filter-preset', "document.getElementById('btnRailFilter').click();"
@@ -425,6 +428,7 @@ def test_copper_tree_only_previews_presets() -> None:
         assert preset.input_value() == "high_current_2oz"
         assert width.input_value() == "5.000"
         page.click("#btnRulesCancel")
+        page.click("#btnConfirmOk")
         page.evaluate("document.getElementById('btnRailRules').click()")
         assert width.input_value() == "4.200"
         page.click('[data-ruletab="signal"]')
@@ -502,6 +506,7 @@ def test_unified_native_dialogs_rules_footer_engine_css_and_stale_control() -> N
     # All migrated modals use native <dialog> and no inline overrides on edsConfirmBackdrop
     shell_html = (src_html / "shell_body.html").read_text(encoding="utf-8")
     assert '<dialog class="eds-dialog eds-drawer-dialog" id="edsConnectBackdrop"' in shell_html
+    assert '<dialog class="eds-dialog eds-drawer-dialog" id="edsSettingsBackdrop"' in shell_html
     assert '<dialog class="eds-dialog eds-confirm-dialog" id="edsConfirmBackdrop"' in shell_html
     assert 'id="edsConfirmBackdrop" role="alertdialog"' in shell_html
     confirm_tag = re.search(r'<dialog[^>]*id="edsConfirmBackdrop"[^>]*>', shell_html)
