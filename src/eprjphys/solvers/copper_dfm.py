@@ -526,7 +526,7 @@ class _Copper:
     def label(self) -> str:
         if self.kind == "pad":
             return f"pad {self.refdes}.{self.pin}"
-        if self.kind in {"pour", "pour_edge_only"}:
+        if self.kind == "pour":
             return "copper polygon"
         return self.kind
 
@@ -765,8 +765,6 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     if pair in seen:
                         continue
                     seen.add(pair)
-                if "pour_edge_only" in (a.kind, b.kind):
-                    continue
                 if not a.has_net and not b.has_net:
                     continue
                 if a.has_net and a.net == b.net:
@@ -959,7 +957,7 @@ def _check_d004(
 
     items_by_net: dict[str, list[_Copper]] = defaultdict(list)
     for item in checked(copper):
-        if item.kind not in {"pour", "pour_edge_only"} and _routable(item.net):
+        if item.kind != "pour" and _routable(item.net):
             items_by_net[item.net].append(item)
     fills_by_net: dict[str, list[tuple[BaseGeometry, frozenset[str]]]] = defaultdict(list)
     for poly in checked(board.polygons):
@@ -1588,15 +1586,9 @@ def run_copper_dfm(
         if geom is not None:
             canon = canonical_layer(poly.layer)
             layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
-            is_unrepoured_gnd_box = (
-                not poly.holes_mm
-                and poly.net in cfg.pour_nets
-                and len(poly.exterior_mm) in (4, 5)
-                and not any(pr.net == poly.net for pr in board.pours)
-            )
             copper.append(
                 _Copper(
-                    "pour_edge_only" if is_unrepoured_gnd_box else "pour",
+                    "pour",
                     poly.net,
                     "",
                     "",

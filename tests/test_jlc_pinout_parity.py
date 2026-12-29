@@ -7,7 +7,11 @@ import zipfile
 
 import pytest
 
-from eprjphys.adapters.jlc_schematic import classify_pcb_net_mismatches, extract_project_pinout
+from eprjphys.adapters.jlc_schematic import (
+    _compute_pcb_parity,
+    classify_pcb_net_mismatches,
+    extract_project_pinout,
+)
 from eprjphys.core.pinout import PinRecord
 
 
@@ -103,3 +107,101 @@ def test_cli_mcp_single_pcb_filters_same_named_sheet_without_loading_board_early
     assert parity["review_pin_count"] == parity["net_mismatch_count"] == 1
     assert parity["auto_rename_pin_count"] == parity["auto_rename_net_count"] == 0
     assert len(loads) == 1
+
+
+def test_single_sided_open_pin_schematic_net_pcb_unconnected_is_flagged():
+    sch_pins = [PinRecord("U1", "1", net="VCC_3V3")]
+    pcb_pins = [PinRecord("U1", "1", net="")]
+
+    result = classify_pcb_net_mismatches(sch_pins, pcb_pins)
+    expected = [{"designator": "U1", "pin": "1", "schematic_net": "VCC_3V3", "pcb_net": ""}]
+    assert result["net_mismatch_count"] == 1
+    assert result["net_mismatches"] == expected
+    assert result["review_pin_count"] == 1
+    assert result["review_pins"] == expected
+    assert result["auto_rename_pin_count"] == 0
+    assert result["auto_rename_net_count"] == 0
+    assert result["alias_pin_count"] == 0
+    assert result["alias_net_count"] == 0
+
+
+def test_single_sided_shorted_nc_pin_schematic_empty_pcb_gnd_is_flagged():
+    sch_pins = [PinRecord("U1", "2", net="", no_connect=True)]
+    pcb_pins = [PinRecord("U1", "2", net="GND")]
+
+    result = classify_pcb_net_mismatches(sch_pins, pcb_pins)
+    expected = [{"designator": "U1", "pin": "2", "schematic_net": "", "pcb_net": "GND"}]
+    assert result["net_mismatch_count"] == 1
+    assert result["net_mismatches"] == expected
+    assert result["review_pin_count"] == 1
+    assert result["review_pins"] == expected
+    assert result["auto_rename_pin_count"] == 0
+    assert result["auto_rename_net_count"] == 0
+    assert result["alias_pin_count"] == 0
+    assert result["alias_net_count"] == 0
+
+
+def test_both_sides_unconnected_is_not_reported_as_mismatch():
+    sch_pins = [PinRecord("U1", "3", net="", no_connect=True), PinRecord("U1", "4", net="")]
+    pcb_pins = [PinRecord("U1", "3", net=""), PinRecord("U1", "4", net="")]
+
+    result = classify_pcb_net_mismatches(sch_pins, pcb_pins)
+    assert result["net_mismatch_count"] == 0
+    assert result["net_mismatches"] == []
+    assert result["review_pin_count"] == 0
+    assert result["review_pins"] == []
+    assert result["auto_rename_pin_count"] == 0
+    assert result["alias_pin_count"] == 0
+
+
+def test_conflict_on_one_side_with_empty_other_side_preserves_join_format():
+    sch_pins = [PinRecord("U1", "1", net="NET_A"), PinRecord("U1", "1", net="NET_B")]
+    pcb_pins = [PinRecord("U1", "1", net="")]
+
+    result = classify_pcb_net_mismatches(sch_pins, pcb_pins)
+    expected = [
+        {"designator": "U1", "pin": "1", "schematic_net": "NET_A / NET_B", "pcb_net": ""}
+    ]
+    assert result["net_mismatch_count"] == 1
+    assert result["review_pin_count"] == 1
+    assert result["net_mismatches"] == expected
+    assert result["review_pins"] == expected
+
+
+def test_compute_pcb_parity_aggregates_unconnected_pin_mismatches():
+    sch_pins = [
+        PinRecord("U1", "1", net="VCC_3V3"),
+        PinRecord("U1", "2", net="", no_connect=True),
+        PinRecord("U1", "3", net="", no_connect=True),
+        PinRecord("U1", "4", net="GND"),
+        PinRecord("R99", "1", net="SIG"),
+    ]
+    pcb_pins = [
+        PinRecord("U1", "1", net=""),
+        PinRecord("U1", "2", net="GND"),
+        PinRecord("U1", "3", net=""),
+        PinRecord("U1", "4", net="GND"),
+        PinRecord("C99", "1", net="GND"),
+    ]
+
+    parity = _compute_pcb_parity(
+        sch_pins,
+        pcb_pins,
+        net_aliases={"": "VCC_3V3"},
+        pcb_aliases={"": "GND"},
+    )
+    expected = [
+        {"designator": "U1", "pin": "1", "schematic_net": "VCC_3V3", "pcb_net": ""},
+        {"designator": "U1", "pin": "2", "schematic_net": "", "pcb_net": "GND"},
+    ]
+    assert parity["pcb_checked"] is True
+    assert parity["schematic_only_components"] == ["R99"]
+    assert parity["pcb_only_components"] == ["C99"]
+    assert parity["net_mismatch_count"] == 2
+    assert parity["net_mismatches"] == expected
+    assert parity["review_pin_count"] == 2
+    assert parity["review_pins"] == expected
+    assert parity["auto_rename_pin_count"] == 0
+    assert parity["auto_rename_net_count"] == 0
+    assert parity["alias_pin_count"] == 0
+    assert parity["alias_net_count"] == 0

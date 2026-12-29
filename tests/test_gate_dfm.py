@@ -353,6 +353,64 @@ def test_d001_ignores_different_layers() -> None:
     assert "D001" in _codes(run_copper_dfm(board, placed_only=True))
 
 
+def test_d001_rectangular_gnd_polygon_vertex_invariance_and_d004_consistency() -> None:
+    x0, y0, x1, y1 = _m(100), _m(100), _m(900), _m(900)
+    variants = (
+        ((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
+        ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+        ((x0, y0), ((x0 + x1) / 2.0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+    )
+    scores: list[float] = []
+    d001_counts: list[int] = []
+    for exterior in variants:
+        board = _board(pour=False)
+        board.pads = [
+            _pad("1", 250, 250, 40, 40, net="GND", ref="U1"),
+            _pad("1", 750, 250, 40, 40, net="GND", ref="U2"),
+            _pad("1", 300, 600, 40, 40, net="VCC", ref="R1"),
+            _pad("1", 700, 600, 40, 40, net="VCC", ref="R2"),
+        ]
+        board.traces = [_track(300, 600, 700, 600, net="VCC", width=10)]
+        board.polygons = [CopperPolygon("GND", "Top Layer", exterior)]
+
+        rep = run_copper_dfm(board)
+        d001 = _for(rep, "D001")
+        assert rep["ok"] is False
+        assert rep["verdict"] == "fail"
+        assert "D004" not in _codes(rep)
+        assert rep["summary"]["pour_joined_pads"] == 2
+        assert len(d001) == 3
+        for finding in d001:
+            assert finding["severity"] == "error"
+            assert finding["nets"] == ["GND", "VCC"]
+            assert finding["metrics"]["gap_mm"] == pytest.approx(0.0, abs=1e-9)
+            assert "0.0000 mm" in finding["message"]
+        scores.append(rep["summary"]["score"])
+        d001_counts.append(len(d001))
+
+    assert d001_counts == [3, 3, 3]
+    assert len(set(scores)) == 1
+
+
+def test_d001_rectangular_gnd_polygon_respects_safe_clearance() -> None:
+    board = _board(pour=False)
+    board.pads = [
+        _pad("1", 250, 250, 40, 40, net="GND", ref="U1"),
+        _pad("1", 750, 250, 40, 40, net="GND", ref="U2"),
+        _pad("1", 300, 600, 40, 40, net="VCC", ref="R1"),
+        _pad("1", 700, 600, 40, 40, net="VCC", ref="R2"),
+    ]
+    board.traces = [_track(300, 600, 700, 600, net="VCC", width=10)]
+    board.polygons = [CopperPolygon("GND", "Top Layer", _rect(_m(100), _m(100), _m(900), _m(400)))]
+
+    rep = run_copper_dfm(board)
+    assert rep["ok"] is True
+    assert "D001" not in _codes(rep)
+    assert "D004" not in _codes(rep)
+    assert rep["summary"]["pour_joined_pads"] == 2
+    assert rep["summary"]["score"] == 100
+
+
 def test_d002_board_and_per_net_floor() -> None:
     board = _board()
     board.traces = [
