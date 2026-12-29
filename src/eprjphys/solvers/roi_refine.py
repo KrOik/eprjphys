@@ -18,16 +18,18 @@ from eprjphys.solvers.dc_ir_25d import (
     DcIr25DResult,
     LayerCopperSpec,
     TerminalSpec,
-    _extract_polygonal,
-    _rasterize_geometry,
-    _rasterize_part_boxes,
-    _rasterize_trace_supercover,
-    _terminal_to_mask,
-    _to_polygon_geom,
-    _trace_to_polygon,
     build_board_layer_specs,
     resolve_board_terminals,
     solve_dc_ir_25d,
+)
+from eprjphys.solvers.mesh_geometry import (
+    extract_polygonal,
+    rasterize_geometry,
+    rasterize_part_boxes,
+    rasterize_trace_supercover,
+    terminal_to_mask,
+    to_polygon_geom,
+    trace_to_polygon,
 )
 
 
@@ -315,21 +317,21 @@ def refine_dc_ir_hotspot_roi(
     # `solve_dc_ir_25d` directly so terminal placement and the solve share an identical grid.
     copper = np.zeros((len(layer_specs), ny, nx), dtype=bool)
     for l_i, spec in enumerate(layer_specs):
-        parts = [g for g in (_to_polygon_geom(p) for p in spec.polygons) if not g.is_empty]
-        parts += [g for g in (_trace_to_polygon(t) for t in spec.traces) if not g.is_empty]
+        parts = [g for g in (to_polygon_geom(p) for p in spec.polygons) if not g.is_empty]
+        parts += [g for g in (trace_to_polygon(t) for t in spec.traces) if not g.is_empty]
         if parts:
-            merged = _extract_polygonal(unary_union(parts))
+            merged = extract_polygonal(unary_union(parts))
             if not merged.is_empty:
-                copper[l_i] = _rasterize_geometry(merged, xs, ys, fine_dx_mm, fine_dx_mm)
+                copper[l_i] = rasterize_geometry(merged, xs, ys, fine_dx_mm, fine_dx_mm)
         for p in spec.polygons:
-            g = _to_polygon_geom(p)
+            g = to_polygon_geom(p)
             if g.is_empty:
                 continue
             b = g.bounds
             if (b[2] - b[0]) < 2.0 * fine_dx_mm or (b[3] - b[1]) < 2.0 * fine_dx_mm:
-                _rasterize_part_boxes(g, copper[l_i], xs, ys, fine_dx_mm, fine_dx_mm)
+                rasterize_part_boxes(g, copper[l_i], xs, ys, fine_dx_mm, fine_dx_mm)
         for t in spec.traces:
-            _rasterize_trace_supercover(t, copper[l_i], xs, ys, fine_dx_mm, fine_dx_mm)
+            rasterize_trace_supercover(t, copper[l_i], xs, ys, fine_dx_mm, fine_dx_mm)
     if not np.any(copper):
         raise ValueError(f"No copper on net {net!r} inside the ROI window.")
 
@@ -357,7 +359,7 @@ def refine_dc_ir_hotspot_roi(
             if term.layer not in layer_names or not window.contains(Point(*term.region[:2])):
                 continue
             l_i = layer_names.index(term.layer)
-            m = _terminal_to_mask(term.region, xs, ys, fine_dx_mm, fine_dx_mm) & copper[l_i]
+            m = terminal_to_mask(term.region, xs, ys, fine_dx_mm, fine_dx_mm) & copper[l_i]
             if term.current_a is not None:
                 m &= ~src_mask[l_i]
             if np.any(m):

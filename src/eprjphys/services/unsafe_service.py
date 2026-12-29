@@ -8,8 +8,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.middleware import McpToolError
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
 from eprjphys.solvers.plugin_contract import (
     PluginError,
     get_default_solver_registry,

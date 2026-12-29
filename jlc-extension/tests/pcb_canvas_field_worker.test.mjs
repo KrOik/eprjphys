@@ -121,14 +121,14 @@ function createCanvasEnv({ blocked = false, startupError = false, deferMessages 
             }
           };
           if (cloned.ready || !deferMessages) {
-            queueMicrotask(deliver);
+            globalThis.queueMicrotask(deliver);
           } else {
             pendingReplies.push({ requestId: cloned.requestId, deliver });
           }
         },
       };
       if (startupError) {
-        queueMicrotask(() => {
+        globalThis.queueMicrotask(() => {
           if (typeof this.onerror === 'function') {
             this.onerror({ preventDefault() {} });
           }

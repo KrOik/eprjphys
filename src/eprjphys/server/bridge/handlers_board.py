@@ -61,7 +61,6 @@ from eprjphys.report.summary import translate_bridge_error
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
 from eprjphys.server.progressive_jobs import (
-    HAS_PROGRESSIVE_CORE,
     job_stages,
     progressive_tracker_scope,
 )
@@ -72,6 +71,7 @@ from eprjphys.solvers.gnd_return import (
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import validate_worker_timeout_ms
+from eprjphys.vcs.lifecycle import workspace_lock_for
 
 from .analysis import (
     _analysis_cache_record,
@@ -111,7 +111,6 @@ from .inspect import _inspect_board_bytes, _resolve_cached_rail_inputs
 from .studies import _study_board
 from .worker_analysis import _analyze_cached_board_via_worker
 from .workspace import (
-    _MANAGED_WORKSPACE_LOCK,
     _export_demo_board_copy,
     _has_managed_history,
     _managed_dirs,
@@ -259,7 +258,11 @@ class _BoardHandlersMixin:
                 raw_bytes,
                 filename,
                 force_refresh=force_refresh,
-                defer_baseline=bool(routing_data and routing_data.get("defer_baseline")),
+                defer_baseline=(
+                    True
+                    if not routing_data or routing_data.get("defer_baseline") is None
+                    else bool(routing_data.get("defer_baseline"))
+                ),
                 return_path_cache=self.server.return_path_cache,
                 impedance_cache=self.server.impedance_cache,
                 layout_audit_cache=self.server.layout_audit_cache,
@@ -284,13 +287,11 @@ class _BoardHandlersMixin:
             raise BoardTokenNotFoundError(
                 f"Unknown or expired board_token: {board_token}. Call /api/v1/inspect first."
             )
-        scene = entry.pcb_scene()
-        payload: dict[str, Any] = {
-            "ok": True,
-            "board_token": entry.board_token,
-            "scene": scene,
-        }
-        self._send_json(HTTPStatus.OK, payload)
+        body, gzip_encoded = entry.pcb_scene_bytes(
+            enveloped=self._wants_envelope_response(),
+            gzip_encoded=self._accepts_gzip(),
+        )
+        self._send_json_bytes(HTTPStatus.OK, body, gzip_encoded=gzip_encoded)
         return {"ok": True, "board_token_prefix": entry.board_token[:12]}
 
     def _handle_topology_extract(self, body: bytes) -> tuple[dict[str, int], bool]:
@@ -1124,11 +1125,13 @@ class _BoardHandlersMixin:
         cleared_workspaces = 0
         preserved_workspaces = 0
         if data.get("clear_workspaces") is True:
-            with _MANAGED_WORKSPACE_LOCK:
-                for path, owner in _managed_dirs():
-                    if owner == vault_key_fingerprint() and (
-                        not tok_clean or (entry and str(path) == entry.managed_workspace_root)
-                    ):
+            for path, owner in _managed_dirs():
+                if owner == vault_key_fingerprint() and (
+                    not tok_clean or (entry and str(path) == entry.managed_workspace_root)
+                ):
+                    with workspace_lock_for(path):
+                        if not path.is_dir():
+                            continue
                         if _has_managed_history(path):
                             preserved_workspaces += 1
                             continue
@@ -1918,9 +1921,6 @@ class _BoardHandlersMixin:
                     grid = entry.get_discretization(cfg.dx_mm, cfg.max_ac_cells)
                     if job is not None:
                         job.check()
-                    if job is not None and not HAS_PROGRESSIVE_CORE:
-                        job.tracker.finish_stage("mesh_ports")
-                        job.start("freq_batch", f"正在求解地回流频响（{cfg.n_points} 个频点）")
                     cached_rp = None
                     rp_cache = getattr(self.server, "return_path_cache", None)
                     if not force_refresh and rp_cache is not None and entry.geometry_hash:
@@ -1951,8 +1951,6 @@ class _BoardHandlersMixin:
                     )
                 payload = _response(result)
                 if job is not None:
-                    if not HAS_PROGRESSIVE_CORE:
-                        job.tracker.finish_stage("freq_batch")
                     job.start("gnd_scan_full")
                     job.publish("gnd_scan_full", payload, immutable=True)
                     return {}
