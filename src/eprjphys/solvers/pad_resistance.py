@@ -10,15 +10,18 @@ from functools import partial
 
 from eprjphys.core.ir import BoardGeometry, Pad
 from eprjphys.core.net_classification import require_assigned_net
+from eprjphys.core.pcb_geometry import pad_copper_polygon
 
 from .dc_ir_25d import CachedDCIRModel, TerminalSpec
 from .dc_types import ContactCalibration
 from .mesh_25d import (
     CopperMesh,
     GridLimitError,
-    _BoardGeometryIndex,
-    _pad_copper_layer,
     build_board_layer_specs,
+)
+from .mesh_geometry import (
+    BoardGeometryIndex,
+    pad_copper_layer,
 )
 from .pad_probes import (
     DEFAULT_GRID_CELLS,
@@ -30,7 +33,6 @@ from .pad_probes import (
     label,
     number,
 )
-from .padcheck_2d import pad_copper_polygon
 
 # Suppress round-off in reported differences between independent solves, at the
 # residual scale used by the iterative solver. This is not a mesh error bound.
@@ -134,7 +136,7 @@ def _mesh_for_pitch(specs, pitch, limit, origin):
 
 def _solve(case: _Circuit, layers: list[str], temp: float, mesh: CopperMesh | dict) -> dict:
     def port(p, **kwargs):
-        layer = _pad_copper_layer(p, layers)
+        layer = pad_copper_layer(p, layers)
         return TerminalSpec(label(p), layer, pad_copper_polygon(p), **kwargs)
 
     sources = [port(p, voltage_v=0.0) for p in case.sources]
@@ -265,7 +267,7 @@ def pad_resistance(
                 # Cached ports need neither the board geometry index nor the grid.
                 if specs is None:
                     if geometry is None:
-                        geometry = _BoardGeometryIndex(model)
+                        geometry = BoardGeometryIndex(model)
                     try:
                         specs = build_board_layer_specs(model, case.net, _index=geometry)
                     except ValueError as exc:

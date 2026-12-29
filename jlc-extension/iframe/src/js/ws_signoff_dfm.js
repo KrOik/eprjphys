@@ -216,18 +216,32 @@
       return bbox ? [0.5 * (bbox[0] + bbox[2]), 0.5 * (bbox[1] + bbox[3])] : null;
     }
 
-    function normalizeGateFinding(row, kind, absIndex, deps) {
+    function formatObjectTokenZh(tok, refs) {
+      const s = String(tok || '').trim();
+      if (!s) return '';
+      if (/^V\d+$|^VIA#/i.test(s)) return '过孔 ' + s;
+      if (/^T\d+$|^TRK#/i.test(s)) return '走线 ' + s;
+      if (/^P\d+$/i.test(s)) return '铜皮 ' + s;
+      if (s.includes('.')) return '焊盘 ' + s;
+      if (Array.isArray(refs) && refs.includes(s)) return '器件 ' + s;
+      return s;
+    }
+
+    function normalizeGateFinding(row, kind, absIndex, deps, ruleCatalog) {
       const d = resolveDeps(deps);
       const numFn = d.edsNum;
       const r = row && typeof row === 'object' ? row : {};
       const m = r.metrics && typeof r.metrics === 'object' ? r.metrics : {};
       const code = String(r.code || r.rule_id || '').trim().toUpperCase();
+      const catEntry = (ruleCatalog && typeof ruleCatalog === 'object' && code && ruleCatalog[code] && typeof ruleCatalog[code] === 'object')
+        ? ruleCatalog[code]
+        : null;
       const spec = DFM_GATE_SPECS_ZH[code] || PADCHECK_GATE_SPECS_ZH[code] || null;
       const ruleSpec = code && d.AppStore && typeof d.AppStore.getRuleSpec === 'function'
         ? d.AppStore.getRuleSpec(code)
         : null;
       const ruleTitleZh = String(
-        m.rule_name_zh || r.rule_name || (spec && spec.name) || (ruleSpec && ruleSpec.name) || ''
+        m.rule_name_zh || (catEntry && catEntry.rule_name_zh) || r.rule_name || (spec && spec.name) || (ruleSpec && ruleSpec.name) || ''
       ).trim();
       const ruleDisplay = ruleTitleZh && ruleTitleZh !== code
         ? (code ? (code + ' · ' + ruleTitleZh) : ruleTitleZh)
@@ -265,10 +279,19 @@
 
       let subjectZh = String(m.subject_zh || r.subject_zh || '').trim();
       if (!subjectZh) {
-        if (objectId && /^V\d+$|^VIA#/i.test(objectId)) {
+        if (objectId && objectId.includes('↔')) {
+          const parts = objectId.split(/\s*↔\s*/).filter(Boolean).map((tok) => formatObjectTokenZh(tok, refs));
+          if (parts.length > 0) {
+            subjectZh = parts.join(' ↔ ') + (nets.length > 0 ? ('（网络 ' + nets.join(' / ') + '）') : '');
+          }
+        } else if (objectId && /^V\d+$|^VIA#/i.test(objectId)) {
           subjectZh = '过孔 ' + objectId + (nets[0] ? ('（网络 ' + nets[0] + '）') : '');
         } else if (objectId && /^T\d+$|^TRK#/i.test(objectId)) {
           subjectZh = '走线 ' + objectId + (nets[0] ? ('（网络 ' + nets[0] + '）') : '');
+        } else if (objectId && /^P\d+$/i.test(objectId)) {
+          subjectZh = '铜皮 ' + objectId + (nets[0] ? ('（网络 ' + nets[0] + '）') : '');
+        } else if (objectId && /^T\d+∠T\d+$/i.test(objectId)) {
+          subjectZh = '走线拐点 ' + objectId + (nets[0] ? ('（网络 ' + nets[0] + '）') : '');
         } else if (objectId && objectId.includes('.')) {
           subjectZh = '焊盘 ' + objectId + (nets[0] ? ('（网络 ' + nets[0] + '）') : '');
         } else if (refs.length > 0) {
@@ -339,9 +362,9 @@
       const noLocateReasonZh = String(
         m.no_locate_reason_zh || (spec && spec.noLocateReason) || (isBoardGlobal ? '全板级检查项，无单一局部违规坐标' : '当前条目未携带物理坐标')
       ).trim();
-      const rawWhyZh = String(m.why_zh || r.why || (spec && spec.why) || (ruleSpec && ruleSpec.why) || '').trim();
+      const rawWhyZh = String(m.why_zh || (catEntry && catEntry.why_zh) || r.why || (spec && spec.why) || (ruleSpec && ruleSpec.why) || '').trim();
       const whyZh = typeof d.stripStandardCitations === 'function' ? d.stripStandardCitations(rawWhyZh) : rawWhyZh;
-      const fixZh = String(m.fix_zh || r.fix_hint || (spec && spec.fix) || (ruleSpec && ruleSpec.fix_hint) || (/[\u4e00-\u9fff]/.test(String(r.fix || '')) ? r.fix : '') || '').trim();
+      const fixZh = String(m.fix_zh || (catEntry && catEntry.fix_zh) || r.fix_hint || (spec && spec.fix) || (ruleSpec && ruleSpec.fix_hint) || (/[\u4e00-\u9fff]/.test(String(r.fix || '')) ? r.fix : '') || '').trim();
       const sev = String(r.severity || 'warning').toLowerCase();
       const fid = 'gate_' + kind + '_' + absIndex + '_' + (code || 'item');
 
@@ -371,7 +394,7 @@
         unit: unit || undefined,
         measured_text: measuredText || undefined,
         why: whyZh || undefined,
-        fix_hint: fixZh || r.fix || undefined,
+        fix_hint: fixZh || r.fix || (catEntry && catEntry.fix) || undefined,
         stage: 'S4:constraints',
         blocks_signoff: sev === 'error',
         location_scope: isBoardGlobal ? 'board_global' : 'point',
@@ -604,7 +627,8 @@
       }
 
       const names = { error: '错误', warning: '警告', warn: '警告', info: '提示' };
-      const normalizedRows = rows.map((row, i) => normalizeGateFinding(row, run.kind, start + i, d));
+      const ruleCatalog = r.rule_catalog && typeof r.rule_catalog === 'object' ? r.rule_catalog : null;
+      const normalizedRows = rows.map((row, i) => normalizeGateFinding(row, run.kind, start + i, d, ruleCatalog));
       run.normalizedRows = normalizedRows;
 
       if (normalizedRows.length === 0) {

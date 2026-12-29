@@ -14,9 +14,11 @@ import pytest
 from eprjphys.core.ota_registry import get_active_ota_snapshot, reset_ota_pack
 from eprjphys.server.bridge.common import (
     ALLOWED_ORIGINS_ENV,
+    BRIDGE_TOKEN_HEADER,
     has_non_simple_bridge_headers,
     is_opaque_null_origin,
     is_origin_allowed,
+    preflight_requests_header,
 )
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.ota_catalogs import (
@@ -112,6 +114,23 @@ def test_origin_policy_helpers_and_pseudo_schemes(monkeypatch: pytest.MonkeyPatc
         has_non_simple_bridge_headers({"Content-Type": "application/json; charset=utf-8"}) is True
     )
     assert has_non_simple_bridge_headers({"X-EprjPhys-Client-Id": "eprjphys-ext-1234"}) is True
+
+    # Preflight header detection for X-EprjPhys-Bridge-Token.
+    assert preflight_requests_header({}, BRIDGE_TOKEN_HEADER) is False
+    assert (
+        preflight_requests_header(
+            {"Access-Control-Request-Headers": "content-type, x-eprjphys-client-id"},
+            BRIDGE_TOKEN_HEADER,
+        )
+        is False
+    )
+    assert (
+        preflight_requests_header(
+            {"Access-Control-Request-Headers": "content-type, X-EprjPhys-Bridge-Token"},
+            BRIDGE_TOKEN_HEADER,
+        )
+        is True
+    )
 
 
 def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
@@ -212,12 +231,124 @@ def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
                 assert resp_json is not None and resp_json["error_code"] == "ORIGIN_FORBIDDEN"
                 assert "access-control-allow-origin" not in resp_hdrs
 
-        # 4. Legitimate JLC EDA extension iframe requests (Origin: null with preflight +
-        #    application/json / X-EprjPhys-Client-Id) continue working without regression.
+        # 4. Obtain per-daemon session token via non-browser loopback GET /status (no Origin).
+        st_status, _, status_json = _raw_http(host, port, "GET", "/status")
+        assert st_status == 200 and status_json is not None
+        bridge_token = status_json.get("bridge_session_token")
+        assert isinstance(bridge_token, str) and len(bridge_token) >= 32
+        assert bridge_token == server.bridge_session_token
+
+        # Token must NOT be exposed when any Origin header is present,
+        # nor in /health or /api/v1/diagnostics.
+        for origin_hdr in ("https://pro.lceda.cn", "http://127.0.0.1:5173"):
+            st_o, _, o_json = _raw_http(
+                host, port, "GET", "/status", headers={"Origin": origin_hdr}
+            )
+            assert st_o == 200 and o_json is not None
+            assert "bridge_session_token" not in o_json
+
+        st_hlth_nb, _, hlth_nb_json = _raw_http(host, port, "GET", "/health")
+        assert st_hlth_nb == 200 and hlth_nb_json is not None
+        assert "bridge_session_token" not in hlth_nb_json
+
+        st_diag_nb, _, diag_nb_json = _raw_http(host, port, "GET", "/api/v1/diagnostics")
+        assert st_diag_nb == 200 and diag_nb_json is not None
+        assert "bridge_session_token" not in diag_nb_json
+        assert bridge_token not in json.dumps(diag_nb_json)
+
+        # 5. Unauthenticated Origin: null requests & preflights on regular routes are rejected
+        #    with 403 ORIGIN_FORBIDDEN and never emit ACAO: null or Private-Network headers.
+        for method, route, payload, extra_hdrs in (
+            (
+                "OPTIONS",
+                "/api/v1/ci/manifest/read",
+                None,
+                {
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                    "Access-Control-Request-Private-Network": "true",
+                },
+            ),
+            (
+                "POST",
+                "/api/v1/ci/manifest/read",
+                json.dumps({"project_name": "cors-null-origin-marker"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            ),
+            (
+                "POST",
+                "/api/v1/ci/manifest/save",
+                json.dumps({"project_name": "cors-null-origin-marker"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+            ),
+            (
+                "POST",
+                "/api/v1/vcs/status",
+                b"{}",
+                {"Content-Type": "application/json"},
+            ),
+            ("GET", "/api/v1/diagnostics", None, {}),
+            ("GET", "/api/v1/sessions", None, {}),
+            ("DELETE", "/api/v1/sessions/active", None, {}),
+            ("GET", "/health", None, {}),
+            ("GET", "/status", None, {}),
+            (
+                "GET",
+                "/api/v1/diagnostics",
+                None,
+                {BRIDGE_TOKEN_HEADER: "wrong-token"},
+            ),
+        ):
+            st_u, hdrs_u, json_u = _raw_http(
+                host,
+                port,
+                method,
+                route,
+                body=payload,
+                headers={"Origin": "null", **extra_hdrs},
+            )
+            assert st_u == 403, (method, route, json_u)
+            assert json_u is not None and json_u["error_code"] == "ORIGIN_FORBIDDEN"
+            assert "access-control-allow-origin" not in hdrs_u
+            assert "access-control-allow-private-network" not in hdrs_u
+
+        # 6. Privileged routes and MCP paths remain closed to Origin: null EVEN with a valid token.
+        for method, route, payload in (
+            ("OPTIONS", "/api/v1/ota/apply", None),
+            ("POST", "/api/v1/ota/apply", signed_body),
+            ("GET", "/api/v1/ota/status", None),
+            ("GET", "/api/v1/telemetry/summary", None),
+            ("OPTIONS", "/control/stop", None),
+            ("OPTIONS", "/mcp", None),
+            ("GET", "/mcp", None),
+            ("DELETE", "/mcp", None),
+        ):
+            hdrs_priv = {
+                "Origin": "null",
+                BRIDGE_TOKEN_HEADER: bridge_token,
+            }
+            if method == "OPTIONS":
+                hdrs_priv["Access-Control-Request-Method"] = "POST"
+                hdrs_priv["Access-Control-Request-Headers"] = (
+                    "content-type, x-eprjphys-bridge-token"
+                )
+            elif payload is not None:
+                hdrs_priv["Content-Type"] = "application/json"
+            st_p, hdrs_p, json_p = _raw_http(
+                host, port, method, route, body=payload, headers=hdrs_priv
+            )
+            assert st_p == 403, (method, route, json_p)
+            assert json_p is not None and json_p["error_code"] == "ORIGIN_FORBIDDEN"
+            assert "access-control-allow-origin" not in hdrs_p
+            assert "access-control-allow-private-network" not in hdrs_p
+
+        # 7. Legitimate JLC EDA extension iframe requests (Origin: null with valid
+        #    X-EprjPhys-Bridge-Token and preflight requesting it) continue working seamlessly.
         ext_headers = {
             "Origin": "null",
             "X-EprjPhys-Client-Id": "eprjphys-ext-aabbccddeeff",
             "X-EprjPhys-Build-Stamp": "source",
+            BRIDGE_TOKEN_HEADER: bridge_token,
         }
         st_opt, opt_hdrs, _ = _raw_http(
             host,
@@ -227,16 +358,31 @@ def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
             headers={
                 "Origin": "null",
                 "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type,x-eprjphys-client-id",
+                "Access-Control-Request-Headers": (
+                    "content-type,x-eprjphys-client-id,x-eprjphys-bridge-token"
+                ),
             },
         )
         assert st_opt == 204
         assert opt_hdrs.get("access-control-allow-origin") == "null"
         assert opt_hdrs.get("access-control-allow-private-network") == "true"
+        assert "x-eprjphys-bridge-token" in (
+            opt_hdrs.get("access-control-allow-headers", "").lower()
+        )
 
         st_health, h_hdrs, h_json = _raw_http(host, port, "GET", "/health", headers=ext_headers)
         assert st_health == 200 and h_json is not None and h_json["ok"] is True
         assert h_hdrs.get("access-control-allow-origin") == "null"
+
+        st_st_null, _, st_null_json = _raw_http(host, port, "GET", "/status", headers=ext_headers)
+        assert st_st_null == 200 and st_null_json is not None
+        assert "bridge_session_token" not in st_null_json
+
+        st_diag_ok, diag_hdrs, diag_json = _raw_http(
+            host, port, "GET", "/api/v1/diagnostics", headers=ext_headers
+        )
+        assert st_diag_ok == 200 and diag_json is not None and diag_json["ok"] is True
+        assert diag_hdrs.get("access-control-allow-origin") == "null"
 
         st_cats, _, cats_json = _raw_http(
             host, port, "GET", "/api/v1/ota/catalogs", headers=ext_headers
@@ -252,6 +398,16 @@ def test_symmetric_origin_null_rejection_and_legitimate_jlc_iframe_traffic(
             headers={**ext_headers, "Content-Type": "application/json"},
         )
         assert st_nudge == 200 and nudge_json is not None and nudge_json["status"] == "unconfigured"
+
+        # 8. Explicit developer opt-in EPRJPHYS_ALLOWED_ORIGINS=null permits Origin: null
+        #    without X-EprjPhys-Bridge-Token.
+        monkeypatch.setenv(ALLOWED_ORIGINS_ENV, "null")
+        st_opt_in, opt_in_hdrs, opt_in_json = _raw_http(
+            host, port, "GET", "/health", headers={"Origin": "null"}
+        )
+        assert st_opt_in == 200 and opt_in_json is not None and opt_in_json["ok"] is True
+        assert opt_in_hdrs.get("access-control-allow-origin") == "null"
+        monkeypatch.delenv(ALLOWED_ORIGINS_ENV, raising=False)
     finally:
         reset_ota_pack()
         server.shutdown()
