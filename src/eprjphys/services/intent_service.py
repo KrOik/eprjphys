@@ -30,12 +30,18 @@ from eprjphys.core.intent import (
     load_power_intent,
 )
 from eprjphys.core.payload import compact_value, normalize_path_str, sanitize_error_text
-from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.orchestration.handle_store import HandleRecord, HandleStore, HandleStoreError
-from eprjphys.mcp.middleware import McpToolError
-from eprjphys.mcp.resources import cache_board_geometry_resources
-from eprjphys.server.panel import current_bridge
 from eprjphys.services.output_paths import check_output_root
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    cache_board_geometry_resources,
+    current_bridge,
+)
 
 _FALLBACK_HANDLES_LOCK = threading.RLock()
 _FALLBACK_HANDLES_BY_RUNTIME: OrderedDict[int, tuple[McpRuntimeContext, HandleStore]] = (

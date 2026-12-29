@@ -14,11 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.orchestration.handle_store import HandleStoreError
-from eprjphys.mcp.middleware import McpToolError, get_current_tool_context
-from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
+from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.services.board_snapshot import (
     _cached_board_entry,
     _require_bridge,
@@ -27,6 +24,18 @@ from eprjphys.services.board_snapshot import (
 )
 from eprjphys.services.kit_service import resolve_runtime_handles
 from eprjphys.services.route_dispatch import layer_name_to_id as _layer_name_to_id
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    cache_board_geometry_resources,
+)
+from eprjphys.services.runtime_contracts import (
+    get_current_call_context as get_current_tool_context,
+)
 from eprjphys.services.vcs_service import (
     mint_runtime_board_ref,
     resolve_board_path_from_selectors,

@@ -17,9 +17,7 @@ from eprjphys import pipeline
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.orchestration.handle_store import HandleStoreError
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext
 from eprjphys.report.html_report import PatchStatusEntry
 from eprjphys.services.intent_service import (
     get_runtime_handle_store,
@@ -31,6 +29,15 @@ from eprjphys.services.intent_service import (
     validate_output_file_path,
 )
 from eprjphys.services.output_paths import require_new_output
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    ToolCallContextProtocol as ToolCallContext,
+)
 
 _MULTI_NET_SI_PATCH_KINDS: frozenset[str] = frozenset(
     {

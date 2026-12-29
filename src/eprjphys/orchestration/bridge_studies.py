@@ -393,8 +393,8 @@ def _study_board(entry: CachedBoardEntry) -> BoardGeometry:
 
 def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
     from eprjphys.adapters.jlc_schematic import enrich_component_fields
-    from eprjphys.patching.joint_synthesis import plan_joint_synthesis
     from eprjphys.orchestration.trial_inputs import attach_inputs, field_evidence, joint_inputs
+    from eprjphys.patching.joint_synthesis import plan_joint_synthesis
 
     legacy = (
         "candidate_vias",

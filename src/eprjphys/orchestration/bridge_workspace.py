@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.adapters.topology import complete_rail_roles
+from eprjphys.core.build_info import detect_git_revision
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.vault_crypto import (
     VaultDecryptionError,
@@ -32,7 +33,6 @@ from eprjphys.core.vault_crypto import (
 from eprjphys.demo import DEMO_BOARD_FILENAME
 from eprjphys.patching.models import PatchKind
 from eprjphys.pipeline import _safe_load_power_intent
-from eprjphys.core.build_info import detect_git_revision
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.lifecycle import (
     acknowledge_restore,

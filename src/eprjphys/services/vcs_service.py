@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import eprjphys.core.build_info as _build_info_mod
+from eprjphys.core.pagination import (
+    decode_offset_cursor,
+    encode_offset_cursor,
+)
 from eprjphys.core.payload import dumps_canonical, normalize_path_str, sanitize_error_text
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.vault_crypto import MAGIC_EPV1
@@ -32,15 +36,15 @@ from eprjphys.core.watermark import (
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
-from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.orchestration.handle_store import HandleRecord, HandleStoreError
-from eprjphys.mcp.middleware import McpToolError
-from eprjphys.core.pagination import (
-    decode_offset_cursor,
-    encode_offset_cursor,
-)
 from eprjphys.services.kit_service import resolve_runtime_handles
 from eprjphys.services.output_paths import check_output_root, require_new_output
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
 from eprjphys.vcs import (
     HardwareRepo,
     VcsError,
