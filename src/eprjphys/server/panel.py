@@ -92,6 +92,7 @@ class PanelMailbox:
         self._lock = threading.Lock()
         self._panels = {}
         self._pending = {}
+        self._uncertain_writes: dict[tuple[str, str], str] = {}
 
     def peers(self, manager):
         manager.evict_expired()
@@ -102,6 +103,7 @@ class PanelMailbox:
             for key in list(self._panels):
                 if key[1] not in live:
                     self._panels.pop(key, None)
+                    self._uncertain_writes.pop(key, None)
                     req = self._pending.pop(key, None)
                     if req is not None:
                         req.event.set()
@@ -117,6 +119,8 @@ class PanelMailbox:
         with self._lock:
             for key in [k for k in self._panels if k[1] == client_id]:
                 self._panels.pop(key, None)
+            for key in [k for k in self._uncertain_writes if k[1] == client_id]:
+                self._uncertain_writes.pop(key, None)
             for key in [k for k in self._pending if k[1] == client_id]:
                 req = self._pending.pop(key, None)
                 if req is not None:
@@ -129,6 +133,7 @@ class PanelMailbox:
         woken = 0
         with self._lock:
             self._panels.clear()
+            self._uncertain_writes.clear()
             for req in self._pending.values():
                 req.event.set()
                 woken += 1
@@ -138,10 +143,19 @@ class PanelMailbox:
     def poll(self, peer, data):
         key = vault_key_fingerprint(), peer.client_id
         with self._lock:
+            polled_token = data.get("board_token")
+            tainted_token = self._uncertain_writes.get(key)
+            if (
+                tainted_token is not None
+                and isinstance(polled_token, str)
+                and polled_token.strip()
+                and polled_token != tainted_token
+            ):
+                self._uncertain_writes.pop(key, None)
             self._panels[key] = {
                 "project_uuid": data.get("project_uuid"),
                 "document_uuid": peer.document_uuid,
-                "board_token": data.get("board_token"),
+                "board_token": polled_token,
                 **(
                     {"background": True, "actions": ["current", "mirror", "native"]}
                     if peer.metadata.get("background")
@@ -163,7 +177,8 @@ class PanelMailbox:
                 return None
             payload = request.payload
             if payload["action"] in _WRITE and (
-                payload["board_token"] != data.get("board_token")
+                key in self._uncertain_writes
+                or payload["board_token"] != polled_token
                 or payload["document_uuid"] != peer.document_uuid
                 or payload["project_uuid"] != data.get("project_uuid")
                 or peer.metadata.get("background")
@@ -181,6 +196,10 @@ class PanelMailbox:
             panel = self._panels.get(key)
             if not panel or panel.get("background"):
                 raise ValueError("Open the foreground EprjPhys panel to edit the PCB.")
+            if key in self._uncertain_writes:
+                raise ValueError(
+                    "Previous PCB write outcome is uncertain. Synchronize and replan."
+                )
             token = panel["board_token"]
             if (
                 not isinstance(token, str)
@@ -204,12 +223,17 @@ class PanelMailbox:
                 raise ValueError("The selected project or document changed. Refresh peers.")
             if panel.get("background") and action not in panel["actions"]:
                 raise ValueError("Open the foreground EprjPhys panel for this action.")
-            if action in _WRITE and (
-                not isinstance(fields.get("board_token"), str)
-                or not fields["board_token"].strip()
-                or fields["board_token"] != panel["board_token"]
-            ):
-                raise ValueError("PCB token missing or changed. Synchronize and replan.")
+            if action in _WRITE:
+                if key in self._uncertain_writes:
+                    raise ValueError(
+                        "Previous PCB write outcome is uncertain. Synchronize and replan."
+                    )
+                if (
+                    not isinstance(fields.get("board_token"), str)
+                    or not fields["board_token"].strip()
+                    or fields["board_token"] != panel["board_token"]
+                ):
+                    raise ValueError("PCB token missing or changed. Synchronize and replan.")
             if key in self._pending:
                 raise ValueError("Panel is busy. Await the outstanding command.")
             request = _Request(
@@ -230,6 +254,8 @@ class PanelMailbox:
                     self._pending.pop(key, None)
                 reply = request.result
                 sent = request.sent
+                if not reply and sent and action in _WRITE and key in self._panels:
+                    self._uncertain_writes[key] = request.payload["board_token"]
         if not reply:
             return {
                 "ok": False,
@@ -245,4 +271,16 @@ class PanelMailbox:
             }
         if any(reply.get(k) != request.payload[k] for k in ("document_uuid", "project_uuid")):
             raise ValueError("Panel changed documents during request.")
+        if action == "mirror":
+            board_token = reply.get("board_token")
+            if isinstance(board_token, str) and board_token.strip():
+                with self._lock:
+                    self._uncertain_writes.pop(key, None)
+                    panel = self._panels.get(key)
+                    if (
+                        panel is not None
+                        and panel["document_uuid"] == reply["document_uuid"]
+                        and panel["project_uuid"] == reply["project_uuid"]
+                    ):
+                        panel["board_token"] = board_token
         return reply
