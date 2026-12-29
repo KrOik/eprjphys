@@ -70,6 +70,9 @@ WORKSPACES_DIR_ENV: str = "EPRJPHYS_WORKSPACES_DIR"
 ALLOWED_ORIGINS_ENV: str = "EPRJPHYS_ALLOWED_ORIGINS"
 
 
+BRIDGE_TOKEN_HEADER: str = "X-EprjPhys-Bridge-Token"
+
+
 # Browser origins that may call the bridge. Requests without an ``Origin`` header (CLI, MCP
 # proxy, curl, same-origin) are always allowed; any other web page is refused so a site the
 # user happens to visit cannot drive the engine or write files through it.
@@ -134,6 +137,26 @@ def has_non_simple_bridge_headers(headers: Mapping[str, Any]) -> bool:
     return False
 
 
+def preflight_requests_header(headers: Mapping[str, Any], header_name: str) -> bool:
+    """Return True if CORS preflight ``Access-Control-Request-Headers`` lists ``header_name``."""
+    target = header_name.strip().lower()
+    if not target:
+        return False
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        raw_values = get_all("Access-Control-Request-Headers") or []
+    else:
+        raw_val = headers.get("Access-Control-Request-Headers")
+        raw_values = [raw_val] if isinstance(raw_val, str) else []
+    for raw in raw_values:
+        if not isinstance(raw, str):
+            continue
+        for token in raw.split(","):
+            if token.strip().lower() == target:
+                return True
+    return False
+
+
 def is_origin_allowed(origin: str | None, *, allow_null: bool = True) -> bool:
     """Return True if a request carrying ``Origin: <origin>`` may use the bridge.
 
@@ -178,7 +201,8 @@ _CORS_ALLOW_HEADERS: str = (
     "Content-Type, X-Filename, X-Force-Refresh, X-EprjPhys-Client-Id, X-EprjPhys-Build-Stamp, "
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
     "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id, "
-    "X-EprjPhys-Vault-Key, X-EprjPhys-Host-Eda-Version, X-EprjPhys-Instance-Id"
+    "X-EprjPhys-Vault-Key, X-EprjPhys-Host-Eda-Version, X-EprjPhys-Instance-Id, "
+    "X-EprjPhys-Bridge-Token"
 )
 
 
