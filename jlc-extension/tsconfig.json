@@ -13,9 +13,10 @@
   },
   "include": [
     "iframe/src/js/**/*.js",
-    "dist/index.js",
+    "src/index.js",
     "task_module.js",
     "hot_update.js",
+    "precheck_task_module.mjs",
     "tools/**/*.mjs",
     "types/**/*.d.ts"
   ]

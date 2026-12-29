@@ -83,9 +83,9 @@ beforeEach(() => {
   vi.spyOn(Router, 'current').mockReturnValue('physics');
   vi.spyOn(Router, 'renderInspector').mockImplementation(() => {});
   vi.spyOn(Router, 'updateBadges').mockImplementation(() => {});
-  if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
-    HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', ''); };
-    HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open'); };
+  if (typeof globalThis.HTMLDialogElement !== 'undefined' && !globalThis.HTMLDialogElement.prototype.showModal) {
+    globalThis.HTMLDialogElement.prototype.showModal = function showModal() { this.setAttribute('open', ''); };
+    globalThis.HTMLDialogElement.prototype.close = function close() { this.removeAttribute('open'); };
   }
 });
 

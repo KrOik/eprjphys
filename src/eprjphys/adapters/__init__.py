@@ -40,14 +40,38 @@ from eprjphys.core.ir import BoardGeometry
 _KICAD_SUFFIXES: frozenset[str] = frozenset({".kicad_pcb", ".kicad_pro"})
 
 
-def load_board(path: Path | str) -> BoardGeometry:
+def load_board(path: Path | str, *, pcb_index: int | None = None) -> BoardGeometry:
     """Load any supported board file into canonical `BoardGeometry`.
 
     Routes `.kicad_pcb` / `.kicad_pro` files (and directories that contain a
     `.kicad_pcb` but no JLC board) to the KiCad adapter, everything else
     (`.eprj3` dirs, `.epcb2`, `.epru`, `.epro2`, `.zip`) to the JLC EDA parser.
+    When `pcb_index` (1-based) is provided, selects that specific PCB document
+    and raises `ValueError` if out of range.
     """
     target = Path(path)
+    if pcb_index is not None:
+        if not target.exists():
+            raise FileNotFoundError(f"Board path does not exist: {target}")
+        if target.is_file() and target.suffix.lower() == ".eprj3" and not _is_jlc_zip_file(target):
+            target = target.parent
+        from .pcb_documents import load_document, pcb_documents
+
+        docs = pcb_documents(target)
+        if type(pcb_index) is not int or not 1 <= pcb_index <= len(docs):
+            raise ValueError("Invalid pcb_index. Use board neighborhood with view=boards.")
+        source = docs[pcb_index - 1]
+        board = load_document(target, source)
+        if (
+            not source.kicad
+            and board.components
+            and (target.is_dir() or target.suffix.lower() in {".epro2", ".eprj3", ".zip", ".epru"})
+        ):
+            from .jlc_schematic import enrich_component_fields
+
+            enrich_component_fields(board, target)
+        return board
+
     if target.suffix.lower() in _KICAD_SUFFIXES:
         return load_kicad_board(target)
     if target.is_dir() and any(target.glob("*.kicad_pcb")):
