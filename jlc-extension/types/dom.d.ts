@@ -227,7 +227,6 @@ interface PanelTags {
   "btnSoDlManifest": "button";
   "btnSoDlSarif": "button";
   "btnSoEditRules": "button";
-  "btnSoEmptyConnect": "button";
   "btnSoEmptyRun": "button";
   "btnSoGenTpl": "button";
   "btnSoMoreMenu": "button";
@@ -288,7 +287,6 @@ interface PanelTags {
   "btnVoltageDrop": "button";
   "btnWhatIf": "button";
   "btnWriteJointMlccIntent": "button";
-  "btnWsaConnect": "button";
   "btnWsaGoSignoff": "button";
   "btnWsaOpenReview": "button";
   "btnWsaRefreshEmpty": "button";
@@ -299,7 +297,6 @@ interface PanelTags {
   "btnWsvCompareReview": "button";
   "btnWsvConfirmForceUnlock": "button";
   "btnWsvDismissAlert": "button";
-  "btnWsvEmptyConnect": "button";
   "btnWsvEmptyInit": "button";
   "btnWsvEmptyRefresh": "button";
   "btnWsvFirstCommit": "button";
@@ -651,6 +648,7 @@ interface PanelTags {
   "gndConsoleTabs": "div";
   "gndCursorBadge": "span";
   "gndDxSelect": "select";
+  "gndEmptyState": "div";
   "gndFieldCanvas": "canvas";
   "gndFmaxSelect": "select";
   "gndFrequency": "input";
@@ -1063,6 +1061,7 @@ interface PanelTags {
   "topoDecapRadiusMm": "input";
   "topoDetails": "div";
   "topoDisplayMenu": "div";
+  "topoEmptyState": "div";
   "topoExportMenu": "div";
   "topoFromSelect": "input";
   "topoGraphCanvas": "canvas";
@@ -1117,7 +1116,6 @@ interface PanelTags {
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
   "wsRevEcnSearch": "input";
-  "wsRevEmptyConnectBtn": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";

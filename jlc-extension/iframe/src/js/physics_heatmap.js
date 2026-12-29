@@ -517,7 +517,12 @@
       overlay.dataset.connected === String(Boolean(state.connected)) &&
       overlay.dataset.hasBoard === String(Boolean(state.boardToken)) &&
       overlay.dataset.edition === editionKey
-    ) return;
+    ) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.syncBoardLoadActions === 'function') {
+        EDS.syncBoardLoadActions(overlay);
+      }
+      return;
+    }
     const empty = mode === 'empty';
     overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
     // Standalone build without the quick bar stylesheet: never displace the canvas.

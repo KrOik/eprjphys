@@ -138,6 +138,10 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:empty-ctas': {
+    files: ['core_state', 'store', 'components', 'router', 'physics_board'],
+    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
+  },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_canvas'],

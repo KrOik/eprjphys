@@ -388,6 +388,26 @@
       scheduleField();
     }
 
+    function syncEmptyState() {
+      const panel = $('gndWorkbenchPanel');
+      const host = $('gndEmptyState');
+      const empty = !state.boardToken;
+      if (panel) panel.classList.toggle('is-board-empty', empty);
+      if (!host) return;
+      host.hidden = !empty;
+      if (!empty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可识别噪声注入源并运行 2.5D 铜层 GND 回流与噪声扫描。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function setBusy(isBusy, label) {
       gndState.busy = Boolean(isBusy);
       gndState.busyLabel = isBusy ? (label || gndState.busyLabel) : '';
@@ -404,6 +424,7 @@
       if (btnReset) btnReset.disabled = gndState.busy || !state.boardToken;
       syncViaButton();
       if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
+      syncEmptyState();
       scheduleField();
     }
 
@@ -2709,6 +2730,7 @@
       if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
       if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
+      syncEmptyState();
       renderAll();
       if (!wasOpen && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
         EpTelemetry.trackWorkspaceSwitch(prevWs, 'gnd_return', o.focusSplitNet ? 'split_link' : 'rail');
@@ -2983,13 +3005,18 @@
           stopAnimation();
         }
         if (gndState.open && state.boardToken && gndState.identifiedToken !== state.boardToken && !gndState.busy) {
+          syncEmptyState();
+          setBusy(gndState.busy);
           ensureBoardScene(state.boardToken);
           syncMapLayerSelect();
           scheduleField();
           runAutoIdentify({ resetNet: true, autoScan: Boolean(state.autoAnalyzeOnLoad) });
         } else if (gndState.open) {
+          syncEmptyState();
           syncMapLayerSelect();
           setBusy(gndState.busy);
+        } else {
+          syncEmptyState();
         }
       });
 
