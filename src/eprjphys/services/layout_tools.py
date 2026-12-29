@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.mcp.project_cache import Project, read_project
+from eprjphys.orchestration.project_cache import Project, read_project
 
 
 def _result(project: Project, schema: str, evidence: dict) -> dict:

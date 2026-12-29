@@ -43,6 +43,43 @@
       if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
     });
   }
+  if ($('btnCanvasProbe')) {
+    $('btnCanvasProbe').addEventListener('click', () => {
+      const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+      if (!engine || typeof engine.toggleProbeMode !== 'function') return;
+      engine.toggleProbeMode();
+      if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+      if (!engine.isProbeMode() && typeof syncPhysicsProbeReadout === 'function') syncPhysicsProbeReadout();
+      scheduleHeatmapRender();
+    });
+  }
+  if ($('btnDropProbeCopy')) {
+    $('btnDropProbeCopy').addEventListener('click', async () => {
+      const btn = $('btnDropProbeCopy');
+      const box = $('dropProbeReadout');
+      const text = box && box.dataset ? (box.dataset.copyText || '') : '';
+      if (!text) return;
+      const ok = typeof copyTextToClipboard === 'function'
+        ? await copyTextToClipboard(text, { skipWatermark: true })
+        : false;
+      if (btn && ok) {
+        const orig = btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(() => { if (btn.textContent === '已复制') btn.textContent = orig; }, 1400);
+      }
+    });
+  }
+  if ($('btnDropProbeClear')) {
+    $('btnDropProbeClear').addEventListener('click', () => {
+      const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+      if (engine && typeof engine.clearProbe === 'function') engine.clearProbe();
+      if (typeof syncPhysicsProbeReadout === 'function') syncPhysicsProbeReadout();
+      if ($('hoverReadout')) {
+        $('hoverReadout').textContent = '悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮';
+      }
+      scheduleHeatmapRender();
+    });
+  }
   $('chkRefinementOverlay').addEventListener('change', scheduleHeatmapRender);
   $('chkFieldContours').addEventListener('change', scheduleHeatmapRender);
   if ($('chkShowHeatmapOverlay')) {
@@ -184,7 +221,25 @@
   const coordMil = document.createElement('span');
   const fieldValue = document.createElement('span');
   function handlePhysicsCanvasAction(action) {
+    if (action === 'toggle_probe') {
+      const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+      if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+      if (typeof syncPhysicsProbeReadout === 'function') syncPhysicsProbeReadout();
+      scheduleHeatmapRender();
+      return;
+    }
     if (action === 'clear_selection') {
+      const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+      if (engine && typeof engine.hasProbe === 'function' && engine.hasProbe()) {
+        engine.clearProbe();
+        if (typeof syncPhysicsProbeReadout === 'function') syncPhysicsProbeReadout();
+        if ($('hoverReadout')) {
+          $('hoverReadout').textContent = '悬停查看坐标与数值；单击选中，双击在嘉立创 EDA 中定位并高亮';
+        }
+      } else if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+        engine.setInteractionMode('select');
+        if (typeof syncProbeUiState === 'function') syncProbeUiState(engine);
+      }
       state.activeTarget = null;
       if (typeof AppStore !== 'undefined' && AppStore.clearSelection) AppStore.clearSelection('physics');
       if (typeof syncActiveRowHighlight === 'function') syncActiveRowHighlight();
@@ -217,6 +272,40 @@
   bindHeatmapTelemetryOnce(canvas);
   Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
   canvas.addEventListener('mousemove', (ev) => {
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+      if (ev.buttons) return;
+      if (state.hoveredPatchId != null) {
+        state.hoveredPatchId = null;
+      }
+      hideCanvasTooltip();
+      canvas.style.cursor = 'crosshair';
+      if (!state.plotRect) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      const resolved = engine.resolveProbePoint(px, py);
+      engine.setProbeCursor(resolved.xMm, resolved.yMm, resolved);
+      const sampled = engine.sampleOverlayAtWorld(resolved.xMm, resolved.yMm, resolved);
+      updateLegendPointer(sampled.value);
+      if (engine.hasProbe()) {
+        syncPhysicsProbeReadout();
+      } else {
+        const valStr = sampled.value !== null && Number.isFinite(sampled.value)
+          ? EDS.reading(sampled.value, 2) + ' ' + (sampled.unit || '')
+          : 'N/A (无铜区)';
+        const readout = $('hoverReadout');
+        if (readout) {
+          coordMm.textContent = '(' + resolved.xMm.toFixed(2) + ', ' + resolved.yMm.toFixed(2) + ') mm' +
+            (resolved.snapLabel ? (' [' + resolved.snapLabel + ']') : '');
+          coordMil.textContent = '(' + (resolved.xMm * MIL_PER_MM).toFixed(1) + ', ' + (resolved.yMm * MIL_PER_MM).toFixed(1) + ') mil';
+          fieldValue.textContent = '探针 A 预览: ' + valStr + ' · 单击固定 A 点';
+          if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
+        }
+      }
+      scheduleHeatmapRender();
+      return;
+    }
     const pt = canvasEventToCoords(ev);
     updateLegendPointer(pt?.val);
     if (!pt) {
@@ -272,6 +361,12 @@
 
   canvas.addEventListener('mouseleave', () => {
     updateLegendPointer(null);
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));
+    if (clearedCursor) {
+      syncPhysicsProbeReadout();
+      scheduleHeatmapRender();
+    }
     if (state.hoveredPatchId != null) {
       state.hoveredPatchId = null;
       scheduleHeatmapRender();
@@ -322,6 +417,17 @@
   canvas.addEventListener('click', (ev) => {
     const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
     if (engine && engine._recentDragUntil && Date.now() < engine._recentDragUntil) return;
+    if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
+      if (!state.plotRect) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = ev.clientX - rect.left;
+      const py = ev.clientY - rect.top;
+      const resolved = engine.resolveProbePoint(px, py);
+      engine.setProbePoint(resolved.xMm, resolved.yMm, resolved);
+      syncPhysicsProbeReadout();
+      scheduleHeatmapRender();
+      return;
+    }
     const ctrl = typeof getCanvasControls === 'function' ? getCanvasControls() : { leftClick: 'select' };
     if (ctrl.leftClick === 'none') return;
     if (ctrl.leftClick === 'fit_view') {
@@ -367,6 +473,8 @@
   });
 
   canvas.addEventListener('dblclick', (ev) => {
+    const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
+    if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) return;
     const ctrl = typeof getCanvasControls === 'function' ? getCanvasControls() : { leftDblClick: 'locate_eda' };
     if (ctrl.leftDblClick !== 'locate_eda') return;
     const r = heatmapHitAt(ev);
@@ -611,7 +719,8 @@
       return;
     }
     if (isLoopback && !state.boardToken && typeof restoreCachedSession === 'function') {
-      restoreCachedSession().then((restored) => {
+      const restoreCtx = {};
+      restoreCachedSession(restoreCtx).then((restored) => {
         if (restored) return;
         if (hasEda()) {
           autoLoadOpenPcbIfReady({
@@ -619,6 +728,7 @@
             silent: true,
             guideIfEmpty: !state.boardToken,
             autoAnalyze: Boolean(state.autoAnalyzeOnLoad),
+            preExported: restoreCtx.preExported || undefined,
           });
         } else if (state.vcs && state.vcs.repoRoot) {
           vcsRefreshAll({ silent: true });

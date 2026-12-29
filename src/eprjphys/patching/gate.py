@@ -238,7 +238,7 @@ class PatchGate:
                 error=exc.to_envelope(),
             )
 
-        if routed and not complete_drc(baseline):
+        if not complete_drc(baseline):
             return GateOutcome(patch.patch_id, "blocked", advice="Incomplete baseline DRC.")
 
         try:
@@ -248,7 +248,7 @@ class PatchGate:
                 request_id=patch.patch_id,
                 operation=f"apply_patch:{patch.kind.value}",
                 deadline=deadline,
-                isolate_on_exception=routed,
+                isolate_on_exception=True,
             )
         except ExecutionUncertainError as exc:
             return GateOutcome(
@@ -312,7 +312,7 @@ class PatchGate:
         new_issues = diff_drc_reports(baseline, after)
         new_errors = [i for i in new_issues if i.severity.strip().lower() == "error"]
         blocking = new_issues if routed else new_errors
-        if blocking or (routed and not complete_drc(after)):
+        if blocking or not complete_drc(after):
             rollback_err = self._safe_rollback(patch, baseline)
             if rollback_err is not None:
                 return GateOutcome(
@@ -395,7 +395,7 @@ class PatchGate:
     ) -> ExecutionUncertainError | None:
         try:
             self._adapter.rollback_patch(patch)
-            if is_line_plan(patch) and not same_drc(baseline, self._adapter.run_drc()):
+            if not same_drc(baseline, self._adapter.run_drc()):
                 raise ValueError("Restored DRC fingerprint mismatch")
             return None
         except Exception as exc:

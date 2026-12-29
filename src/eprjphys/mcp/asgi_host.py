@@ -15,7 +15,7 @@ import select
 import socket
 import threading
 import urllib.parse
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler

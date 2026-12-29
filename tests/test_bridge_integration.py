@@ -365,9 +365,24 @@ def test_bridge_refuses_unknown_web_origins(
         assert st == 200
         assert hdrs.get("access-control-allow-origin") == "*"
 
-        # Host iframe origins: opaque "null", the official EDA domains, and loopback pages.
+        # Opaque "null" origin is rejected without the per-daemon session token and
+        # succeeds once authenticated with X-EprjPhys-Bridge-Token.
+        st, hdrs, body = _http(f"{base_url}/health", headers={"Origin": "null"})
+        assert st == 403
+        assert json.loads(body.decode("utf-8"))["error_code"] == "ORIGIN_FORBIDDEN"
+        assert "access-control-allow-origin" not in hdrs
+        assert "access-control-allow-private-network" not in hdrs
+
+        st, hdrs, _ = _http(
+            f"{base_url}/health",
+            headers={"Origin": "null", "X-EprjPhys-Bridge-Token": server.bridge_session_token},
+        )
+        assert st == 200
+        assert hdrs.get("access-control-allow-origin") == "null"
+        assert hdrs.get("access-control-allow-private-network") == "true"
+
+        # Official EDA domains and loopback pages remain allowed without a bridge token.
         for origin in (
-            "null",
             "https://pro.lceda.cn",
             "https://pro.easyeda.com",
             "http://127.0.0.1:5173",
@@ -1012,7 +1027,7 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         inspected = json.loads(body.decode("utf-8"))
         tok_before = inspected["board_token"]
         repo = HardwareRepo(inspected["workspace"]["repo_root"])
-        assert len(repo.log()) == 1
+        assert len(repo.log()) == 0
 
         # 2. Extended /api/v1/analyze with per-load weights, device power, loop GND & ROI flags
         st_ana, _, body_ana = _http(

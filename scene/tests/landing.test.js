@@ -234,12 +234,14 @@ test('each screenshot has a subsection and icon-only zoom controls, including of
     await page.locator('.zoom').click()
     assert.equal(await zoom.getAttribute('aria-label'), '缩小截图')
     assert.equal(await zoom.locator('.plus').evaluate(line => getComputedStyle(line).display), 'none')
-    assert.equal(await page.locator('.photo').getAttribute('aria-pressed'), 'true')
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.locator('.photo').getAttribute('data-zoomed'), 'true')
     await page.keyboard.press('ArrowRight')
     await page.mouse.wheel(0, 120)
     await expectFeature(page, id)
     await zoom.click()
-    assert.equal(await page.locator('.photo').getAttribute('aria-pressed'), 'false')
+    assert.equal(await zoom.getAttribute('aria-pressed'), 'false')
+    assert.equal(await page.locator('.photo').getAttribute('data-zoomed'), 'false')
     await page.keyboard.press('Escape')
     assert.equal(await page.locator('dialog[open]').count(), 0)
     assert.equal(await page.locator('.preview:focus').count(), 1)
@@ -339,4 +341,47 @@ test('both pill edges keep moving through the final third with stable corners', 
     await page.clock.runFor(200)
     assert.deepEqual(await read(), settled)
   }
+})
+
+test('landing showcase preserves main landmark, dialog image alt text, focus contrast, and vertical reflow', async t => {
+  const page = await openPage(t)
+
+  assert.equal(await page.locator('main#display').getAttribute('aria-roledescription'), null)
+  assert.equal(await page.locator('.screen').getAttribute('role'), 'region')
+  assert.equal(await page.locator('.screen').getAttribute('aria-roledescription'), '轮播图')
+
+  await page.locator('.preview').click()
+  await page.locator('#viewer[open] .photo img').evaluate(img => img.decode())
+  assert.equal(await page.locator('#viewer .photo').evaluate(el => el.tagName), 'FIGURE')
+  assert.equal(await page.locator('#viewer .photo').getAttribute('aria-label'), null)
+  assert.ok((await page.locator('#viewer .photo img').getAttribute('alt')).includes('35.8 °C'))
+  await page.locator('#viewer .photo').click()
+  assert.equal(await page.locator('#viewer .photo').getAttribute('data-zoomed'), 'true')
+  assert.equal(await page.locator('#viewer .zoom').getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
+
+  await page.locator('.forward').focus()
+  await page.keyboard.press('Tab')
+  const pressedFocus = await page.locator('nav button:focus').evaluate(el => ({
+    blend: getComputedStyle(el).mixBlendMode,
+    color: getComputedStyle(el).color,
+  }))
+  assert.equal(pressedFocus.blend, 'normal')
+  assert.equal(pressedFocus.color, 'rgb(255, 255, 255)')
+  await page.keyboard.press('Tab')
+  const unpressedFocus = await page.locator('nav button:focus').evaluate(el => ({
+    blend: getComputedStyle(el).mixBlendMode,
+    color: getComputedStyle(el).color,
+  }))
+  assert.equal(unpressedFocus.blend, 'normal')
+  assert.equal(unpressedFocus.color, 'rgb(35, 35, 32)')
+
+  assert.notEqual(await page.locator('#thermal .copy h2').evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap')
+  assert.equal(await page.locator('.screen').evaluate(el => getComputedStyle(el).containerType), 'inline-size')
+  await page.setViewportSize({ width: 320, height: 256 })
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight > window.innerHeight + 1))
+  await page.mouse.wheel(0, 120)
+  await page.waitForFunction(() => window.scrollY > 0)
+  assert.equal(await page.locator('.slide:not([hidden])').getAttribute('id'), 'thermal')
 })
