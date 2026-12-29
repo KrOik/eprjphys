@@ -469,7 +469,7 @@ def classify_pcb_net_mismatches(
             s_net = " / ".join(sorted(sch.conflicts[key]))
         if key in pcb.conflicts:
             p_net = " / ".join(sorted(pcb.conflicts[key]))
-        if (s_net and p_net and s_net != p_net) or key in sch.conflicts or key in pcb.conflicts:
+        if (s_net != p_net) or key in sch.conflicts or key in pcb.conflicts:
             row = {"designator": key[0], "pin": key[1], "schematic_net": s_net, "pcb_net": p_net}
             net_mismatches.append(row)
             if key in sch.conflicts or key in pcb.conflicts or equivalent.get(s_net) != p_net:

@@ -262,7 +262,14 @@ def _unit_columns(matrix, loads, columns, cache):
             yield j, rhs[:, col], fields[:, col]
 
 
-def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: float, *, discretization=None) -> Response:
+def unit_response(
+    board: BoardGeometry,
+    spec: EnvelopeSpec,
+    net: str,
+    pitch_mm: float,
+    *,
+    discretization=None,
+) -> Response:
     """Factor once and stream each unit right-hand side (never a dense n×n inverse).
 
     Use voltage *loss* as the unknown, so every source is at zero. B uses the same
@@ -270,7 +277,14 @@ def unit_response(board: BoardGeometry, spec: EnvelopeSpec, net: str, pitch_mm: 
     In addition to the energy-conjugate port value retain every pad's drop.
     """
     if discretization is not None:
-        mesh = discretization.power_grid(net, False).copper(net)
+        discretization.check_board(board)
+        mesh = discretization.power_grid(
+            net,
+            False,
+            dx_mm=pitch_mm,
+            max_grid_cells=spec.max_grid_cells,
+            force_cut_cells=True,
+        ).copper(net)
     else:
         layers, barrels = build_board_layer_specs(board, net)
         mesh = CopperMesh.from_specs(

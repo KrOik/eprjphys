@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import zipfile
 from collections import Counter, defaultdict
@@ -810,6 +811,80 @@ def _module_pages(
     return expanded
 
 
+def _merge_wire_t_junctions(
+    uf: _UnionFind,
+    wire_segs: list[tuple[float, float, float, float, int]],
+    points: list[tuple[float, float, int]],
+) -> None:
+    """Connect registered nodes that lie on the interior of any wire segment (T-junctions)."""
+    if not wire_segs or not points:
+        return
+    tol = _SNAP_TOLERANCE
+    tol_sq = tol * tol
+    cell_size = 50.0
+    max_cells_per_seg = 256
+
+    seg_grid: dict[
+        tuple[int, int], list[tuple[float, float, float, float, float, float, float, float, int]]
+    ] = {}
+    large_segs: list[tuple[float, float, float, float, float, float, float, float, int]] = []
+
+    for x1, y1, x2, y2, wire_node in wire_segs:
+        dx = x2 - x1
+        dy = y2 - y1
+        if dx * dx + dy * dy <= 0.0:
+            continue
+        min_x = (x1 if x1 < x2 else x2) - tol
+        max_x = (x2 if x1 < x2 else x1) + tol
+        min_y = (y1 if y1 < y2 else y2) - tol
+        max_y = (y2 if y1 < y2 else y1) + tol
+        entry = (x1, y1, x2, y2, min_x, max_x, min_y, max_y, wire_node)
+
+        cx0 = math.floor(min_x / cell_size)
+        cx1 = math.floor(max_x / cell_size)
+        cy0 = math.floor(min_y / cell_size)
+        cy1 = math.floor(max_y / cell_size)
+        if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= max_cells_per_seg:
+            for cx in range(cx0, cx1 + 1):
+                for cy in range(cy0, cy1 + 1):
+                    seg_grid.setdefault((cx, cy), []).append(entry)
+        else:
+            large_segs.append(entry)
+
+    def _check_candidates(
+        px: float,
+        py: float,
+        pnid: int,
+        candidates: list[tuple[float, float, float, float, float, float, float, float, int]],
+    ) -> None:
+        for x1, y1, x2, y2, min_x, max_x, min_y, max_y, wire_node in candidates:
+            if px < min_x or px > max_x or py < min_y or py > max_y:
+                continue
+            if uf.find(pnid) == uf.find(wire_node):
+                continue
+            dx = x2 - x1
+            dy = y2 - y1
+            len_sq = dx * dx + dy * dy
+            if len_sq <= 0.0:
+                continue
+            t = ((px - x1) * dx + (py - y1) * dy) / len_sq
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+            proj_x = x1 + t * dx
+            proj_y = y1 + t * dy
+            if (px - proj_x) ** 2 + (py - proj_y) ** 2 <= tol_sq:
+                uf.union(pnid, wire_node)
+
+    for px, py, pnid in points:
+        cell_segs = seg_grid.get((math.floor(px / cell_size), math.floor(py / cell_size)))
+        if cell_segs:
+            _check_candidates(px, py, pnid, cell_segs)
+        if large_segs:
+            _check_candidates(px, py, pnid, large_segs)
+
+
 def _solve_page_connectivity(
     page: dict[str, Any],
     title: str,
@@ -830,34 +905,56 @@ def _solve_page_connectivity(
     bindings: dict[str, str] | None = None,
 ) -> None:
     uf = _UnionFind()
-    buckets: dict[tuple[int, int], int] = {}
+    buckets: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
+    registered_points: list[tuple[float, float, int]] = []
     node_to_net: dict[int, str] = {}
     next_node = 1
+    tol_sq = _SNAP_TOLERANCE * _SNAP_TOLERANCE
 
     def _point_node(x: float, y: float) -> int:
         nonlocal next_node
-        bx = round(x / _SNAP_TOLERANCE)
-        by = round(y / _SNAP_TOLERANCE)
+        bx = math.floor(x / _SNAP_TOLERANCE)
+        by = math.floor(y / _SNAP_TOLERANCE)
+        best_nid: int | None = None
+        best_d2 = tol_sq
+        matched: list[int] = []
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
-                existing = buckets.get((bx + dx, by + dy))
-                if existing is not None:
-                    return existing
+                for nx, ny, nid in buckets.get((bx + dx, by + dy), ()):
+                    d2 = (x - nx) ** 2 + (y - ny) ** 2
+                    if d2 <= tol_sq:
+                        matched.append(nid)
+                        if best_nid is None or d2 < best_d2:
+                            best_d2 = d2
+                            best_nid = nid
+        if best_nid is not None:
+            for nid in matched:
+                if nid != best_nid:
+                    uf.union(best_nid, nid)
+            if best_d2 > 0.0:
+                registered_points.append((x, y, best_nid))
+            return best_nid
         nid = next_node
         next_node += 1
         uf.add(nid)
-        buckets[(bx, by)] = nid
+        buckets.setdefault((bx, by), []).append((x, y, nid))
+        registered_points.append((x, y, nid))
         return nid
 
-    def _attach_net(nid: int, net_name: str) -> None:
+    def _attach_net(nid: int, net_name: str, *, is_global: bool = False) -> None:
         clean = net_name.strip()
         if bindings is not None and clean:
-            clean = bindings.get(clean.casefold(), f"{title}/{clean}")
+            default_net = clean if is_global else f"{title}/{clean}"
+            clean = bindings.get(clean.casefold(), default_net)
         if not clean:
             return
         root = uf.find(nid)
         prev = node_to_net.get(root)
-        if not prev or (prev.startswith("$") and not clean.startswith("$")):
+        if (
+            not prev
+            or (prev.startswith("$") and not clean.startswith("$"))
+            or (is_global and prev.casefold() == f"{title}/{clean}".casefold())
+        ):
             node_to_net[root] = clean
 
     # 1. Wire segments (stored per wire_id for O(1) tombstone removal during ingest)
@@ -877,6 +974,7 @@ def _solve_page_connectivity(
             )
             for wid in orphaned:
                 wire_segments_by_id.pop(wid, None)
+    wire_segs: list[tuple[float, float, float, float, int]] = []
     for wid, segs in wire_segments_by_id.items():
         prev_w = wire_rep.get(wid)
         for x1, y1, x2, y2 in segs:
@@ -888,6 +986,8 @@ def _solve_page_connectivity(
             else:
                 prev_w = n1
                 wire_rep[wid] = n1
+            if x1 != x2 or y1 != y2:
+                wire_segs.append((x1, y1, x2, y2, n1))
 
     # 2. Wire net labels & floating net labels
     for wid, net_name in page["wire_nets"].items():
@@ -953,13 +1053,13 @@ def _solve_page_connectivity(
                 or raw_des
                 or sym.title
             )
+            is_port = sym_type_u in {"NET_PORT", "PORT"}
+            is_power = not is_port
             for pdef in sym.pins.values():
                 px, py = _transform_pin_tip(pdef, comp)
-                _attach_net(_point_node(px, py), flag_net)
+                _attach_net(_point_node(px, py), flag_net, is_global=is_power)
             if layout_out is not None:
                 bbox = _compute_symbol_bbox(sym, comp)
-                is_port = sym_type_u in {"NET_PORT", "PORT"}
-                is_power = not is_port
                 layout_out.symbols.append(
                     SheetSymbolBox(
                         refdes=raw_des or flag_net or comp.comp_id,
@@ -1046,11 +1146,14 @@ def _solve_page_connectivity(
                 )
             )
 
+    # 5. Merge mid-segment T-junctions (pins, labels, power flags, branch wire tips on wires)
+    _merge_wire_t_junctions(uf, wire_segs, registered_points)
+
     # Explicit short symbols join two labels, including their remote uses
     # on this sheet. Preserve both original names in the diagnostic.
     if shorts:
         short_roots = {uf.find(n) for _, a, b in shorts for n in (a, b)}
-        short_names = {name for nid, name in node_to_net.items() if nid in short_roots}
+        short_names = {name for nid, name in node_to_net.items() if uf.find(nid) in short_roots}
         by_name: dict[str, int] = {}
         for nid, net_name in node_to_net.items():
             if net_name in short_names:
@@ -1076,21 +1179,34 @@ def _solve_page_connectivity(
 
     nc_roots = {uf.find(n) for n in nc_nodes}
 
-    # Group unnamed connected islands that link >= 2 pins into deterministic auto-nets
+    # Group unnamed connected islands that link >= 2 endpoints into deterministic auto-nets
     island_pins: dict[int, list[PinRecord]] = {}
     for pnode, _px, _py, prec in page_pin_entries:
         root = uf.find(pnode)
         if root not in final_root_net:
             island_pins.setdefault(root, []).append(prec)
 
-    port_roots = {uf.find(node) for node in port_nodes.values()}
+    island_ports: dict[int, list[tuple[str, str]]] = {}
+    for (cid, port), node in port_nodes.items():
+        root = uf.find(node)
+        if root not in final_root_net:
+            island_ports.setdefault(root, []).append((cid, port))
+
     for root, members in island_pins.items():
-        if len(members) >= 2 or root in port_roots:
+        if len(members) >= 2 or root in island_ports:
             anchor = min(
                 members,
                 key=lambda m: (natural_sort_key(m.designator), natural_sort_key(m.pin_number)),
             )
             final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
+
+    for root, ports in island_ports.items():
+        if root not in final_root_net and len(ports) >= 2:
+            anchor_cid, anchor_port = min(
+                ports,
+                key=lambda item: (natural_sort_key(item[0]), natural_sort_key(item[1])),
+            )
+            final_root_net[root] = f"NET_AUTO_{anchor_cid}_{anchor_port}"
 
     if module_ports is not None:
         for (cid, port), node in port_nodes.items():
