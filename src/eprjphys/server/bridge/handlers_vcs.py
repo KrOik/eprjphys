@@ -29,6 +29,8 @@ from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
     _compute_path_sha256,
@@ -376,6 +378,8 @@ class _VcsHandlersMixin:
                 message=str(exc),
             )
             return "failed", None, exc, "bad_request"
+        except SolverWorkerError:
+            raise
         except Exception as exc:
             self._send_vcs_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -1027,6 +1031,7 @@ class _VcsHandlersMixin:
         return {"ok": True, "action": action, "lock_count": len(locks)}
 
     def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
+        check_solver_cancelled()
         data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         include_geometry = bool(data.get("include_geometry", False))
         top_k: int | None = None
@@ -1076,6 +1081,7 @@ class _VcsHandlersMixin:
         if include_geometry:
             payload["base_geometry"] = diff_result["base_geometry"]
             payload["head_geometry"] = diff_result["head_geometry"]
+        check_solver_cancelled()
         payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
 
         self._send_json(HTTPStatus.OK, payload)
@@ -1460,16 +1466,9 @@ class _VcsHandlersMixin:
                 while len(server_ref.ci_jobs) > 64:
                     server_ref.ci_jobs.popitem(last=False)
 
-            def _on_progress(prog: dict[str, Any]) -> None:
-                cloned_prog = copy.deepcopy(prog)
-                with server_ref._ci_jobs_lock:
-                    if job_entry.get("status") != "cancelled":
-                        job_entry["progress"] = cloned_prog
-
             def _mark_cancelled() -> None:
                 with server_ref._ci_jobs_lock:
                     job_entry["status"] = "cancelled"
-                    job_entry["report"] = None
                     job_entry["error"] = None
                     if isinstance(job_entry["progress"], dict):
                         job_entry["progress"] = {
@@ -1477,7 +1476,19 @@ class _VcsHandlersMixin:
                             "state": "cancelled",
                         }
 
+            def _on_progress(prog: dict[str, Any]) -> None:
+                if cancel_event.is_set():
+                    return
+                cloned_prog = copy.deepcopy(prog)
+                with server_ref._ci_jobs_lock:
+                    if job_entry.get("status") != "running":
+                        return
+                    job_entry["progress"] = cloned_prog
+
             def _run_async_ci() -> None:
+                if cancel_event.is_set():
+                    _mark_cancelled()
+                    return
                 try:
                     if cancel_event.is_set():
                         _mark_cancelled()
@@ -1540,7 +1551,7 @@ class _VcsHandlersMixin:
                         else None
                     )
                     with server_ref._ci_jobs_lock:
-                        if job_entry.get("status") == "cancelled" or cancel_event.is_set():
+                        if cancel_event.is_set() or job_entry.get("status") == "cancelled":
                             job_entry["status"] = "cancelled"
                             job_entry["report"] = None
                             job_entry["error"] = None
@@ -1560,11 +1571,25 @@ class _VcsHandlersMixin:
                                 "state": "done",
                                 "percent": 100,
                             }
+                except SolverWorkerError as exc:
+                    if exc.error_code == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
+                    with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "error"
+                        job_entry["error"] = sanitize_error_text(str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "error",
+                            }
                 except Exception as exc:
                     if cancel_event.is_set():
                         _mark_cancelled()
                         return
                     with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry["status"] = "error"
                         job_entry["error"] = sanitize_error_text(str(exc))
                         if isinstance(job_entry["progress"], dict):
@@ -1578,9 +1603,21 @@ class _VcsHandlersMixin:
             def _queued_ci() -> None:
                 try:
                     lane = "write" if out_p or write_visual_diff else "background"
-                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, lane)
+                    server_ref.scheduler.run(
+                        async_owner,
+                        "签核",
+                        _run_async_ci,
+                        lane,
+                        job_id=job_id,
+                        cancel_event=cancel_event,
+                    )
                 except JobRejectedError as exc:
+                    if str(exc) == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry.update(status="error", error=str(exc))
                         if isinstance(job_entry["progress"], dict):
                             job_entry["progress"] = {

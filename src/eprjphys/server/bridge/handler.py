@@ -1010,6 +1010,7 @@ class _BridgeRequestHandler(
                 path in {
                     "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
                     "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
+                    "/api/v1/gate/collision", "/api/v1/vcs/diff",
                 } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
             ) else None
             request_token = current_request_id.set(ticket)
