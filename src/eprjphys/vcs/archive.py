@@ -12,16 +12,18 @@ import json
 import tempfile
 import zipfile
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from eprjphys.adapters import load_board
+from eprjphys.adapters.jlc_board_state import _contains_pcb, _PcbDocumentSelector
 from eprjphys.adapters.jlc_eprj3 import (
     _check_zip_archive_metadata,
     _iter_guarded_zip_lines,
     _validate_zip_member,
     _ZipByteBudget,
+    load_jlc_board,
 )
 from eprjphys.adapters.jlc_records import RecordReader, decode_payload, record_place
 from eprjphys.core.envelope import canonical_json
@@ -52,6 +54,7 @@ _CANONICAL_VOLATILE_KEYS: frozenset[str] = frozenset(
         "durationMs",
     }
 )
+_VOLATILE_JSON_TOKENS: tuple[str, ...] = tuple(f'"{k}":' for k in _CANONICAL_VOLATILE_KEYS)
 
 _LCSC_ATTR_KEYS: tuple[str, ...] = (
     "supplier part",
@@ -188,6 +191,10 @@ def _strip_volatile(value: Any) -> Any:
     return value
 
 
+def _ring_key(pts: list[list[float]]) -> tuple[tuple[float, float], ...]:
+    return tuple((pt[0], pt[1]) for pt in pts)
+
+
 def canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
     """Serialize the canonical engineering payload of *snapshot* to UTF-8 JSON bytes.
 
@@ -197,9 +204,13 @@ def canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
     """
     if "geometry" in snapshot or "board_meta" in snapshot:
         core_keys = ("schema_version", "board_meta", "stackup", "bom", "netlist", "geometry")
-        payload = {k: _strip_volatile(snapshot[k]) for k in core_keys if k in snapshot}
-    else:
-        payload = _strip_volatile(snapshot)
+        payload = {k: snapshot[k] for k in core_keys if k in snapshot}
+        encoded = canonical_json(payload, assume_string_keys=True)
+        if any(tok in encoded for tok in _VOLATILE_JSON_TOKENS):
+            stripped = {k: _strip_volatile(snapshot[k]) for k in core_keys if k in snapshot}
+            encoded = canonical_json(stripped, assume_string_keys=True)
+        return encoded.encode("utf-8")
+    payload = _strip_volatile(snapshot)
     return canonical_json(payload).encode("utf-8")
 
 
@@ -228,13 +239,14 @@ def _parse_dnp_flag(attrs_ci: dict[str, str]) -> bool:
 class _JlcMetadataScanner:
     """Lightweight read-only scanner for JLC DOCHEAD inventory & extended BOM ATTRs."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, pcb_ordinal: int | None = None) -> None:
         self.section_inventory: dict[str, int] = {
             "FOOTPRINT": 0,
             "PCB": 0,
             "SCH": 0,
             "SYMBOL": 0,
         }
+        self._pcb_ordinal = pcb_ordinal
         self._comp_inline_attrs: dict[str, dict[str, str]] = {}
         self._attr_records: dict[str, tuple[str, str, str]] = {}
 
@@ -244,8 +256,12 @@ class _JlcMetadataScanner:
         *,
         default_doc_type: str | None,
         member: str = "",
+        pcb_ordinal: int | None = None,
     ) -> None:
+        requested_ordinal = self._pcb_ordinal if pcb_ordinal is None else pcb_ordinal
+        pcbs = _PcbDocumentSelector(requested_ordinal)
         current_doc_type = default_doc_type
+        active_pcb = default_doc_type == "PCB" and pcbs.selected == 1
 
         for line_no, rec_type, rec_id, raw in RecordReader(stream, member=member):
             if rec_type == "DOCHEAD":
@@ -257,6 +273,15 @@ class _JlcMetadataScanner:
                         self.section_inventory[current_doc_type] = (
                             self.section_inventory.get(current_doc_type, 0) + 1
                         )
+                    if doc_type == "PCB":
+                        doc_uuid = str(payload.get("uuid") or "").strip()
+                        ordinal, is_extra = pcbs.open(doc_uuid)
+                        if is_extra and not self._comp_inline_attrs:
+                            self._attr_records.clear()
+                            pcbs.selected = ordinal
+                        active_pcb = ordinal == pcbs.selected
+                    elif doc_type:
+                        active_pcb = False
                 continue
 
             if current_doc_type:
@@ -264,7 +289,7 @@ class _JlcMetadataScanner:
                     self.section_inventory.get(current_doc_type, 0) + 1
                 )
 
-            if current_doc_type != "PCB" or rec_type not in ("COMPONENT", "ATTR"):
+            if current_doc_type != "PCB" or not active_pcb or rec_type not in ("COMPONENT", "ATTR"):
                 continue
 
             place = record_place(member, line_no, rec_type, rec_id)
@@ -313,15 +338,50 @@ class _JlcMetadataScanner:
         return out
 
 
-def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
-    scanner = _JlcMetadataScanner()
+def _select_epru_file(epru_files: list[Path]) -> Path | None:
+    if not epru_files:
+        return None
+    candidates = sorted(epru_files, key=lambda p: p.stat().st_size, reverse=True)
+    if len(candidates) == 1:
+        return candidates[0]
+    for candidate in candidates:
+        with candidate.open("rb") as fh:
+            if _contains_pcb(fh):
+                return candidate
+    return None
+
+
+def _select_epru_zip_member(
+    zf: zipfile.ZipFile,
+    epru_members: list[zipfile.ZipInfo],
+    epcb_members: list[zipfile.ZipInfo],
+    budget: _ZipByteBudget,
+) -> zipfile.ZipInfo | None:
+    if not epru_members:
+        return None
+    if len(epru_members) == 1 and not epcb_members:
+        return epru_members[0]
+    _check_zip_archive_metadata(epru_members)
+    for info in sorted(epru_members, key=lambda i: i.file_size, reverse=True):
+        with closing(_iter_guarded_zip_lines(zf, info, budget)) as stream:
+            if _contains_pcb(stream):
+                return info
+    return None
+
+
+def _scan_jlc_metadata(
+    target: Path,
+    *,
+    pcb_ordinal: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    scanner = _JlcMetadataScanner(pcb_ordinal=pcb_ordinal)
 
     if target.is_dir():
         epcb_files = sorted(target.rglob("*.epcb2"))
         if not epcb_files:
             epru_files = sorted(target.rglob("*.epru"))
-            if epru_files:
-                primary = max(epru_files, key=lambda p: p.stat().st_size)
+            primary = _select_epru_file(epru_files)
+            if primary is not None:
                 with primary.open("rb") as fh:
                     scanner.ingest_stream(fh, default_doc_type=None, member=primary.name)
         else:
@@ -350,13 +410,13 @@ def _scan_jlc_metadata(target: Path) -> tuple[dict[str, dict[str, Any]], dict[st
                 elif name.endswith(".epcb2"):
                     epcb_members.append(info)
             budget = _ZipByteBudget()
-            if epru_members:
-                primary_info = max(epru_members, key=lambda i: i.file_size)
-                _check_zip_archive_metadata([primary_info])
+            primary_epru = _select_epru_zip_member(zf, epru_members, epcb_members, budget)
+            if primary_epru is not None:
+                _check_zip_archive_metadata([primary_epru])
                 scanner.ingest_stream(
-                    _iter_guarded_zip_lines(zf, primary_info, budget),
+                    _iter_guarded_zip_lines(zf, primary_epru, budget),
                     default_doc_type=None,
-                    member=primary_info.filename,
+                    member=primary_epru.filename,
                 )
             elif epcb_members:
                 primary_info = max(epcb_members, key=lambda i: i.file_size)
@@ -466,7 +526,7 @@ def _build_bom(
                 "lcsc_part": str(ext.get("lcsc_part") or ""),
                 "manufacturer": str(ext.get("manufacturer") or ""),
                 "mpn": str(ext.get("mpn") or ""),
-                "dnp": bool(ext.get("dnp", False)),
+                "dnp": bool(comp.dnp) or bool(ext.get("dnp", False)),
                 "x_mm": _q(comp.x_mm),
                 "y_mm": _q(comp.y_mm),
                 "rotation_deg": _normalize_angle_deg(comp.angle_deg),
@@ -612,7 +672,14 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
     # Pours: preserve both declared PourRegion boundaries and actual poured/split CopperPolygons
     # (including interior cutouts/holes_mm), de-duplicating only exact identical solid rings.
     pour_rows: list[dict[str, Any]] = []
-    seen_pour_rings: set[tuple[str, str, str]] = set()
+    seen_pour_rings: set[
+        tuple[
+            str,
+            str,
+            tuple[tuple[float, float], ...],
+            tuple[tuple[tuple[float, float], ...], ...],
+        ]
+    ] = set()
     for poly in board.polygons:
         pts = _q_ring(poly.exterior_mm)
         if not pts:
@@ -628,16 +695,16 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         }
         if holes:
             pour_entry["holes"] = holes
-        ring_sig = canonical_json([pts, holes])
-        dedup_key = (poly.layer, poly.net, ring_sig)
+        pts_key = _ring_key(pts)
+        holes_key = tuple(_ring_key(h) for h in holes)
+        dedup_key = (poly.layer, poly.net, pts_key, holes_key)
         if dedup_key in seen_pour_rings:
             continue
         seen_pour_rings.add(dedup_key)
         pour_rows.append(pour_entry)
-        for hole in holes:
+        for hole, hole_ring_key in zip(holes, holes_key, strict=True):
             cutout_net = f"{poly.net}#cutout"
-            hole_sig = canonical_json([hole, []])
-            hole_key = (poly.layer, cutout_net, hole_sig)
+            hole_key = (poly.layer, cutout_net, hole_ring_key, ())
             if hole_key not in seen_pour_rings:
                 seen_pour_rings.add(hole_key)
                 pour_rows.append(
@@ -652,8 +719,7 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         pts = _q_ring(pour.exterior_mm)
         if not pts:
             continue
-        ring_sig = canonical_json([pts, []])
-        dedup_key = (pour.layer, pour.net, ring_sig)
+        dedup_key = (pour.layer, pour.net, _ring_key(pts), ())
         if dedup_key in seen_pour_rings:
             continue
         seen_pour_rings.add(dedup_key)
@@ -709,20 +775,45 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
     }
 
 
-def extract_board_bom(target: Path, board: BoardGeometry) -> list[dict[str, Any]]:
+def extract_board_bom(
+    target: Path,
+    board: BoardGeometry,
+    *,
+    pcb_ordinal: int | None = None,
+) -> list[dict[str, Any]]:
     """Read only the metadata needed to enrich an already parsed board's BOM."""
-    comp_ext = _scan_jlc_metadata(target)[0] if _is_jlc_source(target, board) else {}
+    comp_ext = (
+        _scan_jlc_metadata(target, pcb_ordinal=pcb_ordinal)[0]
+        if _is_jlc_source(target, board)
+        else {}
+    )
     return _build_bom(board, comp_ext)
 
 
 def extract_board_snapshot(
-    board_path: str | Path, *, vault_key: bytes | None = None, board=None
+    board_path: str | Path,
+    *,
+    vault_key: bytes | None = None,
+    board=None,
+    source_digest: str | None = None,
+    pcb_ordinal: int | None = None,
 ) -> dict[str, Any]:
     with materialized_board_path(board_path, vault_key=vault_key) as path:
-        return _extract_snapshot(path, board=board)
+        return _extract_snapshot(
+            path,
+            board=board,
+            source_digest=source_digest,
+            pcb_ordinal=pcb_ordinal,
+        )
 
 
-def _extract_snapshot(board_path: str | Path, *, board=None, source_digest=None) -> dict[str, Any]:
+def _extract_snapshot(
+    board_path: str | Path,
+    *,
+    board=None,
+    source_digest=None,
+    pcb_ordinal: int | None = None,
+) -> dict[str, Any]:
     """Extract a deterministic, canonical JSON-serializable VCS snapshot from a board.
 
     Strictly read-only on `board_path`. Supports JLC EDA Pro archives/folders/files
@@ -734,11 +825,14 @@ def _extract_snapshot(board_path: str | Path, *, board=None, source_digest=None)
 
     source_sha256 = source_digest or compute_file_sha256(target)
     if board is None:
-        board = load_board(target)
+        if pcb_ordinal is not None and target.suffix.lower() not in _KICAD_SUFFIXES:
+            board = load_jlc_board(target, pcb_ordinal=pcb_ordinal)
+        else:
+            board = load_board(target)
     source_format = _detect_source_format(target, board)
 
     if _is_jlc_source(target, board):
-        comp_ext, section_inventory = _scan_jlc_metadata(target)
+        comp_ext, section_inventory = _scan_jlc_metadata(target, pcb_ordinal=pcb_ordinal)
     else:
         comp_ext = {}
         unique_fps = {c.footprint for c in board.components if c.footprint}

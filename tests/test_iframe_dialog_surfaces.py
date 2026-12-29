@@ -178,8 +178,15 @@ def test_dialog_backdrop_dims_the_workbench() -> None:
     css = SHELL_CSS.read_text(encoding="utf-8")
     for selector in ("dialog::backdrop", ".pinout-preview-dialog::backdrop"):
         body = _css_rule_body(css, selector)
-        m = re.search(r"background\s*:\s*rgba\([^)]*,\s*([0-9.]+)\s*\)", body)
-        assert m and float(m.group(1)) >= 0.3, f"{selector} must dim the page behind the modal"
+        token_match = re.search(r"background\s*:\s*var\(\s*(--[A-Za-z0-9_-]+)\s*\)", body)
+        assert token_match, f"{selector} must use an EDS backdrop token, got:\n{body}"
+        token = token_match.group(1)
+        for theme in ("light", "dark"):
+            val = _token_value(token, theme)
+            m = re.search(r"rgba\([^)]*,\s*([0-9.]+)\s*\)", val)
+            assert m and float(m.group(1)) >= 0.3, (
+                f"{selector} {token}={val!r} ({theme}) must dim the page behind the modal"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -258,23 +265,27 @@ const SURFACES = [
   ['pinout-th', 'window.openPinoutPreview()', CLOSE_PINOUT, '#pinoutPreviewDialog thead th'],
   ['engine-drawer', "document.getElementById('engineDrawer').showModal()",
     "document.getElementById('engineDrawer').close()", '#engineDrawer'],
-  ['confirm', "document.getElementById('edsConfirmBackdrop').classList.add('open')",
-    "document.getElementById('edsConfirmBackdrop').classList.remove('open')",
+  ['confirm', "document.getElementById('edsConfirmBackdrop').showModal()",
+    "document.getElementById('edsConfirmBackdrop').close()",
     '#edsConfirmBackdrop .eds-drawer'],
-  ['connect', "document.getElementById('edsConnectBackdrop').classList.add('open')",
-    "document.getElementById('edsConnectBackdrop').classList.remove('open')",
+  ['connect', "document.getElementById('edsConnectBackdrop').showModal()",
+    "document.getElementById('edsConnectBackdrop').close()",
     '#edsConnectBackdrop .eds-drawer'],
-  ['settings', "document.getElementById('edsSettingsBackdrop').classList.add('open')",
-    "document.getElementById('edsSettingsBackdrop').classList.remove('open')",
+  ['settings', "document.getElementById('edsSettingsBackdrop').showModal()",
+    "document.getElementById('edsSettingsBackdrop').close()",
     '#edsSettingsBackdrop .eds-drawer'],
   ['rules', "document.getElementById('btnRailRules').click()",
     "document.getElementById('btnRulesCloseX').click()", '.jlc-rules-dialog'],
   ['filter-preset', "document.getElementById('btnRailFilter').click();"
-    + "document.getElementById('fltCustomModal').hidden = false",
-    "document.getElementById('fltCustomModal').hidden = true", '.flt-modal-dialog'],
+    + "document.getElementById('fltCustomModal').hidden = false;"
+    + "document.getElementById('fltCustomModal').showModal()",
+    "document.getElementById('fltCustomModal').close();"
+    + "document.getElementById('fltCustomModal').hidden = true", '.flt-modal-dialog'],
   ['silk-ext-link', "document.getElementById('btnRailSilkscreen').click();"
-    + "document.getElementById('silkExtLinkModal').hidden = false",
-    "document.getElementById('silkExtLinkModal').hidden = true", '#silkExtLinkModal .silk-modal'],
+    + "document.getElementById('silkExtLinkModal').hidden = false;"
+    + "document.getElementById('silkExtLinkModal').showModal()",
+    "document.getElementById('silkExtLinkModal').close();"
+    + "document.getElementById('silkExtLinkModal').hidden = true", '#silkExtLinkModal .silk-modal'],
 ];
 
 (async () => {
@@ -484,3 +495,136 @@ def test_floating_surfaces_are_opaque_in_real_browser(tmp_path: Path) -> None:
         tip = result["tip"]
         assert tip and tip["open"], "term tooltip is not promoted to the top layer over a modal"
         assert _is_opaque(tip["bg"]), tip
+
+
+def test_unified_native_dialogs_rules_footer_engine_css_and_stale_control() -> None:
+    """Verify native <dialog> migration, Rules footer, engine.css tokens, and stale chip."""
+    src_html = IFRAME_DIR / "src" / "html"
+    src_css = IFRAME_DIR / "src" / "css"
+
+    # All migrated modals use native <dialog> and no inline overrides on edsConfirmBackdrop
+    shell_html = (src_html / "shell_body.html").read_text(encoding="utf-8")
+    assert '<dialog class="eds-dialog eds-drawer-dialog" id="edsConnectBackdrop"' in shell_html
+    assert '<dialog class="eds-dialog eds-drawer-dialog" id="edsSettingsBackdrop"' in shell_html
+    assert '<dialog class="eds-dialog eds-confirm-dialog" id="edsConfirmBackdrop"' in shell_html
+    assert 'id="edsConfirmBackdrop" role="alertdialog"' in shell_html
+    confirm_tag = re.search(r'<dialog[^>]*id="edsConfirmBackdrop"[^>]*>', shell_html)
+    assert confirm_tag and "style=" not in confirm_tag.group(0)
+    assert 'id="btnPerfCoarsePreview"' in shell_html
+    assert 'id="btnCtxResync"' in shell_html
+
+    ws_physics_html = (src_html / "ws_physics.html").read_text(encoding="utf-8")
+    assert 'id="dirtyTag"' not in ws_physics_html
+
+    filter_html = (src_html / "filter_workbench.html").read_text(encoding="utf-8")
+    assert '<dialog id="fltCustomModal"' in filter_html
+    assert "flt-modal-backdrop" not in filter_html
+
+    silk_html = (src_html / "silkscreen_workbench.html").read_text(encoding="utf-8")
+    assert '<dialog class="eds-dialog silk-modal-backdrop" id="silkExtLinkModal"' in silk_html
+
+    # Rules modal uses <dialog>, one primary button (#btnRulesConfirm), danger-secondary Reset
+    rules_html = (src_html / "rules_modal.html").read_text(encoding="utf-8")
+    assert '<dialog id="rulesModalBackdrop"' in rules_html
+    assert "jlc-rules-btn" not in rules_html
+    foot_match = re.search(
+        r'<div class="jlc-rules-foot">.*?</div>\s*<div id="rulesResizeHandle"',
+        rules_html,
+        re.S,
+    )
+    assert foot_match
+    foot_html = foot_match.group(0)
+    primary_btns = re.findall(r'<button[^>]*btn-primary[^>]*>', foot_html)
+    assert len(primary_btns) == 1 and 'id="btnRulesConfirm"' in primary_btns[0]
+    assert re.search(r'<button[^>]*id="btnRulesResetDefault"[^>]*btn-danger-secondary', foot_html)
+
+    # engine.css contains zero hardcoded font sizes, pixel radii, or raw monospace font stacks
+    engine_css = (src_css / "engine.css").read_text(encoding="utf-8")
+    assert not re.search(r"font-size\s*:\s*\d+(?:\.\d+)?px", engine_css)
+    assert not re.search(r"border-radius\s*:\s*[1-9]\d*px", engine_css)
+    assert "ui-monospace" not in engine_css
+    assert "var(--dialog-backdrop)" in engine_css
+
+    # about_workbench.css has no transparent ::backdrop workaround
+    about_css = (src_css / "about_workbench.css").read_text(encoding="utf-8")
+    assert "::backdrop { background: transparent" not in about_css
+
+
+def test_performance_guard_coarse_grid_preview() -> None:
+    """Selecting Coarse-grid preview resolves with a coarser dx_mm below threshold."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for PerformanceGuard unit test")
+    js = (IFRAME_DIR / "src" / "js" / "performance_guard.js").read_text(encoding="utf-8")
+    script = r"""
+'use strict';
+const assert = require('node:assert/strict');
+const listeners = new Map();
+function makeEl(id) {
+  const el = {
+    id, textContent: '', innerHTML: '', title: '', open: false, hidden: false,
+    style: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    addEventListener(ev, fn) {
+      if (!listeners.has(id + ':' + ev)) listeners.set(id + ':' + ev, new Set());
+      listeners.get(id + ':' + ev).add(fn);
+    },
+    removeEventListener(ev, fn) { listeners.get(id + ':' + ev)?.delete(fn); },
+    click() { for (const fn of [...(listeners.get(id + ':click') || [])]) fn(); },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    focus() {},
+    setAttribute() {},
+  };
+  return el;
+}
+const els = {};
+const $ = (id) => (els[id] ||= makeEl(id));
+const window = { localStorage: { getItem: () => null, setItem() {} } };
+const state = {
+  boardToken: 'tok1',
+  perfModeEnabled: false,
+  activePerfModeTasks: 0,
+  activeBusyTasks: 0,
+  deferredSolve: null,
+  boardSummary: {
+    filename: 'big_board.eprj3',
+    copper_layer_count: 4,
+    span_mm: [250, 200],
+    counts: { traces: 1000, pads: 500, vias: 200, polygons: 10, nets: 50 },
+  },
+};
+const escapeHtml = (s) => String(s);
+const showBanner = () => {};
+""" + js + r"""
+(async () => {
+  const assessment = PerformanceGuard.assessLargeProject(0.5);
+  assert.equal(assessment.isLarge, true);
+  assert.ok(assessment.estimatedGridCells > PerformanceGuard.LARGE_GRID_CELLS_THRESHOLD);
+
+  const coarseDx = PerformanceGuard.computeCoarsePreviewDxMm(assessment);
+  assert.ok(coarseDx > 0.5, 'coarseDx should be coarser than 0.5mm');
+  const coarseCells = (
+    assessment.copperLayers * Math.ceil(250 / coarseDx) * Math.ceil(200 / coarseDx)
+  );
+  assert.ok(coarseCells < PerformanceGuard.LARGE_GRID_CELLS_THRESHOLD,
+    `coarse cells ${coarseCells} must be below threshold`);
+
+  const promise = PerformanceGuard.confirmBeforeSolve({ taskLabel: 'DC IR', dxMm: 0.5 });
+  assert.equal($('edsPerfConfirmDialog').open, true);
+  assert.ok($('btnPerfCoarsePreview').textContent.includes(coarseDx.toFixed(1)));
+  $('btnPerfCoarsePreview').click();
+  const res = await promise;
+  assert.equal(res.allowed, true);
+  assert.equal(res.deferred, false);
+  assert.equal(res.performanceMode, false);
+  assert.equal(res.coarsePreview, true);
+  assert.equal(res.coarseDxMm, coarseDx);
+
+  const payload = PerformanceGuard.applyPayload({ dx_mm: 0.5 }, res);
+  assert.equal(payload.dx_mm, coarseDx);
+  assert.equal(payload.performance_mode, undefined);
+})();
+"""
+    subprocess.run([node, "-"], input=script, encoding="utf-8", check=True)
+

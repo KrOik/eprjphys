@@ -2687,11 +2687,13 @@
         handle.id = 'gndSplitHandle';
         handle.className = 'eds-splitter eds-splitter-h';
         handle.title = '拖动调整控制台与曲线区宽度（双击恢复默认）';
+        handle.setAttribute('aria-label', '调整控制台与曲线区宽度');
         wbLeft.insertAdjacentElement('afterend', handle);
         EDS.attachSplitter(handle, {
           direction: 'horizontal',
           targetEl: wbLeft,
           cssVar: '--gnd-left-w',
+          label: '调整控制台与曲线区宽度',
           min: 240,
           max: () => Math.max(320, Math.floor((wbBody.clientWidth || 960) * 0.58)),
           storageKey: 'eds.split.gndLeft',
@@ -2706,11 +2708,13 @@
         vHandle.id = 'gndLeftSplitHandle';
         vHandle.className = 'eds-splitter eds-splitter-v';
         vHandle.title = '拖动调整端口列表与回流场预览高度（双击恢复默认）';
+        vHandle.setAttribute('aria-label', '调整端口列表与回流场预览高度');
         consolePane.insertAdjacentElement('afterend', vHandle);
         EDS.attachSplitter(vHandle, {
           direction: 'vertical',
           targetEl: consolePane,
           cssVar: '--gnd-console-h',
+          label: '调整端口列表与回流场预览高度',
           min: 96,
           max: () => Math.max(160, Math.floor((wbLeft.clientHeight || 480) - 148)),
           storageKey: 'eds.split.gndConsoleH',

@@ -32,6 +32,7 @@
     let tileImage = null;
     let tileImageReady = false;
     let tileImageUri = '';
+    const patternCache = typeof WeakMap === 'function' ? new WeakMap() : null;
     let cachedTileDelta = null;
     let cachedDeltaB64 = '';
     let overlayAttrObserver = null;
@@ -504,10 +505,22 @@
       if (!(w > 0 && h > 0)) return false;
       try {
         ctx.save();
-        const pattern = ctx.createPattern(tileImage, 'repeat');
+        let pattern = null;
+        if (patternCache) {
+          const cached = patternCache.get(ctx);
+          if (cached && cached.tileImage === tileImage) {
+            pattern = cached.pattern;
+          }
+        }
         if (!pattern) {
-          ctx.restore();
-          return false;
+          pattern = ctx.createPattern(tileImage, 'repeat');
+          if (!pattern) {
+            ctx.restore();
+            return false;
+          }
+          if (patternCache) {
+            patternCache.set(ctx, { tileImage, pattern });
+          }
         }
         ctx.globalAlpha = 1;
         ctx.globalCompositeOperation = 'source-over';
@@ -1170,6 +1183,12 @@
       const hostEdaVer = detectHostEdaVersion();
       if (hostEdaVer) {
         headers['X-EprjPhys-Host-Eda-Version'] = hostEdaVer;
+      }
+      if (typeof getBridgeSessionToken === 'function') {
+        const bridgeToken = getBridgeSessionToken(base);
+        if (bridgeToken) {
+          headers['X-EprjPhys-Bridge-Token'] = bridgeToken;
+        }
       }
       let payload;
       if (bodyObj !== undefined && bodyObj !== null) {

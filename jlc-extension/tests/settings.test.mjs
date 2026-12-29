@@ -208,7 +208,7 @@ test('remote probe consent is separate from saving and sends public health only'
   byId('bridgeUrl').value = remote;
   let pending = api.handleSettingsCheckBridge();
   expect(byId('edsConfirmBody').textContent).toContain('明文 HTTP');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('none');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(true);
   api.closeSettingsConfirmModal(false);
   await pending;
   expect(request).not.toHaveBeenCalled();
@@ -222,7 +222,7 @@ test('remote probe consent is separate from saving and sends public health only'
 
   const save = api.confirmAndApplyBridgeUrl(remote);
   expect(byId('edsConfirmBody').textContent).toContain('完整 PCB 工程文件');
-  expect(byId('edsConfirmCheckboxRow').style.display).toBe('flex');
+  expect(byId('edsConfirmCheckboxRow').hidden).toBe(false);
   api.closeSettingsConfirmModal(false);
   expect(await save).toMatchObject({ accepted: false });
   expect(api.getValidatedBridgeBase()).toBe(local);
@@ -257,8 +257,10 @@ test('connect and settings dialogs separate project/engine controls from workspa
   const settings = byId('edsSettingsBackdrop');
   expect(connect).toBeTruthy();
   expect(settings).toBeTruthy();
-  expect(connect.classList.contains('eds-drawer-backdrop')).toBe(true);
-  expect(settings.classList.contains('eds-drawer-backdrop')).toBe(true);
+  expect(connect.tagName).toBe('DIALOG');
+  expect(settings.tagName).toBe('DIALOG');
+  expect(connect.classList.contains('eds-drawer-dialog')).toBe(true);
+  expect(settings.classList.contains('eds-drawer-dialog')).toBe(true);
 
   for (const id of ['cfgBuildTrustRow', 'cfgWorkspaceModeHint', 'cfgRepoRoot', 'cfgBoardPath', 'cfgOwner', 'bridgeUrl', 'btnCheck', 'btnDrawerInitRepo']) {
     expect(connect.querySelector('#' + id), 'connect should contain #' + id).toBeTruthy();

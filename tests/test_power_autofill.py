@@ -629,7 +629,6 @@ def test_real_boards_smoke_from_calibration_sample():
 
 def test_discrete_led_rail_autofills_supply_and_load_params_with_manual_and_reset_support(tmp_path):
     """Q1,U1 -> LED1..LED4 on +3V3: zero blank defaults, compatible with manual edits & reset."""
-    from eprjphys.core.intent import load_power_intent
     from eprjphys.pipeline import inspect_rail_roles, save_intent
 
     board = BoardGeometry("+3v3_leds", stackup=[StackupLayer("Top", 0, "copper", 35e-6)])

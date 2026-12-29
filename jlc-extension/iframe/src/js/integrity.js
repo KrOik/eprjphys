@@ -65,7 +65,7 @@
       const ctx=canvas.getContext('2d');
       const style=getComputedStyle(canvas);
       const color=k=>style.getPropertyValue(k).trim();
-      const pos=color('--verdict-fail-fg'), neg=color('--info');
+      const pos=color('--verdict-fail-fg'), neg=color('--accent-fg');
       const W=canvas.width,H=canvas.height;
       ctx.clearRect(0,0,W,H);
       if (field) {

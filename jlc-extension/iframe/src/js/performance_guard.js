@@ -296,11 +296,40 @@
       return '开启后将调动多核与内存执行全量求解（上限 75%，为 EasyEDA 保留系统余量）。';
     }
 
-    function renderDialogContent(taskLabel, assessment) {
+    function computeCoarsePreviewDxMm(assessment) {
+      const curDx = finitePos(assessment && assessment.dxMm) || 0.5;
+      const targetCells = Math.floor(LARGE_GRID_CELLS_THRESHOLD * 0.75);
+      let candidate = Math.max(curDx * 1.5, 0.5);
+      const span = assessment && assessment.spanMm;
+      const layers = finitePos(assessment && assessment.copperLayers) || 0;
+      if (span && layers > 0) {
+        const area = span.x * span.y;
+        const required = Math.sqrt((layers * area) / targetCells);
+        if (Number.isFinite(required) && required > candidate) {
+          candidate = required;
+        }
+      } else if (assessment && finitePos(assessment.estimatedGridCells) && assessment.estimatedGridCells > targetCells) {
+        const scale = Math.sqrt(assessment.estimatedGridCells / targetCells);
+        if (Number.isFinite(scale) && scale > 1) {
+          candidate = Math.max(candidate, curDx * scale);
+        }
+      }
+      // Round up to a clean 0.1 mm step and clamp to solver max (5.0 mm).
+      const stepped = Math.ceil(candidate * 10) / 10;
+      const clamped = Math.min(5.0, Math.max(stepped, Math.ceil((curDx + 0.1) * 10) / 10));
+      return Number(clamped.toFixed(2));
+    }
+
+    function renderDialogContent(taskLabel, assessment, coarseDxMm) {
       const descEl = $('edsPerfConfirmDesc');
       if (descEl) {
-        descEl.textContent = '即将执行「' + taskLabel + '」。检测到大型工程，请选择开启性能模式或暂缓本次求解。' +
-          (projectKey() ? '开启后将记住此工程的选择，可点击状态栏的性能模式取消记忆。' : '');
+        descEl.textContent = '即将执行「' + taskLabel + '」。检测到大型工程，可选择粗网格预览、开启性能模式或暂缓本次求解。' +
+          (projectKey() ? '开启性能模式后将记住此工程的选择，可点击状态栏的性能模式取消记忆。' : '');
+      }
+      const btnCoarse = $('btnPerfCoarsePreview');
+      if (btnCoarse && finitePos(coarseDxMm)) {
+        btnCoarse.textContent = '粗网格预览 (' + coarseDxMm.toFixed(1) + ' mm)';
+        btnCoarse.title = '使用更粗的网格步长 (' + coarseDxMm.toFixed(2) + ' mm) 快速预览结果，不开启全量性能模式';
       }
       const gridEl = $('edsPerfMetricsGrid');
       if (gridEl) {
@@ -405,6 +434,7 @@
 
       const dlg = $('edsPerfConfirmDialog');
       const btnConfirm = $('btnPerfConfirm95');
+      const btnCoarse = $('btnPerfCoarsePreview');
       const btnDefer = $('btnPerfDeferSolve');
       const btnClose = $('btnPerfDialogClose');
       if (!dlg || !btnConfirm || !btnDefer) {
@@ -418,7 +448,8 @@
         });
       }
 
-      renderDialogContent(taskLabel, assessment);
+      const coarseDxMm = computeCoarsePreviewDxMm(assessment);
+      renderDialogContent(taskLabel, assessment, coarseDxMm);
 
       return new Promise((resolve) => {
         let settled = false;
@@ -432,7 +463,9 @@
             return;
           }
           if (decision.allowed) {
-            setProjectPreference(key, true);
+            if (decision.performanceMode) {
+              setProjectPreference(key, true);
+            }
             clearDeferred();
           } else {
             recordDefer(taskLabel, onResume);
@@ -445,8 +478,23 @@
             allowed: true,
             deferred: false,
             performanceMode: true,
+            coarsePreview: false,
+            coarseDxMm: null,
             budgetRatio: PERF_BUDGET_RATIO,
             timeoutMs: PERF_MIN_TIMEOUT_MS,
+            assessment,
+          });
+        };
+
+        const onCoarseClick = () => {
+          finish({
+            allowed: true,
+            deferred: false,
+            performanceMode: false,
+            coarsePreview: true,
+            coarseDxMm,
+            budgetRatio: null,
+            timeoutMs: null,
             assessment,
           });
         };
@@ -456,6 +504,8 @@
             allowed: false,
             deferred: true,
             performanceMode: false,
+            coarsePreview: false,
+            coarseDxMm: null,
             budgetRatio: null,
             timeoutMs: null,
             assessment,
@@ -469,6 +519,7 @@
 
         const cleanup = () => {
           btnConfirm.removeEventListener('click', onConfirmClick);
+          if (btnCoarse) btnCoarse.removeEventListener('click', onCoarseClick);
           btnDefer.removeEventListener('click', onDeferClick);
           if (btnClose) btnClose.removeEventListener('click', onDeferClick);
           dlg.removeEventListener('cancel', onCancel);
@@ -479,6 +530,7 @@
 
         pendingDialog = { isCurrent, supersede: () => finish({ superseded: true }) };
         btnConfirm.addEventListener('click', onConfirmClick);
+        if (btnCoarse) btnCoarse.addEventListener('click', onCoarseClick);
         btnDefer.addEventListener('click', onDeferClick);
         if (btnClose) btnClose.addEventListener('click', onDeferClick);
         dlg.addEventListener('cancel', onCancel);
@@ -518,12 +570,17 @@
     }
 
     function applyPayload(payload, guardResult) {
-      if (payload && typeof payload === 'object' && guardResult && guardResult.performanceMode) {
-        payload.performance_mode = true;
-        const requested = Number(guardResult.budgetRatio);
-        payload.resource_budget_ratio = Number.isFinite(requested) && requested > 0
-          ? Math.min(PERF_BUDGET_RATIO, requested)
-          : PERF_BUDGET_RATIO;
+      if (payload && typeof payload === 'object' && guardResult) {
+        if (guardResult.coarsePreview && finitePos(guardResult.coarseDxMm)) {
+          payload.dx_mm = guardResult.coarseDxMm;
+        }
+        if (guardResult.performanceMode) {
+          payload.performance_mode = true;
+          const requested = Number(guardResult.budgetRatio);
+          payload.resource_budget_ratio = Number.isFinite(requested) && requested > 0
+            ? Math.min(PERF_BUDGET_RATIO, requested)
+            : PERF_BUDGET_RATIO;
+        }
       }
       return payload;
     }
@@ -555,6 +612,7 @@
       PERF_BUDGET_RATIO,
       PERF_MIN_TIMEOUT_MS,
       assessLargeProject,
+      computeCoarsePreviewDxMm,
       prefersPerformance,
       confirmBeforeSolve,
       beginPerfTask,

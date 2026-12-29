@@ -15,7 +15,7 @@ from shapely.ops import unary_union
 
 from eprjphys.core.net_classification import is_ground_like_net, is_power_or_supply_net
 
-from .mesh_25d import _to_polygon_geom
+from .mesh_geometry import to_polygon_geom
 from .progressive_hooks import check_solver_cancelled
 from .si_line_rlgc import C0, MIX, LineSpec
 from .si_via_ladder import via_elements
@@ -58,7 +58,7 @@ class ReferenceCuts:
                     or is_power_or_supply_net(p.net)
                     or (net and (net.is_ground or net.is_power))
                 ):
-                    by_net[p.net].append(_to_polygon_geom(p))
+                    by_net[p.net].append(to_polygon_geom(p))
             if by_net:
                 self.planes[layer.name] = tuple(unary_union(polys) for polys in by_net.values())
                 for plane in self.planes[layer.name]:
