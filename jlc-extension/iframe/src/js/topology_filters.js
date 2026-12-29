@@ -27,7 +27,9 @@
     let target = null, catalog, entries = [];
     bar.innerHTML = Object.entries(names).map(([domain,label]) =>
       '<div class="topo-layer topo-pop" data-domain="'+domain+'">'+
+      '<label class="topo-layer-chk" title="显示或隐藏'+label+'连接">'+
       '<input type="checkbox" checked aria-label="显示'+label+'" title="显示或隐藏'+label+'连接">'+
+      '</label>'+
       '<button type="button" class="topo-key '+domain+'" aria-pressed="false" title="高亮'+label+'连接，再次点击取消">'+label+'</button>'+
       (domain==='clock' ? '' : '<button type="button" class="topo-filter-open" aria-expanded="false" aria-controls="topoFilter-'+domain+
         '" title="'+(domain==='power' ? '按电压或电源轨筛选' : '按协议或信号筛选')+'">▴</button>'+

@@ -33,6 +33,7 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
+    _compute_path_sha256,
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
@@ -49,6 +50,7 @@ from eprjphys.vcs.manifest import (
     generate_ci_workflow_templates,
     generate_starter_manifest,
     load_manifest,
+    normalize_stage_ref,
     parse_manifest_dict,
     save_manifest,
     validate_manifest,
@@ -253,6 +255,8 @@ class _VcsHandlersMixin:
                     return "completed", self._handle_vcs_visual_diff(body), None, None
                 if path == "/api/v1/vcs/ledger":
                     return "completed", self._handle_vcs_ledger(body), None, None
+                if path == "/api/v1/vcs/reviews":
+                    return "completed", self._handle_vcs_reviews(body), None, None
                 if path == "/api/v1/ci/run":
                     return "completed", self._handle_ci_run(body), None, None
                 if path == "/api/v1/ci/templates":
@@ -1103,7 +1107,9 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=vdiff_conditions,
             intent_override=(
-                intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
+                intent_from_dict(data["intent"])[0]
+                if isinstance(data.get("intent"), Mapping)
+                else None
             ),
             board_cache=self.server.board_cache,
         )
@@ -1123,12 +1129,27 @@ class _VcsHandlersMixin:
             or f"EprjPhys Visual PCB Diff ({base_label} -> {head_label})"
         )
 
+        review_state: dict[str, Any] | None = None
+        if repo_root:
+            base_sha = str(
+                (diff_result.get("base_meta") or {}).get("canonical_sha256") or ""
+            ).strip()
+            head_sha = str(
+                (diff_result.get("head_meta") or {}).get("canonical_sha256") or ""
+            ).strip()
+            if base_sha and head_sha:
+                with contextlib.suppress(VcsError, OSError):
+                    repo = HardwareRepo(repo_root)
+                    if repo.is_initialized():
+                        review_state = repo.get_review(base_sha, head_sha)
+
         html_text = render_visual_diff_html(
             diff_result,
             title=title,
             base_label=base_label,
             head_label=head_label,
             history_ledger=history_ledger,
+            review_state=review_state,
         )
         html_bytes = len(html_text.encode("utf-8"))
 
@@ -1219,6 +1240,144 @@ class _VcsHandlersMixin:
             "ok": True,
             "html_bytes": html_bytes,
             "wrote_file": written_out_path is not None,
+        }
+
+    def _handle_vcs_reviews(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "get") or "get").lower()
+        repo = HardwareRepo(repo_root)
+
+        base_sha = _vcs_opt_str(data, "base_canonical_sha256")
+        head_sha = _vcs_opt_str(data, "head_canonical_sha256")
+
+        def _require_hashes() -> tuple[str, str]:
+            if not base_sha or not head_sha:
+                raise BridgeValidationError(
+                    "Both 'base_canonical_sha256' and 'head_canonical_sha256' are required."
+                )
+            return base_sha, head_sha
+
+        payload: dict[str, Any] = {"ok": True, "action": action}
+        if action == "get":
+            b_sha, h_sha = _require_hashes()
+            payload["review"] = repo.get_review(b_sha, h_sha)
+        elif action == "upsert_pin":
+            b_sha, h_sha = _require_hashes()
+            if data.get("x_mm") is None or data.get("y_mm") is None:
+                raise BridgeValidationError("'x_mm' and 'y_mm' are required for 'upsert_pin'.")
+            pin_body = _vcs_require_str(data, "body")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            pin, review = repo.upsert_review_pin(
+                b_sha,
+                h_sha,
+                x_mm=data["x_mm"],
+                y_mm=data["y_mm"],
+                body=pin_body,
+                author=author,
+                pin_id=_vcs_opt_str(data, "pin_id"),
+                ecn_id=_vcs_opt_str(data, "ecn_id"),
+                refdes=_vcs_opt_str(data, "refdes"),
+                layer=_vcs_opt_str(data, "layer"),
+                status=_vcs_opt_str(data, "status", "open") or "open",
+            )
+            payload["pin"] = pin
+            payload["review"] = review
+        elif action == "reply_pin":
+            b_sha, h_sha = _require_hashes()
+            pin_id = _vcs_require_str(data, "pin_id")
+            reply_body = _vcs_require_str(data, "body")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            reply, review = repo.reply_review_pin(
+                b_sha,
+                h_sha,
+                pin_id,
+                body=reply_body,
+                author=author,
+                reply_id=_vcs_opt_str(data, "reply_id"),
+            )
+            payload["reply"] = reply
+            payload["review"] = review
+        elif action == "set_pin_status":
+            b_sha, h_sha = _require_hashes()
+            pin_id = _vcs_require_str(data, "pin_id")
+            status = _vcs_require_str(data, "status")
+            pin, review = repo.set_review_pin_status(
+                b_sha,
+                h_sha,
+                pin_id,
+                status=status,
+            )
+            payload["pin"] = pin
+            payload["review"] = review
+        elif action == "set_ecn_status":
+            b_sha, h_sha = _require_hashes()
+            ecn_id = _vcs_require_str(data, "ecn_id")
+            status = _vcs_require_str(data, "status")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            note = _vcs_opt_str(data, "note", "") or ""
+            ecn_status, review = repo.set_ecn_review_status(
+                b_sha,
+                h_sha,
+                ecn_id,
+                status=status,
+                author=author,
+                note=note,
+            )
+            payload["ecn_status"] = ecn_status
+            payload["review"] = review
+        elif action == "update_checklist":
+            b_sha, h_sha = _require_hashes()
+            items = data.get("items")
+            if not isinstance(items, list):
+                raise BridgeValidationError("'items' must be a list for 'update_checklist'.")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            payload["review"] = repo.update_review_checklist(
+                b_sha,
+                h_sha,
+                items,
+                author=author,
+            )
+        elif action == "record_signoff":
+            b_sha, h_sha = _require_hashes()
+            decision = _vcs_require_str(data, "decision")
+            author = _vcs_require_str(data, "author")
+            note = _vcs_opt_str(data, "note", "") or ""
+            signoff, review = repo.record_review_signoff(
+                b_sha,
+                h_sha,
+                decision=decision,
+                author=author,
+                note=note,
+                signoff_id=_vcs_opt_str(data, "signoff_id"),
+            )
+            payload["signoff"] = signoff
+            payload["review"] = review
+        elif action == "import_bundle":
+            bundle = data.get("bundle")
+            if not isinstance(bundle, Mapping):
+                raise BridgeValidationError("'bundle' must be a JSON object for 'import_bundle'.")
+            review, stats = repo.import_review_bundle(
+                bundle,
+                base_canonical_sha256=base_sha,
+                head_canonical_sha256=head_sha,
+            )
+            payload["review"] = review
+            payload["merge_stats"] = stats
+        else:
+            raise BridgeValidationError(
+                f"Invalid review action '{action}'; expected one of 'get', 'upsert_pin', "
+                "'reply_pin', 'set_pin_status', 'set_ecn_status', 'update_checklist', "
+                "'record_signoff', or 'import_bundle'."
+            )
+
+        self._send_json(HTTPStatus.OK, payload)
+        review_obj = payload.get("review") or {}
+        return {
+            "ok": True,
+            "action": action,
+            "pin_count": len(review_obj.get("pins") or []),
+            "signoff_count": len(review_obj.get("signoffs") or []),
         }
 
     def _handle_vcs_ledger(self, body: bytes) -> dict[str, Any]:
@@ -1314,6 +1473,21 @@ class _VcsHandlersMixin:
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
+        raw_stages = data.get("stages")
+        requested_stages: list[str] | None = None
+        if raw_stages is not None:
+            if not isinstance(raw_stages, list) or not all(isinstance(s, str) for s in raw_stages):
+                raise BridgeValidationError("'stages' must be a list of stage names.")
+            normalized_stages: list[str] = []
+            for s in raw_stages:
+                norm = normalize_stage_ref(s)
+                if norm is None:
+                    raise BridgeValidationError(f"Unknown stage reference '{s}'.")
+                if norm not in normalized_stages:
+                    normalized_stages.append(norm)
+            if normalized_stages:
+                requested_stages = normalized_stages
+        base_job_id = _vcs_opt_str(data, "base_job_id")
 
         base_root = Path(repo_root).resolve() if repo_root is not None else None
         board_p = _vcs_resolve_path(board_path_raw, base_root)
@@ -1384,13 +1558,47 @@ class _VcsHandlersMixin:
                     inspected_board = ci_cached.source_sha256, ci_cached.board
         perf_enabled, perf_ratio = self._resolve_performance_mode(data, ci_board_for_gate)
 
+        base_report: dict[str, Any] | None = None
+        if requested_stages is not None:
+            if base_job_id:
+                with self.server._ci_jobs_lock:
+                    base_entry = self.server.ci_jobs.get(base_job_id)
+                    if (
+                        isinstance(base_entry, dict)
+                        and base_entry.get("vault") == vault_key_fingerprint()
+                        and base_entry.get("status") == "done"
+                        and isinstance(base_entry.get("report"), Mapping)
+                    ):
+                        base_report = copy.deepcopy(dict(base_entry["report"]))
+            current_sha = ""
+            if board_p.exists():
+                with contextlib.suppress(Exception):
+                    current_sha = _compute_path_sha256(board_p)
+            base_matches = (
+                base_report is not None
+                and bool(base_report.get("source_integrity_verified", False))
+                and str(base_report.get("target") or "") == target
+                and bool(current_sha)
+                and str(base_report.get("source_sha256") or "") == current_sha
+            )
+            if not base_matches:
+                if require_full_signoff:
+                    raise BridgeValidationError(
+                        "Partial stage rerun with require_full_signoff=True requires a completed "
+                        "base_job_id matching the current board SHA-256 and target.",
+                        error_code="PARTIAL_RERUN_BASE_REQUIRED",
+                    )
+                requested_stages = None
+                base_report = None
+                base_job_id = None
+
         if async_job:
             job_id = f"ci_{uuid.uuid4().hex[:12]}"
             cancel_event = threading.Event()
             initial_progress: dict[str, Any] = {
                 "state": "queued",
                 "current_stage_index": 0,
-                "total_stages": 0,
+                "total_stages": len(requested_stages) if requested_stages else 0,
                 "current_stage": "",
                 "current_stage_id": "",
                 "completed_stages": 0,
@@ -1439,6 +1647,9 @@ class _VcsHandlersMixin:
                     _mark_cancelled()
                     return
                 try:
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref.solve_semaphore:
                         if cancel_event.is_set():
                             _mark_cancelled()
@@ -1461,9 +1672,12 @@ class _VcsHandlersMixin:
                             intent_override=intent_override,
                             rule_overrides=rule_overrides,
                             layout_limit_overrides=layout_limit_overrides,
+                            stages=requested_stages,
+                            base_report=base_report,
+                            base_job_id=base_job_id,
                             cancel_event=cancel_event,
                         )
-                    if cancel_event.is_set():
+                    if cancel_event.is_set() or report_async.get("status") == "cancelled":
                         _mark_cancelled()
                         return
                     if commit_id is not None:
@@ -1496,6 +1710,7 @@ class _VcsHandlersMixin:
                     with server_ref._ci_jobs_lock:
                         if cancel_event.is_set() or job_entry.get("status") == "cancelled":
                             job_entry["status"] = "cancelled"
+                            job_entry["report"] = None
                             job_entry["error"] = None
                             if isinstance(job_entry["progress"], dict):
                                 job_entry["progress"] = {
@@ -1611,6 +1826,9 @@ class _VcsHandlersMixin:
                 intent_override=intent_override,
                 rule_overrides=rule_overrides,
                 layout_limit_overrides=layout_limit_overrides,
+                stages=requested_stages,
+                base_report=base_report,
+                base_job_id=base_job_id,
             )
 
         if commit_id is not None:

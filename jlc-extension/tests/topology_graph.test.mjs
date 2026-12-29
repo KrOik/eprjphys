@@ -8,7 +8,6 @@ const blocksSource = read('../iframe/src/js/topology_blocks.js');
 const graphSource = read('../iframe/src/js/topology_graph.js');
 
 const LIGHT_TOKENS = {
-  '--bg-canvas': '#ffffff',
   '--bg-header': '#f3f4f6',
   '--bg-recessed': '#f8fafc',
   '--border-seam': '#e2e8f0',
@@ -31,7 +30,6 @@ const LIGHT_TOKENS = {
 
 const DARK_TOKENS = {
   ...LIGHT_TOKENS,
-  '--bg-canvas': '#0f172a',
   '--bg-header': '#1e293b',
   '--bg-recessed': '#111827',
   '--border-seam': '#334155',
@@ -370,7 +368,7 @@ test('caches theme CSS tokens across pan/zoom frames and invalidates on data-the
 
   expect(h.getComputedStyleCalls()).toBe(1);
   const lightFill = h.mainCtx.__ops.find(o => o.op === 'fillRect' && o.x === 0 && o.y === 0)?.fillStyle;
-  expect(lightFill).toBe(LIGHT_TOKENS['--bg-canvas']);
+  expect(lightFill).toBe(LIGHT_TOKENS['--bg-recessed']);
 
   // Multiple pan/zoom frames must not call getComputedStyle again.
   h.panBy(-45, -30);
@@ -387,7 +385,7 @@ test('caches theme CSS tokens across pan/zoom frames and invalidates on data-the
 
   expect(h.getComputedStyleCalls()).toBe(2);
   const darkFill = h.mainCtx.__ops.find(o => o.op === 'fillRect' && o.x === 0 && o.y === 0)?.fillStyle;
-  expect(darkFill).toBe(DARK_TOKENS['--bg-canvas']);
+  expect(darkFill).toBe(DARK_TOKENS['--bg-recessed']);
 });
 
 test('tiles dot grid with a single fillRect per frame and normalizes negative pan offsets', () => {

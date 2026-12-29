@@ -4,11 +4,13 @@
   (() => {
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom'
+      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
       showLabels: true,
+      pinMode: false,
+      pendingPin: null,
       ecnQuery: '',
       lastHandledOpts: null,
       pendingDeepDiff: false,
@@ -24,6 +26,7 @@
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
+      selectedPinId: null,
       cache: {
         base: { canvas: null, diff: null, key: null },
         head: { canvas: null, diff: null, key: null },
@@ -257,6 +260,7 @@
         unchanged: getCssToken('--change-unchanged'),
         unchangedAlpha: parseFloat(getCssToken('--change-unchanged-opacity')) || 0.35,
         focus: getCssToken('--int-selected'),
+        accentOn: getCssToken('--accent-on'),
         layerTop: getCssToken('--pcb-layer-top'),
         layerBottom: getCssToken('--pcb-layer-bottom'),
         layerInner: getCssToken('--pcb-layer-inner'),
@@ -282,9 +286,9 @@
       if (low.includes('bot') || low === 'b.cu') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
-      if (/in2|inner2|l3/.test(low)) return '#c084fc';
-      if (/in3|inner3|l4/.test(low)) return '#38bdf8';
-      if (/in4|inner4|l5/.test(low)) return '#fb923c';
+      if (/in2|inner2|l3/.test(low)) return 'rgb(192, 132, 252)';
+      if (/in3|inner3|l4/.test(low)) return 'rgb(56, 189, 248)';
+      if (/in4|inner4|l5/.test(low)) return 'rgb(251, 146, 60)';
       return t.layerInner;
     }
 
@@ -457,6 +461,93 @@
       if (s === 'high') return '<span class="badge warn">高</span>';
       if (s === 'medium') return '<span class="badge info">中</span>';
       return '<span class="badge skipped">低</span>';
+    }
+
+    function currentReviewData() {
+      const r = state.vcs && state.vcs.reviewData;
+      return (r && typeof r === 'object') ? r : { pins: [], ecn_statuses: {}, checklist: [], signoffs: [] };
+    }
+
+    function ecnReviewStatus(ecnId) {
+      const st = currentReviewData().ecn_statuses?.[ecnId]?.status;
+      return (st === 'approved' || st === 'needs_fix') ? st : 'pending';
+    }
+
+    function ecnReviewStatusLabel(st) {
+      if (st === 'approved') return '已通过';
+      if (st === 'needs_fix') return '需修改';
+      return '待审';
+    }
+
+    function ecnReviewStatusBadge(st) {
+      const safeSt = (st === 'approved' || st === 'needs_fix') ? st : 'pending';
+      return '<span class="ws-rev-status-badge ws-rev-st-' + safeSt + '">' + escapeHtml(ecnReviewStatusLabel(safeSt)) + '</span>';
+    }
+
+    function countPinsForEcn(ecn) {
+      if (!ecn) return 0;
+      const pins = currentReviewData().pins || [];
+      return pins.filter((p) =>
+        (p.ecn_id && p.ecn_id === ecn.id) || (ecn.refdes && p.refdes && p.refdes === ecn.refdes)
+      ).length;
+    }
+
+    function renderPinCardHtml(pin, idx) {
+      const replies = Array.isArray(pin.replies) ? pin.replies : [];
+      const repliesHtml = replies.map((r) =>
+        '<div class="ws-rev-reply-item"><strong>' + escapeHtml(r.author || 'reviewer') + ':</strong> ' +
+        escapeHtml(r.body || '') + '</div>'
+      ).join('');
+      const st = pin.status === 'resolved' ? 'resolved' : 'open';
+      return '<div class="ws-rev-pin-card" data-pin-card="' + escapeHtml(pin.pin_id) + '">' +
+        '<div class="ws-rev-pin-meta">' +
+          '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
+          ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
+          '<span class="ws-rev-status-badge ws-rev-st-' + st + '">' + (st === 'resolved' ? '已解决' : '待处理') + '</span>' +
+        '</div>' +
+        '<div class="ws-rev-pin-body">' + escapeHtml(pin.body || '') + '</div>' +
+        (repliesHtml ? '<div class="ws-rev-reply-list">' + repliesHtml + '</div>' : '') +
+        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
+          '<button type="button" class="btn btn-xs" data-pin-toggle="' + escapeHtml(pin.pin_id) + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
+            (st === 'resolved' ? '重新打开' : '标记已解决') +
+          '</button>' +
+          '<button type="button" class="btn btn-xs" data-pin-focus="' + escapeHtml(pin.pin_id) + '">定位</button>' +
+        '</div>' +
+        '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
+          '<input type="text" class="ws-rev-input" placeholder="添加回复…" data-pin-reply-input="' + escapeHtml(pin.pin_id) + '" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + escapeHtml(pin.pin_id) + '">回复</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    function bindPinCardEvents(container) {
+      if (!container) return;
+      container.querySelectorAll('[data-pin-toggle]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-toggle');
+          const next = btn.getAttribute('data-pin-next') || 'resolved';
+          if (pid) vcsSetReviewPinStatus(pid, next);
+        });
+      });
+      container.querySelectorAll('[data-pin-focus]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-focus');
+          if (pid) selectPinById(pid, true);
+        });
+      });
+      container.querySelectorAll('[data-pin-reply-save]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-reply-save');
+          const inp = container.querySelector('[data-pin-reply-input="' + pid + '"]');
+          const text = inp ? inp.value.trim() : '';
+          if (!pid || !text) return;
+          if (inp) inp.value = '';
+          vcsReplyReviewPin(pid, text);
+        });
+      });
     }
 
     function shortRef(ref) {
@@ -1221,7 +1312,8 @@
     }
 
     function drawRuler(ctx, h) {
-      const r = ensureRulerState();
+      const r = state.vcs.diffRuler;
+      if (!r || (!r.active && !r.p1)) return;
       const t = tok();
       ctx.save();
       if (r.active && r.snapPoint) {
@@ -1279,7 +1371,7 @@
         ctx.strokeStyle = t.focus;
         ctx.lineWidth = 1;
         ctx.strokeRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = t.accentOn;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, mx, my);
@@ -1298,6 +1390,33 @@
       ctx.lineWidth = 2.0;
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(x0 - 5, y1 - 5, Math.max(x1 - x0, 8) + 10, Math.max(y0 - y1, 8) + 10);
+      ctx.restore();
+    }
+
+    function drawReviewPins(ctx, h) {
+      const rd = state.vcs.reviewData;
+      const pins = rd && rd.pins;
+      if (!pins || !pins.length) return;
+      const t = tok();
+      ctx.save();
+      pins.forEach((pin, idx) => {
+        const [sx, sy] = worldToScreen(Number(pin.x_mm || 0), Number(pin.y_mm || 0), h);
+        const isSelected = revUi.selectedPinId === pin.pin_id;
+        const isResolved = pin.status === 'resolved';
+        const r = isSelected ? 11 : 9;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = isResolved ? t.added : t.modified;
+        ctx.fill();
+        ctx.lineWidth = isSelected ? 2.5 : 1.5;
+        ctx.strokeStyle = isSelected ? t.focus : t.accentOn;
+        ctx.stroke();
+        ctx.fillStyle = t.accentOn;
+        ctx.font = 'bold 11px ' + (t.fontMono || 'monospace');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(idx + 1), sx, sy + 0.5);
+      });
       ctx.restore();
     }
 
@@ -1375,7 +1494,16 @@
         drawRuler(pB.ctx, pB.h);
         drawCrosshair(pB.ctx, pB.w, pB.h);
       } else {
-        const cv = revUi.panel ? revUi.panel.querySelector('#wsRevCanvas') : null;
+        const panel = revUi.panel;
+        if (!panel) return;
+        let cv = revUi.canvasEl;
+        if (!cv || revUi.canvasPanel !== panel || !cv.isConnected) {
+          cv = panel.querySelector('#wsRevCanvas');
+          revUi.canvasEl = cv;
+          revUi.canvasPanel = panel;
+          revUi.zoomEl = null;
+          revUi.lastZoomText = null;
+        }
         if (!cv) return;
         const p = prepCanvas(cv);
         if (!p) {
@@ -1428,10 +1556,24 @@
         }
         drawFocusRing(ctx, h);
         drawRuler(ctx, h);
+        drawReviewPins(ctx, h);
       }
 
-      const zoomEl = revUi.panel && revUi.panel.querySelector('#wsRevZoom');
-      if (zoomEl) zoomEl.textContent = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
+      const panel = revUi.panel;
+      if (panel) {
+        let zoomEl = revUi.zoomEl;
+        if (!zoomEl || revUi.canvasPanel !== panel || !zoomEl.isConnected) {
+          zoomEl = panel.querySelector('#wsRevZoom');
+          revUi.zoomEl = zoomEl;
+        }
+        if (zoomEl) {
+          const zoomText = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
+          if (zoomText !== revUi.lastZoomText) {
+            revUi.lastZoomText = zoomText;
+            zoomEl.textContent = zoomText;
+          }
+        }
+      }
 
       if (state.vcs.diffTargetCam) {
         revUi.rafId = requestAnimationFrame(drawFrame);
@@ -1489,6 +1631,14 @@
     function hitTestCanvas(wx, wy) {
       const diff = vcsCurrentDiff();
       if (!diff) return null;
+      const pinTol = 12 / Math.max(state.vcs.diffCam.scale, 1);
+      const pins = currentReviewData().pins || [];
+      for (let i = pins.length - 1; i >= 0; i--) {
+        const p = pins[i];
+        if (Math.hypot(wx - Number(p.x_mm || 0), wy - Number(p.y_mm || 0)) <= pinTol) {
+          return { kind: 'pin', item: p, index: i + 1 };
+        }
+      }
       const tol = 8 / Math.max(state.vcs.diffCam.scale, 1);
       for (const ecn of (diff.ecn_items || [])) {
         const bb = ecn.bbox_mm;
@@ -1507,12 +1657,30 @@
       return null;
     }
 
+    function selectPinById(pinId, shouldFocus) {
+      const pins = currentReviewData().pins || [];
+      const idx = pins.findIndex((p) => p.pin_id === pinId);
+      if (idx === -1) return false;
+      const pin = pins[idx];
+      revUi.selectedPinId = pin.pin_id;
+      revUi.selectedEcnId = null;
+      AppStore.select({ ws: 'review', kind: 'pin', id: pin.pin_id, item: pin, label: '图钉 #' + (idx + 1) });
+      if (shouldFocus) {
+        const x = Number(pin.x_mm || 0);
+        const y = Number(pin.y_mm || 0);
+        focusBbox([x - 2, y - 2, x + 2, y + 2]);
+      }
+      scheduleDraw();
+      return true;
+    }
+
     // ===== Selection & Deep Link Resolution =====
     function selectEcnById(ecnId, shouldFocus, automatic = false) {
       const diff = vcsCurrentDiff();
       const items = (diff && diff.ecn_items) || [];
       const found = items.find((e) => e.id === ecnId) || null;
       if (!found) return false;
+      revUi.selectedPinId = null;
       revUi.selectedEcnId = found.id;
       const lbl = found.id + (found.refdes ? (' · ' + found.refdes) : (found.net ? (' · ' + found.net) : ''));
       AppStore.select({ ws: 'review', kind: 'ecn', id: found.id, item: found, label: lbl, automatic });
@@ -1645,7 +1813,8 @@
         return true;
       }
       // Clear stale non-ECN selection (e.g. Signoff finding deep-link) when no ECN matched
-      if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+      if (AppStore.selection && AppStore.selection.ws === 'review' &&
+          AppStore.selection.kind !== 'ecn' && AppStore.selection.kind !== 'pin') {
         AppStore.selection = null;
       }
       // Fallback: if finding carries coordinates directly, highlight bbox even without ECN match
@@ -1903,19 +2072,79 @@
         const kind = inferChangeKind(e);
         const obj = [e.refdes, e.net, e.layer].filter(Boolean).join(' · ') || categoryZh(e.category);
         const selCls = revUi.selectedEcnId === e.id ? ' selected' : '';
+        const st = ecnReviewStatus(e.id);
+        const pinCnt = countPinsForEcn(e);
         return '<tr class="clickable' + selCls + '" data-ecn-id="' + escapeHtml(e.id) + '">' +
           '<td class="ws-rev-mono">' + escapeHtml(e.id) + '</td>' +
           '<td>' + EDS.ChangeChip(kind) + '</td>' +
           '<td class="ws-rev-mono">' + escapeHtml(obj) + '</td>' +
           '<td>' + escapeHtml(e.title) + '</td>' +
           '<td>' + riskBadge(e.severity) + '</td>' +
+          '<td>' + ecnReviewStatusBadge(st) + '</td>' +
+          '<td class="ws-rev-mono">' + (pinCnt > 0 ? ('💬 ' + pinCnt) : '—') + '</td>' +
         '</tr>';
       }).join('');
       return filterBar +
         '<table class="ws-rev-table">' +
-          '<thead><tr><th>编号</th><th>变更</th><th>对象</th><th>说明</th><th>风险</th></tr></thead>' +
+          '<thead><tr><th>编号</th><th>变更</th><th>对象</th><th>说明</th><th>风险</th><th>审查状态</th><th>批注</th></tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
         '</table>';
+    }
+
+    function renderReviewsDrawerHtml() {
+      const rev = currentReviewData();
+      const pins = Array.isArray(rev.pins) ? rev.pins : [];
+      const openPins = pins.filter((p) => p.status !== 'resolved').length;
+      const cl = Array.isArray(rev.checklist) ? rev.checklist : [];
+      const clDone = cl.filter((c) => c.checked).length;
+      const sigs = Array.isArray(rev.signoffs) ? rev.signoffs : [];
+      const authorDefault = String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer';
+
+      const pinsHtml = pins.length > 0
+        ? pins.map((p, i) => renderPinCardHtml(p, i + 1)).join('')
+        : '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>';
+
+      const clHtml = cl.length > 0
+        ? cl.map((item) =>
+            '<label class="ws-rev-checklist-item">' +
+              '<input type="checkbox" data-rev-chk="' + escapeHtml(item.item_id) + '"' + (item.checked ? ' checked' : '') + '>' +
+              '<span>' + escapeHtml(item.label || item.item_id) + '</span>' +
+            '</label>'
+          ).join('')
+        : '<div class="ws-rev-ins-desc">加载审查数据后将显示审查清单。</div>';
+
+      const sigsHtml = sigs.length > 0
+        ? sigs.map((s) =>
+            '<div class="ws-rev-pin-meta">' +
+              '<span class="ws-rev-status-badge ws-rev-st-' + escapeHtml(s.decision || 'approve') + '">' +
+                (s.decision === 'approve' ? '已批准' : '需修改') +
+              '</span>' +
+              '<span>' + escapeHtml(s.author || '') + (s.note ? (' · ' + escapeHtml(s.note)) : '') +
+              ' · ' + escapeHtml(vcsFormatShortTime(s.created_at_utc)) + '</span>' +
+            '</div>'
+          ).join('')
+        : '<div class="ws-rev-ins-desc">尚未记录版本签核结论。</div>';
+
+      return '<div class="ws-rev-review-grid">' +
+        '<div class="ws-rev-review-box">' +
+          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          pinsHtml +
+        '</div>' +
+        '<div class="ws-rev-review-box">' +
+          '<h4>审查清单（' + clDone + ' / ' + cl.length + '）</h4>' +
+          clHtml +
+          '<h4 style="margin-top:8px;">版本签核与离线审查包导入</h4>' +
+          '<input type="text" id="wsRevSignoffAuthor" class="ws-rev-input" placeholder="签核人姓名" value="' + escapeHtml(authorDefault) + '">' +
+          '<input type="text" id="wsRevSignoffNote" class="ws-rev-input" placeholder="签核意见（可选）">' +
+          '<div class="ws-rev-inline-row">' +
+            '<button type="button" class="btn btn-xs btn-primary" id="wsRevSignoffApprove">批准 (Approve)</button>' +
+            '<button type="button" class="btn btn-xs" id="wsRevSignoffChanges">退回修改 (Request Changes)</button>' +
+            '<label class="btn btn-xs" style="cursor:pointer;">导入离线审查包<input type="file" id="wsRevImportBundleInput" accept=".json,application/json" style="display:none;"></label>' +
+          '</div>' +
+          '<h4 style="margin-top:6px;">签核历史</h4>' +
+          sigsHtml +
+        '</div>' +
+      '</div>';
     }
 
     function renderPhysicsDrawerHtml(diff, ctx) {
@@ -2014,7 +2243,7 @@
 
     function renderReviewInspector(sel, ctx) {
       const clearStaleNonEcnHeader = () => {
-        if (sel && sel.ws === 'review' && sel.kind !== 'ecn') {
+        if (sel && sel.ws === 'review' && sel.kind !== 'ecn' && sel.kind !== 'pin') {
           if (AppStore.selection === sel) AppStore.selection = null;
           const titleEl = $('edsInspectorTitle');
           if (titleEl) titleEl.textContent = '检查器';
@@ -2027,6 +2256,15 @@
           title: '未运行设计对比',
           description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
+      }
+      const pins = currentReviewData().pins || [];
+      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
+      if (activePinId) {
+        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
+        if (pinIdx !== -1) {
+          const pin = pins[pinIdx];
+          return EDS.InspectorSection('空间图钉批注 #' + (pinIdx + 1), renderPinCardHtml(pin, pinIdx + 1));
+        }
       }
       const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
       const ecn = (sel && sel.item && sel.kind === 'ecn')
@@ -2095,7 +2333,25 @@
         { label: 'raw_bbox_mm', value: ecn.bbox_mm ? JSON.stringify(ecn.bbox_mm) : '' },
       ]);
 
+      const curEcnSt = ecnReviewStatus(ecn.id);
+      const linkedPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const reviewSectionHtml =
+        '<div class="ws-rev-inline-row" style="margin-bottom:6px;">' +
+          ecnReviewStatusBadge(curEcnSt) +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'pending' ? ' active' : '') + '" data-ins-ecn-st="pending">待审</button>' +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'approved' ? ' active' : '') + '" data-ins-ecn-st="approved">通过</button>' +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'needs_fix' ? ' active' : '') + '" data-ins-ecn-st="needs_fix">需修改</button>' +
+        '</div>' +
+        linkedPins.map((x) => renderPinCardHtml(x.pin, x.idx)).join('') +
+        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
+          '<input type="text" id="wsRevInsCommentInput" class="ws-rev-input" placeholder="为此变更添加批注…" style="flex:1;">' +
+          '<button type="button" id="wsRevInsCommentSave" class="btn btn-xs btn-primary">添加批注</button>' +
+        '</div>';
+
       return EDS.InspectorSection('变更概要', headHtml) +
+        EDS.InspectorSection('审查状态与批注', reviewSectionHtml) +
         EDS.InspectorSection('变更前后对比', renderBeforeAfterHtml(ecn, diff)) +
         EDS.InspectorSection(physTitle, physBody) +
         techHtml;
@@ -2104,12 +2360,44 @@
     function bindReviewInspector(body, sel) {
       const diff = vcsCurrentDiff();
       const attrs = (diff && diff.physics_attribution) || [];
+      const ecn = (sel && sel.item && sel.kind === 'ecn')
+        ? sel.item
+        : ((diff && diff.ecn_items) || []).find((e) => e.id === revUi.selectedEcnId) || null;
       const btnFocus = body.querySelector('#btnInsRevFocus');
-      if (btnFocus && sel && sel.item && sel.item.bbox_mm) {
+      if (btnFocus && ecn && ecn.bbox_mm) {
         btnFocus.addEventListener('click', () => {
-          focusBbox(sel.item.bbox_mm);
+          focusBbox(ecn.bbox_mm);
           scheduleDraw();
         });
+      }
+      bindPinCardEvents(body);
+      if (ecn) {
+        body.querySelectorAll('[data-ins-ecn-st]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const st = btn.getAttribute('data-ins-ecn-st');
+            if (st) vcsSetEcnReviewStatus(ecn.id, st);
+          });
+        });
+        const cmtSave = body.querySelector('#wsRevInsCommentSave');
+        const cmtInp = body.querySelector('#wsRevInsCommentInput');
+        if (cmtSave && cmtInp) {
+          cmtSave.addEventListener('click', () => {
+            const text = cmtInp.value.trim();
+            if (!text) return;
+            const bb = ecn.bbox_mm;
+            const cx = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[0] + bb[2]) : 0;
+            const cy = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[1] + bb[3]) : 0;
+            cmtInp.value = '';
+            vcsUpsertReviewPin({
+              x_mm: cx,
+              y_mm: cy,
+              body: text,
+              ecn_id: ecn.id,
+              refdes: ecn.refdes || null,
+              layer: ecn.layer || null,
+            });
+          });
+        }
       }
       const btnIso = body.querySelector('#btnInsRevIsolate');
       if (btnIso && sel && sel.item) {
@@ -2171,7 +2459,8 @@
           } else {
             revUi.pendingSelect = opts.select;
             revUi.pendingDeepDiff = true;
-            if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+            if (AppStore.selection && AppStore.selection.ws === 'review' &&
+                AppStore.selection.kind !== 'ecn' && AppStore.selection.kind !== 'pin') {
               AppStore.selection = null;
             }
           }
@@ -2217,6 +2506,7 @@
       const bd = (diff && diff.bom_diff) || {};
       const bomCount = (bd.added || []).length + (bd.removed || []).length +
         (bd.modified || []).length + ((diff && diff.placement_diff) || []).length;
+      const pinCount = (currentReviewData().pins || []).length;
       const counts = countChangeSummary(diff);
       const mode = state.vcs.diffMode || 'overlay';
       const layers = syncLayerFilters(diff);
@@ -2332,6 +2622,7 @@
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
               '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
               '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
               '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
               '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
@@ -2367,7 +2658,7 @@
             '</div>' +
           '</div>' +
 
-          '<div id="wsRevStage" class="ws-rev-stage' + (ruler.active ? ' measuring' : '') + '">' +
+          '<div id="wsRevStage" class="ws-rev-stage' + (revUi.pinMode ? ' pin-mode' : '') + (ruler.active ? ' measuring' : '') + '">' +
             '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
             '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
               '<div class="ws-rev-pane">' +
@@ -2387,6 +2678,14 @@
               '<div class="ws-rev-swipe-knob">⇄</div>' +
             '</div>' +
             '<div id="wsRevHud" class="ws-rev-hud"></div>' +
+            '<div id="wsRevPinComposer" class="ws-rev-pin-composer">' +
+              '<div class="ws-rev-pin-composer-hdr"><span>添加图钉批注</span><span id="wsRevPinCoord"></span></div>' +
+              '<textarea id="wsRevPinInput" class="ws-rev-textarea" rows="3" placeholder="输入审查意见…"></textarea>' +
+              '<div class="ws-rev-inline-row">' +
+                '<button type="button" class="btn btn-xs btn-primary" id="wsRevPinSave">保存图钉</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevPinCancel">取消</button>' +
+              '</div>' +
+            '</div>' +
             stageEmptyHtml +
           '</div>' +
 
@@ -2397,13 +2696,14 @@
             '<span id="wsRevZoom">缩放 100%</span>' +
           '</div>' +
 
-          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）"></div>' +
+          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）" aria-label="调整变更清单高度"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist">' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
                 '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
@@ -2486,6 +2786,7 @@
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
+      if (revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
     }
 
@@ -2622,6 +2923,45 @@
           labelsBtn.classList.toggle('active', revUi.showLabels);
           invalidateOffscreenCaches(false);
           scheduleDraw();
+        });
+      }
+      const pinModeBtn = panel.querySelector('#wsRevPinMode');
+      if (pinModeBtn) {
+        pinModeBtn.addEventListener('click', () => {
+          revUi.pinMode = !revUi.pinMode;
+          pinModeBtn.classList.toggle('active', revUi.pinMode);
+          const stageEl = panel.querySelector('#wsRevStage');
+          if (stageEl) stageEl.classList.toggle('pin-mode', revUi.pinMode);
+          if (!revUi.pinMode) {
+            revUi.pendingPin = null;
+            const comp = panel.querySelector('#wsRevPinComposer');
+            if (comp) comp.classList.remove('show');
+          }
+        });
+      }
+      const pinCancelBtn = panel.querySelector('#wsRevPinCancel');
+      if (pinCancelBtn) {
+        pinCancelBtn.addEventListener('click', () => {
+          revUi.pendingPin = null;
+          const comp = panel.querySelector('#wsRevPinComposer');
+          if (comp) comp.classList.remove('show');
+        });
+      }
+      const pinSaveBtn = panel.querySelector('#wsRevPinSave');
+      if (pinSaveBtn) {
+        pinSaveBtn.addEventListener('click', async () => {
+          const inp = panel.querySelector('#wsRevPinInput');
+          const text = inp ? inp.value.trim() : '';
+          if (!revUi.pendingPin || !text) return;
+          const req = Object.assign({}, revUi.pendingPin, { body: text });
+          revUi.pendingPin = null;
+          const comp = panel.querySelector('#wsRevPinComposer');
+          if (comp) comp.classList.remove('show');
+          if (inp) inp.value = '';
+          const resp = await vcsUpsertReviewPin(req);
+          if (resp && resp.pin && resp.pin.pin_id) {
+            selectPinById(resp.pin.pin_id, false);
+          }
         });
       }
 
@@ -2797,6 +3137,7 @@
           targetEl: drawerBodyEl,
           sizeEl: drawerBodyEl,
           cssVar: '--ws-rev-drawer-h',
+          label: '调整变更清单高度',
           invert: true,
           min: 96,
           max: () => Math.max(200, Math.floor(((rootEl && rootEl.clientHeight) || 600) * 0.55)),
@@ -2846,7 +3187,54 @@
           if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
         }, 120);
       });
+      body.addEventListener('change', (ev) => {
+        const target = ev.target;
+        if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
+          const itemId = target.getAttribute('data-rev-chk');
+          if (itemId) {
+            vcsUpdateReviewChecklist([{ item_id: itemId, checked: Boolean(target.checked) }]);
+          }
+          return;
+        }
+        if (target && target.id === 'wsRevImportBundleInput' && target.files && target.files[0]) {
+          const file = target.files[0];
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const parsed = JSON.parse(String(reader.result || '{}'));
+              vcsImportReviewBundle(parsed);
+            } catch (_e) {
+              showBanner('无法解析所选 JSON 审查包，请确认文件格式有效。', 'warn');
+            }
+          };
+          reader.readAsText(file, 'utf-8');
+          target.value = '';
+        }
+      });
       body.addEventListener('click', ev => {
+        const pinBtn = ev.target.closest('[data-pin-toggle],[data-pin-focus],[data-pin-reply-save],#wsRevSignoffApprove,#wsRevSignoffChanges');
+        if (pinBtn && body.contains(pinBtn)) {
+          ev.stopPropagation();
+          if (pinBtn.hasAttribute('data-pin-toggle')) {
+            vcsSetReviewPinStatus(pinBtn.getAttribute('data-pin-toggle'), pinBtn.getAttribute('data-pin-next') || 'resolved');
+          } else if (pinBtn.hasAttribute('data-pin-focus')) {
+            selectPinById(pinBtn.getAttribute('data-pin-focus'), true);
+          } else if (pinBtn.hasAttribute('data-pin-reply-save')) {
+            const pid = pinBtn.getAttribute('data-pin-reply-save');
+            const inp = body.querySelector('[data-pin-reply-input="' + pid + '"]');
+            const text = inp ? inp.value.trim() : '';
+            if (pid && text) {
+              if (inp) inp.value = '';
+              vcsReplyReviewPin(pid, text);
+            }
+          } else if (pinBtn.id === 'wsRevSignoffApprove' || pinBtn.id === 'wsRevSignoffChanges') {
+            const authorEl = body.querySelector('#wsRevSignoffAuthor');
+            const noteEl = body.querySelector('#wsRevSignoffNote');
+            const decision = pinBtn.id === 'wsRevSignoffApprove' ? 'approve' : 'request_changes';
+            vcsRecordReviewSignoff(decision, noteEl ? noteEl.value.trim() : '', authorEl ? authorEl.value.trim() : '');
+          }
+          return;
+        }
         const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
@@ -3025,13 +3413,18 @@
           if (hud) {
             const hit = (!revUi.dragging && !ruler.active) ? hitTestCanvas(wx, wy) : null;
             if (hit) {
-              const hitKey = hit.kind === 'ecn'
-                ? ('ecn:' + hit.item.id)
-                : ('comp:' + hit.item.refdes);
+              const hitKey = hit.kind === 'pin'
+                ? ('pin:' + (hit.item.pin_id || hit.index))
+                : hit.kind === 'ecn'
+                  ? ('ecn:' + hit.item.id)
+                  : ('comp:' + hit.item.refdes);
               if (hitKey !== lastHudKey || hit.item !== lastHudItem) {
                 lastHudKey = hitKey;
                 lastHudItem = hit.item;
-                if (hit.kind === 'ecn') {
+                if (hit.kind === 'pin') {
+                  hud.innerHTML = '<strong>#' + escapeHtml(String(hit.index)) + ' · ' + escapeHtml(hit.item.author || 'reviewer') + '</strong>' +
+                    '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.body || '') + '</div>';
+                } else if (hit.kind === 'ecn') {
                   hud.innerHTML = '<strong>' + escapeHtml(hit.item.id + ' · ' + hit.item.title) + '</strong>' +
                     '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.detail) + '</div>';
                 } else {
@@ -3066,7 +3459,9 @@
           const diff = vcsCurrentDiff();
           if (revUi.dragMoved || !diff) return;
           const rect = targetCv.getBoundingClientRect();
-          const [wx, wy] = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, rect.height);
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
           const ruler = ensureRulerState();
           if (ruler.active) {
             const snapped = findSnapPoint(diff, wx, wy);
@@ -3082,6 +3477,31 @@
             return;
           }
           const hit = hitTestCanvas(wx, wy);
+          if (hit && hit.kind === 'pin') {
+            selectPinById(hit.item.pin_id, false);
+            return;
+          }
+          if (revUi.pinMode) {
+            revUi.pendingPin = {
+              x_mm: Number(wx.toFixed(4)),
+              y_mm: Number(wy.toFixed(4)),
+              ecn_id: (hit && hit.kind === 'ecn') ? hit.item.id : (revUi.selectedEcnId || null),
+              refdes: (hit && hit.kind === 'comp') ? hit.item.refdes : ((hit && hit.kind === 'ecn') ? (hit.item.refdes || null) : null),
+              layer: (hit && hit.item && hit.item.layer) ? hit.item.layer : null,
+            };
+            const comp = panel.querySelector('#wsRevPinComposer');
+            const coordLbl = panel.querySelector('#wsRevPinCoord');
+            const pinInp = panel.querySelector('#wsRevPinInput');
+            if (comp) {
+              comp.style.left = Math.max(8, Math.min(rect.width - 264, sx + 10)) + 'px';
+              comp.style.top = Math.max(8, Math.min(rect.height - 148, sy + 10)) + 'px';
+              if (coordLbl) coordLbl.textContent = 'X ' + wx.toFixed(2) + ', Y ' + wy.toFixed(2) + ' mm';
+              if (pinInp) pinInp.value = '';
+              comp.classList.add('show');
+              if (pinInp) pinInp.focus();
+            }
+            return;
+          }
           if (hit && hit.kind === 'ecn') {
             selectEcnById(hit.item.id, false);
           } else if (hit && hit.kind === 'comp') {
@@ -3196,8 +3616,12 @@
         invalidateOffscreenCaches(!vcsCurrentDiff());
       }
       if (Router.current() !== 'review') return;
-      if (invalidated) revUi.selectedEcnId = null;
-      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start' || reason === 'diff-cancelled') {
+      if (invalidated) {
+        revUi.selectedEcnId = null;
+        revUi.selectedPinId = null;
+      }
+      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' ||
+          reason === 'diff-start' || reason === 'review-updated' || reason === 'diff-cancelled') {
         if (reason === 'diff-end' || reason === 'diff-cancelled') stopDiffProgressTick();
         Router.refreshActive();
       } else {
