@@ -882,59 +882,22 @@
     if (groups.length) picker.value = '0';
     const labelPicker = () => { picker.title = picker.selectedOptions?.[0]?.textContent || ''; };
     labelPicker();
-    // Populate fabband stackup preset selector lazily (from fabband r.stackups or GET /api/v1/stackup/presets on focus)
+    // Populate fabband stackup preset selector lazily via shared PhysicsReadiness module
     const fbPresetSel = /** @type {HTMLSelectElement} */ (panel.querySelector('[data-fb="stackup_preset"]'));
     const fbPresetBadge = panel.querySelector('[data-fb-preset-badge]');
     const populateFabStackupPresets = async (detectedId, opts) => {
       if (!fbPresetSel) return;
-      const o = opts || {};
-      const layerCnt = (state.boardSummary && Array.isArray(state.boardSummary.layers))
-        ? state.boardSummary.layers.length
-        : (state.boardSummary?.counts?.copper_layers || 0);
-      const pref = detectedId || state.intentData?.stackup_preset || state.boardSummary?.stackup_preset || '';
-      if (o.fetchRemote && !Array.isArray(state._stackupPresetsCache) && typeof bridgeRequest === 'function' && state.connected !== false) {
-        try {
-          const resp = await bridgeRequest('/api/v1/stackup/presets', 'GET', null, { timeoutMs: 8000 });
-          if (resp && Array.isArray(resp.presets)) state._stackupPresetsCache = resp.presets;
-        } catch (_e) { /* graceful offline fallback */ }
-      }
-      const fromStudy = Array.isArray(o.stackups)
-        ? o.stackups.filter((s) => s && s.preset).map((s) => ({ id: String(s.preset), label: String(s.label || s.preset) }))
-        : [];
-      const presets = Array.isArray(state._stackupPresetsCache) && state._stackupPresetsCache.length
-        ? state._stackupPresetsCache
-        : fromStudy;
-      const isEdited = Boolean(fbPresetSel.dataset && fbPresetSel.dataset.edited === 'true');
-      const curSelected = isEdited ? fbPresetSel.value : (pref || fbPresetSel.value || '');
-      let optsHtml = '<option value="">自动识别</option>';
-      let matched = !curSelected;
-      for (const p of presets) {
-        if (!p || !p.id) continue;
-        const pid = String(p.id);
-        const matchLayer = !layerCnt || !p.layer_count || Number(p.layer_count) === Number(layerCnt);
-        if (!matchLayer && pid !== curSelected) continue;
-        const lbl = p.label && p.label !== pid ? (p.label + ' (' + pid + ')') : pid;
-        if (pid === curSelected) matched = true;
-        optsHtml += '<option value="' + esc(pid) + '"' + (pid === curSelected ? ' selected' : '') + '>' + esc(lbl) + '</option>';
-      }
-      if (!matched && curSelected) {
-        optsHtml += '<option value="' + esc(curSelected) + '" selected>' + esc(curSelected) + '</option>';
-      }
-      fbPresetSel.innerHTML = optsHtml;
-      if (fbPresetBadge) {
-        const autoTag = detectedId || state.boardSummary?.stackup_preset || '';
-        fbPresetBadge.innerHTML = (autoTag && !isEdited && typeof EpProvenance !== 'undefined' && EpProvenance)
-          ? EpProvenance.pillHtml({ source: 'board_attribute', basis: '自动匹配叠层：' + autoTag })
-          : '';
-      }
+      await PhysicsReadiness.populateStackupSelect(fbPresetSel, fbPresetBadge, detectedId, opts);
     };
     if (fbPresetSel) {
+      populateFabStackupPresets(state.intentData?.stackup_preset || '', { fetchRemote: false });
       fbPresetSel.onfocus = () => { populateFabStackupPresets('', { fetchRemote: true }); };
       fbPresetSel.onchange = () => {
         if (fbPresetSel.dataset) fbPresetSel.dataset.edited = fbPresetSel.value ? 'true' : '';
         if (fbPresetBadge && typeof EpProvenance !== 'undefined' && EpProvenance) {
           fbPresetBadge.innerHTML = fbPresetSel.value ? EpProvenance.pillHtml('user', { fallbackBasis: '用户选择叠层预设' }) : '';
         }
+        PhysicsReadiness.syncStackupPickers(fbPresetSel.value, { sourceEl: fbPresetSel, userEdited: true, markDirty: true });
       };
     }
     const chAutoProfileEl = panel.querySelector('[data-ch-auto-profile]');
@@ -1232,138 +1195,6 @@
         }
       });
     }
-    async function applySuggestedAutofill(suggestions) {
-      if (!state.boardToken || !Array.isArray(suggestions) || !suggestions.length) return;
-      const base = JSON.parse(JSON.stringify(state.intentData || { schema_version: '0.2', rails: [], devices: [], models: {} }));
-      base.rails = Array.isArray(base.rails) ? base.rails : [];
-      base.devices = Array.isArray(base.devices) ? base.devices : [];
-      base.models = base.models && typeof base.models === 'object' ? base.models : {};
-      base.models.capacitors = base.models.capacitors && typeof base.models.capacitors === 'object' ? base.models.capacitors : {};
-      let applied = 0;
-      const powerFields = new Set(['nominal_voltage_v', 'max_current_a', 'supply_limit_a', 'source_refs', 'load_refs']);
-      for (const s of suggestions) {
-        if (!s || !s.field || s.value == null || s.value === '') continue;
-        const cat = String(s.category || '').toLowerCase();
-        const target = String(s.target || '').trim();
-        const field = String(s.field || '').trim();
-        // IMPORTANT: Check capacitor rated_voltage_v BEFORE power category (readiness emits cap ratings under category='power').
-        if (field === 'rated_voltage_v' || field === 'rated_v' || cat === 'capacitor') {
-          if (!target) continue;
-          const cap = base.models.capacitors[target] || (base.models.capacitors[target] = {});
-          if (cap.confirmed === true && cap.rated_v != null) continue;
-          const rv = Number(s.value);
-          if (Number.isFinite(rv) && rv > 0) {
-            cap.rated_v = rv;
-            applied += 1;
-          }
-        } else if (field === 'stackup_preset' || cat === 'stackup') {
-          if (!base.stackup_preset && field === 'stackup_preset') {
-            base.stackup_preset = String(s.value);
-            applied += 1;
-          }
-        } else if (field === 'target_zdiff_ohm' || field === 'target_z0_ohm' || field === 'target_ohm' || cat === 'impedance') {
-          if (!target) continue;
-          const numVal = Number(s.value);
-          if (!Number.isFinite(numVal) || numVal <= 0) continue;
-          base.analysis = base.analysis && typeof base.analysis === 'object' ? base.analysis : {};
-          base.analysis.impedance_targets = base.analysis.impedance_targets && typeof base.analysis.impedance_targets === 'object'
-            ? base.analysis.impedance_targets : {};
-          const curTgt = base.analysis.impedance_targets[target] || {};
-          if (curTgt.confirmed === true && curTgt[field] != null) continue;
-          base.analysis.impedance_targets[target] = Object.assign({}, curTgt, {
-            [field]: numVal,
-            source: s.source || 'interface_profile',
-            basis: s.basis || '',
-            confirmed: false,
-          });
-          applied += 1;
-        } else if (field === 'interface_profile' || cat === 'channel') {
-          if (!target) continue;
-          base.analysis = base.analysis && typeof base.analysis === 'object' ? base.analysis : {};
-          base.analysis.interface_profiles = base.analysis.interface_profiles && typeof base.analysis.interface_profiles === 'object'
-            ? base.analysis.interface_profiles : {};
-          if (!base.analysis.interface_profiles[target]) {
-            base.analysis.interface_profiles[target] = String(s.value);
-            applied += 1;
-          }
-        } else if (powerFields.has(field) || cat === 'power') {
-          if (!target || !powerFields.has(field)) continue;
-          let rail = base.rails.find((r) => r && r.net === target);
-          if (!rail) {
-            rail = { net: target, confirmed: false };
-            base.rails.push(rail);
-          }
-          if (rail.confirmed === true && rail[field] != null && rail[field] !== '') continue;
-          rail[field] = s.value;
-          rail.confirmed = false;
-          applied += 1;
-        }
-      }
-      if (!applied) {
-        showBanner('所有可补齐项均已存在或已确认，无需覆盖。', 'info');
-        return;
-      }
-      try {
-        const body = { board_token: state.boardToken, intent: base, save_to_disk: false };
-        const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
-        if (resp && resp.intent) state.intentData = resp.intent;
-        else state.intentData = base;
-        state.intentDirty = true;
-        if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
-        if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
-        if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-          EpConfigBus.emitChange(['power_intent'], { source: 'readiness_autofill' });
-        }
-        showBanner('已补齐 ' + applied + ' 项草稿，核对后再保存。', 'ok');
-        if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
-      } catch (err) {
-        showErrorBanner(err, '补齐参数失败');
-      }
-    }
-    function findSuggestionForReadinessItem(it, suggestions) {
-      if (!it || !Array.isArray(suggestions) || !suggestions.length) return null;
-      const subj = String(it.subject || '').trim();
-      const miss = String(it.missing || '').trim();
-      const aliasMap = {
-        target_ohm: ['target_ohm', 'target_zdiff_ohm', 'target_z0_ohm'],
-        permittivity: ['stackup_preset', 'permittivity'],
-        loss_tangent: ['stackup_preset', 'loss_tangent'],
-        thickness_m: ['stackup_preset', 'thickness_m'],
-        rated_voltage_v: ['rated_voltage_v', 'rated_v'],
-        interface_profile: ['interface_profile'],
-      };
-      const fields = aliasMap[miss] || [miss];
-      const exact = suggestions.find((s) => s && String(s.target || '').trim() === subj && fields.includes(String(s.field || '').trim()));
-      if (exact) return exact;
-      if (['permittivity', 'loss_tangent', 'thickness_m'].includes(miss)) {
-        const stk = suggestions.find((s) => s && (String(s.field || '').trim() === 'stackup_preset' || String(s.category || '').toLowerCase() === 'stackup'));
-        if (stk) return stk;
-      }
-      return null;
-    }
-    async function dismissReadinessItem(itemKey) {
-      if (!state.boardToken || !itemKey) return;
-      const base = typeof buildIntentPayloadForSave === 'function'
-        ? buildIntentPayloadForSave()
-        : JSON.parse(JSON.stringify(state.intentData || { schema_version: '0.2' }));
-      const previous = Array.isArray(base.dismissed_items)
-        ? Object.fromEntries(base.dismissed_items.map(id => [id, '已豁免']))
-        : base.dismissed_items;
-      base.dismissed_items = { ...previous, [itemKey]: '用户已在准备度检查中豁免该推断项' };
-      try {
-        const body = { board_token: state.boardToken, intent: base, save_to_disk: true };
-        const pathInput = $('intentPathInput') ? $('intentPathInput').value.trim() : '';
-        if (pathInput) body.intent_path = pathInput;
-        const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
-        if (resp && resp.intent) state.intentData = resp.intent;
-        if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-          EpConfigBus.emitChange(['power_intent'], { source: 'readiness_dismiss' });
-        }
-        if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
-      } catch (err) {
-        showErrorBanner(err, '豁免推断项失败');
-      }
-    }
     async function show(action, opts) {
       stopDetail();
       const current = ++serial;
@@ -1494,62 +1325,19 @@
         if (!isCurrent()) return;
         statusEl.textContent = localHit ? '面板缓存命中' : r.cache?.hit ? '服务缓存命中' : '';
         if (action==='readiness') {
+          state.readinessData = r;
+          state.readinessBoardToken = token;
+          PhysicsReadiness.updateToggleUi();
           badge.textContent = r.missing_count ? '待补 '+r.missing_count+' 项' : '输入齐备';
-          const reasons = {nominal_voltage_v:'额定电压',max_current_a:'最大电流',source_refs:'供电端',
-            load_refs:'负载端',loss_tangent:'损耗角正切',permittivity:'介电常数',thickness_m:'介质厚度',
-            rated_voltage_v:'电容耐压',target_ohm:'目标阻抗',interface_profile:'接口类型'};
-          const suggestions = Array.isArray(r.suggested_autofill) ? r.suggested_autofill : [];
-          const autofillBarHtml = suggestions.length
-            ? '<div class="ep-autofill-bar" style="margin-bottom:6px;">' +
-                '<span class="cell-sub">依据器件手册与功率树推断，保留已确认配置</span>' +
-                '<button type="button" class="btn btn-xs btn-primary" data-rd-autofill="1">补齐 ' + suggestions.length + ' 项</button>' +
-              '</div>'
-            : '';
-          if (r.ready && !suggestions.length) {
-            main.innerHTML = '未发现缺失项。';
-          } else {
-            const items = (Array.isArray(r.items) ? r.items : []).filter(it =>
-              !category.value || category.value === 'all' ||
-              category.value === (it.missing === 'rated_voltage_v' ? 'capacitor' : it.category));
-            if (!items.length && !suggestions.length) {
-              main.textContent = '该类别没有待补参数。';
-              return;
-            }
-            main.innerHTML = autofillBarHtml + (items.length
-              ? '<table class="si-readiness-table"><thead><tr><th>对象</th><th>待补参数</th><th>智能建议</th><th>操作</th></tr></thead><tbody>' +
-                items.map((it, idx) => {
-                  const missKey = String(it.missing || '');
-                  const dismissKey = it.id || it.dismiss_key;
-                  const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
-                  const sug = findSuggestionForReadinessItem(it, suggestions);
-                  const sugHtml = sug
-                    ? '<span class="mono">' + esc(String(sug.value)) + '</span>' +
-                      (typeof EpProvenance !== 'undefined' && EpProvenance ? EpProvenance.pillHtml(sug) : '')
-                    : '<span class="cell-sub">—</span>';
-                  return '<tr data-params="' + esc((it.source === 'estimate' ? '推断项' : '板级参数') + ' · ' + missKey) + '">' +
-                    '<td class="mono">' + esc(it.subject || '') + '</td>' +
-                    '<td>' + esc(reasons[missKey] || missKey) + '</td>' +
-                    '<td>' + sugHtml + '</td>' +
-                    '<td style="white-space:nowrap;">' +
-                      '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '">去补齐</button> ' +
-                      (it.dismissible && dismissKey ? '<button type="button" class="btn btn-xs btn-ghost" data-rd-dismiss="' + esc(dismissKey) + '" data-rd-idx="' + idx + '">豁免推断项</button>' : '') +
-                    '</td>' +
-                  '</tr>';
-                }).join('') +
-                '</tbody></table>'
-              : '<div class="cell-sub">该类别无硬性缺失项。</div>');
-            const afBtn = /** @type {HTMLButtonElement} */ (main.querySelector('[data-rd-autofill]'));
-            if (afBtn) afBtn.onclick = () => applySuggestedAutofill(suggestions);
-            /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-fix]')).forEach((btn) => {
-              btn.onclick = () => {
-                const node = btn.getAttribute('data-rd-fix') || 'pi_intent_full';
-                if (typeof openDesignRulesModal === 'function') openDesignRulesModal(node);
-              };
-            });
-            /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-dismiss]')).forEach((btn) => {
-              btn.onclick = () => dismissReadinessItem(btn.getAttribute('data-rd-dismiss'));
-            });
-          }
+          PhysicsReadiness.renderReadinessTable(main, r, {
+            category: category.value || 'all',
+            onAfterAutofill: () => {
+              if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
+            },
+            onAfterDismiss: () => {
+              if (activeStudy === 'readiness') show('readiness', { forceRefresh: true });
+            },
+          });
         } else if (action==='fabband') {
           if (r.detected_preset || r.stackup_preset || (Array.isArray(r.stackups) && r.stackups.length)) {
             populateFabStackupPresets(r.detected_preset || r.stackup_preset || '', { stackups: r.stackups });

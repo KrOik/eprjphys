@@ -294,6 +294,9 @@
 
   function resetBoardAnalysisState() {
     abortRailAnalysis();
+    if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.abortReadinessCheck === 'function') {
+      PhysicsReadiness.abortReadinessCheck();
+    }
     if (state.railScanRun) state.railScanRun.controller.abort();
     clearRailAnalysisState();
     state.railSelectionVersion += 1;
@@ -629,6 +632,9 @@
         if (!o.silent && !state.workspaceError) {
           showBanner('工程解析完成，但未自动识别到电源网络（请确认网络名包含 VCC/VDD/3V3/5V 等电源标识）。', 'warn');
         }
+        if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
+          PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
+        }
         return data;
       }
 
@@ -687,6 +693,10 @@
         );
       }
       AppStore.refresh();
+
+      if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
+        PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
+      }
 
       if (o.autoAnalyze && sel.value) {
         const defaultRailObj = state.rails.find((r) => r.net === sel.value);

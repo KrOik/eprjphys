@@ -5,6 +5,7 @@
 
 .std-physics #edsWsSubtitle, .std-physics #railQuickBar, .std-physics #railBadgePhysics,
 .std-physics #btnStitchToggle, .std-physics .ws-phy-params [data-integrity-open],
+.std-physics .ws-phy-params #btnReadinessToggle,
 .std-physics #btnExportPinout, .std-physics #btnLocalFile, .std-physics #btnPhysicsGuide,
 .std-physics #pcbCanvasToolbar, .std-physics .pane-head-actions label:has(#chkShowPatchOverlay),
 .std-physics #phyKpiStrip .eds-ma-chips, .std-physics #tabCntOverview,
@@ -54,7 +55,7 @@
 #stdMenu .so-menu-item:focus-visible { outline:1px solid var(--accent); }
 .std-physics:has(#stdSide:not([hidden])) #edsInspectorBody { display:none; }
 .std-physics #stdSide { padding:0; }
-#stdSide :is(.adv-bar,.intent-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); gap:var(--sp-2); }
+#stdSide :is(.adv-bar,.intent-drawer,.readiness-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); gap:var(--sp-2); }
 #stdSide .phy-drawer-head { display:none; }
 #stdSide .intent-toolbar { position:static; padding:0; border-bottom:0; background:transparent; }
 #stdSide .intent-drawer > :is(.intent-grid,.apt-summary) { margin:0; }

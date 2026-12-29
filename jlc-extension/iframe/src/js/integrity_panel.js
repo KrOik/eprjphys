@@ -2226,7 +2226,17 @@
     document.addEventListener('click',e=>{
       if (!(e.target instanceof Element)) return;
       const target=e.target.closest('[data-integrity-open]');
-      if(target instanceof HTMLElement) open(target.dataset.integrityOpen);
+      if(target instanceof HTMLElement) {
+        open(target.dataset.integrityOpen);
+        if (target.dataset.integrityFocus === 'models' && dialog) {
+          const tblDrawer = /** @type {HTMLDetailsElement | null} */ (dialog.querySelector('[data-intent-drawer]'));
+          if (tblDrawer) tblDrawer.open = true;
+          const importBtn = /** @type {HTMLButtonElement | null} */ (dialog.querySelector('[data-import]'));
+          if (importBtn && typeof importBtn.focus === 'function') {
+            importBtn.focus({ preventScroll: false });
+          }
+        }
+      }
     });
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
       Bus.on('context', () => {

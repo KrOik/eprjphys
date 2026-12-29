@@ -156,6 +156,12 @@ interface PanelTags {
   "btnRailRules": "button";
   "btnRailSilkscreen": "button";
   "btnRailTopology": "button";
+  "btnReadinessCollapse": "button";
+  "btnReadinessOpenIntent": "button";
+  "btnReadinessOpenModels": "button";
+  "btnReadinessRefresh": "button";
+  "btnReadinessSave": "button";
+  "btnReadinessToggle": "button";
   "btnRecheckExport3d": "button";
   "btnRescanImpedance": "button";
   "btnRescanRails": "button";
@@ -230,6 +236,7 @@ interface PanelTags {
   "btnSoToggleCollision3d": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
+  "btnStdReadinessToggle": "button";
   "btnStitchAll": "button";
   "btnStitchApply": "button";
   "btnStitchApplyHint": "button";
@@ -812,6 +819,15 @@ interface PanelTags {
   "railQuickPath": "span";
   "railSelect": "select";
   "railsTabHeader": "div";
+  "readinessAmbientTempC": "input";
+  "readinessBadge": "span";
+  "readinessCategory": "select";
+  "readinessDrawer": "div";
+  "readinessDrawerBody": "div";
+  "readinessHeuristicBanner": "div";
+  "readinessHeuristicDot": "span";
+  "readinessStackupBadge": "span";
+  "readinessStackupPreset": "select";
   "rightBody": "div";
   "rightTabs": "div";
   "roleEditorBadge": "span";
@@ -937,6 +953,8 @@ interface PanelTags {
   "stdExpand": "button";
   "stdExportTrial": "button";
   "stdMenu": "div";
+  "stdReadinessBadge": "span";
+  "stdReadinessHeuristicDot": "span";
   "stdSide": "div";
   "stdStitchList": "div";
   "stdVerdict": "div";

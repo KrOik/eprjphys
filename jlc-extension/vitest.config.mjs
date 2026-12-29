@@ -155,6 +155,19 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
+  'panel:readiness': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
+      'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EpConfigBus', 'EpProvenance',
+      'PhysicsReadiness', 'PhysicsPanel', 'mountBoardStudies',
+      'hydrateRailRoleDefaults', 'seedRailRolesFromRails', 'buildIntentPayloadForSave',
+      'closeOtherPhysicsDrawers', 'syncPhysicsDrawerChrome', 'initPhysicsPanelCollapsers',
+    ],
+  },
 };
 
 export default defineConfig({

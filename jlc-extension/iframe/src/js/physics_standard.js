@@ -7,7 +7,7 @@
     const standard = () => edition === 'standard';
     const active = () => standard() && Router.current() === 'physics';
     const app = () => $('edsApp');
-    const drawers = { advBar:'高级求解参数', intentDrawer:'供电与负载', stitchDrawer:'四步缝合与扇出' };
+    const drawers = { advBar:'高级求解参数', intentDrawer:'供电与负载', stitchDrawer:'四步缝合与扇出', readinessDrawer:'板卡准备度' };
     const esc = escapeHtml;
     const button = (t, attrs, cls='') => `<button type="button" class="btn btn-xs ${cls}" ${attrs}>${esc(t)}</button>`;
     const badge = (text, type='warn') => `<span class="badge ${type}">${esc(text)}</span>`;
@@ -119,7 +119,8 @@
       $('stdBack').hidden = !(selected || side || preview || expanded || state.activeRightTab !== 'overview');
       $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && (!selected || expanded) && !side);
       $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
-      /** @type {HTMLButtonElement} */ ($('stdActions').querySelector('[data-std-click]')).disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
+      const scanBtn = /** @type {HTMLButtonElement | null} */ ($('stdActions').querySelector('[data-std-click="btnQuickScanRails"]'));
+      if (scanBtn) scanBtn.disabled = !!(state.railScanRunning || state.txRunning || !state.boardToken);
       if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
       syncInspectorCollapseState();
     }
@@ -129,6 +130,7 @@
         $(side).classList.remove('show');
         if (side === 'advBar') { state.advOpen = false; updateAdvButtonLabel(); }
         if (side === 'intentDrawer') { state.intentOpen = false; updateIntentToggleLabel(); }
+        if (side === 'readinessDrawer') { state.readinessOpen = false; if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness) PhysicsReadiness.updateToggleUi(); }
         if (side === 'stitchDrawer') $('btnStitchToggle').setAttribute('aria-expanded','false');
         side = null;
       }
@@ -189,11 +191,12 @@
       } else {
         // A user can have all three legacy drawers open. Close their layout,
         // retaining the inputs, edits and the uncommitted stitch plan.
-        state.intentOpen = state.advOpen = false;
+        state.intentOpen = state.advOpen = state.readinessOpen = false;
         for (const id of Object.keys(drawers)) $(id).classList.remove('show');
         $('btnStitchToggle').setAttribute('aria-expanded','false');
         updateIntentToggleLabel();
         updateAdvButtonLabel();
+        if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness) PhysicsReadiness.updateToggleUi();
       }
       edition = next === 'advanced' ? next : 'standard';
       WorkspaceLayout.syncEdition();

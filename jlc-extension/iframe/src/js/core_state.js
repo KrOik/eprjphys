@@ -411,6 +411,11 @@
     highlightFilters: { modifiedPoints: true, components: true, copper: true, vias: true },
     advOpen: false,
     intentOpen: false,
+    readinessOpen: false,
+    readinessData: null,
+    readinessBoardToken: null,
+    readinessLoading: false,
+    readinessError: '',
     intentDirty: false,
     intentSource: 'draft', // 'draft' | 'memory' | 'file'
     intentPath: '',
