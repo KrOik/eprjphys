@@ -640,10 +640,10 @@ async function assertExpandedHealthy(page, label, { checkInteractive = true } = 
     assert.ok(frame, `${label}: iframe handle missing`);
     const reviewTab = frame.locator('.eds-rail-item[data-ws="review"]');
     const physicsTab = frame.locator('.eds-rail-item[data-ws="physics"]');
-    const wasReview = (await reviewTab.getAttribute('aria-selected')) === 'true';
+    const wasReview = (await reviewTab.getAttribute('aria-current')) === 'page';
     const targetTab = wasReview ? physicsTab : reviewTab;
     await targetTab.click({ timeout: 3000 });
-    assert.equal(await targetTab.getAttribute('aria-selected'), 'true',
+    assert.equal(await targetTab.getAttribute('aria-current'), 'page',
       `${label}: real iframe control did not respond to click after expand`);
   }
   return snap;
