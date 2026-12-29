@@ -3090,7 +3090,7 @@
             const parsedLoc = parseFindingMessageAndLocation(f);
             const prefillRuleId = findingCode(f);
             const prefillScope = f.net || f.refdes || parsedLoc.fileLoc || '*';
-            const prefillApprover = (state.vcs && state.vcs.owner) || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
+            const prefillApprover = (state.vcs && state.vcs.owner) || state.defaultOwner || 'human:engineer';
             const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
             waiverDrawer.innerHTML =
               '<div class="so-waiver-drawer-head">' +

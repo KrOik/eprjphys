@@ -296,7 +296,7 @@
       const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
       const scopeLabel = remembered ? '已记住' : '仅本次会话';
       const tag = info && !info.isLoopback
-        ? (info.isRemotePlainHttp ? '（远程 · 明文 HTTP · ' + scopeLabel + '）' : '（远程 HTTPS · ' + scopeLabel + '）')
+        ? ('（远程 HTTPS · ' + scopeLabel + '）')
         : '（本机回环）';
       $('cfgTechSummary').textContent = '引擎地址：' + activeBridgeOrigin + ' ' + tag;
     }
@@ -311,11 +311,30 @@
    * }} BridgeRequestError
    */
   function makeInvalidBridgeUrlError(raw) {
+    const blockedPlainHttp =
+      typeof isBlockedPlainHttpRemoteUrl === 'function' && isBlockedPlainHttpRemoteUrl(raw);
+    if (blockedPlainHttp) {
+      /** @type {BridgeRequestError} */
+      const err = new Error(
+        '已阻止明文 HTTP 远程求解器地址：远程服务器必须使用 HTTPS 协议，或改用本机回环地址（' +
+          DEFAULT_BRIDGE_URL + '、http://localhost 或 http://[::1] ）。'
+      );
+      err.code = 'REMOTE_PLAIN_HTTP_FORBIDDEN';
+      err.user_title = '不支持明文 HTTP 远程引擎';
+      err.user_message =
+        '为保护 PCB 工程文件传输安全，非本机回环的远程求解器必须使用 HTTPS 地址。';
+      err.hints = [
+        '远程团队服务器请改用 HTTPS 加密地址。',
+        '本机运行请使用 ' + DEFAULT_BRIDGE_URL + '、http://localhost 或 http://[::1] 。',
+      ];
+      err.technical_detail = 'Blocked plaintext HTTP remote solver engine URL: ' + raw;
+      return err;
+    }
     /** @type {BridgeRequestError} */
-    const err = new Error('引擎地址格式无效，请填写如 ' + DEFAULT_BRIDGE_URL + '、127.0.0.1:49620 或端口号');
+    const err = new Error('引擎地址格式无效，请填写如 ' + DEFAULT_BRIDGE_URL + '、127.0.0.1:49620、端口号或 HTTPS 远程地址');
     err.user_title = '引擎地址格式错误';
-    err.user_message = '请在设置中填写 HTTP(S) 地址，如 ' + DEFAULT_BRIDGE_URL + '。地址中不能包含账号或密码。';
-    err.hints = ['本机地址可省略 http:// 或只填端口号。'];
+    err.user_message = '请在设置中填写本机回环地址（如 ' + DEFAULT_BRIDGE_URL + '）或 HTTPS 远程地址。地址中不能包含账号或密码。';
+    err.hints = ['本机地址可省略协议前缀或只填端口号；远程服务器请使用 HTTPS。'];
     err.technical_detail = 'Invalid solver engine URL: ' + raw;
     return err;
   }
@@ -340,27 +359,49 @@
 
   function initBridgeUrl() {
     activeBridgeOrigin = DEFAULT_BRIDGE_URL;
+    let rejectedPlainHttpSaved = '';
     try {
       const saved = String(window.localStorage.getItem(BRIDGE_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
-      const valid = saved ? parseEngineEndpointUrl(saved) : null;
-      if (valid && isLoopbackEndpointUrl(valid)) {
-        activeBridgeOrigin = valid;
+      const rawRemembered = String(window.localStorage.getItem(BRIDGE_URL_REMEMBER_REMOTE_KEY) || '').trim().replace(/\/+$/, '');
+      const savedBlockedPlainHttp = Boolean(
+        saved && typeof isBlockedPlainHttpRemoteUrl === 'function' && isBlockedPlainHttpRemoteUrl(saved)
+      );
+      const rememberedBlockedPlainHttp = Boolean(
+        rawRemembered && typeof isBlockedPlainHttpRemoteUrl === 'function' && isBlockedPlainHttpRemoteUrl(rawRemembered)
+      );
+      if (savedBlockedPlainHttp || rememberedBlockedPlainHttp) {
+        rejectedPlainHttpSaved = savedBlockedPlainHttp ? saved : rawRemembered;
+        window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+        window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
       } else {
-        const remembered = getRememberedRemoteOrigin();
-        if (valid && remembered && valid === remembered) {
+        const valid = saved ? parseEngineEndpointUrl(saved) : null;
+        if (valid && isLoopbackEndpointUrl(valid)) {
           activeBridgeOrigin = valid;
-          confirmedRemoteOrigins.add(valid);
-          if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(valid);
-        } else if (saved) {
-          // Never silently restore non-loopback endpoints without explicit opt-in.
-          window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
-          window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
+        } else {
+          const remembered = getRememberedRemoteOrigin();
+          if (valid && remembered && valid === remembered) {
+            activeBridgeOrigin = valid;
+            confirmedRemoteOrigins.add(valid);
+            if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(valid);
+          } else if (saved) {
+            // Never silently restore non-loopback endpoints without explicit opt-in.
+            window.localStorage.removeItem(BRIDGE_URL_STORAGE_KEY);
+            window.localStorage.removeItem(BRIDGE_URL_REMEMBER_REMOTE_KEY);
+          }
         }
       }
     } catch (_e) {
       // Ignore storage access errors
     }
     syncBridgeUrlInputDisplay();
+    if (rejectedPlainHttpSaved && typeof showBanner === 'function') {
+      showBanner(
+        '已重置上次保存的明文 HTTP 远程地址（' + rejectedPlainHttpSaved +
+          '）为本机回环地址（' + DEFAULT_BRIDGE_URL + '）。远程求解器请改用 https:// 地址。',
+        'warn',
+        { title: '已阻止不安全的远程 HTTP 地址' }
+      );
+    }
   }
 
   function getValidatedBridgeBase() {
@@ -382,12 +423,6 @@
       '2. 开发者不对第三方或用户自建远程服务器的安全性、隐私保护与数据留存作任何担保。',
       '3. 默认仅在本次面板会话中生效（不持久化），且已暂停自动静默上传；若勾选下方「保存并记住」，退出或切换工程后将自动沿用该地址。',
     ];
-    if (info.isRemotePlainHttp) {
-      lines.push(
-        '',
-        '【高风险：明文 HTTP 传输】当前地址未使用 HTTPS 加密，PCB 工程数据在网络传输过程中可能被窃听或篡改。强烈建议改用 HTTPS 或切回本机回环地址（' + DEFAULT_BRIDGE_URL + '）。'
-      );
-    }
     return lines.join('\n');
   }
 
@@ -419,15 +454,11 @@
     let rememberRemote = isRememberedRemoteOrigin(info.origin);
     const startGen = state.bridgeGeneration;
     if (needsRemoteBridgeConfirmation(info)) {
-      const title = info.isRemotePlainHttp
-        ? '高风险确认：连接未加密的远程求解器 (HTTP)'
-        : '安全确认：连接外部 / 第三方求解器引擎';
-      const confirmLabel = info.isRemotePlainHttp ? '知悉明文风险并连接' : '确认风险并连接';
       const modalRes = typeof openSettingsConfirmModal === 'function'
         ? await openSettingsConfirmModal({
-            title,
+            title: '安全确认：连接外部 / 第三方求解器引擎',
             message: buildRemoteEndpointConfirmMessage(info),
-            confirmLabel,
+            confirmLabel: '确认风险并连接',
             cancelLabel: '取消并保持原地址',
             checkboxLabel: '保存并记住此外部地址',
             checkboxChecked: false,
@@ -849,6 +880,7 @@
     const el = $('banner');
     const body = $('bannerBody');
     const actions = $('bannerActions');
+    if (!el || !body) return;
     const o = opts || {};
     el.className = 'banner show ' + (level || 'info');
     if (el.dataset) el.dataset.recovery = o.recovery || '';

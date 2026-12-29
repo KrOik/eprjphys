@@ -149,13 +149,22 @@ test('inline endpoint check and apply in #engineDrawer shares validation and rem
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 
-  // 3. Remote plain-HTTP endpoint triggers the shared security confirmation modal
-  const remote = 'http://solver.example.test:51234';
+  // 3. Remote plain-HTTP endpoint is rejected outright without opening confirmation modal
+  const plainHttpRemote = 'http://solver.example.test:51234';
+  urlInput.value = plainHttpRemote;
+  byId('engineBtnApplyUrl').click();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
+  expect(api.getValidatedBridgeBase()).toBe('http://127.0.0.1:51234');
+  expect(drawer.hasAttribute('open')).toBe(true);
+
+  // 4. Remote HTTPS endpoint triggers the shared security confirmation modal
+  const remote = 'https://solver.example.test:51234';
   urlInput.value = remote;
   byId('engineBtnApplyUrl').click();
   await vi.advanceTimersByTimeAsync(10);
   expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(true);
-  expect(byId('edsConfirmBody').textContent).toContain('明文 HTTP');
+  expect(byId('edsConfirmBody').textContent).toContain('非本机回环');
   expect(drawer.hasAttribute('open')).toBe(true);
 
   // Accepting confirmation updates active endpoint without opening #edsConnectBackdrop

@@ -161,11 +161,7 @@ interface EdaHost {
   sys_ClientUrl: {
     request(url: string, method: string, body?: BodyInit, options?: {headers?: HeadersInit; redirect?: RequestRedirect}): Promise<Response>;
   };
-  sys_Environment: EdaUserApi & { getVersion(): Promise<string>; isOfflineMode(): boolean | Promise<boolean> };
-  sys_ClientSystem?: EdaUserApi;
-  sys_Account?: EdaUserApi;
-  sys_User?: EdaUserApi;
-  dmt_User?: EdaUserApi;
+  sys_Environment: { getVersion(): Promise<string>; isOfflineMode(): boolean | Promise<boolean> };
   sys_Storage: {
     getExtensionUserConfig(key: string): unknown;
     setExtensionUserConfig(key: string, data: string): Promise<boolean>;
