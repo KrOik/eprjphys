@@ -248,7 +248,7 @@ class PatchGate:
                 request_id=patch.patch_id,
                 operation=f"apply_patch:{patch.kind.value}",
                 deadline=deadline,
-                isolate_on_exception=routed,
+                isolate_on_exception=True,
             )
         except ExecutionUncertainError as exc:
             return GateOutcome(
@@ -395,7 +395,7 @@ class PatchGate:
     ) -> ExecutionUncertainError | None:
         try:
             self._adapter.rollback_patch(patch)
-            if is_line_plan(patch) and not same_drc(baseline, self._adapter.run_drc()):
+            if not same_drc(baseline, self._adapter.run_drc()):
                 raise ValueError("Restored DRC fingerprint mismatch")
             return None
         except Exception as exc:
