@@ -11,8 +11,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import anyio
-import anyio.from_thread
 import mcp.types as types
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
@@ -108,6 +106,13 @@ def collect_catalog_read_only_tools(catalog: ToolsetCatalogProtocol) -> frozense
     )
 
 
+def _normalize_optional_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text if text else None
+
+
 def _document_tools(catalog: ToolsetCatalogProtocol) -> frozenset[str]:
     """Only tools exposing the routing field may receive an implicit plan target."""
     return frozenset(
@@ -171,14 +176,22 @@ def _invoke_catalog_step(
         return payload
 
     try:
-        with eff_hooks.bind_routing_and_bridge_scope(runtime, reg_tool.meta, step_args):
-            if is_async:
-                if inner_ctx._loop_token is not None:
-                    raw_out = anyio.from_thread.run(bound_fn, token=inner_ctx._loop_token)
-                else:
-                    raw_out = anyio.run(bound_fn)
-            else:
-                raw_out = bound_fn()
+        with eff_hooks.bind_routing_and_bridge_scope(
+            runtime,
+            reg_tool.meta,
+            step_args,
+            tool_name=reg_tool.name,
+        ):
+            raw_out = eff_hooks.execute_step(
+                runtime=runtime,
+                tool_name=reg_tool.name,
+                meta=reg_tool.meta,
+                step_args=step_args,
+                inner_ctx=inner_ctx,
+                outer_call_ctx=outer_call_ctx,
+                bound_fn=bound_fn,
+                is_async=is_async,
+            )
         normalized = _normalize_step_output(raw_out)
         eff_hooks.maybe_cache_board_metadata(runtime, normalized)
         return normalized
@@ -191,9 +204,11 @@ def _build_step_executor(
     runtime: RuntimeContextProtocol | None,
     catalog: ToolsetCatalogProtocol | Mapping[str, Any],
     outer_call_ctx: ToolCallContextProtocol | None,
+    target_client_id: str | None = None,
     hooks: MacroExecutionHooks | None = None,
 ):
     eff_hooks = hooks if hooks is not None else get_macro_execution_hooks()
+    plan_target_cid = _normalize_optional_str(target_client_id)
 
     def _executor(step_tool: str, step_args: dict[str, Any]) -> dict[str, Any]:
         clean_tool = (step_tool or "").strip()
@@ -230,9 +245,28 @@ def _build_step_executor(
                 "retry_safe": False,
             }
 
+        effective_args = dict(step_args)
+        if plan_target_cid is not None:
+            for key in ("target_client_id", "targetClientId"):
+                explicit_cid = _normalize_optional_str(effective_args.get(key))
+                if explicit_cid is not None and explicit_cid != plan_target_cid:
+                    return {
+                        "ok": False,
+                        "error_code": "PLAN_CLIENT_CONFLICT",
+                        "message": (
+                            f"Step tool {clean_tool!r} {key} {explicit_cid!r} conflicts with "
+                            f"plan target_client_id {plan_target_cid!r}."
+                        ),
+                        "executed": False,
+                        "retry_safe": False,
+                    }
+            if "target_client_id" in reg_tool.input_schema.get("properties", {}):
+                effective_args.pop("targetClientId", None)
+                effective_args["target_client_id"] = plan_target_cid
+
         return _invoke_catalog_step(
             reg_tool,
-            step_args,
+            effective_args,
             runtime=runtime,
             outer_call_ctx=outer_call_ctx,
             hooks=eff_hooks,
@@ -260,6 +294,7 @@ def run_macro_launch(
     *,
     log_path: str | Path | None = None,
     run_id: str | None = None,
+    target_client_id: str | None = None,
     target_document_uuid: str | None = None,
     runtime: RuntimeContextProtocol | None = None,
     catalog: ToolsetCatalogProtocol | None = None,
@@ -294,6 +329,7 @@ def run_macro_launch(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
+        target_client_id=target_client_id,
         hooks=eff_hooks,
     )
     state = runner.run(
@@ -311,6 +347,7 @@ def run_macro_launch(
 def run_macro_recover(
     log_path: str | Path,
     *,
+    target_client_id: str | None = None,
     target_document_uuid: str | None = None,
     runtime: RuntimeContextProtocol | None = None,
     catalog: ToolsetCatalogProtocol | None = None,
@@ -351,6 +388,7 @@ def run_macro_recover(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
+        target_client_id=target_client_id,
         hooks=eff_hooks,
     )
     state = runner.resume_run(
