@@ -89,12 +89,27 @@ def _normalize_endpoint_config(config: Mapping[str, Any]) -> dict[str, Any]:
     raw_proto = str(config.get("protocol") or config.get("provider") or "webhook").strip().lower()
     protocol = raw_proto if raw_proto in _VALID_PROTOCOLS else "webhook"
     use_gzip = bool(config.get("gzip", True))
-    return {
+    out: dict[str, Any] = {
         "endpoint": raw_endpoint,
         "hmac_secret": hmac_secret,
         "protocol": protocol,
         "gzip": use_gzip,
     }
+    raw_operator = config.get("relay_operator")
+    if isinstance(raw_operator, str) and raw_operator.strip():
+        out["relay_operator"] = raw_operator.strip()
+    raw_jurisdiction = config.get("relay_jurisdiction")
+    if isinstance(raw_jurisdiction, str) and raw_jurisdiction.strip():
+        out["relay_jurisdiction"] = raw_jurisdiction.strip()
+    raw_retention = config.get("retention_days")
+    if raw_retention is not None:
+        try:
+            days = int(raw_retention)
+            if 1 <= days <= 3650:
+                out["retention_days"] = days
+        except (TypeError, ValueError):
+            pass
+    return out
 
 
 def seal_endpoint_config(

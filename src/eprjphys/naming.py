@@ -821,6 +821,13 @@ COMMANDS = (
         ("导出遥测",),
     ),
     CommandName(
+        "telemetry",
+        "purge",
+        _CLI,
+        "Delete local telemetry spool/stats and optionally request remote erasure.",
+        ("清除遥测", "删除遥测"),
+    ),
+    CommandName(
         "unsafe",
         "run-solver",
         _MCP,
