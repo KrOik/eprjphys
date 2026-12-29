@@ -494,7 +494,7 @@ def test_what_if_virtual_via_injection_recheck_and_comparison_html() -> None:
         patch_entries=recheck.comparison.patch_entries,
     )
     assert "<!doctype html>" in html_doc.lower()
-    assert "Before vs After Patch Comparison" in html_doc
+    assert "优化前后对比" in html_doc
     assert "p_via_1" in html_doc
     assert "http://" not in html_doc and "https://" not in html_doc
 

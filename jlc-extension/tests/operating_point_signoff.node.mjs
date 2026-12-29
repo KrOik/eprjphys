@@ -228,7 +228,7 @@ test('profile change rerenders guide, S4 counts active findings only, locate als
   sel.value = 'physics-full';
   sel.dispatchEvent(new e.window.Event('change'));
   assert.match(panel.textContent,/流水线说明 · 物理检查/);
-  assert.match(panel.textContent,/S3/);
+  assert.match(panel.textContent,/物理求解/);
   assert.deepEqual([...e.selectedCheckStages()],['semantic_diff','physics','constraints']);
   const id = 'S4:constraints';
   const f = {stage:id, rule_id:'CLEARANCE',severity:'error',net:'VCC',x_mm:12,y_mm:3};
@@ -244,7 +244,7 @@ test('profile change rerenders guide, S4 counts active findings only, locate als
   e.invokeHostLocate = async item => {calls.push(item);return {ok:true,selectedCount:1};};
   e.showErrorBanner = err => { throw err; };
   ws.render(panel,ctx);
-  assert.match(panel.querySelector('.so-findings-controls').textContent,/S4（366）/);
+  assert.match(panel.querySelector('.so-findings-controls').textContent,/项目规则校验（366）/);
   assert.match(panel.textContent,/已豁免（18）/);
   assert.match(panel.textContent,/S4:constraints=366/);
   assert.equal(ws.getBadge().text,'366');

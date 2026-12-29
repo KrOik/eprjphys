@@ -339,7 +339,7 @@
         const entered = typeof openSettingsPromptModal === 'function'
           ? await openSettingsPromptModal({
               title: baseCfg ? '克隆签核方案' : '新建自定义签核方案',
-              message: '请输入新 CI 调用名称（仅限字母、数字、连字符）：',
+              message: '请输入新的检查方案名称（仅限字母、数字和连字符）：',
               defaultValue: newName,
               placeholder: newName,
               confirmLabel: '创建',
@@ -349,7 +349,7 @@
         if (entered == null || !String(entered).trim()) return;
         const clean = String(entered).trim().replace(/[^a-zA-Z0-9_-]/g, '-');
         if (!clean || cur.targets[clean]) {
-          notifyBanner('CI 调用名称无效或已存在。', 'warn');
+          notifyBanner('检查方案名称无效或已存在。', 'warn');
           return;
         }
         cur.targets[clean] = Object.assign({

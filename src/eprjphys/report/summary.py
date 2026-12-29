@@ -1428,27 +1428,27 @@ def build_executive_summary(
     )
     if critical_count > 0:
         verdict = "error"
-        verdict_label = "ACTION REQUIRED"
+        verdict_label = "需立即处理"
     elif attention_count > 0 or hotspot_count > 0:
         verdict = "warn"
-        verdict_label = "REVIEW RECOMMENDED"
+        verdict_label = "建议复核"
     else:
         verdict = "ok"
-        verdict_label = "SCREENING CLEAR"
+        verdict_label = "筛查通过"
 
     highlights: list[str] = []
     if max_ir_drop_mv is not None:
-        highlights.append(f"Peak IR-Drop {max_ir_drop_mv:.2f} mV")
+        highlights.append(f"峰值压降 {max_ir_drop_mv:.2f} mV")
     if peak_temp_c is not None:
-        highlights.append(f"Peak Temp {peak_temp_c:.1f} °C")
+        highlights.append(f"峰值温度 {peak_temp_c:.1f} °C")
     if overloaded_via_count > 0:
-        highlights.append(f"{overloaded_via_count} high-load via(s)")
+        highlights.append(f"{overloaded_via_count} 个高负载过孔")
     if over_temp_junction_count > 0:
-        highlights.append(f"{over_temp_junction_count} over-temp junction(s)")
+        highlights.append(f"{over_temp_junction_count} 个超温器件")
     if return_path_count > 0:
-        highlights.append(f"{return_path_count} return-path split(s)")
+        highlights.append(f"{return_path_count} 处回流跨分割")
     if si_fail_count > 0 or diff_fail_count > 0:
-        highlights.append(f"{si_fail_count + diff_fail_count} SI/skew violation(s)")
+        highlights.append(f"{si_fail_count + diff_fail_count} 项阻抗/等长超差")
 
     return {
         "board_name": board_name,

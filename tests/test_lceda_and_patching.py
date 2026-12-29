@@ -1349,14 +1349,14 @@ def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_p
     assert 'id="layer-tabs"' in html_text
     assert 'id="mode-tabs"' in html_text
     assert 'id="before-after-panel"' in html_text
-    assert "Before vs After Patch Comparison" in html_text
+    assert "优化前后对比" in html_text
     assert "72.00 &rarr; 41.50 mV" in html_text
     assert "88.40 &deg;C &rarr; 74.10 &deg;C" in html_text
     assert "p_widen_01" in html_text
     assert "p_tvia_01" in html_text
     assert "rolled_back" in html_text
     assert "keepout_region:TopLayer" in html_text
-    assert "Modeling Boundary" in html_text
+    assert "建模边界与适用范围声明" in html_text
     assert "not replace 3d full-wave em" in html_text.lower()
 
     # Embedded JSON payload must parse cleanly with NaN converted to null

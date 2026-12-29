@@ -433,10 +433,10 @@ HTML_REPORT_APP_JS: str = r"""
       "use strict";
       const data = JSON.parse(document.getElementById("eprjphys-data").textContent);
       const MODES = [
-        { key: "ir_drop_mv", label: "DC IR-Drop", unit: "mV" },
-        { key: "current_density_a_per_mm2", label: "Current Density |J|", unit: "A/mm^2" },
-        { key: "temp_rise_c", label: "Temp Rise dT", unit: "C" },
-        { key: "return_path_splits", label: "Return-Path Splits", unit: "mm" }
+        { key: "ir_drop_mv", label: "直流压降", unit: "mV" },
+        { key: "current_density_a_per_mm2", label: "电流密度 |J|", unit: "A/mm²" },
+        { key: "temp_rise_c", label: "温升 ΔT", unit: "°C" },
+        { key: "return_path_splits", label: "回流跨分割", unit: "mm" }
       ];
 
       // Precompute 256-entry little-endian RGBA LUT matching EDS Inferno heat ramp.
@@ -665,11 +665,11 @@ HTML_REPORT_APP_JS: str = r"""
 
         layerTabsEl.setAttribute("role", "group");
         if (!layerTabsEl.getAttribute("aria-label")) {
-          layerTabsEl.setAttribute("aria-label", "Copper Layer");
+          layerTabsEl.setAttribute("aria-label", "铜层");
         }
         modeTabsEl.setAttribute("role", "group");
         if (!modeTabsEl.getAttribute("aria-label")) {
-          modeTabsEl.setAttribute("aria-label", "Map Mode");
+          modeTabsEl.setAttribute("aria-label", "视图模式");
         }
 
         layerTabsEl.querySelectorAll("button").forEach((b) => b.remove());
@@ -688,7 +688,7 @@ HTML_REPORT_APP_JS: str = r"""
             renderTabs();
             scheduleDraw();
             const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
-            setLiveStatus("Layer " + layer.layer + ", mode " + modeMeta.label + ".");
+            setLiveStatus("铜层 " + layer.layer + "，模式 " + modeMeta.label + "。");
           });
           layerTabsEl.appendChild(btn);
           if (isActive) activeLayerBtn = btn;
@@ -708,7 +708,7 @@ HTML_REPORT_APP_JS: str = r"""
             scheduleDraw();
             const layerObj = activeLayerObj();
             setLiveStatus(
-              "Layer " + (layerObj ? layerObj.layer : "None") + ", mode " + m.label + "."
+              "铜层 " + (layerObj ? layerObj.layer : "无") + "，模式 " + m.label + "。"
             );
           });
           modeTabsEl.appendChild(btn);
@@ -835,15 +835,15 @@ HTML_REPORT_APP_JS: str = r"""
         ctx.fillStyle = "#070d1a";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        document.getElementById("ro-layer").textContent = layerObj ? layerObj.layer : "None";
+        document.getElementById("ro-layer").textContent = layerObj ? layerObj.layer : "无";
         document.getElementById("ro-mode").textContent = modeMeta.label;
         document.getElementById("cb-unit").textContent = modeMeta.unit;
 
         if (!layerObj) {
           ctx.fillStyle = "#94a3b8";
           ctx.font = "14px sans-serif";
-          ctx.fillText("No copper layer field maps provided.", 24, 40);
-          canvas.setAttribute("aria-label", "Heatmap canvas: no copper layer field maps provided");
+          ctx.fillText("未提供铜层物理场图。", 24, 40);
+          canvas.setAttribute("aria-label", "热力图画布：未提供铜层物理场图");
           return;
         }
 
@@ -858,9 +858,9 @@ HTML_REPORT_APP_JS: str = r"""
           document.getElementById("cb-max").textContent = cachedStats.max.toFixed(2);
           canvas.setAttribute(
             "aria-label",
-            "Heatmap for " + layerObj.layer + ", " + modeMeta.label +
-            ", range " + cachedStats.min.toFixed(2) + " to " + cachedStats.max.toFixed(2) +
-            " " + modeMeta.unit + ", zoom " + zoom.toFixed(1) + "x"
+            layerObj.layer + " " + modeMeta.label + "热力图，范围 " +
+            cachedStats.min.toFixed(2) + " 至 " + cachedStats.max.toFixed(2) +
+            " " + modeMeta.unit + "，缩放 " + zoom.toFixed(1) + "x"
           );
           ctx.save();
           ctx.imageSmoothingEnabled = false;
@@ -878,8 +878,8 @@ HTML_REPORT_APP_JS: str = r"""
           document.getElementById("cb-max").textContent = String(nCrossings);
           canvas.setAttribute(
             "aria-label",
-            "Heatmap for " + layerObj.layer + ", " + modeMeta.label +
-            ", " + nCrossings + " crossings, zoom " + zoom.toFixed(1) + "x"
+            layerObj.layer + " " + modeMeta.label + "热力图，" +
+            nCrossings + " 处跨分割，缩放 " + zoom.toFixed(1) + "x"
           );
           ctx.strokeStyle = "#1e293b";
           ctx.lineWidth = 1;
@@ -929,7 +929,7 @@ HTML_REPORT_APP_JS: str = r"""
           const val = rowArr && col < rowArr.length ? rowArr[col] : null;
           valText =
             val === null || val === undefined || !Number.isFinite(val)
-              ? "No copper"
+              ? "无铜皮"
               : val.toFixed(3) + " " + modeMeta.unit;
         } else {
           let nearest = null;
@@ -945,7 +945,7 @@ HTML_REPORT_APP_JS: str = r"""
           });
           valText = nearest
             ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
-            : "No crossing near cursor";
+            : "附近无跨分割";
         }
         document.getElementById("ro-val").textContent = valText;
         return { layer: layerObj.layer, mode: modeMeta.label, xMm, yMm, valText };
@@ -962,9 +962,9 @@ HTML_REPORT_APP_JS: str = r"""
         const info = updateReadoutAtCanvasPoint(canvas.width * 0.5, canvas.height * 0.5);
         if (!info) return;
         setLiveStatus(
-          actionLabel + ": " + info.layer + ", " + info.mode +
-          ", zoom " + zoom.toFixed(1) + "x, center (" +
-          info.xMm.toFixed(2) + ", " + info.yMm.toFixed(2) + ") mm, " + info.valText
+          actionLabel + "：" + info.layer + "，" + info.mode +
+          "，缩放 " + zoom.toFixed(1) + "x，中心 (" +
+          info.xMm.toFixed(2) + ", " + info.yMm.toFixed(2) + ") mm，" + info.valText
         );
       }
 
@@ -1027,7 +1027,7 @@ HTML_REPORT_APP_JS: str = r"""
         pinnedTarget = null;
         clampView();
         scheduleDraw();
-        updateCenterReadout("View reset");
+        updateCenterReadout("已重置视图");
       });
 
       canvas.addEventListener("keydown", (evt) => {
@@ -1037,33 +1037,33 @@ HTML_REPORT_APP_JS: str = r"""
           panX += step;
           clampView();
           scheduleDraw();
-          updateCenterReadout("Panned left");
+          updateCenterReadout("已向左平移");
         } else if (evt.key === "ArrowRight") {
           evt.preventDefault();
           panX -= step;
           clampView();
           scheduleDraw();
-          updateCenterReadout("Panned right");
+          updateCenterReadout("已向右平移");
         } else if (evt.key === "ArrowUp") {
           evt.preventDefault();
           panY += step;
           clampView();
           scheduleDraw();
-          updateCenterReadout("Panned up");
+          updateCenterReadout("已向上平移");
         } else if (evt.key === "ArrowDown") {
           evt.preventDefault();
           panY -= step;
           clampView();
           scheduleDraw();
-          updateCenterReadout("Panned down");
+          updateCenterReadout("已向下平移");
         } else if (evt.key === "+" || evt.key === "=") {
           evt.preventDefault();
           zoomBy(1.35);
-          updateCenterReadout("Zoomed in");
+          updateCenterReadout("已放大");
         } else if (evt.key === "-" || evt.key === "_") {
           evt.preventDefault();
           zoomBy(1 / 1.35);
-          updateCenterReadout("Zoomed out");
+          updateCenterReadout("已缩小");
         } else if (evt.key === "0" || evt.key === "Home") {
           evt.preventDefault();
           zoom = 1.0;
@@ -1072,7 +1072,7 @@ HTML_REPORT_APP_JS: str = r"""
           pinnedTarget = null;
           clampView();
           scheduleDraw();
-          updateCenterReadout("View reset");
+          updateCenterReadout("已重置视图");
         }
       });
 
@@ -1110,9 +1110,9 @@ HTML_REPORT_APP_JS: str = r"""
         const pt = worldToCanvas(layerObj, xMm, yMm);
         const info = updateReadoutAtCanvasPoint(pt[0], pt[1]);
         setLiveStatus(
-          "Located " + (label || "target") + " on " + layerObj.layer +
-          " at (" + xMm.toFixed(2) + ", " + yMm.toFixed(2) + ") mm" +
-          (info ? ", " + info.valText : "")
+          "已定位 " + (label || "目标") + "（" + layerObj.layer +
+          "，坐标 " + xMm.toFixed(2) + ", " + yMm.toFixed(2) + " mm" +
+          (info ? "，" + info.valText : "") + "）"
         );
         const panel = document.getElementById("heatmap-panel");
         if (panel && typeof panel.scrollIntoView === "function") {
@@ -1144,7 +1144,7 @@ HTML_REPORT_APP_JS: str = r"""
           const root = document.documentElement;
           const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
           root.setAttribute("data-theme", next);
-          btnTheme.textContent = next === "light" ? "Dark Theme" : "Light Theme";
+          btnTheme.textContent = next === "light" ? "深色主题" : "浅色主题";
         });
       }
       const btnPrint = document.getElementById("btn-print-report");
@@ -1197,7 +1197,7 @@ HTML_REPORT_APP_JS: str = r"""
             r.hidden = !vis;
             if (vis) shown++;
           }
-          if (countEl) countEl.textContent = shown + " / " + rows.length + " rows";
+          if (countEl) countEl.textContent = shown + " / " + rows.length + " 行";
         };
         if (input) input.addEventListener("input", applyFilter);
         if (failOnly) failOnly.addEventListener("change", applyFilter);

@@ -453,38 +453,38 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
         peak_temp_c=peak_temp_c,
     )
 
-    hs_meta = f"Peak {max_drop_mv:.2f} mV" if max_drop_mv is not None else "Click rows to locate"
+    hs_meta = f"峰值 {max_drop_mv:.2f} mV" if max_drop_mv is not None else "点击行定位"
     via_accent = "accent-bad" if ov_cnt else ("accent-warn" if warn_via_cnt else "accent-good")
     cards: list[str] = [
         '<div class="kpi-card">'
-        '<div class="kpi-label">Copper Field Maps</div>'
-        f'<div class="kpi-val">{len(data.layers)} layer(s)</div>'
-        f'<div class="meta">Ambient {data.ambient_temp_c:.1f} &deg;C</div>'
+        '<div class="kpi-label">铜层物理场图</div>'
+        f'<div class="kpi-val">{len(data.layers)} 层</div>'
+        f'<div class="meta">环境温度 {data.ambient_temp_c:.1f} &deg;C</div>'
         "</div>",
         f'<div class="kpi-card {"accent-warn" if data.hotspots else "accent-good"}">'
-        '<div class="kpi-label">Localized Hotspots</div>'
+        '<div class="kpi-label">局部热点</div>'
         f'<div class="kpi-val">{len(data.hotspots)}</div>'
         f'<div class="meta">{hs_meta}</div>'
         "</div>",
         f'<div class="kpi-card {via_accent}">'
-        '<div class="kpi-label">Via Load Checks</div>'
-        f'<div class="kpi-val">{ov_cnt} critical / {warn_via_cnt} warn</div>'
-        f'<div class="meta">{len(data.overloaded_vias)} assessed row(s)</div>'
+        '<div class="kpi-label">过孔载流检查</div>'
+        f'<div class="kpi-val">{ov_cnt} 过载 / {warn_via_cnt} 警告</div>'
+        f'<div class="meta">共评估 {len(data.overloaded_vias)} 个过孔</div>'
         "</div>",
         f'<div class="kpi-card {"accent-warn" if data.return_path_overlays else "accent-good"}">'
-        '<div class="kpi-label">Return-Path Splits</div>'
+        '<div class="kpi-label">回流路径跨分割</div>'
         f'<div class="kpi-val">{len(data.return_path_overlays)}</div>'
-        '<div class="meta">High-speed reference plane gaps</div>'
+        '<div class="meta">高速参考平面缺口</div>'
         "</div>",
     ]
 
     if data.device_junctions:
         j_cls = "accent-bad" if over_temp else "accent-good"
-        j_meta = f"Peak {peak_temp_c:.1f} &deg;C" if peak_temp_c is not None else "Thermal check"
+        j_meta = f"峰值 {peak_temp_c:.1f} &deg;C" if peak_temp_c is not None else "热分析检查"
         cards.append(
             f'<div class="kpi-card {j_cls}">'
-            '<div class="kpi-label">Device Junctions (2R)</div>'
-            f'<div class="kpi-val">{over_temp} over-temp / {len(data.device_junctions)}</div>'
+            '<div class="kpi-label">器件结温（2R 模型）</div>'
+            f'<div class="kpi-val">{over_temp} 超温 / {len(data.device_junctions)}</div>'
             f'<div class="meta">{j_meta}</div>'
             "</div>"
         )
@@ -495,35 +495,35 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
         si_cls = "accent-bad" if si_bad else "accent-good"
         cards.append(
             f'<div class="kpi-card {si_cls}">'
-            '<div class="kpi-label">SI &amp; Diff-Pair Screening</div>'
-            f'<div class="kpi-val">{si_tot - si_bad}/{si_tot} nominal</div>'
-            f'<div class="meta">{si_bad} out-of-tolerance</div>'
+            '<div class="kpi-label">阻抗与差分筛查</div>'
+            f'<div class="kpi-val">{si_tot - si_bad}/{si_tot} 达标</div>'
+            f'<div class="meta">{si_bad} 项超差</div>'
             "</div>"
         )
 
     nav_links: list[str] = [
-        '<a href="#executive-summary-panel">Summary</a>',
-        '<a href="#heatmap-panel">Field Map</a>',
-        '<a href="#before-after-panel">Comparison</a>',
-        f'<a href="#hotspots-panel">Hotspots ({len(data.hotspots)})</a>',
+        '<a href="#executive-summary-panel">执行摘要</a>',
+        '<a href="#heatmap-panel">热力图</a>',
+        '<a href="#before-after-panel">优化对比</a>',
+        f'<a href="#hotspots-panel">热点 ({len(data.hotspots)})</a>',
     ]
     if data.device_junctions:
         j_cnt = len(data.device_junctions)
-        nav_links.append(f'<a href="#device-junction-panel">Junctions ({j_cnt})</a>')
-    nav_links.append(f'<a href="#via-table-panel">Vias ({len(data.overloaded_vias)})</a>')
+        nav_links.append(f'<a href="#device-junction-panel">器件结温 ({j_cnt})</a>')
+    nav_links.append(f'<a href="#via-table-panel">过孔 ({len(data.overloaded_vias)})</a>')
     if data.impedance_rows or data.diff_pair_rows:
         si_n = len(data.impedance_rows) + len(data.diff_pair_rows)
-        nav_links.append(f'<a href="#si-impedance-panel">SI &amp; Diff ({si_n})</a>')
-    nav_links.append('<a href="#modeling-boundary-disclaimer">Scope</a>')
+        nav_links.append(f'<a href="#si-impedance-panel">阻抗与差分 ({si_n})</a>')
+    nav_links.append('<a href="#modeling-boundary-disclaimer">建模边界</a>')
 
     highlights_html = (
         f'<div class="meta">{" &bull; ".join(html.escape(h) for h in summary["highlights"])}</div>'
         if summary["highlights"]
-        else '<div class="meta">All screened checks within baseline screening limits.</div>'
+        else '<div class="meta">所有筛查项目均在基线允许范围内。</div>'
     )
 
     nav_html = (
-        f'<nav class="report-nav" id="report-nav" aria-label="Report sections">'
+        f'<nav class="report-nav" id="report-nav" aria-label="报告导航">'
         f'{"".join(nav_links)}</nav>'
     )
     v_cls = summary["verdict"]
@@ -531,7 +531,7 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
     exec_html = (
         '<section class="panel" id="executive-summary-panel">'
         '<div class="exec-head">'
-        '<h2><span class="tier-tag">Tier 1</span> Executive Summary</h2>'
+        '<h2><span class="tier-tag">总览</span> 执行摘要</h2>'
         f'<span class="verdict-pill {v_cls}">{v_lbl}</span>'
         "</div>"
         f"{highlights_html}"
@@ -545,8 +545,8 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     if comp is None:
         return (
             '<section class="panel" id="before-after-panel">'
-            '<h2><span class="tier-tag">Tier 3</span> Before vs After Patch Comparison</h2>'
-            '<p class="muted">No patch comparison run attached to this report.</p>'
+            '<h2><span class="tier-tag">明细</span> 优化前后对比</h2>'
+            '<p class="muted">本报告未附带优化对比数据。</p>'
             "</section>"
         )
 
@@ -573,17 +573,17 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         comp.before_peak_j_a_per_mm2, comp.after_peak_j_a_per_mm2, "A/mm2"
     )
     rp_badge = _render_int_delta_badge(
-        comp.before_return_crossings, comp.after_return_crossings, "crossings"
+        comp.before_return_crossings, comp.after_return_crossings, "处"
     )
 
     extra_cards: list[str] = []
     if comp.before_overloaded_vias is not None and comp.after_overloaded_vias is not None:
         via_badge = _render_int_delta_badge(
-            comp.before_overloaded_vias, comp.after_overloaded_vias, "vias"
+            comp.before_overloaded_vias, comp.after_overloaded_vias, "个"
         )
         extra_cards.append(
             '<div class="kpi-card">'
-            '<div class="kpi-label">Overloaded Vias</div>'
+            '<div class="kpi-label">过载过孔数</div>'
             f'<div class="kpi-val">{comp.before_overloaded_vias} &rarr; '
             f"{comp.after_overloaded_vias}</div>"
             f"<div>{via_badge}</div>"
@@ -595,7 +595,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         )
         extra_cards.append(
             '<div class="kpi-card">'
-            '<div class="kpi-label">Loop IR-Drop (PWR+GND)</div>'
+            '<div class="kpi-label">回路压降（电源+地）</div>'
             f'<div class="kpi-val">{comp.before_loop_drop_mv:.2f} &rarr; '
             f"{comp.after_loop_drop_mv:.2f} mV</div>"
             f"<div>{loop_badge}</div>"
@@ -616,11 +616,11 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
 
     header_badges: list[str] = []
     if comp.net:
-        header_badges.append(f'<span class="badge muted">Net: {html.escape(comp.net)}</span>')
+        header_badges.append(f'<span class="badge muted">网络：{html.escape(comp.net)}</span>')
     if comp.comparison_mode == "what_if":
-        header_badges.append('<span class="badge warn">What-If Virtual Pre-Check</span>')
+        header_badges.append('<span class="badge warn">虚拟方案预演</span>')
     elif comp.comparison_mode:
-        header_badges.append('<span class="badge good">Post-Patch Verified Re-Check</span>')
+        header_badges.append('<span class="badge good">变更后复检验证</span>')
     header_meta = (
         f' <span class="comp-meta">{" ".join(header_badges)}</span>' if header_badges else ""
     )
@@ -652,7 +652,7 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         )
     patch_tbody = (
         "".join(patch_rows)
-        or '<tr><td colspan="7" class="muted">No patches executed.</td></tr>'
+        or '<tr><td colspan="7" class="muted">未执行补丁。</td></tr>'
     )
 
     advice_items = []
@@ -682,57 +682,57 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     advice_html = (
         f'<ul class="advice-list">{"".join(advice_items)}</ul>'
         if advice_items
-        else '<p class="muted">No candidates required downgrade to text advice.</p>'
+        else '<p class="muted">无需降级为人工建议的候选项。</p>'
     )
 
     return f"""<section class="panel" id="before-after-panel">
-  <h2><span class="tier-tag">Tier 3</span> Before vs After Patch Comparison{header_meta}</h2>
+  <h2><span class="tier-tag">明细</span> 优化前后对比{header_meta}</h2>
   <div class="kpi-grid">
     <div class="kpi-card">
-      <div class="kpi-label">Max IR-Drop</div>
+      <div class="kpi-label">最大直流压降</div>
       <div class="kpi-val">
         {comp.before_max_ir_drop_mv:.2f} &rarr; {comp.after_max_ir_drop_mv:.2f} mV
       </div>
       <div>{ir_badge}</div>
-      <div class="delta-bar" title="After / Before IR-Drop ratio">
+      <div class="delta-bar" title="优化前后压降比值">
         <div class="delta-fill {ir_bar_cls}" style="width:{ir_ratio_pct:.1f}%"></div>
       </div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Peak Board Temp</div>
+      <div class="kpi-label">板面峰值温度</div>
       <div class="kpi-val">{before_t} &rarr; {after_t}</div>
       <div>{temp_badge}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Peak Current Density |J|</div>
+      <div class="kpi-label">峰值电流密度 |J|</div>
       <div class="kpi-val">{before_j} &rarr; {after_j}</div>
       <div>{j_badge}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Return-Path Splits</div>
+      <div class="kpi-label">回流路径跨分割</div>
       <div class="kpi-val">{comp.before_return_crossings} &rarr; {comp.after_return_crossings}</div>
       <div>{rp_badge}</div>
     </div>
     {"".join(extra_cards)}
     <div class="kpi-card">
-      <div class="kpi-label">Patch Gate Tally</div>
-      <div class="kpi-val">{applied_n} applied / {rolled_n} rolled back</div>
-      <div><span class="badge muted">{downgraded_n} downgraded advice</span></div>
+      <div class="kpi-label">补丁执行统计</div>
+      <div class="kpi-val">{applied_n} 已应用 / {rolled_n} 已回滚</div>
+      <div><span class="badge muted">{downgraded_n} 条降级建议</span></div>
     </div>
   </div>
-  <h3>Patch Execution Ledger</h3>
+  <h3>补丁执行台账</h3>
   <div class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>Patch ID</th><th>Kind</th><th>Net</th><th>Layer</th>
-          <th>Status</th><th>New DRC Errors</th><th>Summary</th>
+          <th>补丁编号</th><th>类型</th><th>网络</th><th>铜层</th>
+          <th>状态</th><th>新增 DRC 错误</th><th>摘要</th>
         </tr>
       </thead>
       <tbody>{patch_tbody}</tbody>
     </table>
   </div>
-  <h3>Downgraded Engineering Advice (Free-Space Blocked Candidates)</h3>
+  <h3>降级工程建议（空间受限候选）</h3>
   {advice_html}
 </section>"""
 
@@ -756,27 +756,27 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
             f"<td>{html.escape(hs.note)}</td>"
             "</tr>"
         )
-    body = "".join(rows) or '<tr><td colspan="7" class="muted">No hotspots reported.</td></tr>'
+    body = "".join(rows) or '<tr><td colspan="7" class="muted">未发现热点。</td></tr>'
     tools = (
         '<div class="table-tools" data-filter-table="hotspots-table">'
         '<input class="table-search" type="search" '
-        'aria-label="Filter hotspots by net, layer, or note" '
-        'placeholder="Filter hotspots by net, layer, note..." />'
-        f'<span class="meta" data-filter-count>{len(sorted_hs)} / {len(sorted_hs)} rows</span>'
-        '<span class="meta">&bull; Click or press Enter on any row to center map</span>'
+        'aria-label="按网络、铜层或备注筛选热点" '
+        'placeholder="按网络、铜层或备注筛选热点..." />'
+        f'<span class="meta" data-filter-count>{len(sorted_hs)} / {len(sorted_hs)} 行</span>'
+        '<span class="meta">&bull; 点击任意行或按 Enter 键即可在热力图中定位</span>'
         "</div>"
         if sorted_hs
         else ""
     )
     return f"""<section class="panel" id="hotspots-panel">
-  <h2><span class="tier-tag">Tier 3</span> Top-N Electro-Thermal &amp; Return-Path Hotspots</h2>
+  <h2><span class="tier-tag">明细</span> 电热与回流路径热点排行</h2>
   {tools}
   <div class="table-wrap">
     <table id="hotspots-table">
       <thead>
         <tr>
-          <th>Rank</th><th>Category</th><th>Net</th><th>Layer</th>
-          <th>Coords (mm)</th><th>Peak Metric</th><th>Notes</th>
+          <th>排名</th><th>类别</th><th>网络</th><th>铜层</th>
+          <th>坐标 (mm)</th><th>峰值指标</th><th>备注</th>
         </tr>
       </thead>
       <tbody>{body}</tbody>
@@ -802,19 +802,19 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     unevaluated = sum(r.junction_temp_c is None or r.tj_max_c is None for r in sorted_rows)
     for r in sorted_rows:
         if r.junction_temp_c is None:
-            badge = '<span class="badge warn">BOARD ONLY</span>'
+            badge = '<span class="badge warn">仅板温</span>'
             row_cls = "row-unknown"
         elif r.tj_max_c is None:
-            badge = '<span class="badge warn">NO LIMIT</span>'
+            badge = '<span class="badge warn">无限值</span>'
             row_cls = "row-unknown"
         elif r.over_temp:
-            badge = '<span class="badge bad">OVER-TEMP</span>'
+            badge = '<span class="badge bad">超温</span>'
             row_cls = "row-fail"
         elif r.margin_c is not None and r.margin_c < 15.0:
-            badge = '<span class="badge warn">LOW MARGIN</span>'
+            badge = '<span class="badge warn">裕量偏低</span>'
             row_cls = "row-fail"
         else:
-            badge = '<span class="badge good">OK</span>'
+            badge = '<span class="badge good">正常</span>'
             row_cls = "row-pass"
         tj_max_str = f"{r.tj_max_c:.1f} &deg;C" if r.tj_max_c is not None else "N/A"
         margin_str = (
@@ -844,33 +844,33 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
         )
     summary_badge = ""
     if over_count:
-        summary_badge += f'<span class="badge bad">{over_count} over-temp</span>'
+        summary_badge += f'<span class="badge bad">{over_count} 项超温</span>'
     if unevaluated:
-        summary_badge += f'<span class="badge warn">{unevaluated} without Tj assessment</span>'
+        summary_badge += f'<span class="badge warn">{unevaluated} 项未评估结温</span>'
     if not summary_badge:
-        summary_badge = '<span class="badge good">All within Tj,max</span>'
+        summary_badge = '<span class="badge good">全部满足 Tj,max</span>'
     return f"""<section class="panel" id="device-junction-panel">
   <h2>
-    <span class="tier-tag">Tier 3</span>
-    Device Junction Temperatures (2-Resistor Thermal Model) {summary_badge}
+    <span class="tier-tag">明细</span>
+    器件结温分析（双热阻模型） {summary_badge}
   </h2>
   <div class="table-tools" data-filter-table="device-junction-table">
     <input
       class="table-search"
       type="search"
-      aria-label="Filter devices by refdes or layer"
-      placeholder="Filter devices by refdes or layer..."
+      aria-label="按位号或铜层筛选器件"
+      placeholder="按位号或铜层筛选器件..."
     />
-    <label class="meta"><input type="checkbox" data-fail-only /> Over-temp / low margin only</label>
-    <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} rows</span>
+    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超温 / 低裕量</label>
+    <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} 行</span>
   </div>
   <div class="table-wrap">
     <table id="device-junction-table">
       <thead>
         <tr>
-          <th>RefDes</th><th>Layer</th><th>Power</th><th>Board T at source</th>
-          <th>Estimated junction T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>Margin</th>
-          <th>Board / Top Heat Split</th><th>Model</th><th>Status</th>
+          <th>位号</th><th>铜层</th><th>功耗</th><th>板面温度</th>
+          <th>估算结温 T<sub>j</sub></th><th>T<sub>j,max</sub></th><th>裕量</th>
+          <th>板底 / 顶面散热占比</th><th>模型</th><th>状态</th>
         </tr>
       </thead>
       <tbody>{"".join(rows)}</tbody>
@@ -889,7 +889,7 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
         via_cls = "row-fail" if v.status in {"overloaded", "warning"} else "row-pass"
         row_cls = f"locatable {via_cls}"
         dt_str = f"{v.temp_rise_c:.1f} &deg;C" if v.temp_rise_c is not None else "N/A"
-        label = html.escape(f"Via {v.net} ({v.utilization_ratio * 100.0:.0f}%)", quote=True)
+        label = html.escape(f"过孔 {v.net} ({v.utilization_ratio * 100.0:.0f}%)", quote=True)
         rows.append(
             f'<tr class="{row_cls}" tabindex="0" '
             f'data-locate-layer="{html.escape(v.start_layer, quote=True)}" '
@@ -907,30 +907,30 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
         )
     body = (
         "".join(rows)
-        or '<tr><td colspan="8" class="muted">No overloaded vias reported.</td></tr>'
+        or '<tr><td colspan="8" class="muted">未发现过载过孔。</td></tr>'
     )
     tools = (
         '<div class="table-tools" data-filter-table="via-assessment-table">'
         '<input class="table-search" type="search" '
-        'aria-label="Filter vias by net or span" '
-        'placeholder="Filter vias by net or span..." />'
+        'aria-label="按网络或层跨度筛选过孔" '
+        'placeholder="按网络或层跨度筛选过孔..." />'
         '<label class="meta">'
-        '<input type="checkbox" data-fail-only /> Warnings / overloaded only'
+        '<input type="checkbox" data-fail-only /> 仅看警告 / 过载'
         "</label>"
-        f'<span class="meta" data-filter-count>{len(sorted_v)} / {len(sorted_v)} rows</span>'
+        f'<span class="meta" data-filter-count>{len(sorted_v)} / {len(sorted_v)} 行</span>'
         "</div>"
         if sorted_v
         else ""
     )
     return f"""<section class="panel" id="via-table-panel">
-  <h2><span class="tier-tag">Tier 3</span> Overloaded Via Assessment</h2>
+  <h2><span class="tier-tag">明细</span> 过载过孔评估</h2>
   {tools}
   <div class="table-wrap">
     <table id="via-assessment-table">
       <thead>
         <tr>
-          <th>Net</th><th>Coords (mm)</th><th>Span</th><th>Current</th>
-          <th>Utilization</th><th>Est. &Delta;T</th><th>Status</th><th>Recommendation</th>
+          <th>网络</th><th>坐标 (mm)</th><th>层跨度</th><th>电流</th>
+          <th>负载率</th><th>估算温升 &Delta;T</th><th>状态</th><th>建议</th>
         </tr>
       </thead>
       <tbody>{body}</tbody>
@@ -977,24 +977,24 @@ def _render_adaptive_dc(summary: dict[str, Any]) -> str:
     }
     if isinstance(roi, dict) and roi_keys <= set(roi):
         items.append(
-            f"Coupled regions: {int(roi['roi_count'])} · "
-            f"Interface unknowns: {int(roi['interface_size'])} · "
-            f"Current residual: {float(roi['interface_residual_a']):.3g} A · "
-            f"Mean load drop: {float(roi['coarse_sink_drop_mv']):.5g} → "
+            f"耦合区域：{int(roi['roi_count'])} · "
+            f"接口未知量：{int(roi['interface_size'])} · "
+            f"电流残差：{float(roi['interface_residual_a']):.3g} A · "
+            f"平均负载压降：{float(roi['coarse_sink_drop_mv']):.5g} → "
             f"{float(roi['coupled_sink_drop_mv']):.5g} mV"
         )
     calibration = summary.get("contact_calibration")
     cal_keys = {"via_contacts", "port_contacts", "native_fallbacks"}
     if isinstance(calibration, dict) and cal_keys <= set(calibration):
         items.append(
-            f"Calibrated via contacts: {int(calibration['via_contacts'])} · "
-            f"Calibrated terminals: {int(calibration['port_contacts'])} · "
-            f"Native fallbacks: {int(calibration['native_fallbacks'])}"
+            f"已校准过孔接触：{int(calibration['via_contacts'])} · "
+            f"已校准端口：{int(calibration['port_contacts'])} · "
+            f"原生回退：{int(calibration['native_fallbacks'])}"
         )
     if not items:
         return ""
     body = "".join(f"<p>{html.escape(item)}</p>" for item in items)
-    return f'<section class="panel" id="adaptive-dc"><h2>DC field checks</h2>{body}</section>'
+    return f'<section class="panel" id="adaptive-dc"><h2>直流场求解诊断</h2>{body}</section>'
 
 
 def _render_parse_warnings_banner(warnings: Sequence[str]) -> str:
@@ -1005,10 +1005,10 @@ def _render_parse_warnings_banner(warnings: Sequence[str]) -> str:
     return (
         '<section class="panel parse-warnings" id="parse-warnings-panel">'
         "<details open>"
-        "<summary><strong>解析告警 (Parse Warnings)</strong> "
+        "<summary><strong>解析告警</strong> "
         f'<span class="badge warn">{len(items)}</span> '
-        '<span class="muted">Board import produced warnings &mdash; review before trusting '
-        "results (e.g. poured-copper unit ambiguity, unfilled copper zones).</span>"
+        '<span class="muted">板卡导入阶段产生告警，采信结果前请先复核'
+        "（例如铺铜单位歧义、未填充铜皮区域）。</span>"
         "</summary>"
         f'<ul class="warn-list">{lis}</ul>'
         "</details>"
@@ -1018,7 +1018,7 @@ def _render_parse_warnings_banner(warnings: Sequence[str]) -> str:
 
 def _deviation_badge(deviation_pct: float, passed: bool) -> str:
     cls = "good" if passed else "bad"
-    label = "PASS" if passed else "FAIL"
+    label = "通过" if passed else "超差"
     return (
         f'<span class="badge {cls}">{_fmt_finite(deviation_pct, 1, signed=True)}%</span> '
         f'<span class="badge {cls}">{label}</span>'
@@ -1065,7 +1065,7 @@ def _render_si_section(
             "</tr>"
         )
     se_body = "".join(se_rows_html) or (
-        '<tr><td colspan="10" class="muted">No single-ended controlled-impedance nets.</td></tr>'
+        '<tr><td colspan="10" class="muted">未检测到单端受控阻抗网络。</td></tr>'
     )
 
     dp_rows_html = []
@@ -1094,7 +1094,7 @@ def _render_si_section(
             "</tr>"
         )
     dp_body = "".join(dp_rows_html) or (
-        '<tr><td colspan="9" class="muted">No differential pairs detected.</td></tr>'
+        '<tr><td colspan="9" class="muted">未检测到差分对。</td></tr>'
     )
 
     se_tally_cls = "bad" if se_fail else "good"
@@ -1110,54 +1110,53 @@ def _render_si_section(
     se_headers = "".join(
         _sort_th(k, lbl)
         for k, lbl in (
-            ("text", "Net"),
-            ("text", "Layer"),
-            ("text", "Topology"),
-            ("num", "Width (mm)"),
-            ("num", "Z0 / Target"),
-            ("num", "Deviation"),
-            ("num", "Max Step"),
-            ("num", "Length"),
-            ("num", "Delay"),
-            ("text", "Notes"),
+            ("text", "网络"),
+            ("text", "铜层"),
+            ("text", "拓扑"),
+            ("num", "线宽 (mm)"),
+            ("num", "Z0 / 目标值"),
+            ("num", "偏差"),
+            ("num", "最大阶跃"),
+            ("num", "长度"),
+            ("num", "时延"),
+            ("text", "备注"),
         )
     )
     dp_headers = "".join(
         _sort_th(k, lbl)
         for k, lbl in (
-            ("text", "Pair"),
-            ("text", "P / N Nets"),
-            ("text", "Layer"),
-            ("num", "W / Gap (mm)"),
-            ("num", "Zdiff / Target"),
-            ("num", "Deviation"),
-            ("num", "Length Skew"),
-            ("num", "Delay Skew"),
-            ("text", "Notes"),
+            ("text", "差分对"),
+            ("text", "P / N 网络"),
+            ("text", "铜层"),
+            ("num", "线宽 / 间距 (mm)"),
+            ("num", "Zdiff / 目标值"),
+            ("num", "偏差"),
+            ("num", "长度偏差"),
+            ("num", "时延偏差"),
+            ("text", "备注"),
         )
     )
 
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
-    <span class="tier-tag">Tier 3</span>
-    高速阻抗与差分等长预检 (SI Impedance &amp; Diff-Pair Skew)
+    <span class="tier-tag">明细</span>
+    高速阻抗与差分等长预检
   </h2>
   <p class="meta">
-    Closed-form 2D cross-section estimates (microstrip / stripline) for pre-layout screening;
-    click any column header to sort.
-    <span class="badge {se_tally_cls}">Single-ended: {se_n - se_fail}/{se_n} pass</span>
-    <span class="badge {dp_tally_cls}">Diff pairs: {dp_n - dp_fail}/{dp_n} pass</span>
+    基于二维截面解析模型（微带线 / 带状线）进行布线前快速筛查；点击任意列标题可排序。
+    <span class="badge {se_tally_cls}">单端：{se_n - se_fail}/{se_n} 通过</span>
+    <span class="badge {dp_tally_cls}">差分对：{dp_n - dp_fail}/{dp_n} 通过</span>
   </p>
-  <h3>单端阻抗 (Single-Ended Z0)</h3>
+  <h3>单端阻抗 Z0</h3>
   <div class="table-tools" data-filter-table="si-impedance-table">
     <input
       class="table-search"
       type="search"
-      aria-label="Filter single-ended nets"
-      placeholder="Filter single-ended nets..."
+      aria-label="筛选单端网络"
+      placeholder="筛选单端网络..."
     />
-    <label class="meta"><input type="checkbox" data-fail-only /> Failures only</label>
-    <span class="meta" data-filter-count>{se_n} / {se_n} rows</span>
+    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
+    <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-impedance-table">
@@ -1167,16 +1166,16 @@ def _render_si_section(
       <tbody>{se_body}</tbody>
     </table>
   </div>
-  <h3>差分对 (Differential Pairs Zdiff &amp; Skew)</h3>
+  <h3>差分对 Zdiff 与等长偏差</h3>
   <div class="table-tools" data-filter-table="si-diffpair-table">
     <input
       class="table-search"
       type="search"
-      aria-label="Filter differential pairs"
-      placeholder="Filter differential pairs..."
+      aria-label="筛选差分对"
+      placeholder="筛选差分对..."
     />
-    <label class="meta"><input type="checkbox" data-fail-only /> Failures only</label>
-    <span class="meta" data-filter-count>{dp_n} / {dp_n} rows</span>
+    <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
+    <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-diffpair-table">
@@ -1225,25 +1224,24 @@ def render_interactive_html_report(
     si_html = _render_si_section(data.impedance_rows, data.diff_pair_rows)
 
     doc = f"""<!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>EprjPhys Interactive Report &mdash; {board_title}</title>
+  <title>EprjPhys 交互式预检报告 &mdash; {board_title}</title>
   <style>{HTML_REPORT_CSS}</style>
 </head>
 <body>
   <header class="report-header">
     <div>
-      <h1>EprjPhys Interactive Pre-Check Report: {board_title}</h1>
+      <h1>EprjPhys 交互式预检报告：{board_title}</h1>
       <div class="meta">
-        Offline Single-File Report &bull; Coordinate Convention: IR Y-Up
-        (origin=&apos;lower&apos;) &bull; Ambient {data.ambient_temp_c:.1f} &deg;C
+        离线单文件报告 &bull; 坐标系：Y 轴向上 &bull; 环境温度 {data.ambient_temp_c:.1f} &deg;C
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" class="ctrl-btn" id="btn-theme-toggle">Light Theme</button>
-      <button type="button" class="ctrl-btn" id="btn-print-report">Print / PDF</button>
+      <button type="button" class="ctrl-btn" id="btn-theme-toggle">浅色主题</button>
+      <button type="button" class="ctrl-btn" id="btn-print-report">打印 / PDF</button>
     </div>
   </header>
 
@@ -1255,20 +1253,20 @@ def render_interactive_html_report(
 
   <section class="panel" id="heatmap-panel">
     <h2>
-      <span class="tier-tag">Tier 2</span>
-      Interactive Layer Heatmap &amp; Return-Path Inspector
+      <span class="tier-tag">定位</span>
+      交互式铜层热力图与回流路径检查
     </h2>
     <div class="toolbar">
-      <div class="tab-group" id="layer-tabs" role="group" aria-label="Copper Layer">
-        <span class="tab-label" aria-hidden="true">Copper Layer:</span>
+      <div class="tab-group" id="layer-tabs" role="group" aria-label="铜层">
+        <span class="tab-label" aria-hidden="true">铜层：</span>
       </div>
-      <div class="tab-group" id="mode-tabs" role="group" aria-label="Map Mode">
-        <span class="tab-label" aria-hidden="true">Map Mode:</span>
+      <div class="tab-group" id="mode-tabs" role="group" aria-label="视图模式">
+        <span class="tab-label" aria-hidden="true">视图模式：</span>
       </div>
       <div class="overlay-toggles">
-        <label><input type="checkbox" id="tog-hotspots" checked /> Hotspots</label>
-        <label><input type="checkbox" id="tog-splits" checked /> Splits</label>
-        <label><input type="checkbox" id="tog-patch-vias" checked /> Patch Vias</label>
+        <label><input type="checkbox" id="tog-hotspots" checked /> 热点</label>
+        <label><input type="checkbox" id="tog-splits" checked /> 跨分割</label>
+        <label><input type="checkbox" id="tog-patch-vias" checked /> 补丁过孔</label>
       </div>
     </div>
     <div class="canvas-stage">
@@ -1279,11 +1277,11 @@ def render_interactive_html_report(
           height="460"
           tabindex="0"
           role="img"
-          aria-label="Interactive PCB field heatmap"
+          aria-label="交互式 PCB 物理场热力图"
         ></canvas>
         <div class="canvas-footer">
           <span>
-            Scroll or +/- to zoom &bull; Drag or arrows to pan &bull; Double-click or 0 to reset
+            滚轮或 +/- 缩放 &bull; 拖拽或方向键平移 &bull; 双击或按 0 重置
           </span>
           <div class="tab-group">
             <span class="meta" id="zoom-readout">1.0x</span>
@@ -1291,32 +1289,31 @@ def render_interactive_html_report(
               type="button"
               class="ctrl-btn"
               id="btn-zoom-out"
-              aria-label="Zoom out"
+              aria-label="缩小"
             >-</button>
             <button
               type="button"
               class="ctrl-btn"
               id="btn-zoom-in"
-              aria-label="Zoom in"
+              aria-label="放大"
             >+</button>
-            <button type="button" class="ctrl-btn" id="btn-zoom-reset">Reset Fit</button>
+            <button type="button" class="ctrl-btn" id="btn-zoom-reset">重置视图</button>
           </div>
         </div>
       </div>
       <aside class="side-box">
-        <div class="tab-label">Hover Readout</div>
-        <div class="readout-row"><span>Layer</span><strong id="ro-layer">-</strong></div>
-        <div class="readout-row"><span>Mode</span><strong id="ro-mode">-</strong></div>
+        <div class="tab-label">悬停读数</div>
+        <div class="readout-row"><span>铜层</span><strong id="ro-layer">-</strong></div>
+        <div class="readout-row"><span>模式</span><strong id="ro-mode">-</strong></div>
         <div class="readout-row"><span>X (mm)</span><strong id="ro-x">-</strong></div>
         <div class="readout-row"><span>Y (mm)</span><strong id="ro-y">-</strong></div>
-        <div class="readout-row"><span>Value</span><strong id="ro-val">-</strong></div>
+        <div class="readout-row"><span>数值</span><strong id="ro-val">-</strong></div>
         <div class="colorbar"></div>
         <div class="cb-labels">
           <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
         </div>
         <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
-          Move cursor over board canvas or use arrow keys, +/-, and 0 to inspect coordinates
-          and field values.
+          将鼠标移至板卡画布上方，或使用方向键、+/- 与 0 键查看坐标与物理场数值。
         </p>
       </aside>
     </div>
@@ -1329,7 +1326,7 @@ def render_interactive_html_report(
   {si_html}
 
   <section class="panel" id="modeling-boundary-disclaimer">
-    <h2>Modeling Boundary &amp; Scope Disclaimer</h2>
+    <h2>建模边界与适用范围声明</h2>
     <div class="disclaimer">{disclaimer_html}</div>
   </section>
   </main>

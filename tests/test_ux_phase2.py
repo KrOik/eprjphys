@@ -169,20 +169,21 @@ def test_html_report_before_after_phase2_metrics_and_determinism(tmp_path: Path)
     assert "https://" not in html_a.lower()
 
     # Phase 2 Before/After comparison cards: IR-Drop, Overloaded Vias, Loop IR-Drop & badges
+    assert '<html lang="zh-CN" data-theme="dark"' in html_a
     assert "82.00 &rarr; 41.00 mV" in html_a
     assert "-41.00 mV (-50.0%)" in html_a
-    assert "Overloaded Vias" in html_a
+    assert "过载过孔数" in html_a
     assert "3 &rarr; 0" in html_a
-    assert "-3 vias" in html_a
-    assert "Loop IR-Drop (PWR+GND)" in html_a
+    assert "-3 个" in html_a
+    assert "回路压降（电源+地）" in html_a
     assert "96.00 &rarr; 52.00 mV" in html_a
-    assert "Net: VCC_3V3" in html_a
-    assert "Post-Patch Verified Re-Check" in html_a
+    assert "网络：VCC_3V3" in html_a
+    assert "变更后复检验证" in html_a
     assert 'class="delta-bar"' in html_a
 
     # What-If mode badge renders properly too
     html_whatif = render_interactive_html_report(_sample_report_data(mode="what_if"))
-    assert "What-If Virtual Pre-Check" in html_whatif
+    assert "虚拟方案预演" in html_whatif
 
     # Embedded JSON payload includes canonically sorted patch_vias
     match = re.search(
@@ -203,9 +204,11 @@ def test_html_report_before_after_phase2_metrics_and_determinism(tmp_path: Path)
         scripts = re.findall(r"<script>(.*?)</script>", html_a, flags=re.S)
         assert len(scripts) == 1
         proc = subprocess.run(
-            ["node", "-e", "new Function(process.argv[1]);", scripts[0]],
+            ["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=scripts[0],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=10,
             check=False,
         )
@@ -222,8 +225,8 @@ def test_html_report_backward_compatible_without_phase2_optional_fields() -> Non
     )
     doc = render_interactive_html_report(data)
     assert "50.00 &rarr; 30.00 mV" in doc
-    assert "Overloaded Vias" not in doc
-    assert "Loop IR-Drop (PWR+GND)" not in doc
+    assert "过载过孔数" not in doc
+    assert "回路压降（电源+地）" not in doc
     assert "patch_vias" not in doc.split('<script id="eprjphys-data"')[1].split("</script>")[0]
 
 

@@ -227,8 +227,8 @@ def test_report_semantic_landmarks_labels_and_controls() -> None:
     assert (parser.nav_attrs[0].get("aria-label") or "").strip() != ""
 
     # Requirement 2: Accessible names for zoom buttons and all .table-search inputs
-    assert parser.buttons_by_id["btn-zoom-out"].get("aria-label") == "Zoom out"
-    assert parser.buttons_by_id["btn-zoom-in"].get("aria-label") == "Zoom in"
+    assert parser.buttons_by_id["btn-zoom-out"].get("aria-label") == "缩小"
+    assert parser.buttons_by_id["btn-zoom-in"].get("aria-label") == "放大"
     assert len(parser.search_inputs) == 5
     for inp in parser.search_inputs:
         assert (inp.get("aria-label") or "").strip() != ""
@@ -355,19 +355,19 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
         page.keyboard.press("Enter")
         assert "located-active" in (hotspot_row.get_attribute("class") or "")
         assert page.locator("#zoom-readout").inner_text() == "3.0x"
-        assert "Located" in page.locator("#ro-note").inner_text()
+        assert "已定位" in page.locator("#ro-note").inner_text()
         assert page.locator("#ro-layer").inner_text() == "TopLayer"
 
         # 4. Keyboard pan, zoom, and reset on #heatmap-canvas + dynamic aria-label
         canvas = page.locator("#heatmap-canvas")
         canvas.focus()
         before_label = canvas.get_attribute("aria-label") or ""
-        assert "TopLayer" in before_label and "DC IR-Drop" in before_label
+        assert "TopLayer" in before_label and "直流压降" in before_label
         before_x = page.locator("#ro-x").inner_text()
         page.keyboard.press("ArrowRight")
         after_pan_x = page.locator("#ro-x").inner_text()
         assert after_pan_x != before_x
-        assert "Panned right" in page.locator("#ro-note").inner_text()
+        assert "已向右平移" in page.locator("#ro-note").inner_text()
 
         page.keyboard.press("+")
         zoom_after_plus = float(page.locator("#zoom-readout").inner_text().rstrip("x"))
@@ -379,7 +379,7 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
 
         page.keyboard.press("0")
         assert page.locator("#zoom-readout").inner_text() == "1.0x"
-        assert "View reset" in page.locator("#ro-note").inner_text()
+        assert "已重置视图" in page.locator("#ro-note").inner_text()
         reset_label = canvas.get_attribute("aria-label") or ""
         assert "1.0x" in reset_label
 
