@@ -53,6 +53,7 @@ from .common import (
     _CORS_ALLOW_HEADERS,
     _CORS_EXPOSE_HEADERS,
     _GATE_CHECK_ROUTES,
+    _GZIP_MIN_BYTES,
     _MCP_PATHS,
     _NULL_ORIGIN_FORBIDDEN_ROUTES,
     _VCS_CI_ROUTES,
@@ -62,8 +63,10 @@ from .common import (
     BridgeValidationError,
     LargeProjectConfirmRequiredError,
     VaultAccessDeniedError,
+    _accepts_gzip,
     _coordinator_error_http_status,
     _fast_dumps_canonical,
+    _gzip_compress,
     _lease_error_http_status,
     _parse_performance_mode_params,
     _project_readonly,
@@ -127,7 +130,7 @@ class _BridgeRequestHandler(
 
     def _send_cors_headers(self) -> None:
         origin = self.headers.get("Origin")
-        self.send_header("Vary", "Origin")
+        self.send_header("Vary", "Origin, Accept-Encoding")
         if origin is None or not origin.strip():
             # Non-browser client: CORS headers are irrelevant but harmless.
             self.send_header("Access-Control-Allow-Origin", "*")
@@ -145,6 +148,9 @@ class _BridgeRequestHandler(
     def _wants_envelope_response(self) -> bool:
         return (self.headers.get("X-EprjPhys-Envelope") or "").strip() == "1"
 
+    def _accepts_gzip(self) -> bool:
+        return _accepts_gzip(getattr(self, "headers", None))
+
     def _request_session_id(self) -> str:
         raw = (self.headers.get("X-EprjPhys-Client-Id") or "").strip()
         return raw if raw else "default"
@@ -152,6 +158,30 @@ class _BridgeRequestHandler(
     def _request_id(self) -> str:
         raw = (self.headers.get("X-Request-Id") or "").strip()
         return raw if raw else uuid.uuid4().hex[:16]
+
+    def _send_json_bytes(
+        self,
+        status: int,
+        body: bytes,
+        *,
+        gzip_encoded: bool = False,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        self._last_http_status = int(status)
+        try:
+            self.send_response(status)
+            self._send_cors_headers()
+            if extra_headers:
+                for key, val in extra_headers.items():
+                    self.send_header(key, val)
+            if gzip_encoded:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
 
     def _send_json(
         self,
@@ -173,18 +203,16 @@ class _BridgeRequestHandler(
             json.dumps(out_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             if preserve_order else _fast_dumps_canonical(out_payload)
         ).encode("utf-8")
-        try:
-            self.send_response(status)
-            self._send_cors_headers()
-            if extra_headers:
-                for key, val in extra_headers.items():
-                    self.send_header(key, val)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+        gzip_encoded = False
+        if self._accepts_gzip() and len(body) > _GZIP_MIN_BYTES:
+            body = _gzip_compress(body)
+            gzip_encoded = True
+        self._send_json_bytes(
+            status,
+            body,
+            gzip_encoded=gzip_encoded,
+            extra_headers=extra_headers,
+        )
 
     def _send_html(
         self,
@@ -196,6 +224,10 @@ class _BridgeRequestHandler(
     ) -> None:
         self._last_http_status = int(status)
         body = html_text.encode("utf-8")
+        gzip_encoded = False
+        if self._accepts_gzip() and len(body) > _GZIP_MIN_BYTES:
+            body = _gzip_compress(body)
+            gzip_encoded = True
         safe_fname = (
             "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in filename)
             or "eprjphys_comparison.html"
@@ -206,6 +238,8 @@ class _BridgeRequestHandler(
             if extra_headers:
                 for key, val in extra_headers.items():
                     self.send_header(key, val)
+            if gzip_encoded:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Disposition", f'attachment; filename="{safe_fname}"')
             self.send_header("Content-Length", str(len(body)))

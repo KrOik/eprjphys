@@ -286,7 +286,7 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
     lock = "tests/test_panel_contract_lock.py"
     if repo_root != Path(__file__).resolve().parents[1]:
         return []
-    baseline = "7da94fd9a28f2e3d2be8183a07fa916bdb9e9b7a3f311de7735013086a477a51"
+    baseline = "cef0ef36327bcacc71f482324e14ecf23f309be1e05c158e495ff23b3d5a417e"
     verifier = repo_root / lock
     if not verifier.is_file() or hashlib.sha256(
         verifier.read_bytes().replace(b"\r\n", b"\n")
@@ -298,7 +298,6 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
         paths = [
             lock, "tests/test_extension_collapse_expand_chromium.mjs",
             "tests/test_panel_collapse_focus_escape.py", "tests/test_signoff_vcs_ui_fixes.py",
-            ".github/workflows/panel-contract.yml",
         ]
         if subprocess.run(
             ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False

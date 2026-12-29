@@ -517,7 +517,6 @@ from eprjphys.server.ota_scheduler import (
     OtaAutoUpdateScheduler,
 )
 from eprjphys.server.progressive_jobs import (
-    HAS_PROGRESSIVE_CORE,
     ProgressiveJob,
     ProgressiveJobRegistry,
     job_stages,
