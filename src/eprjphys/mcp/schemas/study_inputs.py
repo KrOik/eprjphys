@@ -233,7 +233,7 @@ class ChannelOptions(ImpedanceOptions):
 
 
 class WaveformOptions(ChannelOptions, ReceiverSettings):
-    spectrum: bool | None = Field(None, description="Include spectra.")
+    spectrum: bool | None = Field(False, description="Include spectra.")
 
 
 class NetlistOptions(ChannelOptions):

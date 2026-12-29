@@ -19,7 +19,8 @@ from shapely.geometry import Polygon, box
 
 from eprjphys.solvers.cut_cell_2d import _clean_parts, _ring_edges, open_face_operator
 from eprjphys.solvers.dc_types import RoiBox
-from eprjphys.solvers.mesh_25d import _CachedViaMeta, via_stencils
+from eprjphys.solvers.mesh_25d import via_stencils
+from eprjphys.solvers.mesh_geometry import CachedViaMeta
 
 if TYPE_CHECKING:
     from eprjphys.solvers.dc_ir_core import CachedDCIRModel
@@ -85,7 +86,7 @@ class CopperGrid:
     coords: np.ndarray
     parent: np.ndarray
     cut: dict[int, Polygon]
-    vias: dict[int, _CachedViaMeta]
+    vias: dict[int, CachedViaMeta]
     layer_count: int
 
     def __post_init__(self) -> None:
