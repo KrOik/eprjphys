@@ -280,11 +280,13 @@ def test_cancel_event_aborts_before_next_stage(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setitem(ci_runner._STAGE_RUNNERS, "bom_netlist", should_not_run)
     monkeypatch.setitem(ci_runner._STAGE_RUNNERS, "constraints", should_not_run)
 
-    result = ci_runner.run_ci_pipeline(
-        BOARD, manifest=manifest, target="pr-fast", cancel_event=cancel_ev
-    )
-    assert result["status"] == "cancelled"
-    assert result["cancelled"] is True
+    from eprjphys.solvers.worker_runner import SolverWorkerError
+
+    with pytest.raises(SolverWorkerError) as exc_info:
+        ci_runner.run_ci_pipeline(
+            BOARD, manifest=manifest, target="pr-fast", cancel_event=cancel_ev
+        )
+    assert exc_info.value.error_code == "CANCELLED"
     assert ran == ["integrity"]
 
 
@@ -704,6 +706,7 @@ const fs = require('node:fs');
   };
   const livePanel = {
     innerHTML: '',
+    addEventListener() {},
     querySelector: (sel) => (sel === '#btnSoCancelCi' ? cancelBtn : null),
     querySelectorAll: () => [],
   };
