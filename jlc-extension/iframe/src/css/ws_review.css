@@ -532,3 +532,138 @@ body.wb-standard .ws-rev-adv-only {
 @media (min-width: 1440px) {
   .ws-rev-drawer-body { height: var(--ws-rev-drawer-h, clamp(120px, 26vh, 248px)); }
 }
+
+/* ===== Spatial Pins, ECN Review Status & Signoff ===== */
+.ws-rev-stage.pin-mode { cursor: crosshair; }
+.ws-rev-pin-composer {
+  position: absolute;
+  z-index: 16;
+  width: 248px;
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+}
+.ws-rev-pin-composer.show { display: flex; }
+.ws-rev-pin-composer-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.ws-rev-input,
+.ws-rev-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+}
+.ws-rev-textarea { resize: vertical; }
+.ws-rev-inline-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex-wrap: wrap;
+}
+.ws-rev-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+.ws-rev-st-pending {
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-control);
+}
+.ws-rev-st-approved,
+.ws-rev-st-resolved,
+.ws-rev-st-approve {
+  background: color-mix(in srgb, var(--change-added) 14%, transparent);
+  color: var(--change-added);
+  border: 1px solid color-mix(in srgb, var(--change-added) 38%, transparent);
+}
+.ws-rev-st-needs_fix,
+.ws-rev-st-request_changes {
+  background: color-mix(in srgb, var(--change-removed) 14%, transparent);
+  color: var(--change-removed);
+  border: 1px solid color-mix(in srgb, var(--change-removed) 38%, transparent);
+}
+.ws-rev-st-open {
+  background: color-mix(in srgb, var(--change-modified) 14%, transparent);
+  color: var(--change-modified);
+  border: 1px solid color-mix(in srgb, var(--change-modified) 38%, transparent);
+}
+.ws-rev-pin-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  padding: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+.ws-rev-pin-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+.ws-rev-pin-body {
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ws-rev-reply-list {
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-2);
+  border-left: 2px solid var(--border-control);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ws-rev-reply-item { font-size: var(--fs-meta); color: var(--text-primary); }
+.ws-rev-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: var(--sp-2);
+}
+.ws-rev-review-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.ws-rev-review-box h4 {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.ws-rev-checklist-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+

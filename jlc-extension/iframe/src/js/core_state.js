@@ -489,6 +489,9 @@
       diffBaseRef: 'HEAD',
       diffHeadRef: '__WORKDIR__',
       diffData: null,
+      reviewData: null,
+      reviewBusy: false,
+      reviewPairKey: null,
       diffBusy: false,
       diffExportBusy: false,
       diffMode: 'overlay', // 'overlay' | 'swipe' | 'blink'

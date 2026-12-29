@@ -27,6 +27,7 @@ from eprjphys.core.watermark import (
 from eprjphys.report.design_tokens import EDS_TOKENS_CSS
 from eprjphys.vcs.metric_catalog import CATALOG
 from eprjphys.vcs.semantic_diff import render_ecn_csv
+from eprjphys.vcs.store_reviews import DEFAULT_REVIEW_CHECKLIST
 from eprjphys.vcs.visual_diff_assets import _HTML_TEMPLATE, _WORKBENCH_CSS, _WORKBENCH_JS
 from eprjphys.vcs.visual_diff_sparklines import (  # noqa: F401
     _GATE_FOR_METRIC,
@@ -125,6 +126,50 @@ def _count_change_kinds(diff_result: Mapping[str, Any]) -> tuple[int, int, int]:
     return added, removed, modified
 
 
+def _normalize_viewer_review_state(
+    diff_result: Mapping[str, Any],
+    review_state: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    base_sha = (
+        str((diff_result.get("base_meta") or {}).get("canonical_sha256") or "").strip().lower()
+    )
+    head_sha = (
+        str((diff_result.get("head_meta") or {}).get("canonical_sha256") or "").strip().lower()
+    )
+    src = review_state if isinstance(review_state, Mapping) else diff_result.get("review_state")
+    if not isinstance(src, Mapping):
+        src = {}
+    raw_cl = src.get("checklist")
+    if isinstance(raw_cl, list) and raw_cl:
+        checklist = list(raw_cl)
+    else:
+        checklist = [
+            {
+                "item_id": item["item_id"],
+                "label": item["label"],
+                "checked": False,
+                "author": "",
+                "updated_at_utc": "1970-01-01T00:00:00Z",
+            }
+            for item in DEFAULT_REVIEW_CHECKLIST
+        ]
+    return {
+        "base_canonical_sha256": str(src.get("base_canonical_sha256") or base_sha).strip().lower(),
+        "head_canonical_sha256": str(src.get("head_canonical_sha256") or head_sha).strip().lower(),
+        "pins": list(src.get("pins") or []) if isinstance(src.get("pins"), list) else [],
+        "ecn_statuses": (
+            dict(src.get("ecn_statuses") or {})
+            if isinstance(src.get("ecn_statuses"), Mapping)
+            else {}
+        ),
+        "checklist": checklist,
+        "signoffs": (
+            list(src.get("signoffs") or []) if isinstance(src.get("signoffs"), list) else []
+        ),
+        "updated_at_utc": str(src.get("updated_at_utc") or "1970-01-01T00:00:00Z"),
+    }
+
+
 def _prepare_viewer_data(
     diff_result: Mapping[str, Any],
     *,
@@ -134,6 +179,7 @@ def _prepare_viewer_data(
     gates: Mapping[str, Any] | None = None,
     provenance: Mapping[str, Any] | None = None,
     qor_series: list[dict[str, Any]] | None = None,
+    review_state: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     eff_gates = gates if gates is not None else diff_result.get("gates")
     eff_prov = provenance if provenance is not None else diff_result.get("provenance")
@@ -164,6 +210,7 @@ def _prepare_viewer_data(
         "qor_series": series,
         "metric_catalog": _catalog_payload(),
         "provenance": eff_prov if isinstance(eff_prov, Mapping) else {},
+        "review_state": _normalize_viewer_review_state(diff_result, review_state),
     }
 
 
@@ -176,6 +223,7 @@ def render_visual_diff_html(
     history_ledger: Sequence[Mapping[str, Any]] | None = None,
     gates: Mapping[str, Any] | None = None,
     provenance: Mapping[str, Any] | None = None,
+    review_state: Mapping[str, Any] | None = None,
 ) -> str:
     """Render a 100% offline, single-file EDS 2D Visual PCB Diff Workbench HTML."""
     safe_title = html.escape(_strip_external_urls(title))
@@ -229,6 +277,7 @@ def render_visual_diff_html(
         gates=eff_gates,
         provenance=provenance,
         qor_series=qor_series,
+        review_state=review_state,
     )
     embedded_json = _safe_json_for_script(viewer_data)
     marker = "\x00EPRJ_PAYLOAD\x00"

@@ -225,6 +225,8 @@ class _VcsHandlersMixin:
                     return "completed", self._handle_vcs_visual_diff(body), None, None
                 if path == "/api/v1/vcs/ledger":
                     return "completed", self._handle_vcs_ledger(body), None, None
+                if path == "/api/v1/vcs/reviews":
+                    return "completed", self._handle_vcs_reviews(body), None, None
                 if path == "/api/v1/ci/run":
                     return "completed", self._handle_ci_run(body), None, None
                 if path == "/api/v1/ci/templates":
@@ -1070,7 +1072,9 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=vdiff_conditions,
             intent_override=(
-                intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
+                intent_from_dict(data["intent"])[0]
+                if isinstance(data.get("intent"), Mapping)
+                else None
             ),
         )
 
@@ -1089,12 +1093,27 @@ class _VcsHandlersMixin:
             or f"EprjPhys Visual PCB Diff ({base_label} -> {head_label})"
         )
 
+        review_state: dict[str, Any] | None = None
+        if repo_root:
+            base_sha = str(
+                (diff_result.get("base_meta") or {}).get("canonical_sha256") or ""
+            ).strip()
+            head_sha = str(
+                (diff_result.get("head_meta") or {}).get("canonical_sha256") or ""
+            ).strip()
+            if base_sha and head_sha:
+                with contextlib.suppress(VcsError, OSError):
+                    repo = HardwareRepo(repo_root)
+                    if repo.is_initialized():
+                        review_state = repo.get_review(base_sha, head_sha)
+
         html_text = render_visual_diff_html(
             diff_result,
             title=title,
             base_label=base_label,
             head_label=head_label,
             history_ledger=history_ledger,
+            review_state=review_state,
         )
         html_bytes = len(html_text.encode("utf-8"))
 
@@ -1152,6 +1171,144 @@ class _VcsHandlersMixin:
             "ok": True,
             "html_bytes": html_bytes,
             "wrote_file": written_out_path is not None,
+        }
+
+    def _handle_vcs_reviews(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        repo_root = _vcs_require_str(data, "repo_root")
+        action = (_vcs_opt_str(data, "action", "get") or "get").lower()
+        repo = HardwareRepo(repo_root)
+
+        base_sha = _vcs_opt_str(data, "base_canonical_sha256")
+        head_sha = _vcs_opt_str(data, "head_canonical_sha256")
+
+        def _require_hashes() -> tuple[str, str]:
+            if not base_sha or not head_sha:
+                raise BridgeValidationError(
+                    "Both 'base_canonical_sha256' and 'head_canonical_sha256' are required."
+                )
+            return base_sha, head_sha
+
+        payload: dict[str, Any] = {"ok": True, "action": action}
+        if action == "get":
+            b_sha, h_sha = _require_hashes()
+            payload["review"] = repo.get_review(b_sha, h_sha)
+        elif action == "upsert_pin":
+            b_sha, h_sha = _require_hashes()
+            if data.get("x_mm") is None or data.get("y_mm") is None:
+                raise BridgeValidationError("'x_mm' and 'y_mm' are required for 'upsert_pin'.")
+            pin_body = _vcs_require_str(data, "body")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            pin, review = repo.upsert_review_pin(
+                b_sha,
+                h_sha,
+                x_mm=data["x_mm"],
+                y_mm=data["y_mm"],
+                body=pin_body,
+                author=author,
+                pin_id=_vcs_opt_str(data, "pin_id"),
+                ecn_id=_vcs_opt_str(data, "ecn_id"),
+                refdes=_vcs_opt_str(data, "refdes"),
+                layer=_vcs_opt_str(data, "layer"),
+                status=_vcs_opt_str(data, "status", "open") or "open",
+            )
+            payload["pin"] = pin
+            payload["review"] = review
+        elif action == "reply_pin":
+            b_sha, h_sha = _require_hashes()
+            pin_id = _vcs_require_str(data, "pin_id")
+            reply_body = _vcs_require_str(data, "body")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            reply, review = repo.reply_review_pin(
+                b_sha,
+                h_sha,
+                pin_id,
+                body=reply_body,
+                author=author,
+                reply_id=_vcs_opt_str(data, "reply_id"),
+            )
+            payload["reply"] = reply
+            payload["review"] = review
+        elif action == "set_pin_status":
+            b_sha, h_sha = _require_hashes()
+            pin_id = _vcs_require_str(data, "pin_id")
+            status = _vcs_require_str(data, "status")
+            pin, review = repo.set_review_pin_status(
+                b_sha,
+                h_sha,
+                pin_id,
+                status=status,
+            )
+            payload["pin"] = pin
+            payload["review"] = review
+        elif action == "set_ecn_status":
+            b_sha, h_sha = _require_hashes()
+            ecn_id = _vcs_require_str(data, "ecn_id")
+            status = _vcs_require_str(data, "status")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            note = _vcs_opt_str(data, "note", "") or ""
+            ecn_status, review = repo.set_ecn_review_status(
+                b_sha,
+                h_sha,
+                ecn_id,
+                status=status,
+                author=author,
+                note=note,
+            )
+            payload["ecn_status"] = ecn_status
+            payload["review"] = review
+        elif action == "update_checklist":
+            b_sha, h_sha = _require_hashes()
+            items = data.get("items")
+            if not isinstance(items, list):
+                raise BridgeValidationError("'items' must be a list for 'update_checklist'.")
+            author = _vcs_opt_str(data, "author", "reviewer") or "reviewer"
+            payload["review"] = repo.update_review_checklist(
+                b_sha,
+                h_sha,
+                items,
+                author=author,
+            )
+        elif action == "record_signoff":
+            b_sha, h_sha = _require_hashes()
+            decision = _vcs_require_str(data, "decision")
+            author = _vcs_require_str(data, "author")
+            note = _vcs_opt_str(data, "note", "") or ""
+            signoff, review = repo.record_review_signoff(
+                b_sha,
+                h_sha,
+                decision=decision,
+                author=author,
+                note=note,
+                signoff_id=_vcs_opt_str(data, "signoff_id"),
+            )
+            payload["signoff"] = signoff
+            payload["review"] = review
+        elif action == "import_bundle":
+            bundle = data.get("bundle")
+            if not isinstance(bundle, Mapping):
+                raise BridgeValidationError("'bundle' must be a JSON object for 'import_bundle'.")
+            review, stats = repo.import_review_bundle(
+                bundle,
+                base_canonical_sha256=base_sha,
+                head_canonical_sha256=head_sha,
+            )
+            payload["review"] = review
+            payload["merge_stats"] = stats
+        else:
+            raise BridgeValidationError(
+                f"Invalid review action '{action}'; expected one of 'get', 'upsert_pin', "
+                "'reply_pin', 'set_pin_status', 'set_ecn_status', 'update_checklist', "
+                "'record_signoff', or 'import_bundle'."
+            )
+
+        self._send_json(HTTPStatus.OK, payload)
+        review_obj = payload.get("review") or {}
+        return {
+            "ok": True,
+            "action": action,
+            "pin_count": len(review_obj.get("pins") or []),
+            "signoff_count": len(review_obj.get("signoffs") or []),
         }
 
     def _handle_vcs_ledger(self, body: bytes) -> dict[str, Any]:
