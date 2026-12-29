@@ -318,6 +318,7 @@ class McpAsgiHost:
         self._closed = False
 
         self._streams_lock = threading.Lock()
+        self._draining = False
         self._active_disconnects: dict[int, tuple[Callable[[], None], bool]] = {}
         self._next_stream_id = 0
 
@@ -349,6 +350,8 @@ class McpAsgiHost:
             if self._loop is not None and self._thread is not None and self._thread.is_alive():
                 return
             self._closed = False
+            with self._streams_lock:
+                self._draining = False
             self._ready_event.clear()
             self._startup_error = None
             self._asgi_app, self._managers = create_mcp_asgi_app(
@@ -412,6 +415,7 @@ class McpAsgiHost:
     def begin_drain(self) -> None:
         """Close idle standalone `GET` SSE listener streams while letting active `POST`s finish."""
         with self._streams_lock:
+            self._draining = True
             callbacks = [cb for cb, is_idle_get in self._active_disconnects.values() if is_idle_get]
         for cb in callbacks:
             with contextlib.suppress(Exception):
@@ -445,8 +449,10 @@ class McpAsgiHost:
         callback: Callable[[], None],
         *,
         is_idle_get: bool,
-    ) -> int:
+    ) -> int | None:
         with self._streams_lock:
+            if is_idle_get and self._draining:
+                return None
             self._next_stream_id += 1
             sid = self._next_stream_id
             self._active_disconnects[sid] = (callback, is_idle_get)
@@ -564,21 +570,43 @@ class McpAsgiHost:
         }
 
         event_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        disconnect_lock = threading.Lock()
         disconnect_holder: list[asyncio.Event] = []
+        disconnect_requested = False
 
         def _trigger_disconnect() -> None:
-            if disconnect_holder and not loop.is_closed():
+            nonlocal disconnect_requested
+            with disconnect_lock:
+                disconnect_requested = True
+                ev = disconnect_holder[0] if disconnect_holder else None
+            if ev is not None and not loop.is_closed():
                 with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(disconnect_holder[0].set)
+                    loop.call_soon_threadsafe(ev.set)
 
         stream_id = self._register_disconnect(
             _trigger_disconnect,
             is_idle_get=(method == "GET"),
         )
+        if stream_id is None:
+            return self._write_static_json(
+                handler,
+                int(HTTPStatus.SERVICE_UNAVAILABLE),
+                {
+                    "ok": False,
+                    "error_code": "DAEMON_DRAINING",
+                    "draining": True,
+                    "error": "Daemon is draining in-flight requests for rollover; retry shortly.",
+                },
+                extra_headers={"Retry-After": "1"},
+            )
 
         async def _drive_asgi() -> None:
             disconnect_ev = asyncio.Event()
-            disconnect_holder.append(disconnect_ev)
+            with disconnect_lock:
+                disconnect_holder.append(disconnect_ev)
+                already_disconnected = disconnect_requested
+            if already_disconnected:
+                disconnect_ev.set()
             request_delivered = False
 
             async def _receive() -> Message:
