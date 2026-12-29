@@ -40,7 +40,7 @@ from eprjphys.services.board_selector import (
     resolve_board_source,
     resolve_live_panel_board_path,
 )
-from eprjphys.services.output_paths import check_output_root
+from eprjphys.services.output_paths import check_output_root, reject_protected_metadata_dirs
 
 
 def get_runtime_handle_store(runtime: McpRuntimeContext | None) -> HandleStore:
@@ -237,7 +237,7 @@ def validate_output_file_path(
     allowed_suffixes: tuple[str, ...],
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> Path:
-    """Validate an MCP output file path against path traversal, `.git`, and allowed roots."""
+    """Validate an MCP output file path against traversal, metadata dirs, and allowed roots."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("Output path must be a non-empty string.")
     candidate = Path(raw_path)
@@ -250,8 +250,7 @@ def validate_output_file_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() == ".git" for part in resolved.parts):
-        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 
@@ -261,7 +260,7 @@ def validate_output_dir_path(
     *,
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> Path:
-    """Validate an MCP output directory path against traversal, `.git`, and allowed roots."""
+    """Validate an MCP output directory path against traversal, metadata dirs, and allowed roots."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("Output directory path must be a non-empty string.")
     candidate = Path(raw_path)
@@ -270,8 +269,7 @@ def validate_output_dir_path(
         raise ValueError(f"Path traversal ('..') is forbidden in MCP output dir: {safe_raw!r}")
 
     resolved = candidate.resolve()
-    if any(part.casefold() == ".git" for part in resolved.parts):
-        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 
