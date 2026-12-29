@@ -25,6 +25,7 @@ from eprjphys.core.telemetry import bucket_count
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .cache import CachedBoardEntry
 from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
@@ -302,6 +303,7 @@ class _GateHandlersMixin:
     def _handle_gate_collision(
         self, data: Mapping[str, Any]
     ) -> tuple[str, dict[str, Any] | None, dict[str, Any], str | None]:
+        check_solver_cancelled()
         strict = bool(data.get("strict", False))
         refresh_3d = bool(data.get("refresh_3d", False))
         use_cli_export = bool(data.get("use_cli_export", refresh_3d))
@@ -371,6 +373,7 @@ class _GateHandlersMixin:
             tprops = {"gate": "collision", "strict": strict, "verdict_status": "export_required"}
             return "failed", err_payload, tprops, "OBJ_EXPORT_REQUIRED"
 
+        check_solver_cancelled()
         anchors: list[Component3DAnchor] | None = None
         if has_inline_anchors:
             anchors = self._parse_eda_component_anchors(raw_eda_comps)
@@ -380,6 +383,7 @@ class _GateHandlersMixin:
         with self._maybe_enforce_session_routing(data):
             result = audit_collision_3d(mesh, anchors=anchors, board=board, strict=strict)
 
+        check_solver_cancelled()
         raw_payload: dict[str, Any] = {
             "ok": True,
             "mesh_source": mesh.source,
