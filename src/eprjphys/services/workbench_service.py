@@ -1491,14 +1491,13 @@ def run_workbench_orchestrate(
             not board_path or snapshot_digest(Path(board_path)) != preview_digest
         ):
             return {"ok": False, "status": "blocked", "error": "Source changed. Refresh the PCB."}
-        if attempt == 0 and preview_request is not None:
-            # Consume the first handle under the store lock before contacting the host.
+        if attempt == 0 and raw_patch_refs and runtime is not None:
+            # Consume every handle under the store lock before contacting the host.
             # A timeout may follow a successful write. Never replay that batch.
             handles = resolve_runtime_handles(runtime)
-            if not handles.invalidate(str(raw_patch_refs[0]).strip(), reason="route_dispatched"):
-                return {"ok": False, "status": "blocked", "error": "Route already dispatched."}
-            for ref in raw_patch_refs[1:]:
-                handles.invalidate(str(ref).strip(), reason="route_dispatched")
+            for ref in raw_patch_refs:
+                if not handles.invalidate(str(ref).strip(), reason="route_dispatched"):
+                    return {"ok": False, "status": "blocked", "error": "Route already dispatched."}
         reply = dict(bridge.panel_mailbox.ask(peer, "orchestrate", ask_args))
         committed, new_keepouts = _routing_receipt(reply, native_patches)
         if (

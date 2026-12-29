@@ -49,6 +49,7 @@ def panel(board, tmp_path, monkeypatch):
         peer=peer,
         path=path,
         args=args,
+        runtime=runtime,
     )
 
 
@@ -134,3 +135,65 @@ def test_direct_panel_plan_without_handles_still_works(panel):
 def test_real_drc_fingerprint_coordinates():
     samples = ['["Clearance","Line | pad","1","A","100","200"]']
     assert wb._extract_conflict_keepouts_mm(samples) == [(2.54, 5.08, 0.5)]
+
+
+def _legacy_route_patch(net: str = "USB_P") -> dict:
+    return {
+        "kind": "route_anchor_span",
+        "params": {
+            "tracks_mm": [
+                {
+                    "net": net,
+                    "width_mm": 0.2,
+                    "layer": "Top Layer",
+                    "lines_mm": [[0.0, 0.0, 1.0, 0.0]],
+                }
+            ]
+        },
+    }
+
+
+def test_legacy_route_patch_ref_consumed_on_first_dispatch(panel, monkeypatch):
+    from eprjphys.services import intent_service
+
+    board_ref = panel.runtime.mint_board_ref(panel.path, metadata={"workspace_token": "old"})
+    legacy_refs = intent_service.mint_runtime_patch_refs(
+        panel.runtime, board_ref, [_legacy_route_patch()], board_path=panel.path
+    )
+    assert len(legacy_refs) == 1
+
+    first = panel.apply(patch_refs=legacy_refs)
+    assert first["ok"] is True
+    panel.mailbox.ask.assert_called_once()
+
+    with pytest.raises(McpToolError, match="already dispatched"):
+        panel.apply(patch_refs=legacy_refs)
+    panel.mailbox.ask.assert_called_once()
+
+    # Even if a concurrent caller already resolved the handle before invalidation,
+    # the invalidation loop blocks dispatch with "Route already dispatched."
+    monkeypatch.setattr(
+        wb, "_resolve_patch_handles", lambda *a: ([_legacy_route_patch()], str(panel.path))
+    )
+    replay = panel.apply(patch_refs=legacy_refs)
+    assert replay == {"ok": False, "status": "blocked", "error": "Route already dispatched."}
+    panel.mailbox.ask.assert_called_once()
+
+
+def test_multi_handle_batch_blocks_when_non_first_handle_invalid(panel, monkeypatch):
+    from eprjphys.services import intent_service
+
+    board_ref = panel.runtime.mint_board_ref(panel.path, metadata={"workspace_token": "old"})
+    patches = [_legacy_route_patch("USB1_P"), _legacy_route_patch("USB2_P")]
+    refs = intent_service.mint_runtime_patch_refs(
+        panel.runtime, board_ref, patches, board_path=panel.path
+    )
+    assert len(refs) == 2
+
+    # Invalidate the second handle after resolution (simulating a race or partial consumption).
+    assert panel.runtime.handles.invalidate(refs[1], reason="route_dispatched") is True
+    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (list(patches), str(panel.path)))
+
+    result = panel.apply(patch_refs=refs)
+    assert result == {"ok": False, "status": "blocked", "error": "Route already dispatched."}
+    panel.mailbox.ask.assert_not_called()

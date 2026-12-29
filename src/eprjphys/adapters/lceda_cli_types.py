@@ -295,7 +295,7 @@ class TransactionalPatchResult:
         if omitted > 0:
             raw["new_drc_issues_omitted"] = omitted
         keep = {"patch_id", "status"}
-        if self.status in {"rolled_back", "validation_failed", "cli_error"}:
+        if self.status in {"rolled_back", "validation_failed", "cli_error", "uncertain"}:
             keep.add("rollback_verified")
         return compact_value(
             raw,
