@@ -1069,11 +1069,10 @@
         if (!ctx.project.connected && !pcbReady) {
           panel.innerHTML = EDS.EmptyState({
             title: '尚未连接硬件工程',
-            description: '打开 PCB 或连接本地工程目录后，即可使用 Git 提交版本、查看提交记录并管理发布版本。',
-            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsvEmptyConnect">连接工程…</button>',
+            description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可使用 Git 提交版本、查看提交记录并管理发布版本。',
+            actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
           });
-          const btn = panel.querySelector('#btnWsvEmptyConnect');
-          if (btn) btn.addEventListener('click', () => EDS.openConnectWizard());
+          EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
           return;
         }
 

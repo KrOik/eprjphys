@@ -130,6 +130,33 @@
       PhysicsPanel.intro(overlay);
       return;
     }
+    const triggerPhysicsSync = () => {
+      if (state.txRunning || state.activeBusyTasks > 0) return;
+      const action = $('btnPhysicsPrimary');
+      if (action) action.click(); // Same path as the toolbar, including standalone file selection.
+      else handleReadCurrentPcb({ autoAnalyze: true });
+    };
+    const hasSharedBoardActions = typeof EDS !== 'undefined' && EDS &&
+      typeof EDS.BoardLoadActions === 'function' && typeof EDS.bindBoardLoadActions === 'function';
+    if (hasSharedBoardActions) {
+      overlay.innerHTML =
+        '<div class="phy-guide-card' + ($('railQuickBar') ? '' : ' section-box') + '">' +
+          '<div class="phy-guide-steps"><span>①选电源网络</span> → ' +
+            '<span>②自动切主铜层看压降</span> → <span>③双击热点回 EDA 定位</span></div>' +
+          EDS.BoardLoadActions({
+            compact: true,
+            syncLabel: '同步并检查',
+            syncId: 'btnPhyGuideSync',
+            demoId: 'btnPhyGuideDemo',
+            autoAnalyze: true,
+          }) +
+        '</div>';
+      EDS.bindBoardLoadActions(overlay, {
+        autoAnalyze: true,
+        onSync: triggerPhysicsSync,
+      });
+      return;
+    }
     overlay.innerHTML =
       '<div class="phy-guide-card' + ($('railQuickBar') ? '' : ' section-box') + '">' +
         '<div class="phy-guide-steps"><span>①选电源网络</span> → ' +
@@ -139,20 +166,23 @@
           '<button type="button" id="btnPhyGuideDemo" class="btn btn-xs">体验示例板</button>' +
         '</div>' +
       '</div>';
-    overlay.querySelector('#btnPhyGuideSync').addEventListener('click', () => {
-      if (state.txRunning || state.activeBusyTasks > 0) return;
-      const action = $('btnPhysicsPrimary');
-      if (action) action.click(); // Same path as the toolbar, including standalone file selection.
-      else handleReadCurrentPcb({ autoAnalyze: true });
-    });
+    overlay.querySelector('#btnPhyGuideSync').addEventListener('click', triggerPhysicsSync);
     overlay.querySelector('#btnPhyGuideDemo').addEventListener('click', () => {
       if (!state.connected) {
         showBanner('请先连接求解器引擎，再体验示例板。', 'warn', {
-          actionLabel: '打开引擎状态', onAction: () => EngineController.open(),
+          actionLabel: '打开引擎状态',
+          onAction: () => {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open();
+            }
+          },
         });
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open();
+        }
         return;
       }
-      handleOpenBuiltinDemo();
+      handleOpenBuiltinDemo({ autoAnalyze: true });
     });
   }
 
@@ -163,20 +193,41 @@
     const pcb = state.boardToken
       ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
       : state.connected
-        ? '<div>在嘉立创 EDA 打开 PCB 后会自动读取，也可直接打开内置示例板。</div>'
-        : '<div>需先启动后端；连接后端后将自动读取当前打开的 PCB，也可打开内置示例板。</div>';
+        ? '<div>在嘉立创 EDA 打开 PCB 后会自动读取，也可直接打开本地文件或内置示例板。</div>'
+        : '<div>需先启动后端；连接后端后将自动读取当前打开的 PCB，也可打开本地文件或内置示例板。</div>';
     const check = state.boardToken
       ? '核对电压和负载电流，点击「同步并检查」。'
       : '读取后可运行电源与回流检查。';
+    const hasSharedBoardActions = typeof EDS !== 'undefined' && EDS &&
+      typeof EDS.BoardLoadActions === 'function' && typeof EDS.bindBoardLoadActions === 'function';
+    const boardActionsHtml = !state.boardToken
+      ? (hasSharedBoardActions
+          ? EDS.BoardLoadActions({
+              compact: true,
+              syncLabel: '同步并检查',
+              demoId: 'btnOpenBuiltinDemo',
+              autoAnalyze: true,
+            })
+          : '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs">体验示例板</button>')
+      : '';
     body.innerHTML = EDS.EmptyState({
       title: '开始 PCB 检查',
-      actionHtml: '<div class="empty-steps">' + engine + pcb + '<div>' + check + '</div></div>' +
-        (!state.boardToken ? '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs"' +
-          (state.connected ? '>打开示例板' : ' disabled>打开示例板（需先启动后端）') + '</button>' : ''),
+      actionHtml: '<div class="empty-steps">' + engine + pcb + '<div>' + check + '</div></div>' + boardActionsHtml,
     }) + sampleImportHtml();
-    if ($('engineGuide')) $('engineGuide').onclick=EngineController.open;
-    const demo = $('btnOpenBuiltinDemo');
-    if (demo) demo.addEventListener('click', handleOpenBuiltinDemo);
+    if ($('engineGuide')) $('engineGuide').onclick = EngineController.open;
+    if (hasSharedBoardActions) {
+      EDS.bindBoardLoadActions(body, {
+        autoAnalyze: true,
+        onSync: () => {
+          const action = $('btnPhysicsPrimary');
+          if (action) action.click();
+          else handleReadCurrentPcb({ autoAnalyze: true });
+        },
+      });
+    } else {
+      const demo = $('btnOpenBuiltinDemo');
+      if (demo) demo.addEventListener('click', () => handleOpenBuiltinDemo({ autoAnalyze: true }));
+    }
     bindSampleImport(body);
   }
 

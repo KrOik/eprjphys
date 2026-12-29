@@ -224,6 +224,25 @@
   pointer-events: none;
 }
 #topoMessage:empty { display: none; }
+.topo-empty-state {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: var(--sp-4);
+  pointer-events: none;
+}
+.topo-empty-state[hidden] { display: none; }
+.topo-empty-state > .eds-empty {
+  pointer-events: auto;
+  max-width: min(480px, 100%);
+  padding: var(--sp-5) var(--sp-4);
+  border: 1px solid var(--border-seam);
+  border-radius: var(--radius);
+  background: var(--bg-dialog);
+  box-shadow: var(--shadow-sm, 0 2px 10px rgba(0, 0, 0, 0.12));
+}
 .topo-graph footer {
   overflow: visible;
   flex-wrap: wrap;

@@ -807,11 +807,10 @@
         if (!ctx.project.connected) {
           panel.innerHTML = EDS.EmptyState({
             title: '尚未连接硬件工程',
-            description: '连接本地工程目录后，将自动加载历史签核记录并绘制跨版本指标趋势。',
-            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaConnect">连接工程…</button>',
+            description: '同步当前 PCB、打开本地工程或体验内置示例板后，将自动关联工程并绘制跨版本签核指标趋势。',
+            actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
           });
-          const btn = panel.querySelector('#btnWsaConnect');
-          if (btn) btn.addEventListener('click', () => EDS.openConnectWizard());
+          EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
           return;
         }
 

@@ -79,10 +79,22 @@
     }
     function intro(overlay) {
       overlay.innerHTML = '<div class="phy-guide-card"><h2 class="eds-ws-title">开始 PCB 检查</h2>' +
-        '<div class="phy-guide-steps">在嘉立创 EDA 中打开 PCB 后即可同步，也可直接打开本地文件。</div>' +
-        '<div class="phy-guide-actions">' + button('同步并检查','data-std-click="btnPhysicsPrimary" id="btnPhyGuideSync"','btn-primary') +
-        button('打开文件…','data-std-click="btnLocalFile"') + button('体验示例板','id="btnPhyGuideDemo"') + '</div></div>';
-      overlay.querySelector('#btnPhyGuideDemo').onclick = () => state.connected ? handleOpenBuiltinDemo() : EngineController.open();
+        '<div class="phy-guide-steps">在嘉立创 EDA 中打开 PCB 后即可同步，也可直接打开本地文件或体验内置示例板。</div>' +
+        EDS.BoardLoadActions({
+          compact: true,
+          syncLabel: '同步并检查',
+          syncId: 'btnPhyGuideSync',
+          demoId: 'btnPhyGuideDemo',
+          autoAnalyze: true,
+        }) + '</div>';
+      EDS.bindBoardLoadActions(overlay, {
+        autoAnalyze: true,
+        onSync: () => {
+          const action = $('btnPhysicsPrimary');
+          if (action) action.click();
+          else handleReadCurrentPcb({ autoAnalyze: true });
+        },
+      });
     }
     function sync() {
       const on = active();

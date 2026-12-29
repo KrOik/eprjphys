@@ -510,7 +510,12 @@
       host.appendChild(overlay);
     }
     overlay.hidden = false;
-    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) return;
+    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.syncBoardLoadActions === 'function') {
+        EDS.syncBoardLoadActions(overlay);
+      }
+      return;
+    }
     const empty = mode === 'empty';
     overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
     // Standalone build without the quick bar stylesheet: never displace the canvas.

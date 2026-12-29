@@ -2038,15 +2038,15 @@
           const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
           panel.innerHTML = '<div class="so-root"><button class="btn" type="button" data-integrity-open="margins">供电电压裕量分析</button>' +
             EDS.EmptyState({
-              title: hasBoard ? '尚未运行当前方案' : '请先连接工程与板文件',
+              title: hasBoard ? '尚未运行当前方案' : '尚未加载 PCB 工程',
               description: hasBoard
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
                   : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
-                : '在顶部上下文栏点击「连接工程…」，指定工程目录与板文件后即可运行硬件签核。',
+                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
-                : '<button type="button" class="btn btn-primary" id="btnSoEmptyConnect">连接工程…</button>',
+                : EDS.BoardLoadActions({ autoAnalyze: false }),
             }) +
             renderPipelineGuideCard(panel) +
             renderGeometryGates() +
@@ -2056,8 +2056,7 @@
 
           const btnRun = panel.querySelector('#btnSoEmptyRun');
           if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }));
-          const btnConn = panel.querySelector('#btnSoEmptyConnect');
-          if (btnConn) btnConn.addEventListener('click', () => EDS.openConnectWizard());
+          EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
