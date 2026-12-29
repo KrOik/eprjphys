@@ -908,6 +908,9 @@
         AboutModal.close(document.getElementById('calModal'));
         AboutModal.close(document.getElementById('scalePreviewBackdrop'));
         teardownActiveListeners();
+        if (pcbEngine && typeof pcbEngine.releaseBuffers === 'function') {
+          pcbEngine.releaseBuffers();
+        }
       }
 
       function openCalibrationModal(opener) {
