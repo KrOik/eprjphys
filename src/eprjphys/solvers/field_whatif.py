@@ -16,20 +16,22 @@ from eprjphys.solvers.copper_preview import CopperCellEdit, CopperStencil, Retur
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.dc_types import ContactCalibration
 from eprjphys.solvers.field_operator import AdmittancePattern, BranchResponse, RebuildRequiredError
+from eprjphys.solvers.gnd_field_assembly import (
+    GndMesh,
+    build_frequency_pattern,
+    compute_2d_fields_for_freq,
+    copper_admittances,
+    decap_pair,
+    field_grid,
+    frequency_system,
+    horizontal_currents,
+    pack_field_frame,
+    power_via_admittances,
+    prepare_scan,
+)
 from eprjphys.solvers.gnd_return import (
     DecapElement,
     GndReturnScanConfig,
-    _build_frequency_pattern,
-    _compute_2d_fields_for_freq,
-    _copper_admittances,
-    _decap_pair,
-    _field_grid,
-    _frequency_system,
-    _GndMesh,
-    _horizontal_currents,
-    _pack_field_frame,
-    _power_via_admittances,
-    _prepare_scan,
     build_frequency_grid,
     decap_admittance_s,
     via_impedance_ohm,
@@ -53,7 +55,7 @@ from eprjphys.solvers.return_path import BoardReturnPathCrossing
 
 
 def _contacts(
-    mesh: CopperMesh | _GndMesh, vias: Sequence[ViaSpec], net: str
+    mesh: CopperMesh | GndMesh, vias: Sequence[ViaSpec], net: str
 ) -> tuple[np.ndarray, np.ndarray, tuple[CachedViaMeta, ...]]:
     for via in vias:
         if via.net and via.net != net:
@@ -320,7 +322,7 @@ class ReturnStudy:
         *,
         discretization: BoardDiscretization | None = None,
     ):
-        setup = _prepare_scan(board, config, discretization=discretization)
+        setup = prepare_scan(board, config, discretization=discretization)
         self._setup = setup
         mesh = setup.mesh
         ports = np.concatenate((setup.agg_gnd_nodes, setup.vic_gnd_nodes))
@@ -445,12 +447,12 @@ class ReturnStudy:
         mesh, cfg = self._setup.mesh, self._setup.cfg
         if freq_hz == 0.0:
             if self._dc_pattern is None:
-                self._dc_pattern = _build_frequency_pattern(
+                self._dc_pattern = build_frequency_pattern(
                     mesh, cfg, use_cav=False, include_ac_caps=False
                 )
             return self._dc_pattern
         if self._ac_pattern is None:
-            self._ac_pattern = _build_frequency_pattern(
+            self._ac_pattern = build_frequency_pattern(
                 mesh, cfg, use_cav=mesh.has_cavity, include_ac_caps=True
             )
         return self._ac_pattern
@@ -464,7 +466,7 @@ class ReturnStudy:
             raise ValueError("Frequency must be finite and nonnegative.")
         setup = self._setup
         pattern = self._pattern_for(key)
-        system = _frequency_system(
+        system = frequency_system(
             setup.mesh,
             key,
             setup.agg_gnd_nodes,
@@ -535,7 +537,7 @@ class ReturnStudy:
                 original.ground_contact,
                 original.power_contact,
             ):
-                pair = _decap_pair(
+                pair = decap_pair(
                     model,
                     m.active_mask,
                     m.node_id,
@@ -666,12 +668,12 @@ class ReturnStudy:
         if barrel_peaks is not None:
             # Peak magnitude over sampled frequencies, individual unit aggressors
             # and barrel segments. Sum a segment's contact currents as phasors first.
-            _, y_via = _copper_admittances(m, freq, cfg)
+            _, y_via = copper_admittances(m, freq, cfg)
             existing = (voltage[m.via_u] - voltage[m.via_v]) * y_via[:, None]
             new = (voltage[via_u] - voltage[via_v]) * delta[:n_via_edges, None]
             if use_cav and m.planes.via_segments:
                 planes = m.planes
-                y_power = _power_via_admittances(planes, freq, cfg)
+                y_power = power_via_admittances(planes, freq, cfg)
                 amps = (voltage[planes.via_u] - voltage[planes.via_v]) * y_power[:, None]
                 for net, vid, start, end in planes.via_segments:
                     table = barrel_peaks.setdefault(net, {})
@@ -687,10 +689,10 @@ class ReturnStudy:
                         table[vid] = max(table.get(vid, 0.0), float(np.max(abs(current))))
         if fields is not None:
             # Same references, grid and Norton terms on both sides of the comparison.
-            y_h, y_via = _copper_admittances(m, freq, cfg)
+            y_h, y_via = copper_admittances(m, freq, cfg)
             for key, solution in (("before", baseline), ("after", voltage)):
                 col = solution[: m.n_gnd_nodes, 0]
-                ih = _horizontal_currents(m, solution[:, :1], y_h, freq, setup.trace_stencils, cfg)
+                ih = horizontal_currents(m, solution[:, :1], y_h, freq, setup.trace_stencils, cfg)
                 iv = (col[m.via_u] - col[m.via_v]) * y_via
                 added = (col[via_u] - col[via_v]) * delta[:n_via_edges] if key == "after" else None
                 display, currents = m, ih[:, 0]
@@ -699,12 +701,12 @@ class ReturnStudy:
                     if key == "after":
                         correction = (change @ (solution[u] - solution[v] + bias))[len(delta) :, 0]
                     display, col, currents = copper.field_data(solution, currents, correction)
-                maps = _compute_2d_fields_for_freq(display, col, currents)
+                maps = compute_2d_fields_for_freq(display, col, currents)
                 if copper is not None and key == "before" and copper.added:
                     display = copper.field_mesh()
                     for channel in maps:
                         channel[display.active_mask & ~m.active_mask] = 0
-                fields[key].append(_pack_field_frame(display, maps, iv, contacts, added))
+                fields[key].append(pack_field_frame(display, maps, iv, contacts, added))
         return ReturnPreview(
             freq,
             self._aggressor_ids,
@@ -802,7 +804,7 @@ class ReturnStudy:
         if include_fields:
             display = next(iter(copper.values())).field_mesh() if copper else setup.mesh
             fields = {
-                "grid": _field_grid(display, setup.cfg, contacts),
+                "grid": field_grid(display, setup.cfg, contacts),
                 "before": [],
                 "after": [],
             }

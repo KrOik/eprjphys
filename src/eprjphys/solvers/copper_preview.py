@@ -10,7 +10,10 @@ import numpy as np
 
 from eprjphys.core.ir import TraceSegment
 from eprjphys.solvers.field_operator import RebuildRequiredError
-from eprjphys.solvers.gnd_return import _build_trace_mutual_stencils, _sheet_admittances
+from eprjphys.solvers.gnd_field_assembly import (
+    build_trace_mutual_stencils,
+    sheet_admittances,
+)
 from eprjphys.solvers.mesh_geometry import (
     WIDTH_SCALED_TRACE_CELLS,
     rasterize_rects_and_disks_and_traces,
@@ -232,7 +235,7 @@ class ReturnCopper:
                 h_v=u[ground] + 1,
                 active_coords=coords,
             )
-            stencils = _build_trace_mutual_stencils(
+            stencils = build_trace_mutual_stencils(
                 local, [a for a in setup.aggressors if a.enabled], all_edge_layers=m.h_layer
             )
             for col, (idx, signs, values, _) in enumerate(stencils):
@@ -269,7 +272,7 @@ class ReturnCopper:
             (self.existing, self.old[self.existing], self.before, -1),
             (np.arange(len(self.new)), self.new, self.after, 1),
         ):
-            diag, cross = _sheet_admittances(
+            diag, cross = sheet_admittances(
                 self.mesh, freq, self.cfg, self.layers[idx], geom, coupling
             )
             rows = k + idx

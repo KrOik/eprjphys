@@ -20,7 +20,7 @@ from eprjphys.solvers.return_geometry import BoardReturnPathCrossing, _ForeignOb
 from eprjphys.solvers.return_voids import compute_gap_defect_roi
 
 if TYPE_CHECKING:
-    from eprjphys.solvers.gnd_return import _GndMesh
+    from eprjphys.solvers.gnd_field_assembly import GndMesh
 
 
 def crossing_defect_roi(crossing: BoardReturnPathCrossing) -> dict:
@@ -38,7 +38,7 @@ def crossing_defect_roi(crossing: BoardReturnPathCrossing) -> dict:
 class ImageNetwork:
     """Frequency-specific AC solve and via law in physical node coordinates."""
 
-    mesh: _GndMesh
+    mesh: GndMesh
     gnd: str
     frequency_hz: float
     floating: np.ndarray
