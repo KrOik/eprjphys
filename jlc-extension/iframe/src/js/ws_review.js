@@ -286,9 +286,9 @@
       if (low.includes('bot') || low === 'b.cu') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
-      if (/in2|inner2|l3/.test(low)) return '#c084fc';
-      if (/in3|inner3|l4/.test(low)) return '#38bdf8';
-      if (/in4|inner4|l5/.test(low)) return '#fb923c';
+      if (/in2|inner2|l3/.test(low)) return 'rgb(192, 132, 252)';
+      if (/in3|inner3|l4/.test(low)) return 'rgb(56, 189, 248)';
+      if (/in4|inner4|l5/.test(low)) return 'rgb(251, 146, 60)';
       return t.layerInner;
     }
 
@@ -1371,7 +1371,7 @@
         ctx.strokeStyle = t.focus;
         ctx.lineWidth = 1;
         ctx.strokeRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
-        ctx.fillStyle = '#f8fafc';
+        ctx.fillStyle = t.accentOn;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, mx, my);

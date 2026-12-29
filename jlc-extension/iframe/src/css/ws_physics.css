@@ -997,7 +997,7 @@ canvas.is-probe-mode {
   background: var(--accent);
   color: var(--accent-on);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: var(--fs-meta);
   line-height: 1;
   font-weight: var(--fw-strong);
 }
@@ -1117,7 +1117,7 @@ canvas.is-probe-mode {
 .scale-num-field em {
   font-style: normal;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-meta);
   color: var(--text-muted);
   white-space: nowrap;
 }

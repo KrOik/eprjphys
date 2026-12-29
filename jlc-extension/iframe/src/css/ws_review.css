@@ -203,7 +203,7 @@ body.wb-standard .ws-rev-adv-only {
 }
 .ws-rev-layer-chip .ws-rev-layer-cnt {
   color: var(--text-secondary);
-  font-size: 10px;
+  font-size: var(--fs-meta);
 }
 
 .ws-rev-filter-sep {
@@ -290,7 +290,7 @@ body.wb-standard .ws-rev-adv-only {
 }
 .ws-rev-layer-delta {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--fs-meta);
   color: var(--text-secondary);
   white-space: nowrap;
   flex-shrink: 0;
