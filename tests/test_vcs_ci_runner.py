@@ -253,14 +253,46 @@ def test_generate_ci_workflow_templates_valid_yaml() -> None:
 
     gh_only = generate_ci_workflow_templates("github", target="pr-fast")
     assert list(gh_only) == [".github/workflows/eprjphys-ci.yml"]
-    assert PR_COMMENT_MARKER in gh_only[".github/workflows/eprjphys-ci.yml"]
-    assert "upload-sarif" in gh_only[".github/workflows/eprjphys-ci.yml"]
+    gh_content = gh_only[".github/workflows/eprjphys-ci.yml"]
+    assert PR_COMMENT_MARKER in gh_content
+    assert "upload-sarif" in gh_content
+    gh_parsed = yaml.safe_load(gh_content)
+    assert gh_parsed["permissions"] == {"contents": "read"}
+    assert gh_parsed["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    gh_job = gh_parsed["jobs"]["hardware-signoff"]
+    assert gh_job["permissions"] == {
+        "contents": "read",
+        "security-events": "write",
+        "pull-requests": "write",
+    }
+    gh_setup_python = next(
+        s for s in gh_job["steps"] if s.get("uses") == "actions/setup-python@v5"
+    )
+    assert gh_setup_python["with"]["cache"] == "pip"
+    gh_enforce = next(
+        s for s in gh_job["steps"] if s.get("name") == "Enforce Hardware CI Gate Exit Code"
+    )
+    assert gh_enforce["env"] == {"CI_EXIT_CODE": "${{ steps.eprjphys_ci.outputs.exit_code }}"}
+    assert "${{" not in gh_enforce["run"]
+    assert 'exit "${CI_EXIT_CODE:-1}"' in gh_enforce["run"]
 
     wp_only = generate_ci_workflow_templates("woodpecker")
     assert list(wp_only) == [".woodpecker.yml"]
 
     gt_only = generate_ci_workflow_templates("gitea")
     assert list(gt_only) == [".gitea/workflows/eprjphys-ci.yml"]
+    gt_content = gt_only[".gitea/workflows/eprjphys-ci.yml"]
+    assert "actions/upload-artifact@v4" in gt_content
+    assert "actions/upload-artifact@v3" not in gt_content
+    gt_parsed = yaml.safe_load(gt_content)
+    gt_steps = gt_parsed["jobs"]["hardware-signoff"]["steps"]
+    gt_setup_python = next(
+        s for s in gt_steps if s.get("uses") == "actions/setup-python@v5"
+    )
+    assert gt_setup_python["with"]["cache"] == "pip"
 
     with pytest.raises(ValueError, match="Unsupported CI provider"):
         generate_ci_workflow_templates("jenkins")

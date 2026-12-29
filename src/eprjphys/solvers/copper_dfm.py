@@ -46,17 +46,23 @@ from eprjphys.core.gate_findings import GateReport
 from eprjphys.core.ir import BoardGeometry, Component, Pad, SilkscreenText, TraceSegment, Via
 from eprjphys.core.net_classification import is_unassigned_net_name
 from eprjphys.core.ota_registry import get_ota_domain
-from eprjphys.core.units import MIL_TO_MM
-from eprjphys.solvers.padcheck_2d import (
+from eprjphys.core.pcb_geometry import (
     canonical_layer,
+    geometry_midpoint,
     layer_side,
     ordered_copper_layers,
     pad_copper_polygon,
     pad_drill_polygon,
+    pad_layers,
+    trace_polygon,
+    valid_polygon,
+    via_copper_polygon,
+    via_layers,
+)
+from eprjphys.core.units import MIL_TO_MM
+from eprjphys.solvers.padcheck_2d import (
     physical_vias,
     report_missing_pad_geometry,
-    trace_polygon,
-    via_copper_polygon,
 )
 
 from .gate_progress import checked, gate_step
@@ -358,58 +364,8 @@ def resolve_dfm_rules(
 # ---------------------------------------------------------------------------
 
 
-def _valid_polygon(
-    exterior: tuple[tuple[float, float], ...],
-    holes: tuple[tuple[tuple[float, float], ...], ...] = (),
-) -> BaseGeometry | None:
-    if len(exterior) < 3:
-        return None
-    geom = Polygon(exterior, [h for h in holes if len(h) >= 3])
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    return None if geom.is_empty or geom.area <= _EPS else geom
-
-
 def _all_layers(all_layers: list[str]) -> frozenset[str]:
     return frozenset(all_layers) | {"Multi-Layer"}
-
-
-def _pad_layers(pad: Pad, all_layers: list[str]) -> frozenset[str]:
-    canon = canonical_layer(pad.layer)
-    if pad.drill_mm > 0 or canon == "Multi-Layer":
-        return _all_layers(all_layers)
-    if pad.copper_polygons:
-        cp_layers = {canonical_layer(cp.layer) for cp in pad.copper_polygons if cp.layer}
-        if "Multi-Layer" in cp_layers:
-            return _all_layers(all_layers)
-        if cp_layers:
-            return frozenset(cp_layers)
-    return frozenset({canon})
-
-
-def _via_layers(via: Via, all_layers: list[str]) -> frozenset[str]:
-    start = canonical_layer(via.start_layer)
-    end = canonical_layer(via.end_layer)
-    if "Multi-Layer" in (start, end):
-        return _all_layers(all_layers)
-    if start in all_layers and end in all_layers:
-        i0, i1 = sorted((all_layers.index(start), all_layers.index(end)))
-        if i0 == 0 and i1 == len(all_layers) - 1 and via.hole_type == "through":
-            return _all_layers(all_layers)
-        return frozenset(all_layers[i0 : i1 + 1])
-    if via.hole_type == "through":
-        return _all_layers(all_layers)
-    return _all_layers(all_layers)
-
-
-def _midpoint(geom_a: BaseGeometry, geom_b: BaseGeometry) -> tuple[float, float]:
-    if geom_a.intersects(geom_b):
-        inter = geom_a.intersection(geom_b)
-        if not inter.is_empty:
-            pt = inter.representative_point()
-            return (float(pt.x), float(pt.y))
-    ca, cb = geom_a.centroid, geom_b.centroid
-    return ((float(ca.x) + float(cb.x)) / 2.0, (float(ca.y) + float(cb.y)) / 2.0)
 
 
 def _origin_alignment(origin: str) -> tuple[str, str]:
@@ -526,7 +482,7 @@ class _Copper:
     def label(self) -> str:
         if self.kind == "pad":
             return f"pad {self.refdes}.{self.pin}"
-        if self.kind in {"pour", "pour_edge_only"}:
+        if self.kind == "pour":
             return "copper polygon"
         return self.kind
 
@@ -639,7 +595,7 @@ def _copper_subject_zh(item: _Copper, layer: str | None = None) -> str:
         return f"焊盘 {cid}（{net_txt}，{lay_txt}）"
     if item.kind == "via":
         return f"过孔 {cid}（{net_txt}，{lay_txt}）"
-    if item.kind in {"pour", "pour_edge_only"}:
+    if item.kind == "pour":
         return f"铜皮 {cid}（{net_txt}，{lay_txt}）"
     return f"走线 {cid}（{net_txt}，{lay_txt}）"
 
@@ -743,8 +699,6 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     if pair in seen:
                         continue
                     seen.add(pair)
-                if "pour_edge_only" in (a.kind, b.kind):
-                    continue
                 if not a.has_net and not b.has_net:
                     continue
                 if a.has_net and a.net == b.net:
@@ -758,7 +712,7 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                     if overlap <= _EPS:
                         continue
                     seen.add(pair)
-                    at_pt = _midpoint(a.geom, b.geom)
+                    at_pt = geometry_midpoint(a.geom, b.geom)
                     pair_bbox = _geom_bbox_mm(a.geom.union(b.geom))
                     obj_id = f"{a.refdes}.{a.pin} ↔ {b.refdes}.{b.pin}"
                     subj_zh = (
@@ -804,7 +758,7 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                 if gap >= threshold - _TOL_MM:
                     continue
                 seen.add(pair)
-                at_pt = _midpoint(a.geom, b.geom)
+                at_pt = geometry_midpoint(a.geom, b.geom)
                 pair_bbox = _geom_bbox_mm(a.geom.union(b.geom))
                 obj_id = f"{_copper_id(a)} ↔ {_copper_id(b)}"
                 subj_a = _copper_subject_zh(a, layer)
@@ -1000,13 +954,13 @@ def _check_d004(
 
     items_by_net: dict[str, list[_Copper]] = defaultdict(list)
     for item in checked(copper):
-        if item.kind not in {"pour", "pour_edge_only"} and _routable(item.net):
+        if item.kind != "pour" and _routable(item.net):
             items_by_net[item.net].append(item)
     fills_by_net: dict[str, list[tuple[BaseGeometry, frozenset[str]]]] = defaultdict(list)
     for poly in checked(board.polygons):
         if not _routable(poly.net):
             continue
-        geom = _valid_polygon(poly.exterior_mm, poly.holes_mm)
+        geom = valid_polygon(poly.exterior_mm, poly.holes_mm, min_area=_EPS)
         if geom is None:
             continue
         canon = canonical_layer(poly.layer)
@@ -1488,7 +1442,7 @@ def _check_d011(
             if overlap <= _EPS:
                 continue
             label = st.text if len(st.text) <= 20 else f"{st.text[:20]}..."
-            at_pt = _midpoint(text_box, geom)
+            at_pt = geometry_midpoint(text_box, geom)
             pid = f"{pad.refdes}.{pad.pin}".strip(".") or "PAD"
             side_zh = "顶层丝印" if side == "top" else "底层丝印"
             subj_zh = f'{side_zh} "{label}" ↔ 焊盘 {pid}'
@@ -1607,7 +1561,7 @@ def _check_bodies(
             overlap = float(ga.intersection(gb).area)
             if overlap <= _EPS:
                 continue
-            at_pt = _midpoint(ga, gb)
+            at_pt = geometry_midpoint(ga, gb)
             layer = canonical_layer(ca.layer)
             obj_id = f"{ca.refdes} ↔ {cb.refdes}"
             subj_zh = f"器件 {ca.refdes} 与 {cb.refdes}（{_layer_zh(layer)}）"
@@ -1710,7 +1664,7 @@ def _resolve_outline(
     xs = [p[0] for p in board.outline.exterior_mm]
     ys = [p[1] for p in board.outline.exterior_mm]
     w, h = max(xs) - min(xs), max(ys) - min(ys)
-    outline = _valid_polygon(board.outline.exterior_mm)
+    outline = valid_polygon(board.outline.exterior_mm, min_area=_EPS)
     if outline is None or w < MIN_OUTLINE_SIDE_MM or h < MIN_OUTLINE_SIDE_MM:
         report.error(
             "D005",
@@ -1738,7 +1692,11 @@ def _resolve_outline(
             ),
         )
         return None, []
-    cutouts = [g for ring in board.outline.cutouts_mm if (g := _valid_polygon(ring)) is not None]
+    cutouts = [
+        g
+        for ring in board.outline.cutouts_mm
+        if (g := valid_polygon(ring, min_area=_EPS)) is not None
+    ]
     return outline, cutouts
 
 
@@ -1793,7 +1751,7 @@ def run_copper_dfm(
         geom = pad_copper_polygon(pad)
         if geom is None:
             continue
-        layers = _pad_layers(pad, all_layers)
+        layers = pad_layers(pad, all_layers, include_multilayer=True)
         pad_entries.append((pad, geom, layers))
         if pad.refdes:
             pad_geoms[pad.refdes].append(geom)
@@ -1809,7 +1767,7 @@ def run_copper_dfm(
                     "",
                     "",
                     geom,
-                    _via_layers(via, all_layers),
+                    via_layers(via, all_layers, include_multilayer=True),
                     obj_id=f"V{vi}",
                 )
             )
@@ -1837,19 +1795,13 @@ def run_copper_dfm(
                 )
             )
     for pi, poly in enumerate(checked(board.polygons), 1):
-        geom = _valid_polygon(poly.exterior_mm, poly.holes_mm)
+        geom = valid_polygon(poly.exterior_mm, poly.holes_mm, min_area=_EPS)
         if geom is not None:
             canon = canonical_layer(poly.layer)
             layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
-            is_unrepoured_gnd_box = (
-                not poly.holes_mm
-                and poly.net in cfg.pour_nets
-                and len(poly.exterior_mm) in (4, 5)
-                and not any(pr.net == poly.net for pr in board.pours)
-            )
             copper.append(
                 _Copper(
-                    "pour_edge_only" if is_unrepoured_gnd_box else "pour",
+                    "pour",
                     poly.net,
                     "",
                     "",

@@ -252,17 +252,14 @@ def test_kit_doctor_browser_diagnostics_states(
     assert missing_browser.install_hint == "playwright install chromium"
 
     monkeypatch.setattr(orch_commands, "inspect_browser_runtime", lambda **_: missing_browser)
-    monkeypatch.setattr(kit_service, "inspect_browser_runtime", lambda **_: missing_browser)
     doc_missing = orch_commands.run_doctor()
     assert doc_missing["packages"]["playwright"] is True
     assert doc_missing["browser_render"]["status"] == "browser_missing"
     assert doc_missing["browser_render"]["install_hint"] == "playwright install chromium"
 
-    # Verify fallback kit_service.run_doctor() when pipeline is unavailable matches pipeline output.
-    monkeypatch.setattr(kit_service, "_get_pipeline", lambda: None)
-    fallback_doc = kit_service.run_doctor()
-    assert fallback_doc["packages"]["playwright"] is True
-    assert fallback_doc["browser_render"] == doc_missing["browser_render"]
+    # Verify kit_service.run_doctor() delegates to pipeline and matches orchestration output.
+    svc_doc = kit_service.run_doctor()
+    assert svc_doc == doc_missing
 
     # 2. Playwright installed + managed Chromium executable present for the active revision.
     fake_pkg_dir = tmp_path / "fake_playwright"

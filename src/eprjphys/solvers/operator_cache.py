@@ -22,9 +22,9 @@ from shapely.geometry.base import BaseGeometry
 from .mesh_25d import (
     BoardDiscretization,
     CopperMesh,
-    _board_extent_mm,
     build_board_layer_specs,
 )
+from .mesh_geometry import board_extent_mm
 from .progressive_hooks import check_solver_cancelled
 from .raster_ops import geometry_stage
 
@@ -53,7 +53,7 @@ class CachedDiscretization(BoardDiscretization):
         # from the *requested* spacing using their original extent and limits.
         if not math.isfinite(dx_mm) or dx_mm <= 0:
             raise ValueError("Grid spacing must be positive and finite.")
-        x0, y0, x1, y1 = _board_extent_mm(board)
+        x0, y0, x1, y1 = board_extent_mm(board)
         layers = len(board.copper_layers())
         if not layers or max_grid_cells < layers * 9:
             raise ValueError("Insufficient grid budget for the copper stack.")
@@ -68,6 +68,7 @@ class CachedDiscretization(BoardDiscretization):
         self._graph_lock = threading.Lock()
         self._ready = OrderedDict()
         self._pending = {}
+        self._auto_cut_cells: dict[tuple[str, float], bool] = {}
         self._ownership_lock = threading.Lock()
         self._base_fills: OrderedDict[tuple, np.ndarray] = OrderedDict()
         self._base_fills_pending: dict[tuple, Future] = {}
@@ -202,7 +203,7 @@ class CachedDiscretization(BoardDiscretization):
         if not b_first and b_job is not None:
             return _await_build(b_job)
         try:
-            from .mesh_25d import _rasterize_board_copper_fill as _fast_copper_fill
+            from .mesh_geometry import rasterize_board_copper_fill as _fast_copper_fill
             from .thermal_25d import _rasterize_board_copper_fill
 
             size = len(layer_names) * len(x_coords_mm) * len(y_coords_mm)
@@ -244,24 +245,40 @@ class CachedDiscretization(BoardDiscretization):
             with self._ownership_lock:
                 self._base_fills_pending.pop(key, None)
 
-    def power_grid(self, net: str, coupled: bool) -> BoardDiscretization:
-        def build():
-            pitch = self.requested_dx_mm
-            board = self._snapshot
-            bounds = board.bounding_box_mm() if coupled else None
-            if bounds is not None and not (board.outline and board.outline.exterior_mm):
-                x0, y0, x1, y1 = bounds
-                bounds = (x0 - pitch, y0 - pitch, x1 + pitch, y1 + pitch)
-            layers, vias = build_board_layer_specs(board, net, _index=self._geometry_index())
-            deep_stack = len(layers) >= 6
-            eff_max_cells = (
-                min(self.max_grid_cells, 500_000)
-                if (coupled and deep_stack)
-                else self.max_grid_cells
-            )
-            if coupled and deep_stack:
-                use_cut = False
-            elif deep_stack:
+    def power_grid(
+        self,
+        net: str,
+        coupled: bool,
+        dx_mm: float | None = None,
+        max_grid_cells: int | None = None,
+        force_cut_cells: bool = False,
+    ) -> BoardDiscretization:
+        eff_pitch = float(self.requested_dx_mm if dx_mm is None else dx_mm)
+        if not math.isfinite(eff_pitch) or eff_pitch <= 0:
+            raise ValueError("Grid spacing must be positive and finite.")
+        base_max_cells = self.max_grid_cells if max_grid_cells is None else int(max_grid_cells)
+        deep_stack = len(self._layer_names) >= 6
+        eff_max_cells = (
+            min(base_max_cells, 500_000)
+            if (coupled and deep_stack)
+            else base_max_cells
+        )
+        prefetched: tuple[list, list] | None = None
+        if force_cut_cells:
+            use_cut = True
+        elif coupled and deep_stack:
+            use_cut = False
+        elif deep_stack:
+            auto_key = (net, eff_pitch)
+            with self._graph_lock:
+                cached_cut = self._auto_cut_cells.get(auto_key)
+            if cached_cut is not None:
+                use_cut = cached_cut
+            else:
+                layers, vias = build_board_layer_specs(
+                    self._snapshot, net, _index=self._geometry_index()
+                )
+                prefetched = (layers, vias)
                 # A small rail can contain hundreds of antipads from unrelated vias.
                 # Bound clipping by this net's geometry and sampled perimeter, not
                 # stack depth alone. Keep the cheap path for board-wide planes.
@@ -272,35 +289,59 @@ class CachedDiscretization(BoardDiscretization):
                 parts = shapely.get_parts(polygons)
                 holes = int(shapely.get_num_interior_rings(parts).sum())
                 primitives = sum(len(s.polygons) + len(s.traces) for s in layers)
-                use_cut = holes < 32 or (
-                    primitives <= 2048
-                    and shapely.get_num_coordinates(parts).sum() <= 100_000
-                    and shapely.length(parts).sum() / pitch <= 16_000
+                use_cut = bool(
+                    holes < 32
+                    or (
+                        primitives <= 2048
+                        and shapely.get_num_coordinates(parts).sum() <= 100_000
+                        and shapely.length(parts).sum() / eff_pitch <= 16_000
+                    )
                 )
+                with self._graph_lock:
+                    self._auto_cut_cells[auto_key] = use_cut
+        else:
+            use_cut = True
+
+        def build():
+            board = self._snapshot
+            bounds = board.bounding_box_mm() if coupled else None
+            if bounds is not None and not (board.outline and board.outline.exterior_mm):
+                x0, y0, x1, y1 = bounds
+                bounds = (x0 - eff_pitch, y0 - eff_pitch, x1 + eff_pitch, y1 + eff_pitch)
+            if prefetched is not None:
+                layers, vias = prefetched
             else:
-                use_cut = True
+                layers, vias = build_board_layer_specs(board, net, _index=self._geometry_index())
             return CopperMesh.from_specs(
                 layers,
                 vias,
-                dx_mm=pitch,
-                dy_mm=pitch,
+                dx_mm=eff_pitch,
+                dy_mm=eff_pitch,
                 bounds_mm=bounds,
                 use_cut_cells=use_cut,
                 auto_coarsen=True,
                 max_grid_cells=eff_max_cells,
             )
 
-        mesh = self.native_mesh(("thermal" if coupled else "dc", net), build)
-        return _PowerGrid(self, net, mesh)
+        mode = "thermal" if coupled else "dc"
+        mesh = self.native_mesh((mode, net, eff_pitch, use_cut, eff_max_cells), build)
+        return _PowerGrid(self, net, mesh, max_grid_cells=base_max_cells)
 
 
 class _PowerGrid(BoardDiscretization):
     """A single-net view at the exact origin and spacing of the native solve."""
 
-    def __init__(self, owner: CachedDiscretization, net: str, mesh: CopperMesh):
+    def __init__(
+        self,
+        owner: CachedDiscretization,
+        net: str,
+        mesh: CopperMesh,
+        *,
+        max_grid_cells: int | None = None,
+    ):
         self._owner = owner
         self._snapshot = owner._snapshot
-        self.max_grid_cells = owner.max_grid_cells
+        self.max_grid_cells = owner.max_grid_cells if max_grid_cells is None else max_grid_cells
         self.dx_mm = mesh.dx_mm
         self.x_coords_mm, self.y_coords_mm = mesh.x_coords_mm, mesh.y_coords_mm
         self.use_cut_cells = mesh.dc_u is not None

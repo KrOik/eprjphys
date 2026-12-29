@@ -7,9 +7,9 @@ from threading import Lock
 
 import shapely as sh
 
+from eprjphys.core.pcb_geometry import canonical_layer
 from eprjphys.core.query_index import table_page
 
-from .padcheck_2d import canonical_layer
 from .placement_scene import _bounds, _Feature
 
 FEATURE_KINDS = ("hull", "keepout", "pad", "via", "track", "fill")
