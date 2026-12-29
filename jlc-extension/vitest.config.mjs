@@ -104,6 +104,8 @@ const groups = {
     exports: ['engineVersionMismatch', 'parseEngineSemver', 'compareEngineSemver',
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
+      'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
@@ -118,8 +120,19 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer', 'syncWatermarkSettingsUi',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
+  },
+  'panel:rules-modal': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
+    exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
+      'openDesignRulesModal', 'closeDesignRulesModal', 'requestCloseDesignRulesModal',
+      'hasUnsavedDesignRuleChanges', 'bindDesignRulesModal', 'getActiveDesignRules',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
     files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
@@ -135,6 +148,10 @@ const groups = {
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
+  },
+  'panel:empty-ctas': {
+    files: ['core_state', 'store', 'components', 'router', 'physics_board'],
+    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
@@ -199,9 +216,42 @@ const groups = {
     exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
     private: ['probeHostBoardStats'],
   },
+  'panel:standard-hero': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
+      'engine_version', 'build_trust', 'engine_controller',
+    ],
+    exports: [
+      'state', 'EngineController', 'PhysicsPanel', 'renderPhysicsCanvasGuide',
+      'refreshPhysicsCanvasGuide', 'setConnStatus', 'handleReadCurrentPcb',
+      'engineSetupCommands', 'EDA_PERMISSION_HINT',
+    ],
+    mocks: ['bridgeRequest', 'getValidatedBridgeBase', 'copyTextToClipboard', 'handleOpenBuiltinDemo', 'showBanner'],
+  },
   'panel:canvas-engine': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
+  },
+  'panel:readiness': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
+      'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EpConfigBus', 'EpProvenance',
+      'PhysicsReadiness', 'PhysicsPanel', 'mountBoardStudies',
+      'hydrateRailRoleDefaults', 'seedRailRolesFromRails', 'buildIntentPayloadForSave',
+      'closeOtherPhysicsDrawers', 'syncPhysicsDrawerChrome', 'initPhysicsPanelCollapsers',
+    ],
+  },
+  'panel:empty-engine': {
+    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'physics_inspector', 'physics_standard', 'engine_controller'],
+    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+      'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
+      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
   },
   'panel:review-audit': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],

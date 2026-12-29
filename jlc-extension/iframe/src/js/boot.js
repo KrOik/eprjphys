@@ -170,6 +170,9 @@
   if (typeof bindDesignRulesModal === 'function') {
     bindDesignRulesModal();
   }
+  if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.bind === 'function') {
+    PhysicsReadiness.bind();
+  }
   if (typeof GndWorkbench !== 'undefined' && GndWorkbench && typeof GndWorkbench.bind === 'function') {
     GndWorkbench.bind();
   }

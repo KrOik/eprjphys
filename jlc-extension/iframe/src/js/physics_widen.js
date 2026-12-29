@@ -501,7 +501,9 @@
       if (run.controller.signal.aborted || err.cancelled) {
         showBanner('已停止扫描，已完成的电源轨仍可查看。', 'info');
       } else {
-        showErrorBanner(err, restorePrevious ? '全板电源扫描失败，保留上次扫描结果' : '全板电源扫描失败');
+        showErrorBanner(err, restorePrevious ? '全板电源扫描失败，保留上次扫描结果' : '全板电源扫描失败', {
+          onRetry: () => handleScanAllRails(),
+        });
       }
     } finally {
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);

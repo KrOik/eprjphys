@@ -2574,7 +2574,7 @@
                 : EDS.EmptyState({
                     title: needsSnapshot ? '尚未建立快照' :
                       unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
-                    description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+                    description: !ctx.project.connected ? '同步当前 PCB、打开本地工程或体验内置示例板后，面板会自动建立版本库并保存首个快照。' :
                       needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
                       unchanged ? '' :
                       v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
@@ -2582,7 +2582,7 @@
                     actionHtml: ctx.project.connected
                       ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
                         (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
-                      : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
+                      : EDS.BoardLoadActions({ autoAnalyze: false }),
                   })) + '</div>')
         : (v.diffBusy
             ? '<div class="ws-rev-diff-progress-overlay"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
@@ -2838,8 +2838,7 @@
 
       const emptyRun = panel.querySelector('#wsRevEmptyRunBtn');
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
-      const emptyConn = panel.querySelector('#wsRevEmptyConnectBtn');
-      if (emptyConn) emptyConn.addEventListener('click', () => EDS.openConnectWizard());
+      EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
 
       bindDiffErrorActions(panel);
 

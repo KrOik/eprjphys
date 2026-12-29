@@ -14,9 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FILES = {
     "tests/test_extension_collapse_expand_chromium.mjs":
-        "fc2b8902e67bf3168b8e74942fc8fac470ccbffca1dcec0721ff0a9cdd3ad704",
+        "057ca86171712e3101cdbb06df6db3c8f510a75a78ee34a832424c00cd9bb6a1",
     "tests/test_panel_collapse_focus_escape.py":
-        "9a890e8d19318780a4e79b62b1ed0350fa89842561ae19d0514a64ac555ca80d",
+        "a90a40cb1fc4455fba736bdebe278f3579aa244d44c9830c899b9aa6c5eb38bd",
 }
 SHARED = "tests/test_signoff_vcs_ui_fixes.py"
 CASES = {

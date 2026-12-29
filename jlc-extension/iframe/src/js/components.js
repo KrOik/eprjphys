@@ -543,6 +543,179 @@
       '</span>';
     }
 
+    function hasEdaDocumentExport() {
+      return Boolean(
+        typeof hasEda === 'function' && hasEda() &&
+        typeof eda !== 'undefined' && eda &&
+        eda.sys_FileManager &&
+        typeof eda.sys_FileManager.getDocumentFile === 'function'
+      );
+    }
+
+    function isBoardLoadBusy() {
+      return Boolean(typeof state !== 'undefined' && state && (state.txRunning || state.activeBusyTasks > 0));
+    }
+
+    function isEngineConnected() {
+      return Boolean(typeof state !== 'undefined' && state && state.connected);
+    }
+
+    function BoardLoadActions(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const edaReady = hasEdaDocumentExport();
+      const busy = isBoardLoadBusy();
+      const connected = isEngineConnected();
+      const sizeCls = o.compact ? ' btn-xs' : '';
+      const syncLabel = o.syncLabel ? String(o.syncLabel) : '同步当前 PCB';
+      const fileLabel = o.fileLabel ? String(o.fileLabel) : '打开本地文件…';
+      const demoLabel = o.demoLabel ? String(o.demoLabel) : '体验示例板';
+      const settingsLabel = o.settingsLabel ? String(o.settingsLabel) : '引擎与路径设置…';
+      const syncCls = 'btn' + sizeCls + (edaReady ? ' btn-primary' : '');
+      const fileCls = 'btn' + sizeCls + (edaReady ? '' : ' btn-primary');
+      const demoCls = 'btn' + sizeCls;
+      const syncTitle = edaReady
+        ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
+        : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+      const demoTitle = connected
+        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
+        : '引擎未连接，点击打开引擎状态并连接求解器';
+      const disabledAttr = busy ? ' disabled' : '';
+      const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
+      const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
+      const demoIdAttr = o.demoId ? ' id="' + escapeHtml(o.demoId) + '"' : '';
+      const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
+      const showSettings = o.showSettingsLink !== false;
+      const settingsHtml = showSettings
+        ? '<div class="eds-board-load-secondary">' +
+            '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
+              escapeHtml(settingsLabel) +
+            '</button>' +
+          '</div>'
+        : '';
+      return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
+        '<div class="eds-board-load-buttons">' +
+          '<button type="button" class="' + syncCls + '"' + syncIdAttr + ' data-board-action="sync" title="' + escapeHtml(syncTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(syncLabel) +
+          '</button>' +
+          '<button type="button" class="' + fileCls + '"' + fileIdAttr + ' data-board-action="file" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(fileLabel) +
+          '</button>' +
+          '<button type="button" class="' + demoCls + '"' + demoIdAttr + ' data-board-action="demo" title="' + escapeHtml(demoTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(demoLabel) +
+          '</button>' +
+        '</div>' +
+        settingsHtml +
+      '</div>';
+    }
+
+    function syncBoardLoadActions(root) {
+      const host = root || (typeof document !== 'undefined' ? document : null);
+      if (!host || typeof host.querySelectorAll !== 'function') return;
+      const busy = isBoardLoadBusy();
+      const connected = isEngineConnected();
+      const edaReady = hasEdaDocumentExport();
+      const syncTitle = edaReady
+        ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
+        : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const demoTitle = connected
+        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
+        : '引擎未连接，点击打开引擎状态并连接求解器';
+      const blocks = host.matches && host.matches('[data-eds-board-actions]')
+        ? [host]
+        : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
+      for (const block of blocks) {
+        const syncBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="sync"]'));
+        const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
+        const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
+        if (syncBtn) {
+          syncBtn.disabled = busy;
+          syncBtn.title = syncTitle;
+          syncBtn.classList.toggle('btn-primary', edaReady);
+        }
+        if (fileBtn) {
+          fileBtn.disabled = busy;
+          fileBtn.classList.toggle('btn-primary', !edaReady);
+        }
+        if (demoBtn) {
+          demoBtn.disabled = busy;
+          demoBtn.title = demoTitle;
+        }
+      }
+    }
+
+    function bindBoardLoadActions(root, opts) {
+      if (!root) return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const blocks = root.matches && root.matches('[data-eds-board-actions]')
+        ? [root]
+        : (typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('[data-eds-board-actions]')) : []);
+      for (const block of blocks) {
+        if (block.dataset && block.dataset.edsBoardBound === '1') {
+          syncBoardLoadActions(block);
+          continue;
+        }
+        if (block.dataset) block.dataset.edsBoardBound = '1';
+        const autoAnalyze = o.autoAnalyze !== undefined
+          ? Boolean(o.autoAnalyze)
+          : block.getAttribute('data-board-auto-analyze') === '1';
+        block.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-board-action]') : null;
+          if (!target) return;
+          const action = target.getAttribute('data-board-action');
+          if (action === 'settings') {
+            if (typeof openConnectDrawer === 'function') openConnectDrawer();
+            return;
+          }
+          if (isBoardLoadBusy()) return;
+          if (action === 'sync') {
+            if (typeof o.onSync === 'function') {
+              o.onSync();
+            } else if (typeof handleReadCurrentPcb === 'function') {
+              handleReadCurrentPcb({ autoAnalyze });
+            }
+          } else if (action === 'file') {
+            if (typeof o.onFile === 'function') {
+              o.onFile();
+            } else {
+              const input = typeof $ === 'function' ? $('fileInput') : (typeof document !== 'undefined' ? document.getElementById('fileInput') : null);
+              if (input && typeof input.click === 'function') input.click();
+            }
+          } else if (action === 'demo') {
+            if (!isEngineConnected()) {
+              if (typeof showBanner === 'function') {
+                showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
+                  recovery: 'engine',
+                  actionLabel: '打开引擎状态',
+                  onAction: () => {
+                    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+                      EngineController.open();
+                    }
+                  },
+                });
+              }
+              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+                EngineController.open();
+              }
+              return;
+            }
+            if (typeof o.onDemo === 'function') {
+              o.onDemo();
+            } else if (typeof handleOpenBuiltinDemo === 'function') {
+              handleOpenBuiltinDemo({ autoAnalyze });
+            }
+          }
+        });
+        syncBoardLoadActions(block);
+      }
+    }
+
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('context', () => {
+        if (typeof document !== 'undefined') syncBoardLoadActions(document);
+      });
+    }
+
     function EmptyState(opts) {
       const o = opts && typeof opts === 'object' ? opts : {};
       const actionHtml = o.actionHtml ? '<div class="eds-empty-actions">' + o.actionHtml + '</div>' : '';
@@ -1413,6 +1586,9 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      BoardLoadActions,
+      bindBoardLoadActions,
+      syncBoardLoadActions,
       ErrorState,
       ComputeLoader,
       TechDetails,
