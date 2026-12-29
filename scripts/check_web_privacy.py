@@ -77,7 +77,7 @@ def check_source(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.append(f"Forbidden analytics loader still exists: {rel_path}")
 
     # 2. Scan scene/ and docs/guide/ (excluding built dist & cache) for PostHog references.
-    errors.extend(scan_tree_for_forbidden(repo_root / "scene"))
+    errors.extend(scan_tree_for_forbidden(repo_root / "scene", skip_names={"dist"}))
     errors.extend(scan_tree_for_forbidden(repo_root / "docs" / "guide", skip_names={"dist"}))
 
     # 3. Verify netlify.toml has zero /ingest/* proxy rules and zero PostHog targets.
