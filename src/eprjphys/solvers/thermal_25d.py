@@ -179,7 +179,7 @@ class ThermalMaterialProps:
         if not sig or self._coated_signature == sig:
             return self
         resistance = [self.coating_top_m2k_per_w, self.coating_bottom_m2k_per_w]
-        for idx, kind, thick, cov, k in sig:
+        for idx, _kind, thick, cov, k in sig:
             side = int(idx > copper[0].index)
             resistance[side] += thick * cov / k
         return replace(
@@ -404,7 +404,6 @@ class HeatSourceSpec:
     epad_region: Any | None = None
     theta_ja_c_per_w: float | None = None
     jesd51_footprint_coupling: bool = False
-    leadframe_kt_w_per_k: float = 0.0  # Legacy metadata only.
     # JSON-safe geometry in board coordinates (mm), separate from the display/body box.
     contact_wkb_hex: str | None = None
     # Trial contacts may already be clipped exactly to board edges/cutouts.
