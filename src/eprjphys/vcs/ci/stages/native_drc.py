@@ -176,7 +176,7 @@ def _run_cli_drc(ctx: CiRunContext, stage: StageRun) -> None:
     if ctx.board_path.suffix.lower() == ".epro2":
         stage.skip(
             "打包的 .epro2 归档无法通过无头 CLI 直接运行原生 DRC；"
-            "请在 EasyEDA Pro 插件内执行硬件签核以自动传入实时原生 DRC 结果。"
+            "请在 EasyEDA Pro 插件内执行硬件预检以自动传入实时原生 DRC 结果。"
         )
         return
     cli_status = ctx.deps.inspect_lceda_cli()

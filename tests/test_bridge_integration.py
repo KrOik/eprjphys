@@ -706,12 +706,21 @@ def test_multipage_sessions_lease_routing_and_fencing() -> None:
 
 
 def test_ota_endpoints_loopback_headers_and_tamper_detection(tmp_path: Path) -> None:
-    store = OtaBundleStore(tmp_path)
+    store = OtaBundleStore(tmp_path, allow_js_bundles=True)
     bundle_code = b"// eprjphys ota test bundle\nvar x = 42;\n"
     published = store.publish_bundle(bundle_code, version="0.1.0", build_stamp="0.1.0+test+2026")
     sha = published["sha256"]
 
-    srv = BridgeServer("127.0.0.1", 0, ota_root=tmp_path, quiet=True)
+    # Default BridgeServer(ota_root=...) disables executable .js OTA bundles (HTTP 403)
+    default_srv = BridgeServer("127.0.0.1", 0, ota_root=tmp_path, quiet=True)
+    with _serve(default_srv) as (_, default_url):
+        st_def_m, _, body_def_m = _http(f"{default_url}/ota/manifest")
+        assert st_def_m == 403
+        assert json.loads(body_def_m.decode("utf-8"))["error_type"] == "OtaJsBundlesDisabledError"
+        st_def_b, _, _ = _http(f"{default_url}/ota/bundles/{sha}.js")
+        assert st_def_b == 403
+
+    srv = BridgeServer("127.0.0.1", 0, ota_store=store, quiet=True)
     with _serve(srv) as (_, base_url):
         # Health confirms ota_enabled=True
         _, _, h_body = _http(f"{base_url}/health")

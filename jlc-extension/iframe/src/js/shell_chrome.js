@@ -748,22 +748,7 @@
     }
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
-    if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
-    if (!state.ownerCustomized && !state.edaCustomerCode && typeof resolveEdaCustomerCode === 'function') {
-      resolveEdaCustomerCode().then((code) => {
-        if (!code) return;
-        state.defaultOwner = code;
-        state.vcs.owner = code;
-        if ($('cfgOwner') && document.activeElement !== $('cfgOwner')) {
-          const prevVal = String($('cfgOwner').value);
-          $('cfgOwner').value = code;
-          if (connectDrawerInitialValues && connectDrawerInitialValues.cfgOwner === prevVal) {
-            connectDrawerInitialValues.cfgOwner = String(code);
-          }
-        }
-        if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') AppStore.refresh();
-      }).catch(() => {});
-    }
+    if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.defaultOwner || 'human:engineer';
     if ($('cfgWorkspaceModeHint')) {
       const source = !state.boardToken ? '' : state.sample ? '内置示例' :
         state.loadedBoardIdentity?.documentUuid || state.loadedBoardIdentity?.projectUuid ? 'EDA 在线画布' : '本地文件';
@@ -866,8 +851,7 @@
         check.confirming = true;
         const accepted = await openSettingsConfirmModal({
           title: '安全确认：检测外部求解器服务',
-          message: '将向 ' + endpoint.origin + ' 发起一次服务健康检测。' +
-            (endpoint.isRemotePlainHttp ? '\n该地址使用明文 HTTP。' : ''),
+          message: '将向 ' + endpoint.origin + ' 发起一次服务健康检测。',
           confirmLabel: '确认检测',
           cancelLabel: '取消检测',
         });

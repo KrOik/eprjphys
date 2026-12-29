@@ -35,6 +35,7 @@ from eprjphys.mcp.resources import (
     read_eprjphys_resource,
 )
 from eprjphys.mcp.router_base import PCB_PROBES_TOOL_NAMES, DomainRouter, RegisteredTool
+from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
 
 KIT_TOOLS_NAME = "eprjphys_kit_tools"
 KIT_ARTIFACT_NAME = "eprjphys_kit_artifact"
@@ -58,7 +59,8 @@ DEFAULT_MCP_INSTRUCTIONS: str = (
     "Keep recommendations read-only. Use one authorized writer per edit. "
     "Check uncertain writes before retrying. Refresh refs after edits. "
     "Call listed tools directly. For arguments see eprjphys://schemas/{tool}/input. "
-    "Check summaries first. Read only needed eprjphys://artifacts/ slices or chunks."
+    "Check summaries first. Read only needed eprjphys://artifacts/ slices or chunks. "
+    + NON_CERTIFICATION_DISCLAIMER_EN
 )
 
 DYNAMIC_INSTRUCTIONS = (
@@ -274,8 +276,9 @@ class McpAppBuilder:
         version: str = __version__,
         title: str = "EprjPhys",
         description: str = (
-            "Deterministic PCB electro-thermal, PDN, return-path, impedance, and layout signoff "
-            "MCP server."
+            "Deterministic PCB electro-thermal, PDN, return-path, impedance, and layout "
+            "pre-check MCP server. "
+            + NON_CERTIFICATION_DISCLAIMER_EN
         ),
         instructions: str = DEFAULT_MCP_INSTRUCTIONS,
     ) -> None:
