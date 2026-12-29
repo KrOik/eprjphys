@@ -958,6 +958,7 @@ _WORKBENCH_JS = r"""
       netlist: "网表变更",
       routing: "布线",
       via: "过孔",
+      pad: "焊盘",
       pour: "铺铜",
       keepout: "禁布区",
       stackup: "叠层",
@@ -965,6 +966,63 @@ _WORKBENCH_JS = r"""
     };
     return m[cat] || cat || "其他";
   }
+
+  const GEOM_KEYS = ["traces", "vias", "pads", "pours", "keepouts", "components", "outline"];
+
+  function mergePartitionGeometry(shared, only, existing) {
+    const hasPartition = Boolean(
+      (shared && typeof shared === "object") || (only && typeof only === "object")
+    );
+    if (!hasPartition) {
+      return (existing && typeof existing === "object") ? existing : {};
+    }
+    const out = {};
+    if (existing && typeof existing === "object") {
+      Object.assign(out, existing);
+    }
+    if (shared && typeof shared === "object") {
+      for (const k of Object.keys(shared)) {
+        if (!GEOM_KEYS.includes(k)) out[k] = shared[k];
+      }
+    }
+    if (only && typeof only === "object") {
+      for (const k of Object.keys(only)) {
+        if (!GEOM_KEYS.includes(k)) out[k] = only[k];
+      }
+    }
+    for (const k of GEOM_KEYS) {
+      const sArr = (shared && Array.isArray(shared[k])) ? shared[k] : [];
+      const oArr = (only && Array.isArray(only[k])) ? only[k] : [];
+      const eArr = (existing && Array.isArray(existing[k])) ? existing[k] : [];
+      if (sArr.length || oArr.length) {
+        out[k] = sArr.concat(oArr);
+      } else if (eArr.length) {
+        out[k] = eArr;
+      } else if ((shared && k in shared) || (only && k in only) || (existing && k in existing)) {
+        out[k] = [];
+      }
+    }
+    return out;
+  }
+
+  function hydrateSnapshotGeometry() {
+    if (DATA.shared_geometry || DATA.base_only_geometry || DATA.head_only_geometry) {
+      DATA.base_geometry = mergePartitionGeometry(
+        DATA.shared_geometry,
+        DATA.base_only_geometry,
+        DATA.base_geometry
+      );
+      DATA.head_geometry = mergePartitionGeometry(
+        DATA.shared_geometry,
+        DATA.head_only_geometry,
+        DATA.head_geometry
+      );
+    } else {
+      DATA.base_geometry = DATA.base_geometry || {};
+      DATA.head_geometry = DATA.head_geometry || {};
+    }
+  }
+  hydrateSnapshotGeometry();
 
   function collectLayers() {
     const set = new Set(Object.keys(DATA.layer_diff || {}));

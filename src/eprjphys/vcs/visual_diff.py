@@ -170,6 +170,99 @@ def _normalize_viewer_review_state(
     }
 
 
+_GEOMETRY_PARTITION_KEYS: tuple[str, ...] = (
+    "traces",
+    "vias",
+    "pads",
+    "pours",
+    "keepouts",
+    "components",
+    "outline",
+)
+
+
+def _canonical_primitive_key(item: Any) -> str:
+    """Canonical JSON key for exact geometry primitive equality."""
+    return json.dumps(
+        item,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+        allow_nan=False,
+    )
+
+
+def _partition_geometry(
+    base_geometry: Mapping[str, Any] | None,
+    head_geometry: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Partition base/head geometry into (shared, base_only, head_only) using multiset counts."""
+    base_map: Mapping[str, Any] = base_geometry if isinstance(base_geometry, Mapping) else {}
+    head_map: Mapping[str, Any] = head_geometry if isinstance(head_geometry, Mapping) else {}
+
+    shared: dict[str, Any] = {}
+    base_only: dict[str, Any] = {}
+    head_only: dict[str, Any] = {}
+
+    for key in _GEOMETRY_PARTITION_KEYS:
+        base_items = list(base_map.get(key) or [])
+        head_items = list(head_map.get(key) or [])
+        if not base_items and not head_items:
+            continue
+
+        head_keys: list[str] = []
+        head_counts: dict[str, int] = {}
+        for item in head_items:
+            ckey = _canonical_primitive_key(item)
+            head_keys.append(ckey)
+            head_counts[ckey] = head_counts.get(ckey, 0) + 1
+
+        shared_items: list[Any] = []
+        base_only_items: list[Any] = []
+        shared_counts: dict[str, int] = {}
+        for item in base_items:
+            ckey = _canonical_primitive_key(item)
+            rem = head_counts.get(ckey, 0)
+            if rem > 0:
+                shared_items.append(item)
+                head_counts[ckey] = rem - 1
+                shared_counts[ckey] = shared_counts.get(ckey, 0) + 1
+            else:
+                base_only_items.append(item)
+
+        head_only_items: list[Any] = []
+        for item, ckey in zip(head_items, head_keys, strict=True):
+            rem = shared_counts.get(ckey, 0)
+            if rem > 0:
+                shared_counts[ckey] = rem - 1
+            else:
+                head_only_items.append(item)
+
+        if shared_items:
+            shared[key] = shared_items
+        if base_only_items:
+            base_only[key] = base_only_items
+        if head_only_items:
+            head_only[key] = head_only_items
+
+    partition_key_set = set(_GEOMETRY_PARTITION_KEYS)
+    extra_keys = (set(base_map.keys()) | set(head_map.keys())) - partition_key_set
+    for key in sorted(extra_keys):
+        in_base = key in base_map
+        in_head = key in head_map
+        if in_base and in_head and _canonical_primitive_key(
+            base_map[key]
+        ) == _canonical_primitive_key(head_map[key]):
+            shared[key] = base_map[key]
+        else:
+            if in_base:
+                base_only[key] = base_map[key]
+            if in_head:
+                head_only[key] = head_map[key]
+
+    return shared, base_only, head_only
+
+
 def _prepare_viewer_data(
     diff_result: Mapping[str, Any],
     *,
@@ -188,6 +281,10 @@ def _prepare_viewer_data(
         if qor_series is not None
         else _extract_ledger_series(history_ledger, gates=eff_gates)
     )
+    shared_geometry, base_only_geometry, head_only_geometry = _partition_geometry(
+        diff_result.get("base_geometry"),
+        diff_result.get("head_geometry"),
+    )
     return {
         "schema_version": diff_result.get("schema_version", "eprjphys/vcs-diff/v1"),
         "base_label": base_label,
@@ -204,8 +301,9 @@ def _prepare_viewer_data(
         "ecn_items": diff_result.get("ecn_items") or [],
         "physics_attribution": diff_result.get("physics_attribution") or [],
         "physics_verdict": diff_result.get("physics_verdict") or "",
-        "base_geometry": diff_result.get("base_geometry") or {},
-        "head_geometry": diff_result.get("head_geometry") or {},
+        "shared_geometry": shared_geometry,
+        "base_only_geometry": base_only_geometry,
+        "head_only_geometry": head_only_geometry,
         "ecn_csv": render_ecn_csv(diff_result),
         "qor_series": series,
         "metric_catalog": _catalog_payload(),
