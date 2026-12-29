@@ -639,16 +639,17 @@ assert.equal(show('stream',140,0,0),0);
 
 // Measure the actual painted paths, including the warm frame and subsequent motion.
 const count = show('stream',140);
-let heads, length, last;
+let heads, length, last, arrowSegs;
 const ctx = {
   clearRect(){}, save(){}, restore(){}, stroke(){},
-  beginPath(){ last=null; length=0; },
+  beginPath(){ last=null; length=0; arrowSegs=0; },
   moveTo(x,y) {
-    if (!last) { heads.push([x,y]); last=[x,y]; }
-    else { assert(length <= 40.001); last=null; } // Start of the arrowhead.
+    if (!last && !arrowSegs) { heads.push([x,y]); last=[x,y]; length=0; }
+    else { assert(length <= 40.001); last=null; arrowSegs=1; } // Start of the arrowhead.
   },
   lineTo(x,y) {
     if (last) { length += Math.hypot(x-last[0],y-last[1]); last=[x,y]; }
+    else if (arrowSegs > 0 && ++arrowSegs >= 3) { arrowSegs=0; length=0; }
   },
 };
 for (let frame=0; frame<120; frame++) {
@@ -1599,6 +1600,418 @@ console.log(JSON.stringify({ ok: true }));
     )
     assert proc.returncode == 0, (
         f"Copper mask scalar cache unit check failed:\n{proc.stderr}\n{proc.stdout}"
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["ok"] is True
+
+
+def test_board_base_lru_cache_and_indexed_highlight_pass() -> None:
+    """Verify per-layer LRU cache reuse, eviction cleanup, invalidation, and indexed highlights."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available on PATH")
+    assert PCB_ENGINE_JS.exists(), f"Missing {PCB_ENGINE_JS}"
+
+    test_script = r"""
+const assert = require('assert');
+
+// Lightweight mock DOM canvas factory to exercise _boardBaseCache in Node
+const createdCanvases = [];
+function makeMockCtx() {
+  return {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    font: '',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    globalAlpha: 1,
+    imageSmoothingEnabled: true,
+    save() {},
+    restore() {},
+    setTransform() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    rect() {},
+    roundRect() {},
+    arc() {},
+    ellipse() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    setLineDash() {},
+    drawImage() {},
+    measureText(t) { return { width: String(t || '').length * 6 }; },
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    fill() {},
+    stroke() {},
+    fillText() {},
+    strokeText() {},
+    clip() {},
+    createLinearGradient() { return { addColorStop() {} }; },
+  };
+}
+globalThis.document = {
+  createElement(tag) {
+    assert.strictEqual(tag, 'canvas');
+    const c = {
+      width: 0,
+      height: 0,
+      _ctx: makeMockCtx(),
+      getContext() { return this._ctx; },
+    };
+    createdCanvases.push(c);
+    return c;
+  },
+};
+
+const mod = require(process.argv[1]);
+const PcbCanvasEngine = typeof mod === 'function' ? mod : globalThis.PcbCanvasEngine;
+
+const scene = {
+  bbox_mm: [0, 0, 100, 80],
+  layers: [
+    { name: 'TopLayer' },
+    { name: 'In1.Cu' },
+    { name: 'In2.Cu' },
+    { name: 'In3.Cu' },
+    { name: 'BottomLayer' },
+  ],
+  outline: { exterior: [[0, 0], [100, 0], [100, 80], [0, 80]], cutouts: [] },
+  pours: [
+    { layer: 'TopLayer', net: 'GND', ext: [[2, 2], [98, 2], [98, 78], [2, 78]], holes: [] },
+    { layer: 'BottomLayer', net: '3V3', ext: [[2, 2], [98, 2], [98, 78], [2, 78]], holes: [] },
+  ],
+  traces: [
+    { layer: 'TopLayer', net: '3V3', w: 0.2, x1: 10, y1: 10, x2: 40, y2: 10 },
+    { layer: 'TopLayer', net: '5V', w: 0.2, x1: 10, y1: 20, x2: 40, y2: 20 },
+    { layer: 'BottomLayer', net: '3V3', w: 0.2, x1: 15, y1: 30, x2: 45, y2: 30 },
+  ],
+  pads: [
+    { layer: 'TopLayer', net: '3V3', ref: 'U1', x: 10, y: 10, w: 1.2, h: 0.8 },
+    { layer: 'TopLayer', net: '5V', ref: 'U2', x: 25, y: 20, w: 1.2, h: 0.8 },
+    { layer: 'BottomLayer', net: '3V3', ref: 'U3', x: 15, y: 30, w: 1.2, h: 0.8 },
+  ],
+  vias: [],
+  components: [
+    { ref: 'U1', layer: 'TopLayer', x: 10, y: 10, w: 4, h: 4 },
+    { ref: 'U2', layer: 'TopLayer', x: 25, y: 20, w: 4, h: 4 },
+    { ref: 'U3', layer: 'BottomLayer', x: 15, y: 30, w: 4, h: 4 },
+  ],
+};
+
+const engine = new PcbCanvasEngine({ width: 640, height: 480 });
+engine.setScene(scene, { fit: false });
+engine.fitToBoard(640, 480, 20);
+
+// Verify indexed layer buckets
+const topBucket = engine._getLayerBucket('TopLayer');
+assert.strictEqual(topBucket.poursByNet.get('GND').length, 1);
+assert.strictEqual(topBucket.tracesByNet.get('3V3').length, 1);
+assert.strictEqual(topBucket.tracesByNet.get('5V').length, 1);
+assert.strictEqual(topBucket.padsByNet.get('3V3').length, 1);
+assert.strictEqual(topBucket.padsByRef.get('U1').length, 1);
+
+const counts = { substrate: 0, pours: 0, traces: 0, pads: 0, highlights: 0 };
+for (const [k, m] of [
+  ['substrate', '_drawSubstrate'],
+  ['pours', '_drawPours'],
+  ['traces', '_drawTraces'],
+  ['pads', '_drawPads'],
+  ['highlights', '_drawBoardBaseHighlights'],
+]) {
+  const orig = engine[m].bind(engine);
+  engine[m] = function (...args) {
+    counts[k] += 1;
+    return orig(...args);
+  };
+}
+const resetCounts = () => {
+  counts.substrate = counts.pours = counts.traces = counts.pads = counts.highlights = 0;
+};
+const mainCtx = makeMockCtx();
+
+// 1. TopLayer -> BottomLayer -> TopLayer reuses cached TopLayer bitmap
+engine.setActiveLayer('TopLayer');
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 1);
+assert.strictEqual(counts.pours, 1);
+assert.strictEqual(counts.traces, 1);
+assert.strictEqual(counts.pads, 1);
+
+resetCounts();
+engine.setActiveLayer('BottomLayer');
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 1);
+assert.strictEqual(engine._boardBaseCache.size, 2);
+
+resetCounts();
+engine.setActiveLayer('TopLayer');
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 0, 'Return switch to TopLayer must reuse cached bitmap');
+assert.strictEqual(counts.pours, 0, 'Return switch to TopLayer must not redraw pours');
+assert.strictEqual(counts.traces, 0, 'Return switch to TopLayer must not redraw traces');
+assert.strictEqual(counts.pads, 0, 'Return switch to TopLayer must not redraw pads');
+
+// 2. Changing hovered component keeps cached base intact and runs only _drawBoardBaseHighlights
+resetCounts();
+engine.setHighlights({ components: ['U1'] });
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 0, 'Component hover must reuse cached board base');
+assert.strictEqual(counts.highlights, 1, 'Component hover must invoke _drawBoardBaseHighlights');
+
+resetCounts();
+engine.setHighlights({ components: ['U2'] });
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 0, 'Switching hovered component must reuse cached board base');
+assert.strictEqual(counts.highlights, 1);
+
+// 3. Switching between two highlighted copper nets (both hasCopperDim=true) reuses dimmed base
+engine.setHighlights({ copperNets: ['3V3'] });
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+resetCounts();
+engine.setHighlights({ copperNets: ['5V'] });
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 0, 'Switching highlighted net must reuse dimmed board base');
+assert.strictEqual(counts.pours, 0);
+assert.strictEqual(counts.traces, 0);
+assert.strictEqual(counts.pads, 0);
+assert.strictEqual(counts.highlights, 1);
+
+// 4. Interactive pan/zoom fast-path reprojection uses per-entry meta without rebuilding
+resetCounts();
+engine._interacting = true;
+engine.panBy(10, 5);
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(counts.substrate, 0, 'Interactive pan must reproject cached layer bitmap');
+engine._interacting = false;
+engine.fitToBoard(640, 480, 20);
+
+// 5. LRU eviction stays bounded and zeroes evicted offscreen canvases
+const limit = engine._boardBaseCacheLimit();
+assert.strictEqual(limit, 5);
+engine.setHighlights({});
+for (const ly of ['TopLayer', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'BottomLayer']) {
+  engine.setActiveLayer(ly);
+  engine.render({ ctx: mainCtx, width: 640, height: 480 });
+}
+// Render additional dimmed variants to exceed limit=5 and trigger LRU eviction
+const evictedCandidates = Array.from(engine._boardBaseCache.values()).map(e => e.canvas);
+engine.setHighlights({ copperNets: ['3V3'] });
+for (const ly of ['TopLayer', 'In1.Cu', 'In2.Cu']) {
+  engine.setActiveLayer(ly);
+  engine.render({ ctx: mainCtx, width: 640, height: 480 });
+}
+assert(
+  engine._boardBaseCache.size <= limit,
+  `Cache size ${engine._boardBaseCache.size} exceeded limit ${limit}`,
+);
+assert(
+  evictedCandidates.some(c => c.width === 0 && c.height === 0),
+  'Evicted offscreen canvases must be released with width=0 and height=0',
+);
+
+// 6. Global invalidations clear cache and release canvases
+const beforeClear = Array.from(engine._boardBaseCache.values()).map(e => e.canvas);
+engine.setLayerColors({ byName: { toplayer: '#ff5555' }, byId: {} });
+assert.strictEqual(engine._boardBaseCache.size, 0);
+assert(beforeClear.every(c => c.width === 0 && c.height === 0));
+
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(engine._boardBaseCache.size, 1);
+engine.setViewOptions({ profile: 'gnd_field', focusNet: 'GND' });
+assert.strictEqual(engine._boardBaseCache.size, 0);
+
+engine.render({ ctx: mainCtx, width: 640, height: 480 });
+assert.strictEqual(engine._boardBaseCache.size, 1);
+engine.setScene(scene, { fit: false });
+assert.strictEqual(engine._boardBaseCache.size, 0);
+
+console.log(JSON.stringify({ ok: true }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", test_script, str(PCB_ENGINE_JS)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Board-base LRU cache unit check failed:\n{proc.stderr}\n{proc.stdout}"
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["ok"] is True
+
+
+def test_thermal_canvas_tooltip_coalescing_and_no_reflow_on_unchanged_text() -> None:
+    """Moving pointer without changing tooltip text causes 0 innerHTML writes and 0 offset reads."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available on PATH")
+    thermal_js = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "thermal_canvas.js"
+    assert thermal_js.exists(), f"Missing {thermal_js}"
+
+    test_script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const rafQueue = [];
+let rafId = 0;
+const listeners = {};
+let innerHtmlWrites = 0;
+let offsetWidthReads = 0;
+let offsetHeightReads = 0;
+let rectReads = 0;
+
+function makeEl(id) {
+  let _innerHTML = '';
+  const el = {
+    id,
+    hidden: true,
+    textContent: '',
+    style: { setProperty() {} },
+    dataset: {},
+    classList: { add() {}, remove() {}, toggle() {} },
+    children: [],
+    firstChild: null,
+    replaceChildren(...kids) { this.children = kids; this.firstChild = kids[0] || null; },
+    offsetParent: {},
+    clientWidth: 640,
+    clientHeight: 420,
+    parentElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 420 }) },
+    getBoundingClientRect() {
+      rectReads += 1;
+      return { left: 0, top: 0, width: 640, height: 420 };
+    },
+    addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+  };
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return _innerHTML; },
+    set(v) { innerHtmlWrites += 1; _innerHTML = String(v); },
+  });
+  Object.defineProperty(el, 'offsetWidth', {
+    get() { offsetWidthReads += 1; return 160; },
+  });
+  Object.defineProperty(el, 'offsetHeight', {
+    get() { offsetHeightReads += 1; return 28; },
+  });
+  return el;
+}
+
+const dom = {
+  thCanvas: makeEl('thCanvas'),
+  thTip: makeEl('thTip'),
+  thReadout: makeEl('thReadout'),
+  thScale: makeEl('thScale'),
+  thScaleMin: makeEl('thScaleMin'),
+  thScaleMax: makeEl('thScaleMax'),
+  thPointer: makeEl('thPointer'),
+};
+
+const fakeEngine = {
+  viewport: { width: 640, height: 420 },
+  cam: { isFitted: true },
+  _matchLayer: () => true,
+  getComponentHitboxes: () => [],
+  screenToWorld: (px, py) => [px / 6.4, 80 - py / 5.25],
+  isPointOnBoard: () => true,
+  setViewOptions() {},
+  resetView() {},
+};
+
+const sandbox = {
+  $: (id) => dom[id] || null,
+  document: { createElement: () => ({ textContent: '' }) },
+  window: { addEventListener() {} },
+  requestAnimationFrame: (fn) => { const id = ++rafId; rafQueue.push({ id, fn }); return id; },
+  cancelAnimationFrame: (id) => {
+    const idx = rafQueue.findIndex(r => r.id === id);
+    if (idx >= 0) rafQueue.splice(idx, 1);
+  },
+  escapeHtml: (s) => String(s),
+  getPcbCanvasEngine: () => fakeEngine,
+  PcbCanvasEngine: {
+    SUBSTRATE_STYLE: {},
+    sampleScalar: () => 42.5,
+  },
+  bindPcbViewport: () => {},
+  renderPcbViewport: () => ({ engine: fakeEngine }),
+  MIL_PER_MM: 39.37007874,
+};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+
+const tc = sandbox.createThermalCanvas(() => {}, {});
+const scene = { layers: [{ name: 'TopLayer' }] };
+const result = {
+  nx: 10, ny: 10, dx_mm: 5, origin_mm: [0, 0],
+  min_temp_c: 25, peak_temp_c: 60, solved_ambient_c: 25,
+  fields: [{ layer: 'TopLayer', temp_c: new Array(100).fill(42.5) }],
+  devices: [],
+};
+tc.update(scene, result, 0, [], null);
+
+const flushRaf = () => {
+  while (rafQueue.length) {
+    const item = rafQueue.shift();
+    item.fn();
+  }
+};
+const fireMove = (x, y) => {
+  for (const fn of listeners.mousemove || []) fn({ clientX: x, clientY: y, buttons: 0 });
+};
+
+// First move populates tooltip once
+fireMove(120, 120);
+assert.strictEqual(
+  rafQueue.length,
+  1,
+  'mousemove must schedule rAF instead of running synchronously',
+);
+flushRaf();
+assert.strictEqual(dom.thTip.hidden, false);
+assert.strictEqual(innerHtmlWrites, 1);
+assert.strictEqual(offsetWidthReads, 1);
+assert.strictEqual(offsetHeightReads, 1);
+assert.strictEqual(rectReads, 1);
+
+// Reset counters and fire 10 moves with unchanged tooltip text (including multi-event bursts)
+innerHtmlWrites = offsetWidthReads = offsetHeightReads = rectReads = 0;
+for (let i = 1; i <= 5; i += 1) {
+  fireMove(120 + i * 3, 120 + i);
+  fireMove(121 + i * 3, 121 + i);
+  assert.strictEqual(
+    rafQueue.length,
+    1,
+    'Multiple mousemoves in one frame must coalesce to one rAF',
+  );
+  flushRaf();
+}
+assert.strictEqual(innerHtmlWrites, 0, 'Unchanged tooltip text must cause 0 tip.innerHTML writes');
+assert.strictEqual(offsetWidthReads, 0, 'Unchanged tooltip text must cause 0 offsetWidth reads');
+assert.strictEqual(offsetHeightReads, 0, 'Unchanged tooltip text must cause 0 offsetHeight reads');
+assert.strictEqual(
+  rectReads,
+  0,
+  'Cached canvas bounding rect must cause 0 getBoundingClientRect calls',
+);
+
+console.log(JSON.stringify({ ok: true }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", test_script, str(thermal_js)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Thermal tooltip coalescing unit check failed:\n{proc.stderr}\n{proc.stdout}"
     )
     result = json.loads(proc.stdout.strip().splitlines()[-1])
     assert result["ok"] is True
