@@ -30,7 +30,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('Standard and Advanced empty states render identical disconnected readiness and auto-transition on connect', async () => {
+test('Advanced canvas and pane empty states render identical disconnected readiness and auto-transition on connect', async () => {
+  localStorage.setItem('eprjphys.physicsPanel', 'advanced');
   const handleDemo = vi.fn();
   const renderRightPane = vi.fn(() => {
     api.renderEmptyOnboarding(byId('rightBody'));
@@ -49,7 +50,7 @@ test('Standard and Advanced empty states render identical disconnected readiness
   const stdOverlay = byId('phyCanvasGuideOverlay');
   const advBody = byId('rightBody');
 
-  api.PhysicsPanel.intro(stdOverlay);
+  api.renderPhysicsGuideIntro(stdOverlay);
   api.renderEmptyOnboarding(advBody);
 
   // Both Standard and Advanced surfaces show the same disconnected banner & primary setup action
@@ -82,6 +83,7 @@ test('Standard and Advanced empty states render identical disconnected readiness
 });
 
 test('inline empty-state actions open #engineDrawer on Connection & Setup view and hide developer sections by default', async () => {
+  localStorage.setItem('eprjphys.physicsPanel', 'advanced');
   vi.stubGlobal('renderRightPane', vi.fn());
   vi.stubGlobal('onEngineReady', vi.fn());
   vi.stubGlobal('bridgeRequest', vi.fn().mockRejectedValue(Error('offline')));
