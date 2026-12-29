@@ -560,19 +560,21 @@
       }
 
       if (state.vcs.initialized) {
-        try {
-          const lg = await bridgeRequest('/api/v1/vcs/log', 'POST', { repo_root: repoRoot, limit: 30 });
-          if (stale()) return;
-          state.vcs.commits = Array.isArray(lg.commits) ? lg.commits : [];
-        } catch (_eLog) {
+        const [logRes, ledgerRes] = await Promise.allSettled([
+          bridgeRequest('/api/v1/vcs/log', 'POST', { repo_root: repoRoot, limit: 30 }),
+          bridgeRequest('/api/v1/vcs/ledger', 'POST', { repo_root: repoRoot, action: 'ledger', limit: 30 }),
+        ]);
+        if (stale()) return;
+        if (logRes.status === 'fulfilled') {
+          const lg = logRes.value;
+          state.vcs.commits = lg && Array.isArray(lg.commits) ? lg.commits : [];
+        } else {
           state.vcs.commits = [];
         }
-        if (stale()) return;
-        try {
-          const ld = await bridgeRequest('/api/v1/vcs/ledger', 'POST', { repo_root: repoRoot, action: 'ledger', limit: 30 });
-          if (stale()) return;
-          state.vcs.ledger = Array.isArray(ld.ledger) ? ld.ledger : (Array.isArray(ld.entries) ? ld.entries : []);
-        } catch (_eLed) {
+        if (ledgerRes.status === 'fulfilled') {
+          const ld = ledgerRes.value;
+          state.vcs.ledger = ld && Array.isArray(ld.ledger) ? ld.ledger : (ld && Array.isArray(ld.entries) ? ld.entries : []);
+        } else {
           state.vcs.ledger = [];
         }
         if (!state.vcs.reviewOwnsPair && state.vcs.commits.length >= 2 && (state.vcs.diffBaseRef === 'HEAD' || !state.vcs.diffBaseRef)) {
