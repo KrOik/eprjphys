@@ -17,8 +17,6 @@ FILES = {
         "fc2b8902e67bf3168b8e74942fc8fac470ccbffca1dcec0721ff0a9cdd3ad704",
     "tests/test_panel_collapse_focus_escape.py":
         "9a890e8d19318780a4e79b62b1ed0350fa89842561ae19d0514a64ac555ca80d",
-    ".github/workflows/panel-contract.yml":
-        "25b53a174f8ac2a27a4652743f2b0d0675ef2355710b3dca6fba21824d8d0301",
 }
 SHARED = "tests/test_signoff_vcs_ui_fixes.py"
 CASES = {

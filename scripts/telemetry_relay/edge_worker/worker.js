@@ -4,8 +4,9 @@
  * Fully self-contained on Cloudflare's edge (zero origin server exposure):
  * 1. Enforces strict compressed body size limits (<= 64 KiB) and decompressed
  *    limits (<= 256 KiB).
- * 2. Verifies `X-EprjPhys-Signature: sha256=<hex>` in constant time over the
- *    exact transmitted request bytes (gzipped when `Content-Encoding: gzip`),
+ * 2. Requires `X-EprjPhys-Timestamp` within the replay window and verifies
+ *    `X-EprjPhys-Signature: sha256=<hex>` in constant time over
+ *    `<timestamp>.<raw_bytes>` (gzipped when `Content-Encoding: gzip`),
  *    matching `eprjphys.core.telemetry.compute_webhook_signature`.
  * 3. Persists validated zero-PII telemetry batches directly into Cloudflare D1
  *    binding `env.TELEMETRY_DB`.
@@ -44,14 +45,18 @@ function hexToBytes(hex) {
   return bytes;
 }
 
-async function verifyHmacSha256(secret, rawBytes, sigHeader) {
-  if (!secret || !sigHeader || !sigHeader.startsWith("sha256=")) {
+async function verifyHmacSha256(secret, timestamp, rawBytes, sigHeader) {
+  if (!secret || !timestamp || !sigHeader || !sigHeader.startsWith("sha256=")) {
     return false;
   }
   const providedBytes = hexToBytes(sigHeader.slice(7).trim());
   if (!providedBytes) {
     return false;
   }
+  const prefix = new TextEncoder().encode(`${timestamp}.`);
+  const signedPayload = new Uint8Array(prefix.byteLength + rawBytes.byteLength);
+  signedPayload.set(prefix, 0);
+  signedPayload.set(rawBytes, prefix.byteLength);
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -59,7 +64,7 @@ async function verifyHmacSha256(secret, rawBytes, sigHeader) {
     false,
     ["verify"],
   );
-  return crypto.subtle.verify("HMAC", key, providedBytes, rawBytes);
+  return crypto.subtle.verify("HMAC", key, providedBytes, signedPayload);
 }
 
 async function readBoundedStream(stream, maxBytes) {
@@ -135,15 +140,16 @@ export default {
     }
 
     const rawTs = (request.headers.get("X-EprjPhys-Timestamp") || "").trim();
-    if (rawTs) {
-      if (!/^\d{9,12}$/.test(rawTs)) {
-        return jsonResponse({ ok: false, error: "invalid_timestamp" }, 401);
-      }
-      const clientTs = Number(rawTs);
-      const nowTs = Math.floor(Date.now() / 1000);
-      if (!Number.isFinite(clientTs) || Math.abs(nowTs - clientTs) > MAX_CLOCK_SKEW_S) {
-        return jsonResponse({ ok: false, error: "timestamp_out_of_range" }, 401);
-      }
+    if (!rawTs) {
+      return jsonResponse({ ok: false, error: "missing_timestamp" }, 401);
+    }
+    if (!/^\d{9,12}$/.test(rawTs)) {
+      return jsonResponse({ ok: false, error: "invalid_timestamp" }, 401);
+    }
+    const clientTs = Number(rawTs);
+    const nowTs = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(clientTs) || Math.abs(nowTs - clientTs) > MAX_CLOCK_SKEW_S) {
+      return jsonResponse({ ok: false, error: "timestamp_out_of_range" }, 401);
     }
 
     const { tooLarge, bytes } = await readBoundedBody(request, MAX_BODY_BYTES);
@@ -155,7 +161,7 @@ export default {
     }
 
     const sigHeader = request.headers.get("X-EprjPhys-Signature") || "";
-    const valid = await verifyHmacSha256(env.TELEMETRY_HMAC_SECRET, bytes, sigHeader);
+    const valid = await verifyHmacSha256(env.TELEMETRY_HMAC_SECRET, rawTs, bytes, sigHeader);
     if (!valid) {
       return jsonResponse({ ok: false, error: "unauthorized" }, 401);
     }

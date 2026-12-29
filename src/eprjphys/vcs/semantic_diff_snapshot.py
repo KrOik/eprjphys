@@ -48,7 +48,7 @@ def snapshot_from_board_geometry(
                 "lcsc_part": "",
                 "manufacturer": "",
                 "mpn": "",
-                "dnp": False,
+                "dnp": bool(comp.dnp),
                 "x_mm": _q(comp.x_mm),
                 "y_mm": _q(comp.y_mm),
                 "rotation_deg": _q(comp.angle_deg, 2),
