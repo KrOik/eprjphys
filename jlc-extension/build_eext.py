@@ -206,22 +206,29 @@ def run_task_module_precheck(
     if not task_module_path.is_file():
         raise ValueError(f"Missing task module: {task_module_path}")
 
+    task_module_bytes = task_module_path.read_bytes()
     proc = subprocess.run(
         [
             node_bin,
+            "--permission",
+            f"--allow-fs-read={script_path}",
+            "--allow-child-process",
             str(script_path),
-            str(task_module_path),
+            "--stdin",
             "--timeout",
             str(int(timeout_ms)),
             "--json",
         ],
         cwd=str(ext_dir.parent),
+        input=task_module_bytes,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         capture_output=True,
-        text=True,
         timeout=max(5.0, (timeout_ms / 1000.0) + 5.0),
         check=False,
     )
-    output_text = (proc.stdout or proc.stderr or "").strip()
+    stdout_text = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+    stderr_text = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
+    output_text = (stdout_text or stderr_text).strip()
     if proc.returncode != 0:
         raise ValueError(
             f"Task module sandbox precheck FAILED (exit {proc.returncode}): {output_text}"
