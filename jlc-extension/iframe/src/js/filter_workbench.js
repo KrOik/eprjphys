@@ -989,6 +989,13 @@
       }
       showCustomError('');
       modal.hidden = false;
+      if (typeof modal.showModal === 'function' && !modal.open) {
+        try {
+          modal.showModal();
+        } catch (_e) {
+          modal.setAttribute?.('open', 'open');
+        }
+      }
       if ($('fltCustomName') && typeof $('fltCustomName').focus === 'function') {
         $('fltCustomName').focus();
       }
@@ -996,7 +1003,14 @@
 
     function closeCustomModal() {
       const modal = $('fltCustomModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof modal.close === 'function' && modal.open) {
+          try { modal.close(); } catch (_e) {}
+        } else if (typeof modal.removeAttribute === 'function') {
+          modal.removeAttribute('open');
+        }
+        modal.hidden = true;
+      }
       fState.editingCustomPresetId = null;
       showCustomError('');
     }
@@ -1887,9 +1901,13 @@
       }
       if ($('fltCustomModal')) {
         $('fltCustomModal').addEventListener('click', (ev) => {
-          if (closestControl(ev, '[data-custom-close]')) {
+          if (ev.target === $('fltCustomModal') || closestControl(ev, '[data-custom-close]')) {
             closeCustomModal();
           }
+        });
+        $('fltCustomModal').addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          closeCustomModal();
         });
         $('fltCustomModal').addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape') {

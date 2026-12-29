@@ -420,7 +420,7 @@
             checkboxLabel: '保存并记住此外部地址',
             checkboxChecked: false,
           })
-        : { accepted: Boolean(window.confirm(buildRemoteEndpointConfirmMessage(info))), checked: false };
+        : { accepted: false, checked: false };
       if (state.bridgeGeneration !== startGen) {
         syncBridgeUrlInputDisplay();
         return {

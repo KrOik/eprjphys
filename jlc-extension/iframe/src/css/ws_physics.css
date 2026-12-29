@@ -208,7 +208,6 @@
 .ws-phy-kpis.is-collapsed > :is(.dirty-tag, #phyKpiWaiting),
 .ws-phy-kpis.is-param-stale .chip-stale,
 .param-stale-tag[hidden] { display:none; }
-body:not(:has(.thermal-open)):has(#wsPanelPhysics.active #dirtyTag.show) #ctxStaleChip { display:none !important; }
 .ws-phy-kpis.is-param-stale .eds-metric-atom {
   background: var(--verdict-warn-bg);
 }

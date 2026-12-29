@@ -271,7 +271,7 @@
         renderTargetsView(pane, ctx);
       });
 
-      const addCustomTarget = (baseCfg) => {
+      const addCustomTarget = async (baseCfg) => {
         const cur = ctx.getManifestData();
         let idx = 1;
         let newName = 'custom-check-' + idx;
@@ -279,11 +279,18 @@
           idx += 1;
           newName = 'custom-check-' + idx;
         }
-        const entered = typeof window !== 'undefined' && typeof window.prompt === 'function'
-          ? window.prompt('请输入新CI 调用名称（仅限字母、数字、连字符）：', newName)
+        const entered = typeof openSettingsPromptModal === 'function'
+          ? await openSettingsPromptModal({
+              title: baseCfg ? '克隆签核方案' : '新建自定义签核方案',
+              message: '请输入新 CI 调用名称（仅限字母、数字、连字符）：',
+              defaultValue: newName,
+              placeholder: newName,
+              confirmLabel: '创建',
+              cancelLabel: '取消',
+            })
           : newName;
-        if (!entered) return;
-        const clean = entered.trim().replace(/[^a-zA-Z0-9_-]/g, '-');
+        if (entered == null || !String(entered).trim()) return;
+        const clean = String(entered).trim().replace(/[^a-zA-Z0-9_-]/g, '-');
         if (!clean || cur.targets[clean]) {
           notifyBanner('CI 调用名称无效或已存在。', 'warn');
           return;

@@ -76,6 +76,7 @@ _INVARIANT: dict[str, _Group] = {
         ("--sp-4", "16px"),
         ("--sp-6", "24px"),
         ("--radius", "2px"),
+        ("--dialog-radius", "var(--radius)"),
         ("--row-h-compact", "24px"),
         ("--row-h", "28px"),
         ("--dur-fast", "120ms"),
@@ -88,6 +89,8 @@ _INVARIANT: dict[str, _Group] = {
         ("--target-min", "24px"),
         ("--inspector-w", "320px"),
         ("--inspector-w-wide", "360px"),
+        ("--drawer-w", "min(520px, calc(100vw - 32px))"),
+        ("--drawer-side-w", "min(410px, 96vw)"),
     ),
     "heat": (
         # Perceptually uniform sequential scale (inferno), 9 evenly spaced stops.
@@ -213,6 +216,9 @@ _LIGHT: dict[str, _Group] = {
         ("--scroll-thumb", "#BFBFBF"),
         ("--scroll-thumb-hover", "#999999"),
         ("--shadow-pop", "0 2px 8px rgba(0, 0, 0, 0.15)"),
+        ("--dialog-backdrop", "rgba(0, 0, 0, 0.52)"),
+        ("--dialog-border", "var(--border-control-hi)"),
+        ("--dialog-shadow", "var(--shadow-pop)"),
     ),
     "text": (
         ("--text-primary", "#262626"),
@@ -375,6 +381,9 @@ _DARK: dict[str, _Group] = {
         ("--scroll-thumb", "#6A6A6A"),
         ("--scroll-thumb-hover", "#868686"),
         ("--shadow-pop", "0 2px 8px rgba(0, 0, 0, 0.45)"),
+        ("--dialog-backdrop", "rgba(0, 0, 0, 0.62)"),
+        ("--dialog-border", "var(--border-control-hi)"),
+        ("--dialog-shadow", "var(--shadow-pop)"),
     ),
     "text": (
         ("--text-primary", "#E6E6E6"),
