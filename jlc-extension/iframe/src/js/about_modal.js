@@ -27,15 +27,27 @@
 
     function configure(dialog, initialId, triggerId, close, { maximizable = false } = {}) {
       if (maximizable) enableMaximize(dialog);
-      EDS.DialogFocus.configure(dialog, initialId, triggerId, close, { visibility: 'class' });
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure(dialog, initialId, triggerId, close, { visibility: 'class' });
+      }
     }
 
     function open(dialog, opener) {
-      EDS.DialogFocus.open(dialog, opener);
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.open(dialog, opener);
+      } else if (dialog) {
+        dialog.classList.add('open');
+        dialog.showModal?.();
+      }
     }
 
     function close(dialog) {
-      EDS.DialogFocus.close(dialog);
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(dialog);
+      } else if (dialog) {
+        dialog.close?.();
+        dialog.classList.remove('open');
+      }
     }
 
     return { configure, open, close };
