@@ -1,9 +1,21 @@
   // The iframe embeds the same manager and complete task ABI as the extension.
   const bundledTaskModule = eprjphysTaskModule;
+  const bundledResolveLayerId = bundledTaskModule.resolveLayerId;
   const validateLoopbackOtaOrigin = eprjphysHotUpdate.validateLoopbackOtaOrigin;
   const isConfirmedPatchResult = eprjphysHotUpdate.isConfirmedPatchResult;
   const rejectedTaskRevisions = new Map();
   let otaController = null;
+
+  function resolveLayerId(p) {
+    if (typeof eprjphysTaskModule?.resolveLayerId === 'function') {
+      try {
+        return eprjphysTaskModule.resolveLayerId(p);
+      } catch (_e) {
+        // Older OTA task modules may omit resolveLayerId even though the wrapper exists.
+      }
+    }
+    return bundledResolveLayerId(p);
+  }
 
   async function fetchTaskBundle(url, options) {
     if (hasEda() && typeof eda.sys_ClientUrl?.request === 'function') {
