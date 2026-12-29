@@ -867,6 +867,7 @@
           if (base.width !== bw) base.width = bw;
           if (base.height !== bh) base.height = bh;
           const bg = base.getContext('2d');
+          if (!bg) return draw(ctx);
           bg.setTransform(1, 0, 0, 1, 0, 0);
           bg.clearRect(0, 0, bw, bh);
           bg.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
@@ -1199,6 +1200,10 @@
           if (detail.width !== sw) detail.width = sw;
           if (detail.height !== sh) detail.height = sh;
           const dctx = detail.getContext('2d');
+          if (!dctx) {
+            draw(ctx);
+            return;
+          }
           dctx.setTransform(1, 0, 0, 1, 0, 0);
           dctx.clearRect(0, 0, sw, sh);
           dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
