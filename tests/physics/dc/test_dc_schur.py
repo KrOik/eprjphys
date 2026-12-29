@@ -460,6 +460,7 @@ def test_stage_privacy_and_opt_out(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     reset_default_tracker()
+    get_telemetry_tracker().set_privacy(enabled=True)
     cfg = CoupledRoiConfig(max_rois=1)
     _bridge().solve_with_temperature(
         coupled_roi=cfg, contact_calibration=ContactCalibration(port_radius_mm=0.1)

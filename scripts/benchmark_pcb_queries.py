@@ -655,6 +655,37 @@ def probe(board, pcb_index, ref, pair, *, o200k=False):
     return _run_async(_run)
 
 
+def scene(board: Path | None = None, samples: int = 10, warmup: int = 1) -> dict[str, Any]:
+    """Benchmark build_pcb_scene on the bundled demo board or a specified board file."""
+    import numpy as np
+
+    from eprjphys.adapters import load_board
+    from eprjphys.demo import demo_board_path
+    from eprjphys.report.board_view import build_pcb_scene
+
+    target = board if board is not None else demo_board_path()
+    loaded = load_board(target)
+    for _ in range(max(0, warmup)):
+        build_pcb_scene(loaded)
+
+    timings: list[float] = []
+    counts: dict[str, Any] = {}
+    for _ in range(max(1, samples)):
+        t0 = perf_counter()
+        built = build_pcb_scene(loaded)
+        timings.append(perf_counter() - t0)
+        counts = dict(built.get("counts", {}))
+
+    median_ms, p95_ms = (float(v) * 1e3 for v in np.quantile(timings, [0.5, 0.95]))
+    return {
+        "board": str(target.name),
+        "samples": len(timings),
+        "median_ms": round(median_ms, 3),
+        "p95_ms": round(p95_ms, 3),
+        "counts": counts,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_subparsers(dest="mode", required=True)
@@ -694,6 +725,10 @@ def main():
     stress.add_argument("--limit", type=int, default=200, help="Neighbors per part and category.")
     stress.add_argument("--max-pages", type=int, default=500, help="Budget per traversal.")
     stress.add_argument("--verify-all", action="store_true", help="Check every moved pad row.")
+    scene_p = mode.add_parser("scene", help="Benchmark build_pcb_scene ratline scene construction.")
+    scene_p.add_argument("--board", type=Path)
+    scene_p.add_argument("--samples", type=int, default=10)
+    scene_p.add_argument("--warmup", type=int, default=1)
     bill = mode.add_parser("usage", help="Pool one or more sessions from the same trial group.")
     bill.add_argument("csv", type=Path, nargs="+")
     bill.add_argument("--skip-requests", type=int, default=0)
@@ -703,7 +738,13 @@ def main():
             result = usage(args.csv, args.skip_requests)
         else:
             os.environ["DO_NOT_TRACK"] = "1"
-            run = {"probe": probe, "pages": pages, "evidence": evidence, "batch": batch}[args.mode]
+            run = {
+                "probe": probe,
+                "pages": pages,
+                "evidence": evidence,
+                "batch": batch,
+                "scene": scene,
+            }[args.mode]
             result = run(**{k: v for k, v in vars(args).items() if k != "mode"})
     except (OSError, ValueError, ImportError) as exc:
         parser.error(str(exc))

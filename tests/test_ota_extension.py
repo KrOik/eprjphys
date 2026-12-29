@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shutil
@@ -12,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from eprjphys.core.ota_registry import OtaCatalogRegistry
+from eprjphys.server.ota import sign_ota_manifest
+from eprjphys.server.release_trust import ed25519_generate_keypair
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = REPO_ROOT / "jlc-extension"
@@ -180,6 +183,8 @@ const vm = require('node:vm');
 
 const paths = JSON.parse(process.argv[1]);
 const payload = JSON.parse(process.argv[2]);
+const testPubKeyB64 = process.argv[3];
+const wrongPubKeyB64 = process.argv[4];
 
 function makeMemoryStorage(initial) {
   const map = new Map(Object.entries(initial || {}));
@@ -248,9 +253,44 @@ function createBaseContext(storageInit) {
       onInvalidate: (ev) => invalidatedDomains.push(...ev.domains),
     });
 
-    // Valid loopback sync
+    // 1a. Reject unsigned, tampered, and wrong-key packs and fall back to built-in catalogs
+    const unsignedPayload = Object.assign({}, payload);
+    delete unsignedPayload.signature;
+    delete unsignedPayload.signature_alg;
+    delete unsignedPayload.key_id;
+    const unsignedRes = ota.applySnapshot(unsignedPayload, {
+      publicKeyRawB64: testPubKeyB64,
+    });
+    assert.equal(unsignedRes.ok, false);
+    assert.equal(unsignedRes.error, 'OTA_CATALOG_SIGNATURE_MISSING');
+    assert.equal(ota.getSnapshot().active, false);
+
+    const tamperedPayload = JSON.parse(JSON.stringify(payload));
+    tamperedPayload.revision = '2099.99.99-tampered';
+    const tamperedRes = ota.applySnapshot(tamperedPayload, {
+      publicKeyRawB64: testPubKeyB64,
+    });
+    assert.equal(tamperedRes.ok, false);
+    assert.equal(tamperedRes.error, 'OTA_CATALOG_SIGNATURE_INVALID');
+    assert.equal(ota.getSnapshot().active, false);
+
+    const wrongKeyRes = ota.applySnapshot(payload, {
+      publicKeyRawB64: wrongPubKeyB64,
+    });
+    assert.equal(wrongKeyRes.ok, false);
+    assert.equal(wrongKeyRes.error, 'OTA_CATALOG_SIGNATURE_INVALID');
+    assert.equal(ota.getSnapshot().active, false);
+
+    // Default pinned release key also rejects packs signed by ephemeral test key
+    const pinnedRejectRes = ota.applySnapshot(payload);
+    assert.equal(pinnedRejectRes.ok, false);
+    assert.equal(pinnedRejectRes.error, 'OTA_CATALOG_SIGNATURE_INVALID');
+    assert.equal(ota.getSnapshot().active, false);
+
+    // Valid loopback sync with matching Ed25519 public key
     const syncRes = await ota.syncIfNeeded('2026.12.16-r1', {
       origin: 'http://127.0.0.1:49620',
+      publicKeyRawB64: testPubKeyB64,
       fetcher: async (path) => {
         assert.equal(path, '/api/v1/ota/catalogs');
         fetchCalls += 1;
@@ -287,11 +327,18 @@ function createBaseContext(storageInit) {
     assert.equal(badSchema.error, 'OTA_CATALOG_SCHEMA_MISMATCH');
     assert.equal(ota.getSnapshot().revision, '2026.12.16-r1');
 
-    // Persisted in localStorage and restored in a fresh context
+    // Persisted in localStorage and restored in a fresh context (and tampered storage rejected)
     const savedDump = ctx.__storage._dump();
     assert.ok(savedDump[ota.STORAGE_KEY], 'Snapshot must be persisted to localStorage');
     const ctx2 = createBaseContext(savedDump);
     vm.runInContext(fs.readFileSync(paths.otaClient, 'utf8'), ctx2);
+    // Default boot restore uses pinned release key so test-key snapshot is purged fail-closed
+    assert.equal(ctx2.EpOtaCatalogs.getSnapshot().active, false);
+    assert.equal(ctx2.__storage.getItem(ota.STORAGE_KEY), null);
+    // Restoring persisted signed envelope with matching test public key succeeds
+    ctx2.__storage.setItem(ota.STORAGE_KEY, savedDump[ota.STORAGE_KEY]);
+    const restored = ctx2.EpOtaCatalogs.restoreFromStorage({ publicKeyRawB64: testPubKeyB64 });
+    assert.equal(restored, true);
     assert.equal(ctx2.EpOtaCatalogs.getSnapshot().active, true);
     assert.equal(ctx2.EpOtaCatalogs.getSnapshot().revision, '2026.12.16-r1');
 
@@ -325,7 +372,7 @@ function createBaseContext(storageInit) {
     assert.equal(vm.runInContext('topologyType', ctx)(node), 'discrete');
 
     // Apply OTA pack
-    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true, publicKeyRawB64: testPubKeyB64 });
     assert.equal(vm.runInContext('topologyType', ctx)(node), 'clock');
     assert.equal(vm.runInContext('topologyType', ctx)(cage), 'io');
     const roles = vm.runInContext('topologyRoles', ctx)([hub, node, cage], []);
@@ -349,7 +396,7 @@ function createBaseContext(storageInit) {
     assert.equal(getProfiles().some(([v]) => v === 'pcie5'), false);
     assert.equal(getLowSpeedRe().test('BOARD_OTA_SLOW_SIG'), false);
 
-    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true, publicKeyRawB64: testPubKeyB64 });
     const merged = getProfiles();
     assert.ok(merged.some(([v, l]) => v === 'pcie5' && l === 'PCIe 5.0 (32 Gbps)'));
     assert.ok(merged.some(([v, l]) => v === 'usb32gen2' && l === 'USB 3.2 Gen 2 (OTA Updated)'));
@@ -368,7 +415,7 @@ function createBaseContext(storageInit) {
     assert.equal(calc.PORT_PRESETS.some((p) => p.id === 'ota_usb4'), false);
     assert.equal(calc.ESD_CATALOG.some((p) => p.part === 'OTA-TVS-USB4-01'), false);
 
-    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true });
+    ctx.EpOtaCatalogs.applySnapshot(payload, { silent: true, publicKeyRawB64: testPubKeyB64 });
     assert.equal(calc.FILTER_PRESETS.some((p) => p.id === 'ota_notch_400hz'), true);
     assert.equal(calc.PORT_PRESETS.some((p) => p.id === 'ota_usb4'), true);
     assert.equal(calc.ESD_CATALOG.some((p) => p.part === 'OTA-TVS-USB4-01'), true);
@@ -431,7 +478,7 @@ function createBaseContext(storageInit) {
     assert.equal(getRules().tempWarnC, 72);
 
     // Apply OTA pack -> EpConfigBus triggers reactive update
-    ctx.EpOtaCatalogs.applySnapshot(payload);
+    ctx.EpOtaCatalogs.applySnapshot(payload, { publicKeyRawB64: testPubKeyB64 });
     // OTA updates non-user-overridden dropWarnPct (2.5) and seTargetZ0Ohm (48.0)
     assert.equal(getRules().dropWarnPct, 2.5);
     assert.equal(getRules().seTargetZ0Ohm, 48.0);
@@ -584,6 +631,7 @@ function createBaseContext(storageInit) {
       lagProbe: async () => 4,
       fetcher,
       nudgeFetcher,
+      publicKeyRawB64: testPubKeyB64,
     });
     assert.equal(cleanRes.ok, true);
     assert.equal(cleanRes.deferred, false);
@@ -604,6 +652,7 @@ function createBaseContext(storageInit) {
       lagProbe: async () => 3,
       fetcher,
       nudgeFetcher,
+      publicKeyRawB64: testPubKeyB64,
     });
     assert.equal(secondRes.ok, true);
     assert.equal(secondRes.nudged, false);
@@ -632,7 +681,11 @@ def test_ota_extension_runtime_behavior_with_node() -> None:
     if not node:
         pytest.skip("node executable not available on PATH")
 
-    payload = _sample_frontend_payload()
+    seed, pub = ed25519_generate_keypair()
+    _, wrong_pub = ed25519_generate_keypair()
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    wrong_pub_b64 = base64.b64encode(wrong_pub).decode("ascii")
+    payload = sign_ota_manifest(_sample_frontend_payload(), seed)
     paths = {
         "otaClient": str(OTA_CLIENT_JS),
         "configHotReload": str(CONFIG_HOT_RELOAD_JS),
@@ -645,7 +698,15 @@ def test_ota_extension_runtime_behavior_with_node() -> None:
     }
 
     proc = subprocess.run(
-        [node, "-e", _NODE_HARNESS, json.dumps(paths), json.dumps(payload)],
+        [
+            node,
+            "-e",
+            _NODE_HARNESS,
+            json.dumps(paths),
+            json.dumps(payload),
+            pub_b64,
+            wrong_pub_b64,
+        ],
         capture_output=True,
         text=True,
         timeout=30,

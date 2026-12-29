@@ -49,6 +49,10 @@ _POSIX_ABS_PATH_RE = re.compile(
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE)
+_PRC_ID_RE = re.compile(
+    r"(?<![\dA-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])"
+)
+_PRC_MOBILE_RE = re.compile(r"(?<![\dA-Za-z.])(?:\+?86[\s-]?)?1[3-9]\d{9}(?![\dA-Za-z.])")
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(?:password|passwd|secret|api[_-]?key|authorization|cookie|credential|private[_-]?key)",
@@ -64,13 +68,15 @@ _ACTIVE_TIMING_COLLECTOR: contextvars.ContextVar[TimingCollector | None] = conte
 
 
 def redact_pii(text: str) -> str:
-    """Redact local filesystem paths, file URIs, emails, and bearer tokens."""
+    """Redact local filesystem paths, file URIs, emails, bearer tokens, and PRC IDs/mobiles."""
     redacted = _FILE_URI_RE.sub("<redacted_path>", text)
     redacted = _UNC_PATH_RE.sub("<redacted_path>", redacted)
     redacted = _WINDOWS_ABS_PATH_RE.sub("<redacted_path>", redacted)
     redacted = _POSIX_ABS_PATH_RE.sub("<redacted_path>", redacted)
     redacted = _EMAIL_RE.sub("<redacted_email>", redacted)
     redacted = _BEARER_RE.sub("Bearer <redacted>", redacted)
+    redacted = _PRC_ID_RE.sub("<redacted_id>", redacted)
+    redacted = _PRC_MOBILE_RE.sub("<redacted_phone>", redacted)
     return redacted
 
 

@@ -14,6 +14,7 @@ import contextlib
 import json
 import re
 import urllib.parse
+from pathlib import Path
 from typing import Any
 
 import mcp.types as types
@@ -21,6 +22,7 @@ from mcp.shared.exceptions import MCPError
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.mcp.artifacts import (
+    MAX_SUMMARY_CACHED_NETS,
     ArtifactNotFoundError,
     ArtifactResourceStore,
     ArtifactSliceError,
@@ -70,8 +72,15 @@ def cache_board_geometry_resources(
     for tr in board.traces:
         if tr.net:
             all_nets.add(tr.net)
+    for poly in board.polygons:
+        if poly.net:
+            all_nets.add(poly.net)
+    for pour in board.pours:
+        if pour.net:
+            all_nets.add(pour.net)
 
     sorted_nets = sorted(all_nets)
+    valid_nets = frozenset(all_nets)
     summary: dict[str, Any] = {
         "board_ref": board_ref,
         "name": board.name,
@@ -89,14 +98,21 @@ def cache_board_geometry_resources(
             "pours": len(board.pours),
         },
         "copper_layers": copper_layers,
-        "net_names_sample": sorted_nets[:128],
+        "net_names_sample": sorted_nets[:MAX_SUMMARY_CACHED_NETS],
     }
 
-    nets_payload: dict[str, dict[str, Any]] = {}
-    for net_name in sorted_nets:
-        nets_payload[net_name] = _serialize_board_net(board_ref, board, net_name)
+    def _load_net(net_name: str) -> dict[str, Any] | None:
+        if net_name not in valid_nets:
+            return None
+        return _serialize_board_net(board_ref, board, net_name)
 
-    store.put_board_snapshot(board_ref, summary, nets=nets_payload, merge_nets=True)
+    store.put_board_snapshot(
+        board_ref,
+        summary,
+        nets=None,
+        merge_nets=False,
+        net_loader=_load_net,
+    )
     return summary
 
 
@@ -363,6 +379,8 @@ def _build_peers_online_payload(runtime: McpRuntimeContext) -> dict[str, Any]:
 
 def _try_populate_from_bridge_board_cache(runtime: McpRuntimeContext, board_ref: str) -> bool:
     """Fallback lookup from `BridgeServer` board cache when `board_ref` is a `board_token`."""
+    if board_ref.startswith("c_"):
+        return False
     bridge = runtime.bridge_server
     if bridge is None:
         return False
@@ -380,6 +398,41 @@ def _try_populate_from_bridge_board_cache(runtime: McpRuntimeContext, board_ref:
         cache_board_geometry_resources(runtime.artifacts, board_ref, board)
         return True
     return False
+
+
+def _try_populate_from_handle_store(runtime: McpRuntimeContext, board_ref: str) -> bool:
+    """Fallback lookup from vault-scoped `runtime.handles` for handle-backed boards."""
+    handles = getattr(runtime, "handles", None)
+    if handles is None:
+        return False
+    try:
+        record = handles.resolve(board_ref, expected_prefix="c")
+    except Exception:
+        return False
+    payload = getattr(record, "payload", None)
+    if not isinstance(payload, dict):
+        return False
+    board_path = payload.get("board_path")
+    if not isinstance(board_path, str) or not board_path.strip():
+        return False
+    pcb_index = payload.get("pcb_index")
+    try:
+        from eprjphys.services.board_service import load_board_for_scope
+
+        board = load_board_for_scope(Path(board_path), pcb_index=pcb_index)
+    except Exception:
+        return False
+    if isinstance(board, BoardGeometry):
+        cache_board_geometry_resources(runtime.artifacts, board_ref, board)
+        return True
+    return False
+
+
+def _try_populate_board_snapshot(runtime: McpRuntimeContext, board_ref: str) -> bool:
+    """Populate a board snapshot from bridge cache or vault-scoped handle store."""
+    return _try_populate_from_bridge_board_cache(
+        runtime, board_ref
+    ) or _try_populate_from_handle_store(runtime, board_ref)
 
 
 def read_eprjphys_resource(
@@ -433,7 +486,7 @@ def read_eprjphys_resource(
         if len(segments) == 2 and segments[1] == "summary" and segments[0]:
             board_ref = urllib.parse.unquote(segments[0]).strip()
             summary = runtime.artifacts.get_board_summary(board_ref)
-            if summary is None and _try_populate_from_bridge_board_cache(runtime, board_ref):
+            if summary is None and _try_populate_board_snapshot(runtime, board_ref):
                 summary = runtime.artifacts.get_board_summary(board_ref)
             if summary is None:
                 raise MCPError(
@@ -449,7 +502,11 @@ def read_eprjphys_resource(
             board_ref = urllib.parse.unquote(segments[0]).strip()
             net_name = urllib.parse.unquote(segments[2]).strip()
             net_slice = runtime.artifacts.get_board_net(board_ref, net_name)
-            if net_slice is None and _try_populate_from_bridge_board_cache(runtime, board_ref):
+            if (
+                net_slice is None
+                and not runtime.artifacts.has_board_net_loader(board_ref)
+                and _try_populate_board_snapshot(runtime, board_ref)
+            ):
                 net_slice = runtime.artifacts.get_board_net(board_ref, net_name)
             if net_slice is None:
                 raise MCPError(

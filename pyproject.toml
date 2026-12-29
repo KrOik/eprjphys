@@ -8,7 +8,7 @@ version = "0.4.3"
 description = "Deterministic board-level electro-thermal, PDN, GND return-path, impedance, topology, and layout pre-check kernel for JLC EDA Pro (.eprj3 / .epro2)"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/GPL-3.0-only.txt"]
 authors = [{ name = "KrOik" }]
 requires-python = ">=3.11"
 keywords = ["eda", "pcb", "jlc-eda", "eprj3", "ir-drop", "thermal", "return-path", "pdn", "impedance", "topology", "esd", "drc"]
@@ -101,15 +101,30 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 "jlc-extension/iframe/src/js/integrity.js" = "eprjphys/report/integrity_assets/js/integrity.js"
 "server.json" = "eprjphys/server.json"
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "**/node_modules",
+    "docs/guide/.vitepress/cache",
+    "docs/guide/.vitepress/dist",
+    "jlc-extension/iframe/index.html",
+    "scene/Display.html",
+    "scene/dist",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = "-q"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
+    "unit: fast deterministic unit tests without subprocesses, live HTTP bridges, or private fixtures",
     "analytical: fast closed-form, conservation, and physical invariant tests without MCP, HTTP, CLI, or full-board fixtures",
     "numerical: solver numerical accuracy, convergence, cache, and synthetic mesh tests",
-    "integration: MCP, HTTP bridge, CLI subprocess, and full-board (.epro2/.eprj3/.kicad_pcb) fixture tests",
+    "integration: CLI, MCP, live HTTP bridge, subprocess, and full-board fixture tests",
+    "e2e: end-to-end transport, HTTP bridge, CLI, MCP, or full CI pipeline tests",
+    "benchmark: wall-clock timing and large-scale performance regression tests",
+    "private_corpus: optional tests requiring local private board exports",
+    "ui_contract: extension iframe and JS layout/style contract checks",
 ]
 
 [tool.ruff]

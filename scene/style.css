@@ -355,7 +355,14 @@ svg { display: block; flex: none; width: 1.32em; height: 1.32em; stroke: current
 .back svg { transform: rotate(180deg); }
 
 /* Five direct choices and two persistent paging controls */
-.controls { justify-content: center; }
+.controls { justify-content: center; flex-wrap: wrap; row-gap: .45em; }
+.controls .disclaimer {
+  flex: 1 0 100%;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
 .controls nav {
   position: relative;
   isolation: isolate;

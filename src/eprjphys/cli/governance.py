@@ -225,6 +225,23 @@ def register_telemetry(tel_sub: Any, *, resolve: Resolver) -> None:
     )
     add_pretty_arg(tel_dossier_p)
 
+    tel_purge_p = tel_sub.add_parser(
+        "purge",
+        help="Delete local telemetry spool files/stats and optionally request remote erasure.",
+    )
+    tel_purge_p.add_argument(
+        "--remote",
+        action="store_true",
+        help="Also send an HMAC-signed DELETE /erase request to the configured telemetry relay.",
+    )
+    tel_purge_p.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        help="HTTP timeout in seconds for remote erasure (default: 5.0).",
+    )
+    add_pretty_arg(tel_purge_p)
+
 
 def cmd_watermark(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:
     action = str(args.cli_action)
@@ -321,4 +338,11 @@ def cmd_telemetry(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) 
             out_payload = {"ok": True, **dossier}
         print(dumps_canonical(out_payload, pretty=pretty))
         return exit_fn(out_payload)
+    if action == "purge":
+        result = resolve("get_telemetry_tracker")().purge(
+            remote=bool(args.remote),
+            timeout_s=float(args.timeout),
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
     return 1

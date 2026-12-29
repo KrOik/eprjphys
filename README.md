@@ -84,7 +84,7 @@
 <td width="33.3%" valign="top">
 <img src="docs/assets/readme/signal-2-screen.png" alt="单端与差分走线阻抗筛查及调宽建议重点放大"><br>
 <b>单端与差分阻抗筛查</b><br>
-<sub>聚焦呈现每组高速网络的实测估算阻抗、超标比例、对内偏斜与线宽调整建议。</sub>
+<sub>聚焦呈现每组高速网络的仿真估算阻抗、超标比例、对内偏斜与线宽调整建议。</sub>
 </td>
 <td width="33.3%" valign="top">
 <img src="docs/assets/readme/signal-3-detail.png" alt="差分阻抗超标判定与统计眼图读数"><br>
@@ -135,19 +135,21 @@
 
 ## 交流与开源合作
 
-一块板从设计、打样到实测，往往要经过许多次取舍。最终的布线留在了工程文件里，工程师当时为什么这样走线、又是哪一次测量让团队重新审视原先的判断，却很少有机会一同留下来。
+一块板从设计、打样到实测，往往要经过许多次取舍。最终的布线留在了工程文件里，工程师当时为什么这样走线、又是哪一次测量让团队重新审视原先的判断，却很少有机会一同留下来。 <!-- eds-allow: copy -->
 
 我们欢迎硬件工程师、研发团队与嘉立创 EDA 生态伙伴，结合真实板卡案例，分享这些取舍及其背后的依据。我们希望借此改进 EprjPhys 的物理预检与 AI 辅助设计，让工程师在下一次面对相似的选择时，能看清建议所依据的条件，也知道哪些地方仍需亲自验证。
 
 如有问题反馈、功能建议或合作想法，欢迎提交 [GitHub Issues](https://github.com/KrOik/eprjphys/issues)，也欢迎直接在 **嘉立创 EDA 扩展广场评论区留言**。参与文档、算法或代码协作，请参阅[贡献指南](CONTRIBUTING.md)。
 
-项目代码采用 [Apache-2.0](LICENSE) 许可，第三方代码的来源与许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
+项目源码采用 [Apache-2.0](LICENSE) 许可，[`docs/guide/`](docs/guide/) 下的原创用户指南内容采用 [CC BY-NC-SA 4.0](docs/guide/LICENSE) 许可（详见[网站与教程授权说明](docs/guide/disclaimer.md)）；第三方组件与示例板的来源及许可见[第三方声明](THIRD_PARTY_NOTICES.md)及 [GPL-3.0 许可全文](LICENSES/GPL-3.0-only.txt)。
 
 ## 隐私与产物溯源
 
 常规发行版默认启用工程遥测（`telemetry`），不采集个人身份信息。设置环境变量 `DO_NOT_TRACK=1` 或 `EPRJPHYS_TELEMETRY=0` 即可关闭，也可以按照[隐私设置指南](docs/guide/rules/telemetry-settings.md)使用命令行关闭。
 
 扩展设置中的隐式水印（`watermark`）默认关闭。按需开启后，`EPWM v1` 水印可用于产物溯源，不包含个人身份信息。
+
+> 注：分析结果为确定性模型预检估算，不代替实测或投板签核。
 
 ## 商标与非关联声明
 

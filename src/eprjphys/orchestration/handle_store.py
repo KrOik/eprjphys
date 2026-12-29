@@ -20,6 +20,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.orchestration.session_scope import current_session_id
+
+_OwnerKey = tuple[str, str]
+
+
+def _current_owner() -> _OwnerKey:
+    return (vault_key_fingerprint(), current_session_id())
 
 DEFAULT_HANDLE_MAX_ENTRIES: int = 512
 DEFAULT_HANDLE_TTL_SECONDS: float = 1800.0
@@ -99,7 +106,7 @@ class HandleRecord:
 class _HandleEntry:
     handle: str
     prefix: str
-    canonical_key: tuple[str, str]
+    canonical_key: tuple[_OwnerKey, str]
     raw_key: Any
     payload: dict[str, Any]
     fingerprint: str | None
@@ -139,8 +146,8 @@ class HandleStore:
 
         self._lock = threading.RLock()
         self._by_handle: OrderedDict[str, _HandleEntry] = OrderedDict()
-        self._by_canonical: dict[tuple[str, str], str] = {}
-        self._expired_handles: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._by_canonical: dict[tuple[_OwnerKey, str], str] = {}
+        self._expired_handles: OrderedDict[str, tuple[_OwnerKey, str]] = OrderedDict()
 
     def register(
         self,
@@ -159,8 +166,8 @@ class HandleStore:
         """
         if not isinstance(prefix, str) or not _PREFIX_RE.match(prefix):
             raise ValueError(f"Handle prefix must match {_PREFIX_RE.pattern!r}, got {prefix!r}.")
-        # Share the capacity bound across vaults, never the deduplication identity.
-        canonical = (vault_key_fingerprint(), _canonicalize_key(prefix, key))
+        # Share the capacity bound across vaults/sessions, never the deduplication identity.
+        canonical = (_current_owner(), _canonicalize_key(prefix, key))
         payload_dict = copy.deepcopy(dict(payload)) if payload is not None else {}
         meta_dict = copy.deepcopy(dict(metadata)) if metadata is not None else {}
 
@@ -243,7 +250,7 @@ class HandleStore:
             now = float(self._clock())
             self._purge_expired_locked(now)
 
-            owner = vault_key_fingerprint()
+            owner = _current_owner()
             entry = self._by_handle.get(handle)
             if entry is None or entry.canonical_key[0] != owner:
                 expired = self._expired_handles.get(handle)
@@ -372,7 +379,7 @@ class HandleStore:
         """Invalidate an active handle and mark it as expired."""
         with self._lock:
             entry = self._by_handle.get(handle)
-            if entry is None or entry.canonical_key[0] != vault_key_fingerprint():
+            if entry is None or entry.canonical_key[0] != _current_owner():
                 return False
             del self._by_handle[handle]
             self._by_canonical.pop(entry.canonical_key, None)
@@ -381,33 +388,33 @@ class HandleStore:
 
     def clear(self) -> None:
         with self._lock:
-            owner = vault_key_fingerprint()
+            owner = _current_owner()
             for key, handle in list(self._by_canonical.items()):
                 if key[0] == owner:
                     del self._by_handle[handle]
                     del self._by_canonical[key]
-            for handle, (vault, _) in list(self._expired_handles.items()):
-                if vault == owner:
+            for handle, (entry_owner, _) in list(self._expired_handles.items()):
+                if entry_owner == owner:
                     del self._expired_handles[handle]
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
             self._purge_expired_locked(float(self._clock()))
-            owner = vault_key_fingerprint()
+            owner = _current_owner()
             return {
-                "entries": sum(vault == owner for vault, _ in self._by_canonical),
+                "entries": sum(entry_owner == owner for entry_owner, _ in self._by_canonical),
                 "max_entries": self._max_entries,
                 "ttl_seconds": self._ttl_seconds,
                 "expired_tracked": sum(
-                    vault == owner for vault, _ in self._expired_handles.values()
+                    entry_owner == owner for entry_owner, _ in self._expired_handles.values()
                 ),
             }
 
     def __len__(self) -> int:
         with self._lock:
             self._purge_expired_locked(float(self._clock()))
-            owner = vault_key_fingerprint()
-            return sum(vault == owner for vault, _ in self._by_canonical)
+            owner = _current_owner()
+            return sum(entry_owner == owner for entry_owner, _ in self._by_canonical)
 
     def _generate_handle_locked(self, prefix: str) -> str:
         while True:

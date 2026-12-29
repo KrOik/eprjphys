@@ -10,7 +10,10 @@ const remember = saved + '_remember_remote';
 beforeEach(() => {
   vi.resetModules();
   localStorage.clear();
-  document.body.innerHTML = '<input id="bridgeUrl"><span id="cfgTechSummary"></span>';
+  vi.stubGlobal('renderHeatmap', () => {});
+  document.body.innerHTML =
+    '<input id="bridgeUrl"><span id="cfgTechSummary"></span>' +
+    '<div id="banner"><div id="bannerBody"></div><div id="bannerActions"></div></div>';
 });
 afterEach(() => vi.useRealTimers());
 
@@ -43,23 +46,47 @@ test('a bundled wheel uses the local path and permits all supported interpreters
   expect(api.buildLoopbackFallbackOrigins(remote)).toEqual([]);
 });
 
-test('remote consent is session-only by default, remembered per origin and cleared on return', async () => {
+test('remote consent is session-only by default, remembered per origin, cleared on return, and blocks plaintext remote HTTP', async () => {
   const api = await import('panel:bridge');
   const modal = vi.fn().mockResolvedValueOnce({ accepted: true, checked: false })
     .mockResolvedValueOnce({ accepted: true, checked: true });
   vi.stubGlobal('openSettingsConfirmModal', modal);
+  const showBanner = vi.fn();
+  vi.stubGlobal('showBanner', showBanner);
   localStorage.setItem(saved, remote);
   api.initBridgeUrl();
   expect(api.getValidatedBridgeBase()).toBe(home);
   expect(localStorage.getItem(saved)).toBeNull();
   const insecure = 'http://192.168.1.50:49620';
-  expect(api.classifyEngineEndpoint(insecure).isRemotePlainHttp).toBe(true);
+  expect(api.isBlockedPlainHttpRemoteUrl(insecure)).toBe(true);
+  expect(api.parseEngineEndpointUrl(insecure)).toBeNull();
+  expect(api.classifyEngineEndpoint(insecure)).toBeNull();
   expect(api.classifyEngineEndpoint(remote)).toMatchObject({ isRemotePlainHttp: false, isHttps: true });
-  expect(await api.confirmAndApplyBridgeUrl(insecure)).toMatchObject({ accepted: true, persisted: false });
+  await expect(api.confirmAndApplyBridgeUrl(insecure)).rejects.toMatchObject({
+    code: 'REMOTE_PLAIN_HTTP_FORBIDDEN',
+  });
+  expect(modal).not.toHaveBeenCalled();
+  expect(api.getValidatedBridgeBase()).toBe(home);
+  expect(localStorage.getItem(saved)).toBeNull();
+  expect(localStorage.getItem(remember)).toBeNull();
+
+  // Previously persisted plaintext remote HTTP is rejected on startup and reset to loopback with notice
+  localStorage.setItem(saved, insecure);
+  localStorage.setItem(remember, insecure);
+  api.initBridgeUrl();
+  expect(api.getValidatedBridgeBase()).toBe(home);
+  expect(localStorage.getItem(saved)).toBeNull();
+  expect(localStorage.getItem(remember)).toBeNull();
+  expect(document.querySelector('#banner').className).toContain('warn');
+  expect(document.querySelector('#bannerBody').textContent).toContain('明文 HTTP');
+
+  // Remote HTTPS endpoint still supports session-only and remembered consent
+  const remoteSession = 'https://session.corp.example:49620';
+  expect(await api.confirmAndApplyBridgeUrl(remoteSession)).toMatchObject({ accepted: true, persisted: false });
   expect(modal).toHaveBeenCalledWith(expect.objectContaining({
     checkboxLabel: '保存并记住此外部地址', checkboxChecked: false,
   }));
-  expect(api.getValidatedBridgeBase()).toBe(insecure);
+  expect(api.getValidatedBridgeBase()).toBe(remoteSession);
   expect(document.querySelector('#cfgTechSummary').textContent).toContain('仅本次会话');
   expect(localStorage.getItem(remember)).toBeNull();
   api.initBridgeUrl();
@@ -175,17 +202,28 @@ test('thermal capability and basic connectivity have separate minima', async () 
   expect(engineVersionMismatch('0.4.0', '0.4.1')).toBe(true);
 });
 
-test('address parsing rejects malformed inputs and preserves remote hostnames', async () => {
+test('address parsing rejects malformed and plaintext remote HTTP inputs while preserving loopback and HTTPS', async () => {
   const api = await import('panel:bridge');
   for (const [input, expected, local] of [
     ['   ', home, true], ['127.0.0.1:49620', home, true], ['http://0.0.0.0:49620/', home, true],
     ['localhost:49620', 'http://localhost:49620', true], ['HTTPS://localhost:49620/', 'https://localhost:49620', true],
+    ['[::1]:49620', 'http://[::1]:49620', true],
     ['8765', 'http://127.0.0.1:8765', true], [':8765', 'http://127.0.0.1:8765', true],
-    ['192.168.1.50:49620', 'http://192.168.1.50:49620', false],
-    ['solver.corp.example:49620', 'http://solver.corp.example:49620', false],
+    ['https://192.168.1.50:49620', 'https://192.168.1.50:49620', false],
+    ['https://solver.corp.example:49620', 'https://solver.corp.example:49620', false],
   ]) {
     expect(api.parseEngineEndpointUrl(input)).toBe(expected);
     expect(api.isLoopbackEndpointUrl(input)).toBe(local);
+  }
+  for (const blockedPlainHttp of [
+    'http://192.168.1.50:49620',
+    '192.168.1.50:49620',
+    'http://solver.corp.example:49620',
+    'solver.corp.example:49620',
+  ]) {
+    expect(api.isBlockedPlainHttpRemoteUrl(blockedPlainHttp)).toBe(true);
+    expect(api.parseEngineEndpointUrl(blockedPlainHttp)).toBeNull();
+    expect(api.isLoopbackEndpointUrl(blockedPlainHttp)).toBe(false);
   }
   for (const bad of ['0', ':0', '70000', ':70000', 'http://localhost:0', 'http://localhost:70000',
     'http://127.0.0.1; echo hi', 'http://name:token@localhost', 'http://localhost/path',

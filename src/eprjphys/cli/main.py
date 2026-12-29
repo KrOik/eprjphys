@@ -682,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if (args.domain, args.cli_action) not in {
             ("telemetry", "flush"),
+            ("telemetry", "purge"),
             ("daemon", "status"),
             ("daemon", "stop"),
             ("daemon", "drain"),

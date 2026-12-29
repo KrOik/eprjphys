@@ -391,6 +391,7 @@ def test_solver_tracks_only_anonymous_buckets_and_honors_opt_out(monkeypatch, op
     if opt_out:
         monkeypatch.setenv(opt_out, "1" if opt_out == "DO_NOT_TRACK" else "0")
     reset_default_tracker()
+    get_telemetry_tracker().set_privacy(enabled=True)
     board = _coupon(branch=True)
     board.name = "SecretCustomerBoard"
     _solve(board, optional=["H5"])

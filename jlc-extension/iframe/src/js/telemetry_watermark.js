@@ -14,6 +14,7 @@
     const DEFAULT_TILE_SIZE = 128;
     const DATA_URI_PNG_PREFIX = 'data:image/png;base64,';
     const WM_ENABLED_STORAGE_KEY = 'eprjphys.watermark.enabled';
+    const WM_CLIPBOARD_STORAGE_KEY = 'eprjphys.watermark.clipboard_enabled';
     const WM_FIELDS_STORAGE_KEY = 'eprjphys.watermark.fields';
     // Unicode Variation Selectors Supplement (U+E0100..U+E010F) in UTF-16 surrogate form
     const ZW_FRAMED_RE = /\u2060(?:\uDB40[\uDD00-\uDD0F]){32}\u2060/g;
@@ -21,6 +22,7 @@
     const NUMERIC_CELL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
     let watermarkEnabled = false; // Default OFF
+    let clipboardWatermarkEnabled = false; // Default OFF (explicit opt-in required)
     let encodeFields = {
       build: '',
       channel: '',
@@ -77,12 +79,15 @@
         if (typeof window === 'undefined' || !window.localStorage) return;
         const rawEn = window.localStorage.getItem(WM_ENABLED_STORAGE_KEY);
         watermarkEnabled = rawEn === '1' || rawEn === 'true';
+        const rawClip = window.localStorage.getItem(WM_CLIPBOARD_STORAGE_KEY);
+        clipboardWatermarkEnabled = rawClip === '1' || rawClip === 'true';
         const rawFields = window.localStorage.getItem(WM_FIELDS_STORAGE_KEY);
         if (rawFields) {
           encodeFields = normalizeEncodeFields(JSON.parse(rawFields));
         }
       } catch (_e) {
         watermarkEnabled = false;
+        clipboardWatermarkEnabled = false;
       }
     }
 
@@ -90,6 +95,7 @@
       try {
         if (typeof window === 'undefined' || !window.localStorage) return;
         window.localStorage.setItem(WM_ENABLED_STORAGE_KEY, watermarkEnabled ? '1' : '0');
+        window.localStorage.setItem(WM_CLIPBOARD_STORAGE_KEY, clipboardWatermarkEnabled ? '1' : '0');
         window.localStorage.setItem(WM_FIELDS_STORAGE_KEY, JSON.stringify(encodeFields));
       } catch (_e) {
         // Ignore storage errors
@@ -138,8 +144,8 @@
       });
     }
 
-    function getActiveZeroWidthToken() {
-      if (!watermarkEnabled) return '';
+    function getActiveZeroWidthToken(allowClipboardOnly) {
+      if (!watermarkEnabled && !(allowClipboardOnly && clipboardWatermarkEnabled)) return '';
       if (!hasCustomEncodeFields() && currentSpec && currentSpec.zero_width_token) {
         return currentSpec.zero_width_token;
       }
@@ -189,6 +195,22 @@
       return Boolean(watermarkEnabled);
     }
 
+    function isClipboardWatermarkEnabled() {
+      return Boolean(clipboardWatermarkEnabled);
+    }
+
+    function setClipboardWatermarkEnabled(next) {
+      clipboardWatermarkEnabled = Boolean(next);
+      persistWatermarkPrefs();
+      if (clipboardWatermarkEnabled) {
+        bindCopyHook();
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+        Bus.emit('watermark:config', getSettingsState());
+      }
+      return getSettingsState();
+    }
+
     function setEnabled(next) {
       watermarkEnabled = Boolean(next);
       persistWatermarkPrefs();
@@ -226,6 +248,7 @@
     function getSettingsState() {
       return {
         enabled: isEnabled(),
+        clipboardWatermarkEnabled: isClipboardWatermarkEnabled(),
         lockMode: getSettingsLockMode(),
         fields: getEncodeFields(),
       };
@@ -630,8 +653,9 @@
 
     function weaveText(text, opts) {
       const raw = String(text == null ? '' : text);
-      if (!watermarkEnabled) return raw;
-      const token = getActiveZeroWidthToken();
+      const allowClipboard = Boolean(opts && opts.clipboard && clipboardWatermarkEnabled);
+      if (!watermarkEnabled && !allowClipboard) return raw;
+      const token = getActiveZeroWidthToken(allowClipboard);
       if (!token) return raw;
       const base = stripTextWatermark(raw);
       if (!base) return token;
@@ -831,10 +855,10 @@
     }
 
     function bindCopyHook() {
-      if (copyHookBound || typeof document === 'undefined') return;
+      if (!clipboardWatermarkEnabled || copyHookBound || typeof document === 'undefined') return;
       copyHookBound = true;
       document.addEventListener('copy', (ev) => {
-        if (internalCopyDepth > 0 || !watermarkEnabled) return;
+        if (internalCopyDepth > 0 || !clipboardWatermarkEnabled) return;
         try {
           const activeEl = document.activeElement;
           let selected = '';
@@ -861,7 +885,7 @@
           if (!selected) return;
 
           if (ev.clipboardData && typeof ev.clipboardData.setData === 'function') {
-            const woven = weaveText(selected, { maxAnchors: 4 });
+            const woven = weaveText(selected, { maxAnchors: 4, clipboard: true });
             if (woven !== selected) {
               ev.clipboardData.setData('text/plain', woven);
               ev.preventDefault();
@@ -888,7 +912,9 @@
 
     function init() {
       loadWatermarkPrefs();
-      bindCopyHook();
+      if (clipboardWatermarkEnabled) {
+        bindCopyHook();
+      }
       if (watermarkEnabled) {
         mountOverlay();
       } else {
@@ -903,6 +929,8 @@
       hasSpec,
       isEnabled,
       setEnabled,
+      isClipboardWatermarkEnabled,
+      setClipboardWatermarkEnabled,
       getEncodeFields,
       setEncodeFields,
       getSettingsLockMode,
@@ -942,11 +970,13 @@
     const MAC_RE = /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g;
     const TOKEN_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:sk|pk|phc|phx|ghp|glpat)[_-][A-Za-z0-9_-]{12,})\b/gi;
     const EDA_FILE_RE = /\b[A-Za-z0-9_.-]+\.(?:eprj3?|epro2|epcb2?|esch|kicad_pcb|kicad_sch|odb|aedb|aedt|siw)\b/gi;
+    const PRC_ID_RE = /(?<![\dA-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])/g;
+    const PRC_MOBILE_RE = /(?<![\dA-Za-z.])(?:\+?86[\s-]?)?1[3-9]\d{9}(?![\dA-Za-z.])/g;
     const MAX_RUNTIME_ERRORS_PER_SESSION = 10;
     let runtimeErrorsEmitted = 0;
 
     let queue = [];
-    let enabledPref = true;
+    let enabledPref = false;
     let pendingLocalSync = false;
     let serverPrivacy = null;
     let serverSynced = false;
@@ -1076,11 +1106,11 @@
       try {
         if (typeof window === 'undefined' || !window.localStorage) return;
         const rawEnabled = window.localStorage.getItem(ENABLED_STORAGE_KEY);
-        if (rawEnabled === '0' || rawEnabled === 'false') {
-          enabledPref = false;
-        } else {
-          // Telemetry is enabled by default unless explicitly opted out locally or via server env/CLI.
+        if (rawEnabled === '1' || rawEnabled === 'true') {
           enabledPref = true;
+        } else {
+          // Telemetry is opt-in (disabled by default) unless explicitly enabled locally or via server config.
+          enabledPref = false;
         }
         pendingLocalSync = window.localStorage.getItem(PENDING_SYNC_KEY) === '1';
         const rawQueue = window.localStorage.getItem(QUEUE_STORAGE_KEY);
@@ -1239,6 +1269,8 @@
         .replace(TOKEN_RE, '<redacted_token>')
         .replace(MAC_RE, '<redacted_mac>')
         .replace(IPV4_RE, '<redacted_ip>')
+        .replace(PRC_ID_RE, '<redacted_id>')
+        .replace(PRC_MOBILE_RE, '<redacted_phone>')
         .replace(EDA_FILE_RE, '<redacted_file>')
         .slice(0, 64);
     }
@@ -1813,6 +1845,7 @@
       bucketLatencyMs,
       flush,
       bucketChars,
+      sanitizeStringValue,
     };
   })();
 

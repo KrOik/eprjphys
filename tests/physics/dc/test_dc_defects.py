@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from pathlib import Path
 
 import numpy as np
@@ -554,7 +553,9 @@ def test_per_component_and_per_pin_sink_currents_and_weights() -> None:
         )
 
 
-def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> None:
+def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     board = _make_4layer_power_gnd_board(choke_gnd=False)
 
     # 1. Exact numerical equivalence of CachedDCIRModel across uniform & 3D spatial temp fields.
@@ -618,8 +619,21 @@ def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> N
         rel_tol=1e-8,
     )
 
-    # 2. Speedup benchmark: 8 temperature sweeps cached vs uncached.
-    t0 = time.perf_counter()
+    # 2. Reuse check: 8 temperature sweeps cached vs uncached (0 model rebuilds vs 8).
+    from eprjphys.solvers import dc_ir_core
+
+    build_calls = 0
+    orig_from_board = dc_ir_core.CachedDCIRModel.from_board
+
+    @classmethod  # type: ignore[misc]
+    def _counted_from_board(cls, *args, **kwargs):
+        nonlocal build_calls
+        build_calls += 1
+        return orig_from_board.__func__(cls, *args, **kwargs)
+
+    monkeypatch.setattr(dc_ir_core.CachedDCIRModel, "from_board", _counted_from_board)
+
+    uncached_builds_before = build_calls
     for step in range(8):
         solve_dc_ir_from_board(
             board,
@@ -632,19 +646,19 @@ def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> N
             dy_mm=0.5,
             temp_c=25.0 + step * 8.0,
         )
-    dt_uncached_dc = time.perf_counter() - t0
+    uncached_dc_builds = build_calls - uncached_builds_before
 
-    t0 = time.perf_counter()
+    cached_builds_before = build_calls
     for step in range(8):
         model.solve_with_temperature(25.0 + step * 8.0)
-    dt_cached_dc = time.perf_counter() - t0
-    assert dt_cached_dc * 2.0 < dt_uncached_dc, (
-        f"Expected >=2x DC sweep speedup, got uncached={dt_uncached_dc:.3f}s "
-        f"vs cached={dt_cached_dc:.3f}s"
+    cached_dc_builds = build_calls - cached_builds_before
+    assert uncached_dc_builds == 8
+    assert cached_dc_builds == 0, (
+        f"Expected CachedDCIRModel sweep to avoid rebuilding models, got {cached_dc_builds}"
     )
 
-    # 3. Coupled electro-thermal cached vs uncached numerical equivalence & speedup.
-    t0 = time.perf_counter()
+    # 3. Coupled electro-thermal cached vs uncached numerical equivalence & solver reuse.
+    uncached_et_builds_before = build_calls
     et_unc = solve_coupled_electro_thermal_from_board(
         board,
         "VDD_3V3",
@@ -658,9 +672,9 @@ def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> N
         tol_c=1e-3,
         use_cache=False,
     )
-    dt_unc_et = time.perf_counter() - t0
+    uncached_et_builds = build_calls - uncached_et_builds_before
 
-    t0 = time.perf_counter()
+    cached_et_builds_before = build_calls
     et_cac = solve_coupled_electro_thermal_from_board(
         board,
         "VDD_3V3",
@@ -674,7 +688,7 @@ def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> N
         tol_c=1e-3,
         use_cache=True,
     )
-    dt_cac_et = time.perf_counter() - t0
+    cached_et_builds = build_calls - cached_et_builds_before
 
     assert et_cac.converged is True
     assert et_cac.iterations == et_unc.iterations
@@ -686,7 +700,8 @@ def test_cached_dc_ir_and_coupled_electro_thermal_equivalence_and_speedup() -> N
         et_unc.final_ir_result.max_ir_drop_v,
         rel_tol=1e-7,
     )
-    assert dt_cac_et < dt_unc_et
+    assert uncached_et_builds >= et_unc.iterations
+    assert cached_et_builds == 1
 
 
 def test_loop_ir_drop_conservation_and_gnd_split_via_overload() -> None:

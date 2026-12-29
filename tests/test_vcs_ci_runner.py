@@ -182,6 +182,7 @@ def _make_synthetic_board() -> BoardGeometry:
 # ---------------------------------------------------------------------------
 # 1. Manifest & CI Template Tests
 # ---------------------------------------------------------------------------
+@pytest.mark.unit
 def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
     dm = default_manifest(board_path="boards/main.epro2", project_name="demo-pcb")
     assert dm.schema_version == MANIFEST_SCHEMA_VERSION
@@ -206,6 +207,7 @@ def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
     assert validate_manifest(loaded) == []
 
 
+@pytest.mark.unit
 def test_validate_manifest_reports_invalid_fields() -> None:
     bad = default_manifest()
     bad.schema_version = "eprjphys/manifest/v99"
@@ -236,6 +238,7 @@ def test_validate_manifest_reports_invalid_fields() -> None:
     assert "expires_on" in joined
 
 
+@pytest.mark.unit
 def test_generate_ci_workflow_templates_valid_yaml() -> None:
     all_templates = generate_ci_workflow_templates(
         "all", manifest_path="eprjphys.yaml", target="physics-full"
@@ -301,6 +304,7 @@ def test_generate_ci_workflow_templates_valid_yaml() -> None:
 # ---------------------------------------------------------------------------
 # 2. Constraint-as-Code Tests
 # ---------------------------------------------------------------------------
+@pytest.mark.unit
 def test_evaluate_constraints_detects_all_violation_classes() -> None:
     board = _make_synthetic_board()
     cfg = ConstraintsConfig(
@@ -354,6 +358,7 @@ def test_evaluate_constraints_detects_all_violation_classes() -> None:
             assert key in v
 
 
+@pytest.mark.unit
 def test_evaluate_constraints_clean_board_passes() -> None:
     board = BoardGeometry(
         name="clean_board",
@@ -415,6 +420,7 @@ def test_evaluate_constraints_clean_board_passes() -> None:
 # ---------------------------------------------------------------------------
 # 3. CI Runner + DevOps Emitters Tests on Real Public Fixtures
 # ---------------------------------------------------------------------------
+@pytest.mark.e2e
 def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None:
     before_sha = hashlib.sha256(MINI_2LAYER.read_bytes()).hexdigest()
     out_dir = tmp_path / "ci_artifacts"
@@ -472,7 +478,7 @@ def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None
     # Validate Sticky PR Comment Markdown
     pr_md = emit_pr_comment_markdown(result)
     assert pr_md.startswith(PR_COMMENT_MARKER)
-    assert "EprjPhys Hardware CI Signoff" in pr_md
+    assert "EprjPhys Hardware CI Pre-check" in pr_md
     assert "S6:netcheck" in pr_md
     assert "ci-report.sarif.json" in pr_md
 
@@ -524,6 +530,7 @@ def _make_kicad_pcb_text(trace_width_mm: float = 2.0, *, remove_u2: bool = False
 """
 
 
+@pytest.mark.e2e
 def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None:
     # 1) The four-layer project has open rails and pad shorts. Verify the hash and both gates.
     manifest_dir = default_manifest(board_path="mini_4layer.eprj3", project_name="mini4")
@@ -597,6 +604,7 @@ def test_tapeout_on_mini_4layer_dir_and_real_kicad_gates(tmp_path: Path) -> None
     assert "GATE_MAX_IR_DROP_MV" in pr_md
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_semantic_diff_critical_ecn_gate(tmp_path: Path) -> None:
     base_pcb = tmp_path / "base.kicad_pcb"
     head_pcb = tmp_path / "head.kicad_pcb"
@@ -620,6 +628,7 @@ def test_ci_pipeline_semantic_diff_critical_ecn_gate(tmp_path: Path) -> None:
     assert "Semantic ECN Risk Summary" in pr_md
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_tapeout_signoff_skips_native_drc_gracefully(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -643,6 +652,7 @@ def test_ci_pipeline_tapeout_signoff_skips_native_drc_gracefully(
     assert "unavailable" in stages["native_drc"]["note"].lower()
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_regression_gates_and_waivers(
     connected_mini: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -730,6 +740,7 @@ def test_ci_pipeline_regression_gates_and_waivers(
     assert any(f["rule_id"] == "WAIVER_EXPIRED" for f in res_expired["findings"])
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_config_errors_and_source_mutation_return_exit_2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -767,6 +778,7 @@ def test_ci_pipeline_config_errors_and_source_mutation_return_exit_2(
     assert any(f["rule_id"] == "INTEGRITY_SOURCE_MUTATED" for f in res_mut["findings"])
 
 
+@pytest.mark.unit
 def test_ci_pipeline_bom_netlist_duplicate_refdes_and_required_fields(
     tmp_path: Path,
 ) -> None:
@@ -810,6 +822,7 @@ def test_ci_pipeline_bom_netlist_duplicate_refdes_and_required_fields(
     assert dup_results[0]["properties"]["x_mm"] is not None
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
     connected_mini: Path,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -893,6 +906,7 @@ def test_ci_pipeline_lazy_vcs_store_semantic_and_visual_diff_hooks(
     assert recorded_ledger[0]["commit_id"] == "abc1234"
 
 
+@pytest.mark.e2e
 def test_ci_pipeline_host_drc_labels_and_epro2_fast_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -971,6 +985,7 @@ def test_ci_pipeline_host_drc_labels_and_epro2_fast_skip(
     assert ".epro2" in stages_skip["native_drc"]["note"]
 
 
+@pytest.mark.unit
 def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
     from types import SimpleNamespace
 
@@ -997,6 +1012,7 @@ def test_quick_check_reports_pin_mismatch_without_erc(monkeypatch):
     assert (mismatch["refdes"], mismatch["net"]) == ("U1", "VDD")
 
 
+@pytest.mark.unit
 def test_manifest_workflow_template_injection_and_nan_validation() -> None:
     import math
 
@@ -1030,6 +1046,7 @@ def test_manifest_workflow_template_injection_and_nan_validation() -> None:
     assert any("edge_clearance_mm" in e for e in errs)
 
 
+@pytest.mark.unit
 def test_ci_runner_records_signoff_level_and_required_skipped_in_checks_and_ledger(
     tmp_path: Path,
 ) -> None:
@@ -1065,6 +1082,7 @@ def test_ci_runner_records_signoff_level_and_required_skipped_in_checks_and_ledg
     assert ledger[0]["stages_executed"] == 0
 
 
+@pytest.mark.unit
 def test_ci_native_drc_3d_collision_reads_dict_out_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

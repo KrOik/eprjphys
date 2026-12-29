@@ -1,4 +1,4 @@
-"""Shared synthetic board, HTTP bridge, and solver fixture helpers for physics tests."""
+"""Shared board builders, HTTP bridge harnesses, gate assertions, and solver fixtures."""
 
 from __future__ import annotations
 
@@ -18,14 +18,20 @@ from helpers.board_builders import (
     board_case,
     coupon,
     four_layer_stackup,
+    make_board,
     make_board_with_ic_footprints,
+    make_component_body,
+    make_topology_part,
+    make_topology_pins,
     pair,
     rect,
     rectangle,
+    rotated_rect,
     scene,
     strip,
     two_layer_stackup,
 )
+from helpers.bridge_harness import running_bridge as harness_running_bridge
 from helpers.bridge_http import (
     _http,
     _http_json,
@@ -38,6 +44,13 @@ from helpers.bridge_http import (
     running_bridge,
     serve_bridge,
 )
+from helpers.gate_assertions import (
+    DEFAULT_FORBIDDEN_SOLVER_IMPORTS,
+    assert_no_forbidden_imports,
+    finding_code_set,
+    finding_codes,
+    findings_for_code,
+)
 from helpers.solver_fixtures import (
     clear_thermal_cache,
     dc_model,
@@ -47,6 +60,7 @@ from helpers.solver_fixtures import (
 
 __all__ = [
     "BOTTOM",
+    "DEFAULT_FORBIDDEN_SOLVER_IMPORTS",
     "DEMO_BOARD",
     "FIXTURES_DIR",
     "KICAD_2LAYER",
@@ -63,19 +77,29 @@ __all__ = [
     "_rect",
     "_running_bridge",
     "_serve",
+    "assert_no_forbidden_imports",
     "board_case",
     "clear_thermal_cache",
     "coupon",
     "dc_model",
+    "finding_code_set",
+    "finding_codes",
+    "findings_for_code",
     "four_layer_stackup",
+    "harness_running_bridge",
     "http_json",
     "http_request",
     "isolate",
+    "make_board",
     "make_board_with_ic_footprints",
+    "make_component_body",
+    "make_topology_part",
+    "make_topology_pins",
     "pair",
     "post_json",
     "rect",
     "rectangle",
+    "rotated_rect",
     "running_bridge",
     "scan_config",
     "scene",

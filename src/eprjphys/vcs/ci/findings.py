@@ -141,7 +141,7 @@ def _plain_language_fields(
 ) -> dict[str, Any]:
     """Chinese headline / why / fix for sign-off findings (English ``message`` stays for CI)."""
     rule = get_rule(rule_id)
-    name = rule.name if rule is not None else "签核检查项"
+    name = rule.name if rule is not None else "预检检查项"
     if unit_override is not None:
         unit = unit_override
     elif rule_id in _RULE_UNIT_OVERRIDES:
@@ -164,22 +164,30 @@ def _plain_language_fields(
         m_val = float(measured)
         l_val = float(limit)
         unit_sfx = f" {unit}" if unit and unit != "%" else unit
+        is_geometry_rule = str(rule_id or "").upper().startswith(
+            ("CONSTRAINT_", "PADCHECK_", "DFM_", "LAY_")
+        )
+        value_label = "提取值" if is_geometry_rule else "仿真值"
         if limit_op == "min":
             if unit == "个":
-                measured_text = f"实测 {int(round(m_val))} 个，要求 ≥ {int(round(l_val))} 个"
+                measured_text = (
+                    f"{value_label} {int(round(m_val))} 个，要求 ≥ {int(round(l_val))} 个"
+                )
             else:
-                measured_text = f"实测 {m_val:g}{unit_sfx}，要求 ≥ {l_val:g}{unit_sfx}"
+                measured_text = f"{value_label} {m_val:g}{unit_sfx}，要求 ≥ {l_val:g}{unit_sfx}"
         elif limit_op == "max":
-            measured_text = f"实测 {m_val:g}{unit_sfx}，上限 ≤ {l_val:g}{unit_sfx}"
+            measured_text = f"{value_label} {m_val:g}{unit_sfx}，上限 ≤ {l_val:g}{unit_sfx}"
         elif limit_op == "zero":
             if m_val <= 0.0:
                 measured_text = "边界擦边接触（重叠面积 < 0.01 mm²，要求 0 mm² 无重叠）"
             elif m_val < 0.01:
-                measured_text = f"重叠面积 < 0.01 mm²（实测 {m_val:.4f} mm²，要求 0 mm² 无重叠）"
+                measured_text = (
+                    f"重叠面积 < 0.01 mm²（{value_label} {m_val:.4f} mm²，要求 0 mm² 无重叠）"
+                )
             else:
                 measured_text = f"重叠面积 {m_val:.2f} mm²，要求 0 mm²（禁止重叠）"
         else:
-            measured_text = f"实测 {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
+            measured_text = f"{value_label} {measured:g}{unit_sfx}，允许 {limit:g}{unit_sfx}"
 
     blocks = str(severity).lower() in {"error", "critical"}
     sev_zh = _SEVERITY_ZH.get(str(severity).lower(), "严重" if blocks else "警告")

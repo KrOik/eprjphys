@@ -285,7 +285,10 @@ export default {
       );
     }
 
-    if (request.method !== "POST" || pathname !== `${basePath}/ingest`) {
+    const isIngest = request.method === "POST" && pathname === `${basePath}/ingest`;
+    const isErase = request.method === "DELETE" && pathname === `${basePath}/erase`;
+
+    if (!isIngest && !isErase) {
       return jsonResponse({ ok: false, error: "not_found" }, 404);
     }
 
@@ -375,6 +378,43 @@ export default {
       parsed = JSON.parse(payloadText);
     } catch (_err) {
       return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+    }
+
+    if (isErase) {
+      if (!isPlainObject(parsed)) {
+        return jsonResponse({ ok: false, error: "invalid_payload_shape" }, 400);
+      }
+      const distinctId =
+        typeof parsed.distinct_id === "string" ? parsed.distinct_id.trim().slice(0, 64) : "";
+      const eraseInstallFp =
+        typeof parsed.install_fp === "string" ? parsed.install_fp.trim().slice(0, 32) : "";
+      if (verifiedInstallFp && (!eraseInstallFp || verifiedInstallFp !== eraseInstallFp)) {
+        return jsonResponse({ ok: false, error: "token_install_mismatch" }, 401);
+      }
+      if (!distinctId && !eraseInstallFp) {
+        return jsonResponse({ ok: false, error: "missing_erasure_identifier" }, 400);
+      }
+      try {
+        let stmt;
+        if (distinctId && eraseInstallFp) {
+          stmt = env.TELEMETRY_DB.prepare(
+            "DELETE FROM telemetry_batches WHERE distinct_id = ? OR install_fp = ?",
+          ).bind(distinctId, eraseInstallFp);
+        } else if (distinctId) {
+          stmt = env.TELEMETRY_DB.prepare(
+            "DELETE FROM telemetry_batches WHERE distinct_id = ?",
+          ).bind(distinctId);
+        } else {
+          stmt = env.TELEMETRY_DB.prepare(
+            "DELETE FROM telemetry_batches WHERE install_fp = ?",
+          ).bind(eraseInstallFp);
+        }
+        const res = await stmt.run();
+        const deleted = Number(res?.meta?.changes ?? res?.changes ?? 0);
+        return jsonResponse({ ok: true, deleted: Number.isFinite(deleted) ? deleted : 0 }, 200);
+      } catch (_err) {
+        return jsonResponse({ ok: false, error: "storage_error" }, 500);
+      }
     }
 
     const schemaErr = validatePayloadSchema(parsed);

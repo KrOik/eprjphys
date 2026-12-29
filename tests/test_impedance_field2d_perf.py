@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import replace
 
 import pytest
@@ -15,6 +14,7 @@ from eprjphys.core.ir import (
     StackupLayer,
     TraceSegment,
 )
+from eprjphys.solvers import xs_field_2d
 from eprjphys.solvers.impedance import (
     DEFAULT_ETCH_FACTOR,
     DEFAULT_SOLDERMASK_C1_MM,
@@ -209,8 +209,13 @@ def test_indexed_cross_section_and_scan_equivalence() -> None:
     )
 
 
-def test_field2d_scan_performance_multi_polygon_poured_board() -> None:
-    """Test 2: Complex multi-hole poured board with 180 high-speed segments scans in <2.0 s."""
+def test_field2d_scan_performance_multi_polygon_poured_board(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test 2: Complex multi-hole poured board with 180 segments reuses ReferenceCopperIndex and deduplicates 2D solves.
+
+    Wall-clock latency for this workload is measured in scripts/benchmark_impedance_field2d.py.
+    """
     stackup = [
         StackupLayer("TopLayer", 1, "copper", 35e-6),
         StackupLayer("PP1", 2, "dielectric", 0.20e-3, "FR4", permittivity=4.2),
@@ -311,15 +316,46 @@ def test_field2d_scan_performance_multi_polygon_poured_board() -> None:
         traces=traces,
     )
 
-    t0 = time.perf_counter()
+    index_builds = 0
+    index_queries = 0
+    solve_calls = 0
+
+    orig_init = ReferenceCopperIndex.__init__
+    orig_query = ReferenceCopperIndex.query_intersecting
+    orig_solve = xs_field_2d.solve_cross_section
+
+    def _counted_init(self, *args, **kwargs):
+        nonlocal index_builds
+        index_builds += 1
+        return orig_init(self, *args, **kwargs)
+
+    def _counted_query(self, *args, **kwargs):
+        nonlocal index_queries
+        index_queries += 1
+        return orig_query(self, *args, **kwargs)
+
+    def _counted_solve(*args, **kwargs):
+        nonlocal solve_calls
+        solve_calls += 1
+        return orig_solve(*args, **kwargs)
+
+    monkeypatch.setattr(ReferenceCopperIndex, "__init__", _counted_init)
+    monkeypatch.setattr(ReferenceCopperIndex, "query_intersecting", _counted_query)
+    monkeypatch.setattr(xs_field_2d, "solve_cross_section", _counted_solve)
+
     report = scan_board_impedance(
         board,
         solver="field_2d",
         auto_detect_stackup=False,
     )
-    elapsed_s = time.perf_counter() - t0
 
-    assert elapsed_s < 2.0, f"Expected field_2d impedance scan < 2.0 s, took {elapsed_s:.3f} s"
+    assert index_builds == 1, f"Expected ReferenceCopperIndex built once, got {index_builds}"
+    assert index_queries > 0, "Expected scan_board_impedance to query ReferenceCopperIndex"
+    # 180 trace segments share identical quantized cross-sections across repeated segments;
+    # solve_cross_section must be deduplicated well below the 180-segment count.
+    assert 0 < solve_calls <= 24, (
+        f"Expected deduplicated solve_cross_section count <= 24 for 180 segments, got {solve_calls}"
+    )
     assert len(report.scanned_nets) == 12
     assert len(report.diff_pair_checks) == 3
     assert len(report.single_ended_checks) == 12
