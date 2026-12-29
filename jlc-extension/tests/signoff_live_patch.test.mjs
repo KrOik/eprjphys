@@ -401,7 +401,7 @@ describe('ws_signoff live progress in-place patching and delegated listeners', (
     // Verify delegated keyboard selection (Enter) on a newly appended row (#68)
     const row68 = panel.querySelectorAll('.so-finding-row')[68];
     const fid68 = row68.getAttribute('data-fid');
-    row68.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    row68.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(AppStore.selection?.id).toBe(fid68);
     expect(row68.classList.contains('selected')).toBe(true);
     expect(row5.classList.contains('selected')).toBe(false);

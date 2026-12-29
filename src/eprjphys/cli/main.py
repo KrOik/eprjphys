@@ -245,27 +245,12 @@ def _cmd_serve(
     )
 
 
-def _load_plan_file(plan_file: Path) -> Any:
-    return _lazy("_transport").load_plan_file(plan_file, _lazy)
-
-
 def _cmd_plan_run(plan_file: Path, *, log_path: Path | None = None) -> dict[str, Any]:
     return _lazy("_transport").cmd_plan_run(plan_file, log_path=log_path, resolve=_lazy)
 
 
 def _cmd_plan_resume(log_file: Path) -> dict[str, Any]:
     return _lazy("_transport").cmd_plan_resume(log_file, resolve=_lazy)
-
-
-def _daemon_config(
-    host: str,
-    port: int,
-    enable_unsafe: bool,
-    dynamic_toolsets: bool,
-) -> Any:
-    return _lazy("_transport").daemon_config(
-        host, port, enable_unsafe, dynamic_toolsets, resolve=_lazy
-    )
 
 
 def _cmd_daemon(
@@ -436,18 +421,6 @@ def _cmd_timing_diff(
     )
 
 
-def _format_vcs_human(action: str, payload: dict[str, Any]) -> str:
-    return _lazy("_vcs_ci").format_vcs_human(action, payload, resolve=_lazy)
-
-
-def _format_ci_human(action: str, payload: dict[str, Any]) -> str:
-    return _lazy("_vcs_ci").format_ci_human(action, payload)
-
-
-def _seal_cli_gate_json(payload: dict[str, Any]) -> dict[str, Any]:
-    return _lazy("_vcs_ci").seal_cli_gate_json(payload)
-
-
 def _cmd_vcs(args: argparse.Namespace, *, pretty: bool) -> int:
     return _lazy("_vcs_ci").cmd_vcs(args, pretty=pretty, resolve=_lazy)
 
@@ -470,10 +443,6 @@ def _cmd_watermark(args: argparse.Namespace, *, pretty: bool) -> int:
 
 def _cmd_telemetry(args: argparse.Namespace, *, pretty: bool) -> int:
     return _lazy("_governance").cmd_telemetry(args, pretty=pretty, resolve=_lazy)
-
-
-def _add_daemon_subparsers(daemon_sub: Any) -> None:
-    _lazy("_transport").add_daemon_subparsers(daemon_sub)
 
 
 def _build_daemon_parser() -> argparse.ArgumentParser:

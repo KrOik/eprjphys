@@ -498,6 +498,12 @@ def register_ci(ci_sub: Any) -> None:
             "DRC skipped) or a skipped required stage fails the run (default: off)."
         ),
     )
+    ci_run_p.add_argument(
+        "--pcb-index",
+        type=int,
+        default=None,
+        help="1-based selection from board neighborhood --view boards.",
+    )
     add_json_arg(ci_run_p)
 
     padcheck_p = ci_sub.add_parser(
@@ -565,6 +571,12 @@ def register_ci(ci_sub: Any) -> None:
         action="store_true",
         help="Promote NO_3D_MODEL/TOUCH/HEIGHT/OUT_OF_BOARD/UNMAPPED warnings to errors.",
     )
+    collision_p.add_argument(
+        "--pcb-index",
+        type=int,
+        default=None,
+        help="1-based selection from board neighborhood --view boards.",
+    )
     add_pretty_arg(collision_p)
 
     assertions_p = ci_sub.add_parser(
@@ -585,6 +597,12 @@ def register_ci(ci_sub: Any) -> None:
     )
     assertions_p.add_argument(
         "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    assertions_p.add_argument(
+        "--pcb-index",
+        type=int,
+        default=None,
+        help="1-based selection from board neighborhood --view boards.",
     )
     add_pretty_arg(assertions_p)
 
@@ -615,6 +633,12 @@ def register_ci(ci_sub: Any) -> None:
     )
     electrical_p.add_argument(
         "--strict", action="store_true", help="Promote warnings to blocking errors (exit 1)."
+    )
+    electrical_p.add_argument(
+        "--pcb-index",
+        type=int,
+        default=None,
+        help="1-based selection from board neighborhood --view boards.",
     )
     add_pretty_arg(electrical_p)
 
@@ -831,22 +855,26 @@ def cmd_ci_run(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> 
             # Delegate manifest parse/missing errors to run_ci_pipeline for canonical exit_code=2.
             board_path = Path("board.epro2")
 
-    result = resolve("run_ci_pipeline")(
-        board_path,
-        manifest_path=manifest_path,
-        target=args.target,
-        base_board=args.base,
-        repo_root=args.repo_root,
-        base_ref=args.base_ref,
-        out_dir=args.out_dir,
-        write_visual_diff=bool(args.visual_diff),
-        commit_id=args.commit_id,
-        require_full_signoff=bool(getattr(args, "require_full_signoff", False)),
-        host_drc=args.host_drc,
-        intent_override=args.intent_override,
-        layout_limit_overrides=args.layout_limits,
-        rule_overrides=args.rule_overrides,
-    )
+    pipeline_kwargs: dict[str, Any] = {
+        "manifest_path": manifest_path,
+        "target": args.target,
+        "base_board": args.base,
+        "repo_root": args.repo_root,
+        "base_ref": args.base_ref,
+        "out_dir": args.out_dir,
+        "write_visual_diff": bool(args.visual_diff),
+        "commit_id": args.commit_id,
+        "require_full_signoff": bool(getattr(args, "require_full_signoff", False)),
+        "host_drc": args.host_drc,
+        "intent_override": args.intent_override,
+        "layout_limit_overrides": args.layout_limits,
+        "rule_overrides": args.rule_overrides,
+    }
+    pcb_index = getattr(args, "pcb_index", None)
+    if pcb_index is not None:
+        pipeline_kwargs["pcb_index"] = pcb_index
+
+    result = resolve("run_ci_pipeline")(board_path, **pipeline_kwargs)
 
     artifacts = dict(result.get("artifacts") or {})
     if args.sarif is not None:
@@ -902,7 +930,7 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
 
     try:
         if action in {"padcheck", "dfm"}:
-            from eprjphys.mcp.compact_views import compact_gate
+            from eprjphys.orchestration.compact_views import compact_gate
 
             min_score = getattr(args, "min_score", None)
             result = resolve("gate_service").run_pcb_gate(
@@ -927,7 +955,7 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             )
             from eprjphys.solvers.collision_3d import audit_collision_3d
 
-            board = load_board(board_path)
+            board = load_board(board_path, pcb_index=getattr(args, "pcb_index", None))
 
             def _cli_exporter(proj: Path) -> Path:
                 base_dir = proj if proj.is_dir() else proj.parent
@@ -964,7 +992,7 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
             from eprjphys.solvers.declarative_assertions import run_declarative_assertions
 
-            board = load_board(board_path)
+            board = load_board(board_path, pcb_index=getattr(args, "pcb_index", None))
             design = load_json_mapping(getattr(args, "design", None))
             placement_review: dict[str, Any] | None = None
             design_intent: dict[str, Any] | None = None
@@ -1022,7 +1050,9 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             board = None
             with contextlib.suppress(Exception):
                 schematic = extract_schematic_layout_snapshot(board_path)
-            if board_path.suffix.lower() != ".esch2":
+            if (pcb_index := getattr(args, "pcb_index", None)) is not None:
+                board = load_board(board_path, pcb_index=pcb_index)
+            elif board_path.suffix.lower() != ".esch2":
                 with contextlib.suppress(Exception):
                     board = load_board(board_path)
             if schematic is None and board is None:
