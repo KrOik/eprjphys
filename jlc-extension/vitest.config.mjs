@@ -150,6 +150,10 @@ const groups = {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],
   },
+  'panel:signoff': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+  },
   'panel:task-runtime': {
     files: ['core_state', 'bridge_client', 'task_runtime'],
     host: ['task_module.js', 'hot_update.js'],
