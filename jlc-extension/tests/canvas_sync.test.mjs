@@ -621,3 +621,139 @@ test('real board sync and restore retry regressions', async () => {
   assert.equal(await host.encodeBoard(foreignBuf), rawBuf.toString('base64'));
   assert.equal(helpers.sanitizeHostExportBaseName('主控板:v2.epro2'), '主控板_v2');
 }, 20000);
+
+test('handleApplySelectedPatches resolves inner layers, forwards segments, and fails fast without handler', async () => {
+  const noop = () => {};
+  const MIL_PER_MM = 1 / 0.0254;
+  const errors = [];
+  const zipBuf = boardZip({ 'board.epru': 'widen-test' }, 2026, false);
+  const initialState = {
+    boardReadVersion: 0, canvasRevision: 0, requestGen: 0, railSelectionVersion: 0,
+    activeBusyTasks: 0, connected: true, rails: [], boardDirty: false, txRunning: false,
+    boardToken: 'tok-widen',
+    loadedBoardIdentity: { projectUuid: 'proj-1', documentUuid: 'pcb-1', hasOpenPcb: true },
+    appliedPatchIds: new Set(), selectedPatchIds: new Set(['p_widen_in1', 'p_move_in2']),
+    railRolesByNet: {},
+    vcs: {},
+  };
+  let beginCalls = 0;
+  const ctx = await loadCanvas({
+    state: initialState,
+    MIL_PER_MM,
+    BUILD_STAMP: 'test', CLIENT_ID: 'test', btoa,
+    window: { addEventListener: noop, sessionStorage: { setItem: noop, getItem: () => null } },
+    document: { addEventListener: noop, removeEventListener: noop, querySelectorAll: () => [], createElement: () => ({}) },
+    eda: {
+      sys_FileManager: { getDocumentFile: async () => zipBuf },
+      pcb_Drc: { checkDetailed: async () => [] },
+      pcb_Document: { beginCommandGroup: async () => { beginCalls++; return 'g1'; } },
+      pcb_PrimitivePour: { rebuildAllCopperRegions: async () => true },
+      pcb_PrimitiveLine: { getAll: async () => [], modify: async () => true },
+      pcb_PrimitiveVia: { getAll: async () => [] },
+    },
+    readEdaProjectContext: async () => ({ projectUuid: 'proj-1', documentUuid: 'pcb-1', hasOpenPcb: true }),
+    hasEda: () => true,
+    canLocateBoardInEda: () => true,
+    getValidatedBridgeBase: () => '',
+    isLoopbackEndpointUrl: () => false,
+    setControlsLocked: noop,
+    $: () => ({ value: 'VCC_3V3', appendChild: noop }),
+    showBanner: noop,
+    showErrorBanner: (e) => errors.push(e && e.message ? e.message : String(e)),
+    normalizeError: (e) => ({ message: e && e.message ? e.message : String(e) }),
+    getActiveBoundaryOverrides: () => ({}),
+    invalidateBoardClientCache: noop,
+    VaultSecurity: { clearUpload: noop },
+    TopologyWorkbench: { invalidate: noop, markStale: noop },
+    AppStore: { refresh: noop, clearSelection: noop },
+    Router: { updateBadges: noop, updateToolbar: noop },
+    Bus: { emit: noop },
+    updateDirtyUi: noop,
+    updateCachePill: noop,
+    hideCanvasTooltip: noop,
+    renderParseWarningsBar: noop,
+    renderHeatmap: noop,
+    renderLayerTabs: noop,
+    renderKpis: noop,
+    clearEdaHighlights: noop,
+    setParseWarnings: noop,
+    renderRightPane: noop,
+    scheduleHeatmapRender: noop,
+    fmtNum: (n) => String(n),
+    formatLinePatchSpec: () => 'spec',
+    runPostPatchAutoRecheck: async () => true,
+  });
+  ctx.state.canvasSignature = await ctx.canvasSignature(zipBuf);
+
+  assert.equal(ctx.resolveLayerId({ layer: 'InnerLayer1' }), 15);
+  assert.equal(ctx.resolveLayerId({ layer: 'InnerLayer2' }), 16);
+
+  const selectedPatches = [
+    {
+      patch_id: 'p_widen_in1',
+      kind: 'widen_trace',
+      net: 'VCC_3V3',
+      layer: 'InnerLayer1',
+      segments_mil: [[[0, 0], [100, 0]], [[100, 0], [200, 0]]],
+      segments_mm: [[[0, 0], [2.54, 0]]],
+      target_width_mm: 0.5,
+    },
+    {
+      patch_id: 'p_move_in2',
+      kind: 'move_stitching_via',
+      net: 'GND',
+      layer: 'InnerLayer2',
+      from_mil: [10, 10],
+      to_mil: [20, 20],
+    },
+  ];
+  ctx.getSelectedCandidatePatches = () => selectedPatches;
+
+  let capturedReq = null;
+  const origHandlers = ctx.eprjphysTaskModule.handlers;
+  const origApply = origHandlers['/bridge/eprjphys/apply-patches'];
+  origHandlers['/bridge/eprjphys/apply-patches'] = async (req) => {
+    capturedReq = req;
+    return ctx.eprjphysTaskModule.packEnvelope('eprjphysPatchJson', {
+      ok: true,
+      committed: true,
+      appliedCount: 2,
+      beforeErrors: 0,
+      afterErrors: 0,
+      newErrors: 0,
+      results: [
+        { index: 0, status: 'applied', kind: 'widen_trace', patchId: 'p_widen_in1' },
+        { index: 1, status: 'applied', kind: 'move_stitching_via', patchId: 'p_move_in2' },
+      ],
+    }, false);
+  };
+  await ctx.handleApplySelectedPatches();
+  assert.ok(capturedReq, 'expected apply-patches handler to be invoked');
+  assert.equal(capturedReq.patches[0].layer_id, 15);
+  assert.deepEqual(capturedReq.patches[0].segments_mil, selectedPatches[0].segments_mil);
+  assert.deepEqual(capturedReq.patches[0].segments_mm, selectedPatches[0].segments_mm);
+  assert.equal(capturedReq.patches[1].layer_id, 16);
+  assert.equal(beginCalls, 0);
+
+  // Missing apply-patches handler fails fast without invoking any fallback command group.
+  delete origHandlers['/bridge/eprjphys/apply-patches'];
+  ctx.state.boardDirty = false;
+  await ctx.handleApplySelectedPatches();
+  origHandlers['/bridge/eprjphys/apply-patches'] = origApply;
+  assert.equal(beginCalls, 0);
+  assert.ok(errors.some((m) => m.includes('/bridge/eprjphys/apply-patches')));
+
+  // task_runtime resolveLayerId falls back to bundledTaskModule when an older OTA bundle omits it.
+  vi.resetModules();
+  const runtime = await import('panel:task-runtime');
+  const origResolve = runtime.eprjphysTaskModule.resolveLayerId;
+  runtime.eprjphysTaskModule.resolveLayerId = () => {
+    throw new TypeError('current[key] is not a function');
+  };
+  try {
+    assert.equal(runtime.resolveLayerId({ layer: 'InnerLayer1' }), 15);
+    assert.equal(runtime.resolveLayerId({ layer: 'InnerLayer2' }), 16);
+  } finally {
+    runtime.eprjphysTaskModule.resolveLayerId = origResolve;
+  }
+});

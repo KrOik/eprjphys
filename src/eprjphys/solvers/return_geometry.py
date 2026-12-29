@@ -22,6 +22,7 @@ from eprjphys.core.net_classification import (
     are_same_assigned_net,
     board_high_speed_nets,
     is_ground_like_net,
+    is_ground_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
@@ -29,10 +30,11 @@ from eprjphys.core.net_classification import (
     is_high_speed_net as is_high_speed_net,
 )
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
+from eprjphys.core.pcb_geometry import via_layer_range
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
-from eprjphys.solvers.mesh_25d import _repair_polygon_with_holes
+from eprjphys.solvers.mesh_geometry import repair_polygon_with_holes
 from eprjphys.solvers.raster_ops import LayerSpatialIndex, geometry_map, geometry_stage
 from eprjphys.solvers.return_voids import AntipadVia, PlaneSources, screen_reference_gaps
 from eprjphys.solvers.stitch_coverage import (
@@ -152,7 +154,7 @@ def _clean_polygon(
     if poly.is_valid:
         return poly
     if len(valid_holes) >= 16:
-        cleaned = _repair_polygon_with_holes(exterior_mm, valid_holes)
+        cleaned = repair_polygon_with_holes(exterior_mm, valid_holes)
     else:
         cleaned = make_valid(poly)
     return None if cleaned.is_empty else cleaned
@@ -240,11 +242,7 @@ def _is_reference_net(net_name: str, board: BoardGeometry) -> bool:
 
 
 def _is_ground_net(net_name: str, board: BoardGeometry) -> bool:
-    if is_unassigned_net_name(net_name):
-        return False
-    if net_name in board.nets and board.nets[net_name].is_ground:
-        return True
-    return bool(is_ground_like_net(net_name))
+    return is_ground_net(net_name, board)
 
 
 def adjacent_copper_layers(board: BoardGeometry) -> dict[str, tuple[str, ...]]:
@@ -355,7 +353,7 @@ class _FastCopperScene(CopperScene):
             if ok_g:
                 return raw_g, True
             if len(valid_holes) >= 16:
-                return _repair_polygon_with_holes(cp.exterior_mm, valid_holes), False
+                return repair_polygon_with_holes(cp.exterior_mm, valid_holes), False
             return raw_g.buffer(0), False
 
         if len(unique_polys) >= 3:
@@ -1283,76 +1281,6 @@ def _as_ref_geoms(
     return tuple(g for g in ref_copper if g is not None and not g.is_empty)
 
 
-def _suggest_edge_stitching_via(
-    seg: LineString,
-    trace_width_mm: float,
-    ref_copper: BaseGeometry | Sequence[BaseGeometry] | None,
-    obstacle_index: _ForeignObstacleIndex | None,
-    allowed_net: str,
-    layers: Sequence[str],
-) -> Point2D:
-    """Place a stitching-via candidate near the split edge over reference copper."""
-    coords = list(seg.coords)
-    p0 = (float(coords[0][0]), float(coords[0][1]))
-    p1 = (float(coords[-1][0]), float(coords[-1][1]))
-    dx = p1[0] - p0[0]
-    dy = p1[1] - p0[1]
-    length = math.hypot(dx, dy)
-    if length <= 1.0e-9:
-        ux, uy = 1.0, 0.0
-    else:
-        ux, uy = dx / length, dy / length
-    # Unit normal perpendicular to trace direction.
-    nx, ny = -uy, ux
-
-    lateral_base = max(0.55, trace_width_mm / 2.0 + 0.45)
-    # Probe near split edges first (pulled back slightly over adjacent reference copper).
-    candidates: list[Point2D] = []
-    for edge_pt, tangent_sign in ((p0, -1.0), (p1, 1.0)):
-        for pullback in (0.35, 0.65, 0.0):
-            for lat_mult in (1.0, 1.5, 2.0):
-                for side in (1.0, -1.0):
-                    cx = (
-                        edge_pt[0]
-                        + tangent_sign * pullback * ux
-                        + side * lateral_base * lat_mult * nx
-                    )
-                    cy = (
-                        edge_pt[1]
-                        + tangent_sign * pullback * uy
-                        + side * lateral_base * lat_mult * ny
-                    )
-                    candidates.append((cx, cy))
-
-    # Prefer candidate that sits on reference copper AND clears foreign obstacles.
-    coords_xy = np.asarray(candidates, dtype=float)
-    pts_arr = shapely.points(coords_xy)
-    ref_geoms = _as_ref_geoms(ref_copper)
-    if ref_geoms:
-        on_ref = np.zeros(len(candidates), dtype=bool)
-        for rg in ref_geoms:
-            on_ref |= np.asarray(shapely.covers(rg, pts_arr), dtype=bool)
-        ref_hits = np.flatnonzero(on_ref)
-        if len(ref_hits) > 0:
-            if obstacle_index is None:
-                return candidates[int(ref_hits[0])]
-            hit_clear = obstacle_index.first_clear_index(
-                pts_arr, coords_xy, ref_hits, allowed_net, layers
-            )
-            if hit_clear is not None:
-                return candidates[hit_clear]
-            return candidates[int(ref_hits[0])]
-
-    if obstacle_index is None:
-        return candidates[0] if candidates else p0
-    all_idx = np.arange(len(candidates), dtype=np.intp)
-    any_clear = obstacle_index.first_clear_index(pts_arr, coords_xy, all_idx, allowed_net, layers)
-    if any_clear is not None:
-        return candidates[any_clear]
-
-    return candidates[0] if candidates else p0
-
-
 def _suggest_transition_stitching_via(
     via: Via,
     ref_copper: BaseGeometry | Sequence[BaseGeometry] | None,
@@ -1437,11 +1365,10 @@ def _trace_uncovered_segments(
 
 
 def _via_layer_span(via: Via, layer_order: dict[str, int]) -> set[str]:
-    if via.start_layer not in layer_order or via.end_layer not in layer_order:
+    span = via_layer_range(via, layer_order)
+    if span is None:
         return {via.start_layer, via.end_layer}
-    i0 = layer_order[via.start_layer]
-    i1 = layer_order[via.end_layer]
-    lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
+    lo, hi = span
     return {name for name, idx in layer_order.items() if lo <= idx <= hi}
 
 

@@ -9,9 +9,9 @@ from typing import Literal
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.solvers.gnd_field_assembly import build_gnd_mesh
 from eprjphys.solvers.gnd_return import (
     GndReturnScanConfig,
-    _build_gnd_mesh,
     evaluate_crossings,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization
@@ -224,7 +224,7 @@ def scan_board_return_paths(
                     include_decaps=False,
                     include_plane_capacitance=False,
                 )
-                fast_mesh = _build_gnd_mesh(
+                fast_mesh = build_gnd_mesh(
                     gnd_board, gnd, (), {}, fast_cfg, discretization=disc
                 )
             except (ValueError, RuntimeError):
