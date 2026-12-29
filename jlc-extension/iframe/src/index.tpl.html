@@ -36,6 +36,7 @@
 {
   // A lexical block keeps the module interfaces private to this panel.
 @@include js/bridge_protocol.js
+@@include js/board_load_worker.js
 @@include js/about_export_3d_catalog.js
 @@metric-catalog
 
@@ -105,6 +106,7 @@
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+      getBridgeSessionToken,
       updateServerCacheInfo, setConnStatus,
       updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
       setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -119,6 +121,7 @@
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+    getBridgeSessionToken,
     updateServerCacheInfo, setConnStatus,
     updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
     setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -241,6 +244,7 @@
   function createCanvasModule() {
 @@include js/pcb_canvas_palette.js
 @@include js/pcb_canvas_field.js
+@@include js/pcb_canvas_field_worker.js
 @@include js/pcb_canvas_render.js
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
