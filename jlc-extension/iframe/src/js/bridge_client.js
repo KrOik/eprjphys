@@ -1159,46 +1159,44 @@
       probedPcb: false,
     };
     if (!ctx.hasEda) return ctx;
-    try {
-      if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
-        ctx.probedProject = true;
-        const proj = await eda.dmt_Project.getCurrentProjectInfo();
-        if (proj && typeof proj === 'object') {
-          if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
-            ctx.projectUuid = proj.uuid.trim();
-            ctx.hasOpenProject = true;
-          }
-          const pName = proj.friendlyName || proj.name || proj.title || '';
-          if (typeof pName === 'string' && pName.trim()) {
-            ctx.projectName = pName.trim();
-            ctx.hasOpenProject = true;
-          }
+    const hasProjectApi = Boolean(eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function');
+    const hasPcbApi = Boolean(eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function');
+    if (hasProjectApi) ctx.probedProject = true;
+    if (hasPcbApi) ctx.probedPcb = true;
+    const [projRes, pcbRes] = await Promise.allSettled([
+      hasProjectApi ? Promise.resolve().then(() => eda.dmt_Project.getCurrentProjectInfo()) : Promise.resolve(null),
+      hasPcbApi ? Promise.resolve().then(() => eda.dmt_Pcb.getCurrentPcbInfo()) : Promise.resolve(null),
+    ]);
+    if (projRes.status === 'fulfilled') {
+      const proj = projRes.value;
+      if (proj && typeof proj === 'object') {
+        if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
+          ctx.projectUuid = proj.uuid.trim();
+          ctx.hasOpenProject = true;
+        }
+        const pName = proj.friendlyName || proj.name || proj.title || '';
+        if (typeof pName === 'string' && pName.trim()) {
+          ctx.projectName = pName.trim();
+          ctx.hasOpenProject = true;
         }
       }
-    } catch (_eProj) {
-      // Host API optional or throws when no project is open
     }
-    try {
-      if (eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function') {
-        ctx.probedPcb = true;
-        const pcb = await eda.dmt_Pcb.getCurrentPcbInfo();
-        if (pcb && typeof pcb === 'object') {
-          if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
-            ctx.documentUuid = pcb.uuid.trim();
-            if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
-            ctx.hasOpenPcb = true;
-            ctx.hasOpenProject = true;
-          }
-          const bName = pcb.name || pcb.title || pcb.friendlyName || '';
-          if (typeof bName === 'string' && bName.trim()) {
-            ctx.boardName = bName.trim();
-            ctx.hasOpenPcb = true;
-            ctx.hasOpenProject = true;
-          }
+    if (pcbRes.status === 'fulfilled') {
+      const pcb = pcbRes.value;
+      if (pcb && typeof pcb === 'object') {
+        if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
+          ctx.documentUuid = pcb.uuid.trim();
+          if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
+          ctx.hasOpenPcb = true;
+          ctx.hasOpenProject = true;
+        }
+        const bName = pcb.name || pcb.title || pcb.friendlyName || '';
+        if (typeof bName === 'string' && bName.trim()) {
+          ctx.boardName = bName.trim();
+          ctx.hasOpenPcb = true;
+          ctx.hasOpenProject = true;
         }
       }
-    } catch (_ePcb) {
-      // Host API optional or throws when no PCB is open
     }
     if (!ctx.documentUuid || !ctx.projectUuid) {
       try {
@@ -1484,8 +1482,12 @@
     return _getClientBridgeProtocol().exportedFileBytes(file);
   }
 
-  function fileOrBlobToBase64(fileLike) {
-    return _getClientBridgeProtocol().encodeBoard(fileLike);
+  async function fileOrBlobToBase64(fileLike) {
+    const bytes = await exportedFileBytes(fileLike);
+    if (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker && typeof BoardLoadWorker.encodeBase64 === 'function') {
+      return BoardLoadWorker.encodeBase64(bytes);
+    }
+    return _getClientBridgeProtocol().arrayBufferToBase64(bytes);
   }
 
   async function parseHttpResponse(resp, opts) {

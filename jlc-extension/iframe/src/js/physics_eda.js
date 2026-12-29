@@ -1,40 +1,40 @@
   // ===== Bug 1: Clean Canvas Highlight Clear + Target Tracking =====
   async function clearEdaHighlights() {
+    const trackedNets = Array.from(state.highlightedNets);
+    state.highlightedNets.clear();
     if (!hasEda()) {
-      state.highlightedNets.clear();
       return;
     }
-    // 1. Official EasyEDA Pro SDK: clear all net highlights
-    let unhighlightedAll = false;
-    if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
-      try {
-        await eda.pcb_Net.unhighlightAllNets();
-        unhighlightedAll = true;
-      } catch (_e) {
-        // Fallback below
+    const tasks = [];
+    // 1. Official EasyEDA Pro SDK: clear all net highlights; only fall back to per-net unhighlight on failure/absence
+    tasks.push((async () => {
+      let clearedAll = false;
+      if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
+        try {
+          await eda.pcb_Net.unhighlightAllNets();
+          clearedAll = true;
+        } catch (_e) {
+          // Fallback below
+        }
       }
-    }
-    // 2. Fallback: explicitly unhighlight every tracked net when bulk clear is unavailable or fails
-    if (!unhighlightedAll && state.highlightedNets.size > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
-      await Promise.allSettled(
-        Array.from(state.highlightedNets).map((prevNet) => (async () => eda.pcb_Net.unhighlightNet(prevNet))())
-      );
-    }
-    state.highlightedNets.clear();
-    // 3 & 4. Clear residual primitive / net selection and temporary defect location indicator markers concurrently
-    const clearTasks = [];
+      if (!clearedAll && trackedNets.length > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
+        await Promise.allSettled(
+          trackedNets.map((prevNet) => Promise.resolve().then(() => eda.pcb_Net.unhighlightNet(prevNet)))
+        );
+      }
+    })());
+    // 2. Clear any residual primitive / net selection concurrently
     if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
-      clearTasks.push((async () => eda.pcb_SelectControl.clearSelected())());
+      tasks.push(Promise.resolve().then(() => eda.pcb_SelectControl.clearSelected()));
     }
     if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
-      clearTasks.push((async () => eda.pcb_Net.unselectAllNets())());
+      tasks.push(Promise.resolve().then(() => eda.pcb_Net.unselectAllNets()));
     }
+    // 3. Clear any temporary defect location indicator markers concurrently
     if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
-      clearTasks.push((async () => eda.dmt_EditorControl.removeIndicatorMarkers())());
+      tasks.push(Promise.resolve().then(() => eda.dmt_EditorControl.removeIndicatorMarkers()));
     }
-    if (clearTasks.length > 0) {
-      await Promise.allSettled(clearTasks);
-    }
+    await Promise.allSettled(tasks);
   }
 
   async function handleClearHighlightClick() {
