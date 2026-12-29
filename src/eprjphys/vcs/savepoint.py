@@ -18,7 +18,7 @@ from eprjphys.vcs.lifecycle import (
     load_policy,
     managed_reexport,
     read_fence,
-    workspace_lock,
+    workspace_lock_for,
 )
 from eprjphys.vcs.manifest import default_manifest, load_manifest, validate_manifest
 from eprjphys.vcs.report_queries import read_gate
@@ -304,7 +304,7 @@ def _restore(repo, board, args, owner, lease, head, target, policy, txid):
 
         editor_source(repo, current["source_sha256"], blob=from_blob)
         editor_source(repo, previous["source_sha256"], blob=to_blob)
-    with workspace_lock:
+    with workspace_lock_for(repo.root_dir):
         status = repo.status(board)
         if (
             status["head_commit_id"] != head
@@ -504,7 +504,7 @@ def savepoint(args):
             if status["raw_changed"] and not (backup_requested or reexport):
                 raise ValueError("请先提交改动，或使用覆盖当前工作区。")
             if backup_requested or reexport or source_changed:
-                with workspace_lock:
+                with workspace_lock_for(repo.root_dir):
                     if repo._try_resolve_head() != head or repo.current_branch() != args["_branch"]:
                         raise ValueError("分支或最新版本已变化，请刷新后重试。")
                     head_yaml = repo.get_commit(head).get("yaml_files") if head else None
