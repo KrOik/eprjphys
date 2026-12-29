@@ -8,112 +8,35 @@ Provides:
 - `run_telemetry_summary` / `run_telemetry_privacy`
 """
 
+import contextlib
 import time
+from collections.abc import Mapping
 from copy import deepcopy
 from functools import lru_cache
-import contextlib
-import importlib
-import importlib.util
-import inspect
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-import eprjphys.mcp.project_cache as project_cache
-from eprjphys import __version__
-from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
-from eprjphys.core.payload import (
-    PREC_MV,
-    PREC_PCT,
-    PREC_TEMP_C,
-    compact_value,
-    quantize_float,
-)
+import eprjphys.orchestration.project_cache as project_cache
+from eprjphys import pipeline
+from eprjphys.core.build_info import get_abi_fingerprint, get_build_info
 from eprjphys.core.telemetry import get_telemetry_tracker
-from eprjphys.core.units import mm_to_m, oz_to_m
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStore
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
-from eprjphys.report.browser_runtime import inspect_browser_runtime
-from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
-from eprjphys.solvers.analytical import trace_ir_drop_and_power
-from eprjphys.solvers.dc_ir import solve_dc_ir_grid
-from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
-
-
-def _get_pipeline() -> Any | None:
-    """Return `eprjphys.pipeline` when available, or None in minimal environments."""
-    try:
-        return importlib.import_module("eprjphys.pipeline")
-    except ImportError:
-        return None
-
-
-def _call_supported(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` forwarding only keyword arguments accepted by its signature."""
-    sig = inspect.signature(fn)
-    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-    if accepts_varkw:
-        filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
-        return fn(*args, **filtered)
-    allowed = set(sig.parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
-    return fn(*args, **filtered)
+from eprjphys.orchestration.handle_store import HandleStore
+from eprjphys.services.board_selector import get_runtime_handle_store
+from eprjphys.services.pipeline_dispatch import call_supported
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
 
 
 def resolve_runtime_handles(runtime: McpRuntimeContext | None) -> HandleStore:
     """Return the lifespan-scoped `HandleStore` on `runtime` (zero module globals)."""
-    if runtime is None:
-        return HandleStore()
-    existing = getattr(runtime, "handles", None)
-    if isinstance(existing, HandleStore):
-        return existing
-    fallback = getattr(runtime.artifacts, "_instance_handle_store", None)
-    if isinstance(fallback, HandleStore):
-        return fallback
-    created = HandleStore()
-    runtime.artifacts._instance_handle_store = created  # type: ignore[attr-defined]
-    return created
+    return get_runtime_handle_store(runtime)
 
 
 def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
     """Inspect solver dependencies, optional browser renderer, and `lceda-pro` CLI."""
-    pipe = _get_pipeline()
-    if pipe is not None and hasattr(pipe, "run_doctor"):
-        return dict(_call_supported(pipe.run_doctor, verify_browser=verify_browser))
-    optional_pkgs = ("scikit_fem", "skfem", "pyamg", "pyclipper")
-    installed = {
-        name: importlib.util.find_spec(name) is not None
-        for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
-    }
-    browser = inspect_browser_runtime(verify_launch=verify_browser)
-    cli = inspect_lceda_cli()
-    cli_block = compact_value(
-        {
-            "available": cli.available,
-            "version": cli.version_text,
-            "meets_minimum": cli.meets_minimum,
-            "status": cli.note,
-        },
-        keep_keys=frozenset({"available", "meets_minimum", "status"}),
-    )
-    return {
-        "version": __version__,
-        "packages": {
-            "numpy": installed["numpy"],
-            "playwright": browser.package_installed,
-            "pyamg": installed["pyamg"],
-            "pyclipper": installed["pyclipper"],
-            "pyyaml": installed["yaml"],
-            "scikit_fem": installed["skfem"] or installed["scikit_fem"],
-            "scipy": installed["scipy"],
-            "shapely": installed["shapely"],
-        },
-        "lceda_cli": cli_block,
-        "browser_render": browser.to_doctor_dict(),
-    }
+    return dict(call_supported(pipeline.run_doctor, verify_browser=verify_browser))
 
 
 @lru_cache(maxsize=4)
@@ -129,45 +52,7 @@ def run_kit_preflight(*, verify_browser: bool = False) -> dict[str, Any]:
 
 def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
     """Run the 1 oz straight copper trace analytical vs FVM & calibration benchmarks."""
-    pipe = _get_pipeline()
-    if pipe is not None and hasattr(pipe, "run_bench"):
-        return dict(_call_supported(pipe.run_bench, reference_json=reference_json))
-    nx, ny = 51, 5
-    length_mm, width_mm, current_a = 50.0, 2.0, 3.0
-    dx_m = mm_to_m(length_mm) / (nx - 1)
-    dy_m = mm_to_m(width_mm) / ny
-    thickness_m = oz_to_m(1.0)
-
-    copper = np.ones((ny, nx), dtype=bool)
-    src = np.zeros_like(copper)
-    snk = np.zeros_like(copper)
-    src[:, 0] = True
-    snk[:, -1] = True
-
-    exact = trace_ir_drop_and_power(mm_to_m(length_mm), mm_to_m(width_mm), thickness_m, current_a)
-    fvm = solve_dc_ir_grid(copper, dx_m, dy_m, thickness_m, src, snk, current_a, temp_c=25.0)
-    et = solve_coupled_electro_thermal(
-        copper,
-        dx_m,
-        dy_m,
-        thickness_m,
-        src,
-        snk,
-        current_a,
-        r_theta_c_per_w=25.0,
-        ambient_temp_c=25.0,
-    )
-
-    rel_err_pct = abs(fvm.sink_avg_ir_drop_v - exact.voltage_drop_v) / exact.voltage_drop_v * 100.0
-    return {
-        "benchmark": "1oz_straight_trace_50mm_x_2mm_3A",
-        "analytical_ir_drop_mv": quantize_float(exact.voltage_drop_v * 1e3, PREC_MV),
-        "fvm_ir_drop_mv": quantize_float(fvm.sink_avg_ir_drop_v * 1e3, PREC_MV),
-        "relative_error_pct": quantize_float(rel_err_pct, PREC_PCT),
-        "electro_thermal_converged": et.converged,
-        "electro_thermal_iterations": et.iterations,
-        "steady_temp_c": quantize_float(et.steady_temp_c, PREC_TEMP_C),
-    }
+    return dict(call_supported(pipeline.run_bench, reference_json=reference_json))
 
 
 def run_kit_calibrate(*, reference_json: Path | str | None = None) -> dict[str, Any]:

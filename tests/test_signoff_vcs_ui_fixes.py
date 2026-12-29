@@ -22,7 +22,8 @@ def _run_node(script: str) -> dict:
     if not node:
         pytest.skip("node not available")
     proc = subprocess.run(
-        [node, "-e", script],
+        [node, "-"],
+        input=script,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -34,6 +35,7 @@ def _run_node(script: str) -> dict:
 
 def test_qor_requires_known_matching_conditions_for_physics_comparison() -> None:
     source = json.dumps(str(SRC_JS))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
     script = rf"""
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -43,6 +45,7 @@ let analytics;
 const commits = [{{ commit_id: '00000001' }}, {{ commit_id: '00000002' }}];
 const state = {{ vcs: {{ initialized: true, repoRoot: '/qa', headCommit: commits[1], commits }} }};
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   state, document: {{}},
   escapeHtml: (value) => String(value ?? ''),
   edsNum: (value) => value == null || value === '' ? null : Number(value),
@@ -646,6 +649,7 @@ def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
     components_path = json.dumps(str(SRC_JS / "components.js"))
     core_state_path = json.dumps(str(SRC_JS / "core_state.js"))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
     metric_directory = catalog_as_dict()["metrics"]
     backend_metrics = json.dumps(
         {key: metric_directory[key] for key in ("format_audit_errors", "padcheck_errors")}
@@ -657,6 +661,7 @@ const vm = require('vm');
 const registered = {{}};
 let engineCatalog = null;
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   console,
   document: {{}},
   state: {{
@@ -718,7 +723,8 @@ const sandbox = {{
   }},
 }};
 Object.assign(sandbox, vm.runInNewContext(
-  fs.readFileSync({core_state_path}, 'utf8') + '\\n({{ CHECK_METRIC_LABELS, checkDisplayText }})'));
+  fs.readFileSync({core_state_path}, 'utf8') + '\\n({{ CHECK_METRIC_LABELS, checkDisplayText }})',
+  {{ BUILT_IN_METRIC_CATALOG: sandbox.BUILT_IN_METRIC_CATALOG }}));
 vm.createContext(sandbox);
 sandbox.EDS.reading = vm.runInNewContext(
   fs.readFileSync({components_path}, 'utf8') + '\\nEDS.reading');
@@ -753,10 +759,9 @@ console.log(JSON.stringify({{ mergedHtml, connectedHtml, unmergedHtml }}));
     merged_html = res["mergedHtml"]
     unmerged_html = res["unmergedHtml"]
 
-    # 1. Offline aliases and labels returned by the real engine catalog.
-    for label in ("格式审计错误", "焊盘检查错误"):
-        assert f'<span class="wsa-metric-name">{label}</span>' in merged_html
+    # 1. Offline built-in catalog and labels returned by the real engine catalog both match Python.
     for label in ("工程格式错误", "焊盘阻焊错误"):
+        assert f'<span class="wsa-metric-name">{label}</span>' in merged_html
         assert f'<span class="wsa-metric-name">{label}</span>' in res["connectedHtml"]
     for html in (merged_html, res["connectedHtml"]):
         assert '<span class="wsa-metric-name">format_audit_errors</span>' not in html
@@ -797,6 +802,7 @@ def test_qor_trend_chart_five_fixes() -> None:
     store_path = json.dumps(str(SRC_JS / "store.js"))
     components_path = json.dumps(str(SRC_JS / "components.js"))
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
+    built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
 
     script = f"""
 const fs = require('fs');
@@ -805,6 +811,7 @@ const vm = require('vm');
 const registered = {{}};
 const listeners = new Map();
 const sandbox = {{
+  BUILT_IN_METRIC_CATALOG: {built_in_catalog},
   console,
   window: {{}},
   document: {{}},
@@ -2283,6 +2290,260 @@ const api = ctx.edaEsbuildExportName;
     assert res["barMounted"] is False
     assert res["savedWs"] is False
     assert res["openCount"] == 1
+
+
+def test_vcs_refresh_all_parallelizes_log_and_ledger() -> None:
+    """vcsRefreshAll dispatches /vcs/log and /vcs/ledger concurrently, isolates failures,
+    skips follow-ups on uninitialized repos, and guards stale refreshes after allSettled."""
+    vcs_client_path = json.dumps(str(SRC_JS / "vcs_client.js"))
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+function defer() {{
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {{ resolve = res; reject = rej; }});
+  return {{ promise, resolve, reject }};
+}}
+
+const requests = [];
+const banners = [];
+const statusGates = [];
+const logGates = [];
+const ledgerGates = [];
+
+const sandbox = {{
+  console, Date, Math, Array, Object, Promise, Set, Map, RegExp, Error, JSON,
+  setTimeout, clearTimeout,
+  setInterval: () => 0,
+  clearInterval: () => {{}},
+  window: {{}},
+  document: {{ getElementById: () => null, querySelectorAll: () => [] }},
+  state: {{
+    clearingVault: false,
+    boardToken: 'tok-1',
+    workspaceError: '',
+    workspaceErrorDetail: '',
+    vcs: {{
+      repoRoot: '/repo',
+      boardPath: 'board.epro2',
+      initialized: true,
+      branch: 'main',
+      headCommit: null,
+      commits: [],
+      branches: [],
+      tags: [],
+      locks: [],
+      ledger: [],
+      editorPending: false,
+      diffBaseRef: 'HEAD',
+      diffHeadRef: '__WORKDIR__',
+      initialDiffPair: null,
+      reviewOwnsPair: false,
+    }},
+  }},
+  AppStore: {{ refresh() {{}} }},
+  Router: {{
+    current: () => 'versions',
+    refreshActive() {{}},
+    renderInspector() {{}},
+    updateBadges() {{}},
+    updateToolbar() {{}},
+  }},
+  Bus: {{ on() {{}}, emit() {{}} }},
+  showBanner(msg, lvl) {{ banners.push({{ msg, lvl }}); }},
+  showErrorBanner(err, ctx) {{ banners.push({{ err: String(err && err.message || err), ctx }}); }},
+  bridgeRequest: async (path, method, body) => {{
+    requests.push({{ path, method, body }});
+    if (path === '/api/v1/vcs/status' && statusGates.length > 0) {{
+      return await statusGates.shift().promise;
+    }}
+    if (path === '/api/v1/vcs/log' && logGates.length > 0) {{
+      return await logGates.shift().promise;
+    }}
+    if (path === '/api/v1/vcs/ledger' && ledgerGates.length > 0) {{
+      return await ledgerGates.shift().promise;
+    }}
+    if (path === '/api/v1/vcs/status') {{
+      return {{
+        initialized: true, branch: 'main', head_commit: {{ commit_id: 'c2' }},
+        locks: [], branches: [], tags: [],
+      }};
+    }}
+    if (path === '/api/v1/vcs/log') {{
+      return {{ commits: [{{ commit_id: 'c2' }}, {{ commit_id: 'c1' }}] }};
+    }}
+    if (path === '/api/v1/vcs/ledger') return {{ ledger: [{{ id: 'l1' }}] }};
+    return {{ ok: true }};
+  }},
+}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
+
+const flushMicrotasks = async () => {{
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}};
+
+(async () => {{
+  // 1) Concurrent dispatch: both /vcs/log and /vcs/ledger start before either resolves
+  requests.length = 0;
+  const st1 = defer();
+  const lg1 = defer();
+  const ld1 = defer();
+  statusGates.push(st1);
+  logGates.push(lg1);
+  ledgerGates.push(ld1);
+
+  const p1 = sandbox.vcsRefreshAll({{ silent: true }});
+  await flushMicrotasks();
+  const pathsBeforeStatus = requests.map((r) => r.path);
+
+  st1.resolve({{
+    initialized: true, branch: 'main', head_commit: {{ commit_id: 'c2' }},
+    locks: [], branches: [], tags: [],
+  }});
+  await flushMicrotasks();
+  const pathsBeforeLogOrLedgerSettle = requests.map((r) => r.path);
+  const logReqBody = requests.find((r) => r.path === '/api/v1/vcs/log')?.body || null;
+  const ledgerReqBody = requests.find((r) => r.path === '/api/v1/vcs/ledger')?.body || null;
+
+  // Resolve ledger before log to prove order independence
+  ld1.resolve({{ ledger: [{{ id: 'led-1' }}] }});
+  lg1.resolve({{ commits: [{{ commit_id: 'c2' }}, {{ commit_id: 'c1' }}] }});
+  await p1;
+  const commitsAfter1 = sandbox.state.vcs.commits.map((c) => c.commit_id);
+  const ledgerAfter1 = sandbox.state.vcs.ledger.map((e) => e.id);
+  const pairAfter1 = sandbox.state.vcs.initialDiffPair;
+
+  // 2) Uninitialized repository skips both /vcs/log and /vcs/ledger and clears slices
+  requests.length = 0;
+  const stUninit = defer();
+  statusGates.push(stUninit);
+  const pUninit = sandbox.vcsRefreshAll({{ silent: true }});
+  stUninit.resolve({{
+    initialized: false, branch: null, head_commit: null,
+    locks: [], branches: [], tags: [],
+  }});
+  await pUninit;
+  const uninitPaths = requests.map((r) => r.path);
+  const uninitCommits = sandbox.state.vcs.commits;
+  const uninitLedger = sandbox.state.vcs.ledger;
+
+  // 3) Partial failure isolation: log rejects, ledger succeeds
+  const lgFail = defer();
+  const ldOk = defer();
+  logGates.push(lgFail);
+  ledgerGates.push(ldOk);
+  const pLogFail = sandbox.vcsRefreshAll({{ silent: true }});
+  await flushMicrotasks();
+  lgFail.reject(new Error('log boom'));
+  ldOk.resolve({{ entries: [{{ id: 'led-ok' }}] }});
+  await pLogFail;
+  const commitsWhenLogFailed = sandbox.state.vcs.commits;
+  const ledgerWhenLogFailed = sandbox.state.vcs.ledger.map((e) => e.id);
+
+  // 4) Partial failure isolation: ledger rejects, log succeeds
+  const lgOk = defer();
+  const ldFail = defer();
+  logGates.push(lgOk);
+  ledgerGates.push(ldFail);
+  const pLedFail = sandbox.vcsRefreshAll({{ silent: true }});
+  await flushMicrotasks();
+  lgOk.resolve({{ commits: [{{ commit_id: 'c4' }}, {{ commit_id: 'c3' }}] }});
+  ldFail.reject(new Error('ledger boom'));
+  await pLedFail;
+  const commitsWhenLedgerFailed = sandbox.state.vcs.commits.map((c) => c.commit_id);
+  const ledgerWhenLedgerFailed = sandbox.state.vcs.ledger;
+
+  // 5) Stale refresh cancellation while concurrent log/ledger are in flight
+  sandbox.state.vcs.diffBaseRef = 'HEAD';
+  sandbox.state.vcs.diffHeadRef = '__WORKDIR__';
+  sandbox.state.vcs.initialDiffPair = null;
+  const stOld = defer();
+  const lgOld = defer();
+  const ldOld = defer();
+  const stNew = defer();
+  const lgNew = defer();
+  const ldNew = defer();
+  statusGates.push(stOld, stNew);
+  logGates.push(lgOld, lgNew);
+  ledgerGates.push(ldOld, ldNew);
+
+  const pOld = sandbox.vcsRefreshAll({{ silent: true }});
+  stOld.resolve({{
+    initialized: true, branch: 'old-branch', head_commit: {{ commit_id: 'old2' }},
+    locks: [], branches: [], tags: [],
+  }});
+  await flushMicrotasks();
+
+  // Start newer refresh while older refresh is awaiting Promise.allSettled([log, ledger])
+  const pNew = sandbox.vcsRefreshAll({{ silent: true }});
+  stNew.resolve({{
+    initialized: true, branch: 'new-branch', head_commit: {{ commit_id: 'new2' }},
+    locks: [], branches: [], tags: [],
+  }});
+  await flushMicrotasks();
+  lgNew.resolve({{ commits: [{{ commit_id: 'new2' }}, {{ commit_id: 'new1' }}] }});
+  ldNew.resolve({{ ledger: [{{ id: 'new-led' }}] }});
+  await pNew;
+
+  // Now settle older refresh's in-flight log (resolved) and ledger (rejected)
+  lgOld.resolve({{ commits: [{{ commit_id: 'old2' }}, {{ commit_id: 'old1' }}] }});
+  ldOld.reject(new Error('old ledger failure'));
+  await pOld;
+
+  console.log(JSON.stringify({{
+    pathsBeforeStatus,
+    pathsBeforeLogOrLedgerSettle,
+    logReqBody,
+    ledgerReqBody,
+    commitsAfter1,
+    ledgerAfter1,
+    pairAfter1,
+    uninitPaths,
+    uninitCommits,
+    uninitLedger,
+    commitsWhenLogFailed,
+    ledgerWhenLogFailed,
+    commitsWhenLedgerFailed,
+    ledgerWhenLedgerFailed,
+    staleFinalCommits: sandbox.state.vcs.commits.map((c) => c.commit_id),
+    staleFinalLedger: sandbox.state.vcs.ledger.map((e) => e.id),
+    staleFinalBaseRef: sandbox.state.vcs.diffBaseRef,
+    staleFinalHeadRef: sandbox.state.vcs.diffHeadRef,
+    staleFinalInitialPair: sandbox.state.vcs.initialDiffPair,
+  }}));
+}})();
+"""
+    res = _run_node(script)
+    assert res["pathsBeforeStatus"] == ["/api/v1/vcs/status"]
+    assert res["pathsBeforeLogOrLedgerSettle"] == [
+        "/api/v1/vcs/status",
+        "/api/v1/vcs/log",
+        "/api/v1/vcs/ledger",
+    ]
+    assert res["logReqBody"] == {"repo_root": "/repo", "limit": 30}
+    assert res["ledgerReqBody"] == {"repo_root": "/repo", "action": "ledger", "limit": 30}
+    assert res["commitsAfter1"] == ["c2", "c1"]
+    assert res["ledgerAfter1"] == ["led-1"]
+    assert res["pairAfter1"] == ["c1", "c2"]
+
+    assert res["uninitPaths"] == ["/api/v1/vcs/status"]
+    assert res["uninitCommits"] == []
+    assert res["uninitLedger"] == []
+
+    assert res["commitsWhenLogFailed"] == []
+    assert res["ledgerWhenLogFailed"] == ["led-ok"]
+
+    assert res["commitsWhenLedgerFailed"] == ["c4", "c3"]
+    assert res["ledgerWhenLedgerFailed"] == []
+
+    assert res["staleFinalCommits"] == ["new2", "new1"]
+    assert res["staleFinalLedger"] == ["new-led"]
+    assert res["staleFinalBaseRef"] == "new1"
+    assert res["staleFinalHeadRef"] == "new2"
+    assert res["staleFinalInitialPair"] == ["new1", "new2"]
+
 
 
 
