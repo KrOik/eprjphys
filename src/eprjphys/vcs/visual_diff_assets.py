@@ -730,6 +730,7 @@ _WORKBENCH_JS = r"""
       netlist: "网表变更",
       routing: "布线",
       via: "过孔",
+      pad: "焊盘",
       pour: "铺铜",
       keepout: "禁布区",
       stackup: "叠层",
