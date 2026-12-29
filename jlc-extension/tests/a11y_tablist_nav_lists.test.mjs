@@ -88,7 +88,7 @@ test('rules_modal.html keeps #wbRuleSearch outside #rulesTopTabs and sets initia
   expect(topTabs?.contains(search)).toBe(false);
 
   const children = Array.from(topTabs?.children || []);
-  expect(children.length).toBe(7);
+  expect(children.length).toBe(6);
   for (const child of children) {
     expect(child.getAttribute('role')).toBe('tab');
   }
@@ -96,13 +96,13 @@ test('rules_modal.html keeps #wbRuleSearch outside #rulesTopTabs and sets initia
   expect(activeTabs.length).toBe(1);
   expect(activeTabs[0].getAttribute('tabindex')).toBe('0');
   const inactiveTabs = children.filter((c) => c.getAttribute('aria-selected') === 'false');
-  expect(inactiveTabs.length).toBe(6);
+  expect(inactiveTabs.length).toBe(5);
   for (const tab of inactiveTabs) {
     expect(tab.getAttribute('tabindex')).toBe('-1');
   }
 });
 
-test('shell_body.html uses navigation buttons with aria-current and aria-pressed instead of tablist', () => {
+test('shell_body.html uses navigation buttons with aria-current and a Tools launcher menu instead of tablist', () => {
   document.body.innerHTML = read('../iframe/src/html/shell_body.html');
   const nav = document.querySelector('.eds-rail-nav');
   expect(nav).not.toBeNull();
@@ -119,15 +119,18 @@ test('shell_body.html uses navigation buttons with aria-current and aria-pressed
     expect(btn.getAttribute('aria-current')).toBeNull();
   }
 
-  const toolButtons = ['#btnRailGndReturn', '#btnRailTopology', '#btnRailSilkscreen', '#btnRailFilter']
-    .map((sel) => nav?.querySelector(sel));
-  for (const btn of toolButtons) {
-    expect(btn?.getAttribute('aria-pressed')).toBe('false');
-  }
+  const toolsBtn = document.getElementById('btnRailTools');
+  expect(toolsBtn?.getAttribute('aria-haspopup')).toBe('menu');
+  expect(toolsBtn?.getAttribute('aria-expanded')).toBe('false');
+  expect(toolsBtn?.getAttribute('aria-controls')).toBe('edsToolsPopover');
 
-  const divider = nav?.querySelector('.eds-rail-divider');
-  expect(divider?.getAttribute('aria-hidden')).toBe('true');
-  expect(divider?.getAttribute('role')).toBeNull();
+  const popover = document.getElementById('edsToolsPopover');
+  expect(popover?.getAttribute('role')).toBe('menu');
+  const toolItems = Array.from(popover?.querySelectorAll('[data-tool-view]') || []);
+  expect(toolItems.length).toBe(5);
+  for (const item of toolItems) {
+    expect(item.getAttribute('role')).toBe('menuitem');
+  }
 });
 
 test('filter_workbench.html exposes role="group" on preset grids and silkscreen_workbench.html exposes role="region" on #silkPreviewHost', () => {

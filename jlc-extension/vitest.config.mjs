@@ -120,8 +120,19 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer', 'syncWatermarkSettingsUi',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
+  },
+  'panel:rules-modal': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
+    exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
+      'openDesignRulesModal', 'closeDesignRulesModal', 'requestCloseDesignRulesModal',
+      'hasUnsavedDesignRuleChanges', 'bindDesignRulesModal', 'getActiveDesignRules',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
     files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
@@ -137,6 +148,24 @@ const groups = {
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
+  },
+  'panel:ui-prefs': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'topology_styles', 'topology_style_editor',
+      'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config', 'shell_chrome', 'physics_intent',
+    ],
+    exports: [
+      'state', 'Bus', 'TopologyStyles', 'renderTopologyEditor', 'closeTopologyColorPicker',
+      'EpConfigBus', 'ManifestRulesIntent', 'ManifestRulesEditor',
+      'DEFAULT_CANVAS_CONTROLS', 'getActiveDesignRules', 'getCanvasControls',
+      'updateCanvasControls', 'updateTopologyStyle', 'syncAmbientTempOverrideUi',
+      'setCanonicalAmbientTempC', 'openDesignRulesModal', 'closeDesignRulesModal',
+      'bindDesignRulesModal', 'openConnectDrawer', 'closeConnectDrawer',
+      'openSettingsDrawer', 'closeSettingsDrawer', 'bindShellChrome',
+      'openIntentDrawer', 'closeIntentDrawer', 'renderIntentDrawer',
+    ],
   },
   'panel:empty-ctas': {
     files: ['core_state', 'store', 'components', 'router', 'physics_board'],

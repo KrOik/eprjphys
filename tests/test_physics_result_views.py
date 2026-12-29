@@ -174,7 +174,7 @@ const { chromium } = require(process.env.PW_MODULE);
 const fs = require('node:fs');
 const read = file => fs.readFileSync('jlc-extension/iframe/' + file, 'utf8');
 const styles = read('index.html').split('<style>')[1].split('</style>')[0];
-const scripts = ['core_state','store','components','term_help','physics_analysis',
+const scripts = ['core_state','store','components','term_help','physics_readiness','physics_analysis',
   'physics_impedance','physics_eda',
   'physics_inspector','physics_tabs','gnd_charts','integrity']
   .map(n => read('src/js/'+n+'.js')).join('\n');

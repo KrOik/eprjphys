@@ -343,6 +343,7 @@ interface EprjWorkbenches {
   gndWorkbench: typeof GndWorkbench | null;
   silkscreenWorkbench: typeof SilkscreenWorkbench | null;
   filterWorkbench: typeof FilterWorkbench | null;
+  mechanicalExportWorkbench: typeof MechanicalExportWorkbench | null;
   aboutWorkbench: typeof AboutWorkbench | null;
 }
 

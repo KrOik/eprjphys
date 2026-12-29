@@ -720,7 +720,7 @@
 
 .eds-error-state .eds-tech-details {
   margin-top: 2px;
-  background: var(--bg-dialog);
+  background: var(--bg-recessed);
 }
 
 .eds-term-trigger, [data-term]:not(:disabled) {

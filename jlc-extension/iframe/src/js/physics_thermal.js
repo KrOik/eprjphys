@@ -245,6 +245,8 @@
       const rawStr = String(advEl?.value || '').trim();
       const rawAmb = Number(rawStr);
       if (rawStr !== '' && Number.isFinite(rawAmb)) return rawAmb;
+      const ruleAmb = typeof getActiveDesignRules === 'function' ? Number(getActiveDesignRules()?.ambientTempC) : NaN;
+      if (Number.isFinite(ruleAmb)) return ruleAmb;
       const intentAmb = Number(state.intentData?.ambient_temp_c ?? 25);
       return Number.isFinite(intentAmb) ? intentAmb : 25;
     }

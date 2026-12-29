@@ -272,6 +272,139 @@ select optgroup {
   flex-shrink: 0;
 }
 
+/* Grouped Tools Launcher Popover */
+.eds-tools-popover {
+  position: fixed;
+  left: calc(var(--rail-w) + 6px);
+  bottom: calc(var(--status-h) + 6px);
+  min-width: 224px;
+  max-width: min(268px, calc(100vw - var(--rail-w) - 16px));
+  padding: var(--sp-1);
+  background: var(--bg-header);
+  border: 1px solid var(--border-control-hi, var(--border-control));
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  z-index: 320;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eds-tools-popover[hidden] {
+  display: none;
+}
+
+.eds-tools-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.eds-tools-group-label {
+  padding: 4px var(--sp-2) 2px;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.eds-tools-sep {
+  height: 1px;
+  margin: 4px var(--sp-1);
+  background: var(--border-seam);
+}
+
+.eds-tools-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 28px;
+  padding: 4px var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.eds-tools-item:hover {
+  background: var(--int-hover-bg);
+}
+
+.eds-tools-item.active {
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+  font-weight: var(--fw-strong);
+}
+
+.eds-tools-item-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.eds-tools-item.active .eds-tools-item-icon,
+.eds-tools-item:hover .eds-tools-item-icon {
+  color: currentColor;
+}
+
+.eds-tools-item-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.eds-tools-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eds-tools-item-badge {
+  display: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  font-variant-numeric: var(--num-variant);
+  font-weight: var(--fw-strong);
+  line-height: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.eds-tools-item-badge.show { display: inline-block; }
+.eds-tools-item-badge.pass { background: var(--verdict-pass); color: var(--verdict-pass-on); }
+.eds-tools-item-badge.warn { background: var(--verdict-warn); color: var(--verdict-warn-on); }
+.eds-tools-item-badge.fail { background: var(--verdict-fail); color: var(--verdict-fail-on); }
+.eds-tools-item-badge.info { background: var(--accent); color: var(--accent-on); }
+
+.eds-tools-item-kbd {
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-muted);
+}
+
+.eds-tools-item.active .eds-tools-item-kbd {
+  color: currentColor;
+  opacity: 0.85;
+}
+
 /* ===== Zone 2: Top ContextBar (36px) ===== */
 .eds-ctxbar {
   grid-area: ctx;
@@ -730,6 +863,8 @@ body.eds-resizing-v * {
 .eds-body.gnd-standalone-active > .eds-inspector-splitter,
 .eds-body.topo-standalone-active > .eds-inspector-splitter,
 .eds-body.silk-standalone-active > .eds-inspector-splitter,
+.eds-body.flt-standalone-active > .eds-inspector-splitter,
+.eds-body.about-standalone-active > .eds-inspector-splitter,
 .eds-body:has(> .eds-inspector.collapsed) > .eds-inspector-splitter {
   display: none;
 }
@@ -1310,6 +1445,25 @@ dialog.eds-confirm-dialog {
   display: flex;
   flex-direction: column;
   gap: var(--sp-1);
+}
+
+.eds-settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.eds-settings-section + .eds-settings-section {
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-seam);
+}
+
+.eds-settings-section-title {
+  margin: 0;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
 }
 
 .eds-form-row label {

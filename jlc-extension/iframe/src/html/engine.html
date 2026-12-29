@@ -11,16 +11,6 @@
       <strong id="enginePhase">正在检测计算环境</strong>
       <p id="engineMessage">工作台可继续使用。</p>
       <div id="engineStats"></div>
-      <div id="cfgBuildTrustRow" class="engineBuildTrust">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);">
-          <strong>运行版本与校验</strong>
-          <span id="cfgBuildChannelBadge" class="pill ok">本地运行</span>
-        </div>
-        <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">等待连接引擎</div>
-        <span class="eds-form-hint" id="cfgBuildTrustDetail"></span>
-        <span class="eds-form-hint" id="cfgTaskOtaStatus"></span>
-        <button type="button" class="btn btn-xs" id="cfgTaskRollback" hidden>回退任务模块</button>
-      </div>
       <div class="engineActions">
         <button class="btn" id="engineWake" hidden>已安装，唤起引擎</button>
         <button class="btn" id="engineRetry">重新连接</button>
@@ -119,8 +109,6 @@
       <summary>连接排查</summary>
       <p>连接异常时，可将下方信息提供给技术支持。重启前请确认其他客户端已停止计算。</p>
       <p id="engineTechnical"></p>
-      <p><span id="cfgDaemonLog" style="user-select:text;overflow-wrap:anywhere"></span></p>
-      <p id="cfgLauncherLog" hidden>Windows 静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。</p>
     </details>
   </div>
 </dialog>

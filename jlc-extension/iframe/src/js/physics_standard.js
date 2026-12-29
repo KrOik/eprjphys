@@ -95,6 +95,14 @@
         }
         return;
       }
+      if (id === 'btnRailGndReturn') {
+        if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+          Router.navigate('gnd_return', { trigger: 'signal_menu' });
+        } else {
+          $('btnRailGndReturn')?.click();
+        }
+        return;
+      }
       if (id.startsWith('btn')) $(id)?.click();
       else if (['zprofile','crosstalk'].includes(id)) return;
       else { leaveDetail(); switchRightTab(id); }

@@ -286,8 +286,12 @@
       domains: ['ota_catalogs'],
       isActive: () => true,
       onInvalidate: () => {
+        const bd = $('rulesModalBackdrop');
+        const keepDraft = Boolean(bd && bd.classList && bd.classList.contains('open') && hasUnsavedDesignRuleChanges());
         activeDesignRules = loadStoredDesignRules();
-        draftDesignRules = copyDesignRules(activeDesignRules);
+        if (!keepDraft) {
+          draftDesignRules = copyDesignRules(activeDesignRules);
+        }
       },
     });
   }
@@ -302,6 +306,71 @@
 
   function getCanvasControls() {
     return normalizeCanvasControls(activeDesignRules && activeDesignRules.canvasControls);
+  }
+
+  function updateCanvasControls(patchOrFull, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const next = o.replace
+      ? normalizeCanvasControls(patchOrFull)
+      : normalizeCanvasControls(Object.assign({}, getCanvasControls(), patchOrFull || {}));
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { canvasControls: next }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { canvasControls: next }));
+    saveStoredDesignRules(activeDesignRules);
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+      Bus.emit('canvas-controls-changed', next);
+    }
+    return next;
+  }
+
+  function updateTopologyStyle(nextStyle) {
+    const normalized = TopologyStyles.normalize(nextStyle);
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { topologyStyle: normalized }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { topologyStyle: normalized }));
+    saveStoredDesignRules(activeDesignRules);
+    TopologyStyles.preview(normalized);
+    return normalized;
+  }
+
+  function syncAmbientTempOverrideUi() {
+    const ambInput = /** @type {HTMLInputElement | null} */ (typeof $ === 'function' ? $('phyAdvAmbientTempC') : null);
+    const resetBtn = typeof $ === 'function' ? $('btnPhyAdvAmbientReset') : null;
+    const canonical = Number(activeDesignRules && activeDesignRules.ambientTempC);
+    const displayAmb = Number.isFinite(canonical) ? canonical : 25;
+    if (ambInput) {
+      ambInput.placeholder = '默认 ' + (Number.isInteger(displayAmb) ? String(displayAmb) : displayAmb.toFixed(1)) + ' °C';
+    }
+    if (resetBtn) {
+      const hasOverride = Boolean(ambInput && String(ambInput.value || '').trim() !== '');
+      resetBtn.hidden = !hasOverride;
+    }
+  }
+
+  function setCanonicalAmbientTempC(tempC, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const num = Number(tempC);
+    if (!Number.isFinite(num) || num < -40 || num > 150) return false;
+    const changed = Number(activeDesignRules.ambientTempC) !== num;
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { ambientTempC: num }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { ambientTempC: num }));
+    saveStoredDesignRules(activeDesignRules);
+    if (typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
+      state.intentData.ambient_temp_c = num;
+    }
+    syncAmbientTempOverrideUi();
+    if (changed && !o.silent && typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+      EpConfigBus.emitChange(o.domains || ['design_rules', 'power_intent'], { source: o.source || 'ambient_sync' });
+    }
+    return changed;
+  }
+
+  if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+    EpConfigBus.registerHandler('rules_config_ambient_ui_sync', {
+      domains: ['design_rules', 'power_intent'],
+      isActive: () => true,
+      onInvalidate: () => {
+        syncAmbientTempOverrideUi();
+      },
+    });
   }
 
   function buildRuleOverridesPayload() {
@@ -482,19 +551,6 @@
             ...(ManifestRulesEditor.gateNodes || []),
             { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
             { id: 'mf_yaml', label: '文本配置编辑', isDefault: false, tab: 'signoff' },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'grp_canvas',
-      label: '画布与快捷键',
-      subs: [
-        {
-          id: 'sub_canvas_mouse',
-          label: '交互绑定',
-          items: [
-            { id: 'canvas_mouse', label: '鼠标与快捷键', isDefault: true, tab: 'canvas' },
           ],
         },
       ],
@@ -892,54 +948,6 @@
           '<td>' + EDS.TableControl({ type: 'number', step: '0.05', min: '0.10', className: 'jlc-rules-cell-input', rowLabel: '板边安全间距 (Board Edge)', colLabel: '最小安全距离', value: toDisplayDim(d.boardEdgeClearanceMm, u), attrs: { 'data-rdim': 'boardEdgeClearanceMm' } }) + '</td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
-    } else if (rulesModalSelectedNode === 'canvas_mouse') {
-      secTitle = '画布鼠标交互与快捷键（默认与嘉立创 EDA 一致）';
-      const cc = normalizeCanvasControls(d.canvasControls);
-      const optHtml = (choices, current) => choices.map(([val, label]) =>
-        '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
-      ).join('');
-      const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
-      const leftClickChoices = [
-        ['select', '选中 / 查看对象'],
-        ['locate_eda', '在 EDA 中定位'],
-        ['fit_view', '居中适应画布'],
-        ['clear_selection', '取消选中 / 清除高亮'],
-        ['none', '无操作'],
-      ];
-      const dblClickChoices = [
-        ['locate_eda', '在 EDA 中定位'],
-        ['fit_view', '居中适应画布'],
-        ['select', '选中 / 查看对象'],
-        ['none', '无操作'],
-      ];
-      const auxClickChoices = [
-        ['fit_view', '居中适应画布'],
-        ['clear_selection', '取消选中 / 清除高亮'],
-        ['view_back', '视图后退'],
-        ['view_forward', '视图前进'],
-        ['prev_layer', '切换到上一铜层'],
-        ['next_layer', '切换到下一铜层'],
-        ['prev_finding', '定位上一条问题'],
-        ['next_finding', '定位下一条问题'],
-        ['zoom_in', '放大画布'],
-        ['zoom_out', '缩小画布'],
-        ['none', '无操作'],
-      ];
-      tableHtml =
-        '<table class="jlc-rules-table"><thead><tr><th>交互方式</th><th>绑定功能</th><th>说明</th></tr></thead><tbody>' +
-        '<tr><td>鼠标中键按住拖动</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标中键按住拖动', colLabel: '绑定功能', attrs: { 'data-ckey': 'middleDrag' }, optionsHtml: optHtml(dragChoices, cc.middleDrag) }) + '</td><td class="mono">EDA 默认平移画布</td></tr>' +
-        '<tr><td>鼠标右键按住拖动</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标右键按住拖动', colLabel: '绑定功能', attrs: { 'data-ckey': 'rightDrag' }, optionsHtml: optHtml(dragChoices, cc.rightDrag) }) + '</td><td class="mono">EDA 默认平移画布</td></tr>' +
-        '<tr><td>鼠标左键按住拖动</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标左键按住拖动', colLabel: '绑定功能', attrs: { 'data-ckey': 'leftDrag' }, optionsHtml: optHtml(dragChoices, cc.leftDrag) }) + '</td><td class="mono">默认平移画布</td></tr>' +
-        '<tr><td>鼠标左键单击</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标左键单击', colLabel: '绑定功能', attrs: { 'data-ckey': 'leftClick' }, optionsHtml: optHtml(leftClickChoices, cc.leftClick) }) + '</td><td class="mono">点选标记或查看对象</td></tr>' +
-        '<tr><td>鼠标左键双击</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标左键双击', colLabel: '绑定功能', attrs: { 'data-ckey': 'leftDblClick' }, optionsHtml: optHtml(dblClickChoices, cc.leftDblClick) }) + '</td><td class="mono">同步缩放定位到 EDA</td></tr>' +
-        '<tr><td>鼠标右键单击</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标右键单击', colLabel: '绑定功能', attrs: { 'data-ckey': 'rightClick' }, optionsHtml: optHtml(auxClickChoices, cc.rightClick) }) + '</td><td class="mono">取消选中并屏蔽浏览器右键菜单</td></tr>' +
-        '<tr><td>鼠标中键单击</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标中键单击', colLabel: '绑定功能', attrs: { 'data-ckey': 'middleClick' }, optionsHtml: optHtml(auxClickChoices, cc.middleClick) }) + '</td><td class="mono">短按滚轮中键（未拖动）</td></tr>' +
-        '<tr><td>鼠标侧键后 (Back / X1)</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标侧键后 (Back / X1)', colLabel: '绑定功能', attrs: { 'data-ckey': 'sideBackClick' }, optionsHtml: optHtml(auxClickChoices, cc.sideBackClick) }) + '</td><td class="mono">侧边后退键</td></tr>' +
-        '<tr><td>鼠标侧键前 (Forward / X2)</td><td>' + EDS.TableControl({ tag: 'select', className: 'jlc-rules-unit-select', rowLabel: '鼠标侧键前 (Forward / X2)', colLabel: '绑定功能', attrs: { 'data-ckey': 'sideForwardClick' }, optionsHtml: optHtml(auxClickChoices, cc.sideForwardClick) }) + '</td><td class="mono">侧边前进键</td></tr>' +
-        '<tr><td>适应画布快捷键</td><td>' + EDS.TableControl({ type: 'text', className: 'jlc-rules-cell-input mono', rowLabel: '适应画布快捷键', colLabel: '绑定功能', placeholder: 'k', value: cc.fitKey, attrs: { 'data-ckey': 'fitKey' } }) + '</td><td class="mono">EDA 默认 K</td></tr>' +
-        '<tr><td>取消选中快捷键</td><td>' + EDS.TableControl({ type: 'text', className: 'jlc-rules-cell-input mono', rowLabel: '取消选中快捷键', colLabel: '绑定功能', placeholder: 'Escape', value: cc.clearKey, attrs: { 'data-ckey': 'clearKey' } }) + '</td><td class="mono">EDA 默认 Escape</td></tr>' +
-        '</tbody></table>';
-      noteText = '修改画布交互与快捷键后点击「应用」或「确认」立即生效。';
     }
 
     pane.innerHTML =
@@ -1134,8 +1142,11 @@
   async function applyDraftDesignRules(closeAfter) {
     if (!validateRulesDraft()) return;
     const rulerChanged = activeDesignRules.rulerUnit !== draftDesignRules.rulerUnit;
+    const ambientChanged = Number(activeDesignRules.ambientTempC) !== Number(draftDesignRules.ambientTempC);
     const canvasControlsChanged = JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
       !== JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls));
+    const topoStyleChanged = JSON.stringify(TopologyStyles.normalize(activeDesignRules.topologyStyle))
+      !== JSON.stringify(TopologyStyles.normalize(draftDesignRules.topologyStyle));
     const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
       k !== 'topologyStyle' && k !== 'rulerUnit' && k !== 'canvasControls' && activeDesignRules[k] !== draftDesignRules[k]
     );
@@ -1143,9 +1154,15 @@
     saveStoredDesignRules(activeDesignRules);
     if (rulerChanged) Bus.emit('pcb-ruler-unit', activeDesignRules.rulerUnit);
     if (canvasControlsChanged) Bus.emit('canvas-controls-changed', activeDesignRules.canvasControls);
+    if (topoStyleChanged) TopologyStyles.preview(activeDesignRules.topologyStyle);
+    if (ambientChanged && typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
+      state.intentData.ambient_temp_c = Number(activeDesignRules.ambientTempC);
+    }
+    syncAmbientTempOverrideUi();
 
     const changedDomains = [];
     if (physicalChanged) changedDomains.push('design_rules');
+    if (ambientChanged && changedDomains.indexOf('power_intent') < 0) changedDomains.push('power_intent');
 
     try {
       if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
@@ -1195,6 +1212,19 @@
     );
   }
 
+  function hasRuleNode(nodeId) {
+    for (let i = 0; i < RULES_TREE_GROUPS.length; i += 1) {
+      const grp = RULES_TREE_GROUPS[i];
+      for (let j = 0; j < grp.subs.length; j += 1) {
+        const sub = grp.subs[j];
+        for (let k = 0; k < sub.items.length; k += 1) {
+          if (sub.items[k].id === nodeId) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function findTabForRuleNode(nodeId) {
     for (let i = 0; i < RULES_TREE_GROUPS.length; i += 1) {
       const grp = RULES_TREE_GROUPS[i];
@@ -1241,10 +1271,14 @@
 
   function handoffToPowerIntentEditor() {
     closeDesignRulesModal();
-    if (typeof Router !== 'undefined' && Router && typeof Router.go === 'function') {
+    if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+      Router.navigate('physics');
+    } else if (typeof Router !== 'undefined' && Router && typeof Router.go === 'function') {
       Router.go('physics');
     }
-    if (!state.intentOpen && $('btnIntentToggle')) {
+    if (typeof openIntentDrawer === 'function') {
+      openIntentDrawer({ fullSheet: true });
+    } else if (!state.intentOpen && $('btnIntentToggle')) {
       $('btnIntentToggle').click();
     } else if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {
       PhysicsPanel.drawer('intentDrawer', true);
@@ -1253,13 +1287,13 @@
 
   function handoffToTopologyStyleEditor(nodeId, opts) {
     closeDesignRulesModal();
-    if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) {
-      if (typeof TopologyWorkbench.open === 'function' && (!TopologyWorkbench.isOpen || !TopologyWorkbench.isOpen())) {
-        TopologyWorkbench.open();
-      }
-      if (typeof TopologyWorkbench.openStyleEditor === 'function') {
-        TopologyWorkbench.openStyleEditor(nodeId || 'topo_cards', opts);
-      }
+    if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+      Router.navigate('topology', { trigger: 'rules_handoff' });
+    } else if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.open === 'function' && (!TopologyWorkbench.isOpen || !TopologyWorkbench.isOpen())) {
+      TopologyWorkbench.open();
+    }
+    if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.openStyleEditor === 'function') {
+      TopologyWorkbench.openStyleEditor(nodeId || 'topo_cards', opts);
     }
   }
 
@@ -1285,8 +1319,12 @@
     if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard() && rulesModalTopTab === 'manage') {
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
-    if (reqNode) {
-      rulesModalSelectedNode = reqNode;
+    if (typeof initialNode === 'string' && initialNode.trim()) {
+      const requested = initialNode.trim();
+      rulesModalSelectedNode = hasRuleNode(requested) ? requested : 'dc_ir';
+      rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
+    } else if (!hasRuleNode(rulesModalSelectedNode)) {
+      rulesModalSelectedNode = 'dc_ir';
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
     if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
@@ -1336,6 +1374,33 @@
     }
   }
 
+  let rulesDiscardPromptOpen = false;
+
+  function hasUnsavedDesignRuleChanges() {
+    if (!draftDesignRules || !activeDesignRules) return false;
+    if (draftDesignRules.rulerUnit !== activeDesignRules.rulerUnit) return true;
+    if (
+      JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls))
+      !== JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
+    ) {
+      return true;
+    }
+    if (
+      JSON.stringify(TopologyStyles.normalize(draftDesignRules.topologyStyle))
+      !== JSON.stringify(TopologyStyles.normalize(activeDesignRules.topologyStyle))
+    ) {
+      return true;
+    }
+    const ruleChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
+      k !== 'topologyStyle' && k !== 'rulerUnit' && k !== 'canvasControls' && draftDesignRules[k] !== activeDesignRules[k]
+    );
+    if (ruleChanged) return true;
+    if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.hasDirtyChanges === 'function') {
+      return Boolean(ManifestRulesEditor.hasDirtyChanges());
+    }
+    return false;
+  }
+
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     closeTopologyColorPicker(false);
@@ -1355,6 +1420,43 @@
     }
   }
 
+  async function requestCloseDesignRulesModal() {
+    const bd = $('rulesModalBackdrop');
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return;
+    const confirmBd = $('edsConfirmBackdrop');
+    if (rulesDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return;
+    if (!hasUnsavedDesignRuleChanges()) {
+      closeDesignRulesModal();
+      return;
+    }
+    if (typeof openSettingsConfirmModal !== 'function') {
+      draftDesignRules = copyDesignRules(activeDesignRules);
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.discardChanges === 'function') {
+        ManifestRulesEditor.discardChanges();
+      }
+      closeDesignRulesModal();
+      return;
+    }
+    rulesDiscardPromptOpen = true;
+    try {
+      const ok = await openSettingsConfirmModal({
+        title: '放弃未保存的规则更改？',
+        message: '当前设计规则或项目配置有未保存的修改，关闭后这些更改将会丢失。',
+        confirmLabel: '放弃更改',
+        cancelLabel: '继续编辑',
+      });
+      if (ok) {
+        draftDesignRules = copyDesignRules(activeDesignRules);
+        if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.discardChanges === 'function') {
+          ManifestRulesEditor.discardChanges();
+        }
+        closeDesignRulesModal();
+      }
+    } finally {
+      rulesDiscardPromptOpen = false;
+    }
+  }
+
   function bindDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
@@ -1371,21 +1473,24 @@
     const importInput = $('rulesImportFile');
     const exportBtn = $('btnRulesExport');
 
-    if (closeX) closeX.addEventListener('click', closeDesignRulesModal);
-    if (cancelBtn) cancelBtn.addEventListener('click', closeDesignRulesModal);
+    if (closeX) closeX.addEventListener('click', () => { void requestCloseDesignRulesModal(); });
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { void requestCloseDesignRulesModal(); });
     bd.addEventListener('pointerdown',ev => {
       const picker = $('topoColorPicker');
       if (picker && !picker.contains(/** @type {Node} */ (ev.target))) closeTopologyColorPicker(false);
     },true);
     document.addEventListener('keydown',ev => {
       if (!bd.classList || !bd.classList.contains('open')) return;
+      const confirmBd = $('edsConfirmBackdrop');
+      if (confirmBd && confirmBd.classList && confirmBd.classList.contains('open')) return;
       const picker = $('topoColorPicker');
       const activePicker = picker && !picker.hidden ? picker : null;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
+        ev.stopImmediatePropagation();
         if (activePicker) closeTopologyColorPicker();
-        else closeDesignRulesModal();
+        else void requestCloseDesignRulesModal();
         return;
       }
       if (ev.key === 'Tab') {
@@ -1412,13 +1517,13 @@
       }
     },true);
     bd.addEventListener('click', (ev) => {
-      if (ev.target === bd) closeDesignRulesModal();
+      if (ev.target === bd) void requestCloseDesignRulesModal();
     });
     bd.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       const picker = $('topoColorPicker');
       if (picker && !picker.hidden) closeTopologyColorPicker();
-      else closeDesignRulesModal();
+      else void requestCloseDesignRulesModal();
     });
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));
@@ -1432,7 +1537,11 @@
     }
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
-        draftDesignRules = { ...DEFAULT_DESIGN_RULES, topologyStyle: draftDesignRules.topologyStyle };
+        draftDesignRules = {
+          ...DEFAULT_DESIGN_RULES,
+          topologyStyle: draftDesignRules.topologyStyle,
+          canvasControls: normalizeCanvasControls(draftDesignRules.canvasControls),
+        };
         if (presetSel) presetSel.value = 'standard_1oz';
         showUpdatedDraft();
       });
@@ -1472,8 +1581,12 @@
           showRulesConfigError(`设计规则文件「${file.name}」的根节点须为 JSON 对象。`);
           return;
         }
-        const imported = copyDesignRules({ ...parsed, preset: 'custom',
-          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle });
+        const imported = copyDesignRules({
+          ...parsed,
+          preset: 'custom',
+          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle,
+          canvasControls: parsed.canvasControls ?? draftDesignRules.canvasControls,
+        });
         const invalid = thresholdError(imported);
         if (invalid) {
           showRulesConfigError(`设计规则文件「${file.name}」无法导入。${invalid.message}`);
@@ -1520,7 +1633,6 @@
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
           else if (rulesModalTopTab === 'layout') rulesModalSelectedNode = 'mf_layout_limits';
           else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_targets';
-          else if (rulesModalTopTab === 'canvas') rulesModalSelectedNode = 'canvas_mouse';
           renderRulesTree({ resetScroll: true });
           renderRulesEditor();
         });
@@ -1572,10 +1684,12 @@
         const startW = rect.width;
         const startH = rect.height;
         const onMove = (mEv) => {
-          const maxW = Math.max(640, window.innerWidth - 24);
-          const maxH = Math.max(420, window.innerHeight - 24);
-          const nextW = Math.min(maxW, Math.max(640, Math.round(startW + (mEv.clientX - startX) * 2)));
-          const nextH = Math.min(maxH, Math.max(420, Math.round(startH + (mEv.clientY - startY) * 2)));
+          const minW = Math.max(0, Math.min(360, window.innerWidth - 24));
+          const maxW = Math.max(minW, window.innerWidth - 24);
+          const minH = Math.max(0, Math.min(420, window.innerHeight - 24));
+          const maxH = Math.max(minH, window.innerHeight - 24);
+          const nextW = Math.min(maxW, Math.max(minW, Math.round(startW + (mEv.clientX - startX) * 2)));
+          const nextH = Math.min(maxH, Math.max(minH, Math.round(startH + (mEv.clientY - startY) * 2)));
           dialogEl.style.width = nextW + 'px';
           dialogEl.style.height = nextH + 'px';
         };

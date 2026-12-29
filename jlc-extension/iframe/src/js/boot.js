@@ -126,16 +126,32 @@
   $('chkRoiZoom').addEventListener('change', () => { updateAdvButtonLabel(); AppStore.refresh(); });
 
   $('btnIntentToggle').addEventListener('click', () => {
-    state.intentOpen = !state.intentOpen;
-    $('intentDrawer').classList.toggle('show', state.intentOpen);
-    if (state.intentOpen && typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
-      EDS.SpotlightGuide.dismiss(false);
+    if (state.intentOpen) {
+      closeIntentDrawer({ restoreFocus: false });
+    } else {
+      openIntentDrawer({ returnFocus: $('btnIntentToggle') });
     }
-    updateIntentToggleLabel();
-    if (state.intentOpen) renderIntentDrawer();
-    PhysicsPanel.drawer('intentDrawer', state.intentOpen);
-    scheduleHeatmapRender();
   });
+  if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+  if ($('phyAdvAmbientTempC')) {
+    $('phyAdvAmbientTempC').addEventListener('input', () => {
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+    $('phyAdvAmbientTempC').addEventListener('change', () => {
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+  }
+  if ($('btnPhyAdvAmbientReset')) {
+    $('btnPhyAdvAmbientReset').addEventListener('click', () => {
+      const inp = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
+      if (inp) {
+        inp.value = '';
+        inp.dispatchEvent(new Event('change', { bubbles: true }));
+        inp.focus();
+      }
+      if (typeof syncAmbientTempOverrideUi === 'function') syncAmbientTempOverrideUi();
+    });
+  }
   $('btnLoadIntent').addEventListener('click', async () => {
     await loadIntentFromBridge({ silent: false });
     renderRailQuickBar();
@@ -183,8 +199,8 @@
   if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && typeof FilterWorkbench.bind === 'function') {
     FilterWorkbench.bind();
   }
-  if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && typeof AboutWorkbench.bind === 'function') {
-    AboutWorkbench.bind();
+  if (typeof MechanicalExportWorkbench !== 'undefined' && MechanicalExportWorkbench && typeof MechanicalExportWorkbench.bind === 'function') {
+    MechanicalExportWorkbench.bind();
   }
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
@@ -538,7 +554,8 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
-    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
+    mechanicalExportWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
+    aboutWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
     normalizeError,
     truncateErrorText,
     setTheme: (t) => applyTheme(t, false),
@@ -548,7 +565,8 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
-    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
+    mechanicalExportWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
+    aboutWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
   });
 
   // Global uncaught error guard: translate unexpected JS/host class errors into readable guidance

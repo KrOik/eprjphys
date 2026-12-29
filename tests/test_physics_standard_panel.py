@@ -82,14 +82,16 @@ const html = require('./tests/physics_browser_fixture.cjs')({ mockBridge: true }
     assert.equal((await page.evaluate(()=>probe())).mode, 'standard');
     assert(!await visible('#rightTabs'));
 
-    // Settings drawer has grouped sections and engine drawer handoff, without layout selector
-    await page.click('#btnOpenSettings');
-    assert.equal(await page.locator('#edsConnectBackdrop .eds-settings-group').count(), 3);
+    // Connect dialog offers engine drawer handoff; Settings dialog omits retired layout selector
+    await page.click('#ctxProjectBtn');
     assert(await visible('#btnOpenEngineDrawer'));
     await page.click('#btnOpenEngineDrawer');
     assert(await page.evaluate(()=>document.getElementById('engineDrawer').open));
     await page.keyboard.press('Escape');
     assert(!await page.evaluate(()=>document.getElementById('engineDrawer').open));
+    await page.click('#btnOpenSettings');
+    assert.equal(await page.locator('#cfgPhysicsPanel').count(), 0);
+    await page.click('#btnCancelSettingsDrawer');
 
     await page.evaluate(()=>seed());
     await page.waitForSelector('tr[data-group]');
