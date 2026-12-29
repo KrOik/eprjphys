@@ -4,6 +4,7 @@ Backs MCP `eprjphys://artifacts/...` and `eprjphys://boards/...` resources witho
 relying on module-level mutable singletons.
 """
 
+import contextlib
 import copy
 import json
 import re
@@ -17,11 +18,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.orchestration.session_scope import current_session_id
+
+_OwnerKey = tuple[str, str]
+
+
+def _current_owner() -> _OwnerKey:
+    return (vault_key_fingerprint(), current_session_id())
 
 DEFAULT_MAX_ARTIFACTS: int = 256
 DEFAULT_MAX_TOTAL_BYTES: int = 64 * 1024 * 1024
 DEFAULT_TTL_SECONDS: float = 1800.0
 DEFAULT_MAX_BOARDS: int = 64
+MAX_SUMMARY_CACHED_NETS: int = 128
 MAX_POINTER_LENGTH: int = 1024
 MAX_POINTER_DEPTH: int = 32
 ARTIFACT_ID_PATTERN = r"^a_[A-Za-z0-9_-]{1,62}$"
@@ -77,6 +86,7 @@ class ArtifactRecord:
     summary: dict[str, Any] = field(default_factory=dict)
 
     serialized_text: str = field(default="", repr=False)
+    last_used_seq: int = field(default=0, repr=False)
 
     @property
     def resource_uri(self) -> str:
@@ -105,6 +115,19 @@ class BoardSnapshotRecord:
     nets: dict[str, dict[str, Any]]
     created_at: float
     expires_at: float
+    summary_bytes: int = 0
+    net_bytes: dict[str, int] = field(default_factory=dict)
+    size_bytes: int = 0
+    last_used_seq: int = field(default=0, repr=False)
+    net_loader: Callable[[str], Mapping[str, Any] | None] | None = field(
+        default=None, repr=False
+    )
+
+
+def _serialized_size_bytes(payload: Any) -> int:
+    """Return compact UTF-8 JSON byte size for budget accounting."""
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    return len(text.encode("utf-8"))
 
 
 def parse_json_pointer(pointer: str) -> list[str]:
@@ -233,13 +256,18 @@ class ArtifactResourceStore:
         self._clock = clock
 
         self._lock = threading.RLock()
-        self._entries: OrderedDict[tuple[str, str], ArtifactRecord] = OrderedDict()
-        self._boards: OrderedDict[tuple[str, str], BoardSnapshotRecord] = OrderedDict()
+        self._entries: OrderedDict[tuple[_OwnerKey, str], ArtifactRecord] = OrderedDict()
+        self._boards: OrderedDict[tuple[_OwnerKey, str], BoardSnapshotRecord] = OrderedDict()
         self._total_bytes: int = 0
-        # Keep a single memory/entry budget even when clients rotate vaults.
-        self._metrics: OrderedDict[str, Counter[str]] = OrderedDict()
+        self._access_seq: int = 0
+        # Keep a single memory/entry budget even when clients rotate vaults or open sessions.
+        self._metrics: OrderedDict[_OwnerKey, Counter[str]] = OrderedDict()
 
-    def _metrics_locked(self, owner: str) -> Counter[str]:
+    def _next_seq_locked(self) -> int:
+        self._access_seq += 1
+        return self._access_seq
+
+    def _metrics_locked(self, owner: _OwnerKey) -> Counter[str]:
         counters = self._metrics.setdefault(owner, Counter())
         self._metrics.move_to_end(owner)
         if len(self._metrics) > self._max_entries:
@@ -255,7 +283,56 @@ class ArtifactResourceStore:
 
         expired_boards = [bref for bref, rec in self._boards.items() if now >= rec.expires_at]
         for bref in expired_boards:
-            self._boards.pop(bref, None)
+            rec = self._boards.pop(bref, None)
+            if rec is not None:
+                self._total_bytes = max(0, self._total_bytes - rec.size_bytes)
+                self._metrics_locked(bref[0])["evictions"] += 1
+
+    def _evict_oldest_board_locked(
+        self, *, protect_board_key: tuple[str, str] | None = None
+    ) -> bool:
+        for key in self._boards:
+            if key == protect_board_key:
+                continue
+            evicted = self._boards.pop(key)
+            self._total_bytes = max(0, self._total_bytes - evicted.size_bytes)
+            self._metrics_locked(key[0])["evictions"] += 1
+            return True
+        return False
+
+    def _evict_for_budget_locked(
+        self,
+        incoming_bytes: int,
+        *,
+        protect_board_key: tuple[str, str] | None = None,
+    ) -> None:
+        """Evict least-recently-used artifacts and board snapshots until budget fits."""
+        while (self._total_bytes + incoming_bytes) > self._max_total_bytes:
+            oldest_entry_key: tuple[str, str] | None = next(iter(self._entries), None)
+            oldest_board_key: tuple[str, str] | None = None
+            for bkey in self._boards:
+                if bkey != protect_board_key:
+                    oldest_board_key = bkey
+                    break
+
+            if oldest_entry_key is None and oldest_board_key is None:
+                break
+
+            evict_entry = oldest_board_key is None or (
+                oldest_entry_key is not None
+                and self._entries[oldest_entry_key].last_used_seq
+                <= self._boards[oldest_board_key].last_used_seq
+            )
+            if evict_entry and oldest_entry_key is not None:
+                evicted_art = self._entries.pop(oldest_entry_key)
+                self._total_bytes = max(0, self._total_bytes - evicted_art.size_bytes)
+                self._metrics_locked(oldest_entry_key[0])["evictions"] += 1
+            elif oldest_board_key is not None:
+                evicted_board = self._boards.pop(oldest_board_key)
+                self._total_bytes = max(0, self._total_bytes - evicted_board.size_bytes)
+                self._metrics_locked(oldest_board_key[0])["evictions"] += 1
+            else:
+                break
 
     def put(
         self,
@@ -287,18 +364,17 @@ class ArtifactResourceStore:
             self._evict_expired_locked(now)
 
             aid = (artifact_id or "").strip() or f"a_{secrets.token_hex(8)}"
-            key = (vault_key_fingerprint(), aid)
+            key = (_current_owner(), aid)
             if key in self._entries:
                 old = self._entries.pop(key)
                 self._total_bytes = max(0, self._total_bytes - old.size_bytes)
 
-            while self._entries and (
-                len(self._entries) >= self._max_entries
-                or (self._total_bytes + size_bytes) > self._max_total_bytes
-            ):
+            while len(self._entries) >= self._max_entries:
                 (owner, _), evicted = self._entries.popitem(last=False)
                 self._total_bytes = max(0, self._total_bytes - evicted.size_bytes)
                 self._metrics_locked(owner)["evictions"] += 1
+
+            self._evict_for_budget_locked(size_bytes)
 
             record = ArtifactRecord(
                 artifact_id=aid,
@@ -310,6 +386,7 @@ class ArtifactResourceStore:
                 tool_name=tool_name,
                 board_ref=board_ref,
                 summary=stored_summary,
+                last_used_seq=self._next_seq_locked(),
             )
             self._entries[key] = record
             self._total_bytes += size_bytes
@@ -324,13 +401,14 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_id)
+            key = (_current_owner(), clean_id)
             rec = self._entries.get(key)
             if rec is None:
                 self._metrics_locked(key[0])["misses"] += 1
                 return None
             self._entries.move_to_end(key)
             rec.expires_at = now + self._ttl_seconds
+            rec.last_used_seq = self._next_seq_locked()
             self._metrics_locked(key[0])["hits"] += 1
             return rec
 
@@ -428,39 +506,113 @@ class ArtifactResourceStore:
         *,
         nets: Mapping[str, Mapping[str, Any]] | None = None,
         merge_nets: bool = True,
-    ) -> BoardSnapshotRecord:
+        net_loader: Callable[[str], Mapping[str, Any] | None] | None = None,
+        overwrite_summary: bool = True,
+    ) -> None:
         """Store or update cached board summary and optional per-net geometry slices."""
         clean_ref = (board_ref or "").strip()
         if not clean_ref:
             raise ValueError("board_ref must not be empty")
 
         summary_copy = copy.deepcopy(dict(summary))
-        nets_copy: dict[str, dict[str, Any]] = (
+        summary_bytes = _serialized_size_bytes(summary_copy)
+        new_nets_copy: dict[str, dict[str, Any]] = (
             {str(k): copy.deepcopy(dict(v)) for k, v in nets.items()} if nets is not None else {}
         )
+        new_net_bytes: dict[str, int] = {
+            k: _serialized_size_bytes(v) for k, v in new_nets_copy.items()
+        }
 
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
-            existing = self._boards.pop(key, None)
+            key = (_current_owner(), clean_ref)
+            existing = self._boards.get(key)
+
+            if existing is not None:
+                existing_is_placeholder = not existing.summary or set(existing.summary.keys()) <= {
+                    "board_ref"
+                }
+                if not summary_copy or (not overwrite_summary and not existing_is_placeholder):
+                    summary_copy = copy.deepcopy(existing.summary)
+                    summary_bytes = existing.summary_bytes
             if existing is not None and merge_nets:
                 merged_nets = dict(existing.nets)
-                merged_nets.update(nets_copy)
-                nets_copy = merged_nets
+                merged_nets.update(new_nets_copy)
+                merged_net_bytes = dict(existing.net_bytes)
+                merged_net_bytes.update(new_net_bytes)
+                effective_loader = net_loader if net_loader is not None else existing.net_loader
+            else:
+                merged_nets = new_nets_copy
+                merged_net_bytes = new_net_bytes
+                effective_loader = net_loader
+
+            size_bytes = summary_bytes + sum(merged_net_bytes.values())
+            if size_bytes > self._max_total_bytes:
+                raise ValueError(
+                    f"Board snapshot ({size_bytes} bytes) exceeds store capacity "
+                    f"({self._max_total_bytes} bytes)."
+                )
+
+            if existing is not None:
+                self._boards.pop(key)
+                self._total_bytes = max(0, self._total_bytes - existing.size_bytes)
 
             while len(self._boards) >= self._max_boards:
-                self._boards.popitem(last=False)
+                self._evict_oldest_board_locked()
+
+            self._evict_for_budget_locked(size_bytes)
 
             rec = BoardSnapshotRecord(
                 board_ref=clean_ref,
                 summary=summary_copy,
-                nets=nets_copy,
+                nets=merged_nets,
                 created_at=now,
                 expires_at=now + self._ttl_seconds,
+                summary_bytes=summary_bytes,
+                net_bytes=merged_net_bytes,
+                size_bytes=size_bytes,
+                last_used_seq=self._next_seq_locked(),
+                net_loader=effective_loader,
             )
             self._boards[key] = rec
-            return copy.deepcopy(rec)
+            self._total_bytes += size_bytes
+
+    def _attach_net_locked(
+        self,
+        key: tuple[str, str],
+        rec: BoardSnapshotRecord,
+        clean_net: str,
+        payload_copy: dict[str, Any],
+        new_net_bytes: int,
+        now: float,
+    ) -> None:
+        if rec.summary_bytes + new_net_bytes > self._max_total_bytes:
+            raise ValueError(
+                f"Board net slice ({new_net_bytes} bytes) with summary ({rec.summary_bytes} bytes) "
+                f"exceeds store capacity ({self._max_total_bytes} bytes)."
+            )
+        old_net_bytes = rec.net_bytes.get(clean_net, 0)
+        delta_bytes = new_net_bytes - old_net_bytes
+        if delta_bytes > 0:
+            self._evict_for_budget_locked(delta_bytes, protect_board_key=key)
+            while (self._total_bytes + delta_bytes) > self._max_total_bytes:
+                evict_net_key = next((k for k in rec.nets if k != clean_net), None)
+                if evict_net_key is None:
+                    break
+                rec.nets.pop(evict_net_key, None)
+                evicted_bytes = rec.net_bytes.pop(evict_net_key, 0)
+                rec.size_bytes = max(rec.summary_bytes, rec.size_bytes - evicted_bytes)
+                self._total_bytes = max(0, self._total_bytes - evicted_bytes)
+
+        rec.nets.pop(clean_net, None)
+        rec.nets[clean_net] = payload_copy
+        rec.net_bytes[clean_net] = new_net_bytes
+        rec.size_bytes = max(0, rec.size_bytes + delta_bytes)
+        self._total_bytes = max(0, self._total_bytes + delta_bytes)
+        rec.expires_at = now + self._ttl_seconds
+        rec.last_used_seq = self._next_seq_locked()
+        self._boards.move_to_end(key)
 
     def put_board_net(self, board_ref: str, net_name: str, net_payload: Mapping[str, Any]) -> None:
         """Attach or update a single net geometry slice on a cached board snapshot."""
@@ -470,26 +622,52 @@ class ArtifactResourceStore:
             raise ValueError("board_ref and net_name must not be empty")
 
         payload_copy = copy.deepcopy(dict(net_payload))
+        new_net_bytes = _serialized_size_bytes(payload_copy)
+
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
+                summary_copy = {"board_ref": clean_ref}
+                summary_bytes = _serialized_size_bytes(summary_copy)
+                total_rec_bytes = summary_bytes + new_net_bytes
+                if total_rec_bytes > self._max_total_bytes:
+                    raise ValueError(
+                        f"Board net slice ({total_rec_bytes} bytes) exceeds store capacity "
+                        f"({self._max_total_bytes} bytes)."
+                    )
                 while len(self._boards) >= self._max_boards:
-                    self._boards.popitem(last=False)
+                    self._evict_oldest_board_locked()
+                self._evict_for_budget_locked(total_rec_bytes)
                 rec = BoardSnapshotRecord(
                     board_ref=clean_ref,
-                    summary={"board_ref": clean_ref},
+                    summary=summary_copy,
                     nets={clean_net: payload_copy},
                     created_at=now,
                     expires_at=now + self._ttl_seconds,
+                    summary_bytes=summary_bytes,
+                    net_bytes={clean_net: new_net_bytes},
+                    size_bytes=total_rec_bytes,
+                    last_used_seq=self._next_seq_locked(),
                 )
                 self._boards[key] = rec
+                self._total_bytes += total_rec_bytes
             else:
-                rec.nets[clean_net] = payload_copy
-                rec.expires_at = now + self._ttl_seconds
-                self._boards.move_to_end(key)
+                self._attach_net_locked(key, rec, clean_net, payload_copy, new_net_bytes, now)
+
+    def has_board_net_loader(self, board_ref: str) -> bool:
+        """Return True if an unexpired board snapshot has an on-demand net loader."""
+        clean_ref = (board_ref or "").strip()
+        if not clean_ref:
+            return False
+        with self._lock:
+            now = self._clock()
+            self._evict_expired_locked(now)
+            key = (_current_owner(), clean_ref)
+            rec = self._boards.get(key)
+            return rec is not None and rec.net_loader is not None
 
     def get_board_summary(self, board_ref: str) -> dict[str, Any] | None:
         """Return cached board metadata summary for `eprjphys://boards/{board_ref}/summary`."""
@@ -499,51 +677,87 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
                 return None
             self._boards.move_to_end(key)
             rec.expires_at = now + self._ttl_seconds
+            rec.last_used_seq = self._next_seq_locked()
             out = copy.deepcopy(rec.summary)
             out.setdefault("board_ref", clean_ref)
             if rec.nets and "cached_nets" not in out:
-                out["cached_nets"] = sorted(rec.nets.keys())
+                sorted_cached = sorted(rec.nets.keys())
+                out["cached_nets"] = sorted_cached[:MAX_SUMMARY_CACHED_NETS]
+                out["cached_nets_count"] = len(sorted_cached)
+                out["cached_nets_truncated"] = len(sorted_cached) > MAX_SUMMARY_CACHED_NETS
             return out
 
     def get_board_net(self, board_ref: str, net_name: str) -> dict[str, Any] | None:
-        """Return cached net geometry slice for `eprjphys://boards/{board_ref}/nets/{net_name}`."""
+        """Return cached (or lazily materialized) net geometry slice for `board_ref`."""
         clean_ref = (board_ref or "").strip()
         clean_net = (net_name or "").strip()
         if not clean_ref or not clean_net:
             return None
+
+        loader: Callable[[str], Mapping[str, Any] | None] | None = None
+        target_rec: BoardSnapshotRecord | None = None
+        owner = _current_owner()
+        key = (owner, clean_ref)
+
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
                 return None
             net_data = rec.nets.get(clean_net)
-            if net_data is None:
-                return None
-            self._boards.move_to_end(key)
-            rec.expires_at = now + self._ttl_seconds
-            out = copy.deepcopy(net_data)
-            out.setdefault("board_ref", clean_ref)
-            out.setdefault("net_name", clean_net)
-            return out
+            if net_data is not None:
+                rec.nets[clean_net] = rec.nets.pop(clean_net)
+                self._boards.move_to_end(key)
+                rec.expires_at = now + self._ttl_seconds
+                rec.last_used_seq = self._next_seq_locked()
+                out = copy.deepcopy(net_data)
+                out.setdefault("board_ref", clean_ref)
+                out.setdefault("net_name", clean_net)
+                return out
+            loader = rec.net_loader
+            target_rec = rec
+
+        if loader is None:
+            return None
+
+        loaded = loader(clean_net)
+        if loaded is None:
+            return None
+
+        payload_copy = copy.deepcopy(dict(loaded))
+        payload_copy.setdefault("board_ref", clean_ref)
+        payload_copy.setdefault("net_name", clean_net)
+        new_net_bytes = _serialized_size_bytes(payload_copy)
+
+        with self._lock:
+            now = self._clock()
+            self._evict_expired_locked(now)
+            current = self._boards.get(key)
+            if current is target_rec and current is not None:
+                with contextlib.suppress(ValueError):
+                    # Single net slice exceeds store capacity; return without caching.
+                    self._attach_net_locked(
+                        key, current, clean_net, payload_copy, new_net_bytes, now
+                    )
+        return copy.deepcopy(payload_copy)
 
     def list_artifacts(self) -> list[dict[str, Any]]:
         """Return metadata summaries of unexpired artifacts (most recent first)."""
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
+            owner = _current_owner()
             return [
                 rec.to_meta_dict()
-                for (vault, _), rec in reversed(self._entries.items())
-                if vault == owner
+                for (entry_owner, _), rec in reversed(self._entries.items())
+                if entry_owner == owner
             ]
 
     def list_board_refs(self) -> list[str]:
@@ -551,24 +765,37 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
-            return [ref for vault, ref in reversed(self._boards) if vault == owner]
+            owner = _current_owner()
+            return [ref for entry_owner, ref in reversed(self._boards) if entry_owner == owner]
 
     def stats(self) -> dict[str, Any]:
         """Return current capacity and hit/miss metrics."""
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
-            sizes = [rec.size_bytes for (vault, _), rec in self._entries.items() if vault == owner]
+            owner = _current_owner()
+            artifact_sizes = [
+                rec.size_bytes
+                for (entry_owner, _), rec in self._entries.items()
+                if entry_owner == owner
+            ]
+            board_records = [
+                rec for (entry_owner, _), rec in self._boards.items() if entry_owner == owner
+            ]
+            artifact_bytes = sum(artifact_sizes)
+            board_bytes = sum(rec.size_bytes for rec in board_records)
+            board_cached_nets = sum(len(rec.nets) for rec in board_records)
             metrics = self._metrics.get(owner, Counter())
             return {
-                "artifact_count": len(sizes),
+                "artifact_count": len(artifact_sizes),
                 "max_entries": self._max_entries,
-                "total_bytes": sum(sizes),
+                "artifact_bytes": artifact_bytes,
+                "board_bytes": board_bytes,
+                "total_bytes": artifact_bytes + board_bytes,
                 "max_total_bytes": self._max_total_bytes,
                 "ttl_seconds": self._ttl_seconds,
-                "board_count": sum(vault == owner for vault, _ in self._boards),
+                "board_count": len(board_records),
+                "board_cached_nets": board_cached_nets,
                 "max_boards": self._max_boards,
                 "hits": metrics["hits"],
                 "misses": metrics["misses"],
@@ -587,6 +814,7 @@ __all__ = [
     "DEFAULT_MAX_BOARDS",
     "DEFAULT_MAX_TOTAL_BYTES",
     "DEFAULT_TTL_SECONDS",
+    "MAX_SUMMARY_CACHED_NETS",
     "parse_json_pointer",
     "resolve_json_pointer",
 ]

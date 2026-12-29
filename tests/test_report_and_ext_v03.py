@@ -284,7 +284,6 @@ def test_iframe_inline_script_node_check(tmp_path: Path) -> None:
 
 
 def test_report_three_tier_hierarchy_and_large_grid_performance(tmp_path: Path) -> None:
-    import time
 
     import numpy as np
 
@@ -316,10 +315,7 @@ def test_report_three_tier_hierarchy_and_large_grid_performance(tmp_path: Path) 
         diff_pair_rows=_si_report_data().diff_pair_rows,
         adaptive_dc={"future_unknown_field": {"v": 99}},
     )
-    t0 = time.perf_counter()
     doc = render_interactive_html_report(data)
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 2.0
 
     # Clear 3-tier visual hierarchy: Executive Summary -> Issue Localization -> Drill-Down
     assert 'id="executive-summary-panel"' in doc

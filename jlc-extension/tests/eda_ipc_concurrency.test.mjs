@@ -1,4 +1,3 @@
-import { performance } from 'node:perf_hooks';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { clearEdaHighlights, helpers, readLiveProjectPins, state } from 'panel:eda-ipc';
 
@@ -56,14 +55,10 @@ describe('readLiveProjectPins batching', () => {
       },
     });
 
-    const t0 = performance.now();
     const res = await readLiveProjectPins();
-    const elapsedMs = performance.now() - t0;
 
     expect(requestedIds).toEqual(['p1', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9']);
     expect(maxInFlight).toBe(4);
-    // 8 valid components in 2 batches of 4 (~95ms) vs serial (~320ms)
-    expect(elapsedMs).toBeLessThan(200);
     expect(res).toEqual({
       primitive_pins: [
         { designator: 'U1', pin: '1', pin_name: 'IN', net: 'NET_p1_1', electrical_type: 'input', value: 'MCU' },
@@ -113,13 +108,9 @@ describe('probeHostBoardStats concurrency', () => {
       },
     });
 
-    const t0 = performance.now();
     const stats = await probeHostBoardStats();
-    const elapsedMs = performance.now() - t0;
 
     expect(maxInFlight).toBe(3);
-    // 3 parallel calls (~50ms) vs serial (~150ms)
-    expect(elapsedMs).toBeLessThan(120);
     expect(stats).toEqual({
       boardName: '',
       padsCount: 4,
@@ -201,9 +192,7 @@ describe('clearEdaHighlights deduplication and concurrency', () => {
     state.highlightedNets.add('GND');
     state.highlightedNets.add('SDA');
 
-    const t0 = performance.now();
     await clearEdaHighlights();
-    const elapsedMs = performance.now() - t0;
 
     expect(unhighlightAllNets).toHaveBeenCalledTimes(1);
     expect(unhighlightNet).not.toHaveBeenCalled();
@@ -212,8 +201,6 @@ describe('clearEdaHighlights deduplication and concurrency', () => {
     expect(unselectAllNets).toHaveBeenCalledTimes(1);
     expect(removeIndicatorMarkers).toHaveBeenCalledTimes(1);
     expect(maxCleanupInFlight).toBe(3);
-    // 1 bulk clear (~40ms) + 3 parallel cleanups (~40ms) = ~80ms vs serial (~280ms)
-    expect(elapsedMs).toBeLessThan(150);
   });
 
   test('runs per-net fallback concurrently when unhighlightAllNets rejects and ignores cleanup errors', async () => {

@@ -812,5 +812,9 @@ def render_board_diff_markdown(diff: BoardDiffReport, *, max_rows: int = 20) -> 
     else:
         lines.append("- None")
 
+    from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
+
+    lines.extend(["", f"> {NON_CERTIFICATION_DISCLAIMER_EN}"])
+
     rendered = "\n".join(lines) + "\n"
     return weave_text_watermark(rendered, _build_diff_watermark_payload())

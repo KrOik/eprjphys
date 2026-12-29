@@ -95,21 +95,25 @@ def test_scheduler_snapshot_exposes_recent_error_reasons_and_mine_ownership() ->
     import threading
 
     started = threading.Event()
+    done = threading.Event()
 
     def _timeout() -> None:
         started.set()
-        time.sleep(0.12)
+        done.wait(timeout=5.0)
 
     def _watchdog() -> None:
-        started.wait(timeout=1.0)
+        started.wait(timeout=5.0)
         time.sleep(0.06)
-        sched.enforce_deadlines()
+        try:
+            sched.enforce_deadlines()
+        finally:
+            done.set()
 
     wd = threading.Thread(target=_watchdog, daemon=True)
     wd.start()
     with pytest.raises(JobRejectedError, match="TIMED_OUT"):
         sched.run("mcp-B", "扫描电源轨", _timeout, lane="normal")
-    wd.join(timeout=1.0)
+    wd.join(timeout=5.0)
 
     snap_a = sched.snapshot("panel-A")
     recent_a = snap_a["recent"]

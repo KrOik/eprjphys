@@ -6,3 +6,10 @@ declare const StitchCanvas: {
     alpha?: number, dpr?: number): void;
 };
 declare var isUnassignedNetName: ((net: string) => boolean) | undefined;
+
+// Provided by @@provenance-copy from src/eprjphys/report/provenance_copy.py.
+declare const EDS_PROVENANCE_COPY: {
+  disclaimer_zh: string;
+  disclaimer_en: string;
+  labels: Record<string, string>;
+};

@@ -38,6 +38,7 @@ def isolated_home(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     reset_default_tracker()
+    get_telemetry_tracker().set_privacy(enabled=True)
     yield
     reset_default_tracker()
 

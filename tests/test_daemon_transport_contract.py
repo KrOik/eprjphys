@@ -594,6 +594,121 @@ def test_stdio_http_stream_failure_releases_lease_and_fails(bridge, monkeypatch,
     assert "mcp" not in bridge.life.snapshot()["clients"]
 
 
+@pytest.mark.parametrize(
+    "scenario",
+    ["connect_error", "http_409_rollover", "instance_mismatch", "draining"],
+)
+def test_stdio_heartbeat_failure_unwinds_tunnel(bridge, monkeypatch, scenario):
+    from contextlib import asynccontextmanager
+
+    import httpx2
+
+    from eprjphys.mcp import stdio_tunnel
+
+    actions: list[str] = []
+    heartbeat_headers: list[dict[str, str]] = []
+    orig_instance = bridge.life.instance
+    orig_post = httpx2.AsyncClient.post
+
+    @asynccontextmanager
+    async def idle_stream(*args, **kwargs):
+        incoming, source = anyio.create_memory_object_stream(1)
+        sink, outgoing = anyio.create_memory_object_stream(1)
+        async with incoming, outgoing:
+            yield source, sink
+
+    async def fake_post(self, url, *args, **kwargs):
+        action = str(url).rsplit("/", 1)[-1]
+        actions.append(action)
+        if action == "heartbeat":
+            req_headers = dict(self.headers)
+            if kwargs.get("headers"):
+                req_headers.update(kwargs["headers"])
+            heartbeat_headers.append({k.lower(): v for k, v in req_headers.items()})
+            req = httpx2.Request("POST", str(url))
+            if scenario == "connect_error":
+                raise httpx2.ConnectError("daemon stopped", request=req)
+            if scenario == "http_409_rollover":
+                bridge.life.instance = "rolled-over-instance"
+                return await orig_post(self, url, *args, **kwargs)
+            if scenario == "instance_mismatch":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "instance_id": "different-instance",
+                        "lifecycle_state": "READY",
+                    },
+                    request=req,
+                )
+            if scenario == "draining":
+                return httpx2.Response(
+                    200,
+                    json={
+                        "ok": True,
+                        "instance_id": orig_instance,
+                        "lifecycle_state": "DRAINING",
+                    },
+                    request=req,
+                )
+        return await orig_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(stdio_tunnel, "stdio_server", idle_stream)
+    monkeypatch.setattr(stdio_tunnel, "streamable_http_client", idle_stream)
+    monkeypatch.setattr(httpx2.AsyncClient, "post", fake_post)
+
+    try:
+        with pytest.raises(daemon.DaemonError) as caught:
+            anyio.run(
+                lambda: run_stdio_tunnel_async(
+                    port=bridge.port,
+                    expected_abi=bridge.abi_fingerprint,
+                    ensure_running=False,
+                    heartbeat_interval_s=0.02,
+                )
+            )
+    finally:
+        bridge.life.instance = orig_instance
+
+    assert caught.value.code == "MCP_HTTP_RELAY_FAILED"
+    hb_err = caught.value.__cause__
+    assert isinstance(hb_err, daemon.DaemonError)
+    assert hb_err.code == "MCP_HEARTBEAT_FAILED"
+    assert heartbeat_headers
+    assert heartbeat_headers[0].get("x-eprjphys-instance-id") == orig_instance
+
+    if scenario == "connect_error":
+        assert isinstance(hb_err.__cause__, httpx2.ConnectError)
+        assert "release" not in actions
+    elif scenario == "http_409_rollover":
+        assert isinstance(hb_err.__cause__, httpx2.HTTPStatusError)
+        assert hb_err.__cause__.response.status_code == 409
+        assert "release" in actions
+    else:
+        assert isinstance(hb_err.__cause__, ValueError)
+        assert "release" in actions
+
+
+def test_post_lifecycle_release_remains_best_effort():
+    import httpx2
+
+    from eprjphys.mcp.stdio_tunnel import _post_lifecycle
+
+    class _FailingClient:
+        async def post(self, url, *args, **kwargs):
+            raise httpx2.ConnectError("gone", request=httpx2.Request("POST", url))
+
+    anyio.run(
+        lambda: _post_lifecycle(
+            _FailingClient(),  # type: ignore[arg-type]
+            "http://127.0.0.1:1",
+            "release",
+            client_id="mcp-stdio-test",
+            instance_id="inst-1",
+        )
+    )
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX advisory lock")
 def test_startup_lock_serializes_forked_callers(tmp_path, monkeypatch):
     import multiprocessing
@@ -834,10 +949,24 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
 
     inflight_ev.set = _checked_set  # type: ignore[method-assign]
 
+    waiters_blocked = 0
+    all_waiters_blocked = threading.Event()
+    orig_wait = inflight_ev.wait
+
+    def _tracked_wait(*args, **kwargs):
+        nonlocal waiters_blocked
+        with res_lock:
+            waiters_blocked += 1
+            if waiters_blocked == 3:
+                all_waiters_blocked.set()
+        return orig_wait(*args, **kwargs)
+
+    inflight_ev.wait = _tracked_wait  # type: ignore[method-assign]
+
     waiters = [threading.Thread(target=_call, daemon=True) for _ in range(3)]
     for w in waiters:
         w.start()
-    time.sleep(0.05)
+    assert all_waiters_blocked.wait(timeout=5.0)
     release_first.set()
     leader.join(timeout=5.0)
     for w in waiters:
@@ -874,9 +1003,18 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
                 errors.append(exc)
 
     t1.start()
-    assert first_started.wait(timeout=3.0)
+    assert first_started.wait(timeout=5.0)
+    err_inflight_ev = entry._grid_inflight[err_key]
+    second_waiting = threading.Event()
+    orig_err_wait = err_inflight_ev.wait
+
+    def _tracked_err_wait(*args, **kwargs):
+        second_waiting.set()
+        return orig_err_wait(*args, **kwargs)
+
+    err_inflight_ev.wait = _tracked_err_wait  # type: ignore[method-assign]
     t2.start()
-    time.sleep(0.05)
+    assert second_waiting.wait(timeout=5.0)
     release_first.set()
     t1.join(timeout=5.0)
     t2.join(timeout=5.0)
@@ -907,6 +1045,7 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
 
     # Verify genuine mutual exclusion across threads calling get_key_lock("cache-key-1").
     entered_first = threading.Event()
+    second_attempting = threading.Event()
     release_first = threading.Event()
     active = 0
     max_active = 0
@@ -914,24 +1053,24 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
 
     def _worker(is_first: bool) -> None:
         nonlocal active, max_active
+        if not is_first:
+            second_attempting.set()
         with srv.get_key_lock("cache-key-1"):
             with state_lock:
                 active += 1
                 max_active = max(max_active, active)
             if is_first:
                 entered_first.set()
-                release_first.wait(timeout=5.0)
-            else:
-                time.sleep(0.02)
+                assert release_first.wait(timeout=5.0)
             with state_lock:
                 active -= 1
 
     t1 = threading.Thread(target=_worker, args=(True,), daemon=True)
     t2 = threading.Thread(target=_worker, args=(False,), daemon=True)
     t1.start()
-    assert entered_first.wait(timeout=3.0)
+    assert entered_first.wait(timeout=5.0)
     t2.start()
-    time.sleep(0.05)
+    assert second_attempting.wait(timeout=5.0)
     assert max_active == 1
     release_first.set()
     t1.join(timeout=5.0)

@@ -1368,8 +1368,9 @@ def test_visual_diff_zero_change_board_html_size_reduction() -> None:
     )
 
 
-def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization() -> None:
-    import time
+def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization(
+    monkeypatch,
+) -> None:
 
     import eprjphys.vcs.semantic_diff_match as sdm
     from eprjphys.core.ir import CopperPolygon
@@ -1630,26 +1631,32 @@ def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization() 
                     round(p["bbox_mm"][2] + 0.1, 3),
                     p["bbox_mm"][3],
                 ]
-        best_ms = float("inf")
-        n_mod = 0
-        for _ in range(2):
-            t0 = time.perf_counter()
-            d = compute_semantic_diff(s1, s2)
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            if elapsed_ms < best_ms:
-                best_ms = elapsed_ms
-            n_mod = len(d["layer_diff"]["BottomLayer"]["pours"]["modified"])
-            assert d["layer_diff"]["BottomLayer"]["pours"]["added"] == []
-            assert d["layer_diff"]["BottomLayer"]["pours"]["removed"] == []
-        return best_ms, n_mod
+        from eprjphys.vcs import semantic_diff_match
 
-    t500_ms, mod500 = _bench_cutouts(500)
-    t2500_ms, mod2500 = _bench_cutouts(2500)
+        iou_calls = 0
+        orig_iou = semantic_diff_match._bbox_iou
+
+        def _counted_iou(a, b):
+            nonlocal iou_calls
+            iou_calls += 1
+            return orig_iou(a, b)
+
+        monkeypatch.setattr(semantic_diff_match, "_bbox_iou", _counted_iou)
+        d = compute_semantic_diff(s1, s2)
+        n_mod = len(d["layer_diff"]["BottomLayer"]["pours"]["modified"])
+        assert d["layer_diff"]["BottomLayer"]["pours"]["added"] == []
+        assert d["layer_diff"]["BottomLayer"]["pours"]["removed"] == []
+        return iou_calls, n_mod
+
+    calls500, mod500 = _bench_cutouts(500)
+    calls2500, mod2500 = _bench_cutouts(2500)
     assert mod500 == 500
     assert mod2500 == 2500
-    assert t2500_ms < 1000.0, f"2500 cutouts took {t2500_ms:.1f} ms (expected < 1000 ms)"
-    assert t2500_ms / max(t500_ms, 1.0) < 9.0, (
-        f"Non-linear scaling: 500 cutouts={t500_ms:.1f} ms, 2500 cutouts={t2500_ms:.1f} ms"
+    assert calls500 > 0
+    # 5x more cutouts must scale linearly (<= 7x pairwise IoU checks, vs 25x for O(N^2)).
+    assert calls2500 / calls500 < 7.0, (
+        f"Non-linear matching work: 500 cutouts={calls500} IoU calls, "
+        f"2500 cutouts={calls2500} IoU calls"
     )
 
 
