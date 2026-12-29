@@ -349,7 +349,7 @@
       if (!scene || !canvas.clientWidth || !canvas.clientHeight) return clearHover();
       const [w,h] = prepare(ctx);
       const style = TopologyStyles.current;
-      const bg = color('--bg-canvas');
+      const bg = color('--bg-recessed');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;

@@ -640,9 +640,9 @@
     const metaBar =
       '<div class="list-meta-bar">' +
       '<span>已扫描 ' + rawRows.length + ' 路电源：' +
-        '<strong style="color:var(--err)">' + errCnt + ' 高风险</strong> · ' +
-        '<strong style="color:var(--warn)">' + warnCnt + ' 待优化</strong> · ' +
-        '<strong style="color:var(--ok)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
+        '<strong style="color:var(--verdict-fail-fg)">' + errCnt + ' 高风险</strong> · ' +
+        '<strong style="color:var(--verdict-warn-fg)">' + warnCnt + ' 待优化</strong> · ' +
+        '<strong style="color:var(--verdict-pass-fg)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
