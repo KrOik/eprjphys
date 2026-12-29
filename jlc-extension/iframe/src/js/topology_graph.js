@@ -99,9 +99,54 @@
     const interaction = kind => EpTelemetry.recordCanvasInteraction('topology',kind);
     const expanded = new Set();
     const tip = $('topoHover');
+    const TEXT_CACHE_LIMIT = 2000;
+    const GRID_CELL = 64;
     let clickReady = false, firstTarget, hoverPoint;
     let roles, traces, drawOrder = [];
-    function setTopology(data) { traces = data && topologyPinTraces(data); }
+    const palette = new Map(), textWidths = new Map(), sizes = new WeakMap();
+    let css = null, portColumnsCache = new WeakMap();
+    let mapBuffer = null, mapBufferCtx = null;
+    let mapDirty = true, mapBufferW = 0, mapBufferH = 0, mapBufferDpr = 0, mapSelectionColor = '';
+    function color(name) {
+      if (name[0]==='#') return name;
+      if (!palette.has(name)) {
+        if (!css) css = getComputedStyle(canvas);
+        palette.set(name,css.getPropertyValue(name).trim());
+      }
+      return palette.get(name);
+    }
+    function measureSurface(surface) {
+      const w = surface.clientWidth, h = surface.clientHeight;
+      const dpr = window.devicePixelRatio || 1;
+      const prev = sizes.get(surface);
+      const changed = !prev || prev.w !== w || prev.h !== h || prev.dpr !== dpr;
+      const next = {w,h,dpr};
+      sizes.set(surface,next);
+      return {w,h,dpr,changed};
+    }
+    function canvasSize() {
+      const dim = sizes.get(canvas);
+      return dim && dim.w && dim.h ? dim : measureSurface(canvas);
+    }
+    function getPortColumns(box) {
+      let cols = portColumnsCache.get(box);
+      if (!cols) {
+        cols = topologyPortColumns(box,chosen,traces);
+        portColumnsCache.set(box,cols);
+      }
+      return cols;
+    }
+    function invalidateTheme() {
+      palette.clear();
+      css = null;
+      textWidths.clear();
+      mapDirty = true;
+      requestDraw();
+    }
+    function setTopology(data) {
+      traces = data && topologyPinTraces(data);
+      portColumnsCache = new WeakMap();
+    }
     function setRoles(next) { roles = next; }
     let scene, selected = new Set(), chosen = new Set(), hits = [];
     let zoom = 1, dx = 0, dy = 0, drag, frame, mapView, mapDrag, fitted = true;
@@ -109,15 +154,15 @@
       if (!frame) frame = requestAnimationFrame(() => { frame = null; draw(); });
     }
     function fit() {
-      if (!scene || !canvas.clientWidth) return;
+      const {w,h} = measureSurface(canvas);
+      if (!scene || !w) return;
       const top = $('topoTools').offsetHeight + 18;
-      function place(w,h) {
-        zoom = scene.boxes.length ? Math.max(.025,Math.min(1.25,(w-36)/scene.width,(h-top-16)/scene.height)) : 1;
-        if (scene.bus) zoom = Math.max(zoom,Math.min(.8,(w-36)/scene.width));
-        dx = (w-scene.width*zoom)/2;
-        dy = Math.max(top,(h+top-16-scene.height*zoom)/2);
+      function place(pw,ph) {
+        zoom = scene.boxes.length ? Math.max(.025,Math.min(1.25,(pw-36)/scene.width,(ph-top-16)/scene.height)) : 1;
+        if (scene.bus) zoom = Math.max(zoom,Math.min(.8,(pw-36)/scene.width));
+        dx = (pw-scene.width*zoom)/2;
+        dy = Math.max(top,(ph+top-16-scene.height*zoom)/2);
       }
-      const w = canvas.clientWidth, h = canvas.clientHeight;
       place(w,h);
       if (!map.hidden && scene.boxes.some(b =>
         dx+(b.x+b.w)*zoom>map.offsetLeft-6 && dy+(b.y+b.h)*zoom>map.offsetTop-6)) {
@@ -129,9 +174,10 @@
     }
     function layout(nodes,edges,route,wire,auto = false) {
       firstTarget = null;
+      const {w,h} = measureSurface(canvas);
       const options = {
         route,vertical:$('topoVertical').checked,group:$('topoGroup').checked,expanded,
-        aspect:Math.max(.5,(canvas.clientWidth-36)/Math.max(1,canvas.clientHeight-68)),
+        aspect:Math.max(.5,(w-36)/Math.max(1,h-68)),
       };
       const blocks = $('topoBlocks').checked;
       scene = wire ? topologyBusLayout(wire) : blocks ?
@@ -143,6 +189,8 @@
         $(scene.vertical ? 'topoVertical' : 'topoHorizontal').checked = true;
       }
       if (!scene.bus && !scene.blocks) scene.strokes = topologyHarnesses(scene.wires);
+      portColumnsCache = new WeakMap();
+      mapDirty = true;
       prepareWires();
       hits = [];
       fit();
@@ -150,6 +198,8 @@
     function highlight(refs,ids) {
       selected = new Set(refs);
       chosen = new Set(ids);
+      portColumnsCache = new WeakMap();
+      mapDirty = true;
       prepareWires();
       requestDraw();
     }
@@ -176,7 +226,12 @@
       }
       drawOrder = back.concat(front);
     }
-    function scale(value,x=canvas.clientWidth/2,y=canvas.clientHeight/2) {
+    function scale(value,x,y) {
+      if (x === undefined || y === undefined) {
+        const dim = canvasSize();
+        if (x === undefined) x = dim.w/2;
+        if (y === undefined) y = dim.h/2;
+      }
       const next = Math.max(.025,Math.min(4,value));
       dx = x-(x-dx)*next/zoom;
       dy = y-(y-dy)*next/zoom;
@@ -186,36 +241,65 @@
       interaction('zoom');
     }
     function prepare(c) {
-      const surface = c.canvas, w = surface.clientWidth, h = surface.clientHeight;
+      const surface = c.canvas;
+      let dim = sizes.get(surface);
+      if (!dim || !dim.w || !dim.h) dim = measureSurface(surface);
       const dpr = window.devicePixelRatio || 1;
-      if (surface.width !== Math.round(w*dpr)) surface.width = Math.round(w*dpr);
-      if (surface.height !== Math.round(h*dpr)) surface.height = Math.round(h*dpr);
+      if (dim.dpr !== dpr) {
+        dim.dpr = dpr;
+        if (surface === map) mapDirty = true;
+      }
+      const {w,h} = dim;
+      const pw = Math.round(w*dpr), ph = Math.round(h*dpr);
+      if (surface.width !== pw) surface.width = pw;
+      if (surface.height !== ph) surface.height = ph;
       c.setTransform(dpr,0,0,dpr,0,0);
       c.clearRect(0,0,w,h);
-      return [w,h];
+      return [w,h,dpr];
     }
-    function paintMap(color,w,h) {
-      if (map.hidden) return;
-      const [mw,mh] = prepare(mini);
+    function paintMap(w,h) {
+      if (map.hidden) { mapDirty = true; return; }
+      const [mw,mh,dpr] = prepare(mini);
+      if (!mw || !mh) return;
       const s = Math.min((mw-12)/scene.width,(mh-12)/scene.height);
       const x = (mw-scene.width*s)/2, y = (mh-scene.height*s)/2;
       mapView = {x,y,s};
-      mini.save();
-      mini.translate(x,y);
-      mini.scale(s,s);
-      mini.strokeStyle = color('--border-control-hi');
-      mini.lineWidth = 1/s;
-      mini.beginPath();
-      for (const wire of scene.strokes || scene.wires) {
-        mini.moveTo(wire.points[0][0],wire.points[0][1]);
-        for (const p of wire.points.slice(1)) mini.lineTo(p[0],p[1]);
+      const selectionColor = color(TopologyStyles.current.selection);
+      if (mapDirty || !mapBuffer || mapBufferW !== mw || mapBufferH !== mh ||
+          mapBufferDpr !== dpr || mapSelectionColor !== selectionColor) {
+        if (!mapBuffer) {
+          mapBuffer = document.createElement('canvas');
+          mapBufferCtx = mapBuffer.getContext('2d');
+        }
+        const pw = Math.round(mw*dpr), ph = Math.round(mh*dpr);
+        if (mapBuffer.width !== pw) mapBuffer.width = pw;
+        if (mapBuffer.height !== ph) mapBuffer.height = ph;
+        mapBufferCtx.setTransform(dpr,0,0,dpr,0,0);
+        mapBufferCtx.clearRect(0,0,mw,mh);
+        mapBufferCtx.save();
+        mapBufferCtx.translate(x,y);
+        mapBufferCtx.scale(s,s);
+        mapBufferCtx.strokeStyle = color('--border-control-hi');
+        mapBufferCtx.lineWidth = 1/s;
+        mapBufferCtx.beginPath();
+        for (const wire of scene.strokes || scene.wires) {
+          mapBufferCtx.moveTo(wire.points[0][0],wire.points[0][1]);
+          for (let i=1; i<wire.points.length; i++) mapBufferCtx.lineTo(wire.points[i][0],wire.points[i][1]);
+        }
+        mapBufferCtx.stroke();
+        const boxMuted = color('--text-muted');
+        for (const b of scene.boxes) {
+          mapBufferCtx.fillStyle = b.members.some(n => selected.has(n.refdes)) ? selectionColor : boxMuted;
+          mapBufferCtx.fillRect(b.x,b.y,b.w,b.h);
+        }
+        mapBufferCtx.restore();
+        mapDirty = false;
+        mapBufferW = mw;
+        mapBufferH = mh;
+        mapBufferDpr = dpr;
+        mapSelectionColor = selectionColor;
       }
-      mini.stroke();
-      for (const b of scene.boxes) {
-        mini.fillStyle = color(b.members.some(n => selected.has(n.refdes)) ? TopologyStyles.current.selection : '--text-muted');
-        mini.fillRect(b.x,b.y,b.w,b.h);
-      }
-      mini.restore();
+      mini.drawImage(mapBuffer,0,0,mw,mh);
       const left = Math.max(2,x-dx*s/zoom), top = Math.max(2,y-dy*s/zoom);
       const right = Math.min(mw-2,x+(w-dx)*s/zoom), bottom = Math.min(mh-2,y+(h-dy)*s/zoom);
       if (right>left && bottom>top) {
@@ -227,20 +311,28 @@
       EpWatermark.stampCanvasTile(mini);
     }
     function draw() {
-      if (!scene || !canvas.clientWidth || !canvas.clientHeight) return clearHover();
+      if (!scene) return clearHover();
+      const dim = canvasSize();
+      if (!dim.w || !dim.h) return clearHover();
       const [w,h] = prepare(ctx);
-      const css = getComputedStyle(canvas);
       const style = TopologyStyles.current;
-      const palette = new Map();
-      const color = name => {
-        if (name[0]==='#') return name;
-        if (!palette.has(name)) palette.set(name,css.getPropertyValue(name).trim());
-        return palette.get(name);
-      };
       const bg = color('--bg-canvas');
       const muted = color('--text-secondary'), accent = color('--accent-fg');
       const meta = parseFloat(color('--fs-meta')), ui = color('--font-ui');
       const font = (size,bold) => (bold ? '600 ' : '') + Math.max(meta,size*Math.min(zoom,1.65)) + 'px ' + ui;
+      let currentFont = '';
+      function setFont(f) {
+        if (currentFont !== f) { ctx.font = f; currentFont = f; }
+      }
+      function measureWidth(text) {
+        const key = currentFont + '\0' + text;
+        const cached = textWidths.get(key);
+        if (cached !== undefined) return cached;
+        const width = ctx.measureText(text).width;
+        if (textWidths.size >= TEXT_CACHE_LIMIT) textWidths.clear();
+        textWidths.set(key,width);
+        return width;
+      }
       function rect(x,y,bw,bh,fill,border) {
         ctx.fillStyle = fill;
         ctx.fillRect(x,y,bw,bh);
@@ -249,9 +341,14 @@
       function label(text,x,y,max,paint,align='left') {
         if (!text || max < meta) return;
         let s = text;
-        if (ctx.measureText(s).width > max) {
-          while (s.length && ctx.measureText(s+'…').width > max) s = s.slice(0,-1);
-          s += '…';
+        if (measureWidth(s) > max) {
+          let lo = 0, hi = s.length;
+          while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (measureWidth(s.slice(0,mid)+'…') <= max) lo = mid;
+            else hi = mid - 1;
+          }
+          s = s.slice(0,lo)+'…';
         }
         ctx.fillStyle = paint;
         ctx.textAlign = align;
@@ -274,7 +371,7 @@
       }
       hits = [];
       const bounds = scene.boxes.map(b => [dx+b.x*zoom,dy+b.y*zoom,b.w*zoom,b.h*zoom]);
-      const occupied = bounds.slice(), annotations = [];
+      const annotations = [];
       const screen = ([x,y]) => [dx+x*zoom,dy+y*zoom];
       for (const {wire,edge,active,hit,name} of drawOrder) {
         const points = wire.points.map(screen);
@@ -314,37 +411,70 @@
       }
       ctx.globalAlpha = 1;
       ctx.lineWidth = 1;
-      for (const {name,paint,active,edge,hit,segments} of annotations.reverse()) {
-        if (scene.bus && zoom < .54) continue;
-        const counts = edge.component_counts;
-        const count = !scene.bus && hit.wire.edges.length===1 && zoom>=.55 && $('topoPassives').checked && (counts.series || counts.shunt)
-          && (edge.domain!=='power' || scene.wires.length===1)
-          && (active || (zoom>.94 && hit.wire.edges.length===1)) ? '串'+counts.series+' 并'+counts.shunt : '';
-        const lines = [$('topoNames').checked ? name : '',count].filter(Boolean);
-        if (!lines.length) continue;
-        ctx.font = font(11,active);
-        const size = Math.max(...lines.map(s => ctx.measureText(s).width))+8;
-        const lineHeight = Math.max(meta,11*Math.min(zoom,1.65))+3;
-        const tall = lineHeight*lines.length;
-        for (const seg of segments.sort((a,b) => b.w-a.w || b.h-a.h)) {
-          if (seg.w && seg.w < 22 || seg.h && seg.h < tall+6) continue;
-          const compact = active && hit.wire.onRoute && seg.w>=27 && size>seg.w-5;
-          const bw = scene.bus ? Math.min(size,seg.w-12) : compact ? seg.w-5 : size;
-          const x = seg.x+(seg.w-bw)/2;
-          const y = seg.w && !scene.bus ? seg.y-tall-3 : seg.y+(seg.h-tall)/2;
-          if (occupied.some(([a,b,c,d]) => x<a+c+1 && x+bw+1>a && y<b+d+1 && y+tall+1>b)) continue;
-          occupied.push([x,y,bw,tall]);
-          rect(x,y,bw,tall,bg);
-          lines.forEach((s,i) => {
-            const cy = y+(i+.5)*lineHeight;
-            if (compact && ctx.measureText(s).width < bw*1.45) {
-              ctx.textAlign = 'center';
-              ctx.fillStyle = i ? muted : paint;
-              ctx.fillText(s,x+bw/2,cy,bw-1);
-            } else label(s,x+bw/2,cy,bw-3,i ? muted : paint,'center');
-          });
-          hits.push({...hit,x,y,w:bw,h:tall});
-          break;
+      if (annotations.length) {
+        const grid = new Map();
+        const cellKey = (cx,cy) => (cx + 1048576) * 2097152 + (cy + 1048576);
+        function gridInsert(box) {
+          const [a,b,c,d] = box;
+          const c0 = Math.floor(a/GRID_CELL), c1 = Math.floor((a+c)/GRID_CELL);
+          const r0 = Math.floor(b/GRID_CELL), r1 = Math.floor((b+d)/GRID_CELL);
+          for (let cx=c0; cx<=c1; cx++) {
+            for (let cy=r0; cy<=r1; cy++) {
+              const key = cellKey(cx,cy);
+              let bucket = grid.get(key);
+              if (!bucket) { bucket = []; grid.set(key,bucket); }
+              bucket.push(box);
+            }
+          }
+        }
+        function gridOverlaps(x,y,bw,tall) {
+          const c0 = Math.floor((x-1)/GRID_CELL), c1 = Math.floor((x+bw+1)/GRID_CELL);
+          const r0 = Math.floor((y-1)/GRID_CELL), r1 = Math.floor((y+tall+1)/GRID_CELL);
+          for (let cx=c0; cx<=c1; cx++) {
+            for (let cy=r0; cy<=r1; cy++) {
+              const bucket = grid.get(cellKey(cx,cy));
+              if (!bucket) continue;
+              for (let i=0; i<bucket.length; i++) {
+                const [a,b,c,d] = bucket[i];
+                if (x<a+c+1 && x+bw+1>a && y<b+d+1 && y+tall+1>b) return true;
+              }
+            }
+          }
+          return false;
+        }
+        for (let i=0; i<bounds.length; i++) gridInsert(bounds[i]);
+        for (const {name,paint,active,edge,hit,segments} of annotations.reverse()) {
+          if (scene.bus && zoom < .54) continue;
+          const counts = edge.component_counts;
+          const count = !scene.bus && hit.wire.edges.length===1 && zoom>=.55 && $('topoPassives').checked && (counts.series || counts.shunt)
+            && (edge.domain!=='power' || scene.wires.length===1)
+            && (active || (zoom>.94 && hit.wire.edges.length===1)) ? '串'+counts.series+' 并'+counts.shunt : '';
+          const lines = [$('topoNames').checked ? name : '',count].filter(Boolean);
+          if (!lines.length) continue;
+          setFont(font(11,active));
+          const size = Math.max(...lines.map(measureWidth))+8;
+          const lineHeight = Math.max(meta,11*Math.min(zoom,1.65))+3;
+          const tall = lineHeight*lines.length;
+          for (const seg of segments.sort((a,b) => b.w-a.w || b.h-a.h)) {
+            if (seg.w && seg.w < 22 || seg.h && seg.h < tall+6) continue;
+            const compact = active && hit.wire.onRoute && seg.w>=27 && size>seg.w-5;
+            const bw = scene.bus ? Math.min(size,seg.w-12) : compact ? seg.w-5 : size;
+            const x = seg.x+(seg.w-bw)/2;
+            const y = seg.w && !scene.bus ? seg.y-tall-3 : seg.y+(seg.h-tall)/2;
+            if (gridOverlaps(x,y,bw,tall)) continue;
+            gridInsert([x,y,bw,tall]);
+            rect(x,y,bw,tall,bg);
+            lines.forEach((s,i) => {
+              const cy = y+(i+.5)*lineHeight;
+              if (compact && measureWidth(s) < bw*1.45) {
+                ctx.textAlign = 'center';
+                ctx.fillStyle = i ? muted : paint;
+                ctx.fillText(s,x+bw/2,cy,bw-1);
+              } else label(s,x+bw/2,cy,bw-3,i ? muted : paint,'center');
+            });
+            hits.push({...hit,x,y,w:bw,h:tall});
+            break;
+          }
         }
       }
       scene.boxes.forEach((b,index) => {
@@ -384,7 +514,7 @@
             ctx.closePath(); ctx.fill();
           }
         }
-        ctx.font = font(14,true);
+        setFont(font(14,true));
         const inset = Math.max(4,8*zoom), id = grouped ? category : n.rail?.rail_net || n.refdes;
         const tag = grouped ? '×'+b.members.length : category;
         if (compact) {
@@ -394,30 +524,30 @@
             const two = bh>=meta*2;
             ctx.fillText(grouped && !two ? id.slice(0,2)+tag : id,x+bw/2,y+bh*(two ? .26 : .5),bw-5);
             if (two) {
-              ctx.font = font(11,false);
+              setFont(font(11,false));
               label(grouped ? tag : category,x+bw/2-2,y+bh*.75,bw-7,muted,'center');
             }
           }
           return;
         }
-        const used = ctx.measureText(id).width;
+        const used = measureWidth(id);
         label(id,x+inset,y+header/2,bw-inset*2,active ? accent : color('--text-primary'));
-        ctx.font = font(11,false);
+        setFont(font(11,false));
         const room = bw-3*inset-used;
-        const inline = room>=ctx.measureText(tag).width;
+        const inline = room>=measureWidth(tag);
         if (inline) label(tag,x+bw-inset,y+header/2,room,active ? accent : color('--text-secondary'),'right');
         const model = n.kind === 'clock_source' ? n.value : n.model || n.value;
         const caption = grouped ? (inline ? b.members.map(m => m.rail?.rail_net || m.refdes).join('、') : tag) :
           (inline ? model || n.footprint : category);
         if (b.hub) {
-          ctx.font = font(17,true);
+          setFont(font(17,true));
           const primary = n.model || category;
           ctx.textAlign = 'center';
           ctx.fillStyle = ink;
           const cy = y+header+(bh-header)*(bh>=55 ? .32 : .5);
-          if (ctx.measureText(primary).width<bw*1.3) ctx.fillText(primary,x+bw/2,cy,bw-2*inset);
+          if (measureWidth(primary)<bw*1.3) ctx.fillText(primary,x+bw/2,cy,bw-2*inset);
           else label(primary,x+bw/2,cy,bw-2*inset,ink,'center');
-          ctx.font = font(11,false);
+          setFont(font(11,false));
           if (bh>=55) label(inline ? '中心器件' : category,x+bw/2,y+header+(bh-header)*.71,bw-2*inset,muted,'center');
           return;
         }
@@ -432,7 +562,7 @@
             label(pin,x+(index ? inset : bw-inset),y+(64+i*26)*zoom,bw-2*inset,muted,index ? 'left':'right');
           });
         } else if ($('topoPorts').checked) {
-          topologyPortColumns(b,chosen,traces).forEach(({title,name,tooltip},i) => {
+          getPortColumns(b).forEach(({title,name,tooltip},i) => {
             const px = i ? x+bw-inset-corner*(card.shape==='triangle' ? .5 : 1) : x+inset, align = i ? 'right' : 'left';
             label(title,px,y+bh*(zoom>=.82 ? .65 : .80),bw/2-inset,muted,align);
             if (zoom>=.82 && $('topoNames').checked) label(name,px,y+bh*.85,bw/2-inset,ink,align);
@@ -447,7 +577,7 @@
       }
       $('topoZoom').textContent = Math.round(zoom*100)+'%';
       EpWatermark.stampCanvasTile(ctx);
-      paintMap(color,w,h);
+      paintMap(w,h);
       if (hoverPoint) hover(hoverPoint);
     }
     function hit({offsetX:x,offsetY:y}) {
@@ -466,7 +596,8 @@
       const item = canvas.dataset.tool==='Select' && hit(hoverPoint);
       if (!item) return clearHover();
       if (!tip.hidden && tip.textContent===item.title) return;
-      const left = x < canvas.clientWidth/2, below = y < canvas.clientHeight/2;
+      const {w,h} = canvasSize();
+      const left = x < w/2, below = y < h/2;
       tip.style.left = (x+(left ? 12 : -12))+'px';
       tip.style.top = (y+(below ? 12 : -12))+'px';
       tip.style.transform = 'translate('+(left ? 0 : '-100%')+','+(below ? 0 : '-100%')+')';
@@ -560,7 +691,7 @@
       if (kind === 'box') {
         const bw = Math.abs(x2-x), bh = Math.abs(y2-y);
         if (Math.min(bw,bh)>5) {
-          const cx = canvas.clientWidth/2, cy = canvas.clientHeight/2;
+          const dim = canvasSize(), cx = dim.w/2, cy = dim.h/2;
           dx += cx-(x+x2)/2; dy += cy-(y+y2)/2;
           scale(zoom*Math.min(2*cx/bw,2*cy/bh)*.9);
         }
@@ -592,9 +723,9 @@
     });
     function moveMap(ev) {
       if (!mapView) return;
-      const {x,y,s} = mapView;
-      dx = canvas.clientWidth/2-(ev.offsetX-x)*zoom/s;
-      dy = canvas.clientHeight/2-(ev.offsetY-y)*zoom/s;
+      const {x,y,s} = mapView, dim = canvasSize();
+      dx = dim.w/2-(ev.offsetX-x)*zoom/s;
+      dy = dim.h/2-(ev.offsetY-y)*zoom/s;
       fitted = false;
       requestDraw();
     }
@@ -612,8 +743,26 @@
     $('btnTopoReset').addEventListener('click',() => scale(1));
     $('topoDisplayMenu').addEventListener('change',requestDraw);
     tool('Select');
-    const resize = () => fitted ? fit() : requestDraw();
-    new ResizeObserver(resize).observe(canvas);
-    new MutationObserver(requestDraw).observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
+    const resize = () => {
+      measureSurface(canvas);
+      if (measureSurface(map).changed) mapDirty = true;
+      fitted ? fit() : requestDraw();
+    };
+    const resizeObserver = new ResizeObserver(entries => {
+      let canvasChanged = false, mapChanged = false;
+      for (const entry of entries) {
+        if (entry.target === canvas) {
+          if (measureSurface(canvas).changed) canvasChanged = true;
+        } else if (entry.target === map) {
+          if (measureSurface(map).changed) mapChanged = true;
+        }
+      }
+      if (mapChanged) mapDirty = true;
+      if (canvasChanged) fitted ? fit() : requestDraw();
+      else if (mapChanged) requestDraw();
+    });
+    resizeObserver.observe(canvas);
+    resizeObserver.observe(map);
+    new MutationObserver(invalidateTheme).observe(document.documentElement,{ attributes:true,attributeFilter:['data-theme'] });
     return {layout,highlight,fit,resize,requestDraw,setRoles,setTopology,expanded,cancel:() => { endDrag(); tool('Select'); }};
   }
