@@ -675,7 +675,7 @@
             detail: [err.error_code, err.message || err.technical_detail].filter(Boolean).join(': '),
           });
         } else {
-          showErrorBanner(err, context.title);
+          showErrorBanner(err, context.title, { onRetry: () => runReturnStudyPreview(opts) });
         }
         return null;
       } finally {
@@ -2270,7 +2270,7 @@
         if (!current()) return null;
         if ($('gndMeshInfo')) $('gndMeshInfo').textContent = run.controller.signal.aborted ? '已取消端口识别' : '端口识别失败，请重试';
         if (run.controller.signal.aborted) return null;
-        showErrorBanner(err, '自动识别地回流噪声端口失败');
+        showErrorBanner(err, '自动识别地回流噪声端口失败', { onRetry: () => runAutoIdentify(opts) });
         return null;
       } finally {
         clearInterval(timer);
@@ -2546,7 +2546,9 @@
           showBanner(run.points.size ? '已停止扫描，已完成频点的曲线仍可查看。' : '已停止频域扫描。', 'info');
         } else {
           if ($('gndMeshInfo')) $('gndMeshInfo').textContent = '扫描失败 · 请查看错误信息';
-          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
+          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败', {
+            onRetry: () => runScan(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
+          });
         }
         return null;
       } finally {

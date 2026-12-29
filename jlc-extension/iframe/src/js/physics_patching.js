@@ -1253,7 +1253,7 @@
         renderRightPane();
         syncPatchComparisonUi();
       }
-      showErrorBanner(err, '试算失败');
+      showErrorBanner(err, '试算失败', { onRetry: () => handleWhatIfPrecheck() });
     } finally {
       endPerfTask();
       state.whatIfRunning = false;
@@ -1378,7 +1378,7 @@
         renderRightPane();
         syncPatchComparisonUi();
       }
-      showErrorBanner(err, '压降预览失败');
+      showErrorBanner(err, '压降预览失败', { onRetry: () => handleDcViaStudyPreview(customVias) });
     } finally {
       endPerfTask();
       state.dcViaStudyRunning = false;
@@ -1582,7 +1582,7 @@
       renderRightPane();
       scheduleHeatmapRender();
     } catch (err) {
-      showErrorBanner(err, '联合预算寻优失败');
+      showErrorBanner(err, '联合预算寻优失败', { onRetry: () => handleJointSynthesisPreview() });
     } finally {
       endPerfTask();
       state.jointSynthesisRunning = false;

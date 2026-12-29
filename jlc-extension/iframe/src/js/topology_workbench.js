@@ -520,7 +520,7 @@
         results = reply.query_paths;
         render();
       } catch (err) {
-        if (ticket === generation) showErrorBanner(err,'寻路失败');
+        if (ticket === generation) showErrorBanner(err, '寻路失败', { onRetry: () => find() });
       } finally {
         if (pendingFind === ticket) {
           pendingFind = null;
@@ -535,7 +535,7 @@
           pass_series:passSeries(), export_format:ext });
         const text = ext === 'json' ? JSON.stringify(reply.report,null,2) : reply.report;
         downloadTextBlob(text, 'board_topology.'+ext, {md:'text/markdown',csv:'text/csv',json:'application/json'}[ext]);
-      } catch (err) { showErrorBanner(err,'导出失败'); }
+      } catch (err) { showErrorBanner(err, '导出失败', { onRetry: () => download(ext) }); }
     }
 
     function inspector(show) {

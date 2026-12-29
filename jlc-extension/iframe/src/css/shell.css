@@ -1027,7 +1027,7 @@ select:disabled {
   max-height: 96px;
   overflow: auto;
 }
-.banner-actions { display: inline-flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
+.banner-actions { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-1); flex-shrink: 0; }
 .banner .banner-actions .btn-ghost {
   color: var(--text-primary);
   background: var(--bg-control);

@@ -114,7 +114,7 @@
         'ok'
       );
     } catch (err) {
-      showErrorBanner(err, '重扫阻抗失败');
+      showErrorBanner(err, '重扫阻抗失败', { onRetry: () => handleRescanImpedance() });
     } finally {
       endPerfTask();
       state.impedanceRescanning = false;

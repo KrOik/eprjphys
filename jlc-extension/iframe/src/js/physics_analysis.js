@@ -786,8 +786,12 @@
         showBanner(run.partial ? '已停止剩余子项，已完成的结果仍可查看。' : '已停止本次检查。', 'info');
         return;
       }
-      const extraOpts = err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404)
-        ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb } : {};
+      const extraOpts = Object.assign(
+        { onRetry: () => handleAnalyze(Object.assign({}, opts || {}, { triggerSource: 'manual' })) },
+        err && (err.error_code === 'BOARD_TOKEN_NOT_FOUND' || err.httpStatus === 404)
+          ? { actionLabel: '重新读取 PCB', onAction: handleReadCurrentPcb }
+          : {}
+      );
       showErrorBanner(err, run.partial ? '检查中断，已保留已完成的结果' : '检查未能完成', extraOpts);
     } finally {
       release();
