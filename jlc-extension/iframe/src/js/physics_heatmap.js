@@ -492,12 +492,34 @@
     renderHeatmap();
   }
 
+  function physicsCanvasGuideSignature() {
+    const isStd = typeof PhysicsPanel !== 'undefined' && typeof PhysicsPanel.standard === 'function' && PhysicsPanel.standard();
+    const snap = typeof EngineController !== 'undefined' && typeof EngineController.getReadinessSnapshot === 'function'
+      ? EngineController.getReadinessSnapshot()
+      : null;
+    if (!isStd) return 'adv';
+    return [
+      'std',
+      snap ? snap.phase : (state.connected ? 'READY' : 'UNAVAILABLE'),
+      snap ? (snap.ready ? '1' : '0') : (state.connected ? '1' : '0'),
+      state.connected ? '1' : '0',
+      snap ? snap.reason : (state.engineBlockReason || ''),
+      snap ? snap.origin : '',
+      snap ? (snap.hasBootstrapper ? '1' : '0') : '0',
+      snap ? snap.bundledWheelName : '',
+      snap ? snap.engineVersion : (state.engineDisplayVersion || state.engineVersion || ''),
+      state.boardToken || '',
+      state.filename || '',
+    ].join('|');
+  }
+
   function renderPhysicsCanvasGuide(mode, primary) {
     let overlay = $('phyCanvasGuideOverlay');
     if (!mode) {
       if (overlay) {
         overlay.hidden = true;
         overlay.className = 'phy-canvas-guide';
+        delete overlay.dataset.guideSignature;
       }
       return;
     }
@@ -510,8 +532,15 @@
       host.appendChild(overlay);
     }
     overlay.hidden = false;
-    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) return;
     const empty = mode === 'empty';
+    const nextSig = empty ? ('empty|' + String(primary || '')) : physicsCanvasGuideSignature();
+    if (mode === 'intro' && overlay.querySelector('.phy-guide-card') && overlay.dataset.guideSignature === nextSig) {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.syncBoardLoadActions === 'function') {
+        EDS.syncBoardLoadActions(overlay);
+      }
+      return;
+    }
+    overlay.dataset.guideSignature = nextSig;
     overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
     // Standalone build without the quick bar stylesheet: never displace the canvas.
     if (!$('railQuickBar')) {
@@ -525,6 +554,14 @@
     overlay.innerHTML = '<button type="button" id="btnPhyGuideReturn" class="btn btn-xs phy-guide-return">' +
       '当前网络在此层无铜皮·切回主铜层</button>';
     overlay.querySelector('button').addEventListener('click', () => pickPhysicsLayer(primary, null));
+  }
+
+  function refreshPhysicsCanvasGuide() {
+    const overlay = $('phyCanvasGuideOverlay');
+    if (!overlay || overlay.hidden || overlay.classList.contains('is-net-empty')) return;
+    if (!state.boardToken && !state.analysis) {
+      renderPhysicsCanvasGuide('intro');
+    }
   }
 
   function physicsLayerNames(scene, heatmaps) {
@@ -1198,16 +1235,22 @@
     }
   }
 
+  const legendDisposers = new WeakMap();
+
   function bindCanvasLegend(foot, side) {
-    if (!foot || !side) return;
+    if (!foot || !side) return () => {};
+    const prevDispose = legendDisposers.get(foot);
+    if (typeof prevDispose === 'function') prevDispose();
     const scale = foot.querySelector('.legend-bar') || foot.children[foot.children.length - 1];
     const readouts = Array.from(foot.children).filter((el) => el !== scale);
-    if (!scale || !readouts.length) return;
+    if (!scale || !readouts.length) return () => {};
     const low = scale.firstElementChild, high = scale.lastElementChild;
-    if (!low || !high) return;
+    if (!low || !high) return () => {};
     let pending = 0;
+    let disposed = false;
     function placeScale() {
       pending = 0;
+      if (disposed) return;
       if (!foot.clientWidth || !scale.offsetWidth) return;
       // Measure the horizontal layout even while the scale is docked vertically.
       const bar = getComputedStyle(scale), row = getComputedStyle(foot);
@@ -1224,11 +1267,34 @@
       const host = required > foot.getBoundingClientRect().width ? side : foot;
       if (scale.parentElement !== host) host.appendChild(scale);
     }
-    const observer = new ResizeObserver(() => {
-      // Moving the scale also resizes the PCB viewport. Let its observers finish first.
-      if (!pending) pending = requestAnimationFrame(placeScale);
-    });
-    for (const element of [foot, ...readouts, low, high, scale]) observer.observe(element);
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (disposed) return;
+        // Moving the scale also resizes the PCB viewport. Let its observers finish first.
+        if (!pending) pending = requestAnimationFrame(placeScale);
+      });
+      for (const element of [foot, ...readouts, low, high, scale]) {
+        if (element) observer.observe(element);
+      }
+    }
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (legendDisposers.get(foot) === dispose) {
+        legendDisposers.delete(foot);
+      }
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (pending) {
+        cancelAnimationFrame(pending);
+        pending = 0;
+      }
+    }
+    legendDisposers.set(foot, dispose);
+    return dispose;
   }
 
   function syncPhysicsProbeReadout() {

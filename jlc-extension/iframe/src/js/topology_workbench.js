@@ -5,7 +5,7 @@
       return match instanceof HTMLElement ? match : null;
     }
 
-    let graph, opened = false, data, source, currentToken, generation = 0, extracting = false;
+    let graph, opened = false, data, source, currentToken, generation = 0, extracting = false, exporting = false;
     /** @type {(nodeId?: string, opts?: { returnFocus?: HTMLElement | null }) => void} */
     let openStyleEditor = () => {};
     let viewNodes = [], viewEdges = [], directory = false;
@@ -34,16 +34,41 @@
     function radiusChanged() {
       return radiusMm() !== (data?.decap_proximity_mm ?? defaultRadiusMm);
     }
+    const EXPORT_GUARD_KEY = 'topology.export';
+    /** @returns {HTMLButtonElement[]} */
+    function exportMenuButtons() {
+      const out = [];
+      for (const id of Object.values(exports)) {
+        const el = /** @type {HTMLButtonElement | null} */ ($('btnTopoExport' + id));
+        if (el) out.push(el);
+      }
+      return out;
+    }
     function updateExport() {
       const btn = $('btnTopoExport');
       if (!btn) return;
       const waiting = extracting || pendingFind === generation;
       const changed = radiusChanged();
-      btn.disabled = !data || waiting || changed;
-      btn.title = !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
+      const disabled = !data || waiting || changed || exporting;
+      btn.disabled = disabled;
+      if (exporting) {
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.removeAttribute('aria-busy');
+      }
+      btn.title = exporting ? '正在导出拓扑报告…' :
+        !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
         waiting ? '拓扑解析与寻路完成后可导出' : changed ? '请按新的去耦邻近半径重新解析' :
           '导出拓扑报告（Markdown / CSV / JSON）';
       btn.setAttribute('aria-label', btn.disabled ? btn.title : '导出拓扑报告');
+      for (const item of exportMenuButtons()) {
+        item.disabled = disabled;
+        if (exporting) {
+          item.setAttribute('aria-busy', 'true');
+        } else {
+          item.removeAttribute('aria-busy');
+        }
+      }
     }
     function setExtracting(active) {
       extracting = active;
@@ -268,6 +293,24 @@
         btn.textContent = pathsCollapsed ? '展开 ▾' : '收起 ▴';
       }
     }
+    function syncEmptyState() {
+      const host = $('topoEmptyState');
+      if (!host) return;
+      const showEmpty = !state.boardToken && !data;
+      host.hidden = !showEmpty;
+      if (!showEmpty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可解析电源树、数据流级联与器件通路。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function render() {
       const search = $('topoSearchInput').value.trim().toUpperCase();
       const match = text => !search || text.toUpperCase().includes(search);
@@ -284,7 +327,7 @@
       $('topoTech').textContent = data ? [data.source_kind, ...data.parse_warnings].join(' · ') : '';
       let edges = [], nodes = [];
       rows = [];
-      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '先同步 PCB 或打开本地工程。';
+      let message = state.boardToken ? '点击「解析板级拓扑」查看器件连接。' : '';
       if (data) {
         const queryIds = new Set(results.flatMap(p => p.edge_ids));
         edges = data.edges.filter(e => layers.accept(e) && (mode!=='query' || queryIds.has(e.edge_id)) &&
@@ -345,6 +388,7 @@
         }
       }
       $('topoMessage').textContent = message;
+      syncEmptyState();
       $('topoListCount').textContent = String(rows.length);
       $('topoPaths').innerHTML = rows.map((r,i) => '<button type="button" class="topo-row" data-index="'+i+'"><span>' +
         (r.node ? esc(r.node.supplier_part) : r.refs.length + ' 颗') + '</span><strong>' + esc(r.title) + '</strong><small>' + esc(r.info) +
@@ -522,7 +566,7 @@
         results = reply.query_paths;
         render();
       } catch (err) {
-        if (ticket === generation) showErrorBanner(err,'寻路失败');
+        if (ticket === generation) showErrorBanner(err, '寻路失败', { onRetry: () => find() });
       } finally {
         if (pendingFind === ticket) {
           pendingFind = null;
@@ -531,13 +575,45 @@
       }
     }
     async function download(ext) {
-      if (!data || extracting || pendingFind === generation || radiusChanged()) return;
-      try {
+      if (!data || extracting || pendingFind === generation || radiusChanged() || exporting) return;
+      const ticket = generation;
+      const btn = $('btnTopoExport');
+      const items = exportMenuButtons();
+      const run = async () => {
         const reply = await request({ ...source, ...(mode === 'query' ? query : {domain:mode}),
           pass_series:passSeries(), export_format:ext });
+        if (ticket !== generation) return;
         const text = ext === 'json' ? JSON.stringify(reply.report,null,2) : reply.report;
         downloadTextBlob(text, 'board_topology.'+ext, {md:'text/markdown',csv:'text/csv',json:'application/json'}[ext]);
-      } catch (err) { showErrorBanner(err,'导出失败'); }
+      };
+      const onBusyChange = (busy) => {
+        exporting = busy;
+        updateExport();
+      };
+      const onError = (err) => {
+        if (ticket === generation) showErrorBanner(err, '导出失败', { onRetry: () => download(ext) });
+      };
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
+        await EDS.runAsyncAction(EXPORT_GUARD_KEY, run, {
+          button: btn,
+          buttons: items,
+          busyLabel: '导出中…',
+          onBusyChange,
+          onError,
+        });
+        return;
+      }
+      const prevText = btn ? btn.textContent : '';
+      onBusyChange(true);
+      if (btn) btn.textContent = '导出中…';
+      try {
+        await run();
+      } catch (err) {
+        onError(err);
+      } finally {
+        if (btn) btn.textContent = prevText;
+        onBusyChange(false);
+      }
     }
 
     function inspector(show) {
@@ -639,6 +715,7 @@
       if (!opened) return;
       if (typeof hideBanner === 'function') hideBanner();
       closeMenus();
+      if (graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       toggle(false);
       EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
@@ -659,11 +736,13 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
+      if (graph && typeof graph.connectObservers === 'function') graph.connectObservers();
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
-        b.setAttribute('aria-selected','false');
+        b.removeAttribute('aria-current');
       });
       if (data && currentToken !== state.boardToken) invalidate();
+      else syncEmptyState();
       graph.fit();
       if (state.autoAnalyzeOnLoad && state.boardToken && (!data || currentToken !== state.boardToken) && !$('btnTopoExtract').disabled) {
         extract({ triggerSource: 'auto' });
@@ -672,6 +751,7 @@
     }
     function bind() {
       graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
+      if (!opened && graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       layers = TopologyFilters((action,item) => {
         EpTelemetry.recordCanvasInteraction('topology',action==='mark' ? 'highlight' : 'layer');
         if (action==='mark') {
@@ -807,12 +887,14 @@
         handle.id = 'topoSplitHandle';
         handle.className = 'eds-splitter eds-splitter-h';
         handle.title = '拖动调整拓扑画布与检查器宽度（双击恢复默认）';
+        handle.setAttribute('aria-label', '调整拓扑画布与检查器宽度');
         workarea.insertBefore(handle, topoIns);
         EDS.attachSplitter(handle, {
           direction: 'horizontal',
           targetEl: workarea,
           sizeEl: topoIns,
           cssVar: '--topo-inspector-w',
+          label: '调整拓扑画布与检查器宽度',
           invert: true,
           min: 220,
           max: () => Math.max(320, Math.floor((workarea.clientWidth || 900) * 0.58)),
@@ -830,6 +912,7 @@
           targetEl: pathsEl,
           sizeEl: pathsEl,
           cssVar: '--topo-paths-h',
+          label: '调整通路列表高度',
           activeClass: 'is-resized',
           min: 80,
           max: () => Math.max(180, Math.floor((topoIns.clientHeight || 500) * 0.72)),
@@ -927,6 +1010,10 @@
       });
       Bus.on('context',() => {
         if (data && currentToken !== state.boardToken) invalidate();
+        else if (!data) {
+          $('topoSource').textContent = state.boardToken ? '工程已读取 · 待解析' : '等待读取工程';
+          render();
+        }
         if (opened && state.autoAnalyzeOnLoad && state.boardToken && currentToken !== state.boardToken && !$('btnTopoExtract').disabled) {
           extract({ triggerSource: 'auto' });
         }

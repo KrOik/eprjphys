@@ -410,6 +410,10 @@ body.wb-standard .ws-rev-adv-only {
   cursor: default;
 }
 
+.ws-rev-error-card {
+  max-width: 480px;
+}
+
 .ws-rev-diff-progress {
   width: min(460px, 100%);
 }

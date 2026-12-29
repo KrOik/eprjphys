@@ -118,6 +118,27 @@
 }
 
 /* Main Dual-Column Full-Width Body */
+.gnd-wb-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-6) var(--sp-4);
+  background: var(--bg-dialog);
+}
+
+.gnd-wb-empty[hidden] {
+  display: none;
+}
+
+.gnd-wb-panel.is-board-empty .gnd-wb-ctrl-row,
+.gnd-wb-panel.is-board-empty .gnd-adv-drawer,
+.gnd-wb-panel.is-board-empty .gnd-wb-kpis,
+.gnd-wb-panel.is-board-empty .gnd-wb-body {
+  display: none;
+}
+
 .gnd-wb-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -541,8 +562,11 @@
   display: flex;
   align-items: center;
   gap: var(--sp-1);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   color: var(--text-secondary);
   font-size: var(--fs-meta);
+  cursor: pointer;
 }
 
 .gnd-map-pane input {
@@ -552,9 +576,10 @@
 }
 
 .gnd-map-pane :is(input[type="checkbox"], input[type="radio"]) {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
 .gnd-result-dock {

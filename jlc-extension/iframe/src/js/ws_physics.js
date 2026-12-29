@@ -6,7 +6,7 @@
     const root = document.querySelector('.ws-phy-root');
     if (!root || !root.classList) return;
     let hasTopDrawer = false;
-    for (const id of ['intentDrawer', 'advBar', 'stitchDrawer']) {
+    for (const id of ['intentDrawer', 'advBar', 'stitchDrawer', 'readinessDrawer']) {
       const el = typeof $ === 'function' ? $(id) : document.getElementById(id);
       if (el && el.classList && el.classList.contains('show') && el.closest && el.closest('.ws-phy-root')) {
         hasTopDrawer = true;
@@ -36,6 +36,14 @@
       const el = typeof $ === 'function' ? $('advBar') : null;
       if (el && el.classList) el.classList.remove('show');
       if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
+    }
+    if (keepId !== 'readinessDrawer' && typeof state !== 'undefined' && state && state.readinessOpen) {
+      state.readinessOpen = false;
+      const el = typeof $ === 'function' ? $('readinessDrawer') : null;
+      if (el && el.classList) el.classList.remove('show');
+      if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.updateToggleUi === 'function') {
+        PhysicsReadiness.updateToggleUi();
+      }
     }
     if (keepId !== 'stitchDrawer') {
       const el = typeof $ === 'function' ? $('stitchDrawer') : null;
@@ -119,6 +127,15 @@
           if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('advBar', false);
           syncPhysicsDrawerChrome();
         }
+      } else if (drawerId === 'readinessDrawer') {
+        if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.toggleDrawer === 'function') {
+          PhysicsReadiness.toggleDrawer(false);
+        } else {
+          state.readinessOpen = false;
+          $('readinessDrawer')?.classList?.remove('show');
+          if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.drawer('readinessDrawer', false);
+          syncPhysicsDrawerChrome();
+        }
       } else if (drawerId === 'stitchDrawer') {
         if (typeof toggleStitchDrawer === 'function') toggleStitchDrawer(false);
         else {
@@ -134,13 +151,15 @@
     if (paramsBar && typeof paramsBar.addEventListener === 'function') {
       paramsBar.addEventListener('click', (ev) => {
         const target = ev.target instanceof Element
-          ? ev.target.closest('#btnIntentToggle, #btnAdvToggle, #btnStitchToggle')
+          ? ev.target.closest('#btnIntentToggle, #btnAdvToggle, #btnStitchToggle, #btnReadinessToggle')
           : null;
         if (!target) return;
         if (target.id === 'btnIntentToggle' && state.intentOpen) {
           closeOtherPhysicsDrawers('intentDrawer');
         } else if (target.id === 'btnAdvToggle' && state.advOpen) {
           closeOtherPhysicsDrawers('advBar');
+        } else if (target.id === 'btnReadinessToggle' && state.readinessOpen) {
+          closeOtherPhysicsDrawers('readinessDrawer');
         } else if (target.id === 'btnStitchToggle' && $('stitchDrawer')?.classList?.contains('show')) {
           closeOtherPhysicsDrawers('stitchDrawer');
         }
@@ -215,7 +234,7 @@
       const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
       if (!manual) {
         if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
-        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show')) return;
+        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show, #readinessDrawer.show')) return;
         attempted.add(state.analysis);
         if (guide?.maybeAutoStart) {
           shown = guide.maybeAutoStart('physics_v1', steps) !== false;
@@ -743,7 +762,7 @@
     // from detaching #btnPhysicsPrimary mid-click, and update dirty-parameter stale UI live.
     let pendingPhysicsPrimaryPress = null;
     function flushPhysicsConditionInputs() {
-      for (const id of ['inputVoltage', 'inputCurrent', 'phyAdvAmbientTempC']) {
+      for (const id of ['inputVoltage', 'inputCurrent', 'phyAdvAmbientTempC', 'readinessAmbientTempC']) {
         const el = typeof $ === 'function' ? /** @type {HTMLInputElement} */ ($(id)) : null;
         if (el && typeof el.value === 'string') {
           const trimmed = el.value.trim();
@@ -752,7 +771,7 @@
       }
       if (typeof document !== 'undefined' && document && document.activeElement) {
         const ae = /** @type {HTMLElement} */ (document.activeElement);
-        if (ae && (ae.id === 'inputVoltage' || ae.id === 'inputCurrent' || ae.id === 'phyAdvAmbientTempC') && typeof ae.blur === 'function') {
+        if (ae && (ae.id === 'inputVoltage' || ae.id === 'inputCurrent' || ae.id === 'phyAdvAmbientTempC' || ae.id === 'readinessAmbientTempC') && typeof ae.blur === 'function') {
           ae.blur();
         }
       }

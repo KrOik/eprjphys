@@ -45,7 +45,7 @@
               <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
             </span>
           </div>
-          <div class="flt-preset-grid" id="fltPresetGrid" role="list" aria-label="常用滤波预设列表"></div>
+          <div class="flt-preset-grid" id="fltPresetGrid" role="group" aria-label="常用滤波预设列表"></div>
         </section>
 
         <section class="flt-card">
@@ -273,7 +273,7 @@
             <h3>端口类型预设</h3>
             <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
           </div>
-          <div class="flt-preset-grid" id="fltPortPresetGrid" role="list" aria-label="端口预设列表"></div>
+          <div class="flt-preset-grid" id="fltPortPresetGrid" role="group" aria-label="端口预设列表"></div>
         </section>
 
         <section class="flt-card">
@@ -412,8 +412,7 @@
   </div>
 
   <!-- Custom Filter Preset Configuration Modal -->
-  <div id="fltCustomModal" class="flt-modal" role="dialog" aria-modal="true" aria-labelledby="fltCustomModalTitle" hidden>
-    <div class="flt-modal-backdrop" data-custom-close="1"></div>
+  <dialog id="fltCustomModal" class="eds-dialog flt-modal" aria-labelledby="fltCustomModalTitle" hidden>
     <div class="flt-modal-dialog">
       <div class="flt-modal-head">
         <h3 id="fltCustomModalTitle">新增自定义滤波预设</h3>
@@ -557,5 +556,5 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 </section>

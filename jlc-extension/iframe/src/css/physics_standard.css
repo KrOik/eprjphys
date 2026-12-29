@@ -27,7 +27,7 @@
   border-bottom:1px solid var(--border-seam);
   min-width:0;
 }
-.std-physics #phyDrawerHost > :is(.adv-bar, .intent-drawer) {
+.std-physics #phyDrawerHost > :is(.adv-bar, .intent-drawer, .readiness-drawer) {
   max-height:44vh;
   overflow-y:auto;
   width:100%;
@@ -61,11 +61,114 @@
 .std-summary th:nth-child(2) { width:18%; }
 .std-summary th:nth-child(3) { width:10%; }
 .std-physics.std-empty :is(#edsWsPrimarySlot,#phyKpiStrip,#phySplitHandle,.ws-phy-issues,.ws-phy-params,
-  #phyDrawerHost,.ws-phy-hero .pane-head,.ws-phy-hero .canvas-foot,#stdActions > :not([data-std-menu="more"])) { display:none; }
+  .ws-phy-hero .pane-head,.ws-phy-hero .canvas-foot,#stdActions > :not([data-std-menu="more"])) { display:none; }
 .std-physics.std-empty #btnPhysicsGuide { display:inline-flex !important; }
 .std-physics.std-empty #edsWsSubtitle { display:block !important; }
-.std-physics.std-empty .phy-guide-card { padding:var(--sp-4); }
+.std-physics.std-empty .phy-guide-card {
+  padding:var(--sp-4);
+  width:min(460px, 100%);
+  max-height:100%;
+  overflow:auto;
+  box-sizing:border-box;
+  text-align:left;
+  pointer-events:auto;
+}
+.std-physics.std-empty .phy-guide-card .eds-ws-title { margin:0 0 var(--sp-2); text-align:left; }
 .std-physics.std-empty .phy-guide-steps { margin-block:var(--sp-2); }
+.std-physics.std-empty .phy-guide-checklist {
+  list-style:none;
+  margin:var(--sp-2) 0;
+  padding:0;
+  display:flex;
+  flex-direction:column;
+  gap:var(--sp-2);
+}
+.std-physics.std-empty .phy-guide-step {
+  padding:var(--sp-2);
+  border-radius:var(--radius);
+  border:1px solid var(--border-subtle);
+  background:var(--bg-recessed);
+}
+.std-physics.std-empty .phy-guide-step.is-blocked {
+  border-color:var(--verdict-warn-border);
+  background:var(--verdict-warn-bg);
+}
+.std-physics.std-empty .phy-guide-step.is-done {
+  border-color:var(--border-subtle);
+  opacity:0.92;
+}
+.std-physics.std-empty .phy-guide-step.is-pending { opacity:0.74; }
+.std-physics.std-empty .phy-guide-step-head {
+  display:flex;
+  align-items:center;
+  gap:var(--sp-1);
+  flex-wrap:wrap;
+}
+.std-physics.std-empty .phy-guide-step-num {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:18px;
+  height:18px;
+  border-radius:50%;
+  font-size:var(--fs-meta);
+  font-weight:var(--fw-strong);
+  background:var(--bg-header);
+  color:var(--text-secondary);
+  flex-shrink:0;
+}
+.std-physics.std-empty .phy-guide-step.is-done .phy-guide-step-num {
+  background:var(--verdict-pass-bg);
+  color:var(--verdict-pass-fg);
+}
+.std-physics.std-empty .phy-guide-step.is-blocked .phy-guide-step-num {
+  background:var(--verdict-warn);
+  color:var(--verdict-warn-on);
+}
+.std-physics.std-empty .phy-guide-step-title {
+  font-weight:var(--fw-strong);
+  color:var(--text-primary);
+  margin-right:auto;
+}
+.std-physics.std-empty .phy-guide-step-desc,
+.std-physics.std-empty .phy-guide-step-hint {
+  margin-top:4px;
+  font-size:var(--fs-meta);
+  color:var(--text-secondary);
+  line-height:1.5;
+}
+.std-physics.std-empty .phy-guide-reason {
+  margin-top:4px;
+  font-size:var(--fs-meta);
+  color:var(--verdict-warn-fg);
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.std-physics.std-empty .phy-guide-cmd-box { margin-top:var(--sp-1); }
+.std-physics.std-empty .phy-guide-cmd-box .engineCmdCode { margin-block:4px var(--sp-1); }
+.std-physics.std-empty .phy-guide-cmd-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:var(--sp-1);
+}
+.std-physics.std-empty .phy-guide-copy-status {
+  margin-top:4px;
+  font-size:var(--fs-meta);
+  color:var(--text-secondary);
+  min-height:0;
+  overflow-wrap:anywhere;
+}
+.std-physics.std-empty .phy-guide-remote-notice {
+  margin-top:var(--sp-1);
+  padding:var(--sp-1) var(--sp-2);
+  border-radius:var(--radius);
+  background:var(--bg-dialog);
+  border:1px solid var(--border-subtle);
+  font-size:var(--fs-meta);
+  color:var(--text-secondary);
+  line-height:1.5;
+}
+.std-physics.std-empty .phy-guide-actions { justify-content:flex-start; margin-top:var(--sp-3); }
 
 #stdMenu { position:fixed; z-index:80; right:auto; max-height:85vh; overflow-y:auto; }
 #stdMenu .so-menu-item { justify-content:flex-start; gap:4px; }

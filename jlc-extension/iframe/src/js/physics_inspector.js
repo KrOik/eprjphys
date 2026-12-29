@@ -125,59 +125,152 @@
     });
   }
 
+  function renderPhysicsEmptyState(container, opts) {
+    if (!container) return;
+    const surface = opts?.surface === 'pane' ? 'pane' : 'canvas';
+    const isStandard = Boolean(opts?.standard);
+    const connected = Boolean(state.connected);
+    const hasBoard = Boolean(state.boardToken);
+    const busy = Boolean(state.txRunning || state.activeBusyTasks > 0);
+    const endpoint = typeof getValidatedBridgeBase === 'function' ? getValidatedBridgeBase() : DEFAULT_BRIDGE_URL;
+    const epInfo = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(endpoint) : null;
+    const isRemote = Boolean(epInfo && !epInfo.isLoopback);
+    const cleanVer = (typeof formatRunningEngineVersion === 'function'
+      ? formatRunningEngineVersion(state.engineDisplayVersion || state.engineVersion)
+      : '') || String(state.engineDisplayVersion || state.engineVersion || '').trim();
+
+    const readinessBanner = connected
+      ? '<div class="phy-engine-banner is-ready" role="status">' +
+          '<span class="phy-engine-banner-dot" aria-hidden="true"></span>' +
+          '<span class="phy-engine-banner-text">' +
+            '<strong>' + (isRemote ? '远程计算引擎已就绪' : '本地计算引擎已就绪') + '</strong>' +
+            (cleanVer ? '<span class="phy-engine-banner-ver">v' + escapeHtml(cleanVer) + '</span>' : '') +
+          '</span>' +
+          '<button type="button" class="btn btn-xs btn-ghost" data-empty-action="setup">引擎状态</button>' +
+        '</div>'
+      : '<div class="phy-engine-banner is-disconnected" role="status">' +
+          '<div class="phy-engine-banner-info">' +
+            '<span class="phy-engine-banner-dot" aria-hidden="true"></span>' +
+            '<div class="phy-engine-banner-copy">' +
+              '<strong>计算引擎未连接</strong>' +
+              '<span>请先安装或启动本地引擎，或配置远程引擎地址。</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="phy-engine-banner-actions">' +
+            '<button type="button" class="btn btn-xs btn-primary" data-empty-action="setup">配置并启动引擎</button>' +
+            '<button type="button" class="btn btn-xs btn-ghost" data-empty-action="remote">配置远程地址</button>' +
+          '</div>' +
+        '</div>';
+
+    const guideText = hasBoard
+      ? '已读取 PCB（' + escapeHtml(state.filename || '当前板卡') + '），核对电压和负载电流后点击「同步并检查」。'
+      : connected
+        ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验内置示例板。'
+        : '引擎连接后，可一键同步当前 PCB、打开本地文件或体验内置示例板。';
+
+    const syncIdAttr = surface === 'canvas' ? ' id="btnPhyGuideSync"' : '';
+    const demoIdAttr = surface === 'canvas' ? ' id="btnPhyGuideDemo"' : ' id="btnOpenBuiltinDemo"';
+    const disabledAttr = (!connected || busy) ? ' disabled' : '';
+    const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
+    const syncBtnClass = connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
+    const syncLabel = connected ? '同步并检查' : '同步并检查（需先连接引擎）';
+    const demoLabel = connected ? '体验示例板' : '体验示例板（需先连接引擎）';
+    const showFileBtn = isStandard || Boolean($('btnLocalFile'));
+
+    const cardHtml =
+      '<div class="phy-guide-card phy-empty-state' + (surface === 'pane' ? ' is-pane' : '') +
+        (surface === 'canvas' && !$('railQuickBar') ? ' section-box' : '') +
+        '" data-engine-ready="' + (connected ? 'true' : 'false') + '">' +
+        '<h2 class="eds-ws-title phy-empty-title">开始 PCB 检查</h2>' +
+        readinessBanner +
+        '<div class="phy-guide-steps">' + guideText + '</div>' +
+        '<div class="phy-guide-actions">' +
+          '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
+          (showFileBtn
+            ? '<button type="button" class="btn btn-xs" data-empty-action="file"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            : '') +
+          (!hasBoard
+            ? '<button type="button"' + demoIdAttr + ' class="btn btn-xs" data-empty-action="demo"' + disabledAttr + disabledTitle + '>' + demoLabel + '</button>'
+            : '') +
+        '</div>' +
+      '</div>';
+
+    container.innerHTML = surface === 'pane' ? cardHtml + sampleImportHtml() : cardHtml;
+    if (container.dataset) {
+      container.dataset.connected = String(connected);
+      container.dataset.hasBoard = String(hasBoard);
+      container.dataset.edition = isStandard ? 'standard' : 'advanced';
+    }
+
+    const setupBtn = container.querySelector('[data-empty-action="setup"]');
+    if (setupBtn) {
+      setupBtn.addEventListener('click', () => {
+        if (typeof EngineController !== 'undefined' && EngineController) {
+          EngineController.open({ tab: 'setup' });
+        }
+      });
+    }
+    const remoteBtn = container.querySelector('[data-empty-action="remote"]');
+    if (remoteBtn) {
+      remoteBtn.addEventListener('click', () => {
+        if (typeof EngineController !== 'undefined' && EngineController) {
+          EngineController.open({ tab: 'setup', focusEndpoint: true });
+        }
+      });
+    }
+    const syncBtn = container.querySelector('[data-empty-action="sync"]');
+    if (syncBtn) {
+      syncBtn.addEventListener('click', () => {
+        if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+        const action = $('btnPhysicsPrimary');
+        if (action) action.click();
+        else if (typeof handleReadCurrentPcb === 'function') handleReadCurrentPcb({ autoAnalyze: true });
+      });
+    }
+    const fileBtn = container.querySelector('[data-empty-action="file"]');
+    if (fileBtn) {
+      fileBtn.addEventListener('click', () => {
+        if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+        $('btnLocalFile')?.click();
+      });
+    }
+    const demoBtn = container.querySelector('[data-empty-action="demo"]');
+    if (demoBtn) {
+      demoBtn.addEventListener('click', () => {
+        if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+        if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
+      });
+    }
+    if (surface === 'pane') bindSampleImport(container);
+  }
+
+  function refreshPhysicsEmptyStates() {
+    const overlay = $('phyCanvasGuideOverlay');
+    if (overlay && !overlay.hidden && overlay.querySelector('.phy-guide-card')) {
+      renderPhysicsGuideIntro(overlay);
+    }
+    const body = $('rightBody');
+    if (!state.analysis && body && body.querySelector('.phy-empty-state')) {
+      renderEmptyOnboarding(body);
+    }
+  }
+
+  if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+    Bus.on('conn:status', refreshPhysicsEmptyStates);
+  }
+
   function renderPhysicsGuideIntro(overlay) {
-    if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) {
+    const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard();
+    if (isStandard) {
       PhysicsPanel.intro(overlay);
       return;
     }
-    overlay.innerHTML =
-      '<div class="phy-guide-card' + ($('railQuickBar') ? '' : ' section-box') + '">' +
-        '<div class="phy-guide-steps"><span>①选电源网络</span> → ' +
-          '<span>②自动切主铜层看压降</span> → <span>③双击热点回 EDA 定位</span></div>' +
-        '<div class="phy-guide-actions">' +
-          '<button type="button" id="btnPhyGuideSync" class="btn btn-xs btn-primary">同步并检查</button> ' +
-          '<button type="button" id="btnPhyGuideDemo" class="btn btn-xs">体验示例板</button>' +
-        '</div>' +
-      '</div>';
-    overlay.querySelector('#btnPhyGuideSync').addEventListener('click', () => {
-      if (state.txRunning || state.activeBusyTasks > 0) return;
-      const action = $('btnPhysicsPrimary');
-      if (action) action.click(); // Same path as the toolbar, including standalone file selection.
-      else handleReadCurrentPcb({ autoAnalyze: true });
-    });
-    overlay.querySelector('#btnPhyGuideDemo').addEventListener('click', () => {
-      if (!state.connected) {
-        showBanner('请先连接求解器引擎，再体验示例板。', 'warn', {
-          actionLabel: '打开引擎状态', onAction: () => EngineController.open(),
-        });
-        return;
-      }
-      handleOpenBuiltinDemo();
-    });
+    renderPhysicsEmptyState(overlay, { surface: 'canvas', standard: false });
   }
 
   function renderEmptyOnboarding(body) {
-    const engine = state.connected
-      ? '<details><summary>✓ 本地引擎已连接</summary>面板可运行 PCB 检查。</details>'
-      : '<div><button type="button" class="btn btn-xs" id="engineGuide">打开后端状态</button></div>';
-    const pcb = state.boardToken
-      ? '<details><summary>✓ 已读取 PCB</summary>' + escapeHtml(state.filename) + '</details>'
-      : state.connected
-        ? '<div>在嘉立创 EDA 打开 PCB 后会自动读取，也可直接打开内置示例板。</div>'
-        : '<div>需先启动后端；连接后端后将自动读取当前打开的 PCB，也可打开内置示例板。</div>';
-    const check = state.boardToken
-      ? '核对电压和负载电流，点击「同步并检查」。'
-      : '读取后可运行电源与回流检查。';
-    body.innerHTML = EDS.EmptyState({
-      title: '开始 PCB 检查',
-      actionHtml: '<div class="empty-steps">' + engine + pcb + '<div>' + check + '</div></div>' +
-        (!state.boardToken ? '<button id="btnOpenBuiltinDemo" type="button" class="btn btn-xs"' +
-          (state.connected ? '>打开示例板' : ' disabled>打开示例板（需先启动后端）') + '</button>' : ''),
-    }) + sampleImportHtml();
-    if ($('engineGuide')) $('engineGuide').onclick=EngineController.open;
-    const demo = $('btnOpenBuiltinDemo');
-    if (demo) demo.addEventListener('click', handleOpenBuiltinDemo);
-    bindSampleImport(body);
+    const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard();
+    renderPhysicsEmptyState(body, { surface: 'pane', standard: isStandard });
   }
 
   // Keep overview copy independent of quantitative report headlines, including older engines.
@@ -640,9 +733,9 @@
     const metaBar =
       '<div class="list-meta-bar">' +
       '<span>已扫描 ' + rawRows.length + ' 路电源：' +
-        '<strong style="color:var(--err)">' + errCnt + ' 高风险</strong> · ' +
-        '<strong style="color:var(--warn)">' + warnCnt + ' 待优化</strong> · ' +
-        '<strong style="color:var(--ok)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
+        '<strong style="color:var(--verdict-fail-fg)">' + errCnt + ' 高风险</strong> · ' +
+        '<strong style="color:var(--verdict-warn-fg)">' + warnCnt + ' 待优化</strong> · ' +
+        '<strong style="color:var(--verdict-pass-fg)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
