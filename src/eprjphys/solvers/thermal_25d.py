@@ -40,23 +40,23 @@ from eprjphys.solvers.dc_ir_25d import (
     LayerCopperSpec,
     TerminalSpec,
     ViaSpec,
-    _board_layer_z_positions_mm,
     _CachedSpdFactorSolver,
-    _extract_polygonal,
-    _terminal_to_mask,
-    _to_polygon_geom,
     solve_dc_ir_25d,
     solve_dc_ir_from_board,
     solve_roi_refined_ir,
 )
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, RoiBcMode
 from eprjphys.solvers.field_operator import branch_terms
-from eprjphys.solvers.mesh_25d import (
-    BoardDiscretization,
-    _is_multilayer_pad,
-    _rasterize_board_copper_fill,
+from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.mesh_geometry import (
+    board_layer_z_positions_mm,
+    extract_polygonal,
+    is_multilayer_pad,
+    polygon_cell_areas,
+    rasterize_board_copper_fill,
+    terminal_to_mask,
+    to_polygon_geom,
 )
-from eprjphys.solvers.mesh_25d import _polygon_cell_areas as _polygon_cell_areas
 from eprjphys.solvers.parallel_linalg import (
     _BuiltinSchurStencilHierarchy,
     _extract_3d_stencil_arrays,
@@ -74,6 +74,9 @@ from eprjphys.solvers.thermal_linear import (
     solve_panel,
 )
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_barrel_area_m2
+
+_polygon_cell_areas = polygon_cell_areas
+_rasterize_board_copper_fill = rasterize_board_copper_fill
 
 STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
@@ -998,7 +1001,7 @@ def _contact_pads(pads: Sequence[Pad], layer: str, layers: Sequence[str]) -> lis
     for pad in pads:
         if not pad.is_conductive:
             continue
-        if pad.layer != layer and not (outer and _is_multilayer_pad(pad, indices)):
+        if pad.layer != layer and not (outer and is_multilayer_pad(pad, indices)):
             continue
         if pad.copper_polygons:
             # Plated pads may have different copper outlines on each face.
@@ -1045,13 +1048,13 @@ def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
     lands = []
     for pad in selected:
         if pad.copper_polygons:
-            land = shapely.union_all([_to_polygon_geom(cp) for cp in pad.copper_polygons])
+            land = shapely.union_all([to_polygon_geom(cp) for cp in pad.copper_polygons])
         else:
-            land = _to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+            land = to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
         if len(pad.drill_outline_mm) >= 3:
-            land = land.difference(_extract_polygonal(Polygon(pad.drill_outline_mm)))
+            land = land.difference(extract_polygonal(Polygon(pad.drill_outline_mm)))
         elif pad.drill_mm > 0:
-            land = land.difference(_to_polygon_geom((pad.x_mm, pad.y_mm, pad.drill_mm / 2)))
+            land = land.difference(to_polygon_geom((pad.x_mm, pad.y_mm, pad.drill_mm / 2)))
         if land.area > 0:
             lands.append(land)
     return shapely.union_all(lands).wkb_hex if lands else None
@@ -1749,7 +1752,7 @@ def _region_overlap_weights(
             )
             return _normalize_overlap_area(area, board_area_fraction)
 
-    mask = _terminal_to_mask(region, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+    mask = terminal_to_mask(region, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
     if not np.any(mask):
         return np.zeros((len(y_coords_mm), len(x_coords_mm)), dtype=np.float64)
     return _normalize_overlap_area(mask.astype(np.float64), board_area_fraction)
@@ -2519,7 +2522,7 @@ class CachedThermalModel:
                     body_area_m2 = float(src.body_area_mm2) * 1.0e-6
                 else:
                     if src.epad_region is not None:
-                        body_mask = _terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
+                        body_mask = terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
                         n_body_cells = int(np.count_nonzero(body_mask)) or n_cells
                     else:
                         n_body_cells = n_cells
@@ -4453,7 +4456,7 @@ def board_thermal_domain(board: BoardGeometry) -> BaseGeometry | None:
         holes = [h for h in board.outline.cutouts_mm if len(h) >= 3]
         cand = Polygon(board.outline.exterior_mm, holes=holes)
         if not cand.is_valid:
-            cand = _extract_polygonal(cand)
+            cand = extract_polygonal(cand)
         if not cand.is_empty and cand.area > 1.0e-6:
             domain = cand
     if domain is None:
@@ -4468,7 +4471,7 @@ def board_thermal_domain(board: BoardGeometry) -> BaseGeometry | None:
         if pad.plated or pad.is_conductive or pad.is_placeholder:
             continue
         if len(pad.drill_outline_mm) >= 3:
-            holes.append(_extract_polygonal(Polygon(pad.drill_outline_mm)))
+            holes.append(extract_polygonal(Polygon(pad.drill_outline_mm)))
         elif pad.drill_mm and pad.drill_mm > 0:
             holes.append(shapely.Point(pad.x_mm, pad.y_mm).buffer(pad.drill_mm / 2))
     return domain.difference(shapely.union_all(holes)) if holes else domain
@@ -5044,7 +5047,7 @@ def solve_coupled_electro_thermal_from_board(
     all_thermal_vias: list[ThermalViaSpec | ViaSpec | Via] = list(base_vias) + list(
         extra_thermal_vias
     )
-    z_map = _board_layer_z_positions_mm(
+    z_map = board_layer_z_positions_mm(
         board, default_board_thickness_mm=default_board_thickness_mm
     )
     device_power_w = float(sum(max(hs.power_w, 0.0) for hs in all_heat_sources))

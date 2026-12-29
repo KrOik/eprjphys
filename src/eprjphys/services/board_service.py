@@ -18,9 +18,10 @@ from eprjphys.core.query_index import finish_page, search_text, table_page
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.core.topology_index import select_topology, topology_response
-from eprjphys.mcp.compact_views import compact_probe
-from eprjphys.mcp.project_cache import Project, read_project
-from eprjphys.server.board_studies import file_study
+from eprjphys.orchestration.board_studies import file_study
+from eprjphys.orchestration.compact_views import compact_probe
+from eprjphys.orchestration.project_cache import Project, read_project
+from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.services.output_paths import (
     check_output_root,
     reject_protected_metadata_dirs,
