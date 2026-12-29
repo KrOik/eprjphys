@@ -2589,10 +2589,10 @@
             renderPair(choices) +
             '<div class="ws-rev-group">' +
               '<div class="ws-rev-seg" role="tablist" aria-label="对比视图模式">' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" data-rev-mode="swipe">Swipe</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" data-rev-mode="blink">Blink</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'overlay' ? 'true' : 'false') + '" tabindex="' + (mode === 'overlay' ? '0' : '-1') + '" data-rev-mode="overlay">Overlay</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'swipe' ? 'true' : 'false') + '" tabindex="' + (mode === 'swipe' ? '0' : '-1') + '" data-rev-mode="swipe">Swipe</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'blink' ? 'true' : 'false') + '" tabindex="' + (mode === 'blink' ? '0' : '-1') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
@@ -2699,11 +2699,11 @@
           '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）" aria-label="调整变更清单高度"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
-              '<div class="ws-rev-tabs" role="tablist">' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
+              '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
                 '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
@@ -2799,35 +2799,57 @@
       const emptyConn = panel.querySelector('#wsRevEmptyConnectBtn');
       if (emptyConn) emptyConn.addEventListener('click', () => EDS.openConnectWizard());
 
+      const modeTablist = panel.querySelector('.ws-rev-seg[role="tablist"]');
+      const modeTabCtrl = modeTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(modeTablist, {
+          tabSelector: '[data-rev-mode]',
+          onSelect: (tab) => {
+            applyDiffMode(tab.getAttribute('data-rev-mode') || 'overlay', tab, true);
+          },
+        })
+        : null;
+      const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
+        const prevMode = state.vcs.diffMode || 'overlay';
+        state.vcs.diffMode = nextMode;
+        if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
+          if (nextMode !== 'blink') stopBlinkLoop();
+          Router.refreshActive();
+          if (preserveFocus) {
+            const nextBtn = revUi.panel && revUi.panel.querySelector('[data-rev-mode="' + nextMode + '"]');
+            if (nextBtn && typeof nextBtn.focus === 'function') nextBtn.focus();
+          }
+          requestAnimationFrame(() => {
+            fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
+            scheduleDraw();
+          });
+          return;
+        }
+        const hasDiff = Boolean(vcsCurrentDiff());
+        if (modeTabCtrl && activeBtn) {
+          modeTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-mode') === nextMode;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        const blinkBar = panel.querySelector('.ws-rev-blink');
+        if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
+        const swipeTags = panel.querySelector('#wsRevSwipeTags');
+        if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
+        if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const modeStatus = panel.querySelector('#wsRevModeStatus');
+        if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
+        if (nextMode === 'blink') startBlinkLoop();
+        else stopBlinkLoop();
+        scheduleDraw();
+      };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const prevMode = state.vcs.diffMode || 'overlay';
-          const nextMode = btn.getAttribute('data-rev-mode') || 'overlay';
-          state.vcs.diffMode = nextMode;
-          if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
-            if (nextMode !== 'blink') stopBlinkLoop();
-            Router.refreshActive();
-            requestAnimationFrame(() => {
-              fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
-              scheduleDraw();
-            });
-            return;
-          }
-          const hasDiff = Boolean(vcsCurrentDiff());
-          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-mode') === nextMode);
-          });
-          const blinkBar = panel.querySelector('.ws-rev-blink');
-          if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
-          const swipeTags = panel.querySelector('#wsRevSwipeTags');
-          if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
-          if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const modeStatus = panel.querySelector('#wsRevModeStatus');
-          if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-          if (nextMode === 'blink') startBlinkLoop();
-          else stopBlinkLoop();
-          scheduleDraw();
+          applyDiffMode(btn.getAttribute('data-rev-mode') || 'overlay', btn, false);
         });
       });
 
@@ -3104,31 +3126,49 @@
       const drawerSplitterEl = panel.querySelector('#wsRevDrawerSplitter');
       const drawerBodyEl = panel.querySelector('#wsRevDrawerBody');
       const toggleDrawer = panel.querySelector('#wsRevToggleDrawer');
+      const drawerTablist = panel.querySelector('.ws-rev-tabs[role="tablist"]');
+      const drawerTabCtrl = drawerTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(drawerTablist, {
+          tabSelector: '[data-rev-tab]',
+          onSelect: (tab) => {
+            applyDrawerTab(tab.getAttribute('data-rev-tab') || 'ecn', tab);
+          },
+        })
+        : null;
+      const applyDrawerTab = (nextTab, activeBtn) => {
+        const wasCollapsed = revUi.drawerCollapsed;
+        revUi.activeTab = nextTab;
+        revUi.drawerCollapsed = false;
+        if (drawerTabCtrl && activeBtn) {
+          drawerTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-tab') === nextTab;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        if (wasCollapsed) {
+          const dr = panel.querySelector('#wsRevDrawer');
+          if (dr) dr.classList.remove('collapsed');
+          if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
+          if (toggleDrawer) {
+            toggleDrawer.setAttribute('aria-expanded', 'true');
+            toggleDrawer.textContent = '收起 ▾';
+          }
+          refitAndDrawCanvas();
+        }
+        if (drawerBodyEl) {
+          const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
+            ? AppStore.get()
+            : ctx;
+          drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
+        }
+      };
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const nextTab = btn.getAttribute('data-rev-tab') || 'ecn';
-          const wasCollapsed = revUi.drawerCollapsed;
-          revUi.activeTab = nextTab;
-          revUi.drawerCollapsed = false;
-          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-tab') === nextTab);
-          });
-          if (wasCollapsed) {
-            const dr = panel.querySelector('#wsRevDrawer');
-            if (dr) dr.classList.remove('collapsed');
-            if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
-            if (toggleDrawer) {
-              toggleDrawer.setAttribute('aria-expanded', 'true');
-              toggleDrawer.textContent = '收起 ▾';
-            }
-            refitAndDrawCanvas();
-          }
-          if (drawerBodyEl) {
-            const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
-              ? AppStore.get()
-              : ctx;
-            drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
-          }
+          applyDrawerTab(btn.getAttribute('data-rev-tab') || 'ecn', btn);
         });
       });
       if (drawerSplitterEl && drawerBodyEl && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {

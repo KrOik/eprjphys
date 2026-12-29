@@ -542,6 +542,23 @@
     return unit === 'mil' ? (v / MIL_PER_MM) : v;
   }
 
+  let rulesTopTablist = null;
+
+  function syncRulesTopTabs() {
+    const topTabs = $('rulesTopTabs');
+    if (!topTabs) return;
+    if (rulesTopTablist) {
+      rulesTopTablist.sync((b) => (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab);
+      return;
+    }
+    topTabs.querySelectorAll('[data-ruletab]').forEach((b) => {
+      const act = (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab;
+      b.classList.toggle('active', act);
+      b.setAttribute('aria-selected', act ? 'true' : 'false');
+      b.setAttribute('tabindex', act ? '0' : '-1');
+    });
+  }
+
   function renderRulesTree(opts) {
     const tree = $('rulesTreePane');
     if (!tree) return;
@@ -612,8 +629,7 @@
           collapsedRuleGroups.delete(btn.closest('.jlc-tree-group').querySelector('[data-rule-group]').getAttribute('data-rule-group'));
           collapsedRuleSubs.delete(btn.closest('.jlc-tree-sub').querySelector('[data-rule-sub]').getAttribute('data-rule-sub'));
           rulesModalTopTab = findTabForRuleNode(nodeId);
-          $('rulesTopTabs').querySelectorAll('[data-ruletab]').forEach(b=>
-            b.classList.toggle('active',b.getAttribute('data-ruletab') === rulesModalTopTab));
+          syncRulesTopTabs();
         }
         renderRulesTree();
         renderRulesEditor();
@@ -1142,9 +1158,7 @@
       rulesModalSelectedNode = error.node;
       rulesModalTopTab = findTabForRuleNode(error.node);
       if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
-      $('rulesTopTabs')?.querySelectorAll('[data-ruletab]').forEach((tab) => {
-        tab.classList.toggle('active', tab.getAttribute('data-ruletab') === rulesModalTopTab);
-      });
+      syncRulesTopTabs();
       renderRulesTree({ resetScroll: true });
       renderRulesEditor();
     }
@@ -1277,12 +1291,7 @@
         ManifestRulesEditor.prefillWaiver(o.prefillWaiver);
       }
     }
-    const topTabs = $('rulesTopTabs');
-    if (topTabs) {
-      topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => {
-        b.classList.toggle('active', (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab);
-      });
-    }
+    syncRulesTopTabs();
     if ($('rulesPresetSelect')) {
       $('rulesPresetSelect').value = DESIGN_RULE_PRESETS[draftDesignRules.preset] ? draftDesignRules.preset : 'custom';
     }
@@ -1494,11 +1503,17 @@
     const topTabs = $('rulesTopTabs');
     if (topTabs) {
       $('wbRuleSearch')?.addEventListener('input', () => renderRulesTree({ resetScroll: true }));
+      rulesTopTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(topTabs, {
+          tabSelector: '[data-ruletab]',
+          isSelected: (b) => (b.getAttribute('data-ruletab') || 'manage') === rulesModalTopTab,
+        })
+        : null;
       topTabs.querySelectorAll('.jlc-rules-tab').forEach((tabBtn) => {
         tabBtn.addEventListener('click', () => {
           if ($('wbRuleSearch')) $('wbRuleSearch').value = '';
           rulesModalTopTab = tabBtn.getAttribute('data-ruletab') || 'manage';
-          topTabs.querySelectorAll('.jlc-rules-tab').forEach((b) => b.classList.toggle('active', b === tabBtn));
+          syncRulesTopTabs();
           if (rulesModalTopTab === 'power') rulesModalSelectedNode = 'dc_ir';
           else if (rulesModalTopTab === 'signal') rulesModalSelectedNode = 'impedance';
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
@@ -1511,6 +1526,7 @@
           renderRulesEditor();
         });
       });
+      syncRulesTopTabs();
     }
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {

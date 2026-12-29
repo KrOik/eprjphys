@@ -1424,15 +1424,15 @@
         return { ...step, optional: !required.some(id => [name, code, code + ':' + name].includes(id)) };
       }).filter(Boolean);
       const nodesHtml = steps.map((step, idx) =>
-        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
+        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '" role="listitem">' +
           '<div class="so-flow-node-top">' +
             '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
             '<span class="so-flow-opt">' + (step.optional ? '可选' : '必选') + '</span>' +
           '</div>' +
           '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
           '<div class="so-flow-desc">' + escapeHtml(step.desc) + '</div>' +
-        '</div>' +
-        (idx < steps.length - 1 ? arrowSvg : '')
+          (idx < steps.length - 1 ? arrowSvg : '') +
+        '</div>'
       ).join('');
 
       const cardHtml = '<div class="so-guide-card">' +

@@ -929,6 +929,140 @@
       root.addEventListener('keydown', hide);
     }
 
+    const TABLIST_CONTROLLERS = new WeakMap();
+
+    /**
+     * Attach accessible tablist keyboard navigation (Arrow, Home, End),
+     * aria-selected state, and roving tabindex to a role="tablist" container.
+     * Safe to call multiple times on the same element.
+     *
+     * @param {Element|null|undefined} tablistEl
+     * @param {{
+     *   tabSelector?: string,
+     *   orientation?: 'horizontal' | 'vertical',
+     *   activeClass?: string,
+     *   isSelected?: (tab: HTMLElement) => boolean,
+     *   onSelect?: (tab: HTMLElement, ev: Event) => void,
+     *   activateOnFocus?: boolean,
+     * }} [opts]
+     */
+    function attachTablist(tablistEl, opts) {
+      if (!tablistEl || typeof tablistEl.querySelectorAll !== 'function') {
+        return { sync() {}, activate() {}, destroy() {} };
+      }
+      const prev = TABLIST_CONTROLLERS.get(tablistEl);
+      if (prev) prev.destroy();
+
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const tabSelector = cfg.tabSelector || '[role="tab"]';
+      const activeClass = cfg.activeClass === undefined ? 'active' : String(cfg.activeClass || '');
+      const activateOnFocus = cfg.activateOnFocus !== false;
+
+      const getOrientation = () => {
+        if (cfg.orientation === 'vertical' || cfg.orientation === 'horizontal') return cfg.orientation;
+        return tablistEl.getAttribute('aria-orientation') === 'vertical' ? 'vertical' : 'horizontal';
+      };
+
+      const getAllTabs = () => /** @type {HTMLElement[]} */ (
+        Array.from(tablistEl.querySelectorAll(tabSelector))
+      );
+
+      const isEnabledTab = (tab) => {
+        if (!tab || tab.hidden) return false;
+        if ('disabled' in tab && /** @type {HTMLButtonElement} */ (tab).disabled) return false;
+        if (tab.getAttribute('aria-disabled') === 'true') return false;
+        return true;
+      };
+
+      const defaultIsSelected = (tab) => (
+        tab.getAttribute('aria-selected') === 'true'
+        || (Boolean(activeClass) && tab.classList.contains(activeClass))
+      );
+
+      const sync = (activeTarget) => {
+        const tabs = getAllTabs();
+        if (!tabs.length) return null;
+        let selected = null;
+        if (activeTarget && typeof activeTarget === 'object' && 'nodeType' in activeTarget) {
+          selected = tabs.find((t) => t === activeTarget) || null;
+        } else if (typeof activeTarget === 'function') {
+          selected = tabs.find((t) => Boolean(activeTarget(t))) || null;
+        } else {
+          const check = typeof cfg.isSelected === 'function' ? cfg.isSelected : defaultIsSelected;
+          selected = tabs.find((t) => check(t)) || null;
+        }
+        if (!selected || !isEnabledTab(selected)) {
+          selected = tabs.find(isEnabledTab) || tabs[0];
+        }
+        tabs.forEach((tab) => {
+          const isAct = tab === selected;
+          if (tab.getAttribute('role') !== 'tab') tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', isAct ? 'true' : 'false');
+          tab.setAttribute('tabindex', isAct ? '0' : '-1');
+          if (activeClass) tab.classList.toggle(activeClass, isAct);
+        });
+        return selected;
+      };
+
+      const activate = (tab, ev) => {
+        if (!tab || !isEnabledTab(tab)) return;
+        sync(tab);
+        if (typeof tab.focus === 'function') tab.focus();
+        if (activateOnFocus) {
+          if (typeof cfg.onSelect === 'function') {
+            cfg.onSelect(tab, ev);
+          } else if (typeof tab.click === 'function') {
+            tab.click();
+          }
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        const target = ev.target && typeof ev.target.closest === 'function'
+          ? /** @type {HTMLElement|null} */ (ev.target.closest(tabSelector))
+          : null;
+        if (!target || !tablistEl.contains(target)) return;
+
+        const enabledTabs = getAllTabs().filter(isEnabledTab);
+        if (enabledTabs.length < 2) return;
+        const idx = enabledTabs.indexOf(target);
+        if (idx < 0) return;
+
+        const vertical = getOrientation() === 'vertical';
+        let nextIdx = -1;
+        if (ev.key === 'Home') {
+          nextIdx = 0;
+        } else if (ev.key === 'End') {
+          nextIdx = enabledTabs.length - 1;
+        } else if ((!vertical && ev.key === 'ArrowRight') || (vertical && ev.key === 'ArrowDown')) {
+          nextIdx = (idx + 1) % enabledTabs.length;
+        } else if ((!vertical && ev.key === 'ArrowLeft') || (vertical && ev.key === 'ArrowUp')) {
+          nextIdx = (idx - 1 + enabledTabs.length) % enabledTabs.length;
+        }
+        if (nextIdx < 0) return;
+
+        ev.preventDefault();
+        activate(enabledTabs[nextIdx], ev);
+      };
+
+      tablistEl.addEventListener('keydown', onKeyDown);
+      sync();
+
+      const controller = {
+        sync,
+        activate,
+        destroy() {
+          tablistEl.removeEventListener('keydown', onKeyDown);
+          if (TABLIST_CONTROLLERS.get(tablistEl) === controller) {
+            TABLIST_CONTROLLERS.delete(tablistEl);
+          }
+        },
+      };
+      TABLIST_CONTROLLERS.set(tablistEl, controller);
+      return controller;
+    }
+
     let formFieldUid = 0;
 
     function renderHtmlAttrs(attrs) {
@@ -1107,6 +1241,7 @@
       InspectorSection,
       mountPrimaryAction,
       attachSplitter,
+      attachTablist,
       formatDuration,
       formatRelativeTime,
       formatOwnerShort,

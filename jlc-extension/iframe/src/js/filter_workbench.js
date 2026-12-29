@@ -1731,7 +1731,7 @@
       if (rail) {
         rail.querySelectorAll('[data-ws]').forEach((b) => {
           b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
+          b.removeAttribute('aria-current');
         });
       }
       refreshDetectedPorts();
