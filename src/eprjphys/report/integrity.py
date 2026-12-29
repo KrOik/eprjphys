@@ -7,6 +7,7 @@ from eprjphys.core.watermark import embed_html_watermark
 
 from .design_tokens import EDS_TOKENS_CSS
 from .html_report import _build_html_watermark_payload
+from .provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
 
 _INTEGRITY_CSS_FILES: tuple[str, ...] = (
     "components.css",
@@ -44,9 +45,15 @@ def render_html(data):
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EprjPhys · {title}</title><style>{styles}
 body {{ margin:0; }}
+.pi-disclaimer {{
+  font-size: var(--fs-meta); color: var(--text-muted);
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border-subtle); text-align: center;
+}}
 </style></head><body class="pi-study">
 <header><strong>EprjPhys · {title}</strong><button id="theme">切换明暗</button>
 <button id="print">打印 / PDF</button></header><main class="pi-main pi-stack"></main>
+<footer class="pi-disclaimer">{NON_CERTIFICATION_DISCLAIMER_ZH}</footer>
 <script>
 'use strict';
 function escapeHtml(v) {{

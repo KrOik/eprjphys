@@ -67,7 +67,7 @@
 - **`patch plan-route` / `eprjphys_patch_plan_route`**：只读规划差分与受控阻抗走线，支持 DSN / Freerouting SES。
 - **`patch plan-length-match` / `eprjphys_patch_plan_length_match`**：只读规划蛇形等长调节补丁。
 - **`—` / `eprjphys_patch_preview`**：内存无损虚拟 What-If 预演。HTTP：`POST /api/v1/what-if`。
-- **`—` / `eprjphys_patch_compare`**：修复前后文件复算对比，核对预测差值与重算实测值。HTTP：`POST /api/v1/recheck`。
+- **`—` / `eprjphys_patch_compare`**：修复前后文件复算对比，核对预测差值与重算当前值。HTTP：`POST /api/v1/recheck`。
 - **`—` / `eprjphys_patch_apply_proposal`**：获权后执行补丁提案写板（需 `dry_run=false`），输出写板事务回执。
 - **`—` / `eprjphys_patch_apply_stitch`**：获权后执行缝合过孔写板（需 `apply=true`），输出写板事务回执。
 
@@ -175,7 +175,7 @@
 
 - **物理（`physics`，`Alt+1`）**：压降、电流密度、温度场图切换；含问题总览、全板电源、压降与载流、过孔载流、地平面跨分割、阻抗与差分、缝合地过孔页签；支持整板热检、过孔分流试算、走线加宽试算、四步缝合与扇出、引脚表导出。
 - **审查（`review`，`Alt+2`）**：2D Canvas 可视化 PCB Diff（Overlay / Swipe / Blink / Side-by-Side）、BOM/布局/网表变更清单、ECN 风险分级、物理回归归因、ECN CSV 导出。
-- **签核（`signoff`，`Alt+3`）**：S0–S5 多阶段只读硬件签核流水线、3D 实体干涉核验、`padcheck` / `assertions` 阻断项定位、Markdown / JSON 报告下载。
+- **预检（`signoff`，`Alt+3`）**：S0–S5 多阶段只读硬件预检流水线、3D 实体干涉核验、`padcheck` / `assertions` 阻断项定位、Markdown / JSON 报告下载。
 - **版本（`versions`，`Alt+4`）**：硬件版本库初始化、快照提交、提交时间线、分支与发布标签、排他文件锁租约。
 - **趋势（`analytics`，`Alt+5`）**：基于 `ledger.jsonl` 的历史 QoR 与签核指标趋势曲线。
 - **地回流（`gndWorkbench`，`Alt+6`）**：独立全宽工作台。包含攻击源注入、敏感端探针、地孔与去耦管理、频率相位动画场图、联动曲线、耦合矩阵、加孔/换值试算。

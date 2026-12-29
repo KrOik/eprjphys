@@ -475,7 +475,7 @@
           const zDiff = edsNum(item.z_diff_ohm != null ? item.z_diff_ohm : (item.zdiff_ohm != null ? item.zdiff_ohm : item.z_diff));
           const zTarget = edsNum(item.target_z_diff_ohm != null ? item.target_z_diff_ohm : (item.target_zdiff_ohm != null ? item.target_zdiff_ohm : item.target_ohm));
           impMetrics.push(EDS.MetricAtom({
-            label: '实测 / 目标差分阻抗',
+            label: '仿真 / 目标差分阻抗',
             displayValue: (zDiff != null ? fmtNum(zDiff, 1) : '—') + ' / ' + (zTarget != null ? fmtNum(zTarget, 1) : '—'),
             unit: 'Ω',
             severity: passed ? 'pass' : 'fail',
@@ -523,7 +523,7 @@
           const z0 = edsNum(item.z0_ohm != null ? item.z0_ohm : item.z0);
           const zTarget = edsNum(item.target_z0_ohm != null ? item.target_z0_ohm : (item.target_ohm != null ? item.target_ohm : item.target_z0));
           impMetrics.push(EDS.MetricAtom({
-            label: '实测 / 目标单端阻抗',
+            label: '仿真 / 目标单端阻抗',
             displayValue: (z0 != null ? fmtNum(z0, 1) : '—') + ' / ' + (zTarget != null ? fmtNum(zTarget, 1) : '—'),
             unit: 'Ω',
             severity: passed ? 'pass' : (refOnly ? null : 'fail'),

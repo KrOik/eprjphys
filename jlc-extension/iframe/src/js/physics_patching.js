@@ -1810,7 +1810,7 @@
         '补孔 + DRC + 自动复检闭环完成！ΔV: ' + fmtNum(bDrop, 1) + ' → ' + fmtNum(aDrop, 1) + ' mV' + pctStr + viaStr + (rec.workspace_snapshot ? '。已保存修复快照。' : '。'),
         'ok',
         {
-          title: '改板实测对比就绪',
+          title: '改板当前值对比就绪',
           actionLabel: '导出离线报告',
           onAction: handleExportComparisonHtml,
         }

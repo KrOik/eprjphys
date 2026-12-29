@@ -55,7 +55,7 @@ def _options(value: BaseModel | None) -> dict[str, Any] | None:
 
 @router.tool(
     "run",
-    title="Hardware CI Signoff Verdict",
+    title="Hardware CI Pre-check Verdict",
     request_model=GateVerdictRequest,
     response_model=GateVerdictResponse,
     lane="write",

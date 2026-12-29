@@ -616,7 +616,7 @@
 
     const titleBadge = isWhatIf
       ? '<span class="badge info">先试算</span>'
-      : '<span class="badge ok">改板实测对比</span>';
+      : '<span class="badge ok">改板当前值对比</span>';
     const titleExtra = isWhatIf
       ? ('已试算 ' + countText(compObj.applied_patches_count ?? compObj.injected_vias_count ?? 0) + ' 项建议' + (state.whatIfStale ? ' · 勾选已变化，建议重新试算' : ''))
       : ('网络 ' + escapeHtml(compObj.net || '') + ' · DRC 通过并已自动复检');
