@@ -173,6 +173,66 @@
           const hh = finiteOr(c.h, 1) * 0.5 + 0.5;
           return [c.x - hw, c.y - hh, c.x + hw, c.y + hh];
         }),
+        components: createSpatialGrid(bbox, bucket.components, (c) => {
+          if (!c) return null;
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          if (Number.isFinite(c.x) && Number.isFinite(c.y)) {
+            const halfR = Math.hypot(finiteOr(c.w, 2), finiteOr(c.h, 2)) * 0.5 + 1.0;
+            minX = c.x - halfR;
+            minY = c.y - halfR;
+            maxX = c.x + halfR;
+            maxY = c.y + halfR;
+          }
+          if (Array.isArray(c.graphics) && c.graphics.length > 0) {
+            for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
+              const g = c.graphics[gIdx];
+              if (!g || !Array.isArray(g.paths)) continue;
+              const pad = finiteOr(g.w, 0) * 0.5 + 0.2;
+              for (let pIdx = 0; pIdx < g.paths.length; pIdx += 1) {
+                const path = g.paths[pIdx];
+                if (!Array.isArray(path)) continue;
+                for (let k = 0; k < path.length; k += 1) {
+                  const pt = path[k];
+                  if (!pt) continue;
+                  if (pt[0] - pad < minX) minX = pt[0] - pad;
+                  if (pt[0] + pad > maxX) maxX = pt[0] + pad;
+                  if (pt[1] - pad < minY) minY = pt[1] - pad;
+                  if (pt[1] + pad > maxY) maxY = pt[1] + pad;
+                }
+              }
+            }
+          }
+          return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+        }),
+        drillPads: createSpatialGrid(bbox, bucket.drillPads, (p) => {
+          if (!p) return null;
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          if (Array.isArray(p.drill_outline) && p.drill_outline.length >= 3) {
+            for (let i = 0; i < p.drill_outline.length; i += 1) {
+              const pt = p.drill_outline[i];
+              if (!pt) continue;
+              if (pt[0] < minX) minX = pt[0];
+              if (pt[0] > maxX) maxX = pt[0];
+              if (pt[1] < minY) minY = pt[1];
+              if (pt[1] > maxY) maxY = pt[1];
+            }
+          }
+          const polyBox = getPadCopperBbox(p);
+          if (polyBox) {
+            if (polyBox[0] < minX) minX = polyBox[0];
+            if (polyBox[1] < minY) minY = polyBox[1];
+            if (polyBox[2] > maxX) maxX = polyBox[2];
+            if (polyBox[3] > maxY) maxY = polyBox[3];
+          }
+          if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
+            const r = Math.max(finiteOr(p.drill, 0), finiteOr(p.w, 0), finiteOr(p.h, 0)) * 0.65 + 0.4;
+            if (p.x - r < minX) minX = p.x - r;
+            if (p.y - r < minY) minY = p.y - r;
+            if (p.x + r > maxX) maxX = p.x + r;
+            if (p.y + r > maxY) maxY = p.y + r;
+          }
+          return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
+        }),
       };
       bucket._spatial = sp;
       return sp;
@@ -622,6 +682,84 @@
         ctx.save();
         ctx.imageSmoothingEnabled = baseDpr < dpr;
         ctx.drawImage(base, -pad.left, -pad.top, fullW, fullH);
+        ctx.restore();
+      },
+
+      // Cache static post-heatmap passes (pad drills, vias, and unhighlighted
+      // component silkscreen/courtyards/refdes) into a gesture-padded offscreen
+      // canvas so interactive pan/zoom reprojects in O(1) while preserving
+      // Z-order above _drawHeatmapOverlay.
+      _drawBoardDetail(ctx, copper, hiCompMap) {
+        const effLayer = this._effectiveLayer();
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        const hasHiComps = Boolean(hiCompMap && hiCompMap.size > 0);
+        if (hideCopper && (!isGndProfile || !hasHiComps)) return;
+        const draw = (target) => {
+          if (!hideCopper) {
+            this._drawPadDrills(target);
+            this._drawVias(target, copper, copper.size > 0);
+          }
+          if (!hideCopper || hasHiComps) {
+            this._drawComponentsStatic(target, hiCompMap);
+          }
+        };
+        if (typeof document === 'undefined') {
+          draw(ctx);
+          return;
+        }
+        const { width, height, dpr } = this.viewport;
+        const lod = this._activeLod;
+        const lodTier = lod ? lod.tier : 'detail';
+        const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
+        const hiKeys = hasHiComps ? [...hiCompMap.keys()] : [];
+        const staticKey = JSON.stringify([
+          effLayer,
+          hideCopper,
+          Boolean(this._isLightTheme),
+          voKey,
+          [...copper],
+          hiKeys,
+        ]);
+
+        // Fast-path during active wheel-zoom / pan: GPU-reproject cached detail bitmap in O(1)
+        if (this._interacting && this._boardDetail && this._boardDetailMeta && this._boardDetailMeta.staticKey === staticKey) {
+          const rect = this._computeReprojectRect(this._boardDetailMeta);
+          if (rect) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = true;
+            ctx.drawImage(this._boardDetail, rect[0], rect[1], rect[2], rect[3]);
+            ctx.restore();
+            return;
+          }
+        }
+
+        const pad = this._gesturePadding();
+        const fullW = width + pad.left + pad.right;
+        const fullH = height + pad.top + pad.bottom;
+        const key = JSON.stringify([
+          fullW, fullH, pad.left, pad.top, dpr, lodTier,
+          this.cam.scale, this.cam.offsetX, this.cam.offsetY, staticKey,
+        ]);
+        const detail = this._boardDetail || (this._boardDetail = document.createElement('canvas'));
+        if (this._boardDetailKey !== key) {
+          const sw = Math.max(1, Math.floor(fullW * dpr));
+          const sh = Math.max(1, Math.floor(fullH * dpr));
+          if (detail.width !== sw) detail.width = sw;
+          if (detail.height !== sh) detail.height = sh;
+          const dctx = detail.getContext('2d');
+          dctx.setTransform(1, 0, 0, 1, 0, 0);
+          dctx.clearRect(0, 0, sw, sh);
+          dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          this._withPaddedView(pad, () => {
+            draw(dctx);
+            this._boardDetailMeta = this._viewMeta(staticKey);
+          });
+          this._boardDetailKey = key;
+        }
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(detail, -pad.left, -pad.top, fullW, fullH);
         ctx.restore();
       },
 
@@ -1211,13 +1349,15 @@
       _drawPadDrills(ctx) {
         const effLayer = this._effectiveLayer();
         const bucket = this._getLayerBucket(effLayer);
-        const drillPads = bucket ? bucket.drillPads : (this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : []);
+        const bbox = this.getBoardBbox();
+        const frustum = this._getWorldFrustum(16);
+        const spatial = bucket ? ensureBucketSpatial(bucket, bbox) : null;
+        const drillPads = (spatial && spatial.drillPads && querySpatialRange(spatial.drillPads, frustum.minX, frustum.minY, frustum.maxX, frustum.maxY))
+          || (bucket ? bucket.drillPads : (this.scene && Array.isArray(this.scene.pads) ? this.scene.pads : []));
         if (drillPads.length === 0) return;
 
-        const frustum = this._getWorldFrustum(16);
         const lod = this._activeLod;
         const minDrillR = lod ? lod.minViaDrillR : 0.3;
-        const bbox = this.getBoardBbox();
         const minX = bbox[0];
         const maxY = bbox[3];
         const ox = this.cam.offsetX;
@@ -1499,24 +1639,23 @@
         }
       },
 
-      _drawComponents(ctx, hiCompMap) {
-        this.componentHitboxes = [];
+      _drawComponentsStatic(ctx, hiCompMap) {
         const effLayer = this._effectiveLayer();
         const bucket = this._getLayerBucket(effLayer);
+        const bbox = this.getBoardBbox();
         const scale = this.cam.scale;
         const frustum = this._getWorldFrustum(24);
+        const spatial = bucket ? ensureBucketSpatial(bucket, bbox) : null;
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
 
         if (isGndProfile) {
-          const activeComps = bucket
-            ? bucket.activeComponents
-            : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []);
+          const activeComps = (spatial && spatial.activeComponents && querySpatialRange(spatial.activeComponents, frustum.minX, frustum.minY, frustum.maxX, frustum.maxY))
+            || (bucket
+              ? bucket.activeComponents
+              : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []));
           if (activeComps.length === 0) return;
           const wantOutlines = Boolean(this.viewOptions.showComponentOutlines);
-          const hasFocusRefs = Boolean(
-            (this.viewOptions.focusRefSet && this.viewOptions.focusRefSet.size > 0)
-            || (hiCompMap && hiCompMap.size > 0),
-          );
+          const hasFocusRefs = Boolean(this.viewOptions.focusRefSet && this.viewOptions.focusRefSet.size > 0);
           if (!wantOutlines && !hasFocusRefs) return;
 
           const light = Boolean(this._isLightTheme);
@@ -1530,8 +1669,8 @@
           for (let i = 0; i < activeComps.length; i += 1) {
             const c = activeComps[i];
             if (!bucket && !this._matchLayer(c.layer, effLayer)) continue;
-            const hi = hiCompMap ? hiCompMap.get(c.ref) : null;
-            const isFocus = Boolean(hi || this._isFocusComponentRef(c.ref));
+            if (hiCompMap && hiCompMap.has(c.ref)) continue;
+            const isFocus = this._isFocusComponentRef(c.ref);
             if (!isFocus && !wantOutlines) continue;
             if (!this._compInFrustum(c, frustum)) continue;
 
@@ -1549,10 +1688,9 @@
               ctx.rotate((-c.angle * Math.PI) / 180);
             }
             if (isFocus) {
-              const strokeCol = (hi && hi.color) || focusStroke;
               ctx.fillStyle = focusFill;
               ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
-              ctx.strokeStyle = strokeCol;
+              ctx.strokeStyle = focusStroke;
               ctx.lineWidth = 1.35;
               ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
             } else {
@@ -1563,18 +1701,17 @@
             ctx.restore();
 
             if (isFocus && c.ref) {
-              const tag = (hi && hi.label) || c.ref;
-              const strokeCol = (hi && hi.color) || focusStroke;
+              const tag = c.ref;
               ctx.font = 'bold 11px Consolas, monospace';
               const tw = ctx.measureText(tag).width + 8;
               const bx = cx - tw * 0.5;
               const by = cy - bh * 0.5 - 16;
               ctx.fillStyle = focusBadgeBg;
               ctx.fillRect(bx, by, tw, 14);
-              ctx.strokeStyle = strokeCol;
+              ctx.strokeStyle = focusStroke;
               ctx.lineWidth = 0.9;
               ctx.strokeRect(bx, by, tw, 14);
-              ctx.fillStyle = strokeCol;
+              ctx.fillStyle = focusStroke;
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               ctx.fillText(tag, cx, by + 7.5);
@@ -1590,57 +1727,41 @@
           return;
         }
 
-        let comps = bucket
-          ? bucket.components
-          : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []);
-        if (bucket && hiCompMap && hiCompMap.size > 0) {
-          const extra = [];
-          for (const ref of hiCompMap.keys()) {
-            const c = this._compByRef.get(ref);
-            if (c && !comps.includes(c)) extra.push(c);
-          }
-          if (extra.length > 0) comps = comps.concat(extra);
-        }
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        if (hideCopper) return;
+
+        const comps = (spatial && spatial.components && querySpatialRange(spatial.components, frustum.minX, frustum.minY, frustum.maxX, frustum.maxY))
+          || (bucket
+            ? bucket.components
+            : (this.scene && Array.isArray(this.scene.components) ? this.scene.components : []));
         if (comps.length === 0) return;
         const pal = this._getLayerPalette(effLayer);
         const lod = this._activeLod;
         const compGraphicMinPx = lod ? lod.compGraphicMinPx : 0;
-        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         const suppressRefText = Boolean(this.viewOptions && this.viewOptions.suppressRefText);
         const batchedGraphics = new Map();
-        const hiTagItems = [];
 
         ctx.save();
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
+          if (hiCompMap && hiCompMap.has(c.ref)) continue;
           if (!this._compInFrustum(c, frustum)) continue;
-          const hi = hiCompMap.get(c.ref);
-          if (hideCopper && !hi) continue;
           const isActive = this._matchLayer(c.layer, effLayer);
-          const rawBw = finiteOr(c.w || (hi && hi.wMm), 0) * scale;
-          const rawBh = finiteOr(c.h || (hi && hi.hMm), 0) * scale;
+          const rawBw = finiteOr(c.w, 0) * scale;
+          const rawBh = finiteOr(c.h, 0) * scale;
           const maxDim = Math.max(rawBw, rawBh);
-          const skipTinyGraphics = !hi && compGraphicMinPx > 0 && maxDim < compGraphicMinPx;
+          const skipTinyGraphics = compGraphicMinPx > 0 && maxDim < compGraphicMinPx;
           let hasGraphics = false;
-          if (!hideCopper && !skipTinyGraphics && Array.isArray(c.graphics) && c.graphics.length > 0) {
+          if (!skipTinyGraphics && Array.isArray(c.graphics) && c.graphics.length > 0) {
             for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
               const graphic = c.graphics[gIdx];
               if (!graphic || !this._matchLayer(graphic.layer, effLayer)) continue;
               hasGraphics = true;
-              if (graphic.fill || hi) {
+              if (graphic.fill) {
                 ctx.beginPath();
-                for (const path of graphic.paths) this._tracePolygonRing(ctx, path, graphic.fill);
-                const color = hi ? (hi.color || SUBSTRATE_STYLE.compHi) : pal.courtyard;
-                if (graphic.fill) {
-                  ctx.fillStyle = color;
-                  ctx.fill('evenodd');
-                } else {
-                  ctx.strokeStyle = color;
-                  ctx.lineCap = 'round';
-                  ctx.lineJoin = 'round';
-                  ctx.lineWidth = Math.max(0.5, graphic.w * scale);
-                  ctx.stroke();
-                }
+                for (const path of graphic.paths) this._tracePolygonRing(ctx, path, true);
+                ctx.fillStyle = pal.courtyard;
+                ctx.fill('evenodd');
               } else {
                 const lw = Math.round(Math.max(0.5, graphic.w * scale) * 4) * 0.25;
                 let list = batchedGraphics.get(lw);
@@ -1651,70 +1772,25 @@
               }
             }
           }
-          if (!isActive && !hi) continue;
+          if (!isActive) continue;
 
           const [cx, cy] = this.worldToScreen(c.x, c.y);
           const bw = Math.max(4, rawBw);
           const bh = Math.max(4, rawBh);
 
-          if (hi || (!skipTinyGraphics && !hasGraphics && !c.footprint_name)) {
+          if (!skipTinyGraphics && !hasGraphics && !c.footprint_name) {
             ctx.save();
             ctx.translate(cx, cy);
             if (c.angle && Math.abs(c.angle) > 0.1) {
               ctx.rotate((-c.angle * Math.PI) / 180);
             }
-            if (hi) {
-              ctx.fillStyle = hi.fillColor || SUBSTRATE_STYLE.compHiFill;
-              ctx.fillRect(-bw * 0.5 - 2, -bh * 0.5 - 2, bw + 4, bh + 4);
-              if (this._isHeatmapOverlayActive()) {
-                ctx.strokeStyle = 'rgba(12, 18, 28, 0.62)';
-                ctx.lineWidth = hi.active ? 3.2 : 2.6;
-                ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
-              }
-              ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
-              ctx.lineWidth = hi.active ? 2.2 : 2.0;
-              ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
-              if (hi.heatsink) {
-                const hsW = Math.max(bw, 10);
-                const hsH = Math.max(bh, 10);
-                const finDensity = finiteOr(hi.heatsink.finDensity, 4);
-                const spanMm = Math.max(finiteOr(c.w || hi.wMm, 6), 6);
-                const finCount = Math.max(3, Math.min(11, Math.round(spanMm * finDensity / 10) + 1));
-                const inset = 2;
-                ctx.fillStyle = hi.active ? 'rgba(214, 228, 244, 0.30)' : 'rgba(196, 210, 226, 0.24)';
-                ctx.fillRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
-                ctx.strokeStyle = 'rgba(20, 26, 34, 0.72)';
-                ctx.lineWidth = 2.2;
-                ctx.beginPath();
-                for (let f = 1; f < finCount; f += 1) {
-                  const fx = -hsW * 0.5 + (hsW * f) / finCount;
-                  ctx.moveTo(fx, -hsH * 0.5 + inset);
-                  ctx.lineTo(fx, hsH * 0.5 - inset);
-                }
-                ctx.stroke();
-                ctx.strokeStyle = hi.active ? 'rgba(240, 248, 255, 0.96)' : 'rgba(220, 232, 246, 0.88)';
-                ctx.lineWidth = 1.1;
-                ctx.stroke();
-                ctx.strokeStyle = hi.active ? SUBSTRATE_STYLE.modFocus : 'rgba(210, 224, 240, 0.85)';
-                ctx.lineWidth = 1.25;
-                ctx.strokeRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
-              }
-            } else {
-              ctx.strokeStyle = pal.courtyard;
-              ctx.lineWidth = 0.9;
-              ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
-            }
+            ctx.strokeStyle = pal.courtyard;
+            ctx.lineWidth = 0.9;
+            ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
             ctx.restore();
           }
 
-          if (hi) {
-            const rad = c.angle && Math.abs(c.angle) > 0.1 ? (-c.angle * Math.PI) / 180 : 0;
-            const cosA = Math.abs(Math.cos(rad));
-            const sinA = Math.abs(Math.sin(rad));
-            const aabbHw = Math.max(3, (bw * cosA + bh * sinA) * 0.5 + 1);
-            const aabbHh = Math.max(3, (bw * sinA + bh * cosA) * 0.5 + 1);
-            hiTagItems.push({ c, hi, cx, cy, hw: aabbHw, hh: aabbHh });
-          } else if (!suppressRefText && bw >= 26 && bh >= 14 && c.ref) {
+          if (!suppressRefText && bw >= 26 && bh >= 14 && c.ref) {
             ctx.font = '11px Consolas, monospace';
             ctx.fillStyle = SUBSTRATE_STYLE.refText;
             ctx.textAlign = 'center';
@@ -1735,10 +1811,170 @@
             ctx.stroke();
           }
         }
+        ctx.restore();
+      },
+
+      _drawComponentHighlights(ctx, hiCompMap) {
+        this.componentHitboxes = [];
+        if (!hiCompMap || hiCompMap.size === 0) return;
+
+        const effLayer = this._effectiveLayer();
+        // Ensure layer buckets and _compByRef stay in sync with this.scene
+        this._getLayerBucket(effLayer);
+        const scale = this.cam.scale;
+        const frustum = this._getWorldFrustum(24);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+
+        const resolveComp = (ref) => {
+          let c = this._compByRef ? this._compByRef.get(ref) : null;
+          if (!c && this.scene && Array.isArray(this.scene.components)) {
+            c = this.scene.components.find((item) => item && item.ref === ref) || null;
+          }
+          return c;
+        };
+
+        if (isGndProfile) {
+          const light = Boolean(this._isLightTheme);
+          const focusStroke = light ? 'rgba(15, 82, 136, 0.80)' : 'rgba(116, 195, 255, 0.78)';
+          const focusFill = light ? 'rgba(15, 82, 136, 0.08)' : 'rgba(116, 195, 255, 0.09)';
+          const focusBadgeBg = light ? 'rgba(255, 255, 255, 0.90)' : SUBSTRATE_STYLE.badgeBgDark;
+
+          ctx.save();
+          for (const [ref, hi] of hiCompMap) {
+            const c = resolveComp(ref);
+            if (!c || !this._matchLayer(c.layer, effLayer)) continue;
+            if (!this._compInFrustum(c, frustum)) continue;
+
+            const rawBw = finiteOr(c.w, 0) * scale;
+            const rawBh = finiteOr(c.h, 0) * scale;
+            const [cx, cy] = this.worldToScreen(c.x, c.y);
+            const bw = Math.max(6, rawBw || 6);
+            const bh = Math.max(6, rawBh || 6);
+            const strokeCol = (hi && hi.color) || focusStroke;
+
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (c.angle && Math.abs(c.angle) > 0.1) {
+              ctx.rotate((-c.angle * Math.PI) / 180);
+            }
+            ctx.fillStyle = focusFill;
+            ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+            ctx.strokeStyle = strokeCol;
+            ctx.lineWidth = 1.35;
+            ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+            ctx.restore();
+
+            if (c.ref) {
+              const tag = (hi && hi.label) || c.ref;
+              ctx.font = 'bold 11px Consolas, monospace';
+              const tw = ctx.measureText(tag).width + 8;
+              const bx = cx - tw * 0.5;
+              const by = cy - bh * 0.5 - 16;
+              ctx.fillStyle = focusBadgeBg;
+              ctx.fillRect(bx, by, tw, 14);
+              ctx.strokeStyle = strokeCol;
+              ctx.lineWidth = 0.9;
+              ctx.strokeRect(bx, by, tw, 14);
+              ctx.fillStyle = strokeCol;
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tag, cx, by + 7.5);
+            }
+          }
+          ctx.restore();
+          return;
+        }
+
+        const hiTagItems = [];
+        ctx.save();
+        for (const [ref, hi] of hiCompMap) {
+          const c = resolveComp(ref);
+          if (!c || !this._compInFrustum(c, frustum)) continue;
+          const rawBw = finiteOr(c.w || (hi && hi.wMm), 0) * scale;
+          const rawBh = finiteOr(c.h || (hi && hi.hMm), 0) * scale;
+          if (!hideCopper && Array.isArray(c.graphics) && c.graphics.length > 0) {
+            for (let gIdx = 0; gIdx < c.graphics.length; gIdx += 1) {
+              const graphic = c.graphics[gIdx];
+              if (!graphic || !this._matchLayer(graphic.layer, effLayer)) continue;
+              ctx.beginPath();
+              for (const path of graphic.paths) this._tracePolygonRing(ctx, path, graphic.fill);
+              const color = hi.color || SUBSTRATE_STYLE.compHi;
+              if (graphic.fill) {
+                ctx.fillStyle = color;
+                ctx.fill('evenodd');
+              } else {
+                ctx.strokeStyle = color;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = Math.max(0.5, graphic.w * scale);
+                ctx.stroke();
+              }
+            }
+          }
+
+          const [cx, cy] = this.worldToScreen(c.x, c.y);
+          const bw = Math.max(4, rawBw);
+          const bh = Math.max(4, rawBh);
+
+          ctx.save();
+          ctx.translate(cx, cy);
+          if (c.angle && Math.abs(c.angle) > 0.1) {
+            ctx.rotate((-c.angle * Math.PI) / 180);
+          }
+          ctx.fillStyle = hi.fillColor || SUBSTRATE_STYLE.compHiFill;
+          ctx.fillRect(-bw * 0.5 - 2, -bh * 0.5 - 2, bw + 4, bh + 4);
+          if (this._isHeatmapOverlayActive()) {
+            ctx.strokeStyle = 'rgba(12, 18, 28, 0.62)';
+            ctx.lineWidth = hi.active ? 3.2 : 2.6;
+            ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
+          }
+          ctx.strokeStyle = hi.color || SUBSTRATE_STYLE.compHi;
+          ctx.lineWidth = hi.active ? 2.2 : 2.0;
+          ctx.strokeRect(-bw * 0.5 - 1, -bh * 0.5 - 1, bw + 2, bh + 2);
+          if (hi.heatsink) {
+            const hsW = Math.max(bw, 10);
+            const hsH = Math.max(bh, 10);
+            const finDensity = finiteOr(hi.heatsink.finDensity, 4);
+            const spanMm = Math.max(finiteOr(c.w || hi.wMm, 6), 6);
+            const finCount = Math.max(3, Math.min(11, Math.round(spanMm * finDensity / 10) + 1));
+            const inset = 2;
+            ctx.fillStyle = hi.active ? 'rgba(214, 228, 244, 0.30)' : 'rgba(196, 210, 226, 0.24)';
+            ctx.fillRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
+            ctx.strokeStyle = 'rgba(20, 26, 34, 0.72)';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            for (let f = 1; f < finCount; f += 1) {
+              const fx = -hsW * 0.5 + (hsW * f) / finCount;
+              ctx.moveTo(fx, -hsH * 0.5 + inset);
+              ctx.lineTo(fx, hsH * 0.5 - inset);
+            }
+            ctx.stroke();
+            ctx.strokeStyle = hi.active ? 'rgba(240, 248, 255, 0.96)' : 'rgba(220, 232, 246, 0.88)';
+            ctx.lineWidth = 1.1;
+            ctx.stroke();
+            ctx.strokeStyle = hi.active ? SUBSTRATE_STYLE.modFocus : 'rgba(210, 224, 240, 0.85)';
+            ctx.lineWidth = 1.25;
+            ctx.strokeRect(-hsW * 0.5, -hsH * 0.5, hsW, hsH);
+          }
+          ctx.restore();
+
+          const rad = c.angle && Math.abs(c.angle) > 0.1 ? (-c.angle * Math.PI) / 180 : 0;
+          const cosA = Math.abs(Math.cos(rad));
+          const sinA = Math.abs(Math.sin(rad));
+          const aabbHw = Math.max(3, (bw * cosA + bh * sinA) * 0.5 + 1);
+          const aabbHh = Math.max(3, (bw * sinA + bh * cosA) * 0.5 + 1);
+          hiTagItems.push({ c, hi, cx, cy, hw: aabbHw, hh: aabbHh });
+        }
         if (hiTagItems.length > 0) {
           this._placeAndDrawComponentTags(ctx, hiTagItems);
         }
         ctx.restore();
+      },
+
+      _drawComponents(ctx, hiCompMap) {
+        this._drawComponentsStatic(ctx, hiCompMap);
+        this._drawComponentHighlights(ctx, hiCompMap);
       },
 
       _drawCopperSegmentHighlights(ctx) {

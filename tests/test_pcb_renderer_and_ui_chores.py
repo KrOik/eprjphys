@@ -975,3 +975,296 @@ console.log(JSON.stringify({ ok: true, qOverview, qInter, qMed, qDetail }));
     )
     result = json.loads(proc.stdout.strip().splitlines()[-1])
     assert result["ok"] is True
+
+
+def test_pcb_canvas_engine_board_detail_cache_and_spatial_index() -> None:
+    """Verify _boardDetail O(1) pan reprojection and components/drillPads spatial grids."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available on PATH")
+    assert PCB_ENGINE_JS.exists(), f"Missing {PCB_ENGINE_JS}"
+
+    test_script = r"""
+const assert = require('node:assert/strict');
+const mod = require(process.argv[1]);
+const PcbCanvasEngine = typeof mod === 'function' ? mod : globalThis.PcbCanvasEngine;
+const RenderMod = globalThis.PcbCanvasRender;
+
+// Build a dense scene with >= 150 components, drillPads, and vias so all spatial grids build
+const pads = [];
+for (let i = 0; i < 160; i += 1) {
+  const x = 6 + (i % 16) * 9.0;
+  const y = 6 + Math.floor(i / 16) * 8.5;
+  const slotOutline = i === 0
+    ? [[x - 0.8, y - 0.4], [x + 0.8, y - 0.4], [x + 0.8, y + 0.4], [x - 0.8, y + 0.4]]
+    : undefined;
+  pads.push({
+    layer: 'Multi',
+    net: i % 2 === 0 ? 'GND' : '3V3',
+    ref: 'J' + i,
+    x,
+    y,
+    w: 1.6,
+    h: 1.6,
+    drill: i === 0 ? 0 : 0.8,
+    drill_outline: slotOutline,
+  });
+}
+const vias = [];
+for (let i = 0; i < 160; i += 1) {
+  vias.push({
+    net: '3V3',
+    x: 8 + (i % 16) * 8.8,
+    y: 8 + Math.floor(i / 16) * 8.2,
+    pad: 0.7,
+    drill: 0.3,
+    start_layer: 'TopLayer',
+    end_layer: 'BottomLayer',
+  });
+}
+const components = [];
+for (let i = 0; i < 160; i += 1) {
+  const x = 8 + (i % 16) * 9.0;
+  const y = 8 + Math.floor(i / 16) * 8.5;
+  const isSpecialGraphic = i === 159;
+  components.push({
+    ref: 'U' + i,
+    layer: 'TopLayer',
+    x,
+    y,
+    w: 4.0,
+    h: 2.0,
+    angle: i % 2 === 0 ? 45 : 0,
+    graphics: [{
+      layer: 'TopLayer',
+      fill: false,
+      w: 0.15,
+      paths: isSpecialGraphic
+        ? [[[x - 2, y - 1], [x + 2, y - 1], [x + 5.5, y + 4.5]]]
+        : [[[x - 2, y - 1], [x + 2, y - 1], [x + 2, y + 1], [x - 2, y + 1]]],
+    }],
+  });
+}
+const scene = {
+  bbox_mm: [0, 0, 160, 100],
+  layers: [{ name: 'TopLayer' }, { name: 'BottomLayer' }],
+  outline: { exterior: [[0, 0], [160, 0], [160, 100], [0, 100]], cutouts: [] },
+  pours: [{
+    layer: 'TopLayer', net: 'GND', ext: [[2, 2], [158, 2], [158, 98], [2, 98]], holes: [],
+  }],
+  traces: Array.from({ length: 140 }, (_, i) => ({
+    layer: 'TopLayer', net: '3V3', w: 0.2,
+    x1: 5 + (i % 20) * 7, y1: 10, x2: 7 + (i % 20) * 7, y2: 12,
+  })),
+  pads,
+  vias,
+  components,
+};
+
+const engine = new PcbCanvasEngine({ width: 800, height: 500 });
+engine.setScene(scene, { fit: false });
+engine.fitToBoard(800, 500, 20);
+
+// 1. Spatial index builds grids for components and drillPads alongside existing keys
+const bucket = engine._getLayerBucket('TopLayer');
+const spatial = RenderMod.ensureBucketSpatial(bucket, engine.getBoardBbox());
+for (const key of ['vias', 'pads', 'traces', 'activeComponents', 'components', 'drillPads']) {
+  assert(spatial[key] !== null && spatial[key] !== undefined, `Expected spatial grid for ${key}`);
+}
+
+// 2. querySpatialRange culls components and drillPads, covering c.graphics & drill_outline
+const cornerComps = RenderMod.querySpatialRange(spatial.components, 0, 0, 25, 25);
+assert(Array.isArray(cornerComps) && cornerComps.length > 0 && cornerComps.length < 30,
+  `Expected spatially culled corner components, got ${cornerComps && cornerComps.length}`);
+const specialComp = components[159];
+const graphicTipHit = RenderMod.querySpatialRange(
+  spatial.components,
+  specialComp.x + 5.0,
+  specialComp.y + 4.0,
+  specialComp.x + 6.0,
+  specialComp.y + 5.0,
+);
+assert(Array.isArray(graphicTipHit) && graphicTipHit.some((c) => c.ref === 'U159'),
+  'Expected spatial grid for components to include c.graphics path extents');
+
+const cornerDrills = RenderMod.querySpatialRange(spatial.drillPads, 0, 0, 20, 20);
+assert(Array.isArray(cornerDrills) && cornerDrills.length > 0 && cornerDrills.length < 25,
+  `Expected spatially culled corner drillPads, got ${cornerDrills && cornerDrills.length}`);
+assert(cornerDrills.some((p) => p.ref === 'J0'), 'Expected drill_outline pad J0 in spatial query');
+
+// 3. Verify _drawComponentsStatic and _drawPadDrills query spatial grids when zoomed in
+// Zoom deeply into corner so cellCount < 45%
+engine.focusPoint(15, 15, 20);
+const compCalls = { moveTo: 0, arc: 0, fill: 0 };
+const makeMockCtx = () => {
+  const drawImages = [];
+  const ctx = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter',
+    font: '', textAlign: 'left', textBaseline: 'alphabetic', globalAlpha: 1,
+    imageSmoothingEnabled: true,
+    save() {}, restore() {}, beginPath() {}, closePath() {},
+    moveTo() { compCalls.moveTo += 1; },
+    lineTo() {}, rect() {}, roundRect() {},
+    arc() { compCalls.arc += 1; },
+    translate() {}, rotate() {}, scale() {}, setTransform() {}, setLineDash() {},
+    drawImage(img, ...args) { drawImages.push({ img, args }); },
+    measureText(t) { return { width: String(t || '').length * 6 }; },
+    clearRect() {}, fillText() {}, strokeText() {}, fillRect() {}, strokeRect() {},
+    fill() { compCalls.fill += 1; },
+    stroke() {},
+  };
+  return { ctx, drawImages };
+};
+
+const zoomProbe = makeMockCtx();
+engine._drawPadDrills(zoomProbe.ctx);
+assert(compCalls.arc > 0 && compCalls.arc < 30,
+  `Expected spatially culled _drawPadDrills arcs < 30, got ${compCalls.arc}`);
+
+// 4. Verify _boardDetail offscreen caching & O(1) interactive reprojection with mock document
+const createdCanvases = [];
+globalThis.document = {
+  createElement(tag) {
+    assert.equal(tag, 'canvas');
+    const mock = makeMockCtx();
+    const c = {
+      width: 0,
+      height: 0,
+      getContext() { return mock.ctx; },
+      _drawImages: mock.drawImages,
+    };
+    createdCanvases.push(c);
+    return c;
+  },
+};
+
+try {
+  engine.fitToBoard(800, 500, 20);
+  engine.zoomAt(400, 250, 2.2);
+  engine.setHighlights({ components: [{ ref: 'U40', label: 'U40 75C', active: true }] });
+
+  const passCounts = { drills: 0, vias: 0, staticComps: 0, hiComps: 0 };
+  const origDrills = engine._drawPadDrills.bind(engine);
+  const origVias = engine._drawVias.bind(engine);
+  const origStatic = engine._drawComponentsStatic.bind(engine);
+  const origHi = engine._drawComponentHighlights.bind(engine);
+  engine._drawPadDrills = (...a) => { passCounts.drills += 1; return origDrills(...a); };
+  engine._drawVias = (...a) => { passCounts.vias += 1; return origVias(...a); };
+  engine._drawComponentsStatic = (...a) => {
+    passCounts.staticComps += 1;
+    return origStatic(...a);
+  };
+  engine._drawComponentHighlights = (...a) => {
+    passCounts.hiComps += 1;
+    return origHi(...a);
+  };
+
+  // Initial settled render builds _boardDetail once
+  const main = makeMockCtx();
+  engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  assert(engine._boardDetail !== null, 'Expected _boardDetail offscreen canvas to be allocated');
+  assert.equal(passCounts.drills, 1);
+  assert.equal(passCounts.vias, 1);
+  assert.equal(passCounts.staticComps, 1);
+  assert.equal(passCounts.hiComps, 1);
+  assert.equal(engine.componentHitboxes.length, 1);
+  const initialHitboxX = engine.componentHitboxes[0].cx;
+
+  // Enter interactive pan: 1st pan > tol builds gesture-padded _boardDetail
+  engine._interacting = true;
+  engine.panBy(10, 6);
+  engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  const countsAfterPrime = Object.assign({}, passCounts);
+
+  // Subsequent small pans inside padded bounds MUST reproject without re-running static passes
+  main.drawImages.length = 0;
+  for (let step = 0; step < 5; step += 1) {
+    engine.panBy(6, 4);
+    engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  }
+  assert.equal(
+    passCounts.drills, countsAfterPrime.drills,
+    '_drawPadDrills must not re-run during padded interactive pan',
+  );
+  assert.equal(
+    passCounts.vias, countsAfterPrime.vias,
+    '_drawVias must not re-run during padded interactive pan',
+  );
+  assert.equal(
+    passCounts.staticComps, countsAfterPrime.staticComps,
+    '_drawComponentsStatic must not re-run during padded interactive pan',
+  );
+  assert.equal(
+    passCounts.hiComps, countsAfterPrime.hiComps + 5,
+    '_drawComponentHighlights must run on every interactive frame',
+  );
+  const detailBlits = main.drawImages.filter((d) => d.img === engine._boardDetail);
+  assert.equal(
+    detailBlits.length, 5,
+    'Expected _boardDetail to be reprojected via drawImage on all 5 interactive frames',
+  );
+
+  // Verify componentHitboxes stayed accurate across the 10 + 5*6 = +40px X pan
+  assert.equal(engine.componentHitboxes.length, 1);
+  const dxHitbox = engine.componentHitboxes[0].cx - initialHitboxX;
+  assert(
+    Math.abs(dxHitbox - 40) < 1e-6,
+    `Expected componentHitboxes cx to shift by +40px, got ${dxHitbox}`,
+  );
+
+  engine._interacting = false;
+
+  // 5. Verify cache invalidation on setActiveLayer, setViewOptions, setLayerColors, and setScene
+  assert(engine._boardDetailKey !== null && engine._boardDetailMeta !== null);
+  engine.setActiveLayer('BottomLayer');
+  assert.equal(engine._boardDetailKey, null);
+  assert.equal(engine._boardDetailMeta, null);
+
+  engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  assert(engine._boardDetailKey !== null && engine._boardDetailMeta !== null);
+  engine.setViewOptions({ hideCopper: true });
+  assert.equal(engine._boardDetailKey, null);
+  assert.equal(engine._boardDetailMeta, null);
+
+  // hideCopper skips static passes but still draws highlighted components & hitboxes
+  const beforeHide = Object.assign({}, passCounts);
+  engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  assert.equal(passCounts.drills, beforeHide.drills);
+  assert.equal(passCounts.vias, beforeHide.vias);
+  assert.equal(passCounts.staticComps, beforeHide.staticComps);
+  assert.equal(passCounts.hiComps, beforeHide.hiComps + 1);
+  assert.equal(engine.componentHitboxes.length, 1);
+
+  engine.setViewOptions(null);
+  engine.render({ ctx: main.ctx, width: 800, height: 500 });
+  assert(engine._boardDetailKey !== null && engine._boardDetailMeta !== null);
+  engine.setScene(scene, { fit: false });
+  assert.equal(engine._boardDetailKey, null);
+  assert.equal(engine._boardDetailMeta, null);
+} finally {
+  delete globalThis.document;
+}
+
+const spatialKeys = Object.keys(spatial).filter((k) => spatial[k] != null);
+console.log(JSON.stringify({ ok: true, spatialKeys }));
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", test_script, str(PCB_ENGINE_JS)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"Board detail cache & spatial index test failed:\n{proc.stderr}\n{proc.stdout}"
+    )
+    result = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert result["ok"] is True
+    assert set(result["spatialKeys"]) >= {
+        "vias",
+        "pads",
+        "traces",
+        "activeComponents",
+        "components",
+        "drillPads",
+    }
+
