@@ -97,7 +97,7 @@
   padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-body);
   border-bottom: 1px solid var(--border-seam);
-  background: var(--info-bg);
+  background: var(--accent-subtle);
   color: var(--text-primary);
 }
 
@@ -591,7 +591,7 @@ dialog.flt-modal::backdrop {
 .flt-svg-host {
   width: 100%;
   height: 230px;
-  background: var(--bg-canvas);
+  background: var(--bg-recessed);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   overflow: hidden;
@@ -639,7 +639,7 @@ dialog.flt-modal::backdrop {
 /* Live Schematic Diagram Card */
 .flt-sch-host {
   width: 100%;
-  background: var(--bg-canvas);
+  background: var(--bg-recessed);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   padding: var(--sp-1);

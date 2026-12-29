@@ -123,7 +123,7 @@
   grid-template-columns: minmax(0,1fr) auto var(--topo-inspector-w, var(--inspector-w));
   border-top: 1px solid var(--border-seam);
 }
-.topo-viewport { position: relative; flex: 1; min-height: 0; background: var(--bg-canvas); }
+.topo-viewport { position: relative; flex: 1; min-height: 0; background: var(--bg-recessed); }
 #topoGraphCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 #topoGraphCanvas[data-tool="Pan"] { cursor: grab; }
 #topoGraphCanvas[data-tool="Box"] { cursor: crosshair; }
