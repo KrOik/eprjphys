@@ -1,0 +1,226 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect changed subsystems
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      extension: ${{ steps.filter.outputs.extension }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Checkout PR merge commit
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Evaluate path filters
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            {
+              echo "python=true"
+              echo "extension=true"
+              echo "docs=true"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null; then
+            {
+              echo "python=true"
+              echo "extension=true"
+              echo "docs=true"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python="false"
+          extension="false"
+          docs="false"
+
+          while IFS= read -r path; do
+            [ -n "${path}" ] || continue
+            case "${path}" in
+              src/*|tests/*|scripts/*|pyproject.toml|uv.lock)
+                python="true"
+                ;;
+              jlc-extension/*)
+                extension="true"
+                ;;
+              docs/guide/*)
+                docs="true"
+                ;;
+              .github/workflows/ci.yml)
+                python="true"
+                extension="true"
+                docs="true"
+                ;;
+            esac
+          done < <(git -c core.quotepath=false diff --name-only HEAD^1 HEAD)
+
+          echo "python=${python}"
+          echo "extension=${extension}"
+          echo "docs=${docs}"
+
+          {
+            echo "python=${python}"
+            echo "extension=${extension}"
+            echo "docs=${docs}"
+          } >> "${GITHUB_OUTPUT}"
+
+  static-guards:
+    name: Static guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install Python runtime dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Check runtime architecture dependencies
+        run: uv run python scripts/check_runtime_dependencies.py
+
+      - name: Check repository layout and naming
+        run: uv run python scripts/check_layout.py
+
+      - name: Verify published tool contract and MCP catalog size
+        run: uv run python scripts/check_tool_contract.py
+
+      - name: Check release metadata and version sync
+        run: uv run python scripts/check_versions.py
+
+      - name: Check EDS UI specification
+        run: uv run python scripts/check_ui_spec.py
+
+      # Note: Once the pre-existing baseline failures at HEAD 39719ac are resolved,
+      # wire the following gated checks here:
+      # - uv run python scripts/check_repo_hygiene.py --tracked
+      # - uv run ruff check src tests scripts
+      # - uv run ruff format --check src tests scripts
+
+  python-tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ github.event_name == 'push' || needs.changes.outputs.python == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install Python dependencies (dev + fem)
+        run: uv sync --locked --extra dev --extra fem
+
+      - name: Run pytest
+        run: uv run pytest
+
+  extension-check:
+    name: Extension check
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ github.event_name == 'push' || needs.changes.outputs.extension == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "jlc-extension/package-lock.json"
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install extension dependencies
+        run: npm ci --prefix jlc-extension
+
+      - name: Run extension checks
+        run: npm run check --prefix jlc-extension
+
+  docs-build:
+    name: Docs build
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ github.event_name == 'push' || needs.changes.outputs.docs == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "docs/guide/package-lock.json"
+
+      - name: Install docs dependencies
+        run: npm ci --prefix docs/guide
+
+      - name: Build VitePress documentation
+        run: npm run docs:build --prefix docs/guide
+
+  ci-required:
+    name: ci-required
+    runs-on: ubuntu-latest
+    needs:
+      - changes
+      - static-guards
+      - python-tests
+      - extension-check
+      - docs-build
+    if: always()
+    steps:
+      - name: Verify all required CI jobs passed or were path-filtered
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          STATIC_GUARDS_RESULT: ${{ needs.static-guards.result }}
+          PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
+          EXTENSION_CHECK_RESULT: ${{ needs.extension-check.result }}
+          DOCS_BUILD_RESULT: ${{ needs.docs-build.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for entry in \
+            "changes:${CHANGES_RESULT}" \
+            "static-guards:${STATIC_GUARDS_RESULT}" \
+            "python-tests:${PYTHON_TESTS_RESULT}" \
+            "extension-check:${EXTENSION_CHECK_RESULT}" \
+            "docs-build:${DOCS_BUILD_RESULT}"; do
+            job="${entry%%:*}"
+            result="${entry#*:}"
+            echo "${job}: ${result}"
+            case "${result}" in
+              success|skipped) ;;
+              *) failed=1 ;;
+            esac
+          done
+          exit "${failed}"
