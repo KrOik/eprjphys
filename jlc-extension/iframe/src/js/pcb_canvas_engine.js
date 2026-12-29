@@ -40,9 +40,13 @@
     const EDA_DEFAULT_RGB = _pal.EDA_DEFAULT_RGB;
     const SUBSTRATE_STYLE = _pal.SUBSTRATE_STYLE;
     const PHYSICS_HEAT_STOPS = _pal.PHYSICS_HEAT_STOPS;
+    const SCALAR_PALETTES = _pal.SCALAR_PALETTES;
     const parseAnyRgb = _pal.parseAnyRgb;
     const buildDynamicLayerPalette = _pal.buildDynamicLayerPalette;
     const samplePhysicsHeatRamp = _pal.samplePhysicsHeatRamp;
+    const getScalarPalette = _pal.getScalarPalette;
+    const listScalarPalettes = _pal.listScalarPalettes;
+    const paletteCssGradient = _pal.paletteCssGradient;
     const resolveCanvasBackdrop = _pal.resolveCanvasBackdrop;
     const resolveCanvasGrid = _pal.resolveCanvasGrid;
     const classifyLayerKind = _pal.classifyLayerKind;
@@ -57,6 +61,12 @@
     const fieldTexture = _fld.fieldTexture;
     const isoSegments = _fld.isoSegments;
     const drawContours = _fld.drawContours;
+
+    function releaseCanvas(canvas) {
+      if (!canvas) return;
+      canvas.width = 0;
+      canvas.height = 0;
+    }
 
     class Engine extends _rnd.RenderBase {
       constructor(opts) {
@@ -97,6 +107,9 @@
           vias: true,
         };
         this.activeTarget = null;
+        this.interactionMode = 'select';
+        /** @type {{ a: any, b: any, cursor: any }} */
+        this.probe = { a: null, b: null, cursor: null };
         this.patchHitboxes = [];
         this.componentHitboxes = [];
         this._recentDragUntil = 0;
@@ -115,19 +128,36 @@
         this._showRulers = o.rulers !== false;
         this._fullDetailWhenSettled = Boolean(o.fullDetailWhenSettled);
         this._bboxCache = null;
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        this._boardBaseCache = new Map();
         /** @type {HTMLCanvasElement | null} */
-        this._boardBase = null;
+        this._boardDetail = null;
         /** @type {HTMLCanvasElement | null} */
         this._fieldSurface = null;
         /** @type {HTMLCanvasElement | null} */
         this._traceLayerCanvas = null;
+        /** @type {HTMLCanvasElement | null} */
+        this._motion = null;
         /** @type {ReturnType<typeof fieldTexture> | null} */
         this._texture = null;
+        this._texture = null;
+        this._boardBase = null;
+        this._boardBaseKey = null;
         this._boardBaseMeta = null;
+        this._boardDetailMeta = null;
+        this._boardDetailKey = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
         this._overlayTexVersion = 0;
+        this._fieldWorker = null;
+        this._overlayPendingKey = null;
+        this._overlayLatestRequestId = 0;
+        this._overlayPendingJob = null;
+        this._overlayRepaintRaf = 0;
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
+        this._syncOverlayOnly = false;
         this._wideMask = null;
         /** @type {HTMLCanvasElement | null} */
         this._hmMaskCanvas = null;
@@ -144,9 +174,14 @@
         this._maskLodTier = '';
         this._maskSample = null;
         this._maskSampleCache = new Map();
+        /** @type {HTMLCanvasElement | null} */
         this._maskReadbackCanvas = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
+        this._tagWidthCache = null;
+        this._tagWidthCacheFont = '';
+        /** @type {Set<() => void>} */
+        this._interactionUnbinds = new Set();
         this._activeLod = {
           tier: 'overview',
           zoomRatio: 1,
@@ -182,9 +217,27 @@
           this.edaLayerColors = { byName: {}, byId: {} };
         }
         this._layerPaletteCache.clear();
+        this._clearBoardBaseCache();
+        return this;
+      }
+
+      _boardBaseCacheLimit() {
+        return Math.min(8, Math.max(4, this._copperLayerOrder.length));
+      }
+
+      _clearBoardBaseCache() {
+        if (this._boardBaseCache) {
+          for (const entry of this._boardBaseCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
+          }
+          this._boardBaseCache.clear();
+        }
+        this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
-        return this;
       }
 
       getLayerSwatchColor(layerName) {
@@ -241,7 +294,7 @@
         return pal;
       }
 
-      setScene(scene, opts) {
+      _resetMaskCacheFields() {
         this._maskKey = null;
         this._maskWidth = NaN;
         this._maskHeight = NaN;
@@ -253,19 +306,115 @@
         this._maskNet = '';
         this._maskClearanceVal = NaN;
         this._maskLodTier = '';
+      }
+
+      _releaseOverlayBuffers() {
+        releaseCanvas(this._texture);
+        this._texture = null;
+        if (this.overlay) {
+          releaseCanvas(this.overlay.offscreen);
+          this.overlay.offscreen = null;
+        }
+        releaseCanvas(this._fieldSurface);
+        this._fieldSurface = null;
+        releaseCanvas(this._hmMaskCanvas);
+        this._hmMaskCanvas = null;
+        if (this._wideMask) {
+          releaseCanvas(this._wideMask.canvas);
+          this._wideMask = null;
+        }
+        releaseCanvas(this._maskReadbackCanvas);
+        this._maskReadbackCanvas = null;
+        if (this._motion) {
+          if (this._motion.isConnected && typeof this._motion.remove === 'function') {
+            this._motion.remove();
+          }
+          releaseCanvas(this._motion);
+          this._motion = null;
+        }
+        if (this._maskSampleCache) this._maskSampleCache.clear();
+        this._resetMaskCacheFields();
         this._maskSample = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
-        if (this._maskSampleCache) this._maskSampleCache.clear();
-        this.overlay.offscreen = null;
+        this._fieldSurfaceKey = null;
+        this._fieldSurfaceMeta = null;
         this._overlayTexCap = 0;
-        this.scene = scene && typeof scene === 'object' ? scene : null;
+      }
+
+      releaseBuffers() {
+        this._releaseOverlayBuffers();
+        this._clearBoardBaseCache();
+        releaseCanvas(this._boardDetail);
+        this._boardDetail = null;
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
+        releaseCanvas(this._traceLayerCanvas);
+        this._traceLayerCanvas = null;
+        return this;
+      }
+
+      destroy() {
+        this._disposeFieldWorker();
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
+        this.releaseBuffers();
+        if (this._interactionUnbinds && this._interactionUnbinds.size > 0) {
+          for (const unbind of Array.from(this._interactionUnbinds)) {
+            unbind();
+          }
+          this._interactionUnbinds.clear();
+        }
+        this.scene = null;
+        this._copperLayerOrder = [];
+        if (this._layerPaletteCache) this._layerPaletteCache.clear();
+        this._layerBuckets = null;
+        this._layerBucketOrder = [];
+        this._bucketStamp = null;
+        if (this._compByRef) this._compByRef.clear();
+        this.patchHitboxes = [];
+        this.componentHitboxes = [];
+        this._bboxCache = null;
+        this._visualBboxScene = null;
+        this._visualBbox = null;
+        if (this.overlay) {
+          this.overlay.hm = null;
+          this.overlay.net = '';
+          this.overlay.maskMode = 'copper';
+          this.overlay.fieldArr = null;
+          this.overlay.colorRamp = null;
+          this.overlay.cacheKey = '';
+          this.overlay.offscreen = null;
+        }
+        return this;
+      }
+
+      setScene(scene, opts) {
+        const nextScene = scene && typeof scene === 'object' ? scene : null;
+        if (!nextScene || nextScene !== this.scene) {
+          this.releaseBuffers();
+        } else {
+          this._resetMaskCacheFields();
+          this._maskSample = null;
+          this._maskPixels = null;
+          this._maskPixelsKey = null;
+          if (this._maskSampleCache) this._maskSampleCache.clear();
+          this.overlay.offscreen = null;
+          this._overlayTexCap = 0;
+          this._boardBaseKey = null;
+          this._boardBaseMeta = null;
+          this._fieldSurfaceMeta = null;
+          this._fieldSurfaceKey = null;
+          this._wideMask = null;
+        }
+        this.scene = nextScene;
         this._copperLayerOrder = (this.scene && Array.isArray(this.scene.layers))
           ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
         this._layerPaletteCache.clear();
-        this._boardBaseKey = null;
-        this._boardBaseMeta = null;
+        this._clearBoardBaseCache();
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -304,7 +453,9 @@
         const next = normalizeViewOptions(opts);
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
           this.viewOptions = next;
-          this._boardBaseKey = null;
+          this._clearBoardBaseCache();
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
         }
         return this;
       }
@@ -406,8 +557,21 @@
           vias: [],
           components: [],
           activeComponents: [],
+          poursByNet: new Map(),
+          tracesByNet: new Map(),
+          padsByNet: new Map(),
+          padsByRef: new Map(),
           _spatial: null,
         }));
+        const pushBucketMap = (map, mapKey, item) => {
+          if (!mapKey) return;
+          let arr = map.get(mapKey);
+          if (!arr) {
+            arr = [];
+            map.set(mapKey, arr);
+          }
+          arr.push(item);
+        };
         const byKey = new Map();
         for (let i = 0; i < buckets.length; i += 1) {
           if (!byKey.has(buckets[i].key)) byKey.set(buckets[i].key, buckets[i]);
@@ -431,7 +595,11 @@
           const p = pours[i];
           if (!p) continue;
           const idxs = resolveIndicesForLayer(p.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].pours.push(p);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.pours.push(p);
+            pushBucketMap(b.poursByNet, p.net, p);
+          }
         }
 
         const traces = Array.isArray(sc.traces) ? sc.traces : [];
@@ -439,7 +607,11 @@
           const tr = traces[i];
           if (!tr) continue;
           const idxs = resolveIndicesForLayer(tr.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].traces.push(tr);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.traces.push(tr);
+            pushBucketMap(b.tracesByNet, tr.net, tr);
+          }
         }
 
         const pads = Array.isArray(sc.pads) ? sc.pads : [];
@@ -451,6 +623,8 @@
           for (let k = 0; k < idxs.length; k += 1) {
             const b = buckets[idxs[k]];
             b.pads.push(pad);
+            pushBucketMap(b.padsByNet, pad.net, pad);
+            pushBucketMap(b.padsByRef, pad.ref, pad);
             if (hasDrill) b.drillPads.push(pad);
           }
         }
@@ -551,6 +725,10 @@
             vias: [],
             components: [],
             activeComponents: [],
+            poursByNet: new Map(),
+            tracesByNet: new Map(),
+            padsByNet: new Map(),
+            padsByRef: new Map(),
             _spatial: null,
           };
         }
@@ -572,7 +750,8 @@
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
         if (prevEff !== nextEff) {
-          this._boardBaseKey = null;
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
         }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
@@ -600,6 +779,8 @@
 
       setHeatmapOverlay(overlayOpts) {
         if (!overlayOpts || !overlayOpts.hm) {
+          this._disposeFieldWorker();
+          this._releaseOverlayBuffers();
           this.overlay.hm = null;
           this.overlay.net = '';
           this.overlay.maskMode = 'copper';
@@ -626,6 +807,10 @@
         ].join('|');
         if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr
             || overlayOpts.colorRamp !== this.overlay.colorRamp) {
+          if (this._fieldWorker) this._fieldWorker.cancel();
+          this._overlayPendingKey = null;
+          this._overlayPendingJob = null;
+          this._overlayLatestRequestId += 1;
           this.overlay.offscreen = null;
           this.overlay.cacheKey = key;
         }
@@ -660,6 +845,13 @@
 
       setOverlayOpacity(opacity) {
         this.overlay.opacity = Math.max(0.05, Math.min(1.0, finiteOr(opacity, 0.58)));
+        return this;
+      }
+
+      dispose() {
+        this._disposeFieldWorker();
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
         return this;
       }
 
@@ -1263,9 +1455,15 @@
         const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
         const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
-        mask.width = Math.max(1, Math.floor(width * dpr));
-        mask.height = Math.max(1, Math.floor(height * dpr));
+        const mw = Math.max(1, Math.floor(width * dpr));
+        const mh = Math.max(1, Math.floor(height * dpr));
+        if (mask.width !== mw) mask.width = mw;
+        if (mask.height !== mh) mask.height = mh;
         const ctx = mask.getContext('2d');
+        if (!ctx) return null;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, mw, mh);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (this._interacting) {
           const wide = this._gestureMask();
@@ -1316,9 +1514,14 @@
         const pad = this._gesturePadding();
         return this._withPaddedView(pad, () => {
           const { width, height } = this.viewport;
-          canvas.width = Math.max(1, Math.floor(width * dpr));
-          canvas.height = Math.max(1, Math.floor(height * dpr));
+          const cw = Math.max(1, Math.floor(width * dpr));
+          const ch = Math.max(1, Math.floor(height * dpr));
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
           const ctx = canvas.getContext('2d');
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, cw, ch);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           this._paintCopperMask(ctx);
           this._wideMask = { canvas, meta: this._viewMeta(staticKey) };
@@ -1329,6 +1532,9 @@
       copperMaskSample() {
         const mask = this.getCopperMask();
         if (!mask) return null;
+        if (this._maskSample && this._maskKey !== null && this._maskSample.key === this._maskKey) {
+          return this._maskSample;
+        }
         const cacheKey = this._maskKey || (mask.width + 'x' + mask.height);
         if (this._maskSample && this._maskSample.key === cacheKey) {
           return this._maskSample;
@@ -1449,7 +1655,14 @@
 
       paintMotion(paint, canvas) {
         if (!paint) {
-          if (this._motion && this._motion.previousElementSibling === canvas) this._motion.remove();
+          if (this._motion) {
+            if ((!canvas || this._motion.previousElementSibling === canvas || this._motion.isConnected)
+                && typeof this._motion.remove === 'function') {
+              this._motion.remove();
+            }
+            releaseCanvas(this._motion);
+            this._motion = null;
+          }
           return;
         }
         if (canvas) {
@@ -1471,6 +1684,8 @@
 
       render(canvasOrTarget, opts) {
         const o = opts || {};
+        this._lastRenderTarget = canvasOrTarget || null;
+        this._lastRenderOpts = opts || null;
         if (this._motion && (!this.overlay.hm || this._motion.previousElementSibling !== canvasOrTarget)) {
           this._motion.remove();
         }
@@ -1553,20 +1768,19 @@
         if (this.highlightEnabled.components) {
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
-        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
-        this._drawBoardBase(ctx, theme, copper, new Set(components.keys()));
+        const compRefSet = new Set(components.keys());
+        this._drawBoardBase(ctx, theme, copper, compRefSet);
+        this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
         this._drawHeatmapOverlay(ctx);
-        if (!hideCopper) {
-          this._drawPadDrills(ctx);
-          this._drawVias(ctx, copper, copper.size > 0);
-        }
-        if (!hideCopper || components.size > 0) {
-          this._drawComponents(ctx, components);
-        }
+        this._drawBoardDetail(ctx, copper, components);
+        this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
         this._drawActiveTarget(ctx, theme);
+        if (typeof this._drawProbeOverlay === 'function') {
+          this._drawProbeOverlay(ctx, theme);
+        }
         if (this._showRulers) this._drawRulers(ctx, cw, ch, ruler);
         if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.stampCanvasTile === 'function') {
           EpWatermark.stampCanvasTile(ctx, cw, ch);
@@ -1578,6 +1792,225 @@
           hasScene: true,
           cam: Object.assign({}, this.cam),
           patchHitboxes: this.patchHitboxes.length,
+        };
+      }
+
+      setInteractionMode(mode) {
+        const next = mode === 'probe' ? 'probe' : 'select';
+        const changed = this.interactionMode !== next;
+        this.interactionMode = next;
+        if (next !== 'probe' && this.probe && this.probe.cursor) {
+          this.probe.cursor = null;
+        }
+        return changed;
+      }
+
+      getInteractionMode() {
+        return this.interactionMode === 'probe' ? 'probe' : 'select';
+      }
+
+      isProbeMode() {
+        return this.interactionMode === 'probe';
+      }
+
+      toggleProbeMode() {
+        const next = this.isProbeMode() ? 'select' : 'probe';
+        this.setInteractionMode(next);
+        return this.isProbeMode();
+      }
+
+      _normalizeProbePoint(xMm, yMm, meta) {
+        const x = Number(xMm);
+        const y = Number(yMm);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const m = meta && typeof meta === 'object' ? meta : {};
+        return {
+          xMm: x,
+          yMm: y,
+          snapKind: m.snapKind === 'via' || m.snapKind === 'pad' ? m.snapKind : null,
+          snapLabel: typeof m.snapLabel === 'string' && m.snapLabel ? m.snapLabel : '',
+        };
+      }
+
+      resolveProbePoint(px, py) {
+        const [rawX, rawY] = this.screenToWorld(px, py);
+        const hit = this.hitTestFeature(px, py);
+        if (hit && (hit.kind === 'via' || hit.kind === 'pad') && Number.isFinite(hit.xMm) && Number.isFinite(hit.yMm)) {
+          let snapLabel = '';
+          if (hit.kind === 'pad' && hit.item) {
+            const ref = hit.item.ref ? String(hit.item.ref) : '';
+            const pin = hit.item.pin != null && hit.item.pin !== '' ? ('.' + String(hit.item.pin)) : '';
+            snapLabel = ref ? (ref + pin) : 'Pad';
+          } else if (hit.kind === 'via') {
+            snapLabel = (hit.item && hit.item.net) ? ('Via ' + String(hit.item.net)) : 'Via';
+          }
+          return {
+            xMm: Number(hit.xMm),
+            yMm: Number(hit.yMm),
+            snapKind: hit.kind,
+            snapLabel,
+            snapped: true,
+          };
+        }
+        return {
+          xMm: rawX,
+          yMm: rawY,
+          snapKind: null,
+          snapLabel: '',
+          snapped: false,
+        };
+      }
+
+      setProbePoint(xMm, yMm, meta) {
+        const pt = this._normalizeProbePoint(xMm, yMm, meta);
+        if (!pt) return null;
+        if (!this.probe) this.probe = { a: null, b: null, cursor: null };
+        if (!this.probe.a || this.probe.b) {
+          this.probe.a = pt;
+          this.probe.b = null;
+          this.probe.cursor = null;
+          return 'a';
+        }
+        this.probe.b = pt;
+        this.probe.cursor = null;
+        return 'b';
+      }
+
+      setProbeCursor(xMm, yMm, meta) {
+        if (!this.probe) this.probe = { a: null, b: null, cursor: null };
+        if (xMm == null || yMm == null) {
+          const had = Boolean(this.probe.cursor);
+          this.probe.cursor = null;
+          return had;
+        }
+        const pt = this._normalizeProbePoint(xMm, yMm, meta);
+        this.probe.cursor = pt;
+        return Boolean(pt);
+      }
+
+      clearProbe() {
+        const had = Boolean(this.probe && (this.probe.a || this.probe.b || this.probe.cursor));
+        this.probe = { a: null, b: null, cursor: null };
+        return had;
+      }
+
+      hasProbe() {
+        return Boolean(this.probe && this.probe.a);
+      }
+
+      getProbeState() {
+        const p = this.probe || { a: null, b: null, cursor: null };
+        return {
+          mode: this.getInteractionMode(),
+          a: p.a ? Object.assign({}, p.a) : null,
+          b: p.b ? Object.assign({}, p.b) : null,
+          cursor: p.cursor ? Object.assign({}, p.cursor) : null,
+        };
+      }
+
+      sampleOverlayAtWorld(xMm, yMm, opts) {
+        const ov = this.overlay;
+        const unit = (ov && ov.unit) || '';
+        const hm = ov && ov.hm;
+        const fieldArr = ov && ov.fieldArr;
+        if (!hm || !fieldArr || !(hm.dx_mm > 0) || !(hm.nx > 0) || !(hm.ny > 0)) {
+          return { value: null, unit, onCopper: false };
+        }
+        const [ox, oy] = Array.isArray(hm.origin_mm) ? hm.origin_mm : [0, 0];
+        const dy = hm.dy_mm || hm.dx_mm;
+        const gx = (xMm - ox) / hm.dx_mm;
+        const gy = (yMm - oy) / dy;
+        const inGrid = gx >= 0 && gy >= 0 && gx < hm.nx && gy < hm.ny;
+        if (!inGrid) {
+          return { value: null, unit, onCopper: false };
+        }
+        let validRegion = false;
+        if (ov.maskMode === 'outline') {
+          validRegion = this.isPointOnBoard(xMm, yMm);
+        } else {
+          const [px, py] = this.worldToScreen(xMm, yMm);
+          const mask = this.getCopperMask();
+          const inViewport = px >= 0 && py >= 0 && px < this.viewport.width && py < this.viewport.height;
+          const idx = Math.floor(gy) * hm.nx + Math.floor(gx);
+          const cellFinite = Number.isFinite(fieldArr[idx]);
+          if (mask && inViewport) {
+            validRegion = this.isCopperAt(px, py);
+            if (!validRegion && cellFinite && opts && (opts.snapKind === 'via' || opts.snapKind === 'pad')) {
+              const hit = this.hitTestFeature(px, py);
+              if (hit && (hit.kind === 'via' || hit.kind === 'pad')) {
+                validRegion = true;
+              }
+            }
+          } else {
+            validRegion = cellFinite;
+          }
+        }
+        if (!validRegion) {
+          return { value: null, unit, onCopper: false };
+        }
+        const v = sampleScalar(fieldArr, hm.nx, hm.ny, gx - 0.5, gy - 0.5);
+        return {
+          value: Number.isFinite(v) ? v : null,
+          unit,
+          onCopper: true,
+        };
+      }
+
+      getProbeMeasurement(opts) {
+        const p = this.probe;
+        if (!p || !p.a) return null;
+        const o = opts || {};
+        const milPerMm = 1000 / 25.4;
+        const sampler = typeof o.sampleFn === 'function'
+          ? o.sampleFn
+          : (x, y, pt) => this.sampleOverlayAtWorld(x, y, pt);
+        const unitOverride = typeof o.unit === 'string' ? o.unit : null;
+        const samplePoint = (pt) => {
+          if (!pt) return null;
+          const sampled = sampler(pt.xMm, pt.yMm, pt);
+          const rawVal = sampled && typeof sampled === 'object' ? sampled.value : sampled;
+          const val = (rawVal !== null && rawVal !== undefined && Number.isFinite(Number(rawVal)))
+            ? Number(rawVal)
+            : null;
+          const unit = unitOverride != null
+            ? unitOverride
+            : ((sampled && typeof sampled === 'object' && sampled.unit) || (this.overlay && this.overlay.unit) || '');
+          return {
+            xMm: pt.xMm,
+            yMm: pt.yMm,
+            xMil: pt.xMm * milPerMm,
+            yMil: pt.yMm * milPerMm,
+            snapKind: pt.snapKind || null,
+            snapLabel: pt.snapLabel || '',
+            value: val,
+            unit,
+            onCopper: sampled && typeof sampled === 'object' ? Boolean(sampled.onCopper) : val !== null,
+          };
+        };
+        const a = samplePoint(p.a);
+        const rawB = p.b || (this.isProbeMode() ? p.cursor : null);
+        const isLive = Boolean(!p.b && rawB);
+        const b = rawB ? samplePoint(rawB) : null;
+        const unit = (b && b.unit) || (a && a.unit) || (this.overlay && this.overlay.unit) || '';
+        const dxMm = b ? (b.xMm - a.xMm) : null;
+        const dyMm = b ? (b.yMm - a.yMm) : null;
+        const dMm = b ? Math.hypot(dxMm, dyMm) : null;
+        const delta = (a && b && a.value !== null && b.value !== null) ? (b.value - a.value) : null;
+        return {
+          a,
+          b,
+          isLive,
+          delta,
+          unit,
+          dxMm,
+          dyMm,
+          dMm,
+          dxMil: dxMm !== null ? dxMm * milPerMm : null,
+          dyMil: dyMm !== null ? dyMm * milPerMm : null,
+          dMil: dMm !== null ? dMm * milPerMm : null,
+          mode: (this.overlay && this.overlay.mode) || '',
+          maskMode: (this.overlay && this.overlay.maskMode) || 'copper',
+          layer: this.activeLayer || '',
         };
       }
 
@@ -1647,6 +2080,7 @@
           sideForwardClick: 'view_forward',
           fitKey: 'k',
           clearKey: 'Escape',
+          probeKey: 'm',
         };
         const readControls = () => (
           typeof getCanvasControls === 'function'
@@ -1875,6 +2309,10 @@
           if (ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
             ev.preventDefault();
             dispatchAction('fit_view', null);
+          } else if (ctrl.probeKey && key === String(ctrl.probeKey).toLowerCase()) {
+            ev.preventDefault();
+            this.toggleProbeMode();
+            dispatchAction('toggle_probe', null);
           } else if (ctrl.clearKey && key === String(ctrl.clearKey).toLowerCase()) {
             dispatchAction('clear_selection', null);
           }
@@ -1889,7 +2327,11 @@
         window.addEventListener('keydown', onKeyDown);
         canvas.addEventListener('dblclick', onDblClick);
 
-        return () => {
+        let unbound = false;
+        const unbind = () => {
+          if (unbound) return;
+          unbound = true;
+          if (this._interactionUnbinds) this._interactionUnbinds.delete(unbind);
           clearSettleTimer();
           cancelCamRaf();
           this._interacting = false;
@@ -1902,6 +2344,8 @@
           window.removeEventListener('keydown', onKeyDown);
           canvas.removeEventListener('dblclick', onDblClick);
         };
+        if (this._interactionUnbinds) this._interactionUnbinds.add(unbind);
+        return unbind;
       }
     }
 
@@ -1909,64 +2353,72 @@
     // active-layer rules, reference labels and net highlighting.
     Engine.snapshot = function snapshot({ scene, layer, refs = [], nets = [], bbox }) {
       const engine = Engine.create();
-      engine.setScene(scene);
-      const focus = scene.components.filter(c => refs.includes(c.ref));
-      const layers = scene.layers.map(l => l.name);
-      const requested = layer || focus[0]?.layer || engine.activeLayer;
-      const active = layers.find(l => l === requested)
-        || layers.find(l => layerMatches(l, requested, null)) || (!layers.length && requested);
-      if (!active) throw new Error('Unknown layer. Available: ' + layers.join(', '));
-      engine.setActiveLayer(active);
-      if (focus.some(c => !engine._matchLayer(c.layer, active))) {
-        throw new Error('Select components on one layer per image.');
+      engine._syncOverlayOnly = true;
+      /** @type {HTMLCanvasElement | null} */
+      let canvas = null;
+      try {
+        engine.setScene(scene);
+        const focus = scene.components.filter(c => refs.includes(c.ref));
+        const layers = scene.layers.map(l => l.name);
+        const requested = layer || focus[0]?.layer || engine.activeLayer;
+        const active = layers.find(l => l === requested)
+          || layers.find(l => layerMatches(l, requested, null)) || (!layers.length && requested);
+        if (!active) throw new Error('Unknown layer. Available: ' + layers.join(', '));
+        engine.setActiveLayer(active);
+        if (focus.some(c => !engine._matchLayer(c.layer, active))) {
+          throw new Error('Select components on one layer per image.');
+        }
+        engine.setHighlights({ components: refs, copperNets: nets });
+        if (!bbox && focus.length) {
+          const halfExtents = focus.map((c) => {
+            const rad = ((Number(c.angle) || 0) * Math.PI) / 180;
+            const ac = Math.abs(Math.cos(rad));
+            const as = Math.abs(Math.sin(rad));
+            return {
+              x: c.x,
+              y: c.y,
+              hx: 0.5 * (c.w * ac + c.h * as),
+              hy: 0.5 * (c.w * as + c.h * ac),
+            };
+          });
+          bbox = [
+            Math.min(...halfExtents.map(e => e.x - e.hx)) - 2.5,
+            Math.min(...halfExtents.map(e => e.y - e.hy)) - 2.5,
+            Math.max(...halfExtents.map(e => e.x + e.hx)) + 2.5,
+            Math.max(...halfExtents.map(e => e.y + e.hy)) + 2.5,
+          ];
+        }
+        const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();
+        if (focus.some(c => c.x < x0 || c.x > x1 || c.y < y0 || c.y > y1)) {
+          throw new Error('Selected reference outside bbox_mm.');
+        }
+        const fit = Math.min(1136 / (x1 - x0), 800 / (y1 - y0));
+        const width = Math.max(480, Math.round((x1 - x0) * fit) + 64);
+        const height = Math.max(360, Math.round((y1 - y0) * fit) + 64);
+        engine.fitToBoard(width, height);
+        if (bbox) engine.focusPoint((x0 + x1) / 2, (y0 + y1) / 2, Math.min(width, height) / fit);
+        canvas = document.createElement('canvas');
+        engine.render(canvas, { width, height });
+        const [left, upper] = engine.screenToWorld(0, 0);
+        const [right, lower] = engine.screenToWorld(width, height);
+        const visible = scene.components.filter(c => engine._matchLayer(c.layer, active)
+          && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
+        visible.sort((a, b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
+          || b.w * b.h - a.w * a.h);
+        return {
+          png: canvas.toDataURL('image/png').split(',')[1],
+          layer: active, size_px: [canvas.width, canvas.height],
+          bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
+          visible_parts: visible.length,
+          components: visible.slice(0, 40).map(c => {
+            const [x, y] = engine.worldToScreen(c.x, c.y);
+            return [c.ref, Math.round(x * canvas.width / width), Math.round(y * canvas.height / height)];
+          }),
+        };
+      } finally {
+        engine.destroy();
+        releaseCanvas(canvas);
       }
-      engine.setHighlights({ components: refs, copperNets: nets });
-      if (!bbox && focus.length) {
-        const halfExtents = focus.map((c) => {
-          const rad = ((Number(c.angle) || 0) * Math.PI) / 180;
-          const ac = Math.abs(Math.cos(rad));
-          const as = Math.abs(Math.sin(rad));
-          return {
-            x: c.x,
-            y: c.y,
-            hx: 0.5 * (c.w * ac + c.h * as),
-            hy: 0.5 * (c.w * as + c.h * ac),
-          };
-        });
-        bbox = [
-          Math.min(...halfExtents.map(e => e.x - e.hx)) - 2.5,
-          Math.min(...halfExtents.map(e => e.y - e.hy)) - 2.5,
-          Math.max(...halfExtents.map(e => e.x + e.hx)) + 2.5,
-          Math.max(...halfExtents.map(e => e.y + e.hy)) + 2.5,
-        ];
-      }
-      const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();
-      if (focus.some(c => c.x < x0 || c.x > x1 || c.y < y0 || c.y > y1)) {
-        throw new Error('Selected reference outside bbox_mm.');
-      }
-      const fit = Math.min(1136 / (x1 - x0), 800 / (y1 - y0));
-      const width = Math.max(480, Math.round((x1 - x0) * fit) + 64);
-      const height = Math.max(360, Math.round((y1 - y0) * fit) + 64);
-      engine.fitToBoard(width, height);
-      if (bbox) engine.focusPoint((x0 + x1) / 2, (y0 + y1) / 2, Math.min(width, height) / fit);
-      const canvas = document.createElement('canvas');
-      engine.render(canvas, { width, height });
-      const [left, upper] = engine.screenToWorld(0, 0);
-      const [right, lower] = engine.screenToWorld(width, height);
-      const visible = scene.components.filter(c => engine._matchLayer(c.layer, active)
-        && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
-      visible.sort((a, b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
-        || b.w * b.h - a.w * a.h);
-      return {
-        png: canvas.toDataURL('image/png').split(',')[1],
-        layer: active, size_px: [canvas.width, canvas.height],
-        bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
-        visible_parts: visible.length,
-        components: visible.slice(0, 40).map(c => {
-          const [x, y] = engine.worldToScreen(c.x, c.y);
-          return [c.ref, Math.round(x * canvas.width / width), Math.round(y * canvas.height / height)];
-        }),
-      };
     };
 
     Engine.sampleScalar = sampleScalar;
@@ -1975,7 +2427,11 @@
     Engine.isoSegments = isoSegments;
     Engine.drawContours = drawContours;
     Engine.PHYSICS_HEAT_STOPS = PHYSICS_HEAT_STOPS;
+    Engine.SCALAR_PALETTES = SCALAR_PALETTES;
     Engine.samplePhysicsHeatRamp = samplePhysicsHeatRamp;
+    Engine.getScalarPalette = getScalarPalette;
+    Engine.listScalarPalettes = listScalarPalettes;
+    Engine.paletteCssGradient = paletteCssGradient;
     Engine.SUBSTRATE_STYLE = SUBSTRATE_STYLE;
     Engine.create = function create(opts) {
       return new Engine(opts);
