@@ -155,6 +155,23 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
+  'panel:ui-prefs': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'topology_styles', 'topology_style_editor',
+      'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config', 'shell_chrome', 'physics_intent',
+    ],
+    exports: [
+      'state', 'Bus', 'TopologyStyles', 'renderTopologyEditor', 'closeTopologyColorPicker',
+      'EpConfigBus', 'ManifestRulesIntent', 'ManifestRulesEditor',
+      'DEFAULT_CANVAS_CONTROLS', 'getActiveDesignRules', 'getCanvasControls',
+      'updateCanvasControls', 'updateTopologyStyle', 'syncAmbientTempOverrideUi',
+      'setCanonicalAmbientTempC', 'openDesignRulesModal', 'closeDesignRulesModal',
+      'bindDesignRulesModal', 'openConnectDrawer', 'closeConnectDrawer', 'bindShellChrome',
+      'openIntentDrawer', 'closeIntentDrawer', 'renderIntentDrawer',
+    ],
+  },
 };
 
 export default defineConfig({

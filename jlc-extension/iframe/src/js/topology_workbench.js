@@ -695,10 +695,94 @@
         graph.requestDraw();
       });
       TopologyStyles.preview(getActiveDesignRules().topologyStyle);
-      $('btnTopoStyles').addEventListener('click',() => {
+      let topoStyleTab = 'cards';
+      let topoStyleReturnFocus = null;
+      const stylePopover = $('topoStylePopover');
+      const styleBody = $('topoStyleEditorBody');
+      const styleProfileSel = /** @type {HTMLSelectElement | null} */ ($('topoStyleProfileSelect'));
+
+      function renderTopoStylePopover() {
+        if (!stylePopover || !styleBody || stylePopover.hidden) return;
+        stylePopover.querySelectorAll('[data-topo-style-tab]').forEach((tabBtn) => {
+          const isAct = tabBtn.getAttribute('data-topo-style-tab') === topoStyleTab;
+          tabBtn.classList.toggle('active', isAct);
+          tabBtn.setAttribute('aria-selected', String(isAct));
+        });
+        const cfg = TopologyStyles.normalize(getActiveDesignRules().topologyStyle);
+        if (typeof renderTopologyEditor === 'function') {
+          renderTopologyEditor(styleBody, cfg, topoStyleTab === 'lines', {
+            selectEl: styleProfileSel,
+            onChange: (nextCfg) => {
+              if (typeof updateTopologyStyle === 'function') updateTopologyStyle(nextCfg);
+              else TopologyStyles.preview(nextCfg);
+            },
+          });
+        }
+      }
+
+      function closeTopoStylePopover(restoreFocus = true) {
+        if (!stylePopover || stylePopover.hidden) return;
+        if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+        stylePopover.hidden = true;
+        if (restoreFocus && topoStyleReturnFocus && topoStyleReturnFocus.isConnected !== false && typeof topoStyleReturnFocus.focus === 'function') {
+          try { topoStyleReturnFocus.focus(); } catch (_e) {}
+        }
+        topoStyleReturnFocus = null;
+      }
+
+      function openTopoStylePopover(returnFocusEl) {
+        if (!stylePopover) return;
+        topoStyleReturnFocus = returnFocusEl || $('btnTopoDisplay') || $('btnTopoStyles');
+        stylePopover.hidden = false;
+        renderTopoStylePopover();
+        const firstFocus = /** @type {HTMLElement | null} */ (stylePopover.querySelector('[data-topo-style-tab].active') || $('btnTopoStyleClose'));
+        if (firstFocus && typeof firstFocus.focus === 'function') {
+          try { firstFocus.focus(); } catch (_e) {}
+        }
+      }
+
+      $('btnTopoStyles').addEventListener('click', () => {
         closeMenus();
-        openDesignRulesModal('topo_cards', {returnFocus:$('btnTopoDisplay')});
+        if (stylePopover && !stylePopover.hidden) closeTopoStylePopover(true);
+        else openTopoStylePopover($('btnTopoDisplay'));
       });
+      if ($('btnTopoStyleClose')) {
+        $('btnTopoStyleClose').addEventListener('click', () => closeTopoStylePopover(true));
+      }
+      if ($('btnTopoStyleReset')) {
+        $('btnTopoStyleReset').addEventListener('click', () => {
+          const cfg = TopologyStyles.normalize(getActiveDesignRules().topologyStyle);
+          cfg.active = 0;
+          if (typeof updateTopologyStyle === 'function') updateTopologyStyle(cfg);
+          else TopologyStyles.preview(cfg);
+          renderTopoStylePopover();
+        });
+      }
+      if (stylePopover) {
+        stylePopover.querySelectorAll('[data-topo-style-tab]').forEach((tabBtn) => {
+          tabBtn.addEventListener('click', () => {
+            topoStyleTab = tabBtn.getAttribute('data-topo-style-tab') === 'lines' ? 'lines' : 'cards';
+            renderTopoStylePopover();
+          });
+        });
+        stylePopover.addEventListener('pointerdown', (ev) => {
+          const picker = $('topoColorPicker');
+          if (picker && !picker.hidden && !picker.contains(/** @type {Node} */ (ev.target))) {
+            if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+          }
+        }, true);
+      }
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || !stylePopover || stylePopover.hidden) return;
+        const picker = $('topoColorPicker');
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (picker && !picker.hidden && typeof closeTopologyColorPicker === 'function') {
+          closeTopologyColorPicker(true);
+        } else {
+          closeTopoStylePopover(true);
+        }
+      }, true);
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;
         center = selection.node.refdes;

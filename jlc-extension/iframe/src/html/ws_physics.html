@@ -123,7 +123,12 @@
     <details id="phyAdvParamsDrawer" style="width:100%;margin-top:4px;font-size:var(--fs-meta);">
       <summary style="cursor:pointer;color:var(--text-secondary);">高级求解参数</summary>
       <div style="display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding-top:4px;">
-        <label class="field-group"><span>环境温度</span><input id="phyAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="规则默认" /><span>°C</span></label>
+        <label class="field-group" title="仅覆盖本次求解的环境温度，留空则使用设计规则中的项目默认环境温度">
+          <span>环境温度 (单次覆盖)</span>
+          <input id="phyAdvAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="默认 25 °C" />
+          <span>°C</span>
+          <button id="btnPhyAdvAmbientReset" class="btn btn-xs btn-ghost" type="button" title="清除单次覆盖，恢复使用项目默认环境温度" hidden>恢复默认</button>
+        </label>
         <label class="field-group"><span>热点数量</span><input id="phyAdvTopN" class="num-input" type="number" step="1" min="1" max="200" value="20" /></label>
         <label class="field-group"><span>端口等效半径</span><input id="phyAdvPortRadiusMm" class="num-input" type="number" step="0.05" min="0.02" max="5" placeholder="自动" /><span>mm</span></label>
         <label class="field-group"><span>热点精算网格</span><input id="phyAdvRoiDxMm" class="num-input" type="number" step="0.05" min="0.01" max="2" placeholder="自动" /><span>mm</span></label>
@@ -153,6 +158,7 @@
       <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载电源意图配置及当前网络自动识别角色">加载电源意图</button>
       <button id="btnSaveIntent" class="btn btn-xs btn-primary" type="button" disabled title="保存当前源/负载角色、负载电流与器件发热功耗">保存电源意图</button>
       <button id="btnResetIntent" class="btn btn-xs" type="button" disabled title="恢复为当前 PCB 自动识别的源/负载角色">恢复自动识别</button>
+      <button id="btnIntentFullMode" class="btn btn-xs" type="button" aria-controls="intentFullSheet" aria-expanded="false" title="展开完整 power-intent.yaml 电源轨、稳压器、负载与电容偏压配置表">完整电源意图 ▾</button>
       <button id="btnIntentCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="intentDrawer" title="收起供电与负载面板以查看主视图">收起 ▴</button>
     </div>
     <div class="intent-grid">
@@ -175,6 +181,23 @@
           <div id="devicePowerBody"></div>
         </div>
       </details>
+    </div>
+    <div id="intentFullSheet" class="intent-full-sheet" hidden>
+      <div class="intent-full-head">
+        <div id="intentFullTabs" class="tabs tabs-flush" role="tablist" aria-label="完整电源意图分类">
+          <button type="button" class="tab active" data-pi-subtab="rails" role="tab" aria-selected="true">电源轨</button>
+          <button type="button" class="tab" data-pi-subtab="ground" role="tab" aria-selected="false">回流地网</button>
+          <button type="button" class="tab" data-pi-subtab="stackup" role="tab" aria-selected="false">板层结构</button>
+          <button type="button" class="tab" data-pi-subtab="devices" role="tab" aria-selected="false">器件热阻</button>
+          <button type="button" class="tab" data-pi-subtab="regulators" role="tab" aria-selected="false">稳压器</button>
+          <button type="button" class="tab" data-pi-subtab="loads" role="tab" aria-selected="false">负载电流</button>
+          <button type="button" class="tab" data-pi-subtab="series" role="tab" aria-selected="false">串联器件</button>
+          <button type="button" class="tab" data-pi-subtab="caps" role="tab" aria-selected="false">电容偏压特性</button>
+          <button type="button" class="tab" data-pi-subtab="dismissed" role="tab" aria-selected="false">已忽略提示</button>
+        </div>
+        <button id="btnSaveFullIntent" class="btn btn-xs btn-primary" type="button" title="保存完整 power-intent.yaml 配置">保存完整意图</button>
+      </div>
+      <div id="intentFullSheetBody" class="intent-full-body"></div>
     </div>
   </div>
 

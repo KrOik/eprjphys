@@ -303,6 +303,71 @@
     return normalizeCanvasControls(activeDesignRules && activeDesignRules.canvasControls);
   }
 
+  function updateCanvasControls(patchOrFull, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const next = o.replace
+      ? normalizeCanvasControls(patchOrFull)
+      : normalizeCanvasControls(Object.assign({}, getCanvasControls(), patchOrFull || {}));
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { canvasControls: next }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { canvasControls: next }));
+    saveStoredDesignRules(activeDesignRules);
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+      Bus.emit('canvas-controls-changed', next);
+    }
+    return next;
+  }
+
+  function updateTopologyStyle(nextStyle) {
+    const normalized = TopologyStyles.normalize(nextStyle);
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { topologyStyle: normalized }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { topologyStyle: normalized }));
+    saveStoredDesignRules(activeDesignRules);
+    TopologyStyles.preview(normalized);
+    return normalized;
+  }
+
+  function syncAmbientTempOverrideUi() {
+    const ambInput = /** @type {HTMLInputElement | null} */ (typeof $ === 'function' ? $('phyAdvAmbientTempC') : null);
+    const resetBtn = typeof $ === 'function' ? $('btnPhyAdvAmbientReset') : null;
+    const canonical = Number(activeDesignRules && activeDesignRules.ambientTempC);
+    const displayAmb = Number.isFinite(canonical) ? canonical : 25;
+    if (ambInput) {
+      ambInput.placeholder = '默认 ' + (Number.isInteger(displayAmb) ? String(displayAmb) : displayAmb.toFixed(1)) + ' °C';
+    }
+    if (resetBtn) {
+      const hasOverride = Boolean(ambInput && String(ambInput.value || '').trim() !== '');
+      resetBtn.hidden = !hasOverride;
+    }
+  }
+
+  function setCanonicalAmbientTempC(tempC, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const num = Number(tempC);
+    if (!Number.isFinite(num) || num < -40 || num > 150) return false;
+    const changed = Number(activeDesignRules.ambientTempC) !== num;
+    activeDesignRules = copyDesignRules(Object.assign({}, activeDesignRules, { ambientTempC: num }));
+    draftDesignRules = copyDesignRules(Object.assign({}, draftDesignRules, { ambientTempC: num }));
+    saveStoredDesignRules(activeDesignRules);
+    if (typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
+      state.intentData.ambient_temp_c = num;
+    }
+    syncAmbientTempOverrideUi();
+    if (changed && !o.silent && typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+      EpConfigBus.emitChange(o.domains || ['design_rules', 'power_intent'], { source: o.source || 'ambient_sync' });
+    }
+    return changed;
+  }
+
+  if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
+    EpConfigBus.registerHandler('rules_config_ambient_ui_sync', {
+      domains: ['design_rules', 'power_intent'],
+      isActive: () => true,
+      onInvalidate: () => {
+        syncAmbientTempOverrideUi();
+      },
+    });
+  }
+
   function buildRuleOverridesPayload() {
     const r = activeDesignRules;
     const out = {
@@ -366,13 +431,6 @@
   ]);
 
   const RULES_TREE_GROUPS = [
-    {
-      id: 'grp_topology', label: '板级拓扑',
-      subs: [{ id:'sub_display',label:'显示样式',items:[
-        { id:'topo_cards',label:'器件卡片',tab:'topology' },
-        { id:'topo_lines',label:'连接线',tab:'topology' },
-      ] }],
-    },
     {
       id: 'grp_phys',
       label: '物理',
@@ -488,41 +546,6 @@
             ...(ManifestRulesEditor.gateNodes || []),
             { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
             { id: 'mf_yaml', label: '文本配置编辑', isDefault: false, tab: 'signoff' },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'grp_intent',
-      label: '电源意图',
-      subs: [
-        {
-          id: 'sub_pi_full',
-          label: '供电参数',
-          items: [
-            { id: 'pi_intent_full', label: '电源轨', tab: 'intent' },
-            { id: 'pi_ground', label: '回流地网', tab: 'intent' },
-            { id: 'pi_stackup', label: '板层结构', tab: 'intent' },
-            { id: 'pi_ambient', label: '环境温度', tab: 'intent' },
-            { id: 'pi_devices', label: '器件热阻', tab: 'intent' },
-            { id: 'pi_regulators', label: '稳压器', tab: 'intent' },
-            { id: 'pi_loads', label: '负载电流', tab: 'intent' },
-            { id: 'pi_series', label: '串联器件', tab: 'intent' },
-            { id: 'pi_caps', label: '电容偏压特性', tab: 'intent' },
-            { id: 'pi_dismissed', label: '已忽略提示', tab: 'intent' },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'grp_canvas',
-      label: '画布与快捷键',
-      subs: [
-        {
-          id: 'sub_canvas_mouse',
-          label: '交互绑定',
-          items: [
-            { id: 'canvas_mouse', label: '鼠标与快捷键', isDefault: true, tab: 'canvas' },
           ],
         },
       ],
@@ -670,21 +693,13 @@
     const prevEditorScrollTop = pane.scrollTop;
     lastRenderedRuleNode = rulesModalSelectedNode;
     const d = draftDesignRules;
-    const styling = rulesModalSelectedNode === 'topo_cards' || rulesModalSelectedNode === 'topo_lines';
     const isManifest = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode);
-    $('rulesStyleNote').hidden = $('rulesStyleProfile').hidden = !styling;
-    $('rulesPhysicalNote').hidden = styling;
-    $('rulesPresetSelect').hidden = styling || isManifest;
-    $('btnRulesResetDefault').textContent = styling ? '恢复默认样式' : '恢复默认';
+    if ($('rulesPhysicalNote')) $('rulesPhysicalNote').hidden = false;
+    if ($('rulesPresetSelect')) $('rulesPresetSelect').hidden = isManifest;
+    if ($('btnRulesResetDefault')) $('btnRulesResetDefault').textContent = '恢复默认';
     const preview = copperPreviews.get(rulesModalSelectedNode);
     if (preview) {
       renderCopperPreview(pane, preview, d);
-      pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
-      return;
-    }
-    TopologyStyles.preview(d.topologyStyle);
-    if (styling) {
-      renderTopologyEditor(pane, d.topologyStyle, rulesModalSelectedNode === 'topo_lines');
       pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
       return;
     }
@@ -903,54 +918,6 @@
           '<td><input type="number" step="0.05" min="0.10" class="jlc-rules-cell-input" data-rdim="boardEdgeClearanceMm" value="' + toDisplayDim(d.boardEdgeClearanceMm, u) + '" /></td>' +
           '<td class="mono">' + dimUnit + '</td></tr>' +
         '</tbody></table>';
-    } else if (rulesModalSelectedNode === 'canvas_mouse') {
-      secTitle = '画布鼠标交互与快捷键（默认与嘉立创 EDA 一致）';
-      const cc = normalizeCanvasControls(d.canvasControls);
-      const optHtml = (choices, current) => choices.map(([val, label]) =>
-        '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
-      ).join('');
-      const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
-      const leftClickChoices = [
-        ['select', '选中 / 查看对象'],
-        ['locate_eda', '在 EDA 中定位'],
-        ['fit_view', '居中适应画布'],
-        ['clear_selection', '取消选中 / 清除高亮'],
-        ['none', '无操作'],
-      ];
-      const dblClickChoices = [
-        ['locate_eda', '在 EDA 中定位'],
-        ['fit_view', '居中适应画布'],
-        ['select', '选中 / 查看对象'],
-        ['none', '无操作'],
-      ];
-      const auxClickChoices = [
-        ['fit_view', '居中适应画布'],
-        ['clear_selection', '取消选中 / 清除高亮'],
-        ['view_back', '视图后退'],
-        ['view_forward', '视图前进'],
-        ['prev_layer', '切换到上一铜层'],
-        ['next_layer', '切换到下一铜层'],
-        ['prev_finding', '定位上一条问题'],
-        ['next_finding', '定位下一条问题'],
-        ['zoom_in', '放大画布'],
-        ['zoom_out', '缩小画布'],
-        ['none', '无操作'],
-      ];
-      tableHtml =
-        '<table class="jlc-rules-table"><thead><tr><th>交互方式</th><th>绑定功能</th><th>说明</th></tr></thead><tbody>' +
-        '<tr><td>鼠标中键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="middleDrag">' + optHtml(dragChoices, cc.middleDrag) + '</select></td><td class="mono">EDA 默认平移画布</td></tr>' +
-        '<tr><td>鼠标右键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="rightDrag">' + optHtml(dragChoices, cc.rightDrag) + '</select></td><td class="mono">EDA 默认平移画布</td></tr>' +
-        '<tr><td>鼠标左键按住拖动</td><td><select class="jlc-rules-unit-select" data-ckey="leftDrag">' + optHtml(dragChoices, cc.leftDrag) + '</select></td><td class="mono">默认平移画布</td></tr>' +
-        '<tr><td>鼠标左键单击</td><td><select class="jlc-rules-unit-select" data-ckey="leftClick">' + optHtml(leftClickChoices, cc.leftClick) + '</select></td><td class="mono">点选标记或查看对象</td></tr>' +
-        '<tr><td>鼠标左键双击</td><td><select class="jlc-rules-unit-select" data-ckey="leftDblClick">' + optHtml(dblClickChoices, cc.leftDblClick) + '</select></td><td class="mono">同步缩放定位到 EDA</td></tr>' +
-        '<tr><td>鼠标右键单击</td><td><select class="jlc-rules-unit-select" data-ckey="rightClick">' + optHtml(auxClickChoices, cc.rightClick) + '</select></td><td class="mono">取消选中并屏蔽浏览器右键菜单</td></tr>' +
-        '<tr><td>鼠标中键单击</td><td><select class="jlc-rules-unit-select" data-ckey="middleClick">' + optHtml(auxClickChoices, cc.middleClick) + '</select></td><td class="mono">短按滚轮中键（未拖动）</td></tr>' +
-        '<tr><td>鼠标侧键后 (Back / X1)</td><td><select class="jlc-rules-unit-select" data-ckey="sideBackClick">' + optHtml(auxClickChoices, cc.sideBackClick) + '</select></td><td class="mono">侧边后退键</td></tr>' +
-        '<tr><td>鼠标侧键前 (Forward / X2)</td><td><select class="jlc-rules-unit-select" data-ckey="sideForwardClick">' + optHtml(auxClickChoices, cc.sideForwardClick) + '</select></td><td class="mono">侧边前进键</td></tr>' +
-        '<tr><td>适应画布快捷键</td><td><input type="text" class="jlc-rules-cell-input mono" data-ckey="fitKey" value="' + escapeHtml(cc.fitKey) + '" placeholder="k" /></td><td class="mono">EDA 默认 K</td></tr>' +
-        '<tr><td>取消选中快捷键</td><td><input type="text" class="jlc-rules-cell-input mono" data-ckey="clearKey" value="' + escapeHtml(cc.clearKey) + '" placeholder="Escape" /></td><td class="mono">EDA 默认 Escape</td></tr>' +
-        '</tbody></table>';
-      noteText = '修改画布交互与快捷键后点击「应用」或「确认」立即生效。';
     }
 
     pane.innerHTML =
@@ -1132,8 +1099,11 @@
   async function applyDraftDesignRules(closeAfter) {
     if (!validateRulesDraft()) return;
     const rulerChanged = activeDesignRules.rulerUnit !== draftDesignRules.rulerUnit;
+    const ambientChanged = Number(activeDesignRules.ambientTempC) !== Number(draftDesignRules.ambientTempC);
     const canvasControlsChanged = JSON.stringify(normalizeCanvasControls(activeDesignRules.canvasControls))
       !== JSON.stringify(normalizeCanvasControls(draftDesignRules.canvasControls));
+    const topoStyleChanged = JSON.stringify(TopologyStyles.normalize(activeDesignRules.topologyStyle))
+      !== JSON.stringify(TopologyStyles.normalize(draftDesignRules.topologyStyle));
     const physicalChanged = Object.keys(DEFAULT_DESIGN_RULES).some((k) =>
       k !== 'topologyStyle' && k !== 'rulerUnit' && k !== 'canvasControls' && activeDesignRules[k] !== draftDesignRules[k]
     );
@@ -1141,9 +1111,15 @@
     saveStoredDesignRules(activeDesignRules);
     if (rulerChanged) Bus.emit('pcb-ruler-unit', activeDesignRules.rulerUnit);
     if (canvasControlsChanged) Bus.emit('canvas-controls-changed', activeDesignRules.canvasControls);
+    if (topoStyleChanged) TopologyStyles.preview(activeDesignRules.topologyStyle);
+    if (ambientChanged && typeof state !== 'undefined' && state && state.intentData && typeof state.intentData === 'object') {
+      state.intentData.ambient_temp_c = Number(activeDesignRules.ambientTempC);
+    }
+    syncAmbientTempOverrideUi();
 
     const changedDomains = [];
     if (physicalChanged) changedDomains.push('design_rules');
+    if (ambientChanged && changedDomains.indexOf('power_intent') < 0) changedDomains.push('power_intent');
 
     try {
       if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
@@ -1191,6 +1167,19 @@
         : ('设计规则已应用（' + (activeDesignRules.activeProfileName || '自定义配置') + '），点击「同步并检查」将按新规则重算。'),
       'ok'
     );
+  }
+
+  function hasRuleNode(nodeId) {
+    for (let i = 0; i < RULES_TREE_GROUPS.length; i += 1) {
+      const grp = RULES_TREE_GROUPS[i];
+      for (let j = 0; j < grp.subs.length; j += 1) {
+        const sub = grp.subs[j];
+        for (let k = 0; k < sub.items.length; k += 1) {
+          if (sub.items[k].id === nodeId) return true;
+        }
+      }
+    }
+    return false;
   }
 
   function findTabForRuleNode(nodeId) {
@@ -1243,7 +1232,11 @@
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
     if (typeof initialNode === 'string' && initialNode.trim()) {
-      rulesModalSelectedNode = initialNode.trim();
+      const requested = initialNode.trim();
+      rulesModalSelectedNode = hasRuleNode(requested) ? requested : 'dc_ir';
+      rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
+    } else if (!hasRuleNode(rulesModalSelectedNode)) {
+      rulesModalSelectedNode = 'dc_ir';
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
     if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
@@ -1374,11 +1367,12 @@
     }
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
-        if (!$('rulesStyleProfile').hidden) draftDesignRules.topologyStyle.active = 0;
-        else {
-          draftDesignRules = { ...DEFAULT_DESIGN_RULES,topologyStyle:draftDesignRules.topologyStyle };
-          if (presetSel) presetSel.value = 'standard_1oz';
-        }
+        draftDesignRules = {
+          ...DEFAULT_DESIGN_RULES,
+          topologyStyle: draftDesignRules.topologyStyle,
+          canvasControls: normalizeCanvasControls(draftDesignRules.canvasControls),
+        };
+        if (presetSel) presetSel.value = 'standard_1oz';
         showUpdatedDraft();
       });
     }
@@ -1417,8 +1411,12 @@
           showRulesConfigError(`设计规则文件「${file.name}」的根节点须为 JSON 对象。`);
           return;
         }
-        const imported = copyDesignRules({ ...parsed, preset: 'custom',
-          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle });
+        const imported = copyDesignRules({
+          ...parsed,
+          preset: 'custom',
+          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle,
+          canvasControls: parsed.canvasControls ?? draftDesignRules.canvasControls,
+        });
         const invalid = thresholdError(imported);
         if (invalid) {
           showRulesConfigError(`设计规则文件「${file.name}」无法导入。${invalid.message}`);
@@ -1459,9 +1457,6 @@
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
           else if (rulesModalTopTab === 'layout') rulesModalSelectedNode = 'mf_layout_limits';
           else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_targets';
-          else if (rulesModalTopTab === 'intent') rulesModalSelectedNode = 'pi_intent_full';
-          else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
-          else if (rulesModalTopTab === 'canvas') rulesModalSelectedNode = 'canvas_mouse';
           renderRulesTree({ resetScroll: true });
           renderRulesEditor();
         });

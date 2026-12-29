@@ -480,6 +480,85 @@
     }
   }
 
+  let connectDrawerPrevFocus = null;
+
+  function renderCanvasControlsSettings() {
+    const body = $('cfgCanvasControlsBody');
+    if (!body) return;
+    const cc = typeof getCanvasControls === 'function'
+      ? getCanvasControls()
+      : {
+          leftClick: 'select',
+          leftDblClick: 'locate_eda',
+          leftDrag: 'pan',
+          middleDrag: 'pan',
+          middleClick: 'fit_view',
+          rightDrag: 'pan',
+          rightClick: 'clear_selection',
+          sideBackClick: 'view_back',
+          sideForwardClick: 'view_forward',
+          fitKey: 'k',
+          clearKey: 'Escape',
+        };
+    const optHtml = (choices, current) => choices.map(([val, label]) =>
+      '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
+    ).join('');
+    const dragChoices = [['pan', '平移画布'], ['none', '无操作']];
+    const leftClickChoices = [
+      ['select', '选中 / 查看对象'],
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['none', '无操作'],
+    ];
+    const dblClickChoices = [
+      ['locate_eda', '在 EDA 中定位'],
+      ['fit_view', '居中适应画布'],
+      ['select', '选中 / 查看对象'],
+      ['none', '无操作'],
+    ];
+    const auxClickChoices = [
+      ['fit_view', '居中适应画布'],
+      ['clear_selection', '取消选中 / 清除高亮'],
+      ['view_back', '视图后退'],
+      ['view_forward', '视图前进'],
+      ['prev_layer', '切换到上一铜层'],
+      ['next_layer', '切换到下一铜层'],
+      ['prev_finding', '定位上一条问题'],
+      ['next_finding', '定位下一条问题'],
+      ['zoom_in', '放大画布'],
+      ['zoom_out', '缩小画布'],
+      ['none', '无操作'],
+    ];
+    const rows = [
+      ['鼠标中键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="middleDrag">' + optHtml(dragChoices, cc.middleDrag) + '</select>'],
+      ['鼠标右键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="rightDrag">' + optHtml(dragChoices, cc.rightDrag) + '</select>'],
+      ['鼠标左键按住拖动', '<select class="jlc-rules-unit-select" data-ckey="leftDrag">' + optHtml(dragChoices, cc.leftDrag) + '</select>'],
+      ['鼠标左键单击', '<select class="jlc-rules-unit-select" data-ckey="leftClick">' + optHtml(leftClickChoices, cc.leftClick) + '</select>'],
+      ['鼠标左键双击', '<select class="jlc-rules-unit-select" data-ckey="leftDblClick">' + optHtml(dblClickChoices, cc.leftDblClick) + '</select>'],
+      ['鼠标右键单击', '<select class="jlc-rules-unit-select" data-ckey="rightClick">' + optHtml(auxClickChoices, cc.rightClick) + '</select>'],
+      ['鼠标中键单击', '<select class="jlc-rules-unit-select" data-ckey="middleClick">' + optHtml(auxClickChoices, cc.middleClick) + '</select>'],
+      ['鼠标侧键后 (Back / X1)', '<select class="jlc-rules-unit-select" data-ckey="sideBackClick">' + optHtml(auxClickChoices, cc.sideBackClick) + '</select>'],
+      ['鼠标侧键前 (Forward / X2)', '<select class="jlc-rules-unit-select" data-ckey="sideForwardClick">' + optHtml(auxClickChoices, cc.sideForwardClick) + '</select>'],
+      ['适应画布快捷键', '<input type="text" class="jlc-rules-cell-input mono" data-ckey="fitKey" value="' + escapeHtml(cc.fitKey) + '" placeholder="k" />'],
+      ['取消选中快捷键', '<input type="text" class="jlc-rules-cell-input mono" data-ckey="clearKey" value="' + escapeHtml(cc.clearKey) + '" placeholder="Escape" />'],
+    ];
+    body.innerHTML =
+      '<table class="jlc-rules-table" style="width:100%;"><thead><tr><th>交互方式</th><th>绑定功能</th></tr></thead><tbody>' +
+      rows.map(([label, ctrl]) => '<tr><td>' + escapeHtml(label) + '</td><td>' + ctrl + '</td></tr>').join('') +
+      '</tbody></table>';
+    /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (body.querySelectorAll('[data-ckey]')).forEach((el) => {
+      el.addEventListener('change', () => {
+        const key = el.getAttribute('data-ckey');
+        const val = String(el.value || '').trim();
+        if (!key || !val) return;
+        if (typeof updateCanvasControls === 'function') {
+          updateCanvasControls({ [key]: val });
+        }
+      });
+    });
+  }
+
   function openConnectDrawer() {
     syncWatermarkSettingsUi();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
@@ -490,6 +569,9 @@
     }
     const bd = $('edsConnectBackdrop');
     if (!bd) return;
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      connectDrawerPrevFocus = document.activeElement;
+    }
     if ($('cfgRepoRoot')) $('cfgRepoRoot').value = state.vcs.repoRoot || '';
     if ($('cfgBoardPath')) $('cfgBoardPath').value = state.vcs.boardPath || state.filename || '';
     if ($('cfgOwner')) $('cfgOwner').value = state.vcs.owner || state.edaCustomerCode || state.defaultOwner || 'human:engineer';
@@ -532,6 +614,7 @@
     }
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
+    renderCanvasControlsSettings();
     bd.classList.add('open');
     if ($('cfgOwner')) $('cfgOwner').focus();
   }
@@ -646,6 +729,11 @@
     setPathEditUnlocked(false);
     const bd = $('edsConnectBackdrop');
     if (bd) bd.classList.remove('open');
+    const prev = connectDrawerPrevFocus;
+    connectDrawerPrevFocus = null;
+    if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+      try { prev.focus(); } catch (_e) {}
+    }
   }
 
   async function saveConnectDrawerAndRefresh() {
@@ -1158,6 +1246,26 @@
         if (ev.target === $('edsConnectBackdrop')) closeConnectDrawer();
       });
     }
+    if ($('btnResetCanvasControls')) {
+      $('btnResetCanvasControls').addEventListener('click', () => {
+        if (typeof updateCanvasControls === 'function' && typeof DEFAULT_CANVAS_CONTROLS !== 'undefined') {
+          updateCanvasControls(DEFAULT_CANVAS_CONTROLS, { replace: true });
+        }
+        renderCanvasControlsSettings();
+        showBanner('已恢复默认画布交互与快捷键绑定。', 'ok');
+      });
+    }
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape') return;
+      const bd = $('edsConnectBackdrop');
+      const confirmBd = $('edsConfirmBackdrop');
+      if (confirmBd && confirmBd.classList.contains('open')) return;
+      if (bd && bd.classList.contains('open')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeConnectDrawer();
+      }
+    });
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
     }

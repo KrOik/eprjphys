@@ -450,9 +450,12 @@
       if (intentDraft) return intentDraft;
       const st = getStateSafe();
       const src = (st && st.intentData && typeof st.intentData === 'object') ? deepClone(st.intentData) : {};
+      const canonicalAmb = typeof getActiveDesignRules === 'function'
+        ? Number(getActiveDesignRules()?.ambientTempC)
+        : NaN;
       intentDraft = {
         schema_version: src.schema_version || '0.2',
-        ambient_temp_c: src.ambient_temp_c != null ? Number(src.ambient_temp_c) : 25.0,
+        ambient_temp_c: Number.isFinite(canonicalAmb) ? canonicalAmb : (src.ambient_temp_c != null ? Number(src.ambient_temp_c) : 25.0),
         ground_nets: Array.isArray(src.ground_nets) ? src.ground_nets.slice() : ['GND'],
         stackup_preset: src.stackup_preset || '',
         rails: Array.isArray(src.rails) ? src.rails.map(normalizeRailRow) : [],

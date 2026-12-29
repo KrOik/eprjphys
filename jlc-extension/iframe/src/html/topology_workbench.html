@@ -71,7 +71,7 @@
               <label><input type="checkbox" id="topoNames" checked>网络名称</label>
               <label><input type="checkbox" id="topoPorts" checked>器件端口</label>
               <label><input type="checkbox" id="topoPassives" checked>串并联元件数</label>
-              <button type="button" id="btnTopoStyles" title="在设计规则中编辑拓扑样式">显示颜色与线型…</button>
+              <button type="button" id="btnTopoStyles" title="在当前拓扑视图中实时编辑器件卡片与连接线样式">显示颜色与线型…</button>
               <div id="topoTypes" aria-label="器件角标图例"></div>
             </div>
           </div>
@@ -80,6 +80,22 @@
           <i></i>
           <button type="button" id="btnTopoInspector" title="切换右侧检查器" aria-controls="topoInspector" aria-expanded="true"></button>
           <button type="button" id="btnTopoMax" title="最大化画布（Esc 还原）" aria-pressed="false"></button>
+        </div>
+        <div id="topoStylePopover" class="topo-style-popover" role="dialog" aria-modal="false" aria-labelledby="topoStylePopoverTitle" hidden>
+          <div class="topo-style-popover-head">
+            <strong id="topoStylePopoverTitle">拓扑样式</strong>
+            <div class="tabs tabs-seg" role="tablist" aria-label="拓扑样式分类">
+              <button type="button" class="tab active" id="btnTopoStyleTabCards" data-topo-style-tab="cards" role="tab" aria-selected="true">器件卡片</button>
+              <button type="button" class="tab" id="btnTopoStyleTabLines" data-topo-style-tab="lines" role="tab" aria-selected="false">连接线</button>
+            </div>
+            <button type="button" class="btn btn-xs btn-ghost" id="btnTopoStyleClose" aria-label="关闭拓扑样式面板">✕</button>
+          </div>
+          <div id="topoStyleEditorBody" class="topo-style-popover-body"></div>
+          <div class="topo-style-popover-foot">
+            <select id="topoStyleProfileSelect" class="jlc-rules-preset-select" aria-label="拓扑颜色配置"></select>
+            <button type="button" id="btnTopoStyleReset" class="btn btn-xs">恢复默认样式</button>
+            <span class="topo-style-popover-hint">修改实时预览并自动保存</span>
+          </div>
         </div>
         <button type="button" class="btn btn-xs" id="btnTopoBack" hidden>‹ 返回全图</button>
         <canvas id="topoMap" aria-label="导航小地图，点击或拖动调整视口" hidden></canvas>

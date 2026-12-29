@@ -773,8 +773,33 @@
       }
     }
 
+    async function addWaiverAndSave(item) {
+      const st = getStateSafe();
+      if (!manifestData && st && st.connected && typeof loadManifestFromBridge === 'function') {
+        try {
+          await loadManifestFromBridge();
+        } catch (_e) {
+          // Proceed with local manifest structure when bridge manifest does not yet exist
+        }
+      }
+      manifestData = ensureManifestStructure(manifestData);
+      const p = item && typeof item === 'object' ? item : {};
+      const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
+      const waiver = {
+        rule_id: String(p.rule_id || '').trim(),
+        scope: String(p.scope || '*').trim() || '*',
+        reason: String(p.reason || '').trim(),
+        approved_by: String(p.approved_by || (st && st.vcs && st.vcs.owner) || 'human:engineer').trim() || 'human:engineer',
+        expires_on: p.expires_on ? String(p.expires_on).trim() : defaultExp,
+      };
+      manifestData.waivers.push(waiver);
+      setManifestDirtyFlag(true);
+      const res = await saveManifestIfDirty();
+      return Object.assign({ waiver }, res);
+    }
+
     function isManifestNode(nodeId) {
-      return typeof nodeId === 'string' && (nodeId.indexOf('mf_') === 0 || nodeId.startsWith('pi_'));
+      return typeof nodeId === 'string' && nodeId.indexOf('mf_') === 0;
     }
 
     function buildViewContext() {
@@ -855,6 +880,7 @@
       resetIntentDraftFromState,
       renderNode,
       prefillWaiver,
+      addWaiverAndSave,
       getLayoutLimitsPayload,
       getEffectiveLayoutLimitsCatalog,
       syncManifestSummaryToVcs,

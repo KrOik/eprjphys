@@ -296,6 +296,16 @@
           <option value="dark">深色工作台</option>
         </select>
       </div>
+      <details class="eds-tech-details" id="cfgInteractionSection">
+        <summary>画布交互与快捷键</summary>
+        <div class="eds-tech-details-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);margin-bottom:var(--sp-2);">
+            <span class="eds-form-hint" style="margin:0;">修改鼠标操作与快捷键后立即生效并自动保存（默认与嘉立创 EDA 一致）。</span>
+            <button type="button" class="btn btn-xs" id="btnResetCanvasControls">恢复默认绑定</button>
+          </div>
+          <div id="cfgCanvasControlsBody"></div>
+        </div>
+      </details>
       <div class="eds-form-row">
         <label for="cfgAutoAnalyze">自动检查与热重载</label>
         <label style="display:flex;gap:var(--sp-1);align-items:center;">

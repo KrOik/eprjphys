@@ -1520,7 +1520,17 @@
                 items.map((it, idx) => {
                   const missKey = String(it.missing || '');
                   const dismissKey = it.id || it.dismiss_key;
-                  const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
+                  const isImpFix = missKey === 'target_ohm' || missKey === 'interface_profile';
+                  const targetNode = isImpFix ? 'impedance' : 'pi_intent_full';
+                  const intentSubTab = missKey === 'rated_voltage_v' || it.category === 'capacitor'
+                    ? 'caps'
+                    : (it.category === 'regulator'
+                      ? 'regulators'
+                      : (it.category === 'load'
+                        ? 'loads'
+                        : (it.category === 'device' || missKey === 'dissipation_w' || missKey === 'theta_ja_c_per_w'
+                          ? 'devices'
+                          : 'rails')));
                   const sug = findSuggestionForReadinessItem(it, suggestions);
                   const sugHtml = sug
                     ? '<span class="mono">' + esc(String(sug.value)) + '</span>' +
@@ -1531,7 +1541,7 @@
                     '<td>' + esc(reasons[missKey] || missKey) + '</td>' +
                     '<td>' + sugHtml + '</td>' +
                     '<td style="white-space:nowrap;">' +
-                      '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '">去补齐</button> ' +
+                      '<button type="button" class="btn btn-xs" data-rd-fix="' + esc(targetNode) + '" data-rd-subtab="' + esc(intentSubTab) + '">去补齐</button> ' +
                       (it.dismissible && dismissKey ? '<button type="button" class="btn btn-xs btn-ghost" data-rd-dismiss="' + esc(dismissKey) + '" data-rd-idx="' + idx + '">豁免推断项</button>' : '') +
                     '</td>' +
                   '</tr>';
@@ -1543,7 +1553,18 @@
             /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-fix]')).forEach((btn) => {
               btn.onclick = () => {
                 const node = btn.getAttribute('data-rd-fix') || 'pi_intent_full';
-                if (typeof openDesignRulesModal === 'function') openDesignRulesModal(node);
+                const subTab = btn.getAttribute('data-rd-subtab') || 'rails';
+                if (node === 'pi_intent_full' || node.startsWith('pi_')) {
+                  if (typeof openIntentDrawer === 'function') {
+                    openIntentDrawer({ fullSheet: true, subTab, returnFocus: btn });
+                  } else if ($('btnIntentToggle') && !state.intentOpen) {
+                    $('btnIntentToggle').click();
+                  }
+                  return;
+                }
+                if (typeof openDesignRulesModal === 'function') {
+                  openDesignRulesModal(node, { returnFocus: btn });
+                }
               };
             });
             /** @type {NodeListOf<HTMLButtonElement>} */ (main.querySelectorAll('[data-rd-dismiss]')).forEach((btn) => {

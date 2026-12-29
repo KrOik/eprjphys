@@ -1213,3 +1213,65 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   background: var(--field-pressed);
   border-color: var(--field-pressed);
 }
+
+/* Inline signoff waiver creation drawer */
+.so-waiver-drawer {
+  margin-top: var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.so-waiver-drawer[hidden] {
+  display: none;
+}
+.so-waiver-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+}
+.so-waiver-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.so-waiver-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--sp-2);
+}
+.so-waiver-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.so-waiver-field input,
+.so-waiver-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  font-family: inherit;
+}
+.so-waiver-error {
+  font-size: var(--fs-meta);
+  color: var(--verdict-fail-fg);
+}
+.so-waiver-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+}
+

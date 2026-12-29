@@ -109,6 +109,7 @@ interface PanelTags {
   "btnInspectorCollapse": "button";
   "btnInspectorExpand": "button";
   "btnIntentCollapse": "button";
+  "btnIntentFullMode": "button";
   "btnIntentToggle": "button";
   "btnJointCollapse": "button";
   "btnJointToggle": "button";
@@ -135,6 +136,7 @@ interface PanelTags {
   "btnPerfConfirm95": "button";
   "btnPerfDeferSolve": "button";
   "btnPerfDialogClose": "button";
+  "btnPhyAdvAmbientReset": "button";
   "btnPhyGuideDemo": "button";
   "btnPhyGuideReturn": "button";
   "btnPhyGuideSync": "button";
@@ -161,6 +163,7 @@ interface PanelTags {
   "btnRescanRails": "button";
   "btnResetBoardPath": "button";
   "btnResetCalModal": "button";
+  "btnResetCanvasControls": "button";
   "btnResetIntent": "button";
   "btnResetOrigin": "button";
   "btnResetPathDefault": "button";
@@ -183,6 +186,7 @@ interface PanelTags {
   "btnRulesSyncFromEda": "button";
   "btnRunJointSynth": "button";
   "btnSaveConnectDrawer": "button";
+  "btnSaveFullIntent": "button";
   "btnSaveIntent": "button";
   "btnScanRails": "button";
   "btnScanRailsInline": "button";
@@ -228,6 +232,9 @@ interface PanelTags {
   "btnSoMoreMenu": "button";
   "btnSoRerun": "button";
   "btnSoToggleCollision3d": "button";
+  "btnSoWaiverCancel": "button";
+  "btnSoWaiverClose": "button";
+  "btnSoWaiverSave": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
   "btnStitchAll": "button";
@@ -271,7 +278,11 @@ interface PanelTags {
   "btnTopoReset": "button";
   "btnTopoRestore": "button";
   "btnTopoSelect": "button";
+  "btnTopoStyleClose": "button";
+  "btnTopoStyleReset": "button";
   "btnTopoStyleSaveAs": "button";
+  "btnTopoStyleTabCards": "button";
+  "btnTopoStyleTabLines": "button";
   "btnTopoStyles": "button";
   "btnTopoTogglePaths": "button";
   "btnUiZoomIn": "button";
@@ -329,9 +340,11 @@ interface PanelTags {
   "cfgBuildTrustDetail": "span";
   "cfgBuildTrustRow": "div";
   "cfgBuildVersionText": "div";
+  "cfgCanvasControlsBody": "div";
   "cfgClearBoards": "input";
   "cfgClearWorkspaces": "input";
   "cfgDaemonLog": "span";
+  "cfgInteractionSection": "details";
   "cfgLauncherLog": "span";
   "cfgOwner": "input";
   "cfgPerfModeEnabled": "input";
@@ -693,6 +706,9 @@ interface PanelTags {
   "inputWidthMm": "input";
   "intentDirtyTag": "span";
   "intentDrawer": "div";
+  "intentFullSheet": "div";
+  "intentFullSheetBody": "div";
+  "intentFullTabs": "div";
   "intentPathInput": "input";
   "intentSourcePill": "span";
   "jointAcFmax": "input";
@@ -827,8 +843,6 @@ interface PanelTags {
   "rulesProfileName": "input";
   "rulesResizeHandle": "div";
   "rulesRulerUnitSelect": "select";
-  "rulesStyleNote": "div";
-  "rulesStyleProfile": "select";
   "rulesTopTabs": "div";
   "rulesTreePane": "aside";
   "rulesUnitSelect": "select";
@@ -929,6 +943,12 @@ interface PanelTags {
   "silkWidthReadout": "div";
   "silkscreenWorkbenchPanel": "section";
   "soTargetSelect": "select";
+  "soWaiverApprover": "input";
+  "soWaiverExpires": "input";
+  "soWaiverForm": "form";
+  "soWaiverReason": "textarea";
+  "soWaiverRuleId": "input";
+  "soWaiverScope": "input";
   "spRefOverlaySelect": "select";
   "spUnitSelect": "select";
   "splitsFeedSearch": "input";
@@ -1072,6 +1092,10 @@ interface PanelTags {
   "topoSearchInput": "input";
   "topoSource": "span";
   "topoStarts": "datalist";
+  "topoStyleEditorBody": "div";
+  "topoStylePopover": "div";
+  "topoStylePopoverTitle": "strong";
+  "topoStyleProfileSelect": "select";
   "topoTech": "div";
   "topoToSelect": "select";
   "topoTools": "div";
