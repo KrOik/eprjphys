@@ -8,13 +8,11 @@ rollback without exposing any HTTP upload or execution endpoints.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
-import tempfile
 import threading
 import uuid
 from collections.abc import Callable
@@ -146,35 +144,31 @@ def run_node_precheck(
     if not script_path.is_file():
         raise OtaError("OTA_PRECHECK_MISSING", f"Precheck script not found: {script_path}")
 
-    with tempfile.NamedTemporaryFile(
-        prefix="eprjphys_precheck_", suffix=".js", delete=False
-    ) as tmp:
-        tmp.write(raw)
-        tmp_file = Path(tmp.name)
-
     try:
         proc = subprocess.run(
             [
                 node_bin,
+                "--permission",
+                f"--allow-fs-read={script_path}",
+                "--allow-child-process",
                 str(script_path),
-                str(tmp_file),
+                "--stdin",
                 "--timeout",
                 str(int(timeout_ms)),
                 "--json",
             ],
+            input=raw,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             capture_output=True,
-            text=True,
             timeout=max(5.0, (timeout_ms / 1000.0) + 5.0),
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise OtaError("OTA_PRECHECK_FAILED", f"Failed to execute Node precheck: {exc}") from exc
-    finally:
-        with contextlib.suppress(OSError):
-            tmp_file.unlink(missing_ok=True)
 
-    combined = (proc.stdout or proc.stderr or "").strip()
+    stdout_text = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+    stderr_text = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
+    combined = (stdout_text or stderr_text).strip()
     parsed: dict[str, Any] = {}
     if combined:
         try:
