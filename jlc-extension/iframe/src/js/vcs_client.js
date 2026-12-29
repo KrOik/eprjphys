@@ -1404,7 +1404,7 @@
   async function vcsCancelCiPipeline() {
     const vcs = state.vcs;
     const active = vcsRunningCi;
-    if (!vcs || (!vcs.ciBusy && !active)) return false;
+    if (!vcs || (!vcs.ciBusy && !active && !vcs.ciJobId)) return false;
     const jobId = vcs.ciJobId || (active && active.jobId) || null;
     ++ciStartSeq;
     if (active) {
@@ -1425,7 +1425,7 @@
     showBanner('已取消硬件签核。', 'info');
     if (jobId) {
       try {
-        await bridgeRequest('/api/v1/jobs/cancel', 'POST', { job_id: jobId }, { timeoutMs: 3000 });
+        await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jobId, job_id: jobId }, { timeoutMs: 3000 });
       } catch (_err) {
         /* Best-effort backend cancel; local UI is already unlocked. */
       }
