@@ -127,7 +127,7 @@ svg { display: block; flex: none; width: 1.32em; height: 1.32em; stroke: current
 .links { gap: 2.15em; font-weight: 500; }
 .links .repository { gap: .28em; letter-spacing: -.005em; }
 .repository svg { width: 1em; height: 1em; }
-.guide-link, .repository { min-height: 42px; }
+.guide-link, .privacy-link, .repository { min-height: 42px; }
 .download {
   min-height: var(--button-height);
   border-radius: 99px;
@@ -429,7 +429,7 @@ nav button[aria-pressed="true"]:focus-visible { color: #fff; }
   .preview:hover { transform: scale(1.04); box-shadow: 0 0 0 2px white, 0 0 0 3px #36281635, 0 9px 20px -4px #43372655; }
   .preview:hover svg { transform: scale(1.08); }
   .download:hover { background: #090906; box-shadow: 0 5px 12px #483b2733; transform: translateY(-1px); }
-  .guide-link:hover, .repository:hover { color: #524b41; }
+  .guide-link:hover, .privacy-link:hover, .repository:hover { color: #524b41; }
   nav button[aria-pressed="false"]:hover:not(:active) { transform: translateY(-1px); }
 }
 
@@ -616,10 +616,14 @@ dialog .round { width: 38px; }
   .copy { margin-top: 5cqh; }
   .copy p { font-size: clamp(12px, min(3.8cqw, 2.56cqh), 18px); }
 }
+@media (max-width: 440px) {
+  .brand { font-size: 1.8em; }
+  .links { gap: .9em; }
+  .guide-link svg { display: none; }
+}
 @media (max-width: 370px) {
-  .brand { font-size: 1.85em; }
-  .links { gap: .84em; }
-  .guide-link svg, .count { display: none; }
+  .links { gap: .75em; }
+  .count { display: none; }
 }
 @media (max-width: 500px) {
   #viewer { width: 95vw; max-width: 95vw; padding-inline: 0; }

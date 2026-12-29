@@ -104,7 +104,7 @@ eprjphys kit info --codex-config stdio
 
 ### 2.1.5.1 配置建议 {#结果分析与配置建议}
 
-- **`eprjphys kit benchmark` 输出 `passed: true`**：反映本机稀疏线性代数求解与电热耦合迭代精度处于标定门限内，计算所得的压降、电流密度与温升数据可用于工程评审；完整商业软件对照数据见 [求解器精度对标](accuracy-and-ansys-benchmark.md)。
+- **`eprjphys kit benchmark` 输出 `passed: true`**：反映本机稀疏线性代数求解与电热耦合迭代精度处于标定门限内，计算所得的压降、电流密度与温升数据可用于工程评审；完整解析与开源验证数据见 [验证测试概览](accuracy-and-benchmarks.md)。
 - **`eprjphys kit doctor` 提示缺少可选 `fem` 依赖**：表示当前环境使用内置基础场求解组件，常规 2.5D 直流压降、电热耦合与铜层地回流扫描仍可正常执行；如需启用高阶二维有限元截面场分析，可按提示补充安装对应扩展依赖。
 - **扩展状态栏提示需要匹配版本**：表示前端 `.eext` 扩展与后台守护进程协议版本不一致。建议安装同版本后端 Wheel 并重新执行 `eprjphys daemon start` 完成滚动更新。
 

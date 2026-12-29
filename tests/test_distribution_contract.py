@@ -213,6 +213,7 @@ def compliance_checkout(tmp_path: Path) -> Path:
         "pyproject.toml",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
+        "LICENSES/GPL-3.0-only.txt",
         "server.json",
         "jlc-extension/extension.json",
         "src/eprjphys/vcs/ci/emitters.py",

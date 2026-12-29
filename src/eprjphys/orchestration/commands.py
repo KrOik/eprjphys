@@ -70,6 +70,9 @@ from eprjphys.solvers.benchmark_reference import (
     load_reference_bundle_json,
     run_2r_junction_calibration,
     run_jlc_impedance_calibration,
+    run_skfem_busbar_calibration,
+    run_thermal_1d_conduction_calibration,
+    run_via_barrel_analytical_calibration,
 )
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
@@ -145,7 +148,16 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
     rel_err_pct = abs(fvm.sink_avg_ir_drop_v - exact.voltage_drop_v) / exact.voltage_drop_v * 100.0
     jlc_cal = run_jlc_impedance_calibration()
     t2r_cal = run_2r_junction_calibration()
-    overall_passed = bool(rel_err_pct <= 5.0 and et.converged and jlc_cal.passed and t2r_cal.passed)
+    via_cal = run_via_barrel_analytical_calibration()
+    t1d_cal = run_thermal_1d_conduction_calibration()
+    overall_passed = bool(
+        rel_err_pct <= 5.0
+        and et.converged
+        and jlc_cal.passed
+        and t2r_cal.passed
+        and via_cal.passed
+        and t1d_cal.passed
+    )
 
     out: dict[str, Any] = {
         "benchmark": "1oz_straight_trace_50mm_x_2mm_3A",
@@ -157,6 +169,8 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         "steady_temp_c": quantize_float(et.steady_temp_c, PREC_TEMP_C),
         "jlc_impedance_calibration": jlc_cal.to_dict(),
         "thermal_2r_calibration": t2r_cal.to_dict(),
+        "via_barrel_analytical_calibration": via_cal.to_dict(),
+        "thermal_1d_conduction_calibration": t1d_cal.to_dict(),
     }
 
     try:
@@ -166,8 +180,13 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         out["tri_p1_ir_drop_mv"] = tri_mv
         out["tri_fvm_difference_mv"] = tri_mv - fvm.sink_avg_ir_drop_v * 1e3
         overall_passed &= bool(abs(tri_mv / exact.voltage_drop_v / 1000 - 1) < 0.05)
+
+        skfem_busbar = run_skfem_busbar_calibration()
+        out["skfem_lshape_busbar_calibration"] = skfem_busbar.to_dict()
+        overall_passed &= bool(skfem_busbar.passed)
     except ImportError:
         out["tri_p1_ir_drop_mv"] = None
+        out["skfem_lshape_busbar_calibration"] = None
 
     if reference_json is not None:
         ref_path = Path(reference_json)

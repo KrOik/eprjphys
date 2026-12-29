@@ -90,6 +90,11 @@ ATTESTATION_FP_PLACEHOLDER = "__EPRJPHYS_ATTESTATION_FP__"
 WATERMARK_CHANNEL_ENV = "EPRJPHYS_WATERMARK_CHANNEL"
 DEFAULT_WATERMARK_CHANNEL = "community"
 MAX_EEXT_SIZE_BYTES = 5 * 1024 * 1024  # 5.00 MiB hard budget
+REQUIRED_ARCHIVE_LICENSE_FILES: tuple[str, ...] = (
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSES/GPL-3.0-only.txt",
+)
 
 
 def _load_minify_module(ext_dir: Path) -> ModuleType:
@@ -441,24 +446,38 @@ def project_engine_version(repo_root: Path) -> str:
 
 
 def validate_engine_wheel(data: bytes, version: str) -> None:
-    """Check the packaged metadata as well as the external filename."""
+    """Check the packaged metadata, license files, and external filename."""
     dist = f"eprjphys-{version}.dist-info"
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             metadata = BytesParser().parsebytes(archive.read(f"{dist}/METADATA"), headersonly=True)
             wheel = BytesParser().parsebytes(archive.read(f"{dist}/WHEEL"), headersonly=True)
-            if (
+            names = set(archive.namelist())
+            if not (
                 metadata["Name"] == "eprjphys"
                 and metadata["Version"] == version
                 and metadata["Requires-Python"] == ">=3.11"
                 and wheel["Root-Is-Purelib"] == "true"
                 and wheel.get_all("Tag") == ["py3-none-any"]
-                and "eprjphys/__init__.py" in archive.namelist()
+                and "eprjphys/__init__.py" in names
             ):
-                return
+                raise ValueError(
+                    f"Expected universal engine wheel metadata for {version}, Python >=3.11"
+                )
+            missing_licenses = [
+                rel
+                for rel in REQUIRED_ARCHIVE_LICENSE_FILES
+                if f"{dist}/licenses/{rel}" not in names
+                or not archive.read(f"{dist}/licenses/{rel}").strip()
+            ]
+            if missing_licenses:
+                raise ValueError(
+                    "Engine wheel missing required license files under "
+                    f"{dist}/licenses/: {', '.join(missing_licenses)}"
+                )
+            return
     except (zipfile.BadZipFile, KeyError) as exc:
         raise ValueError("Missing or corrupt engine wheel metadata") from exc
-    raise ValueError(f"Expected universal engine wheel metadata for {version}, Python >=3.11")
 
 
 def prepare_extension(ext_dir: Path, *, rebuild: bool = True) -> int:
@@ -615,9 +634,11 @@ def build_eext(
             if img_path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}:
                 raw_files.append((img_path, rel_img))
 
-    license_path = repo_root / "LICENSE"
-    if license_path.is_file():
-        raw_files.append((license_path, "LICENSE"))
+    for rel_license in REQUIRED_ARCHIVE_LICENSE_FILES:
+        license_path = repo_root / rel_license
+        if not license_path.is_file():
+            raise FileNotFoundError(f"Missing required license file for .eext: {license_path}")
+        raw_files.append((license_path, rel_license))
 
     logo_path = ext_dir / "images" / "logo.png"
     logo_bytes = logo_path.read_bytes()
