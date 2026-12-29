@@ -198,7 +198,7 @@ describe('Unified shell routing, 5-tab rail, and grouped Tools launcher', () => 
     expect(btnTools.getAttribute('aria-expanded')).toBe('true');
 
     // Close via Escape
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(popover.hidden).toBe(true);
     expect(btnTools.getAttribute('aria-expanded')).toBe('false');
 
@@ -290,7 +290,7 @@ describe('Unified shell routing, 5-tab rail, and grouped Tools launcher', () => 
       ['Digit9', 'filter'],
     ];
     for (const [code, view] of expected) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { code, altKey: true, bubbles: true }));
+      document.dispatchEvent(new window.KeyboardEvent('keydown', { code, altKey: true, bubbles: true }));
       expect(Router.current()).toBe(view);
     }
   });

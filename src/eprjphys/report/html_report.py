@@ -522,7 +522,10 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
         else '<div class="meta">All screened checks within baseline screening limits.</div>'
     )
 
-    nav_html = f'<nav class="report-nav" id="report-nav">{"".join(nav_links)}</nav>'
+    nav_html = (
+        f'<nav class="report-nav" id="report-nav" aria-label="Report sections">'
+        f'{"".join(nav_links)}</nav>'
+    )
     v_cls = summary["verdict"]
     v_lbl = html.escape(summary["verdict_label"])
     exec_html = (
@@ -740,7 +743,8 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     for hs in sorted_hs:
         label = html.escape(f"#{hs.rank} {hs.net} ({hs.value:.2f} {hs.unit})", quote=True)
         rows.append(
-            f'<tr class="locatable" data-locate-layer="{html.escape(hs.layer, quote=True)}" '
+            f'<tr class="locatable" tabindex="0" '
+            f'data-locate-layer="{html.escape(hs.layer, quote=True)}" '
             f'data-locate-x="{_q0(hs.x_mm, PREC_MM)}" data-locate-y="{_q0(hs.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
             f"<td>#{html.escape(str(hs.rank))}</td>"
@@ -756,9 +760,10 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     tools = (
         '<div class="table-tools" data-filter-table="hotspots-table">'
         '<input class="table-search" type="search" '
+        'aria-label="Filter hotspots by net, layer, or note" '
         'placeholder="Filter hotspots by net, layer, note..." />'
         f'<span class="meta" data-filter-count>{len(sorted_hs)} / {len(sorted_hs)} rows</span>'
-        '<span class="meta">&bull; Click any row to center map</span>'
+        '<span class="meta">&bull; Click or press Enter on any row to center map</span>'
         "</div>"
         if sorted_hs
         else ""
@@ -850,7 +855,12 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     Device Junction Temperatures (2-Resistor Thermal Model) {summary_badge}
   </h2>
   <div class="table-tools" data-filter-table="device-junction-table">
-    <input class="table-search" type="search" placeholder="Filter devices by refdes or layer..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="Filter devices by refdes or layer"
+      placeholder="Filter devices by refdes or layer..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> Over-temp / low margin only</label>
     <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} rows</span>
   </div>
@@ -881,7 +891,8 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
         dt_str = f"{v.temp_rise_c:.1f} &deg;C" if v.temp_rise_c is not None else "N/A"
         label = html.escape(f"Via {v.net} ({v.utilization_ratio * 100.0:.0f}%)", quote=True)
         rows.append(
-            f'<tr class="{row_cls}" data-locate-layer="{html.escape(v.start_layer, quote=True)}" '
+            f'<tr class="{row_cls}" tabindex="0" '
+            f'data-locate-layer="{html.escape(v.start_layer, quote=True)}" '
             f'data-locate-x="{_q0(v.x_mm, PREC_MM)}" data-locate-y="{_q0(v.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
             f"<td><code>{html.escape(v.net)}</code></td>"
@@ -900,7 +911,9 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     )
     tools = (
         '<div class="table-tools" data-filter-table="via-assessment-table">'
-        '<input class="table-search" type="search" placeholder="Filter vias by net or span..." />'
+        '<input class="table-search" type="search" '
+        'aria-label="Filter vias by net or span" '
+        'placeholder="Filter vias by net or span..." />'
         '<label class="meta">'
         '<input type="checkbox" data-fail-only /> Warnings / overloaded only'
         "</label>"
@@ -1088,6 +1101,42 @@ def _render_si_section(
     dp_tally_cls = "bad" if dp_fail else "good"
     se_n = len(impedance_rows)
     dp_n = len(diff_pair_rows)
+    def _sort_th(kind: str, label: str) -> str:
+        return (
+            f'<th data-sort="{kind}" aria-sort="none">'
+            f'<button type="button" class="sort-btn">{label}</button></th>'
+        )
+
+    se_headers = "".join(
+        _sort_th(k, lbl)
+        for k, lbl in (
+            ("text", "Net"),
+            ("text", "Layer"),
+            ("text", "Topology"),
+            ("num", "Width (mm)"),
+            ("num", "Z0 / Target"),
+            ("num", "Deviation"),
+            ("num", "Max Step"),
+            ("num", "Length"),
+            ("num", "Delay"),
+            ("text", "Notes"),
+        )
+    )
+    dp_headers = "".join(
+        _sort_th(k, lbl)
+        for k, lbl in (
+            ("text", "Pair"),
+            ("text", "P / N Nets"),
+            ("text", "Layer"),
+            ("num", "W / Gap (mm)"),
+            ("num", "Zdiff / Target"),
+            ("num", "Deviation"),
+            ("num", "Length Skew"),
+            ("num", "Delay Skew"),
+            ("text", "Notes"),
+        )
+    )
+
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
     <span class="tier-tag">Tier 3</span>
@@ -1101,40 +1150,38 @@ def _render_si_section(
   </p>
   <h3>单端阻抗 (Single-Ended Z0)</h3>
   <div class="table-tools" data-filter-table="si-impedance-table">
-    <input class="table-search" type="search" placeholder="Filter single-ended nets..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="Filter single-ended nets"
+      placeholder="Filter single-ended nets..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> Failures only</label>
     <span class="meta" data-filter-count>{se_n} / {se_n} rows</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
-        <tr>
-          <th data-sort="text">Net</th><th data-sort="text">Layer</th>
-          <th data-sort="text">Topology</th><th data-sort="num">Width (mm)</th>
-          <th data-sort="num">Z0 / Target</th><th data-sort="num">Deviation</th>
-          <th data-sort="num">Max Step</th><th data-sort="num">Length</th>
-          <th data-sort="num">Delay</th><th data-sort="text">Notes</th>
-        </tr>
+        <tr>{se_headers}</tr>
       </thead>
       <tbody>{se_body}</tbody>
     </table>
   </div>
   <h3>差分对 (Differential Pairs Zdiff &amp; Skew)</h3>
   <div class="table-tools" data-filter-table="si-diffpair-table">
-    <input class="table-search" type="search" placeholder="Filter differential pairs..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="Filter differential pairs"
+      placeholder="Filter differential pairs..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> Failures only</label>
     <span class="meta" data-filter-count>{dp_n} / {dp_n} rows</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
-        <tr>
-          <th data-sort="text">Pair</th><th data-sort="text">P / N Nets</th>
-          <th data-sort="text">Layer</th><th data-sort="num">W / Gap (mm)</th>
-          <th data-sort="num">Zdiff / Target</th><th data-sort="num">Deviation</th>
-          <th data-sort="num">Length Skew</th><th data-sort="num">Delay Skew</th>
-          <th data-sort="text">Notes</th>
-        </tr>
+        <tr>{dp_headers}</tr>
       </thead>
       <tbody>{dp_body}</tbody>
     </table>
@@ -1201,6 +1248,7 @@ def render_interactive_html_report(
   </header>
 
   {nav_html}
+  <main id="report-main">
   {parse_warnings_html}
   {exec_summary_html}
   {_render_adaptive_dc(data.adaptive_dc)}
@@ -1211,8 +1259,12 @@ def render_interactive_html_report(
       Interactive Layer Heatmap &amp; Return-Path Inspector
     </h2>
     <div class="toolbar">
-      <div class="tab-group" id="layer-tabs"><span class="tab-label">Copper Layer:</span></div>
-      <div class="tab-group" id="mode-tabs"><span class="tab-label">Map Mode:</span></div>
+      <div class="tab-group" id="layer-tabs" role="group" aria-label="Copper Layer">
+        <span class="tab-label" aria-hidden="true">Copper Layer:</span>
+      </div>
+      <div class="tab-group" id="mode-tabs" role="group" aria-label="Map Mode">
+        <span class="tab-label" aria-hidden="true">Map Mode:</span>
+      </div>
       <div class="overlay-toggles">
         <label><input type="checkbox" id="tog-hotspots" checked /> Hotspots</label>
         <label><input type="checkbox" id="tog-splits" checked /> Splits</label>
@@ -1221,13 +1273,32 @@ def render_interactive_html_report(
     </div>
     <div class="canvas-stage">
       <div class="canvas-wrap">
-        <canvas id="heatmap-canvas" width="760" height="460"></canvas>
+        <canvas
+          id="heatmap-canvas"
+          width="760"
+          height="460"
+          tabindex="0"
+          role="img"
+          aria-label="Interactive PCB field heatmap"
+        ></canvas>
         <div class="canvas-footer">
-          <span>Scroll to zoom &bull; Drag to pan &bull; Double-click to reset</span>
+          <span>
+            Scroll or +/- to zoom &bull; Drag or arrows to pan &bull; Double-click or 0 to reset
+          </span>
           <div class="tab-group">
             <span class="meta" id="zoom-readout">1.0x</span>
-            <button type="button" class="ctrl-btn" id="btn-zoom-out">-</button>
-            <button type="button" class="ctrl-btn" id="btn-zoom-in">+</button>
+            <button
+              type="button"
+              class="ctrl-btn"
+              id="btn-zoom-out"
+              aria-label="Zoom out"
+            >-</button>
+            <button
+              type="button"
+              class="ctrl-btn"
+              id="btn-zoom-in"
+              aria-label="Zoom in"
+            >+</button>
             <button type="button" class="ctrl-btn" id="btn-zoom-reset">Reset Fit</button>
           </div>
         </div>
@@ -1243,8 +1314,9 @@ def render_interactive_html_report(
         <div class="cb-labels">
           <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
         </div>
-        <p class="meta" id="ro-note" style="margin-top:10px;">
-          Move cursor over board canvas to inspect coordinates and field values.
+        <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
+          Move cursor over board canvas or use arrow keys, +/-, and 0 to inspect coordinates
+          and field values.
         </p>
       </aside>
     </div>
@@ -1260,6 +1332,7 @@ def render_interactive_html_report(
     <h2>Modeling Boundary &amp; Scope Disclaimer</h2>
     <div class="disclaimer">{disclaimer_html}</div>
   </section>
+  </main>
 
   {_WM_SPEC_MARKER}
   <script id="eprjphys-data" type="application/json">{payload_json}</script>

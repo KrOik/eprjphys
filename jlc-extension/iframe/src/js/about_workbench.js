@@ -155,27 +155,23 @@
         return null;
       }
 
-      let hostPads = null;
-      if (eda.pcb_PrimitivePad && typeof eda.pcb_PrimitivePad.getAll === 'function') {
-        try {
-          const pads = await eda.pcb_PrimitivePad.getAll();
-          if (Array.isArray(pads)) hostPads = pads;
-        } catch (_e) {
-          hostPads = null;
-        }
-      }
+      const [padsRes, compsRes, ratlinesRes] = await Promise.allSettled([
+        eda.pcb_PrimitivePad && typeof eda.pcb_PrimitivePad.getAll === 'function'
+          ? (async () => eda.pcb_PrimitivePad.getAll())()
+          : Promise.resolve(null),
+        eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function'
+          ? (async () => eda.pcb_PrimitiveComponent.getAll())()
+          : Promise.resolve(null),
+        probeHostRatlines(),
+      ]);
 
-      let hostComps = null;
-      if (eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
-        try {
-          const comps = await eda.pcb_PrimitiveComponent.getAll();
-          if (Array.isArray(comps)) hostComps = comps;
-        } catch (_e) {
-          hostComps = null;
-        }
-      }
-
-      const hostUnrouted = await probeHostRatlines();
+      const hostPads = padsRes.status === 'fulfilled' && Array.isArray(padsRes.value)
+        ? padsRes.value
+        : null;
+      const hostComps = compsRes.status === 'fulfilled' && Array.isArray(compsRes.value)
+        ? compsRes.value
+        : null;
+      const hostUnrouted = ratlinesRes.status === 'fulfilled' ? ratlinesRes.value : null;
       const hasOpenHostDoc = Boolean(
         (ctx && (ctx.hasOpenPcb || ctx.documentUuid)) ||
         (hostPads && hostPads.length > 0) ||

@@ -2797,6 +2797,7 @@ def scan_board_impedance(
         | {poly.net for poly in working_board.polygons if poly.net}
     )
 
+    requested: list[str] = []
     if nets is not None:
         requested = sorted({n for n in nets if n})
         candidates = sorted({n for n in requested if n in traces_by_net})
@@ -2973,12 +2974,21 @@ def scan_board_impedance(
             )
     se_kept, se_omitted = truncate_top_n(se_all, top_n)
     dp_kept, dp_omitted = truncate_top_n(dp_all, top_n)
+    has_checks = bool(se_all or dp_all)
+    unresolved_nets = {n for n, _ in ctx.unresolved}
+    missing_requested = (
+        [n for n in requested if n not in stats_by_net and n not in unresolved_nets]
+        if nets is not None
+        else []
+    )
     notes: list[str] = []
     if not stats_by_net:
         summary = summarize_unassigned_copper(working_board)
         notes.append(
             summary.warning if summary.is_mostly_unassigned else "没有找到已布线的高速网络"
         )
+    if missing_requested:
+        notes.append("指定网络缺失或未布线：" + "、".join(missing_requested))
     if ctx.unresolved:
         notes.append("No reference ground: " + ", ".join(n for n, _ in sorted(ctx.unresolved)))
     if ctx.ignored_pours:
@@ -2995,7 +3005,7 @@ def scan_board_impedance(
         single_ended_checks=se_kept,
         diff_pair_checks=dp_kept,
         violations_count=violations,
-        passed=violations == 0 and not ctx.unresolved,
+        passed=has_checks and not missing_requested and violations == 0 and not ctx.unresolved,
         unresolved_sections=[ctx.unresolved[k] for k in sorted(ctx.unresolved)],
         stackup_inferred_er=_stackup_mean_er(working_board, default_er),
         note="；".join(notes),
