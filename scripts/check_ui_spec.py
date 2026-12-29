@@ -33,6 +33,7 @@ import argparse
 import ast
 import json
 import re
+import runpy
 import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
@@ -155,12 +156,10 @@ class Violation:
 
 
 def _load_tokens_css(repo_root: Path) -> str:
-    src = repo_root / "src"
-    if str(src) not in sys.path:
-        sys.path.insert(0, str(src))
-    from eprjphys.report.design_tokens import EDS_TOKENS_CSS
-
-    return EDS_TOKENS_CSS
+    path = repo_root / "src/eprjphys/report/design_tokens.py"
+    if not path.is_file():
+        path = Path(__file__).resolve().parents[1] / "src/eprjphys/report/design_tokens.py"
+    return runpy.run_path(str(path))["EDS_TOKENS_CSS"].replace("\r\n", "\n")
 
 
 def _split_token_block(text: str) -> tuple[str, str | None, int]:

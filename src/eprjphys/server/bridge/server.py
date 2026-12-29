@@ -140,6 +140,10 @@ class BridgeServer(ThreadingHTTPServer):
         if server_address[0] and self.address_family == socket.AF_INET:
             server_address = (socket.gethostbyname(server_address[0]), server_address[1])
         self.is_loopback_bound = is_loopback_host(server_address[0])
+        # High-entropy per-daemon capability token required for opaque Origin: null
+        # browser requests. Held in memory only and exposed exclusively to non-browser
+        # loopback callers with no Origin header.
+        self.bridge_session_token: str = secrets.token_urlsafe(32)
         self.ephemeral_vault_key = (
             load_or_create_local_vault_key() if self.is_loopback_bound else process_vault_key()
         )
