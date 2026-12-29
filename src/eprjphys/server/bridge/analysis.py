@@ -16,7 +16,6 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import eprjphys.pipeline as _pipeline
@@ -31,8 +30,7 @@ from eprjphys.core.dc_precheck import (
     screening_options,
 )
 from eprjphys.core.envelope import canonical_json_fingerprint
-from eprjphys.core.intent import DEFAULT_MAX_IR_DROP_MV, PowerIntent, is_ground_net_name
-from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import (
     PREC_A,
     PREC_J,
@@ -51,8 +49,6 @@ from eprjphys.patching.generator import PatchConstraints
 from eprjphys.patching.models import PatchKind, widening_disabled
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
-    RailScanItem,
-    RailScanReport,
     _extract_loop_drop_mv,
     _serialize_optional_solver_result,
     compute_geometry_hash,
@@ -61,11 +57,9 @@ from eprjphys.pipeline import (
 )
 from eprjphys.report.summary import build_overall_assessment, describe_hotspot, describe_via
 from eprjphys.server.progressive_jobs import ProgressiveJob
-from eprjphys.solvers.layout_review import LayoutCache
-from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
-from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
+from eprjphys.solvers.safe_current_envelope import envelope_health
 from eprjphys.solvers.thermal_25d import solve_coupled_electro_thermal_from_board
 from eprjphys.solvers.via_check import check_via_currents
 from eprjphys.vcs.metric_catalog import conditions_hash
@@ -105,22 +99,23 @@ from .findings import (
     _append_manual_layout_findings,
     _audit_geometry_key,
     _bridge_constraints,
+    _build_device_junctions_summary,
     _build_findings_list,
     _build_rule_thresholds,
     _call_with_thresholds,
     _dedupe_findings_by_fix,
-    _enrich_layout_findings_mil,
     _extract_layout_limit_overrides,
     _format_patches_payload,
     _generate_bridge_patches,
     _guidance_fields,
     _layout_input_hash,
     _link_findings_to_patches,
+    _lookup_cached_layout_audit,
     _merge_nearby_hotspots,
     _rail_drop_finding,
     _rail_drop_insert_index,
     _return_violations,
-    _run_layout_audit_with_overrides,
+    _run_or_get_cached_layout_audit,
 )
 from .heatmaps import (
     _analysis_primary_layer,
@@ -434,9 +429,9 @@ def _extract_phase3_request_options(
 
 def _dc_scan_grid_key(board, dx_mm, limit):
     """Caps above the complete copper envelope cannot coarsen a DC rail."""
-    from eprjphys.solvers.mesh_25d import _board_extent_mm
+    from eprjphys.solvers.mesh_geometry import board_extent_mm
 
-    left, bottom, right, top = _board_extent_mm(board)
+    left, bottom, right, top = board_extent_mm(board)
     # Custom land polygons can extend beyond the nominal pad dimensions.
     for pad in board.pads:
         for polygon in pad.copper_polygons:
@@ -670,292 +665,6 @@ def _cached_gnd_scan(entry, cfg, budget, *, cache_options=None):
     return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
 
 
-def _scan_rails_compat(
-    job: ProgressiveJob,
-    board: BoardGeometry,
-    *,
-    discretization: CachedDiscretization,
-    intent: PowerIntent,
-    intent_path: Path | None = None,
-    dx_mm: float = 0.5,
-    coupled: bool = False,
-    ambient_temp_c: float = 25.0,
-    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
-    include_loop_gnd: bool = False,
-    max_rails: int | None = None,
-    max_ir_drop_mv: float | None = None,
-    drop_pct: float | None = None,
-    max_trace_rise_c: float | None = None,
-    max_via_rise_c: float | None = None,
-    max_density_a_mm2: float | None = None,
-) -> RailScanReport:
-    """Compatibility with the pre-callback pipeline: same scoring and skip policy."""
-    _perf_budget = current_performance_budget()
-    if _perf_budget is not None:
-        if max_grid_cells == DEFAULT_POWER_GRID_CELLS:
-            max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
-        if max_rails == 20 and _perf_budget.max_rails is None:
-            max_rails = None
-    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
-    copper_nets.update(v.net for v in board.vias if v.net)
-    candidate_nets: list[str] = []
-    seen: set[str] = set()
-
-    for rail in sorted(intent.rails, key=lambda item: item.net):
-        if rail.net in copper_nets and rail.net not in seen:
-            pad_refs = sorted(
-                dict.fromkeys(p.refdes for p in board.pads_on_net(rail.net) if p.refdes)
-            )
-            if len(pad_refs) >= 2:
-                candidate_nets.append(rail.net)
-                seen.add(rail.net)
-
-    # Fallback if no power-named nets were analyzable: include non-ground copper nets with >=2 refs.
-    if not candidate_nets:
-        for net_name in sorted(copper_nets):
-            if net_name in seen or is_ground_net_name(net_name):
-                continue
-            pad_refs = sorted(
-                dict.fromkeys(p.refdes for p in board.pads_on_net(net_name) if p.refdes)
-            )
-            if len(pad_refs) >= 2:
-                candidate_nets.append(net_name)
-                seen.add(net_name)
-
-    options = screening_options(
-        {
-            "max_ir_drop_mv": max_ir_drop_mv,
-            "drop_pct": drop_pct,
-            "max_trace_rise_c": max_trace_rise_c,
-            "max_via_rise_c": max_via_rise_c,
-            "max_density_a_mm2": max_density_a_mm2,
-        }
-    )
-    items: list[RailScanItem] = []
-    skipped: list[str] = []
-    skipped_envelopes = []
-
-    scan_count = len(candidate_nets) if max_rails is None else max(1, int(max_rails))
-    for rail in intent.rails:
-        if rail.net not in seen:
-            skipped_envelopes.append(
-                {
-                    "net": rail.net,
-                    "status": "unrated",
-                    "reason": "missing_copper"
-                    if rail.net not in copper_nets
-                    else "missing_terminals",
-                }
-            )
-    for net_name in candidate_nets[scan_count:]:
-        skipped_envelopes.append({"net": net_name, "status": "omitted", "reason": "max_rails"})
-
-    def _scan_one_rail(net_name: str) -> tuple[str, Any]:
-        job.check()
-        matching = next((r for r in intent.rails if r.net == net_name), None)
-        limit_mv = (
-            float(matching.max_ir_drop_mv)
-            if (matching is not None and matching.max_ir_drop_mv > 0.0)
-            else DEFAULT_MAX_IR_DROP_MV
-        )
-        try:
-            bundle = run_board_analysis(
-                board,
-                discretization=discretization,
-                net=net_name,
-                intent=intent,
-                intent_path=intent_path,
-                dx_mm=dx_mm,
-                coupled=coupled,
-                ambient_temp_c=ambient_temp_c,
-                skip_return_path=True,
-                top_n=5,
-                max_grid_cells=max_grid_cells,
-                include_loop_gnd=include_loop_gnd,
-                **options,
-            )
-        except Exception:
-            job.check()
-            # A disconnected legacy aggregate must not hide a valid independent
-            # connector. Preserve every unrated terminal and the legacy skipped list.
-            if matching and matching.source_refs:
-                fallback = resolve_precheck(
-                    matching,
-                    voltage_v=matching.nominal_voltage_v or 3.3,
-                    current_a=None,
-                    sink_currents=matching.sink_currents,
-                    sink_weights=matching.sink_weights,
-                    temp_c=ambient_temp_c,
-                    source_refs=matching.source_refs,
-                    sink_refs=matching.load_refs,
-                    budget_mv=max_ir_drop_mv,
-                    warn_pct=drop_pct,
-                )
-                physical = (
-                    apply_stackup_preset(board, intent.stackup_preset)
-                    if intent.stackup_preset
-                    else board
-                )
-                req = envelope_spec(
-                    physical,
-                    matching,
-                    fallback,
-                    net=net_name,
-                    source_refs=matching.source_refs,
-                    sink_refs=matching.load_refs,
-                    sink_currents=matching.sink_currents,
-                    sink_weights=matching.sink_weights,
-                    nominal_currents=nominal_loads(intent.analysis, net_name),
-                    policy=EnvelopePolicy.from_options(
-                        intent.analysis.get("safe_current_envelope") or {}, options
-                    ),
-                    dx_mm=dx_mm,
-                    max_grid_cells=max_grid_cells,
-                    include_loop_gnd=include_loop_gnd,
-                )
-                return ("skip", (net_name, solve_safe_current_envelope(physical, req)))
-            return (
-                "skip",
-                (net_name, {"net": net_name, "status": "unrated", "reason": "missing_roles"}),
-            )
-
-        limit_mv = float(bundle.precheck.get("budget_mv", limit_mv))
-        max_drop_mv = float(bundle.ir_result.max_ir_drop_v) * 1.0e3
-        ir_ratio = max_drop_mv / max(limit_mv, 1e-6)
-        v_drop_pct = (max_drop_mv / max(abs(bundle.voltage_v) * 1e3, 1e-6)) * 100.0
-        peak_t = (
-            float(bundle.coupled_result.peak_temp_c) if bundle.coupled_result is not None else None
-        )
-        peak_tr = (
-            float(bundle.coupled_result.peak_temp_rise_c)
-            if bundle.coupled_result is not None
-            else None
-        )
-        via_util = float(bundle.via_report.max_utilization)
-        ov_count = int(bundle.via_report.overloaded_count)
-        loop_mv = _extract_loop_drop_mv(bundle.loop_ir_result)
-
-        # Severity scoring: IR-drop violation ratio + temp rise + via overload/utilization.
-        temp_term = max(0.0, (peak_tr or 0.0) / 30.0)
-        via_term = via_util + 0.5 * ov_count
-        severity = ir_ratio * 2.0 + temp_term * 1.5 + via_term
-
-        if ir_ratio >= 1.0 or ov_count > 0 or (peak_tr is not None and peak_tr >= 40.0):
-            health = "error"
-        elif ir_ratio >= 0.6 or via_util >= 0.8 or (peak_tr is not None and peak_tr >= 20.0):
-            health = "warn"
-        else:
-            health = "ok"
-
-        return (
-            "ok",
-            RailScanItem(
-                rank=0,
-                net=net_name,
-                health_level=envelope_health(health, bundle.safe_current_envelope),
-                severity_score=severity,
-                nominal_voltage_v=bundle.voltage_v,
-                current_a=bundle.current_a,
-                max_drop_mv=max_drop_mv,
-                max_drop_limit_mv=limit_mv,
-                ir_drop_ratio=ir_ratio,
-                voltage_drop_pct=v_drop_pct,
-                peak_temp_c=peak_t,
-                peak_temp_rise_c=peak_tr,
-                via_max_utilization=via_util,
-                overloaded_vias_count=ov_count,
-                source_refs=sorted(bundle.source_refs),
-                sink_refs=sorted(bundle.sink_refs),
-                loop_drop_mv=loop_mv,
-                precheck=bundle.precheck,
-                safe_current_envelope=bundle.safe_current_envelope,
-            ),
-        )
-
-    targets = candidate_nets[:scan_count]
-    total = len(targets)
-    job.publish(
-        "rails_init",
-        {
-            "board_name": board.name,
-            "nets": targets,
-            "total_rails": total,
-            "skipped_envelopes": list(skipped_envelopes),
-        },
-        immutable=True,
-    )
-    job.start("rail_scan")
-    completed = {}
-
-    def _deliver(index, result):
-        job.check()
-        completed[index] = result
-        kind, payload = result
-        counts = {"done_rails": len(completed), "total_rails": total}
-        if kind == "ok":
-            job.emit("rail_item", {"rail": payload.to_dict(), **counts}, immutable=True)
-        else:
-            job.emit("rail_skipped", {"skipped_envelope": payload[1], **counts}, immutable=True)
-        job.tracker.update_subprogress(
-            "rail_scan",
-            len(completed) / total,
-            f"已扫描 {len(completed)}/{total} 路电源",
-            done_units=len(completed),
-            total_units=total,
-        )
-
-    rail_workers = min(
-        total,
-        _perf_budget.cpu_threads if _perf_budget is not None else 1,
-        _outer_pool_max_workers(),
-    )
-    if _perf_budget is not None and total > 1 and rail_workers > 1:
-        with ThreadPoolExecutor(max_workers=rail_workers) as pool:
-            futures = {
-                pool.submit(contextvars.copy_context().run, _scan_one_rail, net): i
-                for i, net in enumerate(targets)
-            }
-            try:
-                for future in as_completed(futures):
-                    _deliver(futures[future], future.result())
-            except BaseException:
-                for future in futures:
-                    future.cancel()
-                raise
-    else:
-        for i, net in enumerate(targets):
-            _deliver(i, _scan_one_rail(net))
-    job.tracker.finish_stage("rail_scan")
-    # Restore candidate order for skipped rows, independent of completion order.
-    rail_results = [completed[i] for i in range(total)]
-    for kind, payload in rail_results:
-        if kind == "ok":
-            items.append(payload)
-        else:
-            net_name, env_entry = payload
-            skipped.append(net_name)
-            skipped_envelopes.append(env_entry)
-
-    health_rank = {"error": 0, "warn": 1, "ok": 2}
-    items.sort(
-        key=lambda r: (
-            health_rank.get(r.health_level, 2),
-            -round(r.severity_score, 4),
-            -round(r.max_drop_mv, 4),
-            r.net,
-        )
-    )
-    for idx, item in enumerate(items, start=1):
-        item.rank = idx
-
-    return RailScanReport(
-        board_name=board.name,
-        rails=items,
-        skipped_rails=skipped,
-        skipped_envelopes=skipped_envelopes,
-    )
-
-
 class _AnalysisStream:
     """A delta is a top-level replacement except for a shallow summary merge."""
 
@@ -1063,6 +772,90 @@ class _AnalysisStream:
         return metadata
 
 
+def _finalize_analysis_summary(
+    *,
+    target_net: str,
+    voltage_v: float,
+    max_drop_mv: float,
+    peak_j_a_per_mm2: float,
+    peak_temp_c: float | None,
+    ambient_temp_c: float,
+    overloaded_vias_count: int,
+    warning_vias_count: int,
+    split_crossings_count: int,
+    proposed_patches_count: int,
+    island_count: int,
+    thermal_runaway_risk: bool,
+    auto_coarsened: bool,
+    actual_dx_mm: float,
+    thresholds: Any | None,
+    layout: Mapping[str, Any],
+    safe_current: Mapping[str, Any] | None,
+    health_basis: str,
+    precheck: Mapping[str, Any],
+    coupled: bool,
+    over_temp_devices: int | None,
+    include_layout_summary_text: bool = True,
+    assess_fn: Any = build_overall_assessment,
+) -> dict[str, Any]:
+    overall = _call_with_thresholds(
+        assess_fn,
+        net=target_net,
+        voltage_v=voltage_v,
+        max_drop_mv=max_drop_mv,
+        peak_j_a_per_mm2=peak_j_a_per_mm2,
+        peak_temp_c=peak_temp_c,
+        ambient_temp_c=ambient_temp_c,
+        overloaded_vias_count=overloaded_vias_count,
+        warning_vias_count=warning_vias_count,
+        split_crossings_count=split_crossings_count,
+        proposed_patches_count=proposed_patches_count,
+        island_count=island_count,
+        thermal_runaway_risk=thermal_runaway_risk,
+        auto_coarsened=auto_coarsened,
+        actual_dx_mm=actual_dx_mm,
+        thresholds=thresholds,
+    )
+    layout_count = int(layout.get("finding_count") or 0)
+    if layout_count:
+        if overall["health_level"] == "ok":
+            overall["health_level"] = "warn"
+            if include_layout_summary_text:
+                overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
+        if include_layout_summary_text:
+            overall["overall_summary"] += f"全板另有 {layout_count} 处布线需要复核。"
+            layout_findings = layout.get("findings") or ()
+            if layout_findings:
+                overall["top_actions"] = (
+                    overall["top_actions"] + [layout_findings[0]["fix_suggestion"]]
+                )[:5]
+
+    health_level = envelope_health(overall["health_level"], dict(safe_current or {}))
+    summary_text = (
+        safe_current["summary_zh"]
+        if safe_current
+        and (
+            health_basis == "unit_current_trial"
+            or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
+        )
+        else overall["overall_summary"]
+    )
+    if label := precheck.get("trial_label_zh"):
+        scope = "，温度仅适用于本次试算" if coupled else ""
+        summary_text = f"{label}{scope}。{summary_text}"
+    if thermal_runaway_risk:
+        health_level = "error"
+    if over_temp_devices:
+        health_level = "error"
+        summary_text = f"{summary_text}另有 {over_temp_devices} 颗器件预测结温超过上限。"
+    return {
+        "health_level": health_level,
+        "overall_summary": summary_text,
+        "top_actions": overall["top_actions"],
+        "voltage_drop_pct": overall["voltage_drop_pct"],
+    }
+
+
 def _compute_full_analysis_payload(
     entry: CachedBoardEntry,
     *,
@@ -1150,10 +943,14 @@ def _compute_full_analysis_payload(
     overrides_fp = ""
     cached_layout: dict[str, Any] | None = None
     if not skip_board_audits:
-        layout_hash = _layout_input_hash(eff_board, entry.intent)
-        overrides_fp = canonical_json_fingerprint(dict(layout_limit_overrides or {}))
-        if layout_audit_cache is not None and not force_refresh:
-            cached_layout = layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
+        layout_hash, overrides_fp, cached_layout = _lookup_cached_layout_audit(
+            eff_board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+        )
 
     thermal_ctx = _canonical_thermal_cache_context(
         entry.intent,
@@ -1238,7 +1035,8 @@ def _compute_full_analysis_payload(
     def _run_rp_only() -> BoardReturnPathReport:
         if rp_cached is not None:
             return rp_cached
-        computed_rp = scan_board_return_paths(eff_board, merge_radius_mm=rp_merge_radius_mm)
+        with entry.mountings.scope(eff_board):
+            computed_rp = scan_board_return_paths(eff_board, merge_radius_mm=rp_merge_radius_mm)
         if return_path_cache is not None:
             return_path_cache.put(rp_cache_key, computed_rp)
         return computed_rp
@@ -1282,19 +1080,17 @@ def _compute_full_analysis_payload(
                     computed_layout = res_layout
         # An abandoned helper must not restart the audit locally after cancellation.
         check_solver_cancelled()
-        if computed_layout is None:
-            review = LayoutCache() if force_refresh else entry.layout_review
-            with review.scope(eff_board), entry.mountings.inputs.scope(eff_board):
-                computed_layout = _run_layout_audit_with_overrides(
-                    eff_board,
-                    entry.intent,
-                    top_n=CACHE_ITEM_CAP,
-                    layout_limit_overrides=layout_limit_overrides,
-                )
-        _enrich_layout_findings_mil(computed_layout)
-        if layout_audit_cache is not None:
-            layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, computed_layout)
-        return computed_layout
+        return _run_or_get_cached_layout_audit(
+            eff_board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+            enrich_mil=True,
+            precomputed=computed_layout,
+            cache_keys=(layout_hash, overrides_fp),
+        )
 
     impedance_payload: dict[str, Any] | None = None
     layout = _deferred_layout_audit_stub()
@@ -1597,63 +1393,13 @@ def _compute_full_analysis_payload(
         max_junction_temp_c: float | None = None
         over_temp_devices: int | None = None
         if coupled_res is not None:
-            raw_dev_results = getattr(coupled_res.thermal_result, "device_results", None) or []
-            device_junctions_payload = [
-                {
-                    "refdes": dr.refdes,
-                    "layer": dr.layer,
-                    "power_w": _q0(float(dr.power_w), 4),
-                    "board_temp_c": quantize_float(dr.board_temp_c, PREC_TEMP_C),
-                    "junction_temp_c": (
-                        quantize_float(dr.junction_temp_c, PREC_TEMP_C)
-                        if dr.junction_temp_c is not None
-                        else None
-                    ),
-                    "tj_max_c": (
-                        quantize_float(dr.tj_max_c, PREC_TEMP_C)
-                        if dr.tj_max_c is not None
-                        else None
-                    ),
-                    "margin_c": (
-                        quantize_float(dr.margin_c, PREC_TEMP_C)
-                        if dr.margin_c is not None
-                        else None
-                    ),
-                    "over_temp": bool(dr.over_temp),
-                    "heat_to_board_w": _q0(float(dr.heat_to_board_w), 4),
-                    "heat_to_top_w": _q0(float(dr.heat_to_top_w), 4),
-                    "heat_to_board_ratio": _q0(float(dr.heat_to_board_ratio), 4),
-                    "model_kind": str(dr.model_kind),
-                }
-                for dr in raw_dev_results
-            ]
-            junc_temps = [
-                float(dr.junction_temp_c)
-                for dr in raw_dev_results
-                if dr.junction_temp_c is not None
-            ]
-            if junc_temps:
-                max_junction_temp_c = quantize_float(max(junc_temps), PREC_TEMP_C)
-            over_temp_devices = sum(1 for dr in raw_dev_results if dr.over_temp)
-
-        overall = _call_with_thresholds(
-            build_overall_assessment,
-            net=target_net,
-            voltage_v=voltage_v,
-            max_drop_mv=max_drop_mv,
-            peak_j_a_per_mm2=float(ir_res.peak_current_density_a_per_mm2),
-            peak_temp_c=peak_temp_c,
-            ambient_temp_c=ambient_temp_c,
-            overloaded_vias_count=int(via_rep.overloaded_count),
-            warning_vias_count=int(via_rep.warning_count),
-            split_crossings_count=split_total,
-            proposed_patches_count=len(patches_payload),
-            island_count=int(ir_res.island_count),
-            thermal_runaway_risk=thermal_runaway_risk,
-            auto_coarsened=auto_coarsened,
-            actual_dx_mm=actual_dx_mm,
-            thresholds=thresholds,
-        )
+            (
+                device_junctions_payload,
+                max_junction_temp_c,
+                over_temp_devices,
+            ) = _build_device_junctions_summary(
+                getattr(coupled_res.thermal_result, "device_results", None)
+            )
 
         findings_payload = _build_findings_list(
             target_net=target_net,
@@ -1682,25 +1428,37 @@ def _compute_full_analysis_payload(
         _link_findings_to_patches(findings_payload, patches_payload)
         findings_payload = _dedupe_findings_by_fix(findings_payload)
         if layout["finding_count"]:
-            count = layout["finding_count"]
-            if overall["health_level"] == "ok":
-                overall["health_level"] = "warn"
-                overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
-            overall["overall_summary"] += f"全板另有 {count} 处布线需要复核。"
-            overall["top_actions"] = (
-                overall["top_actions"] + [layout["findings"][0]["fix_suggestion"]]
-            )[:5]
             _append_manual_layout_findings(findings_payload, layout)
         for f in findings_payload:
             n = int(f.get("merged_count", 1))
             if n > 1 and f.get("category") != "return_path" and f.get("measured_text"):
                 f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
-        if over_temp_devices:
-            overall["health_level"] = "error"
-            overall["overall_summary"] += f"另有 {over_temp_devices} 颗器件预测结温超过上限。"
-
         basis = bundle.precheck.get("current_purpose", "operating")
+        finalized = _finalize_analysis_summary(
+            target_net=target_net,
+            voltage_v=voltage_v,
+            max_drop_mv=max_drop_mv,
+            peak_j_a_per_mm2=float(ir_res.peak_current_density_a_per_mm2),
+            peak_temp_c=peak_temp_c,
+            ambient_temp_c=ambient_temp_c,
+            overloaded_vias_count=int(via_rep.overloaded_count),
+            warning_vias_count=int(via_rep.warning_count),
+            split_crossings_count=split_total,
+            proposed_patches_count=len(patches_payload),
+            island_count=int(ir_res.island_count),
+            thermal_runaway_risk=thermal_runaway_risk,
+            auto_coarsened=auto_coarsened,
+            actual_dx_mm=actual_dx_mm,
+            thresholds=thresholds,
+            layout=layout,
+            safe_current=safe_current,
+            health_basis=basis,
+            precheck=bundle.precheck,
+            coupled=coupled_res is not None,
+            over_temp_devices=over_temp_devices,
+            include_layout_summary_text=True,
+        )
         loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
         roi_payload = _serialize_optional_solver_result(bundle.roi_result)
         summary_dict: dict[str, Any] = {
@@ -1714,7 +1472,7 @@ def _compute_full_analysis_payload(
             "voltage_v": _q0(voltage_v, PREC_V),
             "current_a": _q0(current_a, PREC_A),
             "max_drop_mv": _q0(max_drop_mv, PREC_MV),
-            "voltage_drop_pct": overall["voltage_drop_pct"],
+            "voltage_drop_pct": finalized["voltage_drop_pct"],
             "min_voltage_v": _q0(min_voltage_v, 5),
             "peak_j_a_per_mm2": _q0(ir_res.peak_current_density_a_per_mm2, PREC_J),
             "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
@@ -1729,16 +1487,9 @@ def _compute_full_analysis_payload(
             "thermal_runaway_risk": thermal_runaway_risk,
             "coupled_converged": coupled_converged,
             "layout_findings_count": layout["finding_count"],
-            "health_level": envelope_health(overall["health_level"], safe_current or {}),
-            "overall_summary": (
-                safe_current["summary_zh"]
-                if safe_current and (
-                    basis == "unit_current_trial"
-                    or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
-                )
-                else overall["overall_summary"]
-            ),
-            "top_actions": overall["top_actions"],
+            "health_level": finalized["health_level"],
+            "overall_summary": finalized["overall_summary"],
+            "top_actions": finalized["top_actions"],
             "solver_backend": ir_res.solver_used,
             "overloaded_vias_count": int(via_rep.overloaded_count),
             "warning_vias_count": int(via_rep.warning_count),
@@ -1750,9 +1501,6 @@ def _compute_full_analysis_payload(
             "cache_hit": False,
             "worker_isolated": False,
         }
-        if label := bundle.precheck.get("trial_label_zh"):
-            scope = "，温度仅适用于本次试算" if coupled_res is not None else ""
-            summary_dict["overall_summary"] = f"{label}{scope}。{summary_dict['overall_summary']}"
         if skip_board_audits:
             summary_dict["board_audits_deferred"] = True
         if loop_ir_payload is not None:

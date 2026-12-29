@@ -499,6 +499,7 @@ def run_board_diff(
     out_markdown: Path | None = None,
     out_json: Path | None = None,
     pretty: bool = False,
+    base_board: BoardGeometry | None = None,
     head_board: BoardGeometry | None = None,
     head_rails=None,
     head_impedance: int | None = None,
@@ -507,9 +508,16 @@ def run_board_diff(
     """Compare two board revisions across rails, return-path splits, and SI impedance."""
     before_p = Path(before_board_path)
     after_p = Path(after_board_path)
-    before_board = load_board_cached(before_p, force_refresh=force_refresh)
-    after_board = head_board if head_board is not None else load_board_cached(
-        after_p, force_refresh=force_refresh)
+    before_board = (
+        base_board
+        if base_board is not None
+        else load_board_cached(before_p, force_refresh=force_refresh)
+    )
+    after_board = (
+        head_board
+        if head_board is not None
+        else load_board_cached(after_p, force_refresh=force_refresh)
+    )
     resolved_intent_path = Path(intent_path) if intent_path is not None else None
     _perf_budget = current_performance_budget()
     effective_max_rails: int | None = max_rails

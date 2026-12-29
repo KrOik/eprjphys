@@ -695,3 +695,82 @@ def test_large_board_end_to_end_masks_and_audit(capsys):
                 f"mesh+fill {result[3]:.4f} s, return geometry {result[4]:.4f} s, "
                 f"total {sum(result[3:]):.4f} s"
             )
+
+
+def test_polygon_cell_areas_handles_zero_ring_and_empty_inputs():
+    dx, dy = 0.5, 0.25
+    x = np.arange(4, dtype=np.float64) * dx + 0.5 * dx
+    y = np.arange(3, dtype=np.float64) * dy + 0.5 * dy
+    geoms = [
+        Polygon(),
+        Point(0.5, 0.25),
+        LineString([(0.1, 0.1), (1.5, 0.6)]),
+        shapely.GeometryCollection([Point(0.2, 0.2), LineString([(0.0, 0.0), (1.0, 0.5)])]),
+    ]
+    expected = np.zeros((len(y), len(x)), dtype=np.float64)
+    for geom in geoms:
+        perim_direct = np.zeros_like(expected)
+        direct = ops.polygon_cell_areas(
+            geom, 0.0, 0.0, dx, dy, len(y), len(x), perimeter_mm=perim_direct
+        )
+        assert direct.dtype == np.float64
+        np.testing.assert_array_equal(direct, expected)
+        np.testing.assert_array_equal(perim_direct, expected)
+
+        perim_mesh = np.zeros_like(expected)
+        wrapped = mesh._polygon_cell_areas(geom, x, y, dx, dy, perimeter_mm=perim_mesh)
+        assert wrapped.dtype == np.float64
+        np.testing.assert_array_equal(wrapped, expected)
+        np.testing.assert_array_equal(perim_mesh, expected)
+
+    # Zero-sized grids return empty float64 arrays without indexing errors.
+    empty_x = np.empty(0, dtype=np.float64)
+    assert ops.polygon_cell_areas(box(0, 0, 1, 1), 0.0, 0.0, dx, dy, 0, 4).shape == (0, 4)
+    assert mesh._polygon_cell_areas(box(0, 0, 1, 1), empty_x, y, dx, dy).shape == (3, 0)
+
+
+def test_polygon_cell_areas_matches_reference_area_and_perimeter_with_holes_and_tilted_edges():
+    dx, dy = 0.5, 0.5
+    x0, y0 = 0.0, 0.0
+    nx, ny = 10, 8
+    x = x0 + (np.arange(nx, dtype=np.float64) + 0.5) * dx
+    y = y0 + (np.arange(ny, dtype=np.float64) + 0.5) * dy
+
+    # Polygon with an interior hole plus a tilted triangle in a MultiPolygon.
+    outer = Polygon([(0.5, 0.5), (3.5, 0.5), (3.5, 3.5), (0.5, 3.5)])
+    hole = Polygon([(1.25, 1.25), (2.25, 1.25), (2.25, 2.25), (1.25, 2.25)])
+    tilted = Polygon([(3.75, 0.25), (4.75, 1.25), (3.75, 2.75)])
+    geom = unary_union([outer.difference(hole), tilted])
+
+    perim_direct = np.zeros((ny, nx), dtype=np.float64)
+    area_direct = ops.polygon_cell_areas(
+        geom, x0, y0, dx, dy, ny, nx, perimeter_mm=perim_direct
+    )
+    perim_mesh = np.zeros((ny, nx), dtype=np.float64)
+    area_mesh = mesh._polygon_cell_areas(geom, x, y, dx, dy, perimeter_mm=perim_mesh)
+
+    np.testing.assert_allclose(area_direct, area_mesh, atol=1e-14)
+    np.testing.assert_allclose(perim_direct, perim_mesh, atol=1e-14)
+
+    # Without perimeter_mm, cell areas must be identical.
+    area_no_perim = ops.polygon_cell_areas(geom, x0, y0, dx, dy, ny, nx)
+    np.testing.assert_allclose(area_direct, area_no_perim, atol=1e-14)
+
+    # Compare per-cell coverage against exact Shapely cell intersections.
+    expected_area = np.zeros((ny, nx), dtype=np.float64)
+    for r in range(ny):
+        for c in range(nx):
+            cell = box(x0 + c * dx, y0 + r * dy, x0 + (c + 1) * dx, y0 + (r + 1) * dy)
+            expected_area[r, c] = geom.intersection(cell).area / (dx * dy)
+    np.testing.assert_allclose(area_direct, expected_area, atol=1e-12)
+
+    # Total integrated perimeter matches the exact exterior + hole + triangle boundary length.
+    expected_total_perim = outer.length + hole.length + tilted.length
+    assert float(perim_direct.sum()) == pytest.approx(expected_total_perim, rel=1e-12, abs=1e-12)
+
+    # Verify sidewall attribution on grid-aligned exterior edges (x=0.5 belongs to col=1, not col=0)
+    # and hole edges (interior of hole at [1.25, 2.25]^2 has no boundary in its empty interior).
+    assert perim_direct[:, 0].sum() == pytest.approx(0.0, abs=1e-12)
+    assert perim_direct[1:7, 1].sum() >= 3.0 - 1e-12
+    assert perim_direct[3, 3] == pytest.approx(0.0, abs=1e-12)
+
