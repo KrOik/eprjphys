@@ -16,7 +16,7 @@ from eprjphys.solvers import board_studies, decap_mounting, si_crosstalk
 from eprjphys.solvers.gnd_return import _auto_detect_decaps
 from eprjphys.solvers.pdn_ic_target import evaluate_pdn_targets
 from eprjphys.solvers.progressive_hooks import study_progress
-from test_decap_mounting import coupon
+from helpers.board_builders import coupon
 from test_progressive_bridge_jobs import CANCEL, _drain, _progress, _request
 from test_progressive_bridge_jobs import server as live_server
 

@@ -113,11 +113,14 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = "-q"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
     "unit: fast deterministic unit tests without subprocesses, live HTTP bridges, or private fixtures",
-    "integration: CLI, MCP, or live HTTP bridge integration tests",
+    "analytical: fast closed-form, conservation, and physical invariant tests without MCP, HTTP, CLI, or full-board fixtures",
+    "numerical: solver numerical accuracy, convergence, cache, and synthetic mesh tests",
+    "integration: CLI, MCP, live HTTP bridge, subprocess, and full-board fixture tests",
     "e2e: end-to-end transport, HTTP bridge, CLI, MCP, or full CI pipeline tests",
     "benchmark: wall-clock timing and large-scale performance regression tests",
     "private_corpus: optional tests requiring local private board exports",

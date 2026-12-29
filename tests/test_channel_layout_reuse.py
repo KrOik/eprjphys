@@ -16,7 +16,7 @@ from eprjphys.solvers.copper_inputs import CopperInputs
 from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
 from eprjphys.solvers.si_line_rlgc import LineSpec
 from eprjphys.solvers.si_route import Lane
-from test_decap_mounting import coupon
+from helpers.board_builders import coupon
 from test_layout_pitfalls import _spokes
 from test_progressive_bridge_jobs import _request
 from test_progressive_bridge_jobs import server as live_server
