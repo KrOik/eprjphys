@@ -7,8 +7,6 @@
   const ADD_KEEPOUT_REGION_KIND = 'add_keepout_region';
   const SPLIT_ESD_BYPASS_KIND = 'split_esd_bypass';
   const ADD_TEARDROP_POUR_KIND = 'add_teardrop_pour';
-  const DEFAULT_TRACE_MATCH_TOL_MIL = 2.0;
-  const MAX_TRACE_WIDTH_MIL = 2000;
 
   function blockedWidening(p) {
     return !traceWideningEnabled() && (isWidenPatch(p) || isShovePatch(p));
@@ -168,57 +166,6 @@
     return null;
   }
 
-  function wtLayerId(p) {
-    const direct = wtNum(p.layer_id !== undefined ? p.layer_id : p.layerId);
-    if (Number.isFinite(direct)) return direct;
-    const low = typeof p.layer === 'string' ? p.layer.trim().toLowerCase() : '';
-    if (!low) return undefined;
-    if (/^\d+$/.test(low)) return Number(low);
-    if (low === 'top' || low === 'toplayer' || low === 'top_layer' || low === 'f.cu') return 1;
-    if (low === 'bottom' || low === 'bottomlayer' || low === 'bottom_layer' || low === 'b.cu') return 2;
-    const m = /inner\s*_?(\d+)/.exec(low);
-    if (m) return 14 + Number(m[1]);
-    return undefined;
-  }
-
-  function wtState(obj, getterName, plainKeys) {
-    if (!obj) return undefined;
-    if (typeof obj[getterName] === 'function') {
-      try {
-        return obj[getterName]();
-      } catch (_e) {
-        return undefined;
-      }
-    }
-    for (let i = 0; i < plainKeys.length; i += 1) {
-      if (obj[plainKeys[i]] !== undefined) return obj[plainKeys[i]];
-    }
-    return undefined;
-  }
-
-  function wtLineGeometry(line) {
-    const sx = wtNum(wtState(line, 'getState_StartX', ['startX', 'start_x']));
-    const sy = wtNum(wtState(line, 'getState_StartY', ['startY', 'start_y']));
-    const ex = wtNum(wtState(line, 'getState_EndX', ['endX', 'end_x']));
-    const ey = wtNum(wtState(line, 'getState_EndY', ['endY', 'end_y']));
-    if (![sx, sy, ex, ey].every(Number.isFinite)) return null;
-    const id = wtState(line, 'getState_PrimitiveId', ['primitiveId', 'id', 'uuid']);
-    if (id === undefined || id === null || id === '') return null;
-    const width = wtNum(wtState(line, 'getState_LineWidth', ['lineWidth', 'width']));
-    const layer = wtNum(wtState(line, 'getState_Layer', ['layer', 'layerId']));
-    const net = wtState(line, 'getState_Net', ['net', 'netName']);
-    return { id, sx, sy, ex, ey, width, layer, net };
-  }
-
-  function wtPointSegDist(px, py, g) {
-    const vx = g.ex - g.sx;
-    const vy = g.ey - g.sy;
-    const len2 = vx * vx + vy * vy;
-    let t = len2 > 0 ? ((px - g.sx) * vx + (py - g.sy) * vy) / len2 : 0;
-    t = Math.max(0, Math.min(1, t));
-    return Math.hypot(px - (g.sx + t * vx), py - (g.sy + t * vy));
-  }
-
   /** Resolve widen_trace geometry (mil) from either *_mil or *_mm patch fields. */
   function resolveWidenGeometry(p) {
     const start = wtPoint(p.start_mil) || wtPoint(p.start_mm, MIL_PER_MM);
@@ -231,38 +178,6 @@
       if (Number.isFinite(wMm)) targetW = wMm * MIL_PER_MM;
     }
     return { start, end, mid, targetW };
-  }
-
-  function findMatchingTraceLine(lines, p, geom, layerId) {
-    const tolRaw = wtNum(p.match_tol_mil);
-    const tol = Number.isFinite(tolRaw) && tolRaw > 0 ? Math.min(tolRaw, 50) : DEFAULT_TRACE_MATCH_TOL_MIL;
-    const net = typeof p.net === 'string' ? p.net : '';
-    let best = null;
-    let bestScore = Infinity;
-    for (let i = 0; i < lines.length; i += 1) {
-      const g = wtLineGeometry(lines[i]);
-      if (!g) continue;
-      if (net && typeof g.net === 'string' && g.net && g.net !== net) continue;
-      if (layerId !== undefined && Number.isFinite(g.layer) && g.layer !== layerId) continue;
-      let score = Infinity;
-      if (geom.start && geom.end) {
-        const s = geom.start;
-        const e = geom.end;
-        const fwd = Math.max(Math.hypot(g.sx - s.x, g.sy - s.y), Math.hypot(g.ex - e.x, g.ey - e.y));
-        const rev = Math.max(Math.hypot(g.sx - e.x, g.sy - e.y), Math.hypot(g.ex - s.x, g.ey - s.y));
-        const d = Math.min(fwd, rev);
-        if (d <= tol) score = d;
-      } else if (geom.mid) {
-        const halfW = Number.isFinite(g.width) ? g.width / 2 : 0;
-        const d = wtPointSegDist(geom.mid.x, geom.mid.y, g);
-        if (d <= tol + halfW) score = d;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        best = g;
-      }
-    }
-    return best;
   }
 
   const WIDEN_SKIP_REASON_LABELS = {
@@ -298,92 +213,6 @@
     CHAMFER_POLYGON_FAILED: '构造焊盘泪滴铜区多边形失败',
     CHAMFER_FILL_FAILED: '创建焊盘泪滴实心铜区失败或回读不一致',
   };
-
-  /** Apply one widen_trace patch. A failed ownership check aborts the group. */
-  async function applyWidenTracePatchNative(p) {
-    const kind = WIDEN_TRACE_KIND;
-    if (!traceWideningEnabled()) return { status: 'skipped', kind, reason: 'UNSUPPORTED_PATCH_KIND' };
-    if (!hasTraceApi()) {
-      return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
-    }
-    const geom = resolveWidenGeometry(p);
-    if (!Number.isFinite(geom.targetW) || geom.targetW <= 0 || geom.targetW > MAX_TRACE_WIDTH_MIL) {
-      return { status: 'skipped', kind, reason: 'INVALID_TARGET_WIDTH' };
-    }
-    if (typeof p.net !== 'string' || !p.net || (!(geom.start && geom.end) && !geom.mid)) {
-      return { status: 'skipped', kind, reason: 'INVALID_WIDEN_TRACE_PATCH' };
-    }
-    const layerId = wtLayerId(p);
-    let lines;
-    try {
-      lines = await eda.pcb_PrimitiveLine.getAll(p.net, layerId);
-    } catch (err) {
-      return { status: 'error', kind, reason: 'TRACE_LOOKUP_FAILED', detail: err && err.message ? err.message : String(err) };
-    }
-    const segList = [];
-    if (Array.isArray(p.segments_mil) && p.segments_mil.length > 0) {
-      for (let i = 0; i < p.segments_mil.length; i += 1) {
-        const s = p.segments_mil[i];
-        const p0 = Array.isArray(s) ? wtPoint(s[0]) : null;
-        const p1 = Array.isArray(s) ? wtPoint(s[1]) : null;
-        if (p0 && p1) segList.push({ start: p0, end: p1, mid: null, targetW: geom.targetW });
-      }
-    } else if (Array.isArray(p.segments_mm) && p.segments_mm.length > 0) {
-      for (let i = 0; i < p.segments_mm.length; i += 1) {
-        const s = p.segments_mm[i];
-        const p0 = Array.isArray(s) ? wtPoint(s[0], MIL_PER_MM) : null;
-        const p1 = Array.isArray(s) ? wtPoint(s[1], MIL_PER_MM) : null;
-        if (p0 && p1) segList.push({ start: p0, end: p1, mid: null, targetW: geom.targetW });
-      }
-    }
-    if (segList.length === 0) segList.push(geom);
-
-    const safeLines = Array.isArray(lines) ? lines : [];
-    const seenIds = new Set();
-    const matches = [];
-    for (let i = 0; i < segList.length; i += 1) {
-      const m = findMatchingTraceLine(safeLines, p, segList[i], layerId);
-      if (m && !seenIds.has(m.id)) {
-        seenIds.add(m.id);
-        matches.push(m);
-      }
-    }
-    if (matches.length === 0) {
-      return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
-    }
-    const toWiden = matches.filter((m) => !Number.isFinite(m.width) || geom.targetW > m.width + 1e-6);
-    if (toWiden.length === 0) {
-      return { status: 'skipped', kind, reason: 'NOT_A_WIDENING', primitiveId: matches[0].id, currentWidthMil: matches[0].width };
-    }
-    const widenedIds = [];
-    for (let i = 0; i < toWiden.length; i += 1) {
-      const m = toWiden[i];
-      if (p.assertCurrent) await p.assertCurrent();
-      try {
-        if (await eda.pcb_PrimitiveLine.modify(m.id, { lineWidth: geom.targetW }) === false) {
-          throw new Error('宿主未确认走线修改。');
-        }
-        widenedIds.push(m.id);
-      } catch (err) {
-        return {
-          status: 'error',
-          kind,
-          reason: 'TRACE_MODIFY_FAILED',
-          primitiveId: m.id,
-          detail: err && err.message ? err.message : String(err),
-        };
-      }
-    }
-    return {
-      status: 'applied',
-      kind,
-      primitiveId: widenedIds[0],
-      primitiveIds: widenedIds,
-      segmentCount: widenedIds.length,
-      fromWidthMil: Number.isFinite(toWiden[0].width) ? toWiden[0].width : null,
-      toWidthMil: geom.targetW,
-    };
-  }
 
   function renderRailScanProgress() {
     const run = state.railScanRun;
@@ -902,7 +731,6 @@
         return;
       }
     }
-    const patches = viaPatches;
 
     const activeNet = (state.analysis && state.analysis.summary && state.analysis.summary.net) || $('railSelect').value;
     const elec = typeof resolveActiveElectricalInputs === 'function'
@@ -936,292 +764,124 @@
     if (btnWi) btnWi.disabled = true;
     /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('.chk-patch')).forEach((c) => { c.disabled = true; });
     state.activeBusyTasks += 1;
-    let groupId = null;
     let write;
     try {
       write = await beginCanvasWrite(() => identity === state.loadedBoardIdentity &&
         beforeSnap.boardToken === state.boardToken);
       const handler = write.task.handlers?.['/bridge/eprjphys/apply-patches'];
-      if (typeof handler === 'function') {
-        const parts = [];
-        if (viaPatches.length > 0) parts.push(viaPatches.length + ' 个过孔');
-        if (widenPatches.length > 0) parts.push(widenPatches.length + ' 段加宽走线');
-        if (shovePatches.length > 0) parts.push(shovePatches.length + ' 处偏心让位加宽');
-        if (strapPatches.length > 0) parts.push(strapPatches.length + ' 处局部咽喉补铜');
-        if (meanderPatches.length > 0) parts.push(meanderPatches.length + ' 处等长蛇形绕线');
-        if (moveViaPatches.length > 0) parts.push(moveViaPatches.length + ' 个缝合地孔移让');
-        if (keepoutPatches.length > 0) parts.push(keepoutPatches.length + ' 处晶振禁布区');
-        if (splitEsdPatches.length > 0) parts.push(splitEsdPatches.length + ' 处直通式 ESD 旁路断开');
-        if (teardropPatches.length > 0) parts.push(teardropPatches.length + ' 处泪滴铺铜过渡');
-        showBanner('正在执行原生改板事务（' + parts.join('、') + '）+ 重铺铜 + DRC 校验…', 'info');
-        const txReq = {
-          patches: selected.map((p) => (
-            isTaskDirectPatch(p)
-              ? Object.assign({}, p, { layer_id: p.layer_id != null ? p.layer_id : wtLayerId(p) })
-              : buildNativeApplyPatchPayload(p)
-          )),
-          waiveEsdUnrouted: state.waiveEsdUnrouted !== false,
-        };
-        const esdPairsMm =
-          (state.analysis && Array.isArray(state.analysis.esd_pin_pairs_mm) && state.analysis.esd_pin_pairs_mm) ||
-          (Array.isArray(state.esdPinPairsMm) ? state.esdPinPairsMm : null);
-        if (esdPairsMm) txReq.esd_pin_pairs_mm = esdPairsMm;
-        if (Array.isArray(state.esdPinPairsMil)) txReq.esd_pin_pairs_mil = state.esdPinPairsMil;
-        await write.assertCurrent();
-        const txResult = write.readResult(await handler(txReq), txReq.patches);
-        await write.assertCurrent();
-        const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
-        const skippedItems = resList.filter((r) => r && r.status !== 'applied');
-        const skippedNoteTx = skippedItems.length > 0
-          ? ' 已跳过 ' + skippedItems.length + ' 项（' +
-            skippedItems.map((r) => (r.patchId || ('#' + (r.index + 1))) + ': ' + (WIDEN_SKIP_REASON_LABELS[r.reason] || r.reason || '已跳过')).join('；') + '）。'
-          : '';
-        if (!isConfirmedPatchResult(txResult, txReq.patches)) {
-          const rolledBack = txResult?.rolledBack === true && !txResult.committed && !txResult.uncertain;
-          const skipped = rolledBack && txResult.error === 'NO_PATCHES_APPLIED';
-          const msg = skipped
-            ? '未能自动应用所选改板建议。' + skippedNoteTx
-            : (rolledBack ? '宿主已撤销本次改板。' : '无法确认改板结果，请核对画布并重新同步 PCB。') +
-              (txResult?.error ? ' ' + txResult.error : '') +
-              (txResult?.drcIncomplete ? ' DRC 检查未完整完成。' :
-                txResult?.newErrors > 0 ? ' 新增 ' + txResult.newErrors + ' 项 DRC 错误。' : '');
-          if (!rolledBack && typeof markCanvasDirty === 'function') markCanvasDirty();
-          state.lastDrcReport = { passed: false, message: msg };
-          showBanner(msg, skipped ? 'warn' : 'err', {
-            title: skipped ? '改板建议已跳过' : rolledBack ? '改板已撤销' : '改板状态待核对',
-          });
-          return;
-        }
-        const appliedEntries = [];
-        for (let i = 0; i < resList.length; i += 1) {
-          const r = resList[i];
-          if (!r || r.status !== 'applied') continue;
-          const p = selected[r.index];
-          if (!p) continue;
-          state.appliedPatchIds.add(p.patch_id);
-          state.selectedPatchIds.delete(p.patch_id);
-          appliedEntries.push({
-            patch_id: p.patch_id,
-            kind: p.kind || r.kind,
-            net: p.net || activeNet,
-            layer: p.layer || '',
-            status: 'applied',
-            new_drc_errors: 0,
-            summary: isLinePatch(p)
-              ? formatLinePatchSpec(p)
-              : (p.explanation || p.description || ('已放置过孔 @ (' + fmtNum(p.x_mm, 2) + ', ' + fmtNum(p.y_mm, 2) + ') mm')),
-          });
-        }
-        invalidateBoardClientCache(state.geometryHash || state.boardToken);
-        markCanvasDirty();
-        state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
-        updateDirtyUi();
-        updateCachePill(null);
-        state.lastDrcReport = {
-          passed: true,
-          message:
-            'DRC 校验通过！已成功应用 ' + appliedEntries.length + ' 项改板建议（' + parts.join('、') +
-            '）并重铺铜（改板前/后 DRC 错误：' + (txResult.beforeErrors ?? 0) + ' → ' + (txResult.afterErrors ?? 0) +
-            '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNoteTx,
-        };
-        try {
-          if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
-        } catch (recheckErr) {
-          const recInfo = normalizeError(recheckErr, '自动复检未能完成');
-          showBanner(
-            (state.lastDrcReport?.message || '已提交改板。') + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
-            'warn',
-            {
-              title: '改板已应用，等待复检',
-              detail: recInfo.detail,
-              actionLabel: '重新读取并复检',
-              onAction: async () => {
-                try {
-                  if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
-                } catch (e2) {
-                  showErrorBanner(e2, '改板复检失败');
-                }
-              },
-            }
-          );
-        }
-        return;
+      if (typeof handler !== 'function') {
+        throw new Error('当前任务模块缺少 /bridge/eprjphys/apply-patches 处理器，无法执行原生改板。');
       }
-
-      if (hasRoutedLinePatches) throw new Error('当前任务模块不支持所选改板操作。');
-      showBanner('步骤 1/5：正在运行改板前 DRC 基线检查...', 'info');
-      const beforeDrc = await eda.pcb_Drc.checkDetailed();
-      const beforeInfo = extractDrcInfo(beforeDrc);
-      if (beforeInfo.incomplete) {
-        throw new Error('改板前 DRC 检查未完整完成，已取消修改。');
-      }
-
-      showBanner(
-        '步骤 2/5：正在放置 ' + patches.length + ' 个推荐过孔' +
-          (widenPatches.length > 0 ? '、加宽 ' + widenPatches.length + ' 段走线' : '') +
-          '...',
-        'info'
-      );
+      const parts = [];
+      if (viaPatches.length > 0) parts.push(viaPatches.length + ' 个过孔');
+      if (widenPatches.length > 0) parts.push(widenPatches.length + ' 段加宽走线');
+      if (shovePatches.length > 0) parts.push(shovePatches.length + ' 处偏心让位加宽');
+      if (strapPatches.length > 0) parts.push(strapPatches.length + ' 处局部咽喉补铜');
+      if (meanderPatches.length > 0) parts.push(meanderPatches.length + ' 处等长蛇形绕线');
+      if (moveViaPatches.length > 0) parts.push(moveViaPatches.length + ' 个缝合地孔移让');
+      if (keepoutPatches.length > 0) parts.push(keepoutPatches.length + ' 处晶振禁布区');
+      if (splitEsdPatches.length > 0) parts.push(splitEsdPatches.length + ' 处直通式 ESD 旁路断开');
+      if (teardropPatches.length > 0) parts.push(teardropPatches.length + ' 处泪滴铺铜过渡');
+      showBanner('正在执行原生改板事务（' + parts.join('、') + '）+ 重铺铜 + DRC 校验…', 'info');
+      const txReq = {
+        patches: selected.map((p) => (
+          isTaskDirectPatch(p)
+            ? Object.assign({}, p, { layer_id: p.layer_id != null ? p.layer_id : resolveLayerId(p) })
+            : buildNativeApplyPatchPayload(p)
+        )),
+        waiveEsdUnrouted: state.waiveEsdUnrouted !== false,
+      };
+      const esdPairsMm =
+        (state.analysis && Array.isArray(state.analysis.esd_pin_pairs_mm) && state.analysis.esd_pin_pairs_mm) ||
+        (Array.isArray(state.esdPinPairsMm) ? state.esdPinPairsMm : null);
+      if (esdPairsMm) txReq.esd_pin_pairs_mm = esdPairsMm;
+      if (Array.isArray(state.esdPinPairsMil)) txReq.esd_pin_pairs_mil = state.esdPinPairsMil;
       await write.assertCurrent();
-      const groupRes = await eda.pcb_Document.beginCommandGroup('EprjPhys 缝合地过孔');
-      groupId = typeof groupRes === 'string' ? groupRes : groupRes ? groupRes.groupId : null;
-
-      if (!groupId) throw new Error('无法开启改板事务。');
-      for (const p of patches) {
-        await write.assertCurrent();
-        const via = await eda.pcb_PrimitiveVia.create(p.net, p.x_mil, p.y_mil, p.hole_mil, p.diameter_mil);
-        if (!via) throw new Error('嘉立创 EDA 未能放置建议过孔。');
-      }
-
-      // widen_trace: same command group / DRC gate; unmatched segments are skipped, not fatal.
-      const appliedWiden = [];
-      const skippedWiden = [];
-      for (const patch of widenPatches) {
-        const p = { ...patch, assertCurrent: write.assertCurrent };
-        const res = await applyWidenTracePatchNative(p);
-        if (res.status === 'error') throw new Error(res.detail || res.reason);
-        if (res.status === 'applied') {
-          appliedWiden.push({ patch: p, res });
-        } else {
-          skippedWiden.push({ patch: p, res });
-        }
-      }
-      const skippedNote = skippedWiden.length > 0
-        ? ' 已跳过 ' + skippedWiden.length + ' 条加宽走线（' +
-          skippedWiden.map((s) => (s.patch.patch_id || '?') + ': ' + (WIDEN_SKIP_REASON_LABELS[s.res.reason] || s.res.reason)).join('；') +
-          '），请按建议手动修改线宽。'
+      const txResult = write.readResult(await handler(txReq), txReq.patches);
+      await write.assertCurrent();
+      const resList = Array.isArray(txResult && txResult.results) ? txResult.results : [];
+      const skippedItems = resList.filter((r) => r && r.status !== 'applied');
+      const skippedNoteTx = skippedItems.length > 0
+        ? ' 已跳过 ' + skippedItems.length + ' 项（' +
+          skippedItems.map((r) => (r.patchId || ('#' + (r.index + 1))) + ': ' + (WIDEN_SKIP_REASON_LABELS[r.reason] || r.reason || '已跳过')).join('；') + '）。'
         : '';
-
-      if (patches.length === 0 && appliedWiden.length === 0) {
-        const rollbackId = groupId;
-        groupId = null;
-        if (await eda.pcb_Document.rollbackCommandGroup(rollbackId) === false) {
-          throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
-        }
-        state.lastDrcReport = {
-          passed: false,
-          message: '未能自动加宽任何走线，PCB 未做修改。' + skippedNote,
-        };
-        showBanner(state.lastDrcReport.message, 'warn', { title: '加宽走线已跳过' });
+      if (!isConfirmedPatchResult(txResult, txReq.patches)) {
+        const rolledBack = txResult?.rolledBack === true && !txResult.committed && !txResult.uncertain;
+        const skipped = rolledBack && txResult.error === 'NO_PATCHES_APPLIED';
+        const msg = skipped
+          ? '未能自动应用所选改板建议。' + skippedNoteTx
+          : (rolledBack ? '宿主已撤销本次改板。' : '无法确认改板结果，请核对画布并重新同步 PCB。') +
+            (txResult?.error ? ' ' + txResult.error : '') +
+            (txResult?.drcIncomplete ? ' DRC 检查未完整完成。' :
+              txResult?.newErrors > 0 ? ' 新增 ' + txResult.newErrors + ' 项 DRC 错误。' : '');
+        if (!rolledBack && typeof markCanvasDirty === 'function') markCanvasDirty();
+        state.lastDrcReport = { passed: false, message: msg };
+        showBanner(msg, skipped ? 'warn' : 'err', {
+          title: skipped ? '改板建议已跳过' : rolledBack ? '改板已撤销' : '改板状态待核对',
+        });
         return;
       }
-
-      showBanner('步骤 3/5：正在重建全板铺铜...', 'info');
-      await write.assertCurrent();
-      if (await eda.pcb_PrimitivePour.rebuildAllCopperRegions() === false) {
-        throw new Error('宿主未确认重铺铜。');
-      }
-
-      showBanner('步骤 4/5：正在运行改板后 DRC 复核...', 'info');
-      const afterDrc = await eda.pcb_Drc.checkDetailed();
-      await write.assertCurrent();
-      const afterInfo = extractDrcInfo(afterDrc);
-      const newErrors = countNewlyIntroducedDrcErrors(beforeInfo, afterInfo);
-
-      if (afterInfo.incomplete || newErrors > 0) {
-        const rollbackId = groupId;
-        groupId = null;
-        if (await eda.pcb_Document.rollbackCommandGroup(rollbackId) === false) {
-          throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
-        }
-        state.lastDrcReport = {
-          passed: false,
-          message:
-            '已自动撤销本次补孔！改板前 DRC 错误 ' + beforeInfo.count +
-            ' 项，改板后 ' + afterInfo.count + ' 项' +
-            (afterInfo.incomplete ? '（DRC 检查未完整完成）' : '（检测到新增 ' + newErrors + ' 项 DRC 错误）') +
-            '。PCB 已完整恢复至改板前状态。',
-        };
-        showBanner(state.lastDrcReport.message, 'err', { title: 'DRC 校验未通过，已安全回滚' });
-      } else {
-        if (await eda.pcb_Document.commitCommandGroup(groupId) === false) {
-          throw new Error('宿主拒绝提交改板。');
-        }
-        groupId = null;
-        const appliedEntries = patches.map((p) => ({
+      const appliedEntries = [];
+      for (let i = 0; i < resList.length; i += 1) {
+        const r = resList[i];
+        if (!r || r.status !== 'applied') continue;
+        const p = selected[r.index];
+        if (!p) continue;
+        state.appliedPatchIds.add(p.patch_id);
+        state.selectedPatchIds.delete(p.patch_id);
+        appliedEntries.push({
           patch_id: p.patch_id,
-          kind: p.kind || 'add_current_via',
+          kind: p.kind || r.kind,
           net: p.net || activeNet,
-          layer: p.layer || 'MultiLayer',
+          layer: p.layer || '',
           status: 'applied',
           new_drc_errors: 0,
-          summary: p.explanation || p.description || ('已放置过孔 @ (' + fmtNum(p.x_mm, 2) + ', ' + fmtNum(p.y_mm, 2) + ') mm'),
-        }));
-        for (const w of appliedWiden) {
-          const p = w.patch;
-          appliedEntries.push({
-            patch_id: p.patch_id,
-            kind: WIDEN_TRACE_KIND,
-            net: p.net || activeNet,
-            layer: p.layer || '',
-            status: 'applied',
-            new_drc_errors: 0,
-            summary: '走线加宽 ' + (w.res.fromWidthMil != null ? fmtNum(w.res.fromWidthMil, 1) : '?') +
-              ' → ' + fmtNum(w.res.toWidthMil, 1) + ' mil' + (p.description ? '：' + p.description : ''),
-          });
-        }
-        for (const p of patches.concat(appliedWiden.map((w) => w.patch))) {
-          state.appliedPatchIds.add(p.patch_id);
-          state.selectedPatchIds.delete(p.patch_id);
-        }
-        invalidateBoardClientCache(state.geometryHash || state.boardToken);
-        markCanvasDirty();
-        state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
-        updateDirtyUi();
-        updateCachePill(null);
-
-        state.lastDrcReport = {
-          passed: true,
-          message:
-            'DRC 校验通过！已成功添加 ' + patches.length + ' 个过孔' +
-            (appliedWiden.length > 0 ? '、加宽 ' + appliedWiden.length + ' 段走线' : '') +
-            '并重铺铜（改板前/后 DRC 错误：' +
-            beforeInfo.count + ' → ' + afterInfo.count + '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNote,
-        };
-
-        // Step 5/5: Automatic post-patch PCB re-read & /api/v1/recheck closed loop
-        try {
-          if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
-        } catch (recheckErr) {
-          const recInfo = normalizeError(recheckErr, '自动复检未能完成');
-          showBanner(
-            (state.lastDrcReport?.message || '已提交改板。') + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
-            'warn',
-            {
-              title: '补孔已应用，等待复检',
-              detail: recInfo.detail,
-              actionLabel: '重新读取并复检',
-              onAction: async () => {
-                try {
-                  if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
-                } catch (e2) {
-                  showErrorBanner(e2, '改板复检失败');
-                }
-              },
-            }
-          );
-        }
+          summary: isLinePatch(p)
+            ? formatLinePatchSpec(p)
+            : (p.explanation || p.description || ('已放置过孔 @ (' + fmtNum(p.x_mm, 2) + ', ' + fmtNum(p.y_mm, 2) + ') mm')),
+        });
+      }
+      invalidateBoardClientCache(state.geometryHash || state.boardToken);
+      markCanvasDirty();
+      state.lastBeforeSnapshot = Object.assign({}, beforeSnap, { appliedPatches: appliedEntries });
+      updateDirtyUi();
+      updateCachePill(null);
+      state.lastDrcReport = {
+        passed: true,
+        message:
+          'DRC 校验通过！已成功应用 ' + appliedEntries.length + ' 项改板建议（' + parts.join('、') +
+          '）并重铺铜（改板前/后 DRC 错误：' + (txResult.beforeErrors ?? 0) + ' → ' + (txResult.afterErrors ?? 0) +
+          '，0 新增错误，支持 Ctrl+Z 撤销）。' + skippedNoteTx,
+      };
+      try {
+        if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
+      } catch (recheckErr) {
+        const recInfo = normalizeError(recheckErr, '自动复检未能完成');
+        showBanner(
+          (state.lastDrcReport?.message || '已提交改板。') + ' 自动复检未能完成（' + recInfo.message + '），请点击右侧按钮重新读取并复检。',
+          'warn',
+          {
+            title: '改板已应用，等待复检',
+            detail: recInfo.detail,
+            actionLabel: '重新读取并复检',
+            onAction: async () => {
+              try {
+                if (!await runPostPatchAutoRecheck(beforeSnap, appliedEntries)) throw new Error('请重新同步 PCB。');
+              } catch (e2) {
+                showErrorBanner(e2, '改板复检失败');
+              }
+            },
+          }
+        );
       }
     } catch (err) {
       if (beforeSnap.boardToken === state.boardToken) markCanvasDirty();
-      let rollbackNote = '';
-      if (groupId != null) {
-        try {
-          if (await eda.pcb_Document.rollbackCommandGroup(groupId) === false) {
-            throw new Error('宿主未确认撤销，请核对画布并重新同步 PCB。');
-          }
-          rollbackNote = '（已自动撤销未完成的修改）';
-        } catch (rbErr) {
-          const rbInfo = normalizeError(rbErr, '自动撤销异常');
-          rollbackNote = '（注意：自动撤销异常，请核对画布：' + rbInfo.message + '）';
-        }
-      }
       const errInfo = normalizeError(err, '补孔流程中止');
       state.lastDrcReport = {
         passed: false,
-        message: '补孔流程中止' + rollbackNote + '：' + errInfo.message,
+        message: '补孔流程中止：' + errInfo.message,
       };
-      showErrorBanner(err, '一键补孔失败' + rollbackNote);
+      showErrorBanner(err, '一键补孔失败');
     } finally {
       try { write?.release(); } finally { state.txRunning = false; }
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);

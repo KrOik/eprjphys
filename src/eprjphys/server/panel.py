@@ -5,13 +5,19 @@ from __future__ import annotations
 import math
 import threading
 import uuid
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.orchestration.panel_scope import (
+    _bridge as _bridge,
+)
+from eprjphys.orchestration.panel_scope import (
+    bridge_scope as bridge_scope,
+)
+from eprjphys.orchestration.panel_scope import (
+    current_bridge as current_bridge,
+)
 
-_bridge = ContextVar("workbench_bridge", default=None)
 _ROUTING = ("equalize", "orchestrate")
 _WRITE = (*_ROUTING, "restore")
 _ROUTE_FIELDS = (
@@ -71,19 +77,6 @@ def _command_fields(action, args):
                     ):
                         raise ValueError(f"Invalid coordinates in {name}.")
     return fields
-
-
-@contextmanager
-def bridge_scope(server):
-    token = _bridge.set(server)
-    try:
-        yield
-    finally:
-        _bridge.reset(token)
-
-
-def current_bridge():
-    return _bridge.get()
 
 
 @dataclass

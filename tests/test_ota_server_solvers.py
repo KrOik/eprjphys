@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.server
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -24,10 +26,14 @@ from eprjphys.core.schematic_ir import SchematicLayoutSnapshot, SheetSymbolBox
 from eprjphys.report.rule_catalog import RuleThresholds, rule_catalog_as_dict
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.ota_catalogs import (
+    MAX_OTA_REDIRECTS,
     OtaCatalogStore,
     OtaCatalogStoreError,
     OtaRemoteSyncClient,
     OtaRemoteSyncConfig,
+    _default_http_fetch_conditional,
+    _validate_remote_url,
+    _ValidatedRedirectHandler,
     sign_ota_pack,
     verify_ota_pack_signature,
 )
@@ -739,3 +745,377 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 5. OTA Remote Sync SSRF, Redirect, pack_url & Error-Sanitization Guardrails
+# ---------------------------------------------------------------------------
+
+
+def test_ota_sync_rejects_non_public_hosts_ips_and_userinfo_before_connecting(tmp_path: Path):
+    """POST /api/v1/ota/sync must block loopback/private/link-local/metadata/userinfo URLs."""
+    # Start a real local TCP probe socket to verify zero connections are attempted.
+    probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe_sock.bind(("127.0.0.1", 0))
+    probe_sock.listen(5)
+    probe_sock.settimeout(0.05)
+    probe_port = probe_sock.getsockname()[1]
+    probe_hits: list[tuple[str, int]] = []
+    stop_probe = threading.Event()
+
+    def _accept_loop() -> None:
+        while not stop_probe.is_set():
+            try:
+                conn, addr = probe_sock.accept()
+                probe_hits.append(addr)
+                conn.close()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+    probe_thread = threading.Thread(target=_accept_loop, daemon=True)
+    probe_thread.start()
+
+    seed, pub = ed25519_generate_keypair()
+    del seed
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    catalog_store = OtaCatalogStore(tmp_path / "ota", public_key_raw_b64=pub_b64)
+    server = create_bridge_server(
+        host="127.0.0.1",
+        port=0,
+        ota_root=tmp_path / "ota",
+        ota_catalog_store=catalog_store,
+        quiet=True,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.port}"
+    try:
+        blocked_urls = [
+            f"https://127.0.0.1:{probe_port}/probe",
+            f"https://[::1]:{probe_port}/probe",
+            f"https://[::ffff:127.0.0.1]:{probe_port}/probe",
+            f"https://localhost:{probe_port}/probe",
+            "https://sub.localhost/manifest.json",
+            "https://10.0.0.1/manifest.json",
+            "https://172.16.0.5/manifest.json",
+            "https://192.168.1.10/manifest.json",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://0.0.0.0/manifest.json",
+            "https://224.0.0.1/manifest.json",
+            "https://metadata.google.internal/computeMetadata/v1/",
+            "https://metadata.goog./computeMetadata/v1/",
+            "https://instance-data/latest/meta-data/",
+            "https://user:pass@example.com/manifest.json",
+            "https://token@example.com/manifest.json",
+        ]
+        for target in blocked_urls:
+            st, res = _http_json(
+                base_url,
+                "/api/v1/ota/sync",
+                method="POST",
+                body={"url": target},
+            )
+            assert st == 400, (target, st, res)
+            assert res["ok"] is False
+            assert res["error_code"] == "OTA_SYNC_INVALID_URL", (target, res)
+
+        assert probe_hits == []
+    finally:
+        stop_probe.set()
+        probe_sock.close()
+        probe_thread.join(timeout=2.0)
+        server.shutdown()
+        server.server_close()
+
+
+def test_validate_remote_url_checks_all_dns_records_and_ipv4_mapped_v6(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Multi-record DNS rebinding must fail if ANY A/AAAA record is non-public."""
+
+    def _mixed_ipv4_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        assert host == "rebind.example.test"
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _mixed_ipv4_getaddrinfo)
+    with pytest.raises(OtaCatalogStoreError) as exc_v4:
+        _validate_remote_url(
+            "https://rebind.example.test/manifest.json",
+            require_https=True,
+            allow_http_tests=False,
+        )
+    assert exc_v4.value.code == "OTA_SYNC_INVALID_URL"
+
+    def _mixed_v4mapped_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        assert host == "rebind6.example.test"
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:10.0.0.5", port, 0, 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _mixed_v4mapped_getaddrinfo)
+    with pytest.raises(OtaCatalogStoreError) as exc_v6:
+        _validate_remote_url(
+            "https://rebind6.example.test/manifest.json",
+            require_https=True,
+            allow_http_tests=False,
+        )
+    assert exc_v6.value.code == "OTA_SYNC_INVALID_URL"
+
+    def _public_only_getaddrinfo(host: str, port: int, **_kwargs: Any):
+        assert host == "public.example.test"
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:2800:220:1::", port, 0, 0)),
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public_only_getaddrinfo)
+    validated = _validate_remote_url(
+        "https://public.example.test/manifest.json",
+        require_https=True,
+        allow_http_tests=False,
+    )
+    assert validated == "https://public.example.test/manifest.json"
+
+
+def test_redirect_handler_blocks_https_downgrade_loopback_and_excess_hops():
+    """3xx redirects must not downgrade HTTPS->HTTP, target loopback/metadata, or exceed hop cap."""
+    handler = _ValidatedRedirectHandler(require_https=True, allow_http_tests=False)
+    https_req = urllib.request.Request("https://cdn.example.com/ota/manifest.json")
+
+    # 1. HTTPS -> HTTP downgrade blocked even if target host is public
+    with pytest.raises(OtaCatalogStoreError) as exc_down:
+        handler.redirect_request(
+            https_req, None, 302, "Found", {}, "http://cdn.example.com/ota/manifest.json"
+        )
+    assert exc_down.value.code == "OTA_SYNC_HTTPS_REQUIRED"
+
+    # 2. HTTPS -> HTTP downgrade blocked even when allow_http_tests=True
+    handler_test = _ValidatedRedirectHandler(require_https=True, allow_http_tests=True)
+    with pytest.raises(OtaCatalogStoreError) as exc_down_test:
+        handler_test.redirect_request(
+            https_req, None, 302, "Found", {}, "http://127.0.0.1:8080/internal-canary"
+        )
+    assert exc_down_test.value.code == "OTA_SYNC_HTTPS_REQUIRED"
+
+    # 3. HTTPS -> loopback HTTPS redirect blocked
+    handler_loop = _ValidatedRedirectHandler(require_https=True, allow_http_tests=False)
+    with pytest.raises(OtaCatalogStoreError) as exc_loop:
+        handler_loop.redirect_request(
+            https_req, None, 302, "Found", {}, "https://127.0.0.1:8443/internal"
+        )
+    assert exc_loop.value.code == "OTA_SYNC_INVALID_URL"
+
+    # 4. HTTPS -> link-local metadata redirect blocked
+    handler_meta = _ValidatedRedirectHandler(require_https=True, allow_http_tests=False)
+    with pytest.raises(OtaCatalogStoreError) as exc_meta:
+        handler_meta.redirect_request(
+            https_req, None, 302, "Found", {}, "https://169.254.169.254/latest/meta-data/"
+        )
+    assert exc_meta.value.code == "OTA_SYNC_INVALID_URL"
+
+    # 5. Live HTTP test server redirect to blocked metadata host fails before connecting
+    canary_hits: list[str] = []
+
+    class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/redirect-meta":
+                self.send_response(302)
+                self.send_header("Location", "http://metadata.google.internal/computeMetadata/v1/")
+                self.end_headers()
+                return
+            if self.path.startswith("/loop/"):
+                step = int(self.path.rsplit("/", 1)[1])
+                self.send_response(302)
+                self.send_header("Location", f"/loop/{step + 1}")
+                self.end_headers()
+                return
+            canary_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            del format, args
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(OtaCatalogStoreError) as exc_live_meta:
+            _default_http_fetch_conditional(
+                f"http://127.0.0.1:{port}/redirect-meta",
+                timeout_s=2.0,
+                max_bytes=4096,
+                require_https=False,
+                allow_http_tests=True,
+            )
+        assert exc_live_meta.value.code == "OTA_SYNC_INVALID_URL"
+
+        # Redirect loop capped at MAX_OTA_REDIRECTS
+        with pytest.raises(OtaCatalogStoreError) as exc_cap:
+            _default_http_fetch_conditional(
+                f"http://127.0.0.1:{port}/loop/0",
+                timeout_s=2.0,
+                max_bytes=4096,
+                require_https=False,
+                allow_http_tests=True,
+            )
+        assert exc_cap.value.code == "OTA_SYNC_INVALID_URL"
+        assert str(MAX_OTA_REDIRECTS) in str(exc_cap.value)
+        assert canary_hits == []
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_remote_sync_blocks_unsigned_and_cross_origin_pack_url_before_fetch(tmp_path: Path):
+    """pack_url must not be fetched if manifest lacks signature or points cross-origin."""
+    seed, pub = ed25519_generate_keypair()
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    reg = OtaCatalogRegistry()
+    store = OtaCatalogStore(
+        tmp_path / "ota-pack-guard",
+        registry=reg,
+        require_signature=True,
+        public_key_raw_b64=pub_b64,
+    )
+
+    pack = {
+        "schema_version": 1,
+        "pack_id": "guard-pack",
+        "revision": "2026.09.1",
+        "domains": {"numeric_rules": {"padcheck_rules": {"short_error_mm": 0.14}}},
+    }
+    valid_sig = sign_ota_pack(pack, seed)
+
+    # 1. Unsigned manifest with pack_url -> rejected BEFORE fetching pack_url
+    fetched_unsigned: list[str] = []
+    unsigned_manifest = json.dumps(
+        {
+            "pack_url": "https://cdn.example.com/ota/unsigned-pack-canary.json",
+            "sha256": "0" * 64,
+        }
+    ).encode("utf-8")
+
+    def _unsigned_fetcher(url: str, _t: float, _m: int) -> bytes:
+        fetched_unsigned.append(url)
+        if url.endswith("manifest.json"):
+            return unsigned_manifest
+        raise AssertionError(f"pack_url must not be fetched for unsigned manifest: {url}")
+
+    client_unsigned = OtaRemoteSyncClient(
+        OtaRemoteSyncConfig(
+            manifest_url="https://cdn.example.com/ota/manifest.json",
+            require_https=True,
+            require_signature=True,
+            public_key_raw_b64=pub_b64,
+        ),
+        store=store,
+        fetcher=_unsigned_fetcher,
+    )
+    with pytest.raises(OtaCatalogStoreError) as exc_unsigned:
+        client_unsigned.sync()
+    assert exc_unsigned.value.code == "OTA_SIGNATURE_INVALID"
+    assert fetched_unsigned == ["https://cdn.example.com/ota/manifest.json"]
+
+    # 2. Cross-origin pack_url -> rejected BEFORE fetching pack_url
+    fetched_cross: list[str] = []
+    cross_origin_manifest = json.dumps(
+        {
+            "pack_url": "https://other.example.com/ota/pack.json",
+            "signature": valid_sig,
+        }
+    ).encode("utf-8")
+
+    def _cross_fetcher(url: str, _t: float, _m: int) -> bytes:
+        fetched_cross.append(url)
+        if url.endswith("manifest.json"):
+            return cross_origin_manifest
+        raise AssertionError(f"cross-origin pack_url must not be fetched: {url}")
+
+    client_cross = OtaRemoteSyncClient(
+        OtaRemoteSyncConfig(
+            manifest_url="https://cdn.example.com/ota/manifest.json",
+            require_https=True,
+            require_signature=True,
+            public_key_raw_b64=pub_b64,
+        ),
+        store=store,
+        fetcher=_cross_fetcher,
+    )
+    with pytest.raises(OtaCatalogStoreError) as exc_cross:
+        client_cross.sync()
+    assert exc_cross.value.code == "OTA_SYNC_INVALID_URL"
+    assert fetched_cross == ["https://cdn.example.com/ota/manifest.json"]
+
+
+def test_http_bridge_ota_sync_sanitizes_internal_errors(tmp_path: Path):
+    """POST /api/v1/ota/sync must not echo raw network errors or unknown non-OTA JSON keys."""
+    _seed, pub = ed25519_generate_keypair()
+    pub_b64 = base64.b64encode(pub).decode("ascii")
+    store = OtaCatalogStore(tmp_path / "ota-err", public_key_raw_b64=pub_b64)
+
+    def _failing_fetcher(url: str, _t: float, _m: int) -> bytes:
+        if "neterr" in url:
+            raise OtaCatalogStoreError(
+                "OTA_SYNC_NETWORK_ERROR",
+                "Remote OTA fetch failed: [Errno 111] Connection refused to 10.0.0.42:8080",
+            )
+        return json.dumps({"secret_internal_token": "xyz", "db_dsn": "postgres://..."}).encode(
+            "utf-8"
+        )
+
+    sync_client = OtaRemoteSyncClient(
+        OtaRemoteSyncConfig(
+            manifest_url="https://cdn.example.com/ota/manifest.json",
+            require_https=True,
+            require_signature=True,
+            public_key_raw_b64=pub_b64,
+        ),
+        store=store,
+        fetcher=_failing_fetcher,
+    )
+    server = create_bridge_server(
+        host="127.0.0.1",
+        port=0,
+        ota_root=tmp_path / "ota-err",
+        ota_catalog_store=store,
+        ota_sync_client=sync_client,
+        quiet=True,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.port}"
+    try:
+        st_net, res_net = _http_json(
+            base_url,
+            "/api/v1/ota/sync",
+            method="POST",
+            body={"url": "https://cdn.example.com/neterr"},
+        )
+        assert st_net == 400
+        assert res_net["error_code"] == "OTA_SYNC_NETWORK_ERROR"
+        assert "10.0.0.42" not in res_net["error"]
+        assert "Connection refused" not in res_net["error"]
+
+        st_val, res_val = _http_json(
+            base_url,
+            "/api/v1/ota/sync",
+            method="POST",
+            body={"url": "https://cdn.example.com/non-ota-json"},
+        )
+        assert st_val == 400
+        assert res_val["error_code"] == "OTA_VALIDATION_FAILED"
+        assert "secret_internal_token" not in res_val["error"]
+        assert "db_dsn" not in res_val["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+

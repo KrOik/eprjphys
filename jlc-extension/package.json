@@ -8,10 +8,10 @@
   "scripts": {
     "build": "uv run --no-project --python \">=3.11\" python build_eext.py --check-only --precheck",
     "typecheck": "node tools/dom-types.mjs && tsc --checkJs --noEmit",
-    "lint": "eslint src iframe/src/js dist/index.js task_module.js hot_update.js tools tests vitest.config.mjs",
-    "test": "vitest run",
-    "check": "npm run lint && npm run typecheck && npm test && npm run build && node tools/lint-panel.mjs",
-    "typecheck:all": "tsc --project tsconfig.all.json"
+    "lint": "eslint src iframe/src/js task_module.js hot_update.js precheck_task_module.mjs tools tests vitest.config.mjs",
+    "test:node": "node --test tests/*.node.mjs",
+    "test": "vitest run && npm run test:node",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build && node tools/lint-panel.mjs"
   },
   "devDependencies": {
     "@types/node": "22.20.8",

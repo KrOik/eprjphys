@@ -82,7 +82,7 @@ def _scan_impedance(ctx: CiRunContext, loaded: BoardGeometry) -> dict[str, Any]:
         if ctx.rules.get(k) is not None:
             imp_kwargs[k] = ctx.rules[k]
     dp_target = ctx.rules.get("dp_target_ohm")
-    if dp_target is not None or imp_kwargs:
+    if dp_target is not None or imp_kwargs or ctx.pcb_index is not None:
         from eprjphys.solvers.impedance import scan_board_impedance
 
         sig_params = inspect.signature(scan_board_impedance).parameters
@@ -94,7 +94,9 @@ def _scan_impedance(ctx: CiRunContext, loaded: BoardGeometry) -> dict[str, Any]:
         ):
             imp_kwargs["dp_override_protocol"] = bool(ctx.rules["dp_override_protocol"])
         imp_report = scan_board_impedance(loaded, **imp_kwargs)
-        return imp_report.to_compact_dict(top_n=20)
+        result = imp_report.to_compact_dict(top_n=20)
+        ctx.head_impedance = result.get("violations_count")
+        return result
     result = ctx.deps.run_impedance_scan(ctx.board_path)
     ctx.head_impedance = result.get("violations_count")
     return result

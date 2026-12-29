@@ -1,35 +1,21 @@
 """Transport-agnostic power integrity, DC IR-drop, electro-thermal, PDN, and via services."""
 
-import inspect
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.orchestration.board_cache import load_board_cached as load_board
+from eprjphys.core import build_info as build_info_mod
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.mcp.project_cache import Project
-from eprjphys.server import build_info as build_info_mod
-from eprjphys.server.board_studies import file_study
+from eprjphys.orchestration.board_cache import load_board_cached as load_board
+from eprjphys.orchestration.board_studies import file_study
+from eprjphys.orchestration.project_cache import Project
 from eprjphys.services.board_service import run_probe, validate_output_path
-
-
-def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` forwarding only keyword arguments accepted by its signature."""
-    sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    if accepts_varkw:
-        filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
-        return fn(*args, **filtered)
-    allowed = set(sig.parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
-    return fn(*args, **filtered)
+from eprjphys.services.pipeline_dispatch import call_supported
 
 
 def run_power_solve(
@@ -67,7 +53,7 @@ def run_power_solve(
     **limits: float,
 ) -> dict[str, Any]:
     """Solve 2.5D DC IR drop, via current sharing, coupled electro-thermal, and return paths."""
-    return _call_supported(
+    return call_supported(
         pipeline.run_analyze,
         board_path,
         surface=surface,
@@ -150,7 +136,7 @@ def run_power_heatmap(
         if validate_path
         else Path(output_html)
     )
-    return _call_supported(
+    return call_supported(
         pipeline.run_report,
         board_path,
         out_html_path,
@@ -262,7 +248,7 @@ def run_power_triage(
     **limits: float,
 ) -> dict[str, Any]:
     """Scan all candidate power rails on a board and rank them worst-first."""
-    report = _call_supported(
+    report = call_supported(
         pipeline.scan_all_rails,
         board_path,
         **screening_options(limits),
@@ -274,7 +260,7 @@ def run_power_triage(
         max_rails=max_rails,
     )
     if hasattr(report, "to_dict"):
-        return _call_supported(report.to_dict, surface=surface)
+        return call_supported(report.to_dict, surface=surface)
     return dict(report)
 
 
@@ -290,10 +276,10 @@ def run_field_preview(
     intent_path: Path | None = None,
 ) -> dict[str, Any]:
     """Execute read-only DC via/copper or AC return-loop / joint-synthesis field preview."""
-    from eprjphys.server.http_bridge import (
-        CachedBoardEntry,
-        _preview_dc_via,
-        _preview_return,
+    from eprjphys.orchestration.bridge_cache import CachedBoardEntry
+    from eprjphys.orchestration.bridge_studies import (
+        preview_dc_via,
+        preview_return,
     )
 
     cfg_input = {} if config is None else config
@@ -317,7 +303,7 @@ def run_field_preview(
         draft_intent=draft,
         intent_source="intent_file" if intent_path else "auto_draft",
     )
-    result = _preview_dc_via(entry, clean_cfg) if dc else _preview_return(entry, clean_cfg)
+    result = preview_dc_via(entry, clean_cfg) if dc else preview_return(entry, clean_cfg)
     result.pop("board_token", None)
     return seal_structured_dict(
         result,
@@ -385,7 +371,7 @@ def run_power_thermal_catalog(
     surface: str = "mcp",
 ) -> dict[str, Any]:
     """List components, enabled heat inputs, provenance and optional thermal data."""
-    from eprjphys.server.thermal_study import thermal_catalog
+    from eprjphys.orchestration.thermal_study import thermal_catalog
 
     board, intent = _thermal_board(board_path, intent_path)
     cat = thermal_catalog(board, intent=intent, source_path=board_path)
@@ -413,17 +399,17 @@ def run_power_thermal_solve(
 ) -> dict[str, Any]:
     """Spread selected heat sources into the board and solve the steady thermal field."""
     from eprjphys.orchestration.intent_io import resolve_rail_inputs
-    from eprjphys.server.thermal_inputs import joule_inputs, thermal_options
-    from eprjphys.server.thermal_study import (
+    from eprjphys.orchestration.thermal_inputs import joule_inputs, thermal_options
+    from eprjphys.orchestration.thermal_study import (
         THERMAL_MESH_MAX_CELLS,
-        _resolve_pinout_for_board,
+        resolve_pinout_for_board,
         thermal_catalog,
         thermal_trial,
     )
     from eprjphys.solvers.mesh_25d import BoardDiscretization
 
     board, intent = _thermal_board(board_path, intent_path)
-    pinout = _resolve_pinout_for_board(board, source_path=board_path)
+    pinout = resolve_pinout_for_board(board, source_path=board_path)
     trial_data = thermal_options(
         data, intent, lambda: thermal_catalog(board, pinout=pinout, intent=intent)
     )
