@@ -2219,6 +2219,9 @@
     function close() {
       if (!sState.opened) return;
       if (typeof hideBanner === 'function') hideBanner();
+      if (boardEngine && typeof boardEngine.releaseBuffers === 'function') {
+        boardEngine.releaseBuffers();
+      }
       toggle(false);
     }
 
