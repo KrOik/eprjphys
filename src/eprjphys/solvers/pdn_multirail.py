@@ -12,11 +12,9 @@ import numpy as np
 from eprjphys.core.intent import DevicePowerIntent
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.telemetry import get_telemetry_tracker
-from eprjphys.solvers.dc_ir_25d import (
-    DcIr25DResult,
-    _board_layer_z_positions_mm,
-)
+from eprjphys.solvers.dc_ir_25d import DcIr25DResult
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.mesh_geometry import board_layer_z_positions_mm
 from eprjphys.solvers.pdn_activity import LoopEnvelope, RailActivity
 from eprjphys.solvers.pdn_coupling import CouplingStatus, solve_feedback
 from eprjphys.solvers.pdn_network import (
@@ -472,7 +470,7 @@ def solve_multirail_pdn(
         names = tuple(_copper_layer_names(board))
         x, y, dx = grid.x_coords_mm, grid.y_coords_mm, grid.dx_mm
         fill = grid.board_copper_fill(dc.fields)
-        z = _board_layer_z_positions_mm(board)
+        z = board_layer_z_positions_mm(board)
         props = thermal_props or ThermalMaterialProps()
         conductivity = _extract_stackup_layer_thermal_k(board, names, props)
         layers = [

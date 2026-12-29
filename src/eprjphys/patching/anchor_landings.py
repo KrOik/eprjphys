@@ -6,7 +6,7 @@ import math
 
 import shapely as sh
 
-from eprjphys.solvers.padcheck_2d import canonical_layer, pad_copper_polygon, pad_drill_polygon
+from eprjphys.core.pcb_geometry import canonical_layer, pad_copper_polygon, pad_drill_polygon
 
 
 def _multi(name):

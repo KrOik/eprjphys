@@ -177,6 +177,7 @@ choices.forEach((button, index) => {
 const wheel = wheelDirection()
 window.addEventListener('wheel', event => {
   if (event.ctrlKey || event.metaKey || event.altKey || showingDialog()) return
+  if (document.documentElement.scrollHeight > window.innerHeight + 1) return
   const unit = [1, 32, innerHeight][event.deltaMode] || 1
   const delta = unit * (Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX)
   if (!delta) return
