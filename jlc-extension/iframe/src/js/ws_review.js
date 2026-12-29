@@ -2679,7 +2679,7 @@
             '<span id="wsRevZoom">缩放 100%</span>' +
           '</div>' +
 
-          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）"></div>' +
+          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）" aria-label="调整变更清单高度"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist">' +
@@ -3120,6 +3120,7 @@
           targetEl: drawerBodyEl,
           sizeEl: drawerBodyEl,
           cssVar: '--ws-rev-drawer-h',
+          label: '调整变更清单高度',
           invert: true,
           min: 96,
           max: () => Math.max(200, Math.floor(((rootEl && rootEl.clientHeight) || 600) * 0.55)),

@@ -2036,6 +2036,7 @@
       targetEl: splitEl,
       sizeEl: heroEl,
       cssVar: '--phy-hero-h',
+      label: '调整热图与列表高度',
       activeClass: 'has-custom-split',
       min: 160,
       max: () => (splitEl.clientHeight || 520) - handle.offsetHeight - 120,
