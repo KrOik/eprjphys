@@ -1,0 +1,981 @@
+import { performance as nodePerf } from 'node:perf_hooks';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+const FAKE_TIMERS_OPTS = {
+  toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'],
+};
+
+const LAYERS = ['Top', 'Bottom', 'Inner1', 'Inner2', 'Inner3', 'Inner4'];
+
+function makeDenseSyntheticDiff(totalPrimitives = 10000) {
+  // Deterministic 6-layer board covering [0, 0, 200, 160] mm
+  const perLayer = Math.floor(totalPrimitives / LAYERS.length);
+  const makeGeom = (offsetX = 0) => {
+    const pours = [];
+    const traces = [];
+    const pads = [];
+    const vias = [];
+    const components = [];
+    let idx = 0;
+    for (let li = 0; li < LAYERS.length; li++) {
+      const layer = LAYERS[li];
+      for (let i = 0; i < perLayer; i++) {
+        const col = (idx % 100);
+        const row = Math.floor(idx / 100) % 80;
+        const x = (col * 2.0) + offsetX;
+        const y = row * 2.0;
+        const mod = i % 20;
+        if (mod === 0) {
+          pours.push({
+            layer,
+            points: [[x, y], [x + 1.8, y], [x + 1.8, y + 1.8], [x, y + 1.8]],
+          });
+        } else if (mod < 11) {
+          traces.push({
+            layer,
+            width_mm: 0.25,
+            points: [[x, y], [x + 1.5, y + 0.5], [x + 1.8, y + 1.4]],
+          });
+        } else if (mod < 16) {
+          pads.push({
+            layer,
+            x_mm: x + 0.5,
+            y_mm: y + 0.5,
+            w_mm: 0.8,
+            h_mm: 0.6,
+          });
+        } else if (mod < 19) {
+          vias.push({
+            layer: 'Multi-Layer',
+            x_mm: x + 0.9,
+            y_mm: y + 0.9,
+            outer_mm: 0.7,
+            drill_mm: 0.35,
+          });
+        } else {
+          components.push({
+            refdes: 'U' + idx,
+            value: '10k',
+            layer: li === 1 ? 'Bottom' : 'Top',
+            bbox_mm: [x, y, x + 1.6, y + 1.6],
+          });
+        }
+        idx++;
+      }
+    }
+    return {
+      outline: [[[0, 0], [200, 0], [200, 160], [0, 160]]],
+      pours,
+      traces,
+      pads,
+      vias,
+      components,
+    };
+  };
+
+  const baseGeom = makeGeom(0);
+  const headGeom = makeGeom(0.15);
+  return {
+    schema_version: '1.0',
+    summary: { total_changes: 3, risk_counts: { critical: 0, high: 1, medium: 1, low: 1 } },
+    base_geometry: baseGeom,
+    head_geometry: headGeom,
+    layer_diff: {
+      Top: {
+        pours: {
+          added: [{ points: [[10, 10], [14, 10], [14, 14], [10, 14]] }],
+          removed: [{ points: [[180, 140], [186, 140], [186, 146], [180, 146]] }],
+          modified: [],
+        },
+        traces: {
+          added: [{ width_mm: 0.3, points: [[12, 12], [18, 12]] }],
+          removed: [{ width_mm: 0.3, points: [[175, 135], [190, 135]] }],
+          modified: [],
+        },
+        pads: {
+          added: [{ x_mm: 15, y_mm: 15, w_mm: 1, h_mm: 1 }],
+          removed: [{ x_mm: 185, y_mm: 145, w_mm: 1, h_mm: 1 }],
+          modified: [],
+        },
+        vias: {
+          added: [{ x_mm: 16, y_mm: 16, outer_mm: 0.7, drill_mm: 0.35 }],
+          removed: [{ x_mm: 188, y_mm: 148, outer_mm: 0.7, drill_mm: 0.35 }],
+          modified: [],
+        },
+      },
+    },
+    bom_diff: {
+      added: [{ refdes: 'R_ADD', value: '1k', footprint: '0603', layer: 'Top', bbox_mm: [10, 10, 14, 14] }],
+      removed: [{ refdes: 'R_REM', value: '4.7k', footprint: '0603', layer: 'Top', bbox_mm: [180, 140, 185, 145] }],
+      modified: [],
+    },
+    placement_diff: [],
+    netlist_diff: { added_nets: [], removed_nets: [], pin_reassignments: [] },
+    ecn_items: [
+      {
+        id: 'ECN-1',
+        severity: 'high',
+        category: 'routing',
+        refdes: 'U1',
+        net: 'VCC',
+        layer: 'Top',
+        title: 'Trace added',
+        detail: 'Added VCC stub near U1',
+        bbox_mm: [10, 10, 20, 20],
+      },
+      {
+        id: 'ECN-2',
+        severity: 'medium',
+        category: 'placement',
+        refdes: 'U2',
+        net: 'GND',
+        layer: 'Top',
+        title: 'Component moved',
+        detail: 'Moved U2 by 1.0 mm',
+        bbox_mm: [40, 40, 50, 50],
+      },
+    ],
+    physics_attribution: [
+      {
+        metric: 'ir_drop_mv',
+        target: 'VCC',
+        base_value: 18.2,
+        head_value: 12.4,
+        unit: 'mV',
+        suspected_causes: [{ ecn_id: 'ECN-1' }],
+      },
+    ],
+  };
+}
+
+function makeSmallDiff() {
+  return {
+    schema_version: '1.0',
+    summary: { total_changes: 2, risk_counts: { critical: 0, high: 1, medium: 1, low: 0 } },
+    base_geometry: {
+      outline: [[[0, 0], [100, 0], [100, 100], [0, 100]]],
+      pours: [
+        { layer: 'Top', points: [[5, 5], [15, 5], [15, 15], [5, 15]] },
+        { layer: 'Top', points: [[80, 80], [95, 80], [95, 95], [80, 95]] },
+      ],
+      traces: [
+        { layer: 'Top', width_mm: 0.3, points: [[6, 6], [14, 14]] },
+        { layer: 'Top', width_mm: 0.3, points: [[82, 82], [94, 94]] },
+      ],
+      pads: [
+        { layer: 'Top', x_mm: 10, y_mm: 10, w_mm: 1, h_mm: 1 },
+        { layer: 'Top', x_mm: 90, y_mm: 90, w_mm: 1, h_mm: 1 },
+      ],
+      vias: [
+        { layer: 'Multi-Layer', x_mm: 12, y_mm: 12, outer_mm: 0.8, drill_mm: 0.4 },
+        { layer: 'Multi-Layer', x_mm: 92, y_mm: 92, outer_mm: 0.8, drill_mm: 0.4 },
+      ],
+      components: [
+        { refdes: 'C1', value: '100nF', layer: 'Top', bbox_mm: [8, 8, 12, 12] },
+        { refdes: 'C2', value: '10uF', layer: 'Top', bbox_mm: [85, 85, 95, 95] },
+      ],
+    },
+    head_geometry: {
+      outline: [[[0, 0], [100, 0], [100, 100], [0, 100]]],
+      pours: [
+        { layer: 'Top', points: [[5, 5], [15, 5], [15, 15], [5, 15]] },
+        { layer: 'Top', points: [[80, 80], [95, 80], [95, 95], [80, 95]] },
+      ],
+      traces: [
+        { layer: 'Top', width_mm: 0.3, points: [[6, 6], [14, 14]] },
+        { layer: 'Top', width_mm: 0.3, points: [[82, 82], [94, 94]] },
+      ],
+      pads: [
+        { layer: 'Top', x_mm: 10, y_mm: 10, w_mm: 1, h_mm: 1 },
+        { layer: 'Top', x_mm: 90, y_mm: 90, w_mm: 1, h_mm: 1 },
+      ],
+      vias: [
+        { layer: 'Multi-Layer', x_mm: 12, y_mm: 12, outer_mm: 0.8, drill_mm: 0.4 },
+        { layer: 'Multi-Layer', x_mm: 92, y_mm: 92, outer_mm: 0.8, drill_mm: 0.4 },
+      ],
+      components: [
+        { refdes: 'C1', value: '100nF', layer: 'Top', bbox_mm: [8, 8, 12, 12] },
+        { refdes: 'C2', value: '10uF', layer: 'Top', bbox_mm: [85, 85, 95, 95] },
+      ],
+    },
+    layer_diff: {
+      Top: {
+        pours: { added: [], removed: [], modified: [] },
+        traces: {
+          added: [{ width_mm: 0.3, points: [[7, 7], [13, 13]] }],
+          removed: [{ width_mm: 0.3, points: [[85, 85], [95, 95]] }],
+          modified: [],
+        },
+        pads: { added: [], removed: [], modified: [] },
+        vias: { added: [], removed: [], modified: [] },
+      },
+    },
+    bom_diff: {
+      added: [{ refdes: 'R1', value: '1k', footprint: '0603', layer: 'Top', bbox_mm: [6, 6, 9, 9] }],
+      removed: [{ refdes: 'R2', value: '2k', footprint: '0603', layer: 'Top', bbox_mm: [88, 88, 92, 92] }],
+      modified: [],
+    },
+    placement_diff: [],
+    netlist_diff: { added_nets: [], removed_nets: [], pin_reassignments: [] },
+    ecn_items: [
+      {
+        id: 'ECN-1',
+        severity: 'high',
+        category: 'routing',
+        refdes: 'C1',
+        net: 'VCC',
+        layer: 'Top',
+        title: 'Trace added',
+        detail: 'Added VCC trace',
+        bbox_mm: [5, 5, 15, 15],
+      },
+      {
+        id: 'ECN-2',
+        severity: 'medium',
+        category: 'bom',
+        refdes: 'C2',
+        net: 'GND',
+        layer: 'Top',
+        title: 'Cap changed',
+        detail: 'Changed C2 value',
+        bbox_mm: [80, 80, 95, 95],
+      },
+    ],
+    physics_attribution: [
+      {
+        metric: 'ir_drop_mv',
+        target: 'VCC',
+        base_value: 20.0,
+        head_value: 14.0,
+        unit: 'mV',
+        suspected_causes: [{ ecn_id: 'ECN-1' }],
+      },
+    ],
+  };
+}
+
+function createTrackedCanvasContext(stats, canvasEl) {
+  const ctx = {
+    canvas: canvasEl,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    globalAlpha: 1,
+    font: '',
+    setTransform() { stats.setTransform++; },
+    clearRect() { stats.clearRect++; },
+    save() { stats.save++; },
+    restore() { stats.restore++; },
+    beginPath() { stats.beginPath++; },
+    closePath() { stats.closePath++; },
+    moveTo() { stats.moveTo++; },
+    lineTo() { stats.lineTo++; },
+    rect() { stats.rect++; },
+    clip() { stats.clip++; },
+    arc() { stats.arc++; },
+    stroke() { stats.stroke++; },
+    fill() { stats.fill++; },
+    fillRect() { stats.fillRect++; },
+    strokeRect() { stats.strokeRect++; },
+    fillText() { stats.fillText++; },
+    setLineDash() { stats.setLineDash++; },
+    drawImage(src) {
+      stats.drawImage++;
+      stats.drawImageSources.push(src);
+    },
+  };
+  return ctx;
+}
+
+function freshStats() {
+  return {
+    setTransform: 0,
+    clearRect: 0,
+    save: 0,
+    restore: 0,
+    beginPath: 0,
+    closePath: 0,
+    moveTo: 0,
+    lineTo: 0,
+    rect: 0,
+    clip: 0,
+    arc: 0,
+    stroke: 0,
+    fill: 0,
+    fillRect: 0,
+    strokeRect: 0,
+    fillText: 0,
+    setLineDash: 0,
+    drawImage: 0,
+    drawImageSources: [],
+  };
+}
+
+function median(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) * 0.5 : sorted[mid];
+}
+
+// Baseline (pre-optimization) renderer faithfully mirroring the original ws_review.js:L303-L492
+function runUncachedUnculledBaseline(ctx, geom, w, h, cam, filters, showLabels) {
+  const worldToScreen = (wx, wy) => [wx * cam.scale + cam.ox, h - (wy * cam.scale + cam.oy)];
+  const screenToWorld = (sx, sy) => [(sx - cam.ox) / cam.scale, ((h - sy) - cam.oy) / cam.scale];
+  // Unbatched drawGrid
+  let step = 1;
+  if (cam.scale < 2.5) step = 10;
+  else if (cam.scale < 7) step = 5;
+  else if (cam.scale > 28) step = 0.5;
+  const [wx0, wy1] = screenToWorld(0, 0);
+  const [wx1, wy0] = screenToWorld(w, h);
+  const startX = Math.floor(wx0 / step) * step;
+  const startY = Math.floor(wy0 / step) * step;
+  ctx.lineWidth = 1;
+  for (let x = startX; x <= wx1; x += step) {
+    const [sx] = worldToScreen(x, 0);
+    const major = Math.abs(Math.round(x / (step * 5)) * step * 5 - x) < 1e-4;
+    ctx.strokeStyle = major ? '#666' : '#333';
+    ctx.globalAlpha = major ? 0.35 : 0.7;
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, h); ctx.stroke();
+  }
+  for (let y = startY; y <= wy1; y += step) {
+    const [, sy] = worldToScreen(0, y);
+    const major = Math.abs(Math.round(y / (step * 5)) * step * 5 - y) < 1e-4;
+    ctx.strokeStyle = major ? '#666' : '#333';
+    ctx.globalAlpha = major ? 0.35 : 0.7;
+    ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(w, sy); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // Unculled renderSnapshotGeom with per-primitive save/restore
+  for (const pr of (geom.pours || [])) {
+    const pts = pr.points;
+    if (!pts || pts.length < 2) continue;
+    ctx.save();
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const [sx, sy] = worldToScreen(p[0], p[1]);
+      if (idx === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    });
+    ctx.closePath();
+    ctx.save();
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = '#c44';
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = '#c44';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.restore();
+  }
+  for (const tr of (geom.traces || [])) {
+    const pts = tr.points || [];
+    if (pts.length < 2) continue;
+    const lw = Math.max(1.5, (tr.width_mm || 0.2) * cam.scale);
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = '#c44';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      const [sx, sy] = worldToScreen(p[0], p[1]);
+      if (idx === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    });
+    ctx.lineCap = 'round';
+    ctx.lineWidth = lw;
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (filters.pads) {
+    for (const pd of (geom.pads || [])) {
+      const [sx, sy] = worldToScreen(pd.x_mm, pd.y_mm);
+      const pw = Math.max(2.6, (pd.w_mm || 0.5) * cam.scale);
+      const ph = Math.max(2.6, (pd.h_mm || 0.5) * cam.scale);
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#c44';
+      ctx.fillRect(sx - pw * 0.5, sy - ph * 0.5, pw, ph);
+      ctx.restore();
+    }
+  }
+  if (filters.vias) {
+    for (const v of (geom.vias || [])) {
+      const [sx, sy] = worldToScreen(v.x_mm, v.y_mm);
+      const rO = Math.max(2.8, (v.outer_mm || 0.6) * 0.5 * cam.scale);
+      const rD = Math.max(1.1, (v.drill_mm || 0.3) * 0.5 * cam.scale);
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = '#aa4';
+      ctx.beginPath(); ctx.arc(sx, sy, rO, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.arc(sx, sy, rD, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+  for (const c of (geom.components || [])) {
+    const bb = c.bbox_mm;
+    if (!bb || bb.length !== 4) continue;
+    const [x0, y1] = worldToScreen(bb[0], bb[3]);
+    const [x1, y0] = worldToScreen(bb[2], bb[1]);
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = '#eee';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(x0, y1, Math.max(x1 - x0, 4), Math.max(y0 - y1, 4));
+    if (showLabels && cam.scale >= 3.0 && c.refdes) {
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#eee';
+      ctx.font = '600 11px monospace';
+      ctx.fillText(c.refdes, x0 + 2, y1 - 3);
+    }
+    ctx.restore();
+  }
+}
+
+describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and HUD guard', () => {
+  let mod;
+  let rafQueue;
+  let nextRafId;
+  let rafScheduledCount;
+  let canvasStatsByEl;
+  let createdOffscreenCanvases;
+  let resizeCallbacks;
+  let origCreateElement;
+  let origGetContext;
+
+  function setupDom() {
+    document.body.innerHTML = `
+      <div id="edsRail"></div>
+      <div id="edsWsTitle"></div>
+      <div id="edsWsSubtitle"></div>
+      <div id="edsWsSecondary"></div>
+      <div id="edsWsPrimarySlot"></div>
+      <div id="edsInspectorTitle"></div>
+      <div id="edsInspectorBody"></div>
+      <div id="wsPanelPhysics"></div>
+      <div id="wsPanelReview"></div>
+      <div id="wsPanelSignoff"></div>
+      <div id="wsPanelVersions"></div>
+      <div id="wsPanelAnalytics"></div>
+    `;
+  }
+
+  function flushOneRaf() {
+    const entry = rafQueue.shift();
+    if (!entry) return false;
+    entry.cb(performance.now());
+    return true;
+  }
+
+  function flushAllRafs(limit = 20) {
+    let n = 0;
+    while (rafQueue.length > 0 && n < limit) {
+      flushOneRaf();
+      n++;
+    }
+    return n;
+  }
+
+  function resetAllCanvasStats() {
+    for (const st of canvasStatsByEl.values()) {
+      Object.assign(st, freshStats());
+    }
+  }
+
+  function getOffscreenStatsTotal() {
+    const totals = freshStats();
+    for (const cv of createdOffscreenCanvases) {
+      const st = canvasStatsByEl.get(cv);
+      if (!st) continue;
+      for (const k of Object.keys(totals)) {
+        if (k === 'drawImageSources') continue;
+        totals[k] += st[k];
+      }
+    }
+    return totals;
+  }
+
+  function mockCanvasRect(el, width = 800, height = 600) {
+    el.getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: height,
+      width,
+      height,
+      x: 0,
+      y: 0,
+      toJSON() { return this; },
+    });
+  }
+
+  beforeEach(async () => {
+    vi.resetModules();
+    setupDom();
+    rafQueue = [];
+    nextRafId = 1;
+    rafScheduledCount = 0;
+    canvasStatsByEl = new Map();
+    createdOffscreenCanvases = [];
+    resizeCallbacks = [];
+
+    vi.stubGlobal('requestAnimationFrame', (cb) => {
+      const id = nextRafId++;
+      rafScheduledCount++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id) => {
+      rafQueue = rafQueue.filter((entry) => entry.id !== id);
+    });
+    vi.stubGlobal('ResizeObserver', class MockResizeObserver {
+      constructor(cb) {
+        this._cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    });
+
+    origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function getContext(type) {
+      if (type !== '2d') return null;
+      if (!canvasStatsByEl.has(this)) {
+        canvasStatsByEl.set(this, freshStats());
+      }
+      if (!this.__mockCtx) {
+        this.__mockCtx = createTrackedCanvasContext(canvasStatsByEl.get(this), this);
+      }
+      return this.__mockCtx;
+    };
+
+    origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag, options) => {
+      const el = origCreateElement(tag, options);
+      if (String(tag).toLowerCase() === 'canvas') {
+        createdOffscreenCanvases.push(el);
+      }
+      return el;
+    });
+
+    mod = await import('panel:review-audit');
+    mod.mocks.vcsCurrentDiff = () => mod.state.vcs.diffData;
+  });
+
+  afterEach(() => {
+    try {
+      mod?.Router?.navigate('physics');
+    } catch (_e) {
+      // ignore cleanup errors
+    }
+    HTMLCanvasElement.prototype.getContext = origGetContext;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function mountReviewWithDiff(diff, mode = 'overlay', cam = { scale: 4, ox: 0, oy: 0 }) {
+    const v = mod.state.vcs;
+    v.diffData = diff;
+    v.diffMode = mode;
+    v.diffCam = Object.assign({}, cam);
+    v.diffTargetCam = null;
+    v.diffFocusBox = [0, 0, 10, 10]; // prevent setTimeout fitBbox from overriding cam
+    v.diffBoardBbox = [0, 0, 200, 160];
+    v.diffOnly = false;
+    v.swipeFrac = 0.5;
+    v.blinkPlaying = false;
+    v.blinkShowHead = true;
+    v.blinkHz = 2;
+    v.filters = { top: true, bottom: true, inner: true, vias: true, pads: true, outline: true };
+
+    mod.Router.navigate('review');
+    const panel = document.getElementById('wsPanelReview');
+    const cv = panel.querySelector('#wsRevCanvas');
+    const stage = panel.querySelector('#wsRevStage');
+    mockCanvasRect(cv, 800, 600);
+    mockCanvasRect(stage, 800, 600);
+    return { panel, cv, stage };
+  }
+
+  test('paused Blink mode triggers 0 RAF calls after initial render; playing Blink triggers redraws only on blinkHz ticks', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel } = mountReviewWithDiff(diff, 'blink');
+    // Flush initial setTimeout -> scheduleDraw -> drawFrame
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // After initial frame in paused Blink mode, zero further RAFs should be scheduled
+    rafScheduledCount = 0;
+    expect(rafQueue.length).toBe(0);
+    vi.advanceTimersByTime(2000);
+    expect(rafScheduledCount).toBe(0);
+    expect(rafQueue.length).toBe(0);
+
+    // Enable Blink playback at 2 Hz (toggle every 250ms = 500 / 2)
+    const toggleBtn = panel.querySelector('#wsRevBlinkToggle');
+    mod.state.vcs.lastBlinkTick = performance.now();
+    toggleBtn.click();
+    expect(mod.state.vcs.blinkPlaying).toBe(true);
+
+    // Advance 120ms (< 250ms): no flip yet -> 0 RAFs
+    vi.advanceTimersByTime(120);
+    expect(rafScheduledCount).toBe(0);
+
+    // Advance past 250ms: exactly 1 flip -> 1 RAF scheduled
+    vi.advanceTimersByTime(180);
+    expect(rafScheduledCount).toBe(1);
+    flushAllRafs();
+    // Completing that frame does NOT self-reschedule RAF
+    expect(rafQueue.length).toBe(0);
+    expect(rafScheduledCount).toBe(1);
+
+    // Advance another 1000ms (at 2 Hz -> 4 flips at 250ms each, NOT 60 FPS)
+    const beforeTicks = rafScheduledCount;
+    for (let t = 0; t < 1000; t += 60) {
+      vi.advanceTimersByTime(60);
+      flushAllRafs();
+    }
+    const ticksInOneSec = rafScheduledCount - beforeTicks;
+    expect(ticksInOneSec).toBeGreaterThanOrEqual(3);
+    expect(ticksInOneSec).toBeLessThanOrEqual(5);
+
+    // Pause again -> 0 RAFs
+    toggleBtn.click();
+    expect(mod.state.vcs.blinkPlaying).toBe(false);
+    const afterPause = rafScheduledCount;
+    vi.advanceTimersByTime(1000);
+    expect(rafScheduledCount).toBe(afterPause);
+  });
+
+  test('dragging #wsRevSwipeHandle across 30 pointer moves renders each snapshot once and blits cached bitmaps', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel, cv } = mountReviewWithDiff(diff, 'swipe');
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // Initial Swipe frame populates base + head offscreen caches once each
+    const initialOff = getOffscreenStatsTotal();
+    expect(initialOff.clearRect).toBe(2);
+    expect(initialOff.stroke + initialOff.fill + initialOff.fillRect + initialOff.strokeRect).toBeGreaterThan(0);
+
+    const mainStats = canvasStatsByEl.get(cv);
+    expect(mainStats.drawImage).toBe(2);
+
+    // Now drag #wsRevSwipeHandle across 30 consecutive pointer moves
+    resetAllCanvasStats();
+    const handle = panel.querySelector('#wsRevSwipeHandle');
+    handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400 }));
+    for (let i = 1; i <= 30; i++) {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100 + i * 20 }));
+      flushAllRafs();
+    }
+    window.dispatchEvent(new MouseEvent('mouseup'));
+
+    // Zero offscreen re-renders during all 30 drag frames!
+    const dragOff = getOffscreenStatsTotal();
+    expect(dragOff.clearRect).toBe(0);
+    expect(dragOff.stroke).toBe(0);
+    expect(dragOff.fill).toBe(0);
+    expect(dragOff.fillRect).toBe(0);
+    expect(dragOff.strokeRect).toBe(0);
+
+    // Exactly 2 drawImage blits per drag frame (60 total for 30 frames)
+    expect(mainStats.drawImage).toBe(60);
+    // At most 3 offscreen canvases allocated
+    expect(createdOffscreenCanvases.length).toBeLessThanOrEqual(3);
+  });
+
+  test('frustum culling skips off-screen primitives when zoomed in and drawGrid uses at most 2 stroke() calls', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    // Zoom tightly onto [0..20, 0..20] so all primitives at [80..95, 80..95] are off-screen
+    // World [0..20] at scale=40 maps to screen [0..800] (height 600 -> wy in [0..15])
+    const { cv } = mountReviewWithDiff(diff, 'overlay', { scale: 40, ox: 0, oy: 0 });
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    const mainStats = canvasStatsByEl.get(cv);
+    // drawGrid strokes at most 2 times (minor + major) on main canvas
+    expect(mainStats.stroke).toBeLessThanOrEqual(2);
+
+    // Check offscreen overlay render: only 1 of 2 pads (fillRect), 1 of 2 vias (2 arcs), 1 of 2 base comps + 1 of 2 bom comps
+    const offZoomed = getOffscreenStatsTotal();
+    // Base geom has 2 pads (10,10 and 90,90): only 1 should be drawn
+    expect(offZoomed.fillRect).toBe(1);
+    // Base geom has 2 vias (12,12 and 92,92): each via draws 2 arcs -> only 2 arcs total (1 via)
+    expect(offZoomed.arc).toBe(2);
+    // Zero per-primitive ctx.save()/restore(): overlay + base snapshot = 2 pass-level saves total
+    expect(offZoomed.save).toBeLessThanOrEqual(2);
+    expect(offZoomed.restore).toBeLessThanOrEqual(2);
+
+    // Now zoom out so the entire [0..100, 0..100] board is visible and verify both sets draw
+    resetAllCanvasStats();
+    mod.state.vcs.diffCam = { scale: 5, ox: 50, oy: 50 };
+    mod.Bus.emit('theme');
+    flushAllRafs();
+    const offFull = getOffscreenStatsTotal();
+    expect(offFull.fillRect).toBe(2);
+    expect(offFull.arc).toBe(4);
+  });
+
+  test('switching modes and drawer tabs updates in place without destroying #wsRevCanvas or calling Router.refreshActive()', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel, cv } = mountReviewWithDiff(diff, 'overlay');
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    const refreshSpy = vi.spyOn(mod.Router, 'refreshActive');
+
+    // Switch Overlay -> Swipe -> Blink -> Overlay
+    const swipeBtn = panel.querySelector('[data-rev-mode="swipe"]');
+    const blinkBtn = panel.querySelector('[data-rev-mode="blink"]');
+    const overlayBtn = panel.querySelector('[data-rev-mode="overlay"]');
+
+    swipeBtn.click();
+    flushAllRafs();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(swipeBtn.classList.contains('active')).toBe(true);
+    expect(panel.querySelector('#wsRevSwipeHandle').classList.contains('show')).toBe(true);
+    expect(panel.querySelector('#wsRevModeStatus').textContent).toBe('模式 SWIPE');
+
+    // Switching to Blink reuses the already-cached head bitmap without re-rendering!
+    resetAllCanvasStats();
+    blinkBtn.click();
+    flushAllRafs();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(panel.querySelector('.ws-rev-blink').classList.contains('show')).toBe(true);
+    expect(panel.querySelector('#wsRevSwipeHandle').classList.contains('show')).toBe(false);
+    expect(getOffscreenStatsTotal().clearRect).toBe(0);
+    expect(canvasStatsByEl.get(cv).drawImage).toBe(1);
+
+    // Switching back to Overlay reuses the already-cached overlay bitmap!
+    resetAllCanvasStats();
+    overlayBtn.click();
+    flushAllRafs();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(getOffscreenStatsTotal().clearRect).toBe(0);
+    expect(canvasStatsByEl.get(cv).drawImage).toBe(1);
+
+    // Switch drawer tabs: physics -> bom -> ecn without calling Router.refreshActive()
+    const physTab = panel.querySelector('[data-rev-tab="physics"]');
+    const bomTab = panel.querySelector('[data-rev-tab="bom"]');
+    const ecnTab = panel.querySelector('[data-rev-tab="ecn"]');
+
+    physTab.click();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(physTab.classList.contains('active')).toBe(true);
+    expect(panel.querySelector('#wsRevDrawerBody').innerHTML).toContain('ws-rev-attr-grid');
+
+    bomTab.click();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(bomTab.classList.contains('active')).toBe(true);
+    expect(panel.querySelector('#wsRevDrawerBody').innerHTML).toContain('R1');
+
+    ecnTab.click();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    expect(panel.querySelector('#wsRevCanvas')).toBe(cv);
+    expect(ecnTab.classList.contains('active')).toBe(true);
+    expect(panel.querySelector('#wsRevDrawerBody').innerHTML).toContain('ECN-1');
+  });
+
+  test('hovering within the same ECN or component hitbox updates HUD position without rewriting hud.innerHTML', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    // scale=4, ox=0, oy=0, h=600 -> world (10, 10) is screen (40, 560); ECN-1 bbox is [5, 5, 15, 15]
+    const { panel, cv } = mountReviewWithDiff(diff, 'overlay', { scale: 4, ox: 0, oy: 0 });
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    const hud = panel.querySelector('#wsRevHud');
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    let innerHtmlWrites = 0;
+    Object.defineProperty(hud, 'innerHTML', {
+      configurable: true,
+      get() { return desc.get.call(this); },
+      set(val) {
+        innerHtmlWrites++;
+        desc.set.call(this, val);
+      },
+    });
+
+    // Move inside ECN-1 hitbox 5 times at slightly different screen positions
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 560 }));
+    expect(innerHtmlWrites).toBe(1);
+    expect(hud.classList.contains('show')).toBe(true);
+    const left1 = hud.style.left;
+
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 44, clientY: 558 }));
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 46, clientY: 556 }));
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 48, clientY: 554 }));
+    expect(innerHtmlWrites).toBe(1);
+    expect(hud.style.left).not.toBe(left1);
+
+    // Move to ECN-2 hitbox (world 85, 85 -> screen 340, 260) -> innerHTML updates once
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 340, clientY: 260 }));
+    expect(innerHtmlWrites).toBe(2);
+    expect(hud.innerHTML).toContain('ECN-2');
+
+    // Move again within ECN-2 -> no rewrite
+    cv.dispatchEvent(new MouseEvent('mousemove', { clientX: 344, clientY: 256 }));
+    expect(innerHtmlWrites).toBe(2);
+  });
+
+  test('cache invalidation and memory release on theme, filter, diffOnly, labels, resize, and unmount', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel } = mountReviewWithDiff(diff, 'overlay');
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // Theme invalidates cache
+    resetAllCanvasStats();
+    mod.Bus.emit('theme');
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // Filter checkbox invalidates cache
+    resetAllCanvasStats();
+    const topChk = panel.querySelector('[data-rev-filter="top"]');
+    topChk.checked = false;
+    topChk.dispatchEvent(new Event('change'));
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // diffOnly invalidates cache
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevDiffOnly').click();
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // showLabels invalidates cache
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevLabels').click();
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // ResizeObserver invalidates cache
+    resetAllCanvasStats();
+    resizeCallbacks.forEach((cb) => cb());
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // Unmount releases backing stores (width=0, height=0)
+    mod.Router.navigate('physics');
+    expect(createdOffscreenCanvases.length).toBeGreaterThan(0);
+    expect(createdOffscreenCanvases.length).toBeLessThanOrEqual(3);
+    for (const off of createdOffscreenCanvases) {
+      expect(off.width).toBe(0);
+      expect(off.height).toBe(0);
+    }
+  });
+
+  test('10,000-primitive 6-layer dense board benchmark meets speedup targets for Swipe, Blink, and zoomed pan', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const denseDiff = makeDenseSyntheticDiff(10000);
+
+    // 1. Swipe mode benchmark: baseline (uncached O(2P)) vs optimized (cached 2x drawImage)
+    const { panel, cv } = mountReviewWithDiff(denseDiff, 'swipe', { scale: 3.5, ox: 40, oy: 20 });
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    const baseCtxStats = freshStats();
+    const baseCanvas = origCreateElement('canvas');
+    const baseCtx = createTrackedCanvasContext(baseCtxStats, baseCanvas);
+    const filters = mod.state.vcs.filters;
+
+    const baselineSwipeTimes = [];
+    for (let i = 0; i < 15; i++) {
+      const t0 = nodePerf.now();
+      baseCtx.save();
+      runUncachedUnculledBaseline(baseCtx, denseDiff.base_geometry, 800, 600, mod.state.vcs.diffCam, filters, true);
+      baseCtx.restore();
+      baseCtx.save();
+      runUncachedUnculledBaseline(baseCtx, denseDiff.head_geometry, 800, 600, mod.state.vcs.diffCam, filters, true);
+      baseCtx.restore();
+      baselineSwipeTimes.push(nodePerf.now() - t0);
+    }
+
+    resetAllCanvasStats();
+    const handle = panel.querySelector('#wsRevSwipeHandle');
+    handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400 }));
+    const optSwipeTimes = [];
+    for (let i = 0; i < 15; i++) {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150 + i * 30 }));
+      const t0 = nodePerf.now();
+      flushAllRafs();
+      optSwipeTimes.push(nodePerf.now() - t0);
+    }
+    window.dispatchEvent(new MouseEvent('mouseup'));
+
+    const baseSwipeMed = median(baselineSwipeTimes);
+    const optSwipeMed = median(optSwipeTimes);
+    expect(optSwipeMed).toBeLessThan(baseSwipeMed * 0.2); // >= 80% reduction
+    expect(canvasStatsByEl.get(cv).drawImage).toBe(30); // 2 drawImage per frame
+
+    // 2. Blink mode benchmark: baseline (uncached O(P)) vs optimized (cached 1x drawImage)
+    const blinkBtn = panel.querySelector('[data-rev-mode="blink"]');
+    blinkBtn.click();
+    flushAllRafs();
+
+    const baselineBlinkTimes = [];
+    for (let i = 0; i < 15; i++) {
+      const geom = i % 2 === 0 ? denseDiff.head_geometry : denseDiff.base_geometry;
+      const t0 = nodePerf.now();
+      runUncachedUnculledBaseline(baseCtx, geom, 800, 600, mod.state.vcs.diffCam, filters, true);
+      baselineBlinkTimes.push(nodePerf.now() - t0);
+    }
+
+    resetAllCanvasStats();
+    const optBlinkTimes = [];
+    for (let i = 0; i < 15; i++) {
+      mod.state.vcs.blinkShowHead = !mod.state.vcs.blinkShowHead;
+      blinkBtn.click();
+      const t0 = nodePerf.now();
+      flushAllRafs();
+      optBlinkTimes.push(nodePerf.now() - t0);
+    }
+    const baseBlinkMed = median(baselineBlinkTimes);
+    const optBlinkMed = median(optBlinkTimes);
+    expect(optBlinkMed).toBeLessThan(baseBlinkMed * 0.2); // >= 80% reduction
+    expect(canvasStatsByEl.get(cv).drawImage).toBe(15); // 1 drawImage per frame
+
+    // 3. Zoomed pan benchmark: zoomed into ~10% x 10% of the 200x160mm board (scale=32 -> 25x18.75mm viewport)
+    // Panning invalidates camera cache each frame, so speedup comes purely from frustum culling + batched drawGrid + no per-item save/restore
+    mod.state.vcs.blinkShowHead = true;
+    blinkBtn.click();
+    flushAllRafs();
+
+    const zoomedCam = { scale: 32, ox: -1600, oy: -1200 };
+    const baselineZoomTimes = [];
+    for (let i = 0; i < 15; i++) {
+      const cam = { scale: 32, ox: zoomedCam.ox + i * 5, oy: zoomedCam.oy + i * 3 };
+      const t0 = nodePerf.now();
+      runUncachedUnculledBaseline(baseCtx, denseDiff.head_geometry, 800, 600, cam, filters, true);
+      baselineZoomTimes.push(nodePerf.now() - t0);
+    }
+
+    const optZoomTimes = [];
+    for (let i = 0; i < 15; i++) {
+      mod.state.vcs.diffCam = { scale: 32, ox: zoomedCam.ox + i * 5, oy: zoomedCam.oy + i * 3 };
+      blinkBtn.click();
+      const t0 = nodePerf.now();
+      flushAllRafs();
+      optZoomTimes.push(nodePerf.now() - t0);
+    }
+    const baseZoomMed = median(baselineZoomTimes);
+    const optZoomMed = median(optZoomTimes);
+    expect(optZoomMed).toBeLessThan(baseZoomMed * 0.5); // >= 50% reduction
+  });
+});

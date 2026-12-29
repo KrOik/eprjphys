@@ -149,6 +149,7 @@ const groups = {
   'panel:review-audit': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff'],
   },
   'panel:task-runtime': {
     files: ['core_state', 'bridge_client', 'task_runtime'],
