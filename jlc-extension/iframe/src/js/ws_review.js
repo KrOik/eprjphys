@@ -67,16 +67,151 @@
       if (low.includes('bot') || low === 'b.cu') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
+      if (/in2|inner2|l3/.test(low)) return '#c084fc';
+      if (/in3|inner3|l4/.test(low)) return '#38bdf8';
+      if (/in4|inner4|l5/.test(low)) return '#fb923c';
       return t.layerInner;
     }
 
-    function layerVisible(layerName) {
+    function ensureFiltersState() {
       const f = state.vcs.filters;
-      const low = String(layerName || '').toLowerCase();
-      if (low.includes('top') || low === 'f.cu' || low === 'l1') return Boolean(f.top);
-      if (low.includes('bot') || low === 'b.cu') return Boolean(f.bottom);
-      if (low.includes('multi')) return Boolean(f.vias || f.top || f.bottom);
-      return Boolean(f.inner);
+      if (!f || typeof f !== 'object' || !f.layers || !f.kinds) {
+        state.vcs.filters = {
+          layers: {},
+          kinds: {
+            traces: true,
+            pours: true,
+            vias: true,
+            pads: true,
+            components: true,
+            outline: true,
+          },
+        };
+      }
+      return state.vcs.filters;
+    }
+
+    function ensureIsolationState() {
+      if (!state.vcs.diffIsolation || typeof state.vcs.diffIsolation !== 'object') {
+        state.vcs.diffIsolation = { active: false, source: 'none' };
+      }
+      return state.vcs.diffIsolation;
+    }
+
+    function ensureRulerState() {
+      if (!state.vcs.diffRuler || typeof state.vcs.diffRuler !== 'object') {
+        state.vcs.diffRuler = { active: false, p1: null, p2: null, snapPoint: null };
+      }
+      return state.vcs.diffRuler;
+    }
+
+    function collectLayers(diff) {
+      const set = new Set(Object.keys((diff && diff.layer_diff) || {}));
+      for (const g of [diff && diff.base_geometry, diff && diff.head_geometry]) {
+        if (!g) continue;
+        for (const k of ['traces', 'vias', 'pads', 'pours', 'keepouts', 'components']) {
+          for (const it of (g[k] || [])) {
+            if (it && it.layer) set.add(it.layer);
+          }
+        }
+      }
+      if (set.size === 0) set.add('TopLayer');
+      return Array.from(set).sort();
+    }
+
+    function syncLayerFilters(diff) {
+      const layers = collectLayers(diff);
+      const f = ensureFiltersState();
+      layers.forEach((lyr) => {
+        if (!Object.prototype.hasOwnProperty.call(f.layers, lyr)) {
+          f.layers[lyr] = true;
+        }
+      });
+      return layers;
+    }
+
+    function countLayerDelta(diff, layerName) {
+      const ld = (diff && diff.layer_diff && diff.layer_diff[layerName]) || {};
+      let add = 0;
+      let rem = 0;
+      let mod = 0;
+      for (const k of ['traces', 'vias', 'pads', 'pours', 'keepouts']) {
+        if (ld[k]) {
+          add += (ld[k].added || []).length;
+          rem += (ld[k].removed || []).length;
+          mod += (ld[k].modified || []).length;
+        }
+      }
+      return { add, rem, mod, total: add + rem + mod };
+    }
+
+    function layerVisible(layerName) {
+      if (!layerName) return true;
+      const f = ensureFiltersState();
+      if (Object.prototype.hasOwnProperty.call(f.layers, layerName)) {
+        return Boolean(f.layers[layerName]);
+      }
+      return true;
+    }
+
+    function kindVisible(kind) {
+      const f = ensureFiltersState();
+      return f.kinds[kind] !== false;
+    }
+
+    function getActiveIsolationTarget(diff) {
+      const iso = ensureIsolationState();
+      if (!iso.active) return null;
+      if (iso.source === 'search') {
+        const raw = revUi.ecnQuery.trim();
+        if (!raw) return null;
+        return { mode: 'query', query: raw.toLowerCase(), label: raw };
+      }
+      if (iso.source === 'ecn') {
+        const items = (diff && diff.ecn_items) || [];
+        const ecn = items.find((e) => e.id === revUi.selectedEcnId) || null;
+        if (!ecn) return null;
+        const net = String(ecn.net || '').trim().toLowerCase();
+        const refdes = String(ecn.refdes || '').trim().toLowerCase();
+        if (!net && !refdes) return null;
+        return {
+          mode: 'ecn',
+          net,
+          refdes,
+          label: [ecn.net, ecn.refdes].filter(Boolean).join(' · '),
+        };
+      }
+      return null;
+    }
+
+    function matchesIsolation(item, target) {
+      if (!target) return true;
+      if (!item) return false;
+      const checkOne = (obj) => {
+        if (!obj || typeof obj !== 'object') return false;
+        const iNet = String(obj.net || '').trim().toLowerCase();
+        const iRef = String(obj.refdes || '').trim().toLowerCase();
+        if (target.mode === 'query') {
+          return Boolean((iNet && iNet.includes(target.query)) || (iRef && iRef.includes(target.query)));
+        }
+        return Boolean((target.net && iNet === target.net) || (target.refdes && iRef === target.refdes));
+      };
+      if (item.base || item.head) {
+        return checkOne(item.base) || checkOne(item.head);
+      }
+      return checkOne(item);
+    }
+
+    function getFilteredEcnItems(diff) {
+      const items = (diff && diff.ecn_items) || [];
+      const sevFilter = state.vcs.ecnSevFilter || 'all';
+      const q = revUi.ecnQuery.trim().toLowerCase();
+      return items.filter((e) => {
+        if (sevFilter !== 'all' && e.severity !== sevFilter) return false;
+        if (!q) return true;
+        return [e.id, e.title, e.detail, e.refdes, e.net, e.layer, e.category]
+          .join(' ').toLowerCase().includes(q);
+      });
     }
 
     function inferChangeKind(ecn) {
@@ -259,7 +394,20 @@
 
     // ===== Canvas Camera & Rendering =====
     function getCanvasEl() {
-      return revUi.panel ? revUi.panel.querySelector('#wsRevCanvas') : null;
+      if (!revUi.panel) return null;
+      if ((state.vcs.diffMode || 'overlay') === 'side-by-side') {
+        const cvA = revUi.panel.querySelector('#wsRevCanvasA');
+        if (cvA) return cvA;
+      }
+      return revUi.panel.querySelector('#wsRevCanvas');
+    }
+
+    function getDualCanvasEls() {
+      if (!revUi.panel) return [null, null];
+      return [
+        revUi.panel.querySelector('#wsRevCanvasA'),
+        revUi.panel.querySelector('#wsRevCanvasB'),
+      ];
     }
 
     function fitBbox(bbox, animate) {
@@ -459,44 +607,64 @@
     function renderSnapshotGeom(ctx, geom, w, h, overrideColor, alphaBoost) {
       if (!geom) return;
       const t = tok();
-      const f = state.vcs.filters;
-      if (f.outline) {
+      const diff = vcsCurrentDiff();
+      const iso = getActiveIsolationTarget(diff);
+      const dimFactor = 0.1;
+      if (kindVisible('outline')) {
         for (const ring of (geom.outline || [])) {
-          drawPoly(ctx, ring, h, overrideColor || t.layerOutline, 0.03, 1.4);
+          drawPoly(ctx, ring, h, overrideColor || t.layerOutline, iso ? 0.01 : 0.03, 1.4);
         }
       }
-      for (const pr of (geom.pours || [])) {
-        if (!layerVisible(pr.layer)) continue;
-        drawPoly(ctx, pr.points, h, overrideColor || layerColor(pr.layer), 0.12 * alphaBoost, 1.1);
+      if (kindVisible('pours')) {
+        for (const pr of (geom.pours || [])) {
+          if (!layerVisible(pr.layer)) continue;
+          const match = matchesIsolation(pr, iso);
+          const col = match ? (overrideColor || layerColor(pr.layer)) : (overrideColor || t.unchanged);
+          const fillA = match ? (0.12 * alphaBoost) : (0.015 * alphaBoost);
+          drawPoly(ctx, pr.points, h, col, fillA, match ? 1.1 : 0.8);
+        }
       }
-      for (const tr of (geom.traces || [])) {
-        if (!layerVisible(tr.layer)) continue;
-        drawTrace(ctx, tr, h, overrideColor || layerColor(tr.layer), alphaBoost, null, false);
+      if (kindVisible('traces')) {
+        for (const tr of (geom.traces || [])) {
+          if (!layerVisible(tr.layer)) continue;
+          const match = matchesIsolation(tr, iso);
+          const col = match ? (overrideColor || layerColor(tr.layer)) : (overrideColor || t.unchanged);
+          drawTrace(ctx, tr, h, col, match ? alphaBoost : (alphaBoost * dimFactor), null, false);
+        }
       }
-      if (f.pads) {
+      if (kindVisible('pads')) {
         for (const pd of (geom.pads || [])) {
           if (!layerVisible(pd.layer)) continue;
-          drawPad(ctx, pd, h, overrideColor || layerColor(pd.layer), alphaBoost, false, null);
+          const match = matchesIsolation(pd, iso);
+          const col = match ? (overrideColor || layerColor(pd.layer)) : (overrideColor || t.unchanged);
+          drawPad(ctx, pd, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      if (f.vias) {
+      if (kindVisible('vias')) {
         for (const v of (geom.vias || [])) {
           if (!layerVisible(v.layer)) continue;
-          drawVia(ctx, v, h, overrideColor || t.layerMulti, alphaBoost, false, null);
+          const match = matchesIsolation(v, iso);
+          const col = match ? (overrideColor || t.layerMulti) : (overrideColor || t.unchanged);
+          drawVia(ctx, v, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      for (const c of (geom.components || [])) {
-        if (c.layer && !layerVisible(c.layer)) continue;
-        drawComp(ctx, c, h, overrideColor || t.layerSilkTop, alphaBoost * 0.85, null);
+      if (kindVisible('components')) {
+        for (const c of (geom.components || [])) {
+          if (c.layer && !layerVisible(c.layer)) continue;
+          const match = matchesIsolation(c, iso);
+          const col = match ? (overrideColor || t.layerSilkTop) : (overrideColor || t.unchanged);
+          drawComp(ctx, c, h, col, match ? (alphaBoost * 0.85) : (alphaBoost * dimFactor), null);
+        }
       }
     }
 
     function renderDiffOverlay(ctx, diff, w, h) {
       const t = tok();
-      const f = state.vcs.filters;
+      const iso = getActiveIsolationTarget(diff);
+      const dimA = 0.1;
       if (!state.vcs.diffOnly) {
         renderSnapshotGeom(ctx, diff.base_geometry, w, h, t.unchanged, t.unchangedAlpha);
-      } else if (f.outline) {
+      } else if (kindVisible('outline')) {
         for (const ring of ((diff.head_geometry || {}).outline || [])) {
           drawPoly(ctx, ring, h, t.pcbFrame, 0, 1.3);
         }
@@ -504,34 +672,232 @@
       const remDash = [5, 3];
       for (const [layer, cats] of Object.entries(diff.layer_diff || {})) {
         if (!layerVisible(layer)) continue;
-        for (const p of ((cats.pours && cats.pours.removed) || [])) drawPoly(ctx, p.points, h, t.removed, 0, 1.7, remDash);
-        for (const p of ((cats.pours && cats.pours.added) || [])) drawPoly(ctx, p.points, h, t.added, 0.08, 1.7);
-        for (const m of ((cats.pours && cats.pours.modified) || [])) {
-          drawPoly(ctx, m.base.points, h, t.removed, 0, 1.0, remDash);
-          drawPoly(ctx, m.head.points, h, t.modified, 0.08, 1.7);
+        if (kindVisible('pours')) {
+          for (const p of ((cats.pours && cats.pours.removed) || [])) {
+            const match = matchesIsolation(p, iso);
+            drawPoly(ctx, p.points, h, match ? t.removed : t.unchanged, 0, match ? 1.7 : 0.8, remDash);
+          }
+          for (const p of ((cats.pours && cats.pours.added) || [])) {
+            const match = matchesIsolation(p, iso);
+            drawPoly(ctx, p.points, h, match ? t.added : t.unchanged, match ? 0.08 : 0.01, match ? 1.7 : 0.8);
+          }
+          for (const m of ((cats.pours && cats.pours.modified) || [])) {
+            const match = matchesIsolation(m, iso);
+            drawPoly(ctx, m.base.points, h, match ? t.removed : t.unchanged, 0, match ? 1.0 : 0.7, remDash);
+            drawPoly(ctx, m.head.points, h, match ? t.modified : t.unchanged, match ? 0.08 : 0.01, match ? 1.7 : 0.8);
+          }
         }
-        for (const tr of ((cats.traces && cats.traces.removed) || [])) drawTrace(ctx, tr, h, t.removed, 0.95, remDash, true);
-        for (const tr of ((cats.traces && cats.traces.added) || [])) drawTrace(ctx, tr, h, t.added, 0.95, null, true);
-        for (const m of ((cats.traces && cats.traces.modified) || [])) {
-          drawTrace(ctx, m.base, h, t.removed, 0.48, remDash, true);
-          drawTrace(ctx, m.head, h, t.modified, 0.95, null, true);
+        if (kindVisible('traces')) {
+          for (const tr of ((cats.traces && cats.traces.removed) || [])) {
+            const match = matchesIsolation(tr, iso);
+            drawTrace(ctx, tr, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, remDash, true);
+          }
+          for (const tr of ((cats.traces && cats.traces.added) || [])) {
+            const match = matchesIsolation(tr, iso);
+            drawTrace(ctx, tr, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, null, true);
+          }
+          for (const m of ((cats.traces && cats.traces.modified) || [])) {
+            const match = matchesIsolation(m, iso);
+            drawTrace(ctx, m.base, h, match ? t.removed : t.unchanged, match ? 0.48 : dimA, remDash, true);
+            drawTrace(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null, true);
+          }
         }
-        if (f.pads) {
-          for (const p of ((cats.pads && cats.pads.removed) || [])) drawPad(ctx, p, h, t.removed, 0.95, true, remDash);
-          for (const p of ((cats.pads && cats.pads.added) || [])) drawPad(ctx, p, h, t.added, 0.95, true, null);
-          for (const m of ((cats.pads && cats.pads.modified) || [])) drawPad(ctx, m.head, h, t.modified, 0.95, true, null);
+        if (kindVisible('pads')) {
+          for (const p of ((cats.pads && cats.pads.removed) || [])) {
+            const match = matchesIsolation(p, iso);
+            drawPad(ctx, p, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, true, remDash);
+          }
+          for (const p of ((cats.pads && cats.pads.added) || [])) {
+            const match = matchesIsolation(p, iso);
+            drawPad(ctx, p, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, true, null);
+          }
+          for (const m of ((cats.pads && cats.pads.modified) || [])) {
+            const match = matchesIsolation(m, iso);
+            drawPad(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, true, null);
+          }
         }
-        if (f.vias) {
-          for (const v of ((cats.vias && cats.vias.removed) || [])) drawVia(ctx, v, h, t.removed, 0.95, true, remDash);
-          for (const v of ((cats.vias && cats.vias.added) || [])) drawVia(ctx, v, h, t.added, 0.95, true, null);
-          for (const m of ((cats.vias && cats.vias.modified) || [])) drawVia(ctx, m.head, h, t.modified, 0.95, true, null);
+        if (kindVisible('vias')) {
+          for (const v of ((cats.vias && cats.vias.removed) || [])) {
+            const match = matchesIsolation(v, iso);
+            drawVia(ctx, v, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, true, remDash);
+          }
+          for (const v of ((cats.vias && cats.vias.added) || [])) {
+            const match = matchesIsolation(v, iso);
+            drawVia(ctx, v, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, true, null);
+          }
+          for (const m of ((cats.vias && cats.vias.modified) || [])) {
+            const match = matchesIsolation(m, iso);
+            drawVia(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, true, null);
+          }
         }
       }
-      const bd = diff.bom_diff || {};
-      for (const c of (bd.removed || [])) drawComp(ctx, c, h, t.removed, 0.95, remDash);
-      for (const c of (bd.added || [])) drawComp(ctx, c, h, t.added, 0.95, null);
-      for (const m of (bd.modified || [])) drawComp(ctx, { refdes: m.refdes, bbox_mm: m.bbox_mm }, h, t.modified, 0.95, null);
-      for (const mv of (diff.placement_diff || [])) drawComp(ctx, { refdes: mv.refdes, bbox_mm: mv.bbox_mm }, h, t.modified, 0.95, null);
+      if (kindVisible('components')) {
+        const bd = diff.bom_diff || {};
+        for (const c of (bd.removed || [])) {
+          if (c.layer && !layerVisible(c.layer)) continue;
+          const match = matchesIsolation(c, iso);
+          drawComp(ctx, c, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, remDash);
+        }
+        for (const c of (bd.added || [])) {
+          if (c.layer && !layerVisible(c.layer)) continue;
+          const match = matchesIsolation(c, iso);
+          drawComp(ctx, c, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, null);
+        }
+        for (const m of (bd.modified || [])) {
+          const match = matchesIsolation(m, iso);
+          drawComp(ctx, { refdes: m.refdes, bbox_mm: m.bbox_mm }, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null);
+        }
+        for (const mv of (diff.placement_diff || [])) {
+          const match = matchesIsolation(mv, iso);
+          drawComp(ctx, { refdes: mv.refdes, bbox_mm: mv.bbox_mm }, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null);
+        }
+      }
+    }
+
+    function drawCrosshair(ctx, w, h) {
+      const cw = state.vcs.diffCursorWorld;
+      if (!cw || cw.length < 2) return;
+      const [sx, sy] = worldToScreen(cw[0], cw[1], h);
+      const t = tok();
+      ctx.save();
+      ctx.strokeStyle = t.focus;
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, h);
+      ctx.moveTo(0, sy);
+      ctx.lineTo(w, sy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function findSnapPoint(diff, wx, wy) {
+      if (!diff) return null;
+      const tol = 10 / Math.max(state.vcs.diffCam.scale, 1);
+      let bestDist = tol;
+      let best = null;
+      const checkGeom = (geom) => {
+        if (!geom) return;
+        if (kindVisible('vias')) {
+          for (const v of (geom.vias || [])) {
+            if (!layerVisible(v.layer)) continue;
+            const d = Math.hypot((v.x_mm || 0) - wx, (v.y_mm || 0) - wy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = { x: Number(v.x_mm), y: Number(v.y_mm), label: v.net ? ('Via ' + v.net) : 'Via' };
+            }
+          }
+        }
+        if (kindVisible('pads')) {
+          for (const p of (geom.pads || [])) {
+            if (!layerVisible(p.layer)) continue;
+            const d = Math.hypot((p.x_mm || 0) - wx, (p.y_mm || 0) - wy);
+            if (d < bestDist) {
+              bestDist = d;
+              const lbl = p.refdes && p.pin ? (p.refdes + '.' + p.pin) : (p.net || 'Pad');
+              best = { x: Number(p.x_mm), y: Number(p.y_mm), label: lbl };
+            }
+          }
+        }
+      };
+      checkGeom(diff.head_geometry);
+      checkGeom(diff.base_geometry);
+      return best;
+    }
+
+    function getRulerSegment() {
+      const r = ensureRulerState();
+      if (!r.p1) return null;
+      const end = r.p2 || (r.active ? (r.snapPoint || (state.vcs.diffCursorWorld ? { x: state.vcs.diffCursorWorld[0], y: state.vcs.diffCursorWorld[1] } : null)) : null);
+      if (!end) return { p1: r.p1, p2: null, dx: 0, dy: 0, dist: 0 };
+      const dx = end.x - r.p1.x;
+      const dy = end.y - r.p1.y;
+      return { p1: r.p1, p2: end, dx, dy, dist: Math.hypot(dx, dy) };
+    }
+
+    function updateRulerStatus() {
+      const el = revUi.panel && revUi.panel.querySelector('#wsRevMeasure');
+      if (!el) return;
+      const r = ensureRulerState();
+      const seg = getRulerSegment();
+      if (seg && seg.p2) {
+        el.textContent = '测距 ' + seg.dist.toFixed(2) + ' mm (dx ' + Math.abs(seg.dx).toFixed(2) + ', dy ' + Math.abs(seg.dy).toFixed(2) + ' mm)';
+      } else if (r.active && seg && seg.p1) {
+        el.textContent = '起点 (' + seg.p1.x.toFixed(2) + ', ' + seg.p1.y.toFixed(2) + ') mm — 点击终点';
+      } else if (r.active) {
+        el.textContent = '测距模式：点击两点（自动吸附焊盘/过孔）';
+      } else {
+        el.textContent = '';
+      }
+    }
+
+    function drawRuler(ctx, h) {
+      const r = ensureRulerState();
+      const t = tok();
+      ctx.save();
+      if (r.active && r.snapPoint) {
+        const [sx, sy] = worldToScreen(r.snapPoint.x, r.snapPoint.y, h);
+        ctx.strokeStyle = t.focus;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const seg = getRulerSegment();
+      if (!seg) {
+        ctx.restore();
+        return;
+      }
+      const [x1, y1] = worldToScreen(seg.p1.x, seg.p1.y, h);
+      ctx.fillStyle = t.focus;
+      ctx.beginPath();
+      ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (seg.p2) {
+        const [x2, y2] = worldToScreen(seg.p2.x, seg.p2.y, h);
+        ctx.strokeStyle = t.focus;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const label = seg.dist.toFixed(2) + ' mm (dx ' + Math.abs(seg.dx).toFixed(2) + ', dy ' + Math.abs(seg.dy).toFixed(2) + ')';
+        ctx.font = '600 11px ' + t.fontMono;
+        const tw = ctx.measureText(label).width;
+        const mx = 0.5 * (x1 + x2);
+        const my = 0.5 * (y1 + y2) - 14;
+        const padX = 6;
+        const boxW = tw + padX * 2;
+        const boxH = 18;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
+        ctx.strokeStyle = t.focus;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, mx, my);
+      }
+      ctx.restore();
     }
 
     function drawFocusRing(ctx, h) {
@@ -548,12 +914,27 @@
       ctx.restore();
     }
 
+    function prepCanvas(cv) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = cv.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      const tw = Math.floor(rect.width * dpr);
+      const th = Math.floor(rect.height * dpr);
+      if (cv.width !== tw || cv.height !== th) {
+        cv.width = tw;
+        cv.height = th;
+      }
+      const ctx = cv.getContext('2d');
+      if (!ctx) return null;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
     function drawFrame() {
       revUi.rafId = null;
       if (Router.current() !== 'review') return;
-      const cv = getCanvasEl();
       const diff = vcsCurrentDiff();
-      if (!cv || !diff) return;
+      if (!diff) return;
 
       if (state.vcs.diffTargetCam) {
         const k = 0.25;
@@ -568,51 +949,69 @@
         }
       }
 
-      const dpr = window.devicePixelRatio || 1;
-      const rect = cv.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) {
-        revUi.rafId = requestAnimationFrame(drawFrame);
-        return;
-      }
-      const tw = Math.floor(rect.width * dpr);
-      const th = Math.floor(rect.height * dpr);
-      if (cv.width !== tw || cv.height !== th) {
-        cv.width = tw;
-        cv.height = th;
-      }
-      const ctx = cv.getContext('2d');
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const w = rect.width;
-      const h = rect.height;
       const t = tok();
-
-      ctx.fillStyle = t.pcbBg;
-      ctx.fillRect(0, 0, w, h);
-      drawGrid(ctx, w, h);
-
       const mode = state.vcs.diffMode || 'overlay';
-      if (mode === 'overlay') {
-        renderDiffOverlay(ctx, diff, w, h);
-      } else if (mode === 'swipe') {
-        const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
-        const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
-        if (handle) handle.style.left = splitX + 'px';
-        ctx.save();
-        ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
-        renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
-        ctx.restore();
-        ctx.save();
-        ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
-        renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
-        ctx.restore();
-      } else if (mode === 'blink') {
-        if (state.vcs.blinkShowHead) {
-          renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
-        } else {
-          renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+      if (mode === 'side-by-side') {
+        const [cvA, cvB] = getDualCanvasEls();
+        if (!cvA || !cvB) return;
+        const pA = prepCanvas(cvA);
+        const pB = prepCanvas(cvB);
+        if (!pA || !pB) {
+          revUi.rafId = requestAnimationFrame(drawFrame);
+          return;
         }
+        pA.ctx.fillStyle = t.pcbBg;
+        pA.ctx.fillRect(0, 0, pA.w, pA.h);
+        drawGrid(pA.ctx, pA.w, pA.h);
+        renderSnapshotGeom(pA.ctx, diff.base_geometry, pA.w, pA.h, null, 0.9);
+        drawFocusRing(pA.ctx, pA.h);
+        drawRuler(pA.ctx, pA.h);
+        drawCrosshair(pA.ctx, pA.w, pA.h);
+
+        pB.ctx.fillStyle = t.pcbBg;
+        pB.ctx.fillRect(0, 0, pB.w, pB.h);
+        drawGrid(pB.ctx, pB.w, pB.h);
+        renderSnapshotGeom(pB.ctx, diff.head_geometry, pB.w, pB.h, null, 0.92);
+        drawFocusRing(pB.ctx, pB.h);
+        drawRuler(pB.ctx, pB.h);
+        drawCrosshair(pB.ctx, pB.w, pB.h);
+      } else {
+        const cv = revUi.panel ? revUi.panel.querySelector('#wsRevCanvas') : null;
+        if (!cv) return;
+        const p = prepCanvas(cv);
+        if (!p) {
+          revUi.rafId = requestAnimationFrame(drawFrame);
+          return;
+        }
+        const { ctx, w, h } = p;
+        ctx.fillStyle = t.pcbBg;
+        ctx.fillRect(0, 0, w, h);
+        drawGrid(ctx, w, h);
+
+        if (mode === 'overlay') {
+          renderDiffOverlay(ctx, diff, w, h);
+        } else if (mode === 'swipe') {
+          const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
+          const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
+          if (handle) handle.style.left = splitX + 'px';
+          ctx.save();
+          ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
+          renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+          ctx.restore();
+          ctx.save();
+          ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
+          renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
+          ctx.restore();
+        } else if (mode === 'blink') {
+          if (state.vcs.blinkShowHead) {
+            renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
+          } else {
+            renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+          }
+        }
+        drawFocusRing(ctx, h);
+        drawRuler(ctx, h);
       }
-      drawFocusRing(ctx, h);
 
       const zoomEl = revUi.panel && revUi.panel.querySelector('#wsRevZoom');
       if (zoomEl) zoomEl.textContent = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
@@ -706,8 +1105,87 @@
         state.vcs.diffFocusBox = found.bbox_mm;
       }
       updateSelectedTableRow();
+      updateEcnStepperUi();
+      updateIsolationUi();
       scheduleDraw();
       return true;
+    }
+
+    function updateEcnStepperUi() {
+      if (!revUi.panel) return;
+      const diff = vcsCurrentDiff();
+      const filtered = getFilteredEcnItems(diff);
+      const total = filtered.length;
+      const idx = filtered.findIndex((e) => e.id === revUi.selectedEcnId);
+      const text = (idx >= 0 ? (idx + 1) : 0) + ' / ' + total;
+      ['#wsRevStepCount', '#wsRevDrawerStepCount'].forEach((sel) => {
+        const el = revUi.panel.querySelector(sel);
+        if (el) el.textContent = text;
+      });
+      ['#wsRevStepPrev', '#wsRevStepNext', '#wsRevDrawerStepPrev', '#wsRevDrawerStepNext'].forEach((sel) => {
+        const btn = revUi.panel.querySelector(sel);
+        if (btn instanceof HTMLButtonElement) btn.disabled = total === 0;
+      });
+    }
+
+    function stepEcn(delta) {
+      const diff = vcsCurrentDiff();
+      const filtered = getFilteredEcnItems(diff);
+      if (!filtered.length) return false;
+      const idx = filtered.findIndex((e) => e.id === revUi.selectedEcnId);
+      let nextIdx;
+      if (idx === -1) {
+        nextIdx = delta >= 0 ? 0 : filtered.length - 1;
+      } else {
+        nextIdx = (idx + delta + filtered.length) % filtered.length;
+      }
+      const ok = selectEcnById(filtered[nextIdx].id, true);
+      if (ok && revUi.panel) {
+        const row = revUi.panel.querySelector('tr[data-ecn-id].selected');
+        if (row && typeof row.scrollIntoView === 'function') {
+          row.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      return ok;
+    }
+
+    function updateIsolationUi() {
+      if (!revUi.panel) return;
+      const diff = vcsCurrentDiff();
+      const iso = ensureIsolationState();
+      const target = getActiveIsolationTarget(diff);
+      const pill = revUi.panel.querySelector('#wsRevIsolatePill');
+      const pillLabel = revUi.panel.querySelector('#wsRevIsolateLabel');
+      if (pill && pillLabel) {
+        if (target) {
+          pillLabel.textContent = '隔离: ' + target.label;
+          pill.style.display = '';
+        } else {
+          pill.style.display = 'none';
+        }
+      }
+      const btnBar = revUi.panel.querySelector('#wsRevIsolateBtn');
+      if (btnBar) btnBar.classList.toggle('active', Boolean(iso.active && target));
+      const btnSearch = revUi.panel.querySelector('#wsRevIsolateSearch');
+      if (btnSearch) btnSearch.classList.toggle('active', Boolean(iso.active && iso.source === 'search'));
+    }
+
+    function toggleRulerMode(forceState) {
+      const r = ensureRulerState();
+      r.active = typeof forceState === 'boolean' ? forceState : !r.active;
+      if (!r.active) {
+        r.p1 = null;
+        r.p2 = null;
+        r.snapPoint = null;
+      }
+      if (revUi.panel) {
+        const btn = revUi.panel.querySelector('#wsRevRuler');
+        if (btn) btn.classList.toggle('active', r.active);
+        const stage = revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.toggle('measuring', r.active);
+      }
+      updateRulerStatus();
+      scheduleDraw();
     }
 
     function resolveDeepSelect(target) {
@@ -968,13 +1446,8 @@
     function renderEcnDrawerHtml(diff) {
       const items = (diff && diff.ecn_items) || [];
       const sevFilter = state.vcs.ecnSevFilter || 'all';
-      const q = revUi.ecnQuery.trim().toLowerCase();
-      const filtered = items.filter((e) => {
-        if (sevFilter !== 'all' && e.severity !== sevFilter) return false;
-        if (!q) return true;
-        return [e.id, e.title, e.detail, e.refdes, e.net, e.layer, e.category]
-          .join(' ').toLowerCase().includes(q);
-      });
+      const filtered = getFilteredEcnItems(diff);
+      const iso = ensureIsolationState();
       const sevs = [
         { k: 'all', l: '全部' },
         { k: 'critical', l: '高风险' },
@@ -984,7 +1457,10 @@
       ];
       const filterBar =
         '<div class="ws-rev-filter-row">' +
-          '<input type="search" id="wsRevEcnSearch" class="ws-rev-search" placeholder="筛选编号、位号、网络、描述…" value="' + escapeHtml(revUi.ecnQuery) + '">' +
+          '<div class="ws-rev-group">' +
+            '<input type="search" id="wsRevEcnSearch" class="ws-rev-search" placeholder="筛选编号、位号、网络、描述…" value="' + escapeHtml(revUi.ecnQuery) + '">' +
+            '<button type="button" class="btn btn-xs' + (iso.active && iso.source === 'search' ? ' active' : '') + '" id="wsRevIsolateSearch" title="按当前搜索词隔离画布中的匹配网络或位号">画布隔离</button>' +
+          '</div>' +
           '<div class="ws-rev-chip-row">' +
             sevs.map((s) =>
               '<button type="button" class="ws-rev-chip' + (sevFilter === s.k ? ' active' : '') + '" data-ecn-sev="' + s.k + '">' + s.l + '</button>'
@@ -1163,7 +1639,12 @@
           (ecn.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(ecn.layer)) + '</dd>' : '') +
           '<dt>坐标框</dt><dd class="mono">' + escapeHtml(bbTxt) + '</dd>' +
         '</dl>' +
-        (ecn.bbox_mm ? '<div class="eds-ins-actions"><button type="button" class="btn btn-xs" id="btnInsRevFocus">定位画布</button></div>' : '');
+        ((ecn.bbox_mm || ecn.net || ecn.refdes)
+          ? '<div class="eds-ins-actions">' +
+              (ecn.bbox_mm ? '<button type="button" class="btn btn-xs" id="btnInsRevFocus">定位画布</button>' : '') +
+              ((ecn.net || ecn.refdes) ? '<button type="button" class="btn btn-xs" id="btnInsRevIsolate">隔离此对象</button>' : '') +
+            '</div>'
+          : '');
 
       const linkedIndices = [];
       allAttrs.forEach((a, idx) => {
@@ -1201,6 +1682,16 @@
       if (btnFocus && sel && sel.item && sel.item.bbox_mm) {
         btnFocus.addEventListener('click', () => {
           focusBbox(sel.item.bbox_mm);
+          scheduleDraw();
+        });
+      }
+      const btnIso = body.querySelector('#btnInsRevIsolate');
+      if (btnIso && sel && sel.item) {
+        btnIso.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          iso.active = true;
+          iso.source = 'ecn';
+          updateIsolationUi();
           scheduleDraw();
         });
       }
@@ -1301,7 +1792,55 @@
         (bd.modified || []).length + ((diff && diff.placement_diff) || []).length;
       const counts = countChangeSummary(diff);
       const mode = state.vcs.diffMode || 'overlay';
-      const f = state.vcs.filters;
+      const layers = syncLayerFilters(diff);
+      const f = ensureFiltersState();
+      const iso = ensureIsolationState();
+      const isoTarget = getActiveIsolationTarget(diff);
+      const ruler = ensureRulerState();
+      const filteredEcns = getFilteredEcnItems(diff);
+      const stepIdx = filteredEcns.findIndex((e) => e.id === revUi.selectedEcnId);
+      const stepText = (stepIdx >= 0 ? (stepIdx + 1) : 0) + ' / ' + filteredEcns.length;
+      const stepDisabled = filteredEcns.length === 0 ? ' disabled' : '';
+
+      const layerStats = layers.map((lyr) => {
+        const d = countLayerDelta(diff, lyr);
+        return { name: lyr, vis: layerVisible(lyr), color: layerColor(lyr), delta: d };
+      });
+      const visibleLayerCount = layerStats.filter((l) => l.vis).length;
+      const quickLayers = layerStats.slice(0, 6);
+      const layerPopoverRows = layerStats.map((l) => {
+        const d = l.delta;
+        const deltaTxt = d.total > 0 ? ('+' + d.add + '/-' + d.rem + '/~' + d.mod) : '0';
+        const disp = typeof formatLayerDisplay === 'function' ? formatLayerDisplay(l.name) : l.name;
+        return '<label class="ws-rev-layer-row" title="' + escapeHtml(disp) + '">' +
+          '<span class="ws-rev-layer-row-left">' +
+            '<input type="checkbox" data-rev-layer="' + escapeHtml(l.name) + '"' + (l.vis ? ' checked' : '') + '>' +
+            '<span class="ws-rev-swatch" style="background:' + escapeHtml(l.color) + '"></span>' +
+            '<span class="ws-rev-layer-name">' + escapeHtml(l.name) + '</span>' +
+          '</span>' +
+          '<span class="ws-rev-layer-delta' + (d.total > 0 ? ' has-diff' : '') + '">' + escapeHtml(deltaTxt) + '</span>' +
+        '</label>';
+      }).join('');
+      const quickChipsHtml = quickLayers.map((l) => {
+        const d = l.delta;
+        const cntHtml = d.total > 0 ? ('<span class="ws-rev-layer-cnt">' + d.total + '</span>') : '';
+        return '<button type="button" class="ws-rev-layer-chip' + (l.vis ? ' active' : '') + '" data-rev-layer-chip="' + escapeHtml(l.name) + '" aria-pressed="' + String(l.vis) + '" title="' + escapeHtml(l.name + (d.total ? (' (+' + d.add + '/-' + d.rem + '/~' + d.mod + ')') : '')) + '">' +
+          '<span class="ws-rev-swatch" style="background:' + escapeHtml(l.color) + '"></span>' +
+          '<span>' + escapeHtml(l.name) + '</span>' +
+          cntHtml +
+        '</button>';
+      }).join('');
+      const kindDefs = [
+        { k: 'traces', l: '走线' },
+        { k: 'pours', l: '铺铜' },
+        { k: 'vias', l: '过孔' },
+        { k: 'pads', l: '焊盘' },
+        { k: 'components', l: '器件' },
+        { k: 'outline', l: '板框' },
+      ];
+      const kindsHtml = kindDefs.map((kd) =>
+        '<label class="ws-rev-chk"><input type="checkbox" data-rev-kind="' + kd.k + '"' + (f.kinds[kd.k] !== false ? ' checked' : '') + '>' + kd.l + '</label>'
+      ).join('');
 
       let drawerBodyHtml = '';
       if (!diff) {
@@ -1346,33 +1885,53 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" data-rev-mode="swipe">Swipe</button>' +
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
                 '<input type="range" id="wsRevBlinkHz" min="0.5" max="4" step="0.5" value="' + escapeHtml(String(state.vcs.blinkHz || 1.5)) + '">' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
+              '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
+                '<button type="button" class="btn btn-xs" id="wsRevStepPrev" title="上一项 ECN 变更 ([)"' + stepDisabled + '>‹</button>' +
+                '<span id="wsRevStepCount" class="ws-rev-step-count">' + escapeHtml(stepText) + '</span>' +
+                '<button type="button" class="btn btn-xs" id="wsRevStepNext" title="下一项 ECN 变更 (])"' + stepDisabled + '>›</button>' +
+              '</div>' +
             '</div>' +
             '<div class="ws-rev-group">' +
               '<label class="ws-rev-chk" title="小于此位移阈值的元件坐标微调将被忽略">' +
-                '<span>位移忽略容差 (mm)</span>' +
-                '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:62px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
+                '<span>容差(mm)</span>' +
+                '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:66px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
               '</label>' +
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
               '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
               '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
+              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
 
           '<div id="wsRevFilters" class="ws-rev-filters' + (revUi.filtersCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-chk-group">' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="top"' + (f.top ? ' checked' : '') + '><span class="ws-rev-swatch sw-top"></span>顶层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="bottom"' + (f.bottom ? ' checked' : '') + '><span class="ws-rev-swatch sw-bottom"></span>底层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="inner"' + (f.inner ? ' checked' : '') + '><span class="ws-rev-swatch sw-inner"></span>内层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="vias"' + (f.vias ? ' checked' : '') + '><span class="ws-rev-swatch sw-multi"></span>过孔</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="pads"' + (f.pads ? ' checked' : '') + '>焊盘</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="outline"' + (f.outline ? ' checked' : '') + '><span class="ws-rev-swatch sw-outline"></span>板框</label>' +
+              '<button type="button" class="btn btn-xs" id="wsRevLayersBtn" popovertarget="wsRevLayersPopover" title="按铜层与机械层精细筛选">图层 (<span id="wsRevLayersCount">' + visibleLayerCount + '/' + layerStats.length + '</span>) ▾</button>' +
+              '<div popover="auto" id="wsRevLayersPopover" class="ws-rev-layers-pop" aria-label="图层筛选">' +
+                '<div class="ws-rev-layers-pop-head">' +
+                  '<span>铜层与机械层 (' + layerStats.length + ')</span>' +
+                  '<div class="ws-rev-layers-pop-actions">' +
+                    '<button type="button" class="btn btn-xs" id="wsRevLayersAll">全选</button>' +
+                    '<button type="button" class="btn btn-xs" id="wsRevLayersNone">全不选</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="ws-rev-layers-pop-list">' + layerPopoverRows + '</div>' +
+              '</div>' +
+              quickChipsHtml +
+              '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+              kindsHtml +
+              '<span id="wsRevIsolatePill" class="ws-rev-isolate-pill"' + (isoTarget ? '' : ' style="display:none"') + '>' +
+                '<span id="wsRevIsolateLabel">' + (isoTarget ? escapeHtml('隔离: ' + isoTarget.label) : '') + '</span>' +
+                '<button type="button" id="wsRevIsolateClear" title="清除画布隔离 (Esc)" aria-label="清除画布隔离">×</button>' +
+              '</span>' +
             '</div>' +
             '<div class="ws-rev-legend">' +
               EDS.ChangeChip('added', String(counts.add)) +
@@ -1382,8 +1941,18 @@
             '</div>' +
           '</div>' +
 
-          '<div id="wsRevStage" class="ws-rev-stage">' +
-            '<canvas id="wsRevCanvas" class="ws-rev-canvas"></canvas>' +
+          '<div id="wsRevStage" class="ws-rev-stage' + (ruler.active ? ' measuring' : '') + '">' +
+            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
+            '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
+              '<div class="ws-rev-pane">' +
+                '<canvas id="wsRevCanvasA" class="ws-rev-canvas"></canvas>' +
+                '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '</span>' +
+              '</div>' +
+              '<div class="ws-rev-pane">' +
+                '<canvas id="wsRevCanvasB" class="ws-rev-canvas"></canvas>' +
+                '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '</span>' +
+              '</div>' +
+            '</div>' +
             '<div id="wsRevSwipeTags" class="ws-rev-swipe-tags' + (mode === 'swipe' && diff ? ' show' : '') + '">' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '（左）</span>' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '（右）</span>' +
@@ -1397,6 +1966,7 @@
 
           '<div class="ws-rev-canvas-status">' +
             '<span id="wsRevCoord">X 0.00 mm  Y 0.00 mm</span>' +
+            '<span id="wsRevMeasure" class="ws-rev-measure"></span>' +
             '<span>模式 ' + escapeHtml(mode.toUpperCase()) + '</span>' +
             '<span id="wsRevZoom">缩放 100%</span>' +
           '</div>' +
@@ -1410,6 +1980,11 @@
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
+                '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
+                  '<button type="button" class="btn btn-xs" id="wsRevDrawerStepPrev" title="上一项 ECN 变更 ([)"' + stepDisabled + '>‹ 上一项</button>' +
+                  '<span id="wsRevDrawerStepCount" class="ws-rev-step-count">' + escapeHtml(stepText) + '</span>' +
+                  '<button type="button" class="btn btn-xs" id="wsRevDrawerStepNext" title="下一项 ECN 变更 (])"' + stepDisabled + '>下一项 ›</button>' +
+                '</div>' +
                 '<button type="button" class="btn btn-xs" id="wsRevToggleDrawer" aria-controls="wsRevDrawerBody" aria-expanded="' + String(!revUi.drawerCollapsed) + '">' + (revUi.drawerCollapsed ? '展开 ▴' : '收起 ▾') + '</button>' +
               '</div>' +
             '</div>' +
@@ -1418,6 +1993,7 @@
         '</div>';
 
       bindReviewEvents(panel, ctx, choices);
+      updateRulerStatus();
       if (diff) {
         setTimeout(() => {
           if (!state.vcs.diffFocusBox) fitBbox(state.vcs.diffBoardBbox, false);
@@ -1437,11 +2013,59 @@
 
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          state.vcs.diffMode = btn.getAttribute('data-rev-mode');
+          const prevMode = state.vcs.diffMode || 'overlay';
+          const nextMode = btn.getAttribute('data-rev-mode');
+          state.vcs.diffMode = nextMode;
           if (state.vcs.diffMode !== 'blink') stopBlinkLoop();
           Router.refreshActive();
+          if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
+            requestAnimationFrame(() => {
+              fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
+              scheduleDraw();
+            });
+          }
         });
       });
+
+      const stepPrevBtns = [panel.querySelector('#wsRevStepPrev'), panel.querySelector('#wsRevDrawerStepPrev')];
+      const stepNextBtns = [panel.querySelector('#wsRevStepNext'), panel.querySelector('#wsRevDrawerStepNext')];
+      stepPrevBtns.forEach((b) => { if (b) b.addEventListener('click', () => stepEcn(-1)); });
+      stepNextBtns.forEach((b) => { if (b) b.addEventListener('click', () => stepEcn(1)); });
+
+      const rulerBtn = panel.querySelector('#wsRevRuler');
+      if (rulerBtn) {
+        rulerBtn.addEventListener('click', () => toggleRulerMode());
+      }
+
+      const isoBtn = panel.querySelector('#wsRevIsolateBtn');
+      if (isoBtn) {
+        isoBtn.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          const diff = vcsCurrentDiff();
+          if (iso.active && getActiveIsolationTarget(diff)) {
+            iso.active = false;
+            iso.source = 'none';
+          } else if (revUi.ecnQuery.trim()) {
+            iso.active = true;
+            iso.source = 'search';
+          } else {
+            iso.active = true;
+            iso.source = 'ecn';
+          }
+          updateIsolationUi();
+          scheduleDraw();
+        });
+      }
+      const isoClear = panel.querySelector('#wsRevIsolateClear');
+      if (isoClear) {
+        isoClear.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          iso.active = false;
+          iso.source = 'none';
+          updateIsolationUi();
+          scheduleDraw();
+        });
+      }
 
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
@@ -1496,10 +2120,102 @@
         });
       }
 
-      panel.querySelectorAll('[data-rev-filter]').forEach((inp) => {
+      const syncLayerFilterDom = () => {
+        const f = ensureFiltersState();
+        const inputs = panel.querySelectorAll('[data-rev-layer]');
+        let vis = 0;
+        inputs.forEach((inp) => {
+          if (!(inp instanceof HTMLInputElement)) return;
+          const lyr = inp.getAttribute('data-rev-layer') || '';
+          const on = f.layers[lyr] !== false;
+          inp.checked = on;
+          if (on) vis++;
+        });
+        panel.querySelectorAll('[data-rev-layer-chip]').forEach((chip) => {
+          const lyr = chip.getAttribute('data-rev-layer-chip') || '';
+          const on = f.layers[lyr] !== false;
+          chip.classList.toggle('active', on);
+          chip.setAttribute('aria-pressed', String(on));
+        });
+        const cntEl = panel.querySelector('#wsRevLayersCount');
+        if (cntEl) cntEl.textContent = vis + '/' + inputs.length;
+      };
+
+      const layersTrigger = panel.querySelector('#wsRevLayersBtn');
+      const layersPop = panel.querySelector('#wsRevLayersPopover');
+      if (layersTrigger && layersPop) {
+        let popFrame = 0;
+        layersPop.addEventListener('beforetoggle', (ev) => {
+          cancelAnimationFrame(popFrame);
+          if (ev.newState !== 'open') return;
+          layersPop.style.visibility = 'hidden';
+          popFrame = requestAnimationFrame(() => {
+            if (!layersPop.matches(':popover-open')) return;
+            const rect = layersTrigger.getBoundingClientRect();
+            const popRect = layersPop.getBoundingClientRect();
+            layersPop.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - popRect.width - 4)) + 'px';
+            layersPop.style.top = Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - popRect.height - 4)) + 'px';
+            layersPop.style.visibility = '';
+          });
+        });
+      }
+
+      panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
         inp.addEventListener('change', () => {
-          const k = inp.getAttribute('data-rev-filter');
-          state.vcs.filters[k] = Boolean(inp.checked);
+          if (!(inp instanceof HTMLInputElement)) return;
+          const lyr = inp.getAttribute('data-rev-layer');
+          if (!lyr) return;
+          const f = ensureFiltersState();
+          f.layers[lyr] = Boolean(inp.checked);
+          syncLayerFilterDom();
+          scheduleDraw();
+        });
+      });
+
+      panel.querySelectorAll('[data-rev-layer-chip]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const lyr = chip.getAttribute('data-rev-layer-chip');
+          if (!lyr) return;
+          const f = ensureFiltersState();
+          f.layers[lyr] = !(f.layers[lyr] !== false);
+          syncLayerFilterDom();
+          scheduleDraw();
+        });
+      });
+
+      const layersAllBtn = panel.querySelector('#wsRevLayersAll');
+      if (layersAllBtn) {
+        layersAllBtn.addEventListener('click', () => {
+          const f = ensureFiltersState();
+          panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
+            const lyr = inp.getAttribute('data-rev-layer');
+            if (lyr) f.layers[lyr] = true;
+          });
+          syncLayerFilterDom();
+          scheduleDraw();
+        });
+      }
+
+      const layersNoneBtn = panel.querySelector('#wsRevLayersNone');
+      if (layersNoneBtn) {
+        layersNoneBtn.addEventListener('click', () => {
+          const f = ensureFiltersState();
+          panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
+            const lyr = inp.getAttribute('data-rev-layer');
+            if (lyr) f.layers[lyr] = false;
+          });
+          syncLayerFilterDom();
+          scheduleDraw();
+        });
+      }
+
+      panel.querySelectorAll('[data-rev-kind]').forEach((inp) => {
+        inp.addEventListener('change', () => {
+          if (!(inp instanceof HTMLInputElement)) return;
+          const k = inp.getAttribute('data-rev-kind');
+          if (!k) return;
+          const f = ensureFiltersState();
+          f.kinds[k] = Boolean(inp.checked);
           scheduleDraw();
         });
       });
@@ -1591,18 +2307,35 @@
           const focus = document.activeElement === input;
           const start = input.selectionStart, end = input.selectionEnd;
           body.innerHTML = renderEcnDrawerHtml(diff);
+          updateEcnStepperUi();
+          updateIsolationUi();
+          if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
+            scheduleDraw();
+          }
           const next = body.querySelector('#wsRevEcnSearch');
           if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
         }, 120);
       });
       body.addEventListener('click', ev => {
-        const el = ev.target.closest('[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
-        if (el.hasAttribute('data-ecn-sev')) {
+        if (el.id === 'wsRevIsolateSearch') {
+          const iso = ensureIsolationState();
+          if (iso.active && iso.source === 'search') {
+            iso.active = false;
+            iso.source = 'none';
+          } else {
+            iso.active = true;
+            iso.source = revUi.ecnQuery.trim() ? 'search' : 'ecn';
+          }
+          updateIsolationUi();
+          scheduleDraw();
+        } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
           state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
           if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
+          updateEcnStepperUi();
         } else if (el.hasAttribute('data-open-physics')) {
           ev.stopPropagation();
           const attr = diff?.physics_attribution?.[Number(el.getAttribute('data-open-physics'))];
@@ -1679,117 +2412,157 @@
       };
 
       let revActiveBtn = -1;
-      cv.addEventListener('mousedown', (ev) => {
-        if (!state.vcs.diffData) return;
-        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-        const ctrl = reviewControls();
-        revActiveBtn = ev.button;
-        revUi.dragMoved = false;
-        const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
-          || (ev.button === 1 && ctrl.middleDrag === 'pan')
-          || (ev.button === 2 && ctrl.rightDrag === 'pan');
-        if (!isPanBtn) return;
-        pushRevHist();
-        revUi.dragging = true;
-        state.vcs.diffTargetCam = null;
-        stage.classList.add('dragging');
-        revUi.dragStart = {
-          x: ev.clientX,
-          y: ev.clientY,
-          ox: state.vcs.diffCam.ox,
-          oy: state.vcs.diffCam.oy,
-        };
-      });
-      cv.addEventListener('mouseup', (ev) => {
-        if (ev.button === 3 || ev.button === 4) ev.preventDefault();
-        const btn = revActiveBtn;
-        revActiveBtn = -1;
-        if (revUi.dragMoved) {
-          pushRevHist();
-          return;
-        }
-        if (btn >= 1 && ev.button === btn) {
+      const bindSingleCanvas = (targetCv) => {
+        targetCv.addEventListener('mousedown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
           const ctrl = reviewControls();
-          const act = btn === 1 ? ctrl.middleClick
-            : btn === 2 ? ctrl.rightClick
-            : btn === 3 ? ctrl.sideBackClick
-            : btn === 4 ? ctrl.sideForwardClick : 'none';
-          runRevAuxAction(act);
-        }
-      });
-      cv.addEventListener('auxclick', (ev) => {
-        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-      });
-      cv.addEventListener('contextmenu', (ev) => {
-        const ctrl = reviewControls();
-        if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
-      });
-
-      cv.addEventListener('mousemove', (ev) => {
-        if (!state.vcs.diffData) return;
-        const rect = cv.getBoundingClientRect();
-        const sx = ev.clientX - rect.left;
-        const sy = ev.clientY - rect.top;
-        if (revUi.dragging) {
-          const dx = ev.clientX - revUi.dragStart.x;
-          const dy = ev.clientY - revUi.dragStart.y;
-          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
-          state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
-          state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
-          scheduleDraw();
-        }
-        const [wx, wy] = screenToWorld(sx, sy, rect.height);
-        if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
-        if (hud) {
-          const hit = !revUi.dragging ? hitTestCanvas(wx, wy) : null;
-          if (hit) {
-            if (hit.kind === 'ecn') {
-              hud.innerHTML = '<strong>' + escapeHtml(hit.item.id + ' · ' + hit.item.title) + '</strong>' +
-                '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.detail) + '</div>';
-            } else {
-              hud.innerHTML = '<strong>' + escapeHtml(hit.item.refdes + ' (' + (hit.item.value || '—') + ')') + '</strong>' +
-                '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.layer || '') + '</div>';
-            }
-            hud.style.left = Math.min(Math.max(8, rect.width - 268), sx + 12) + 'px';
-            hud.style.top = Math.max(8, sy - 8) + 'px';
-            hud.classList.add('show');
-          } else {
-            hud.classList.remove('show');
+          revActiveBtn = ev.button;
+          revUi.dragMoved = false;
+          const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
+            || (ev.button === 1 && ctrl.middleDrag === 'pan')
+            || (ev.button === 2 && ctrl.rightDrag === 'pan');
+          if (!isPanBtn) return;
+          pushRevHist();
+          revUi.dragging = true;
+          state.vcs.diffTargetCam = null;
+          stage.classList.add('dragging');
+          revUi.dragStart = {
+            x: ev.clientX,
+            y: ev.clientY,
+            ox: state.vcs.diffCam.ox,
+            oy: state.vcs.diffCam.oy,
+          };
+        });
+        targetCv.addEventListener('mouseup', (ev) => {
+          if (ev.button === 3 || ev.button === 4) ev.preventDefault();
+          const btn = revActiveBtn;
+          revActiveBtn = -1;
+          if (revUi.dragMoved) {
+            pushRevHist();
+            return;
           }
-        }
-      });
+          if (btn >= 1 && ev.button === btn) {
+            const ctrl = reviewControls();
+            const act = btn === 1 ? ctrl.middleClick
+              : btn === 2 ? ctrl.rightClick
+              : btn === 3 ? ctrl.sideBackClick
+              : btn === 4 ? ctrl.sideForwardClick : 'none';
+            runRevAuxAction(act);
+          }
+        });
+        targetCv.addEventListener('auxclick', (ev) => {
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+        });
+        targetCv.addEventListener('contextmenu', (ev) => {
+          const ctrl = reviewControls();
+          if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
+        });
 
-      cv.addEventListener('mouseleave', () => {
-        if (hud) hud.classList.remove('show');
-      });
+        targetCv.addEventListener('mousemove', (ev) => {
+          const diff = vcsCurrentDiff();
+          if (!diff) return;
+          const rect = targetCv.getBoundingClientRect();
+          const stageRect = stage.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          if (revUi.dragging) {
+            const dx = ev.clientX - revUi.dragStart.x;
+            const dy = ev.clientY - revUi.dragStart.y;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
+            state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
+            state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
+            scheduleDraw();
+          }
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
+          state.vcs.diffCursorWorld = [wx, wy];
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
-      cv.addEventListener('click', (ev) => {
-        if (revUi.dragMoved || !state.vcs.diffData) return;
-        const rect = cv.getBoundingClientRect();
-        const [wx, wy] = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, rect.height);
-        const hit = hitTestCanvas(wx, wy);
-        if (hit && hit.kind === 'ecn') {
-          selectEcnById(hit.item.id, false);
-        } else if (hit && hit.kind === 'comp') {
-          resolveDeepSelect(hit.item.refdes);
-        }
-      });
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = findSnapPoint(diff, wx, wy);
+            updateRulerStatus();
+            scheduleDraw();
+          } else if ((state.vcs.diffMode || 'overlay') === 'side-by-side') {
+            scheduleDraw();
+          }
 
-      cv.addEventListener('wheel', (ev) => {
-        if (!state.vcs.diffData) return;
-        ev.preventDefault();
-        state.vcs.diffTargetCam = null;
-        const rect = cv.getBoundingClientRect();
-        const sx = ev.clientX - rect.left;
-        const sy = ev.clientY - rect.top;
-        const [wx, wy] = screenToWorld(sx, sy, rect.height);
-        const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
-        const nextScale = Math.max(0.4, Math.min(240, state.vcs.diffCam.scale * factor));
-        state.vcs.diffCam.scale = nextScale;
-        state.vcs.diffCam.ox = sx - wx * nextScale;
-        state.vcs.diffCam.oy = (rect.height - sy) - wy * nextScale;
-        scheduleDraw();
-      }, { passive: false });
+          if (hud) {
+            const hit = (!revUi.dragging && !ruler.active) ? hitTestCanvas(wx, wy) : null;
+            if (hit) {
+              if (hit.kind === 'ecn') {
+                hud.innerHTML = '<strong>' + escapeHtml(hit.item.id + ' · ' + hit.item.title) + '</strong>' +
+                  '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.detail) + '</div>';
+              } else {
+                hud.innerHTML = '<strong>' + escapeHtml(hit.item.refdes + ' (' + (hit.item.value || '—') + ')') + '</strong>' +
+                  '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.layer || '') + '</div>';
+              }
+              const stageX = ev.clientX - stageRect.left;
+              const stageY = ev.clientY - stageRect.top;
+              hud.style.left = Math.min(Math.max(8, stageRect.width - 268), stageX + 12) + 'px';
+              hud.style.top = Math.max(8, stageY - 8) + 'px';
+              hud.classList.add('show');
+            } else {
+              hud.classList.remove('show');
+            }
+          }
+        });
+
+        targetCv.addEventListener('mouseleave', () => {
+          state.vcs.diffCursorWorld = null;
+          if (hud) hud.classList.remove('show');
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
+            scheduleDraw();
+          }
+        });
+
+        targetCv.addEventListener('click', (ev) => {
+          const diff = vcsCurrentDiff();
+          if (revUi.dragMoved || !diff) return;
+          const rect = targetCv.getBoundingClientRect();
+          const [wx, wy] = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, rect.height);
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            const snapped = findSnapPoint(diff, wx, wy);
+            const pt = snapped || { x: wx, y: wy };
+            if (!ruler.p1 || (ruler.p1 && ruler.p2)) {
+              ruler.p1 = pt;
+              ruler.p2 = null;
+            } else {
+              ruler.p2 = pt;
+            }
+            updateRulerStatus();
+            scheduleDraw();
+            return;
+          }
+          const hit = hitTestCanvas(wx, wy);
+          if (hit && hit.kind === 'ecn') {
+            selectEcnById(hit.item.id, false);
+          } else if (hit && hit.kind === 'comp') {
+            resolveDeepSelect(hit.item.refdes);
+          }
+        });
+
+        targetCv.addEventListener('wheel', (ev) => {
+          if (!state.vcs.diffData) return;
+          ev.preventDefault();
+          state.vcs.diffTargetCam = null;
+          const rect = targetCv.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
+          const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
+          const nextScale = Math.max(0.4, Math.min(240, state.vcs.diffCam.scale * factor));
+          state.vcs.diffCam.scale = nextScale;
+          state.vcs.diffCam.ox = sx - wx * nextScale;
+          state.vcs.diffCam.oy = (rect.height - sy) - wy * nextScale;
+          scheduleDraw();
+        }, { passive: false });
+      };
+
+      const cvA = panel.querySelector('#wsRevCanvasA');
+      const cvB = panel.querySelector('#wsRevCanvasB');
+      [cv, cvA, cvB].filter(Boolean).forEach(bindSingleCanvas);
 
       if (swipeHandle) {
         swipeHandle.addEventListener('mousedown', (ev) => {
@@ -1813,6 +2586,54 @@
       const rect = stage.getBoundingClientRect();
       state.vcs.swipeFrac = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1)));
       scheduleDraw();
+    });
+
+    // Review-scoped keyboard shortcuts ([ / ] ECN step, M ruler, Escape clear ruler/isolation)
+    document.addEventListener('keydown', (ev) => {
+      if (Router.current() !== 'review') return;
+      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if ((ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
+          (ev.target instanceof Element && ev.target.closest('input, textarea, select, [role="textbox"]'))) {
+        return;
+      }
+      if (ev.key === 'Escape') {
+        const confirmBd = $('edsConfirmBackdrop');
+        const connectBd = $('edsConnectBackdrop');
+        if ((confirmBd && confirmBd.classList.contains('open')) ||
+            (connectBd && connectBd.classList.contains('open'))) {
+          return;
+        }
+        try {
+          if (document.querySelector(':popover-open')) return;
+        } catch (_e) {
+          // Ignore environments without :popover-open selector support
+        }
+        const ruler = ensureRulerState();
+        if (ruler.active || ruler.p1 || ruler.p2) {
+          ev.preventDefault();
+          toggleRulerMode(false);
+          return;
+        }
+        const iso = ensureIsolationState();
+        if (iso.active) {
+          ev.preventDefault();
+          iso.active = false;
+          iso.source = 'none';
+          updateIsolationUi();
+          scheduleDraw();
+        }
+        return;
+      }
+      if (ev.key === '[') {
+        ev.preventDefault();
+        stepEcn(-1);
+      } else if (ev.key === ']') {
+        ev.preventDefault();
+        stepEcn(1);
+      } else if (ev.key === 'm' || ev.key === 'M') {
+        ev.preventDefault();
+        toggleRulerMode();
+      }
     });
 
     Bus.on('theme', () => {
