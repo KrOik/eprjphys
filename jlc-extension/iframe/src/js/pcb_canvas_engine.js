@@ -121,8 +121,10 @@
         this._showRulers = o.rulers !== false;
         this._fullDetailWhenSettled = Boolean(o.fullDetailWhenSettled);
         this._bboxCache = null;
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        this._boardBaseCache = new Map();
         /** @type {HTMLCanvasElement | null} */
-        this._boardBase = null;
+        this._boardDetail = null;
         /** @type {HTMLCanvasElement | null} */
         this._fieldSurface = null;
         /** @type {HTMLCanvasElement | null} */
@@ -131,8 +133,12 @@
         this._motion = null;
         /** @type {ReturnType<typeof fieldTexture> | null} */
         this._texture = null;
+        this._texture = null;
+        this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
+        this._boardDetailMeta = null;
+        this._boardDetailKey = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
@@ -165,6 +171,8 @@
         this._maskReadbackCanvas = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
+        this._tagWidthCache = null;
+        this._tagWidthCacheFont = '';
         /** @type {Set<() => void>} */
         this._interactionUnbinds = new Set();
         this._activeLod = {
@@ -202,9 +210,27 @@
           this.edaLayerColors = { byName: {}, byId: {} };
         }
         this._layerPaletteCache.clear();
+        this._clearBoardBaseCache();
+        return this;
+      }
+
+      _boardBaseCacheLimit() {
+        return Math.min(8, Math.max(4, this._copperLayerOrder.length));
+      }
+
+      _clearBoardBaseCache() {
+        if (this._boardBaseCache) {
+          for (const entry of this._boardBaseCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
+          }
+          this._boardBaseCache.clear();
+        }
+        this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
-        return this;
       }
 
       getLayerSwatchColor(layerName) {
@@ -311,12 +337,13 @@
 
       releaseBuffers() {
         this._releaseOverlayBuffers();
-        releaseCanvas(this._boardBase);
-        this._boardBase = null;
+        this._clearBoardBaseCache();
+        releaseCanvas(this._boardDetail);
+        this._boardDetail = null;
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
         releaseCanvas(this._traceLayerCanvas);
         this._traceLayerCanvas = null;
-        this._boardBaseKey = null;
-        this._boardBaseMeta = null;
         return this;
       }
 
@@ -378,8 +405,9 @@
           ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
         this._layerPaletteCache.clear();
-        this._boardBaseKey = null;
-        this._boardBaseMeta = null;
+        this._clearBoardBaseCache();
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -418,7 +446,9 @@
         const next = normalizeViewOptions(opts);
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
           this.viewOptions = next;
-          this._boardBaseKey = null;
+          this._clearBoardBaseCache();
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
         }
         return this;
       }
@@ -520,8 +550,21 @@
           vias: [],
           components: [],
           activeComponents: [],
+          poursByNet: new Map(),
+          tracesByNet: new Map(),
+          padsByNet: new Map(),
+          padsByRef: new Map(),
           _spatial: null,
         }));
+        const pushBucketMap = (map, mapKey, item) => {
+          if (!mapKey) return;
+          let arr = map.get(mapKey);
+          if (!arr) {
+            arr = [];
+            map.set(mapKey, arr);
+          }
+          arr.push(item);
+        };
         const byKey = new Map();
         for (let i = 0; i < buckets.length; i += 1) {
           if (!byKey.has(buckets[i].key)) byKey.set(buckets[i].key, buckets[i]);
@@ -545,7 +588,11 @@
           const p = pours[i];
           if (!p) continue;
           const idxs = resolveIndicesForLayer(p.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].pours.push(p);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.pours.push(p);
+            pushBucketMap(b.poursByNet, p.net, p);
+          }
         }
 
         const traces = Array.isArray(sc.traces) ? sc.traces : [];
@@ -553,7 +600,11 @@
           const tr = traces[i];
           if (!tr) continue;
           const idxs = resolveIndicesForLayer(tr.layer);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].traces.push(tr);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.traces.push(tr);
+            pushBucketMap(b.tracesByNet, tr.net, tr);
+          }
         }
 
         const pads = Array.isArray(sc.pads) ? sc.pads : [];
@@ -565,6 +616,8 @@
           for (let k = 0; k < idxs.length; k += 1) {
             const b = buckets[idxs[k]];
             b.pads.push(pad);
+            pushBucketMap(b.padsByNet, pad.net, pad);
+            pushBucketMap(b.padsByRef, pad.ref, pad);
             if (hasDrill) b.drillPads.push(pad);
           }
         }
@@ -665,6 +718,10 @@
             vias: [],
             components: [],
             activeComponents: [],
+            poursByNet: new Map(),
+            tracesByNet: new Map(),
+            padsByNet: new Map(),
+            padsByRef: new Map(),
             _spatial: null,
           };
         }
@@ -686,7 +743,8 @@
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
         if (prevEff !== nextEff) {
-          this._boardBaseKey = null;
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
         }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
@@ -1390,9 +1448,14 @@
         const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
         const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
-        mask.width = Math.max(1, Math.floor(width * dpr));
-        mask.height = Math.max(1, Math.floor(height * dpr));
+        const mw = Math.max(1, Math.floor(width * dpr));
+        const mh = Math.max(1, Math.floor(height * dpr));
+        if (mask.width !== mw) mask.width = mw;
+        if (mask.height !== mh) mask.height = mh;
         const ctx = mask.getContext('2d');
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, mw, mh);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (this._interacting) {
           const wide = this._gestureMask();
@@ -1443,9 +1506,14 @@
         const pad = this._gesturePadding();
         return this._withPaddedView(pad, () => {
           const { width, height } = this.viewport;
-          canvas.width = Math.max(1, Math.floor(width * dpr));
-          canvas.height = Math.max(1, Math.floor(height * dpr));
+          const cw = Math.max(1, Math.floor(width * dpr));
+          const ch = Math.max(1, Math.floor(height * dpr));
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
           const ctx = canvas.getContext('2d');
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, cw, ch);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           this._paintCopperMask(ctx);
           this._wideMask = { canvas, meta: this._viewMeta(staticKey) };
@@ -1692,16 +1760,12 @@
         if (this.highlightEnabled.components) {
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
-        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
-        this._drawBoardBase(ctx, theme, copper, new Set(components.keys()));
+        const compRefSet = new Set(components.keys());
+        this._drawBoardBase(ctx, theme, copper, compRefSet);
+        this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
         this._drawHeatmapOverlay(ctx);
-        if (!hideCopper) {
-          this._drawPadDrills(ctx);
-          this._drawVias(ctx, copper, copper.size > 0);
-        }
-        if (!hideCopper || components.size > 0) {
-          this._drawComponents(ctx, components);
-        }
+        this._drawBoardDetail(ctx, copper, components);
+        this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
