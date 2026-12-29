@@ -1171,6 +1171,12 @@
       if (hostEdaVer) {
         headers['X-EprjPhys-Host-Eda-Version'] = hostEdaVer;
       }
+      if (typeof getBridgeSessionToken === 'function') {
+        const bridgeToken = getBridgeSessionToken(base);
+        if (bridgeToken) {
+          headers['X-EprjPhys-Bridge-Token'] = bridgeToken;
+        }
+      }
       let payload;
       if (bodyObj !== undefined && bodyObj !== null) {
         headers['Content-Type'] = 'application/json';
