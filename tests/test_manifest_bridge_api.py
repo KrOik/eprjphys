@@ -505,34 +505,39 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
 
         # 11. Symlink escape inside repo_root -> 400 MANIFEST_INVALID on read and save
         symlink_escape = repo_dir / "escape_link.yaml"
-        symlink_escape.symlink_to(outside_yaml)
-        st, sym_read_err = _post_json(
-            base_url,
-            "/api/v1/ci/manifest/read",
-            {
-                "repo_root": str(repo_dir),
-                "manifest_path": "escape_link.yaml",
-            },
-        )
-        assert st == 400
-        assert sym_read_err["error_code"] == "MANIFEST_INVALID"
+        can_symlink = True
+        try:
+            symlink_escape.symlink_to(outside_yaml)
+        except OSError:
+            can_symlink = False
+        if can_symlink:
+            st, sym_read_err = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/read",
+                {
+                    "repo_root": str(repo_dir),
+                    "manifest_path": "escape_link.yaml",
+                },
+            )
+            assert st == 400
+            assert sym_read_err["error_code"] == "MANIFEST_INVALID"
 
-        symlink_write_target = tmp_path / "symlink_write_target.yaml"
-        symlink_write = repo_dir / "escape_write.yaml"
-        symlink_write.symlink_to(symlink_write_target)
-        st, sym_save_err = _post_json(
-            base_url,
-            "/api/v1/ci/manifest/save",
-            {
-                "repo_root": str(repo_dir),
-                "manifest_path": "escape_write.yaml",
-                "mode": "structured",
-                "manifest": full_mf.to_dict(),
-            },
-        )
-        assert st == 400
-        assert sym_save_err["error_code"] == "MANIFEST_INVALID"
-        assert not symlink_write_target.exists()
+            symlink_write_target = tmp_path / "symlink_write_target.yaml"
+            symlink_write = repo_dir / "escape_write.yaml"
+            symlink_write.symlink_to(symlink_write_target)
+            st, sym_save_err = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/save",
+                {
+                    "repo_root": str(repo_dir),
+                    "manifest_path": "escape_write.yaml",
+                    "mode": "structured",
+                    "manifest": full_mf.to_dict(),
+                },
+            )
+            assert st == 400
+            assert sym_save_err["error_code"] == "MANIFEST_INVALID"
+            assert not symlink_write_target.exists()
 
         # 12. manifest_path without repo_root, board_token, or board_path -> 400 MANIFEST_INVALID
         canary_write = tmp_path / "uncontained_write.yaml"
