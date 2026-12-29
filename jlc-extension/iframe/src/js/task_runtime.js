@@ -17,6 +17,13 @@
     return bundledResolveLayerId(p);
   }
 
+  function isStoreDistributionBuild() {
+    if (typeof EXT_IS_STORE_BUILD !== 'undefined' && EXT_IS_STORE_BUILD) return true;
+    if (typeof EXT_IS_VERIFIED_RELEASE !== 'undefined' && EXT_IS_VERIFIED_RELEASE) return true;
+    return false;
+  }
+
+  /* @@BEGIN_DEV_JS_OTA_SYNC */
   async function fetchTaskBundle(url, options) {
     if (hasEda() && typeof eda.sys_ClientUrl?.request === 'function') {
       return eda.sys_ClientUrl.request(url, 'GET', undefined, {
@@ -34,6 +41,7 @@
     }
     return window.fetch(url, fetchOpts);
   }
+  /* @@END_DEV_JS_OTA_SYNC */
 
   function resetTaskOta() {
     if (otaController?.isPinned() || state.txRunning) return false;
@@ -43,6 +51,11 @@
   }
 
   async function syncTaskOta(health) {
+    if (isStoreDistributionBuild()) {
+      if (otaController && resetTaskOta()) renderBuildTrustUi();
+      return;
+    }
+    /* @@BEGIN_DEV_JS_OTA_SYNC_BODY */
     const origin = getValidatedBridgeBase();
     if (otaController && otaController.getOrigin() !== origin && !resetTaskOta()) return;
     const otaRev = health && (health.ota_revision ?? health.ota_catalog_revision);
@@ -78,6 +91,7 @@
          (!otaRev || otaRev === status.revision))) return;
     await manager.check();
     if (manager === otaController) renderBuildTrustUi();
+    /* @@END_DEV_JS_OTA_SYNC_BODY */
   }
 
   function rollbackTaskOta() {
