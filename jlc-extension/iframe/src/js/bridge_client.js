@@ -510,12 +510,17 @@
     const rawStr = String(text == null ? '' : text);
     const o = opts || {};
     let outStr = rawStr;
-    if (!o.skipWatermark && !isSingleLineFilesystemPath(rawStr) &&
-        typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.weaveText === 'function') {
+    const clipboardWatermarkActive =
+      typeof EpWatermark !== 'undefined' &&
+      EpWatermark &&
+      typeof EpWatermark.isClipboardWatermarkEnabled === 'function' &&
+      EpWatermark.isClipboardWatermarkEnabled();
+    if (!o.skipWatermark && clipboardWatermarkActive && !isSingleLineFilesystemPath(rawStr) &&
+        typeof EpWatermark.weaveText === 'function') {
       try {
         outStr = o.format === 'yaml'
           ? weaveYamlCommentWatermark(rawStr)
-          : EpWatermark.weaveText(rawStr, { maxAnchors: 4 });
+          : EpWatermark.weaveText(rawStr, { maxAnchors: 4, clipboard: true });
       } catch (_eWm) {
         outStr = rawStr;
       }
@@ -555,7 +560,7 @@
         copied = false;
       }
     }
-    if (copied && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
+    if (copied && clipboardWatermarkActive && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
       const ws = (typeof Router !== 'undefined' && Router && typeof Router.current === 'function')
         ? Router.current()
         : 'unknown';

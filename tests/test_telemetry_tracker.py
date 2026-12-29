@@ -134,7 +134,7 @@ class _MockTelemetryServer:
         parent = self
 
         class _Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802
+            def _handle_body_request(self, method: str) -> None:
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 raw = self.rfile.read(length) if length > 0 else b""
                 try:
@@ -156,10 +156,19 @@ class _MockTelemetryServer:
                 self.send_header("Content-Type", "application/json")
                 for hk, hv in parent.response_headers.items():
                     self.send_header(hk, hv)
-                body = b'{"ok":true}' if 200 <= status < 300 else b'{"ok":false}'
+                if 200 <= status < 300:
+                    body = b'{"ok":true,"deleted":3}' if method == "DELETE" else b'{"ok":true}'
+                else:
+                    body = b'{"ok":false}'
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_POST(self) -> None:  # noqa: N802
+                self._handle_body_request("POST")
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                self._handle_body_request("DELETE")
 
             def log_message(self, format: str, *args: Any) -> None:
                 return
@@ -204,7 +213,7 @@ def test_config_persistence_and_one_way_identity(tmp_path: Path) -> None:
     cfg1 = TelemetryConfig.load_or_create(cfg_dir)
     cfg_file = cfg_dir / TELEMETRY_CONFIG_FILENAME
     assert cfg_file.is_file()
-    assert cfg1.enabled is True
+    assert cfg1.enabled is False
     assert cfg1.provider == "none"
     assert cfg1.flush_interval_s == DEFAULT_FLUSH_INTERVAL_S
     assert cfg1.batch_size == DEFAULT_BATCH_SIZE
@@ -238,6 +247,8 @@ def test_unwritable_directory_falls_back_to_in_memory(tmp_path: Path) -> None:
     tracker = TelemetryTracker(base_dir=blocker)
     assert tracker.config.in_memory_fallback is True
     assert tracker.spool.in_memory_fallback is True
+    assert tracker.is_enabled is False
+    tracker.set_privacy(enabled=True)
     assert tracker.track("cli.version", surface="cli", status="ok", duration_ms=4.2) is True
 
     summary = tracker.summary()
@@ -385,6 +396,7 @@ def test_zero_pii_redaction_and_recursive_property_scrubbing(tmp_path: Path) -> 
     cyclic["self_ref"] = cyclic
 
     tracker = TelemetryTracker()
+    tracker.set_privacy(enabled=True)
     assert tracker.track(
         f"cli.run {win_user_path} bob@acme.org",
         surface="cli",
@@ -528,6 +540,7 @@ def test_spool_ring_rotation_and_cursor_persistence(tmp_path: Path) -> None:
     spool_dir = tmp_path / "rot_home"
     # Small 2400-byte segment (~5 events/segment) to force multiple rotations deterministically.
     tracker = TelemetryTracker(base_dir=spool_dir, max_segment_bytes=2400, max_segments=2)
+    tracker.set_privacy(enabled=True)
 
     for idx in range(28):
         assert tracker.track(
@@ -582,7 +595,12 @@ def test_spool_ring_rotation_and_cursor_persistence(tmp_path: Path) -> None:
 def test_multithreaded_track_safety_and_nonblocking_hot_path() -> None:
     # Configure an unreachable port to prove `track()` NEVER does synchronous network I/O.
     tracker = TelemetryTracker()
-    tracker.set_privacy(provider="posthog", endpoint="http://127.0.0.1:1", api_key="k")
+    tracker.set_privacy(
+        enabled=True,
+        provider="posthog",
+        endpoint="http://127.0.0.1:1",
+        api_key="k",
+    )
 
     errors: list[BaseException] = []
 
@@ -623,6 +641,7 @@ def test_multithreaded_track_safety_and_nonblocking_hot_path() -> None:
 
 def test_ingest_batch_validation_cap_and_stats_rollup(tmp_path: Path) -> None:
     tracker = TelemetryTracker()
+    tracker.set_privacy(enabled=True)
 
     # Non-sequence rejected cleanly.
     bad_res = tracker.ingest_batch("not-a-list")  # type: ignore[arg-type]
@@ -690,6 +709,7 @@ def test_exporter_posthog_batch_delivery() -> None:
     with _MockTelemetryServer() as srv:
         tracker = TelemetryTracker()
         tracker.set_privacy(
+            enabled=True,
             provider="posthog",
             endpoint=srv.base_url,
             api_key="phc_test_key_123",
@@ -736,6 +756,7 @@ def test_exporter_otlp_http_json_delivery() -> None:
     with _MockTelemetryServer() as srv:
         tracker = TelemetryTracker()
         tracker.set_privacy(
+            enabled=True,
             provider="otlp",
             endpoint=srv.base_url,
             api_key="otlp-token-xyz",
@@ -791,6 +812,7 @@ def test_exporter_umami_delivery_and_partial_503_resume() -> None:
             jitter_fn=lambda lo, hi: 1.0,
         )
         tracker.set_privacy(
+            enabled=True,
             provider="umami",
             endpoint=srv.base_url,
             api_key="website-uuid-001",
@@ -830,6 +852,7 @@ def test_exporter_webhook_hmac_signature_and_unsigned_mode() -> None:
     with _MockTelemetryServer() as srv:
         tracker = TelemetryTracker()
         tracker.set_privacy(
+            enabled=True,
             provider="webhook",
             endpoint=f"{srv.base_url}/hooks/telemetry",
             api_key=secret,
@@ -872,7 +895,7 @@ def test_503_exponential_backoff_and_4xx_drop() -> None:
             clock=lambda: fake_now[0],
             jitter_fn=lambda lo, hi: 1.0,
         )
-        tracker.set_privacy(provider="posthog", endpoint=srv.base_url, api_key="k")
+        tracker.set_privacy(enabled=True, provider="posthog", endpoint=srv.base_url, api_key="k")
         tracker.track("cli.retry_me", surface="cli")
 
         # Failure #1 -> 2.0s backoff.
@@ -910,7 +933,12 @@ def test_503_exponential_backoff_and_4xx_drop() -> None:
     # Permanent 400 rejection drops the bad batch so the queue doesn't stall.
     with _MockTelemetryServer(status_sequence=[400, 200]) as srv_400:
         tracker2 = TelemetryTracker()
-        tracker2.set_privacy(provider="posthog", endpoint=srv_400.base_url, api_key="k")
+        tracker2.set_privacy(
+            enabled=True,
+            provider="posthog",
+            endpoint=srv_400.base_url,
+            api_key="k",
+        )
         tracker2.track("cli.bad_payload", surface="cli")
 
         r_drop = tracker2.flush(timeout_s=2.0)
@@ -931,7 +959,7 @@ def test_429_respects_retry_after_header() -> None:
     fake_now = [500.0]
     with _MockTelemetryServer(status_sequence=[429], response_headers={"Retry-After": "12"}) as srv:
         tracker = TelemetryTracker(clock=lambda: fake_now[0])
-        tracker.set_privacy(provider="posthog", endpoint=srv.base_url, api_key="k")
+        tracker.set_privacy(enabled=True, provider="posthog", endpoint=srv.base_url, api_key="k")
         tracker.track("cli.rate_limited", surface="cli")
 
         res = tracker.flush(timeout_s=2.0)
@@ -944,6 +972,7 @@ def test_background_worker_flushes_and_stops_cleanly() -> None:
     with _MockTelemetryServer() as srv:
         tracker = TelemetryTracker()
         tracker.set_privacy(
+            enabled=True,
             provider="posthog",
             endpoint=srv.base_url,
             api_key="phc_bg_key",
@@ -1025,6 +1054,7 @@ def test_spool_skips_corrupt_and_partial_lines_gracefully(tmp_path: Path) -> Non
 def test_ext_ui_ws_and_next_ws_workspace_rollup() -> None:
     """Regression: frontend `ext_ui` events use `ws` and `next_ws` keys."""
     tracker = TelemetryTracker()
+    tracker.set_privacy(enabled=True)
     res = tracker.ingest_batch(
         [
             {"event": "session.boot", "surface": "ext_ui", "properties": {"ws": "physics"}},
@@ -1051,6 +1081,8 @@ def test_ext_ui_ws_and_next_ws_workspace_rollup() -> None:
 
 def test_hardened_pii_scrubber_blocks_ips_macs_serials_urls_and_org_keys() -> None:
     tracker = TelemetryTracker()
+    assert tracker.is_enabled is False
+    tracker.set_privacy(enabled=True)
     assert tracker.is_enabled is True
     assert tracker.track(
         "solver.study",
@@ -1115,6 +1147,7 @@ def test_hardened_pii_scrubber_blocks_ips_macs_serials_urls_and_org_keys() -> No
 
 def test_runtime_envelope_build_channel_and_error_categories() -> None:
     tracker = TelemetryTracker()
+    tracker.set_privacy(enabled=True)
     tracker.set_build_context(build_channel="dev", app_version="0.2.0-dev")
     assert tracker.build_channel == "dev"
 
@@ -1213,12 +1246,15 @@ def test_plain_https_endpoint_loading_and_auto_fallback(
         )
         tracker = TelemetryTracker(base_dir=tmp_path / "plain_relay_home")
         privacy = tracker.get_privacy_state()
+        assert privacy["enabled"] is False
         assert privacy["provider"] == "webhook"
         assert privacy["endpoint_configured"] is True
         assert privacy["endpoint_host"] == srv.base_url
         assert privacy["has_api_key"] is False
         assert "ignored-bundled-secret" not in json.dumps(privacy)
 
+        # Opt in before tracking & flushing.
+        tracker.set_privacy(enabled=True)
         tracker.track("engine.startup", surface="bridge", status="ok")
         res = tracker.flush(timeout_s=2.0)
         assert res["ok"] is True
@@ -1266,6 +1302,7 @@ def test_telemetry_config_enforces_owner_only_permissions(
 def test_unclean_shutdown_detection_and_crash_hook_sanitization(tmp_path: Path) -> None:
     home_dir = tmp_path / "session_home"
     t1 = TelemetryTracker(base_dir=home_dir)
+    t1.set_privacy(enabled=True)
     assert t1.mark_session_start() is False
     assert t1.session_sentinel_path.is_file()
 
@@ -1330,6 +1367,7 @@ def test_hardware_rss_buckets_and_priority_spool_protection(tmp_path: Path) -> N
     # Priority-aware rotation protects high-priority events against low-priority UI noise.
     spool_dir = tmp_path / "prio_home"
     tracker = TelemetryTracker(base_dir=spool_dir, max_segment_bytes=2000, max_segments=2)
+    tracker.set_privacy(enabled=True)
     tracker.set_host_context(host_eda_version="4.1.9")
     assert tracker.track(
         "engine.unhandled_exception",
@@ -1397,9 +1435,14 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         "https://relay.example.invalid/ep-telemetry/v1/ingest",
     )
     default_tracker = TelemetryTracker(base_dir=tmp_path / "default_optout")
-    assert default_tracker.get_privacy_state()["endpoint_host"] == "https://relay.example.invalid"
-    assert default_tracker.get_privacy_state()["provider"] == "webhook"
-    assert default_tracker.get_privacy_state()["has_api_key"] is False
+    default_state = default_tracker.get_privacy_state()
+    assert default_state["endpoint_host"] == "https://relay.example.invalid"
+    assert default_state["endpoint_host"] != "<sealed>"
+    assert default_state["relay_operator"]
+    assert default_state["relay_jurisdiction"]
+    assert default_state["retention_days"] == 90
+    assert default_state["provider"] == "webhook"
+    assert default_state["has_api_key"] is False
 
     after_none = default_tracker.set_privacy(provider="none", endpoint="")
     assert after_none["provider"] == "none"
@@ -1747,6 +1790,259 @@ assert.equal((await badTokRes.json()).error, "expired_token");
         check=False,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_prc_mobile_and_resident_id_redaction_preserves_engineering_metrics() -> None:
+    from eprjphys.core.observability import redact_pii
+
+    for fn in (redact_pii, sanitize_telemetry_string):
+        out_mobile = fn("contact 13800138000 or +86 13912345678")
+        assert "13800138000" not in out_mobile
+        assert "13912345678" not in out_mobile
+        assert "<redacted_phone>" in out_mobile
+
+        out_id = fn("resident id 11010119900101123X and 440301200012319999")
+        assert "11010119900101123X" not in out_id
+        assert "440301200012319999" not in out_id
+        assert "<redacted_id>" in out_id
+
+        # Engineering metrics, floats, frequencies, and Unix timestamps must be preserved.
+        metrics = (
+            "z=50.0 coord=123.456789 f=1000000000 ts=1735483200 ms=1735483200000 "
+            "ratio=0.13800138000 val=13800138000.5"
+        )
+        assert fn(metrics) == metrics
+
+
+def test_cli_telemetry_purge_local_and_remote(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from eprjphys.cli.main import main as cli_main
+
+    secret = "purge-test-hmac-secret"
+    with _MockTelemetryServer() as srv:
+        tracker = get_telemetry_tracker()
+        tracker.set_privacy(
+            enabled=True,
+            provider="webhook",
+            endpoint=f"{srv.base_url}/ep-telemetry/v1/ingest",
+            api_key=secret,
+        )
+        assert tracker.track("cli.command", surface="cli", status="ok") is True
+        assert (tracker.telemetry_dir / TELEMETRY_SPOOL_FILENAME).is_file()
+        assert tracker.summary()["stats"]["total_events"] == 1
+
+        # Local-only purge removes spool/stats and resets rollup counters without remote call.
+        rc = cli_main(["telemetry", "purge"])
+        assert rc == 0
+        local_out = json.loads(capsys.readouterr().out)
+        assert local_out["ok"] is True
+        assert local_out["remote"] is None
+        assert TELEMETRY_SPOOL_FILENAME in local_out["local"]["removed_files"]
+        assert not (tracker.telemetry_dir / TELEMETRY_SPOOL_FILENAME).exists()
+        assert not (tracker.telemetry_dir / TELEMETRY_STATS_FILENAME).exists()
+        assert tracker.summary()["stats"]["total_events"] == 0
+        assert srv.requests == []
+
+        # Remote purge sends signed DELETE /ep-telemetry/v1/erase with distinct_id & install_fp.
+        rc_remote = cli_main(["telemetry", "purge", "--remote"])
+        assert rc_remote == 0
+        remote_out = json.loads(capsys.readouterr().out)
+        assert remote_out["ok"] is True
+        assert remote_out["remote"]["ok"] is True
+        assert remote_out["remote"]["attempted"] is True
+        assert remote_out["remote"]["status_code"] == 200
+        assert remote_out["remote"]["deleted"] == 3
+        assert len(srv.requests) == 1
+        req = srv.requests[0]
+        assert req.path == "/ep-telemetry/v1/erase"
+        ts = req.headers.get("x-eprjphys-timestamp", "")
+        assert ts.isdigit()
+        assert req.headers.get("x-eprjphys-signature") == compute_webhook_signature(
+            req.raw_body, secret, ts
+        )
+        assert req.json_body["distinct_id"] == tracker.distinct_id
+        assert req.json_body["install_fp"] == tracker.install_fp
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
+def test_edge_worker_delete_erase_and_schema_index() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    worker_path = repo_root / "scripts" / "telemetry_relay" / "edge_worker" / "worker.js"
+    schema_path = repo_root / "scripts" / "telemetry_relay" / "edge_worker" / "schema.sql"
+    schema_sql = schema_path.read_text(encoding="utf-8")
+    assert "ON telemetry_batches (distinct_id, install_fp)" in schema_sql
+
+    token_secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    now_ts = str(int(time.time()))
+    expired_ts = str(int(now_ts) - 1200)
+    future_exp = str(int(now_ts) + 300)
+
+    erase_body = json.dumps(
+        {"distinct_id": "ep_target_001", "install_fp": "deadbeef"},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    empty_id_body = json.dumps({}, separators=(",", ":")).encode("utf-8")
+
+    test_data = {
+        "workerUrl": worker_path.as_uri(),
+        "tokenSecret": token_secret,
+        "nowTs": now_ts,
+        "expiredTs": expired_ts,
+        "futureExp": future_exp,
+        "eraseBody": erase_body.decode("utf-8"),
+        "emptyIdBody": empty_id_body.decode("utf-8"),
+    }
+
+    script = r"""
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+
+const data = JSON.parse(process.env.WORKER_TEST_DATA);
+const { default: worker } = await import(data.workerUrl);
+
+const rows = [
+  { id: 1, distinct_id: "ep_target_001", install_fp: "11111111" },
+  { id: 2, distinct_id: "ep_other_002", install_fp: "deadbeef" },
+  { id: 3, distinct_id: "ep_keep_003", install_fp: "22222222" },
+];
+
+const baseEnv = {
+  TELEMETRY_DB: {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              if (
+                sql.startsWith(
+                  "DELETE FROM telemetry_batches WHERE distinct_id = ? OR install_fp = ?",
+                )
+              ) {
+                const [did, fp] = args;
+                const before = rows.length;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].distinct_id === did || rows[i].install_fp === fp) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              throw new Error("Unexpected SQL: " + sql);
+            },
+          };
+        },
+      };
+    },
+  },
+};
+
+const tokenEnv = {
+  ...baseEnv,
+  EPHEMERAL_TOKEN_SECRET: data.tokenSecret,
+  REQUIRE_EPHEMERAL_TOKEN: "true",
+};
+
+const eraseUrl = "https://telemetry.example.invalid/ep-telemetry/v1/erase";
+const sigHex = createHmac("sha256", data.tokenSecret)
+  .update(`deadbeef.${data.futureExp}`, "utf8")
+  .digest("hex");
+const validToken = `deadbeef.${data.futureExp}.${sigHex}`;
+
+// 1. Expired timestamp -> 401
+const expiredRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.20",
+      "X-EprjPhys-Timestamp": data.expiredTs,
+      "X-EprjPhys-Install-Token": validToken,
+    },
+    body: data.eraseBody,
+  }),
+  tokenEnv,
+);
+assert.equal(expiredRes.status, 401);
+
+// 2. Bad ephemeral token -> 401
+const badTokRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.21",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": `deadbeef.${data.futureExp}.${"0".repeat(64)}`,
+    },
+    body: data.eraseBody,
+  }),
+  tokenEnv,
+);
+assert.equal(badTokRes.status, 401);
+
+// 3. Missing identifiers -> 400
+const emptyIdRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.22",
+      "X-EprjPhys-Timestamp": data.nowTs,
+    },
+    body: data.emptyIdBody,
+  }),
+  baseEnv,
+);
+assert.equal(emptyIdRes.status, 400);
+
+// 4. Valid DELETE with ephemeral token -> 200 with deleted count = 2 and unrelated row preserved.
+const okRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.23",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": validToken,
+    },
+    body: data.eraseBody,
+  }),
+  tokenEnv,
+);
+assert.equal(okRes.status, 200);
+const payload = await okRes.json();
+assert.equal(payload.ok, true);
+assert.equal(payload.deleted, 2);
+assert.equal(rows.length, 1);
+assert.equal(rows[0].distinct_id, "ep_keep_003");
+"""
+
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        env={**os.environ, "WORKER_TEST_DATA": json.dumps(test_data)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_telemetry_policy_doc_discloses_optin_relay_retention_erasure_and_clipboard() -> None:
+    policy_path = Path(__file__).resolve().parents[1] / "docs" / "guide" / "telemetry-policy.md"
+    text = policy_path.read_text(encoding="utf-8")
+    for token in (
+        "Opt-in",
+        "Cloudflare Workers",
+        "Cloudflare D1",
+        "境外",
+        "90 天",
+        "eprjphys telemetry purge",
+        "DELETE /ep-telemetry/v1/erase",
+        "剪贴板",
+    ):
+        assert token in text, f"docs/guide/telemetry-policy.md missing disclosure token: {token}"
+
 
 
 
