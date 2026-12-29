@@ -1360,21 +1360,21 @@ def _resolve_layer_transmission_geometry(
             note=note,
         )
 
-    (ref_a, h_a), (ref_b, h_b) = gaps
-    h1 = min(h_a, h_b)
-    h2 = max(h_a, h_b)
-    b_mm = h_a + h_b + t_mm
+    (ref_near, h1), (ref_far, h2) = gaps
+    if h2 < h1:
+        (ref_near, h1), (ref_far, h2) = (ref_far, h2), (ref_near, h1)
+    b_mm = h1 + h2 + t_mm
     symmetric = (h2 - h1) <= _SYMMETRY_REL_TOL * h2
     return LayerTransmissionGeometry(
         layer=layer_name,
         topology="stripline" if symmetric else "asymmetric_stripline",
         t_mm=t_mm,
-        h_mm=h1 if not symmetric else 0.5 * (h_a + h_b),
+        h_mm=h1 if not symmetric else 0.5 * (h1 + h2),
         er=er,
         b_mm=b_mm,
         h1_mm=h1,
         h2_mm=h2,
-        reference_layers=(ref_a, ref_b),
+        reference_layers=(ref_near, ref_far),
         inferred=inferred,
         note=note,
     )
