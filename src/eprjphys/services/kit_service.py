@@ -16,15 +16,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-import eprjphys.mcp.project_cache as project_cache
+import eprjphys.orchestration.project_cache as project_cache
 from eprjphys import pipeline
+from eprjphys.core.build_info import get_abi_fingerprint, get_build_info
 from eprjphys.core.telemetry import get_telemetry_tracker
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStore
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
-from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
+from eprjphys.orchestration.handle_store import HandleStore
 from eprjphys.services.board_selector import get_runtime_handle_store
 from eprjphys.services.pipeline_dispatch import call_supported
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
 
 
 def resolve_runtime_handles(runtime: McpRuntimeContext | None) -> HandleStore:

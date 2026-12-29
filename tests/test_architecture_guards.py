@@ -89,7 +89,7 @@ def test_runtime_dep_guard_clean_dag_and_ignores_type_checking(tmp_path: Path, c
             "src/eprjphys/mcp/tools.py": "from eprjphys.server.bridge import Server\n",
             "src/eprjphys/cli/__init__.py": "",
             "src/eprjphys/cli/main.py": (
-                "from eprjphys.mcp.tools import Server\nclass CliApp: pass\n"
+                "from eprjphys.server.bridge import Server\nclass CliApp: pass\n"
             ),
         },
     )
@@ -192,6 +192,37 @@ def test_runtime_dep_guard_catches_reverse_layer_and_not_type_checking(
         ("report", "server"),
         ("server", "mcp"),
         ("mcp", "cli"),
+    }
+
+
+def test_runtime_dep_guard_catches_services_and_cli_boundary_violations(
+    tmp_path: Path, capsys: Any
+) -> None:
+    dep_mod = _load_script("check_runtime_dependencies.py")
+    _write_files(
+        tmp_path,
+        {
+            "src/eprjphys/__init__.py": "",
+            "src/eprjphys/services/__init__.py": "",
+            "src/eprjphys/services/svc_mcp.py": "from eprjphys.mcp.m import M\n",
+            "src/eprjphys/services/svc_srv.py": "from eprjphys.server.srv import S\n",
+            "src/eprjphys/server/__init__.py": "",
+            "src/eprjphys/server/srv.py": "S = 1\n",
+            "src/eprjphys/mcp/__init__.py": "",
+            "src/eprjphys/mcp/m.py": "M = 2\n",
+            "src/eprjphys/cli/__init__.py": "",
+            "src/eprjphys/cli/c.py": "from eprjphys.mcp.m import M\n",
+        },
+    )
+
+    rc = dep_mod.main(["--root", str(tmp_path)])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    pairs = {(item["fromLayer"], item["toLayer"]) for item in report["reverseLayerImports"]}
+    assert pairs == {
+        ("services", "mcp"),
+        ("services", "server"),
+        ("cli", "mcp"),
     }
 
 

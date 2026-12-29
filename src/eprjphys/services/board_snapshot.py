@@ -3,9 +3,15 @@
 from collections.abc import Mapping
 from typing import Any
 
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.middleware import McpToolError
-from eprjphys.server.panel import current_bridge
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    current_bridge,
+)
 
 
 def _resolve_active_bridge(runtime: McpRuntimeContext | None) -> Any:
