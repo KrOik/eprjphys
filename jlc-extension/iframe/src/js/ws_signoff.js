@@ -2046,7 +2046,7 @@
                 : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
-                : EDS.BoardLoadActions({ autoAnalyze: false }),
+                : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
             }) +
             renderPipelineGuideCard(panel) +
             renderGeometryGates() +
@@ -2056,7 +2056,9 @@
 
           const btnRun = panel.querySelector('#btnSoEmptyRun');
           if (btnRun) btnRun.addEventListener('click', () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }));
-          EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
+          if (typeof EDS.bindBoardLoadActions === 'function') {
+            EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
+          }
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
           return;
