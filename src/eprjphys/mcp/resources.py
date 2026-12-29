@@ -379,6 +379,8 @@ def _build_peers_online_payload(runtime: McpRuntimeContext) -> dict[str, Any]:
 
 def _try_populate_from_bridge_board_cache(runtime: McpRuntimeContext, board_ref: str) -> bool:
     """Fallback lookup from `BridgeServer` board cache when `board_ref` is a `board_token`."""
+    if board_ref.startswith("c_"):
+        return False
     bridge = runtime.bridge_server
     if bridge is None:
         return False

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from mcp import ClientSession
     from mcp.types import CallToolResult, Resource, ResourceTemplate, Tool
 
-    from eprjphys.mcp.context import McpRuntimeContext
+    from eprjphys.mcp.context import McpRuntimeContext, McpSessionState
     from eprjphys.mcp.toolsets import EprjPhysMcpServer
 
 _IFRAME_BUILT = False
@@ -213,9 +213,13 @@ class McpSyncTestClient:
         telemetry_tracker: Any | None = None,
         validate_tool_results: bool = True,
     ) -> None:
-        if profile is None:
-            from eprjphys.mcp.context import STANDARD_PROFILE
+        from eprjphys.mcp.context import (
+            DEFAULT_SESSION_ID,
+            STANDARD_PROFILE,
+            McpSessionState,
+        )
 
+        if profile is None:
             profile = STANDARD_PROFILE
         self._profile = profile
         self._enable_unsafe = enable_unsafe
@@ -224,6 +228,7 @@ class McpSyncTestClient:
         self._api_policy = api_policy
         self._telemetry_tracker = telemetry_tracker
         self._validate_tool_results = validate_tool_results
+        self._session_state = McpSessionState(session_id=DEFAULT_SESSION_ID)
         self.app: EprjPhysMcpServer = _build_server_for_tests(
             profile=profile,
             enable_unsafe=enable_unsafe,
@@ -258,12 +263,26 @@ class McpSyncTestClient:
         )
 
     def _run_with_session(self, coro_fn: Any) -> Any:
+        import unittest.mock
+
         import anyio
         from mcp import ClientSession
         from mcp.shared.memory import create_client_server_memory_streams
 
+        from eprjphys.mcp.context import McpRuntimeContext
+
         app = self.app
         validate = self._validate_tool_results
+        target_runtime = app.runtime
+        fixed_state = self._session_state
+        orig_get_session_state = McpRuntimeContext.get_session_state
+
+        def _client_session_state(
+            rt: McpRuntimeContext, request_ctx: Any = None
+        ) -> McpSessionState:
+            if rt is target_runtime:
+                return fixed_state
+            return orig_get_session_state(rt, request_ctx)
 
         async def _runner() -> Any:
             async with create_client_server_memory_streams() as (c_streams, s_streams):
@@ -284,7 +303,10 @@ class McpSyncTestClient:
                         await c_write.aclose()
                         await s_write.aclose()
 
-        return anyio.run(_runner)
+        with unittest.mock.patch.object(
+            McpRuntimeContext, "get_session_state", _client_session_state
+        ):
+            return anyio.run(_runner)
 
     def list_tools(self) -> list[Tool]:
         return self._run_with_session(lambda s: _await_tools(s))
