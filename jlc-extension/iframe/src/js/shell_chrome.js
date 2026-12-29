@@ -451,9 +451,9 @@
       EDS.DialogFocus.open(bd);
     } else {
       showNativeDialog(bd);
-    }
-    if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
-      try { $('btnConfirmOk').focus(); } catch (_e) {}
+      if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
+        try { $('btnConfirmOk').focus(); } catch (_e) {}
+      }
     }
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
@@ -1046,9 +1046,6 @@
     if ($('cfgThemeMode')) {
       $('cfgThemeMode').value = (typeof currentThemeMode !== 'undefined' && currentThemeMode) ? currentThemeMode : 'auto';
     }
-    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.mode === 'function') {
-      $('cfgPhysicsPanel').value = PhysicsPanel.mode();
-    }
     if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
     if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
     if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
@@ -1065,7 +1062,7 @@
       EDS.DialogFocus.open(bd);
     } else {
       showNativeDialog(bd);
-      const firstFocus = $('cfgPhysicsPanel') || $('cfgThemeMode');
+      const firstFocus = $('cfgThemeMode');
       if (firstFocus) firstFocus.focus();
     }
   }
@@ -1137,9 +1134,6 @@
       if (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.syncStatusPill === 'function') {
         PerformanceGuard.syncStatusPill();
       }
-    }
-    if ($('cfgPhysicsPanel') && typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.setMode === 'function') {
-      PhysicsPanel.setMode($('cfgPhysicsPanel').value);
     }
     closeSettingsDrawer();
     if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
@@ -1578,6 +1572,14 @@
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
+    if ($('btnOpenEngineDrawer')) {
+      $('btnOpenEngineDrawer').addEventListener('click', () => {
+        closeConnectDrawer();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open();
+        }
+      });
+    }
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('edsConnectBackdrop')) {
@@ -1621,7 +1623,7 @@
     if ($('btnCancelSettingsDrawer')) $('btnCancelSettingsDrawer').addEventListener('click', closeSettingsDrawer);
     if ($('edsSettingsBackdrop')) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
-        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgPhysicsPanel', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
+        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgThemeMode', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
       }
       $('edsSettingsBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsSettingsBackdrop')) closeSettingsDrawer();

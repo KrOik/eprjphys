@@ -1,9 +1,9 @@
   const WorkspaceLayout = (() => {
     // Keep the first release's storage key and preference. Standard and advanced
     // share live controls, event handlers, validation and in-progress operations.
-    const standard = () => PhysicsPanel.standard();
+    const standard = () => true;
     const views = new Map();
-    let inspectorWs = null, lastReport = null;
+    let inspectorWs = null;
     const collapsed = () => PhysicsPanel.active() ? PhysicsPanel.collapsed() : inspectorWs !== Router.current();
     function setCollapsed(value) {
       if (PhysicsPanel.active()) return PhysicsPanel.setCollapsed(value);
@@ -142,80 +142,17 @@
       /** @type {HTMLButtonElement} */ (bar.querySelector('#wbTrends-compare')).disabled = !canCompare;
       picker.before(bar);
     }
-    function signoff(root) {
-      const guide = root.querySelector('.so-guide-details,.so-guide-card');
-      const budget = root.querySelector('[data-integrity-open="margins"]');
-      if (!budget || $('wbSignoff')) return; // Leave live progress and cancellation in place.
-      if (lastReport !== state.vcs.ciReport) {
-        views.delete('wbSignoff');
-        lastReport = state.vcs.ciReport;
-      }
-      const gates = root.querySelector('[data-so-geometry]');
-      const actions = document.createElement('div');
-      actions.className = 'wb-only wb-checks';
-      const check = button('3D 实体干涉核验','wbCollision');
-      check.onclick = ()=>$('btnSoCollision3d')?.click();
-      const mechExport = button('机械导出','wbMechanicalExport');
-      mechExport.onclick = ()=>Router.navigate('mechanical_export', { trigger: 'signoff_link' });
-      const margins = button(budget.textContent,'wbMargins');
-      margins.onclick = ()=>budget.click();
-      actions.append(margins,check,mechExport);
-      if (gates) gates.querySelector('.so-gate-actions').append(actions);
-      else budget.after(actions);
-      const collision = root.querySelector('#soCollision3dSection');
-      const kpis = root.querySelector('.so-kpi-grid')?.closest('section');
-      const stages = root.querySelector('.so-stage-grid')?.closest('section');
-      const issues = root.querySelector('.so-findings-controls')?.closest('section');
-      const empty = root.querySelector(':scope > .eds-empty');
-      const bar = sections('wbSignoff','硬件签核视图',[
-        ['overview','签核总览',empty,stages,issues,guide],
-        ['metrics','关键指标',kpis],
-        ['checks','单项检查',actions,gates,collision],
-        ['guide','流程说明',guide],
-      ],()=>{root.scrollTop=0;});
-      root.prepend(bar);
-      if (guide?.tagName==='DETAILS') {
-        bar.querySelector('#wbSignoff-guide').addEventListener('click',()=>{guide.open=true;});
-      }
-    }
-    const panels = { review, signoff, versions, analytics };
+    const panels = { review, versions, analytics };
     function mount(ws,panel) {
-      if (!panels[ws]) return;
+      if (!panels[ws]) {
+        document.body.dataset.workArea = ws;
+        return;
+      }
       const root = panel.firstElementChild;
       if (root) panels[ws](root);
       document.body.dataset.workArea = ws;
     }
 
-    function filter() {
-      const card = id=>$(id).closest('.flt-card');
-      const params = card('fltTopology');
-      const presets = card('fltPresetGrid');
-      const tabs = sections('wbFilterInputs','滤波配置',[
-        ['parts','器件参数',params],
-        ['library','预设与自定义',presets],
-      ]);
-      presets.before(tabs);
-      const response = card('fltBodeChart');
-      response.before(sections('wbFilterPlot','响应与电路',[
-        ['plot','响应曲线',response],
-        ['circuit','电路原理图',card('fltSchematicHost')],
-      ]));
-      // After choosing a preset, show the parameters that changed.
-      $('fltPresetGrid').addEventListener('click',ev=>{
-        if (standard() && /** @type {Element} */ (ev.target).closest('[data-flt-preset]')) $('wbFilterInputs-parts').click();
-      });
-      const ports = card('fltPortPresetGrid');
-      ports.before(sections('wbEsdInputs','端口防护配置',[
-        ['ports','端口类型',ports],
-        ['limits','选型条件',card('fltEsdVoltage')],
-        ['custom','自定义器件',card('btnFltAddCustomEsd')],
-      ]));
-      const recs = card('fltEsdRecList');
-      recs.before(sections('wbEsdResults','端口防护结果',[
-        ['devices','器件推荐',recs,$('fltLcKeywordBar')],
-        ['layout','布局布线要点',card('fltEsdTipsList')],
-      ]));
-    }
     function silk() {
       const host = document.querySelector('.silk-inspector');
       const placement = host.querySelector('.silk-insp-section');
@@ -276,22 +213,15 @@
       ground();
       topology();
       silk();
-      filter();
       syncEdition();
       Bus.on('select',sel=>{
-        if (!standard() || PhysicsPanel.active() || sel?.automatic) return;
-        if (sel?.ws === 'signoff' && ['finding','stage'].includes(sel.kind) && views.get('wbSignoff') !== 'overview') {
-          $('wbSignoff-overview')?.click();
-        }
+        if (PhysicsPanel.active() || sel?.automatic) return;
         setCollapsed(!sel || sel.ws !== Router.current());
       });
       Bus.on('navigate',({ws,prev,opts})=>{
         document.body.dataset.workArea = ws;
-        if (ws === 'physics' || !standard()) return;
+        if (ws === 'physics') return;
         if (prev!==ws) setCollapsed(!opts?.select);
-      });
-      Bus.on('vcs:updated',event=>{
-        if (event?.reason === 'ci-start') views.delete('wbSignoff');
       });
     }
     return {init,standard,syncEdition,collapsed,setCollapsed,mount};

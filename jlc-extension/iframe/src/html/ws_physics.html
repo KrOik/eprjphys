@@ -20,8 +20,6 @@
     </span>
     <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出</button>
     <button id="btnAdvToggle" class="btn btn-xs" type="button" aria-controls="advBar" aria-expanded="false" title="检查精度、温升、含地回路压降与热点区域精算选项">高级</button>
-    <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
-    <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关电源噪声耦合</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" aria-controls="intentDrawer" aria-expanded="false" title="设置供电器件、用电器件及其电流">供电与负载</button>
     <button id="btnReadinessToggle" class="btn btn-xs readiness-toggle-btn" type="button" aria-controls="readinessDrawer" aria-expanded="false" title="查看板卡参数准备度、叠层预设、环境温度与校准入口">准备度 <span id="readinessBadge" class="badge info">待检查</span><span id="readinessHeuristicDot" class="readiness-heuristic-dot" hidden title="当前存在使用启发式默认电流的未确认电源轨"></span></button>
     <div class="phy-view-switch" role="group" aria-label="物理视图">
@@ -41,6 +39,7 @@
     <button id="btnQuickScanRails" class="btn btn-xs" type="button" title="扫描全板电源并按风险排序">电源检查</button>
   </div>
 
+  <div id="phyDrawerHost" class="phy-drawer-host" hidden>
   <div id="stitchDrawer" class="adv-bar">
     <header class="phy-drawer-head">
       <span class="phy-drawer-title">四步缝合与扇出</span>
@@ -249,6 +248,7 @@
       <div id="intentFullSheetBody" class="intent-full-body"></div>
     </div>
   </div>
+  </div>
 
   <div id="phyProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
   <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
@@ -357,6 +357,7 @@
     </div>
 
     <div id="phySplitHandle" class="eds-splitter eds-splitter-v" title="拖动调整热图与列表高度（双击恢复默认）" aria-label="调整热图与列表高度"></div>
+    <div id="stdStitchList" class="eds-table-wrap" hidden></div>
 
     <div class="ws-phy-issues">
       <div class="pane-head pane-head-right">

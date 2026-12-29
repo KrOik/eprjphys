@@ -6,6 +6,8 @@
     }
 
     let graph, opened = false, data, source, currentToken, generation = 0, extracting = false, exporting = false;
+    /** @type {(nodeId?: string, opts?: { returnFocus?: HTMLElement | null }) => void} */
+    let openStyleEditor = () => {};
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
     let focusItem = null, layers, center = '';
@@ -822,6 +824,7 @@
         if (stylePopover && !stylePopover.hidden) closeTopoStylePopover(true);
         else openTopoStylePopover($('btnTopoDisplay'));
       });
+      openStyleEditor = () => openTopoStylePopover($('btnTopoDisplay'));
       if ($('btnTopoStyleClose')) {
         $('btnTopoStyleClose').addEventListener('click', () => closeTopoStylePopover(true));
       }
@@ -1037,5 +1040,5 @@
       }
       return cacheTopology(token, read, intent, request({board_token:token}));
     }
-    return { forIntegrity, open, close, bind, invalidate, markStale, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
+    return { forIntegrity, open, close, bind, invalidate, markStale, syncLayout, openStyleEditor:(n,o)=>openStyleEditor?.(n,o), isOpen:() => opened, redraw:() => graph?.requestDraw() };
   })();

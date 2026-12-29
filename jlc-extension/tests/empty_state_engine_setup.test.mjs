@@ -30,8 +30,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('Advanced canvas and pane empty states render identical disconnected readiness and auto-transition on connect', async () => {
-  localStorage.setItem('eprjphys.physicsPanel', 'advanced');
+test('Empty pane renders disconnected readiness and auto-transitions on connect', async () => {
   const handleDemo = vi.fn();
   const renderRightPane = vi.fn(() => {
     api.renderEmptyOnboarding(byId('rightBody'));
@@ -47,43 +46,35 @@ test('Advanced canvas and pane empty states render identical disconnected readin
   api.state.boardToken = null;
   api.state.analysis = null;
 
-  const stdOverlay = byId('phyCanvasGuideOverlay');
   const advBody = byId('rightBody');
 
-  api.renderPhysicsGuideIntro(stdOverlay);
   api.renderEmptyOnboarding(advBody);
 
-  // Both Standard and Advanced surfaces show the same disconnected banner & primary setup action
-  for (const root of [stdOverlay, advBody]) {
-    const card = root.querySelector('.phy-empty-state');
-    expect(card?.getAttribute('data-engine-ready')).toBe('false');
-    expect(root.querySelector('.phy-engine-banner.is-disconnected')).not.toBeNull();
-    expect(root.textContent).toContain('计算引擎未连接');
-    expect(root.querySelector('[data-empty-action="setup"]')?.textContent).toBe('配置并启动引擎');
-    expect(root.querySelector('[data-empty-action="remote"]')?.textContent).toBe('配置远程地址');
-    expect(/** @type {HTMLButtonElement} */ (root.querySelector('[data-empty-action="sync"]')).disabled).toBe(true);
-    expect(/** @type {HTMLButtonElement} */ (root.querySelector('[data-empty-action="demo"]')).disabled).toBe(true);
-  }
+  const cardBefore = advBody.querySelector('.phy-empty-state');
+  expect(cardBefore?.getAttribute('data-engine-ready')).toBe('false');
+  expect(advBody.querySelector('.phy-engine-banner.is-disconnected')).not.toBeNull();
+  expect(advBody.textContent).toContain('计算引擎未连接');
+  expect(advBody.querySelector('[data-empty-action="setup"]')?.textContent).toBe('配置并启动引擎');
+  expect(advBody.querySelector('[data-empty-action="remote"]')?.textContent).toBe('配置远程地址');
+  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="sync"]')).disabled).toBe(true);
+  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="demo"]')).disabled).toBe(true);
 
-  // Transition state.connected via setConnStatus -> both surfaces update automatically
+  // Transition state.connected via setConnStatus -> surface updates automatically
   api.setConnStatus(true, '就绪', daemonHealth);
 
-  for (const root of [stdOverlay, advBody]) {
-    const card = root.querySelector('.phy-empty-state');
-    expect(card?.getAttribute('data-engine-ready')).toBe('true');
-    expect(root.querySelector('.phy-engine-banner.is-ready')).not.toBeNull();
-    expect(root.textContent).toContain('本地计算引擎已就绪');
-    expect(/** @type {HTMLButtonElement} */ (root.querySelector('[data-empty-action="sync"]')).disabled).toBe(false);
-    expect(/** @type {HTMLButtonElement} */ (root.querySelector('[data-empty-action="demo"]')).disabled).toBe(false);
-  }
+  const cardAfter = advBody.querySelector('.phy-empty-state');
+  expect(cardAfter?.getAttribute('data-engine-ready')).toBe('true');
+  expect(advBody.querySelector('.phy-engine-banner.is-ready')).not.toBeNull();
+  expect(advBody.textContent).toContain('本地计算引擎已就绪');
+  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="sync"]')).disabled).toBe(false);
+  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="demo"]')).disabled).toBe(false);
 
   // Clicking demo button now triggers builtin demo directly
-  /** @type {HTMLButtonElement} */ (stdOverlay.querySelector('#btnPhyGuideDemo')).click();
+  /** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="demo"]')).click();
   expect(handleDemo).toHaveBeenCalledTimes(1);
 });
 
 test('inline empty-state actions open #engineDrawer on Connection & Setup view and hide developer sections by default', async () => {
-  localStorage.setItem('eprjphys.physicsPanel', 'advanced');
   vi.stubGlobal('renderRightPane', vi.fn());
   vi.stubGlobal('onEngineReady', vi.fn());
   vi.stubGlobal('bridgeRequest', vi.fn().mockRejectedValue(Error('offline')));
@@ -93,10 +84,10 @@ test('inline empty-state actions open #engineDrawer on Connection & Setup view a
   api.EngineController.init();
   api.state.connected = false;
 
-  const overlay = byId('phyCanvasGuideOverlay');
-  api.renderPhysicsGuideIntro(overlay);
+  const pane = byId('rightBody');
+  api.renderEmptyOnboarding(pane);
 
-  /** @type {HTMLButtonElement} */ (overlay.querySelector('[data-empty-action="setup"]')).click();
+  /** @type {HTMLButtonElement} */ (pane.querySelector('[data-empty-action="setup"]')).click();
 
   const drawer = /** @type {HTMLDialogElement} */ (byId('engineDrawer'));
   expect(drawer.hasAttribute('open')).toBe(true);
@@ -119,7 +110,7 @@ test('inline empty-state actions open #engineDrawer on Connection & Setup view a
 
   // Clicking secondary remote URL link opens setup tab with endpoint details expanded
   byId('engineClose').click();
-  /** @type {HTMLButtonElement} */ (overlay.querySelector('[data-empty-action="remote"]')).click();
+  /** @type {HTMLButtonElement} */ (pane.querySelector('[data-empty-action="remote"]')).click();
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('enginePanelSetup').hidden).toBe(false);
   expect(/** @type {HTMLDetailsElement} */ (byId('engineEndpointDetails')).open).toBe(true);

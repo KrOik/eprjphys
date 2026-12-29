@@ -134,6 +134,7 @@ interface PanelTags {
   "btnMfYamlReload": "button";
   "btnMfYamlReset": "button";
   "btnOpenCal": "button";
+  "btnOpenEngineDrawer": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -145,7 +146,6 @@ interface PanelTags {
   "btnPerfDeferSolve": "button";
   "btnPerfDialogClose": "button";
   "btnPhyAdvAmbientReset": "button";
-  "btnPhyGuideDemo": "button";
   "btnPhyGuideReturn": "button";
   "btnPhyIssuesFold": "button";
   "btnPhyKpiExpand": "button";
@@ -189,6 +189,8 @@ interface PanelTags {
   "btnRulesCloseX": "button";
   "btnRulesConfirm": "button";
   "btnRulesExport": "button";
+  "btnRulesHandoffIntent": "button";
+  "btnRulesHandoffTopology": "button";
   "btnRulesImport": "button";
   "btnRulesMarkDefault": "button";
   "btnRulesMaximize": "button";
@@ -207,6 +209,7 @@ interface PanelTags {
   "btnSelectJointGeom": "button";
   "btnSideBottom": "button";
   "btnSideTop": "button";
+  "btnSignalReturnMenu": "button";
   "btnSilkBackToLib": "button";
   "btnSilkBoardFit": "button";
   "btnSilkChangeFile": "button";
@@ -252,7 +255,6 @@ interface PanelTags {
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
   "btnStdCanvasProbe": "button";
-  "btnStdReadinessToggle": "button";
   "btnStitchAll": "button";
   "btnStitchApply": "button";
   "btnStitchApplyHint": "button";
@@ -365,7 +367,6 @@ interface PanelTags {
   "cfgOwner": "input";
   "cfgPerfModeEnabled": "input";
   "cfgPerfModeRow": "div";
-  "cfgPhysicsPanel": "select";
   "cfgRepoRoot": "input";
   "cfgTaskOtaStatus": "span";
   "cfgTaskRollback": "button";
@@ -827,6 +828,7 @@ interface PanelTags {
   "phyAdvRoiDxMm": "input";
   "phyAdvTopN": "input";
   "phyAdvTransitionMetric": "select";
+  "phyDrawerHost": "div";
   "phyDropView": "div";
   "phyKpiCompactRow": "div";
   "phyKpiCompactSummary": "span";
@@ -878,8 +880,6 @@ interface PanelTags {
   "rulesPhysicalNote": "div";
   "rulesPresetSelect": "select";
   "rulesResizeHandle": "div";
-  "rulesStyleNote": "div";
-  "rulesStyleProfile": "select";
   "rulesTopTabs": "div";
   "rulesTreePane": "aside";
   "secDevicePower": "details";
@@ -989,12 +989,11 @@ interface PanelTags {
   "spUnitSelect": "select";
   "splitsFeedSearch": "input";
   "stdActions": "div";
+  "stdBack": "button";
   "stdComparison": "div";
   "stdExpand": "button";
   "stdExportTrial": "button";
   "stdMenu": "div";
-  "stdReadinessBadge": "span";
-  "stdReadinessHeuristicDot": "span";
   "stdSide": "div";
   "stdStitchList": "div";
   "stdVerdict": "div";
@@ -1162,7 +1161,6 @@ interface PanelTags {
   "wsRevDiffOnly": "button";
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
-  "wsRevEmptyConnectBtn": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";

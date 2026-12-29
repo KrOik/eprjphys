@@ -118,7 +118,6 @@ test('background readiness check populates toolbar badges and aborts stale board
   await PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
   expect(signalBoardA.aborted).toBe(true);
   expect(find('#readinessBadge').textContent).toBe('输入齐备');
-  expect(find('#stdReadinessBadge').textContent).toBe('输入齐备');
 
   // Late resolution of tok-A must NOT overwrite tok-B
   resolveBoardA({ ok: true, ready: false, missing_count: 5, items: [{ subject: '+3V3', missing: 'max_current_a' }] });
@@ -141,7 +140,6 @@ test('background readiness check populates toolbar badges and aborts stale board
   state.boardToken = 'tok-C';
   await PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
   expect(find('#readinessBadge').textContent).toBe('待补 3 项');
-  expect(find('#stdReadinessBadge').textContent).toBe('待补 3 项');
 });
 
 test('heuristic_default indicator appears for unconfirmed rails and clears when confirmed', () => {
@@ -156,7 +154,6 @@ test('heuristic_default indicator appears for unconfirmed rails and clears when 
   expect(PhysicsReadiness.hasHeuristicDefaults()).toBe(true);
   expect(find('#btnReadinessToggle').dataset.heuristicDefault).toBe('true');
   expect(find('#readinessHeuristicDot').hidden).toBe(false);
-  expect(find('#stdReadinessHeuristicDot').hidden).toBe(false);
   expect(find('#readinessHeuristicBanner').hidden).toBe(false);
 
   // Confirming the rail clears the heuristic indicator
@@ -165,11 +162,10 @@ test('heuristic_default indicator appears for unconfirmed rails and clears when 
   expect(PhysicsReadiness.hasHeuristicDefaults()).toBe(false);
   expect(find('#btnReadinessToggle').dataset.heuristicDefault).toBeUndefined();
   expect(find('#readinessHeuristicDot').hidden).toBe(true);
-  expect(find('#stdReadinessHeuristicDot').hidden).toBe(true);
   expect(find('#readinessHeuristicBanner').hidden).toBe(true);
 });
 
-test('opens #readinessDrawer in one click in Standard (#stdSide) and Advanced (mutually exclusive) modes', async () => {
+test('opens #readinessDrawer in one click inside static #phyDrawerHost with mutually exclusive toggling', async () => {
   vi.stubGlobal('bridgeRequest', vi.fn(async (url) => {
     if (url === '/api/v1/stackup/presets') {
       return {
@@ -187,21 +183,20 @@ test('opens #readinessDrawer in one click in Standard (#stdSide) and Advanced (m
   PhysicsPanel.init();
   PhysicsReadiness.bind();
 
-  // Standard mode: docks inside #stdSide
-  PhysicsPanel.setMode('standard');
+  // Unified mode: toggles in place inside static #phyDrawerHost (no DOM reparenting)
   find('#btnReadinessToggle').click();
   expect(state.readinessOpen).toBe(true);
-  expect(find('#stdSide').contains(find('#readinessDrawer'))).toBe(true);
-  expect(find('#stdSide').hidden).toBe(false);
-  expect(find('#edsInspectorTitle').textContent).toContain('板卡准备度');
+  expect(find('#phyDrawerHost').contains(find('#readinessDrawer'))).toBe(true);
+  expect(find('#phyDrawerHost').hidden).toBe(false);
+  expect(find('#readinessDrawer').classList.contains('show')).toBe(true);
 
-  // Switch to Advanced mode: mutually exclusive top drawer
-  PhysicsPanel.setMode('advanced');
+  // Close readinessDrawer, open intentDrawer, then open readinessDrawer -> intentDrawer closes
+  find('#btnReadinessToggle').click();
   expect(state.readinessOpen).toBe(false);
 
-  // Open intentDrawer first, then open readinessDrawer -> intentDrawer closes
   state.intentOpen = true;
-  find('#intentDrawer').classList.add('show');
+  PhysicsPanel.drawer('intentDrawer', true);
+  expect(find('#intentDrawer').classList.contains('show')).toBe(true);
   find('#btnReadinessToggle').click();
   expect(state.readinessOpen).toBe(true);
   expect(find('#readinessDrawer').classList.contains('show')).toBe(true);

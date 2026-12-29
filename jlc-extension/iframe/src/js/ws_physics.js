@@ -5,17 +5,16 @@
     if (typeof document === 'undefined' || !document || typeof document.querySelector !== 'function') return;
     const root = document.querySelector('.ws-phy-root');
     if (!root || !root.classList) return;
-    const isStandard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.active === 'function' && PhysicsPanel.active();
     let hasTopDrawer = false;
-    if (!isStandard) {
-      for (const id of ['intentDrawer', 'advBar', 'stitchDrawer', 'readinessDrawer']) {
-        const el = typeof $ === 'function' ? $(id) : document.getElementById(id);
-        if (el && el.classList && el.classList.contains('show') && el.closest && el.closest('.ws-phy-root')) {
-          hasTopDrawer = true;
-          break;
-        }
+    for (const id of ['intentDrawer', 'advBar', 'stitchDrawer', 'readinessDrawer']) {
+      const el = typeof $ === 'function' ? $(id) : document.getElementById(id);
+      if (el && el.classList && el.classList.contains('show') && el.closest && el.closest('.ws-phy-root')) {
+        hasTopDrawer = true;
+        break;
       }
     }
+    const host = typeof $ === 'function' ? $('phyDrawerHost') : document.getElementById('phyDrawerHost');
+    if (host) host.hidden = !hasTopDrawer;
     const prev = root.classList.contains('has-open-drawer');
     root.classList.toggle('has-open-drawer', hasTopDrawer);
     if (prev !== hasTopDrawer && typeof scheduleHeatmapRender === 'function') {

@@ -179,8 +179,8 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
       '$& bridgeRequest = (...args) => window.requestFixture(...args);');
     assert.notEqual(fixture, html);
     await page.setContent(fixture.replace('EngineController.init();', `
-      PhysicsPanel.setMode('advanced');
       state.boardToken = 'test';
+      PhysicsPanel.sync();
       window.calls = [];
       PerformanceGuard.confirmBeforeSolve = async()=>({allowed:true,performanceMode:false});
       window.requestFixture = async (path, method, data)=>{

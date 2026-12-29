@@ -148,8 +148,15 @@
       <!-- Workspace Toolbar (32px, single right-aligned PrimaryAction) -->
       <div class="eds-ws-toolbar" id="edsWsToolbar">
         <h1 class="eds-ws-title" id="edsWsTitle">物理预检</h1>
+        <button type="button" class="btn btn-xs std-only" id="stdBack" hidden>‹ 返回总览</button>
         <span class="eds-ws-subtitle" id="edsWsSubtitle"></span>
         <span class="spacer"></span>
+        <div id="stdActions" class="std-only eds-ws-actions">
+          <button type="button" class="btn btn-xs" id="btnSignalReturnMenu" data-std-menu="signalReturn" aria-expanded="false" aria-haspopup="menu">信号与回流 ▾</button>
+          <button type="button" class="btn btn-xs" data-std-menu="studies" aria-expanded="false" aria-haspopup="menu">电源与改板 ▾</button>
+          <button type="button" class="btn btn-xs" data-std-click="btnQuickScanRails">电源检查</button>
+          <button type="button" class="btn btn-xs" data-std-menu="more" aria-expanded="false" aria-haspopup="menu">更多 ▾</button>
+        </div>
         <div class="eds-ws-actions" id="edsWsSecondary"></div>
         <div class="eds-ws-primary-slot" id="edsWsPrimarySlot"></div>
       </div>
@@ -194,6 +201,7 @@
           <button type="button" class="btn btn-xs btn-ghost" id="btnInspectorCollapse" title="折叠检查器" aria-label="折叠检查器">›</button>
         </div>
         <div class="eds-inspector-body" id="edsInspectorBody"></div>
+        <div id="stdSide" class="eds-inspector-body" hidden></div>
       </div>
     </aside>
 
@@ -248,6 +256,11 @@
         <span class="eds-form-hint" id="cfgTaskOtaStatus"></span>
         <button type="button" class="btn btn-xs" id="cfgTaskRollback" hidden>回退任务模块</button>
       </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);margin-top:var(--sp-1);">
+          <span class="eds-form-hint" style="margin:0;">引擎状态、安装、更新与连接排查统一在引擎管理中处理。</span>
+          <button type="button" class="btn btn-xs" id="btnOpenEngineDrawer">引擎管理与排查 →</button>
+        </div>
+
       <p id="cfgWorkspaceModeHint">读取 PCB 后自动绑定工程。</p>
       <details class="eds-tech-details" open>
         <summary>工程目录与板文件</summary>
@@ -326,14 +339,6 @@
     <div class="eds-drawer-body">
       <section class="eds-settings-section" aria-labelledby="edsSettingsGeneralHeading">
         <h3 class="eds-settings-section-title" id="edsSettingsGeneralHeading">常规偏好</h3>
-        <div class="eds-form-row">
-          <label for="cfgPhysicsPanel">工作台布局</label>
-          <select id="cfgPhysicsPanel">
-            <option value="standard">标准版（默认）</option>
-            <option value="advanced">高级版（原有布局）</option>
-          </select>
-          <span class="eds-form-hint">适用于所有工作区。标准版按任务分组，按需展开详情。高级版保留原有布局和工具栏。</span>
-        </div>
         <div class="eds-form-row">
           <label for="cfgThemeMode">界面主题</label>
           <select id="cfgThemeMode">
