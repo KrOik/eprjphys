@@ -1063,9 +1063,171 @@
       return controller;
     }
 
+    let formFieldUid = 0;
+
+    function renderHtmlAttrs(attrs) {
+      if (!attrs || typeof attrs !== 'object') return '';
+      let out = '';
+      for (const [key, val] of Object.entries(attrs)) {
+        if (val === undefined || val === null || val === false) continue;
+        if (val === true) {
+          out += ' ' + key;
+        } else {
+          out += ' ' + key + '="' + escapeHtml(String(val)) + '"';
+        }
+      }
+      return out;
+    }
+
+    function renderFormControlElement(opts, extraAttrs) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const tag = o.tag === 'select' || o.tag === 'textarea' ? o.tag : 'input';
+      const attrs = Object.assign({}, o.attrs || {}, extraAttrs || {});
+      if (o.id != null && String(o.id).trim() !== '') attrs.id = String(o.id).trim();
+      if (tag === 'input' && attrs.type == null) attrs.type = o.type || 'text';
+      if (o.className) attrs.class = o.className;
+      if (o.placeholder != null && o.placeholder !== '') attrs.placeholder = o.placeholder;
+      if (o.step != null && o.step !== '') attrs.step = o.step;
+      if (o.min != null && o.min !== '') attrs.min = o.min;
+      if (o.max != null && o.max !== '') attrs.max = o.max;
+      if (o.list != null && o.list !== '') attrs.list = o.list;
+      if (o.style != null && o.style !== '') attrs.style = o.style;
+      if (o.title != null && o.title !== '') attrs.title = o.title;
+      if (o.disabled) attrs.disabled = true;
+      if (o.required) attrs.required = true;
+      if (o.spellcheck != null) attrs.spellcheck = String(o.spellcheck);
+      if (tag === 'input' && o.value !== undefined && o.value !== null) {
+        attrs.value = String(o.value);
+      }
+      const attrStr = renderHtmlAttrs(attrs);
+      if (tag === 'select') {
+        return '<select' + attrStr + '>' + (o.optionsHtml || '') + '</select>';
+      }
+      if (tag === 'textarea') {
+        const body = o.content != null ? escapeHtml(String(o.content)) : (o.value != null ? escapeHtml(String(o.value)) : '');
+        return '<textarea' + attrStr + '>' + body + '</textarea>';
+      }
+      return '<input' + attrStr + ' />';
+    }
+
+    // FormField: enforces explicit accessible labeling via <label for> (H44), aria-label (ARIA14), or aria-labelledby (ARIA16).
+    function FormField(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const label = typeof o.label === 'string' ? o.label.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      if (!label && !labelledBy) {
+        throw new Error('EDS.FormField requires a non-empty label or labelledBy');
+      }
+      const mode = o.mode || (labelledBy ? 'labelledby' : 'label');
+      const suffixHtml = o.suffixHtml || '';
+      if (mode === 'aria') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-label': label });
+        return ctrl + suffixHtml;
+      }
+      if (mode === 'labelledby') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-labelledby': labelledBy });
+        return ctrl + suffixHtml;
+      }
+      const fieldId = (o.id != null && String(o.id).trim() !== '')
+        ? String(o.id).trim()
+        : ('eds-field-' + (++formFieldUid));
+      const labelClasses = [];
+      if (o.srOnly) labelClasses.push('sr-only');
+      if (o.labelClass) labelClasses.push(String(o.labelClass).trim());
+      const clsAttr = labelClasses.length ? ' class="' + escapeHtml(labelClasses.join(' ')) + '"' : '';
+      const titleAttr = o.labelTitle ? ' title="' + escapeHtml(String(o.labelTitle)) + '"' : '';
+      const labelHtml = '<label' + clsAttr + ' for="' + escapeHtml(fieldId) + '"' + titleAttr + '>' + escapeHtml(label) + '</label>';
+      const ctrl = o.controlHtml != null
+        ? o.controlHtml
+        : renderFormControlElement(Object.assign({}, o, { id: fieldId }));
+      const inner = labelHtml + ctrl + suffixHtml;
+      if (o.wrapperClass) {
+        const wTag = o.wrapperTag || 'span';
+        return '<' + wTag + ' class="' + escapeHtml(o.wrapperClass) + '">' + inner + '</' + wTag + '>';
+      }
+      return inner;
+    }
+
+    // TableControl: accessible form control for table cells using row/column context (ARIA14) or aria-labelledby (ARIA16).
+    function TableControl(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const explicitLabel = typeof o.label === 'string' ? o.label.trim() : '';
+      const rowLabel = typeof o.rowLabel === 'string' ? o.rowLabel.trim() : '';
+      const colLabel = typeof o.colLabel === 'string' ? o.colLabel.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      const computedLabel = explicitLabel || [rowLabel, colLabel].filter(Boolean).join(' - ');
+      if (!computedLabel && !labelledBy) {
+        throw new Error('EDS.TableControl requires a non-empty label, rowLabel/colLabel, or labelledBy');
+      }
+      const ariaAttrs = labelledBy
+        ? { 'aria-labelledby': labelledBy }
+        : { 'aria-label': computedLabel };
+      return renderFormControlElement(o, ariaAttrs) + (o.suffixHtml || '');
+    }
+
+    const INTERACTIVE_DESCENDANT_SELECTOR = 'button, a, input, select, textarea, summary, details, [contenteditable]';
+
+    function bindKeyboardRow(el, onActivate, opts) {
+      if (!el || typeof el.addEventListener !== 'function' || typeof onActivate !== 'function') return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const ignoreSelector = o.ignoreSelector || INTERACTIVE_DESCENDANT_SELECTOR;
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+      }
+      if (o.selected != null) {
+        el.setAttribute('aria-selected', String(Boolean(o.selected)));
+      }
+      const isIgnoredTarget = (target) => {
+        if (!target || target === el || typeof target.closest !== 'function') return false;
+        const hit = target.closest(ignoreSelector);
+        return Boolean(hit && hit !== el && el.contains(hit));
+      };
+      const updateSelection = () => {
+        if (o.selectGroup) {
+          const peers = typeof o.selectGroup === 'function'
+            ? o.selectGroup(el)
+            : (typeof o.selectGroup === 'string' && el.parentElement
+                ? el.parentElement.querySelectorAll(o.selectGroup)
+                : o.selectGroup);
+          if (peers && typeof peers.forEach === 'function') {
+            peers.forEach((peer) => peer.setAttribute('aria-selected', String(peer === el)));
+            return;
+          }
+        }
+        if (o.updateAriaSelected !== false) {
+          el.setAttribute('aria-selected', 'true');
+        }
+      };
+      const trigger = (ev) => {
+        updateSelection();
+        onActivate(ev, el);
+      };
+      if (o.bindClick !== false) {
+        el.addEventListener('click', (ev) => {
+          if (isIgnoredTarget(ev.target)) return;
+          trigger(ev);
+        });
+      }
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+        if (isIgnoredTarget(ev.target)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) trigger(ev);
+      });
+    }
+
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      FormField,
+      TableControl,
+      bindKeyboardRow,
       MetricAtom,
       VerdictBadge,
       StageCard,

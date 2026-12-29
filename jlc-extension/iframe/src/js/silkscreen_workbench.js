@@ -277,12 +277,16 @@
       pendingExtLink = null;
       const modal = $('silkExtLinkModal');
       if (modal) {
-        if (typeof modal.close === 'function' && modal.open) {
-          try { modal.close(); } catch (_e) {}
-        } else if (typeof modal.removeAttribute === 'function') {
-          modal.removeAttribute('open');
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.close(modal);
+        } else {
+          if (typeof modal.close === 'function' && modal.open) {
+            try { modal.close(); } catch (_e) {}
+          } else if (typeof modal.removeAttribute === 'function') {
+            modal.removeAttribute('open');
+          }
+          modal.hidden = true;
         }
-        modal.hidden = true;
       }
     }
 
@@ -298,12 +302,16 @@
       if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
       const modal = $('silkExtLinkModal');
       if (modal) {
-        modal.hidden = false;
-        if (typeof modal.showModal === 'function' && !modal.open) {
-          try {
-            modal.showModal();
-          } catch (_e) {
-            modal.setAttribute?.('open', 'open');
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.open(modal);
+        } else {
+          modal.hidden = false;
+          if (typeof modal.showModal === 'function' && !modal.open) {
+            try {
+              modal.showModal();
+            } catch (_e) {
+              modal.setAttribute?.('open', 'open');
+            }
           }
         }
       }
@@ -2910,6 +2918,9 @@
       if ($('btnSilkExtCopy')) $('btnSilkExtCopy').addEventListener('click', copyPendingExtLink);
       if ($('btnSilkExtConfirm')) $('btnSilkExtConfirm').addEventListener('click', confirmOpenExtLink);
       if ($('silkExtLinkModal')) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.configure($('silkExtLinkModal'), 'btnSilkExtCancel', 'btnSilkSourceLink', closeExtLinkModal, { visibility: 'hidden' });
+        }
         $('silkExtLinkModal').addEventListener('click', (ev) => {
           if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
         });
@@ -2919,7 +2930,7 @@
         });
       }
       document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
+        if (ev.key === 'Escape' && !ev.defaultPrevented && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
           ev.preventDefault();
           closeExtLinkModal();
           return;
