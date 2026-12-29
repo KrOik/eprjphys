@@ -6,6 +6,8 @@
     }
 
     let graph, opened = false, data, source, currentToken, generation = 0, extracting = false;
+    /** @type {(nodeId?: string, opts?: { returnFocus?: HTMLElement | null }) => void} */
+    let openStyleEditor = () => {};
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
     let focusItem = null, layers, center = '';
@@ -695,9 +697,100 @@
         graph.requestDraw();
       });
       TopologyStyles.preview(getActiveDesignRules().topologyStyle);
+      let styleDraft = null, styleTab = 'topo_cards', stylePrevFocus = null;
+      const renderStyleDialog = () => {
+        const bd = $('topoStyleBackdrop'), pane = $('topoStyleEditorPane');
+        if (!bd || !pane || !styleDraft) return;
+        bd.querySelectorAll('[data-rule-node]').forEach(btn => {
+          const on = btn.getAttribute('data-rule-node') === styleTab;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-selected', String(on));
+        });
+        TopologyStyles.preview(styleDraft);
+        renderTopologyEditor(pane, styleDraft, styleTab === 'topo_lines');
+      };
+      const closeStyleEditor = (restorePreview = true) => {
+        const bd = $('topoStyleBackdrop');
+        if (!bd || !bd.classList.contains('open')) return;
+        if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+        bd.classList.remove('open');
+        if (restorePreview) TopologyStyles.preview(getActiveDesignRules().topologyStyle);
+        const prev = stylePrevFocus;
+        stylePrevFocus = null;
+        if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+          try { prev.focus(); } catch (_e) {}
+        }
+      };
+      openStyleEditor = (initialNode = 'topo_cards', opts = null) => {
+        const bd = $('topoStyleBackdrop');
+        if (!bd) return;
+        styleDraft = TopologyStyles.normalize(getActiveDesignRules().topologyStyle);
+        styleTab = initialNode === 'topo_lines' ? 'topo_lines' : 'topo_cards';
+        stylePrevFocus = (opts && opts.returnFocus) || document.activeElement || $('btnTopoDisplay');
+        renderStyleDialog();
+        bd.classList.add('open');
+        const dialog = /** @type {HTMLElement|null} */ (bd.querySelector('.topo-style-dialog'));
+        dialog?.focus();
+      };
+      const styleBd = $('topoStyleBackdrop');
+      if (styleBd) {
+        styleBd.querySelectorAll('[data-rule-node]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            styleTab = btn.getAttribute('data-rule-node') === 'topo_lines' ? 'topo_lines' : 'topo_cards';
+            renderStyleDialog();
+          });
+        });
+        styleBd.addEventListener('pointerdown', ev => {
+          const picker = $('topoColorPicker');
+          if (picker && !picker.contains(/** @type {Node} */ (ev.target))) {
+            if (typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(false);
+          }
+        }, true);
+        styleBd.addEventListener('click', ev => {
+          if (ev.target === styleBd) closeStyleEditor(true);
+        });
+        document.addEventListener('keydown', ev => {
+          if (!styleBd.classList.contains('open')) return;
+          const picker = $('topoColorPicker');
+          const activePicker = picker && !picker.hidden ? picker : null;
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (activePicker && typeof closeTopologyColorPicker === 'function') closeTopologyColorPicker(true);
+            else closeStyleEditor(true);
+            return;
+          }
+          if (ev.key === 'Tab') {
+            const container = activePicker || /** @type {HTMLElement} */ (styleBd.querySelector('.topo-style-dialog')) || styleBd;
+            const focusables = typeof getRulesModalFocusables === 'function' ? getRulesModalFocusables(container) : [];
+            if (!focusables.length) return;
+            const idx = focusables.indexOf(document.activeElement);
+            if (ev.shiftKey) {
+              if (idx <= 0) { ev.preventDefault(); focusables[focusables.length - 1]?.focus(); }
+            } else if (idx === -1 || idx >= focusables.length - 1) {
+              ev.preventDefault();
+              focusables[0]?.focus();
+            }
+          }
+        }, true);
+        $('btnTopoStyleCloseX')?.addEventListener('click', () => closeStyleEditor(true));
+        $('btnTopoStyleCancel')?.addEventListener('click', () => closeStyleEditor(true));
+        $('btnTopoStyleReset')?.addEventListener('click', () => {
+          if (!styleDraft) return;
+          styleDraft.active = 0;
+          renderStyleDialog();
+        });
+        $('btnTopoStyleApply')?.addEventListener('click', () => {
+          if (styleDraft && typeof saveTopologyStyleRule === 'function') saveTopologyStyleRule(styleDraft);
+        });
+        $('btnTopoStyleConfirm')?.addEventListener('click', () => {
+          if (styleDraft && typeof saveTopologyStyleRule === 'function') saveTopologyStyleRule(styleDraft);
+          closeStyleEditor(false);
+        });
+      }
       $('btnTopoStyles').addEventListener('click',() => {
         closeMenus();
-        openDesignRulesModal('topo_cards', {returnFocus:$('btnTopoDisplay')});
+        openStyleEditor('topo_cards', {returnFocus:$('btnTopoDisplay')});
       });
       $('btnTopoCenter').addEventListener('click',() => {
         if (!selection?.node || !data) return;
@@ -863,5 +956,5 @@
       }
       return cacheTopology(token, read, intent, request({board_token:token}));
     }
-    return { forIntegrity, open, close, bind, invalidate, markStale, syncLayout, isOpen:() => opened, redraw:() => graph?.requestDraw() };
+    return { forIntegrity, open, close, bind, invalidate, markStale, syncLayout, openStyleEditor:(n,o)=>openStyleEditor?.(n,o), isOpen:() => opened, redraw:() => graph?.requestDraw() };
   })();

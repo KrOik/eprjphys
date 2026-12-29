@@ -367,13 +367,6 @@
 
   const RULES_TREE_GROUPS = [
     {
-      id: 'grp_topology', label: '板级拓扑',
-      subs: [{ id:'sub_display',label:'显示样式',items:[
-        { id:'topo_cards',label:'器件卡片',tab:'topology' },
-        { id:'topo_lines',label:'连接线',tab:'topology' },
-      ] }],
-    },
-    {
       id: 'grp_phys',
       label: '物理',
       subs: [
@@ -488,28 +481,6 @@
             ...(ManifestRulesEditor.gateNodes || []),
             { id: 'mf_waivers', label: '规则豁免清单', isDefault: false, tab: 'signoff' },
             { id: 'mf_yaml', label: '文本配置编辑', isDefault: false, tab: 'signoff' },
-          ],
-        },
-      ],
-    },
-    {
-      id: 'grp_intent',
-      label: '电源意图',
-      subs: [
-        {
-          id: 'sub_pi_full',
-          label: '供电参数',
-          items: [
-            { id: 'pi_intent_full', label: '电源轨', tab: 'intent' },
-            { id: 'pi_ground', label: '回流地网', tab: 'intent' },
-            { id: 'pi_stackup', label: '板层结构', tab: 'intent' },
-            { id: 'pi_ambient', label: '环境温度', tab: 'intent' },
-            { id: 'pi_devices', label: '器件热阻', tab: 'intent' },
-            { id: 'pi_regulators', label: '稳压器', tab: 'intent' },
-            { id: 'pi_loads', label: '负载电流', tab: 'intent' },
-            { id: 'pi_series', label: '串联器件', tab: 'intent' },
-            { id: 'pi_caps', label: '电容偏压特性', tab: 'intent' },
-            { id: 'pi_dismissed', label: '已忽略提示', tab: 'intent' },
           ],
         },
       ],
@@ -670,21 +641,13 @@
     const prevEditorScrollTop = pane.scrollTop;
     lastRenderedRuleNode = rulesModalSelectedNode;
     const d = draftDesignRules;
-    const styling = rulesModalSelectedNode === 'topo_cards' || rulesModalSelectedNode === 'topo_lines';
     const isManifest = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode);
-    $('rulesStyleNote').hidden = $('rulesStyleProfile').hidden = !styling;
-    $('rulesPhysicalNote').hidden = styling;
-    $('rulesPresetSelect').hidden = styling || isManifest;
-    $('btnRulesResetDefault').textContent = styling ? '恢复默认样式' : '恢复默认';
+    if ($('rulesPhysicalNote')) $('rulesPhysicalNote').hidden = false;
+    if ($('rulesPresetSelect')) $('rulesPresetSelect').hidden = isManifest;
+    if ($('btnRulesResetDefault')) $('btnRulesResetDefault').textContent = '恢复默认';
     const preview = copperPreviews.get(rulesModalSelectedNode);
     if (preview) {
       renderCopperPreview(pane, preview, d);
-      pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
-      return;
-    }
-    TopologyStyles.preview(d.topologyStyle);
-    if (styling) {
-      renderTopologyEditor(pane, d.topologyStyle, rulesModalSelectedNode === 'topo_lines');
       pane.scrollTop = nodeChanged ? 0 : prevEditorScrollTop;
       return;
     }
@@ -1229,7 +1192,48 @@
     return out;
   }
 
+  function saveTopologyStyleRule(nextStyle) {
+    activeDesignRules.topologyStyle = TopologyStyles.normalize(nextStyle);
+    draftDesignRules.topologyStyle = TopologyStyles.normalize(nextStyle);
+    saveStoredDesignRules(activeDesignRules);
+    TopologyStyles.preview(activeDesignRules.topologyStyle);
+    showBanner('已应用拓扑样式「' + TopologyStyles.selected(activeDesignRules.topologyStyle).name + '」。', 'ok');
+  }
+
+  function handoffToPowerIntentEditor() {
+    closeDesignRulesModal();
+    if (typeof Router !== 'undefined' && Router && typeof Router.go === 'function') {
+      Router.go('physics');
+    }
+    if (!state.intentOpen && $('btnIntentToggle')) {
+      $('btnIntentToggle').click();
+    } else if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {
+      PhysicsPanel.drawer('intentDrawer', true);
+    }
+  }
+
+  function handoffToTopologyStyleEditor(nodeId, opts) {
+    closeDesignRulesModal();
+    if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) {
+      if (typeof TopologyWorkbench.open === 'function' && (!TopologyWorkbench.isOpen || !TopologyWorkbench.isOpen())) {
+        TopologyWorkbench.open();
+      }
+      if (typeof TopologyWorkbench.openStyleEditor === 'function') {
+        TopologyWorkbench.openStyleEditor(nodeId || 'topo_cards', opts);
+      }
+    }
+  }
+
   function openDesignRulesModal(initialNode, opts) {
+    const reqNode = typeof initialNode === 'string' ? initialNode.trim() : '';
+    if (reqNode && reqNode.startsWith('pi_')) {
+      handoffToPowerIntentEditor();
+      return;
+    }
+    if (reqNode === 'topo_cards' || reqNode === 'topo_lines') {
+      handoffToTopologyStyleEditor(reqNode, opts);
+      return;
+    }
     draftDesignRules = copyDesignRules(activeDesignRules);
     const bd = $('rulesModalBackdrop');
     if (!bd) return;
@@ -1242,8 +1246,8 @@
     if (typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard() && rulesModalTopTab === 'manage') {
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
-    if (typeof initialNode === 'string' && initialNode.trim()) {
-      rulesModalSelectedNode = initialNode.trim();
+    if (reqNode) {
+      rulesModalSelectedNode = reqNode;
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
     if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor) {
@@ -1374,11 +1378,8 @@
     }
     if (resetBtn) {
       resetBtn.addEventListener('click', () => {
-        if (!$('rulesStyleProfile').hidden) draftDesignRules.topologyStyle.active = 0;
-        else {
-          draftDesignRules = { ...DEFAULT_DESIGN_RULES,topologyStyle:draftDesignRules.topologyStyle };
-          if (presetSel) presetSel.value = 'standard_1oz';
-        }
+        draftDesignRules = { ...DEFAULT_DESIGN_RULES, topologyStyle: draftDesignRules.topologyStyle };
+        if (presetSel) presetSel.value = 'standard_1oz';
         showUpdatedDraft();
       });
     }
@@ -1459,13 +1460,17 @@
           else if (rulesModalTopTab === 'via') rulesModalSelectedNode = 'via_size';
           else if (rulesModalTopTab === 'layout') rulesModalSelectedNode = 'mf_layout_limits';
           else if (rulesModalTopTab === 'signoff') rulesModalSelectedNode = 'mf_targets';
-          else if (rulesModalTopTab === 'intent') rulesModalSelectedNode = 'pi_intent_full';
-          else if (rulesModalTopTab === 'topology') rulesModalSelectedNode = 'topo_cards';
           else if (rulesModalTopTab === 'canvas') rulesModalSelectedNode = 'canvas_mouse';
           renderRulesTree({ resetScroll: true });
           renderRulesEditor();
         });
       });
+    }
+    if ($('btnRulesHandoffIntent')) {
+      $('btnRulesHandoffIntent').addEventListener('click', () => handoffToPowerIntentEditor());
+    }
+    if ($('btnRulesHandoffTopology')) {
+      $('btnRulesHandoffTopology').addEventListener('click', () => handoffToTopologyStyleEditor('topo_cards'));
     }
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {

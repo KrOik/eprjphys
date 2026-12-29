@@ -51,7 +51,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     const page = await browser.newPage({viewport:{width:1360,height:920}});
     page.setDefaultTimeout(4000);
     await page.setContent(html.replace('EngineController.init();', `
-      PhysicsPanel.setMode('advanced');
+      state.boardToken = 'test';
       const violations = Array.from({length:23}, (_,i)=>({
         id:'a'+i, net:'USB_P', kind:'antipad_void', severity_level:'warn',
         x_mm:5.6, y_mm:9.1, layer:'Top', ref_layer:'GND', length_mm:1.91
@@ -60,6 +60,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
         return_path_violations:violations};
       renderKpis();
       switchRightTab('splits');
+      PhysicsPanel.sync();
     `));
     const handle = page.locator('#phySplitHandle');
     await handle.press('Shift+ArrowDown');
@@ -68,9 +69,9 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html', 
     await page.setViewportSize({width:1360,height:720});
     for (const i of [14, 4]) {
       await page.locator('#rightBody .loc-row').nth(i).click();
-      const metrics = await page.locator('#phyKpiStrip').boundingBox();
+      const params = await page.locator('.ws-phy-params').boundingBox();
       const layers = await page.locator('.ws-phy-hero .pane-head').boundingBox();
-      assert.ok(layers.y >= metrics.y + metrics.height);
+      assert.ok(layers.y >= params.y + params.height);
       assert.ok(await page.locator('.ws-phy-split').evaluate(el =>
         el.scrollTop === 0 && el.scrollHeight === el.clientHeight));
     }
@@ -94,8 +95,8 @@ const html = require('./tests/physics_browser_fixture.cjs')();
     // Keep the real panel boot and click handlers, supplying a long power tree offline.
     await page.setContent(html.replace('EngineController.init();', `
       const { renderRailOptions, applyIntentResponseToState } = window.__analysisFixture;
-      PhysicsPanel.setMode('advanced');
       state.boardToken = 'test';
+      PhysicsPanel.sync();
       window.readRail = () => buildIntentPayloadForSave().rails[0];
       const net = '1V05_AVDD_PHY0';
       state.rails = [{net, source_refs:['U23'], sink_refs:['R164']}];
@@ -407,13 +408,12 @@ const html = require('./tests/physics_browser_fixture.cjs')({ trackLocate: true 
     channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
   });
   try {
-    for (const edition of ['advanced','standard']) {
+    {
       const page = await browser.newPage({viewport:{width:1500,height:920}});
       page.setDefaultTimeout(3000);
       const errors = [];
       page.on('pageerror', e=>errors.push(String(e)));
       await page.setContent(html.replace('EngineController.init();', `
-        PhysicsPanel.setMode('${edition}');
         state.boardToken = 'test';
         state.pcbSceneToken = boardSceneKey('test');
         state.pcbScene = {bbox_mm:[0,0,100,80],layers:[{name:'Top'},{name:'Bottom'}]};
@@ -441,7 +441,7 @@ const html = require('./tests/physics_browser_fixture.cjs')({ trackLocate: true 
         renderHeatmap();
       `));
       assert.deepEqual(errors,[]);
-      if (edition==='standard') await page.click('#stdExpand');
+      await page.click('#stdExpand');
       const table=page.locator('.phy-table-overview');
       assert.doesNotMatch(await table.innerText(),/走线太窄|217|120|建议加宽/);
       const check=async (id,layer)=>{
@@ -501,13 +501,12 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     channel: process.env.EPRJPHYS_PLAYWRIGHT_CHANNEL || 'chrome',
   });
   try {
-    for (const edition of ['advanced','standard']) {
+    {
       const page = await browser.newPage({viewport:{width:1500,height:920}});
       page.setDefaultTimeout(3500);
       const errors = [];
       page.on('pageerror', e=>errors.push(String(e)));
       await page.setContent(html.replace('EngineController.init();', `
-        PhysicsPanel.setMode('${edition}');
         state.boardToken = 'test';
         state.pcbSceneToken = boardSceneKey('test');
         state.pcbScene = {
@@ -527,7 +526,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
           decision:'unknown',source_refs:['U2'],power_budget:{estimated_onboard_a:0.2}
         }},heatmaps:[],findings:[]};
         state.activeLayer='Bottom';
-        switchRightTab('${edition==='advanced'?'overview':'capacity'}');
+        switchRightTab('capacity');
         renderHeatmap();
         window.centered = (i) => {
           const e=getPcbCanvasEngine(), t=e.activeTarget, b=branches[i].bottleneck;

@@ -126,6 +126,7 @@ interface PanelTags {
   "btnMfYamlReset": "button";
   "btnOpenBuiltinDemo": "button";
   "btnOpenCal": "button";
+  "btnOpenEngineDrawer": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
@@ -176,6 +177,8 @@ interface PanelTags {
   "btnRulesCloseX": "button";
   "btnRulesConfirm": "button";
   "btnRulesExport": "button";
+  "btnRulesHandoffIntent": "button";
+  "btnRulesHandoffTopology": "button";
   "btnRulesImport": "button";
   "btnRulesMarkDefault": "button";
   "btnRulesMaximize": "button";
@@ -192,6 +195,7 @@ interface PanelTags {
   "btnSelectJointGeom": "button";
   "btnSideBottom": "button";
   "btnSideTop": "button";
+  "btnSignalReturnMenu": "button";
   "btnSilkBackToLib": "button";
   "btnSilkBoardFit": "button";
   "btnSilkChangeFile": "button";
@@ -271,6 +275,11 @@ interface PanelTags {
   "btnTopoReset": "button";
   "btnTopoRestore": "button";
   "btnTopoSelect": "button";
+  "btnTopoStyleApply": "button";
+  "btnTopoStyleCancel": "button";
+  "btnTopoStyleCloseX": "button";
+  "btnTopoStyleConfirm": "button";
+  "btnTopoStyleReset": "button";
   "btnTopoStyleSaveAs": "button";
   "btnTopoStyles": "button";
   "btnTopoTogglePaths": "button";
@@ -332,11 +341,13 @@ interface PanelTags {
   "cfgClearBoards": "input";
   "cfgClearWorkspaces": "input";
   "cfgDaemonLog": "span";
-  "cfgLauncherLog": "span";
+  "cfgGroupAnalysisTitle": "h3";
+  "cfgGroupDiagnosticsTitle": "h3";
+  "cfgGroupProjectTitle": "h3";
+  "cfgLauncherLog": "p";
   "cfgOwner": "input";
   "cfgPerfModeEnabled": "input";
   "cfgPerfModeRow": "div";
-  "cfgPhysicsPanel": "select";
   "cfgRepoRoot": "input";
   "cfgTaskOtaStatus": "span";
   "cfgTaskRollback": "button";
@@ -345,7 +356,7 @@ interface PanelTags {
   "cfgWatermarkEnabled": "input";
   "cfgWatermarkFields": "div";
   "cfgWatermarkHint": "span";
-  "cfgWatermarkSection": "div";
+  "cfgWatermarkSection": "details";
   "cfgWatermarkStatus": "span";
   "cfgWmAuthor": "input";
   "cfgWmBuild": "input";
@@ -777,6 +788,7 @@ interface PanelTags {
   "phyAdvRoiDxMm": "input";
   "phyAdvTopN": "input";
   "phyAdvTransitionMetric": "select";
+  "phyDrawerHost": "div";
   "phyDropView": "div";
   "phyKpiCompactRow": "div";
   "phyKpiCompactSummary": "span";
@@ -933,6 +945,7 @@ interface PanelTags {
   "spUnitSelect": "select";
   "splitsFeedSearch": "input";
   "stdActions": "div";
+  "stdBack": "button";
   "stdComparison": "div";
   "stdExpand": "button";
   "stdExportTrial": "button";
@@ -1072,6 +1085,9 @@ interface PanelTags {
   "topoSearchInput": "input";
   "topoSource": "span";
   "topoStarts": "datalist";
+  "topoStyleBackdrop": "div";
+  "topoStyleDialogTitle": "span";
+  "topoStyleEditorPane": "section";
   "topoTech": "div";
   "topoToSelect": "select";
   "topoTools": "div";

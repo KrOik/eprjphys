@@ -21,7 +21,8 @@
   padding: 0;
 }
 
-.jlc-rules-dialog {
+.jlc-rules-dialog,
+.topo-style-dialog {
   width: min(860px, 86vw);
   height: min(580px, 82vh);
   min-width: min(640px, 94vw);
@@ -729,4 +730,23 @@
   border: 1px solid var(--border-control);
   border-radius: var(--radius);
   padding: 0 4px;
+}
+.jlc-rules-handoffs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--bg-recessed);
+  border-bottom: 1px solid var(--border-seam);
+  font-size: var(--fs-meta);
+  flex-shrink: 0;
+}
+.jlc-rules-handoffs-label {
+  color: var(--text-secondary);
+  font-weight: var(--fw-strong);
+}
+.topo-style-dialog {
+  width: min(760px, 92vw);
+  height: min(520px, 82vh);
 }

@@ -20,8 +20,6 @@
     </span>
     <button id="btnStitchToggle" type="button" class="btn btn-xs" aria-controls="stitchDrawer" aria-expanded="false">四步缝合与扇出</button>
     <button id="btnAdvToggle" class="btn btn-xs" type="button" aria-controls="advBar" aria-expanded="false" title="检查精度、温升、含地回路压降与热点区域精算选项">高级</button>
-    <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
-    <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关电源噪声耦合</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" aria-controls="intentDrawer" aria-expanded="false" title="设置供电器件、用电器件及其电流">供电与负载</button>
     <div class="phy-view-switch" role="group" aria-label="物理视图">
       <button id="btnVoltageDrop" class="btn btn-xs" type="button" aria-controls="phyDropView" aria-pressed="true">压降</button>
@@ -40,6 +38,7 @@
     <button id="btnQuickScanRails" class="btn btn-xs" type="button" title="扫描全板电源并按风险排序">电源检查</button>
   </div>
 
+  <div id="phyDrawerHost" class="phy-drawer-host" hidden>
   <div id="stitchDrawer" class="adv-bar">
     <header class="phy-drawer-head">
       <span class="phy-drawer-title">四步缝合与扇出</span>
@@ -177,6 +176,7 @@
       </details>
     </div>
   </div>
+  </div>
 
   <div id="phyProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
   <!-- Single-Row MetricAtom KPI Strip (Tmax & ΔT separated; rendered via EDS.MetricAtom) -->
@@ -276,6 +276,7 @@
     </div>
 
     <div id="phySplitHandle" class="eds-splitter eds-splitter-v" title="拖动调整热图与列表高度（双击恢复默认）"></div>
+    <div id="stdStitchList" class="eds-table-wrap" hidden></div>
 
     <div class="ws-phy-issues">
       <div class="pane-head pane-head-right">

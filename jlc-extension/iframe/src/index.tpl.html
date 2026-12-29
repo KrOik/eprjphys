@@ -179,13 +179,15 @@
     return {
       TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
       ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
-      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal,
+      renderTopologyEditor, closeTopologyColorPicker, getRulesModalFocusables, saveTopologyStyleRule
     };
   }
   const {
     TopologyStyles, EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
     ManifestRulesEditor, getActiveDesignRules, getCanvasControls, buildRuleOverridesPayload,
-    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal
+    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal,
+    renderTopologyEditor, closeTopologyColorPicker, getRulesModalFocusables, saveTopologyStyleRule
   } = createRulesModule();
 
   function createAnalysisModule() {

@@ -87,12 +87,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     assert.equal(Object.keys(initialIcons).length, 11);
     assert.ok(initialIcons.return);
     assert.ok(initialIcons.about);
-    const edition = async mode=>{
-      await click('btnOpenSettings');
-      await page.selectOption('#cfgPhysicsPanel',mode);
-      await click('btnSaveConnectDrawer');
-      assert.deepEqual(await railIcons(), initialIcons);
-    };
+    assert.equal(await page.locator('#cfgPhysicsPanel').count(), 0);
     assert.deepEqual(await page.evaluate(()=>checkManifest()),['阻断策略','review','review.epro2']);
     assert.equal(await page.evaluate(()=>checkRules()), 'pr-fast');
     const checked = () => page.locator('[data-tgt-stage]:checked').evaluateAll(
@@ -105,20 +100,21 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#mfTgtImp',true);
     await page.click('[data-mf-tgt="tapeout-signoff"]');
     assert.ok(await page.isChecked('#mfTgtCoupled'));
-    for (const tab of ['power','signal','via','signoff','intent']) {
+    // Duplicate intent & topology tabs are retired from Rules modal in favor of workspace handoffs
+    assert.equal(await page.locator('#rulesModalBackdrop [data-ruletab="intent"]').count(), 0);
+    assert.equal(await page.locator('#rulesModalBackdrop [data-ruletab="topology"]').count(), 0);
+    await visible('#btnRulesHandoffIntent');
+    await visible('#btnRulesHandoffTopology');
+    for (const tab of ['power','signal','via','signoff']) {
       await page.click('[data-ruletab="'+tab+'"]');
-      const nodes = await page.locator('[data-rule-node]').evaluateAll(
+      const nodes = await page.locator('#rulesTreePane [data-rule-node]').evaluateAll(
         els => els.map(e => e.dataset.ruleNode),
       );
       for (const id of nodes) {
-        await page.locator('[data-rule-node="'+id+'"]').evaluate(e=>e.click());
+        await page.locator('#rulesTreePane [data-rule-node="'+id+'"]').evaluate(e=>e.click());
         assert.ok(await page.locator('#rulesEditorPane').innerText(),id);
       }
     }
-    await page.click('[data-rule-node="pi_loads"]');
-    await click('btnPiAddLoad');
-    assert.equal(await page.locator('#mfRefs option').first().getAttribute('value'),'U1');
-    assert.equal(await page.locator('#mfNets option').first().getAttribute('value'),'VDD');
     await click('btnRulesCloseX');
     assert.deepEqual(errors,[]);
     assert.equal((await page.evaluate(()=>runComparison())).summary.total_changes,1);
@@ -134,6 +130,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.evaluate(()=>refreshPanel());
     await visible('#wsRevMoveTol');
     await workspace('signoff');
+    assert.equal(await page.locator('#wbSignoff').count(), 0);
     await visible('.so-stage-grid',false);
     await page.selectOption('#soTargetSelect','tapeout-signoff');
     await visible('.so-stage-grid');
@@ -142,23 +139,10 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await page.evaluate(()=>refreshPanel());
     await visible('.so-guide-details');
     await visible('.so-flow-node',false);
-    await click('wbSignoff-guide');
-    await visible('.so-flow-node.is-optional .so-flow-opt');
-    assert.ok(await page.locator('.so-flow-track').evaluate(track=>{
-      const badge = track.querySelector('.is-optional .so-flow-opt').getBoundingClientRect();
-      return badge.width > 0 && badge.right <= track.getBoundingClientRect().right &&
-        track.scrollWidth <= track.clientWidth;
-    }));
-    await click('wbSignoff-overview');
     await visible('.so-finding-row');
-    await visible('.so-kpi-grid',false);
-    await click('wbSignoff-checks');
-    await visible('.so-guide-details',false);
-    await visible('[data-gate-run="dfm"]');
-    await visible('#wbCollision');
-    await visible('#wbMargins');
-    await click('wbSignoff-metrics');
     await visible('.so-kpi-grid');
+    await visible('[data-gate-run="dfm"]');
+    await visible('#btnSoCollision3d');
     await click('edsPrimaryActionBtn');
     await visible('.so-finding-row');
     await visible('#edsInspector:not(.collapsed)');
@@ -182,11 +166,6 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('.wsa-chart-wrap .eds-trend-latest');
     await visible('.wsa-chart-wrap .eds-empty',false);
     assert(await page.isDisabled('#wbTrends-compare'));
-    await edition('advanced');
-    await visible('.wsa-chart-wrap .eds-empty');
-    await visible('#wsaRevA');
-    await edition('standard');
-    await visible('.wsa-chart-wrap .eds-empty',false);
 
     const fits = async selector => {
       const clipped = await page.locator(selector).evaluateAll(nodes => nodes.filter(el => {
@@ -256,46 +235,34 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#silkLegalDisclaimerCard');
     await click('btnRailRules');
     await page.fill('#wbRuleSearch','阻抗');
-    await page.click('[data-rule-node="impedance"]');
+    await page.click('#rulesTreePane [data-rule-node="impedance"]');
     await visible('[data-ruletab="signal"].active');
     await visible('[data-rkey="impedanceTolPct"]');
-    await click('btnRulesCloseX');
+    // Test handoff from Rules modal to Topology Style editor
+    await click('btnRulesHandoffTopology');
+    await visible('#topoStyleBackdrop .topo-style-dialog');
+    await click('btnTopoStyleCancel');
+    assert.deepEqual(await railIcons(), initialIcons);
 
+    // Filter & ESD workbench uses flat two-level navigation (no injected nested .wb-tabs)
     await click('btnRailFilter');
+    for (const removed of ['#wbFilterInputs', '#wbFilterPlot', '#wbEsdInputs', '#wbEsdResults']) {
+      assert.equal(await page.locator(removed).count(), 0, removed);
+    }
     await page.selectOption('#fltQuickPreset','notch_60hz');
     const target = async()=>Number(await page.inputValue('#fltTargetFreqVal')) *
       Number(await page.inputValue('#fltTargetFreqUnit'));
     assert.ok(Math.abs(await target()-60)<0.01);
     await page.fill('#fltR1Val','39');
-    await click('wbFilterInputs-library');
     await visible('#fltPresetGrid');
-    await click('wbFilterInputs-parts');
-    assert.equal(await page.inputValue('#fltR1Val'),'39');
-    await click('wbFilterPlot-circuit');
+    await visible('#fltBodeChart');
     await visible('#fltSchematicHost');
+    assert.equal(await page.inputValue('#fltR1Val'),'39');
     await page.click('#fltModes [data-mode=esd]');
-    await click('wbEsdInputs-limits');
     await visible('#fltEsdVoltage');
-    await click('wbEsdResults-layout');
     await visible('#fltEsdTipsList');
     await page.click('#fltModes [data-mode=filter]');
-    await edition('advanced');
-    await visible('#wbFilterInputs',false);
-    await visible('#fltPresetGrid');
-    await visible('#fltSchematicHost');
-    await visible('#fltBodeChart');
     assert.equal(await page.inputValue('#fltR1Val'),'39');
-    await page.reload();
-    await workspace('signoff');
-    await page.selectOption('#soTargetSelect','tapeout-signoff');
-    await visible('#wbSignoff',false);
-    await visible('.so-stage-grid');
-    await visible('.so-guide-details[open] .so-flow-node');
-    await visible('.so-kpi-grid');
-    await visible('#btnSoCollision3d');
-    await edition('standard');
-    await visible('#wbSignoff');
-    await visible('.so-finding-row');
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

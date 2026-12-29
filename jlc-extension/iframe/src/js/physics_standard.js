@@ -1,22 +1,26 @@
   const PhysicsPanel = (() => {
-    // Standard view owns presentation state only. The router, solver, PCB scene,
-    // selections, editors, and write/DRC gates remain shared with the advanced UI.
+    // Unified progressive-disclosure Physics workspace. Controls and drawers stay
+    // in their static DOM homes; no runtime node reparenting occurs.
     const key = 'eprjphys.physicsPanel';
-    let edition = 'standard';
-    try { if (localStorage.getItem(key) === 'advanced') edition = 'advanced'; } catch (_) {}
-    const standard = () => edition === 'standard';
-    const active = () => standard() && Router.current() === 'physics';
+    try {
+      const legacy = localStorage.getItem(key);
+      if (legacy != null && legacy !== 'standard') localStorage.removeItem(key);
+    } catch (_) {}
+    const standard = () => true;
+    const active = () => Router.current() === 'physics';
     const app = () => $('edsApp');
-    const drawers = { advBar:'高级求解参数', intentDrawer:'供电与负载', stitchDrawer:'四步缝合与扇出' };
     const esc = escapeHtml;
     const button = (t, attrs, cls='') => `<button type="button" class="btn btn-xs ${cls}" ${attrs}>${esc(t)}</button>`;
     const badge = (text, type='warn') => `<span class="badge ${type}">${esc(text)}</span>`;
     const row = content => `<div class="overview-head-row">${content}</div>`;
     const spacer = '<span class="spacer"></span>';
     const menuItems = {
+      signalReturn: [
+        ['信号完整性与回流',['地平面跨分割','splits'],['阻抗与差分','impedance'],['阻抗与阶跃','zprofile'],['开关电源噪声耦合','crosstalk']],
+        ['回流参数与工作台',['回流求解参数','returnPathParams'],['地回流工作台','btnRailGndReturn']],
+      ],
       studies: [
         ['电源与载流',['全板电源','rails'],['压降与载流','hotspots'],['过孔载流','vias']],
-        ['信号与回流',['地平面跨分割','splits'],['阻抗与差分','impedance'],['阻抗与阶跃','zprofile'],['开关电源噪声耦合','crosstalk']],
         ['改板',['四步缝合与扇出','btnStitchToggle']],
       ],
       more: [
@@ -29,7 +33,7 @@
         ['问题与改板',['热点及修改点','chkHlModified'],['总览叠加回流问题','splitsOverlay'],['总览叠加改板建议','patchOverlay']],
       ],
     };
-    let params, paramsAnchor, menuButton, side, sideAnchor, manualCollapse, lastBoard, lastNet;
+    let menuButton, side, manualCollapse, lastBoard, lastNet;
     let expanded = false, selected = null, preview = null, showBlocked = false;
     let splitsOverlay = false, patchOverlay = false;
     const showSplits = () => !active() || splitsOverlay || state.activeRightTab === 'splits' ||
@@ -56,11 +60,13 @@
             const on = id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : $(id).checked;
             return `<label class="so-menu-item"><span class="check-wrap"><input type="checkbox" data-filter="${id}" ${on?'checked':''}>${title}</span></label>`;
           }
-          return button(title, `data-choice="${id}" ${$(id)?.disabled?'disabled':''}`, 'so-menu-item');
+          const integrityAttr = (id === 'zprofile' || id === 'crosstalk') ? ` data-integrity-open="${id}"` : '';
+          return button(title, `data-choice="${id}"${integrityAttr} ${$(id)?.disabled?'disabled':''}`, 'so-menu-item');
         }).join('')).join('<div class="so-menu-sep"></div>');
-      if (name === 'studies') {
+      if (name === 'signalReturn' || name === 'studies') {
         const signal = document.querySelector('[data-rtab="impedance"] svg');
-        if (signal) el.querySelector('[data-choice="impedance"]').prepend(signal.cloneNode(true));
+        const impBtn = el.querySelector('[data-choice="impedance"]');
+        if (signal && impBtn) impBtn.prepend(signal.cloneNode(true));
       }
       el.hidden = false;
       el.classList.add('open');
@@ -73,8 +79,24 @@
     function choose(id) {
       closeMenu();
       if (id === 'btnPhysicsGuide' && (side || preview || selected)) back();
+      if (id === 'returnPathParams') {
+        if (!state.advOpen) {
+          state.advOpen = true;
+          $('advBar')?.classList.add('show');
+          if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel();
+          drawer('advBar', true);
+        }
+        const advDetails = /** @type {HTMLDetailsElement|null} */ ($('phyAdvParamsDrawer'));
+        if (advDetails) advDetails.open = true;
+        const minGap = $('phyAdvMinGapMm');
+        if (minGap) {
+          minGap.scrollIntoView?.({ block: 'nearest' });
+          minGap.focus?.({ preventScroll: true });
+        }
+        return;
+      }
       if (id.startsWith('btn')) $(id)?.click();
-      else if (['zprofile','crosstalk'].includes(id)) /** @type {HTMLElement} */ (document.querySelector(`[data-integrity-open="${id}"]`)).click();
+      else if (['zprofile','crosstalk'].includes(id)) return;
       else { leaveDetail(); switchRightTab(id); }
     }
     function intro(overlay) {
@@ -87,12 +109,10 @@
     function sync() {
       const on = active();
       app().classList.toggle('std-physics',on);
-      if (on && params.parentElement !== $('edsWsToolbar')) {
-        $('edsWsSubtitle').after(params);
-      } else if (!on && params.parentElement === $('edsWsToolbar')) paramsAnchor.after(params);
       if (!on) {
         closeMenu();
         $('stdSide').hidden = $('stdStitchList').hidden = true;
+        if ($('phyDrawerHost')) $('phyDrawerHost').hidden = true;
         if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
         syncInspectorCollapseState();
         return;
@@ -113,9 +133,10 @@
       app().classList.toggle('std-docked',!!side);
       app().classList.toggle('std-planning',side === 'stitchDrawer');
       app().classList.toggle('std-preview',!!preview);
-      $('stdSide').hidden = !side && !preview;
+      if ($('phyDrawerHost')) $('phyDrawerHost').hidden = !side;
+      $('stdSide').hidden = !preview;
       $('stdStitchList').hidden = side !== 'stitchDrawer' || !currentPlan();
-      if (side || preview) $('edsInspectorTitle').textContent = '检查器 · ' + (drawers[side] || '试算方案');
+      if (preview) $('edsInspectorTitle').textContent = '检查器 · 试算方案';
       $('stdBack').hidden = !(selected || side || preview || expanded || state.activeRightTab !== 'overview');
       $('stdExpand').hidden = !(state.analysis && !state.analysisProgress && state.activeRightTab === 'overview' && (!selected || expanded) && !side);
       $('stdExpand').textContent = expanded ? '返回分组' : '展开问题';
@@ -123,15 +144,19 @@
       if (typeof syncPhysicsDrawerChrome === 'function') syncPhysicsDrawerChrome();
       syncInspectorCollapseState();
     }
+    function closeDrawerEl(id) {
+      const el = $(id);
+      if (el) el.classList.remove('show');
+      if (id === 'advBar') { state.advOpen = false; if (typeof updateAdvButtonLabel === 'function') updateAdvButtonLabel(); }
+      if (id === 'intentDrawer') { state.intentOpen = false; if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel(); }
+      if (id === 'stitchDrawer') $('btnStitchToggle')?.setAttribute('aria-expanded','false');
+    }
     function releaseSide() {
       if (side) {
-        sideAnchor.replaceWith($(side));
-        $(side).classList.remove('show');
-        if (side === 'advBar') { state.advOpen = false; updateAdvButtonLabel(); }
-        if (side === 'intentDrawer') { state.intentOpen = false; updateIntentToggleLabel(); }
-        if (side === 'stitchDrawer') $('btnStitchToggle').setAttribute('aria-expanded','false');
+        closeDrawerEl(side);
         side = null;
       }
+      if ($('phyDrawerHost')) $('phyDrawerHost').hidden = true;
       if (preview) {
         preview = null;
         PhysicsComparison.close();
@@ -161,53 +186,43 @@
       scheduleHeatmapRender();
     }
     function setCollapsed(value) {
-      if (value && (side || preview)) return back();
+      if (value && preview) return back();
       manualCollapse = value;
       sync();
     }
     function drawer(id,open) {
       if (!active()) return;
-      if (!open) { if (side === id) back(); return; }
-      leaveDetail();
+      if (!open) {
+        closeDrawerEl(id);
+        if (side === id) side = null;
+        if ($('phyDrawerHost')) $('phyDrawerHost').hidden = !side;
+        sync();
+        return;
+      }
+      if (side && side !== id) closeDrawerEl(side);
+      if (preview) {
+        preview = null;
+        PhysicsComparison.close();
+        $('stdSide').replaceChildren();
+      }
       side = id;
-      sideAnchor = document.createComment(id);
-      $(id).before(sideAnchor);
-      $('stdSide').appendChild($(id));
-      $('stdSide').scrollTop = 0;
+      $(id)?.classList.add('show');
+      if ($('phyDrawerHost')) {
+        $('phyDrawerHost').hidden = false;
+        $('phyDrawerHost').scrollTop = 0;
+      }
       if (id === 'intentDrawer') switchRightTab('capacity');
       if (id === 'stitchDrawer') updatePlan();
       sync();
     }
-    function setMode(next) {
-      if (edition === next) return;
-      closeMenu();
-      if (standard()) {
-        releaseSide();
-        selected = null;
-        expanded = false;
-        manualCollapse = null;
-      } else {
-        // A user can have all three legacy drawers open. Close their layout,
-        // retaining the inputs, edits and the uncommitted stitch plan.
-        state.intentOpen = state.advOpen = false;
-        for (const id of Object.keys(drawers)) $(id).classList.remove('show');
-        $('btnStitchToggle').setAttribute('aria-expanded','false');
-        updateIntentToggleLabel();
-        updateAdvButtonLabel();
-      }
-      edition = next === 'advanced' ? next : 'standard';
-      WorkspaceLayout.syncEdition();
-      state.overviewFindingFilter = 'all';
-      try { localStorage.setItem(key,edition); } catch (_) {
-        showBanner('面板已切换。当前环境无法保存偏好，本次关闭后将恢复默认。','warn');
-      }
-      $('phyCanvasGuideOverlay')?.remove();
+    function setMode() {
+      // Dual-mode layout switching is retired; keep no-op for legacy callers.
+      try {
+        if (localStorage.getItem(key) != null && localStorage.getItem(key) !== 'standard') {
+          localStorage.removeItem(key);
+        }
+      } catch (_) {}
       sync();
-      if (state.activeRightTab === 'capacity') switchRightTab('overview');
-      else renderRightPane();
-      Router.renderInspector();
-      Router.updateBadges();
-      renderHeatmap();
     }
     function findings() {
       const a = state.analysis;
@@ -547,14 +562,7 @@
       return true;
     }
     function init() {
-      params = document.querySelector('.ws-phy-params');
-      paramsAnchor = document.createComment('physics controls');
-      params.before(paramsAnchor);
-      $('edsWsSecondary').before($('stdActions'));
-      $('edsInspectorBody').after($('stdSide'));
-      $('phySplitHandle').after($('stdStitchList'));
-      $('edsWsTitle').insertAdjacentHTML('afterend',button('‹ 返回总览','id="stdBack" hidden','std-only'));
-      $('stdBack').onclick = back;
+      if ($('stdBack')) $('stdBack').onclick = back;
       $('stdExpand').onclick = () => {
         if (expanded) return back();
         expanded = true;
@@ -594,7 +602,7 @@
       Bus.on('navigate',sync);
       sync();
     }
-    return {init,standard,active,mode:()=>edition,setMode,sync,changeTab,drawer,updatePlan,
+    return {init,standard,active,mode:()=>'standard',setMode,sync,changeTab,drawer,updatePlan,
       beforeResults,renderResults,highlights,inspector,findings,intro,showPatches,showSplits,
-      collapsed:()=>manualCollapse ?? !(side || selected || preview),setCollapsed,compare};
+      collapsed:()=>manualCollapse ?? !(selected || preview),setCollapsed,compare};
   })();

@@ -68,26 +68,45 @@ const html = require('./tests/physics_browser_fixture.cjs')({ mockBridge: true }
       };
     };
     const body = html.replace('EngineController.init();','('+seed.toString()+')();');
+    await page.addInitScript(() => {
+      try { localStorage.setItem('eprjphys.physicsPanel', 'advanced'); } catch {}
+    });
     await page.route('**/*',r=>r.request().resourceType()==='document'
       ? r.fulfill({contentType:'text/html; charset=utf-8',body}) : r.abort());
     await page.goto('http://panel.test/');
-    const setMode = async(mode,save=true)=>{
-      await page.click('#btnOpenSettings');
-      await page.selectOption('#cfgPhysicsPanel',mode);
-      await page.click(save?'#btnSaveConnectDrawer':'#btnCancelConnectDrawer');
-    };
     const visible = s=>page.locator(s).isVisible();
     await page.waitForSelector('#btnPhyGuideDemo');
+    // Legacy eprjphys.physicsPanel=advanced migrates cleanly to the unified layout
+    assert.equal(await page.evaluate(()=>localStorage.getItem('eprjphys.physicsPanel')), null);
+    assert.equal(await page.locator('#cfgPhysicsPanel').count(), 0);
+    assert.equal((await page.evaluate(()=>probe())).mode, 'standard');
     assert(!await visible('#rightTabs'));
-    await setMode('advanced',false);
-    assert.equal((await page.evaluate(()=>probe())).mode,'standard');
+
+    // Settings drawer has grouped sections and engine drawer handoff, without layout selector
+    await page.click('#btnOpenSettings');
+    assert.equal(await page.locator('#edsConnectBackdrop .eds-settings-group').count(), 3);
+    assert(await visible('#btnOpenEngineDrawer'));
+    await page.click('#btnOpenEngineDrawer');
+    assert(await page.evaluate(()=>document.getElementById('engineDrawer').open));
+    await page.keyboard.press('Escape');
+    assert(!await page.evaluate(()=>document.getElementById('engineDrawer').open));
+
     await page.evaluate(()=>seed());
     await page.waitForSelector('tr[data-group]');
     assert.equal(await page.locator('tr[data-group]').count(),4);
     assert.match(await page.innerText('#rightBody'),/80/);
     assert(await page.evaluate(()=>document.getElementById('rightBody').scrollHeight <=
       document.getElementById('rightBody').clientHeight + 1));
-    assert(!await visible('#btnStitchToggle'));
+    // Primary parameters bar stays statically inside .ws-phy-root under #wsPanelPhysics (zero DOM reparenting)
+    assert.equal(
+      await page.evaluate(()=>document.querySelector('.ws-phy-params').parentElement.className),
+      'ws-phy-root',
+    );
+    assert.equal(
+      await page.evaluate(()=>document.querySelector('.ws-phy-params').closest('#wsPanelPhysics')?.id),
+      'wsPanelPhysics',
+    );
+    assert(await visible('#btnStitchToggle'));
     await page.locator('tr[data-group]').filter({hasText:'布局布线'}).click();
     assert.match(await page.innerText('#rightBody'),/铺铜颈缩/);
     await page.click('#stdBack');
@@ -120,41 +139,45 @@ const html = require('./tests/physics_browser_fixture.cjs')({ mockBridge: true }
     assert(await page.isDisabled('[data-retry]'));
     await page.click('#stdBack');
     assert.equal(await page.locator('#stdComparison canvas').count(),0);
-    await page.click('[data-std-menu="studies"]');
-    await page.click('[data-choice="btnStitchToggle"]');
-    assert(await visible('#stdSide #stitchDrawer'));
+
+    // Unified Signal & Return menu consolidates splits, impedance, zprofile, crosstalk,
+    // return-path thresholds, and ground-return workbench jump.
+    await page.click('#btnSignalReturnMenu');
+    assert(await visible('#stdMenu [data-choice="splits"]'));
+    assert(await visible('#stdMenu [data-choice="impedance"]'));
+    assert(await visible('#stdMenu [data-integrity-open="zprofile"]'));
+    assert(await visible('#stdMenu [data-integrity-open="crosstalk"]'));
+    assert(await visible('#stdMenu [data-choice="returnPathParams"]'));
+    assert(await visible('#stdMenu [data-choice="btnRailGndReturn"]'));
+    await page.click('#stdMenu [data-choice="returnPathParams"]');
+    assert(await visible('#phyDrawerHost #advBar'));
+    assert(await page.evaluate(()=>document.getElementById('phyAdvParamsDrawer').open));
+
+    // All three physics drawers stay statically inside #phyDrawerHost with zero reparenting
+    await page.click('#btnStitchToggle');
+    assert(await visible('#phyDrawerHost #stitchDrawer'));
+    assert(!await visible('#advBar'));
     assert(await page.isDisabled('#btnStitchApply'));
-    await page.click('#stdBack');
     await page.click('#btnAdvToggle');
-    assert(await visible('#stdSide #advBar'));
-    await page.click('#btnAdvToggle');
+    assert(await visible('#phyDrawerHost #advBar'));
+    assert(!await visible('#stitchDrawer'));
     await page.fill('#inputVoltage','4.2');
     await page.click('#btnIntentToggle');
-    assert(await visible('#stdSide #intentDrawer'));
+    assert(await visible('#phyDrawerHost #intentDrawer'));
+    assert(!await visible('#advBar'));
+    assert.deepEqual(
+      await page.evaluate(()=>['stitchDrawer','advBar','intentDrawer'].map(
+        id => document.getElementById(id).parentElement.id,
+      )),
+      ['phyDrawerHost','phyDrawerHost','phyDrawerHost'],
+    );
     await page.click('.eds-rail-item[data-ws=review]');
-    assert(!await visible('#stdSide'));
     assert(!await visible('#stdActions'));
     await page.click('.eds-rail-item[data-ws=physics]');
-    assert(await visible('#stdSide #intentDrawer'));
-    await setMode('advanced');
-    await page.keyboard.press('Escape');
-    assert(await visible('#btnStitchToggle'));
-    assert(!await visible('#stdActions'));
-    assert(!await visible('[data-rtab="capacity"]'));
-    assert(!await visible('#stdSide'));
-    assert(await page.evaluate(()=>probe().same));
+    assert(await visible('#phyDrawerHost #intentDrawer'));
     assert.equal(await page.inputValue('#inputVoltage'),'4.2');
-    await page.reload();
-    await page.waitForSelector('#btnStitchToggle');
-    assert.equal(await page.evaluate(()=>probe().mode),'advanced');
-    await page.evaluate(()=>seed());
-    await page.keyboard.press('Escape');
-    await setMode('standard');
-    assert(await visible('.std-summary'));
     assert.equal(await page.locator('#railSelect').count(),1);
     assert(await page.evaluate(()=>probe().same));
-    await page.reload();
-    assert.equal(await page.evaluate(()=>probe().mode),'standard');
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,21 +1,40 @@
-/* Standard physics shares the EDS shell, controls, metrics and PCB renderer. */
+/* Unified physics workspace shares the EDS shell, controls, metrics and PCB renderer. */
 :not(.std-physics) > .eds-body .std-only,
-#wsPanelPhysics > #stdActions, #stdSide[hidden], #stdComparison[hidden],
-#stdMenu[hidden], #stdStitchList[hidden], .std-physics .std-only[hidden] { display: none; }
+#stdSide[hidden], #stdComparison[hidden],
+#stdMenu[hidden], #stdStitchList[hidden], #phyDrawerHost[hidden],
+.std-physics .std-only[hidden] { display: none; }
 
 .std-physics #edsWsSubtitle, .std-physics #railQuickBar, .std-physics #railBadgePhysics,
-.std-physics #btnStitchToggle, .std-physics .ws-phy-params [data-integrity-open],
+.std-physics .ws-phy-params [data-integrity-open],
 .std-physics #btnExportPinout, .std-physics #btnLocalFile, .std-physics #btnPhysicsGuide,
 .std-physics #pcbCanvasToolbar, .std-physics .pane-head-actions label:has(#chkShowPatchOverlay),
 .std-physics #phyKpiStrip .eds-ma-chips, .std-physics #tabCntOverview,
 .std-physics #rightTabs [data-rtab]:not(.active):not([data-rtab="overview"],[data-rtab="capacity"],[data-rtab="patches"]),
 .std-physics:not(.std-selected) #btnClearHighlight { display: none !important; }
 .std-physics #edsWsToolbar { flex-wrap: wrap; height:auto; padding-block:var(--sp-1); gap:var(--sp-1); }
-.std-physics .ws-phy-params { min-height:0; padding:0; background:transparent; border:0; flex-shrink:1; }
+.std-physics .ws-phy-params { flex-shrink:0; }
 .std-physics #edsWsTitle { margin-right:var(--sp-2); }
 .std-physics #stdActions { flex-wrap:wrap; }
 .std-physics #edsWsPrimarySlot { margin-left:auto; }
 .std-physics #edsWsToolbar > .spacer { min-width:0; }
+.std-physics #phyDrawerHost {
+  display:flex;
+  flex-direction:column;
+  flex:0 0 auto;
+  max-height:44vh;
+  overflow:hidden;
+  background:var(--bg-recessed);
+  border-bottom:1px solid var(--border-seam);
+  min-width:0;
+}
+.std-physics #phyDrawerHost > :is(.adv-bar, .intent-drawer) {
+  max-height:44vh;
+  overflow-y:auto;
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+  border-bottom:0;
+}
 .std-physics #phyKpiStrip { grid-template-columns:minmax(210px,1.6fr) repeat(4,minmax(0,1fr)); }
 .std-physics #stdVerdict { justify-content:center; min-width:0; }
 .std-physics #stdVerdict strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1; }
@@ -23,10 +42,8 @@
 .std-physics .ws-phy-issues:has(.std-summary) { flex:0 0 auto; max-height:48%; }
 .std-physics .ws-phy-issues:has(.std-summary) .hide-passed-toggle { display:none; }
 .std-physics #rightBody.std-summary, .std-physics.std-preview #rightBody { container-type:inline-size; }
-.std-physics:is(.std-focused,.std-preview,.std-planning) .ws-phy-params,
 .std-physics.std-preview :is(#edsWsPrimarySlot,.hide-passed-toggle),
-.std-physics.std-preview #stdActions > [data-std-click],
-.std-physics.std-docked #stdActions { display:none; }
+.std-physics.std-preview #stdActions > [data-std-click] { display:none; }
 .std-physics.std-planning .ws-phy-hero { flex:1 1 0; }
 .std-physics.std-preview #stdExportTrial { margin-left:auto; }
 .std-physics.std-preview #stdComparison .pane-head { flex-wrap:wrap; height:auto; min-height:28px; }
@@ -44,34 +61,18 @@
 .std-summary th:nth-child(2) { width:18%; }
 .std-summary th:nth-child(3) { width:10%; }
 .std-physics.std-empty :is(#edsWsPrimarySlot,#phyKpiStrip,#phySplitHandle,.ws-phy-issues,.ws-phy-params,
-  .ws-phy-hero .pane-head,.ws-phy-hero .canvas-foot,#stdActions > :not([data-std-menu="more"])) { display:none; }
+  #phyDrawerHost,.ws-phy-hero .pane-head,.ws-phy-hero .canvas-foot,#stdActions > :not([data-std-menu="more"])) { display:none; }
 .std-physics.std-empty #btnPhysicsGuide { display:inline-flex !important; }
 .std-physics.std-empty #edsWsSubtitle { display:block !important; }
 .std-physics.std-empty .phy-guide-card { padding:var(--sp-4); }
 .std-physics.std-empty .phy-guide-steps { margin-block:var(--sp-2); }
 
 #stdMenu { position:fixed; z-index:80; right:auto; max-height:85vh; overflow-y:auto; }
+#stdMenu .so-menu-item { justify-content:flex-start; gap:4px; }
 #stdMenu .so-menu-item:focus-visible { outline:1px solid var(--accent); }
 .std-physics:has(#stdSide:not([hidden])) #edsInspectorBody { display:none; }
 .std-physics #stdSide { padding:0; }
-#stdSide :is(.adv-bar,.intent-drawer) { max-height:none; width:100%; box-sizing:border-box; min-width:0; overflow:visible; background:var(--bg-recessed); border:0; padding:var(--sp-2); gap:var(--sp-2); }
-#stdSide .phy-drawer-head { display:none; }
-#stdSide .intent-toolbar { position:static; padding:0; border-bottom:0; background:transparent; }
-#stdSide .intent-drawer > :is(.intent-grid,.apt-summary) { margin:0; }
-#stdSide .adv-bar { flex-direction:column; flex-wrap:nowrap; align-items:stretch; }
-#stdSide #stitchDrawer .stitch-row { flex:0 0 auto; width:100%; min-width:0; box-sizing:border-box; flex-wrap:wrap; gap:var(--sp-1) var(--sp-2); padding:var(--sp-2) 0; border-bottom:1px solid var(--border-subtle); }
-#stdSide #stitchDrawer .stitch-row label { display:inline-flex; align-items:center; gap:4px; max-width:100%; flex-wrap:wrap; }
-#stdSide #stitchDrawer .stitch-row .dx-select { max-width:100%; min-width:0; }
-#stdSide .stitch-row strong { width:100%; font-size:var(--fs-section); }
-#stdSide .stitch-row-scope label { width:100%; }
-#stdSide .stitch-row input[type="number"] { width:64px; }
-.std-physics.std-planning .eds-inspector:not(.collapsed) { width:var(--inspector-w-custom, min(360px, calc(100% - 48px))); flex:0 0 var(--inspector-w-custom, min(360px, calc(100% - 48px))); }
-#stdSide :is(.role-row,.dev-row,.intent-toolbar,.intent-toolbar .field-group) { flex-wrap:wrap; }
-#stdSide .intent-grid { grid-template-columns:minmax(0,1fr); order:-1; }
-#stdSide #stitchField { max-width:100%; }
-#stdSide .eds-ins-section { margin:var(--sp-2); }
-#stdSide .intent-path-input { max-width:100%; }
-.std-physics:is(.std-focused,.std-docked,.std-preview) #phyKpiStrip { display:none; }
+.std-physics:is(.std-focused,.std-preview) #phyKpiStrip { display:none; }
 .std-physics.std-focused .ws-phy-issues:has(.std-summary) { min-height:0; }
 .std-physics.std-planning :is(.ws-phy-issues,#phySplitHandle,#modeTabs,.legend-bar) { display:none; }
 #stdStitchList { max-height:38%; overflow:auto; flex:none; background:var(--bg-recessed); }
@@ -96,4 +97,7 @@
 }
 @media (max-width: 480px) {
   .std-physics .ws-phy-issues:has(.std-summary) { max-height:none; }
+  .std-physics .ws-phy-params { gap:var(--sp-1); }
+  .std-physics .ws-phy-params .rail-select { min-width:0; max-width:100%; flex:1 1 140px; }
+  .std-physics #phyDrawerHost { max-height:52vh; }
 }

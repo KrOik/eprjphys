@@ -106,4 +106,33 @@
       <details data-eds-tech><summary>解析详情</summary><div id="topoTech"></div></details>
     </aside>
   </div>
+  <div id="topoStyleBackdrop" class="jlc-rules-backdrop" role="dialog" aria-modal="true" aria-labelledby="topoStyleDialogTitle">
+    <div class="topo-style-dialog" tabindex="-1">
+      <div class="jlc-rules-head">
+        <span id="topoStyleDialogTitle" class="jlc-rules-title">拓扑显示样式</span>
+        <div class="jlc-rules-head-actions">
+          <button id="btnTopoStyleCloseX" class="btn btn-xs btn-ghost" type="button" aria-label="关闭">×</button>
+        </div>
+      </div>
+      <div class="jlc-rules-tabs" role="tablist" aria-label="拓扑样式分组">
+        <button class="jlc-rules-tab active" data-rule-node="topo_cards" type="button" role="tab" aria-selected="true">器件卡片</button>
+        <button class="jlc-rules-tab" data-rule-node="topo_lines" type="button" role="tab" aria-selected="false">连接线</button>
+      </div>
+      <div class="jlc-rules-body">
+        <section id="topoStyleEditorPane" class="jlc-rules-editor" aria-label="拓扑样式编辑区"></section>
+      </div>
+      <div id="rulesStyleNote" class="jlc-rules-priority-bar">修改会实时预览，保存后写入当前工作台配置。</div>
+      <div class="jlc-rules-foot">
+        <div class="jlc-rules-foot-left">
+          <select id="rulesStyleProfile" class="jlc-rules-preset-select" aria-label="拓扑颜色配置"></select>
+        </div>
+        <div class="jlc-rules-foot-right">
+          <button id="btnTopoStyleReset" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">恢复默认样式</button>
+          <button id="btnTopoStyleApply" class="jlc-rules-btn jlc-rules-btn-primary" type="button">应用</button>
+          <button id="btnTopoStyleConfirm" class="jlc-rules-btn jlc-rules-btn-primary" type="button">确认</button>
+          <button id="btnTopoStyleCancel" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </section>

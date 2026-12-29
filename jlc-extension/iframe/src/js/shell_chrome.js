@@ -503,7 +503,6 @@
       }).catch(() => {});
     }
     if ($('cfgThemeMode')) $('cfgThemeMode').value = currentThemeMode || 'auto';
-    if ($('cfgPhysicsPanel')) $('cfgPhysicsPanel').value = PhysicsPanel.mode();
     if ($('cfgAutoAnalyze')) $('cfgAutoAnalyze').checked = Boolean(state.autoAnalyzeOnLoad);
     if ($('cfgAutoHotReload')) $('cfgAutoHotReload').checked = state.autoHotReloadOnConfigChange !== false;
     if ($('cfgBridgeTimeoutSec')) $('cfgBridgeTimeoutSec').value = String(Number(state.bridgeTimeoutSec) || 120);
@@ -753,7 +752,6 @@
       (!state.vcs.managedBoardPath || state.vcs.boardPath === state.vcs.managedBoardPath)
     );
     persistVcsInputs({ explicitOverride: pathChanged && !matchesManaged });
-    if ($('cfgPhysicsPanel')) PhysicsPanel.setMode($('cfgPhysicsPanel').value);
     closeConnectDrawer();
     AppStore.refresh();
     if (bridgeChanged) {
@@ -1151,6 +1149,14 @@
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openConnectDrawer);
+    if ($('btnOpenEngineDrawer')) {
+      $('btnOpenEngineDrawer').addEventListener('click', () => {
+        closeConnectDrawer();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open();
+        }
+      });
+    }
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('edsConnectBackdrop')) {
