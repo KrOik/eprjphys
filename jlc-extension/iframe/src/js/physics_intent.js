@@ -793,6 +793,25 @@
       !state.boardDirty && net === ($('railSelect')?.value || '');
   }
 
+  function prefetchIntentFromBridge(opts) {
+    const o = opts || {};
+    if (!o.boardToken) return null;
+    const params = new URLSearchParams();
+    params.set('board_token', o.boardToken);
+    if (o.net) params.set('net', o.net);
+    if (o.reset) params.set('reset', '1');
+    else if (o.intentPath) params.set('intent_path', o.intentPath);
+    const promise = bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
+    promise.catch(() => {});
+    return {
+      boardToken: o.boardToken,
+      net: o.net || '',
+      intentPath: o.intentPath || '',
+      reset: Boolean(o.reset),
+      promise,
+    };
+  }
+
   async function loadIntentFromBridge(opts) {
     const o = opts || {};
     if (!state.boardToken) {
@@ -810,8 +829,18 @@
     if (net) params.set('net', net);
     if (o.reset) params.set('reset', '1');
     else if (pathInput) params.set('intent_path', pathInput);
+    const canUsePrefetch = Boolean(
+      o.prefetched &&
+      o.prefetched.promise &&
+      o.prefetched.boardToken === state.boardToken &&
+      o.prefetched.net === net &&
+      o.prefetched.intentPath === pathInput &&
+      Boolean(o.prefetched.reset) === Boolean(o.reset)
+    );
     try {
-      const resp = await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
+      const resp = canUsePrefetch
+        ? await o.prefetched.promise
+        : await bridgeRequest('/api/v1/intent?' + params.toString(), 'GET', null, { timeoutMs: 15000 });
       if (!current() || editVersion !== branchCurrentEditVersion
           || (o.silent && !o.reset && state.intentDirty)
           || (!o.reset && pathInput !== ($('intentPathInput')?.value.trim() || ''))) return false;

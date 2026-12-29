@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import binascii
 import contextlib
+import hmac
 import json
 import re
 import threading
@@ -58,6 +59,7 @@ from .common import (
     _NULL_ORIGIN_FORBIDDEN_ROUTES,
     _VCS_CI_ROUTES,
     ALLOWED_ORIGINS_ENV,
+    BRIDGE_TOKEN_HEADER,
     VAULT_ACCESS_HINT,
     BoardTokenNotFoundError,
     BridgeValidationError,
@@ -75,6 +77,7 @@ from .common import (
     is_null_origin_explicitly_allowed,
     is_opaque_null_origin,
     is_origin_allowed,
+    preflight_requests_header,
 )
 from .findings import _return_feed_page, _return_feed_rows
 from .handlers_board import _BoardHandlersMixin
@@ -128,13 +131,37 @@ class _BridgeRequestHandler(
         raw_path = self._normalized_route_path()
         return raw_path not in _NULL_ORIGIN_FORBIDDEN_ROUTES and raw_path not in _MCP_PATHS
 
+    def _has_valid_bridge_token(self) -> bool:
+        expected = getattr(self.server, "bridge_session_token", None)
+        if not isinstance(expected, str) or not expected:
+            return False
+        values = self.headers.get_all(BRIDGE_TOKEN_HEADER) or []
+        if len(values) != 1:
+            return False
+        candidate = values[0].strip()
+        if not candidate:
+            return False
+        return hmac.compare_digest(candidate, expected)
+
+    def _preflight_requests_bridge_token(self) -> bool:
+        return preflight_requests_header(self.headers, BRIDGE_TOKEN_HEADER)
+
+    def _allows_null_origin_for_request(self) -> bool:
+        if is_null_origin_explicitly_allowed():
+            return True
+        if not self._allows_null_origin():
+            return False
+        if getattr(self, "command", "") == "OPTIONS":
+            return self._preflight_requests_bridge_token()
+        return self._has_valid_bridge_token()
+
     def _send_cors_headers(self) -> None:
         origin = self.headers.get("Origin")
         self.send_header("Vary", "Origin, Accept-Encoding")
         if origin is None or not origin.strip():
             # Non-browser client: CORS headers are irrelevant but harmless.
             self.send_header("Access-Control-Allow-Origin", "*")
-        elif is_origin_allowed(origin, allow_null=self._allows_null_origin()):
+        elif is_origin_allowed(origin, allow_null=self._allows_null_origin_for_request()):
             self.send_header("Access-Control-Allow-Origin", origin.strip())
         else:
             # Disallowed web origin: omit ACAO / PNA so the browser blocks the response.
@@ -549,6 +576,21 @@ class _BridgeRequestHandler(
                 )
             return True
 
+        if is_opaque_null_origin(origin) and not is_null_origin_explicitly_allowed():
+            if getattr(self, "command", "") == "OPTIONS":
+                if not self._preflight_requests_bridge_token():
+                    self._send_origin_forbidden(
+                        f"Opaque 'null' origin preflights must request {BRIDGE_TOKEN_HEADER}.",
+                        extra_headers=ota_hdrs,
+                    )
+                    return True
+            elif not self._has_valid_bridge_token():
+                self._send_origin_forbidden(
+                    f"Opaque 'null' origin requests require a valid {BRIDGE_TOKEN_HEADER} header.",
+                    extra_headers=ota_hdrs,
+                )
+                return True
+
         if (
             is_opaque_null_origin(origin)
             and not is_null_origin_explicitly_allowed()
@@ -673,6 +715,12 @@ class _BridgeRequestHandler(
 
             if path == "/status":
                 payload = self._build_daemon_status_payload()
+                if (
+                    self.server.is_loopback_bound
+                    and is_loopback_host(self.client_address[0])
+                    and not self.headers.get_all("Origin")
+                ):
+                    payload["bridge_session_token"] = self.server.bridge_session_token
                 obs_result = {"ok": True}
                 self._send_json(HTTPStatus.OK, payload)
                 return
@@ -962,6 +1010,7 @@ class _BridgeRequestHandler(
                 path in {
                     "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
                     "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
+                    "/api/v1/gate/collision", "/api/v1/vcs/diff",
                 } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
             ) else None
             request_token = current_request_id.set(ticket)
@@ -1172,6 +1221,11 @@ class _BridgeRequestHandler(
                         if ev is not None and hasattr(ev, "set"):
                             ev.set()
                         ci_entry["status"] = "cancelled"
+                        if isinstance(ci_entry.get("progress"), dict):
+                            ci_entry["progress"] = {
+                                **ci_entry["progress"],
+                                "state": "cancelled",
+                            }
                         cancelled = True
                 self.server.scheduler.enforce_deadlines()
                 self._send_json(200, {"ok": cancelled, "id": jid})

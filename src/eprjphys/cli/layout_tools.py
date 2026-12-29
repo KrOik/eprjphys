@@ -65,7 +65,7 @@ def register(board_sub, action_filter):
 
 
 def run(args):
-    from eprjphys.mcp.project_cache import read_project
+    from eprjphys.orchestration.project_cache import read_project
     from eprjphys.services.layout_tools import layout_copy, patterns, placement_options, route_style
 
     if args.command == "layout-copy":

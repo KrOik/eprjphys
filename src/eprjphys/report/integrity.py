@@ -8,6 +8,17 @@ from eprjphys.core.watermark import embed_html_watermark
 from .design_tokens import EDS_TOKENS_CSS
 from .html_report import _build_html_watermark_payload
 
+_INTEGRITY_CSS_FILES: tuple[str, ...] = (
+    "components.css",
+    "gnd_workbench.css",
+    "integrity.css",
+)
+_INTEGRITY_JS_FILES: tuple[str, ...] = (
+    "components.js",
+    "gnd_charts.js",
+    "integrity.js",
+)
+
 
 def _asset(name):
     local = Path(__file__).parent / "integrity_assets" / name
@@ -20,15 +31,10 @@ def render_html(data):
     styles = "\n".join(
         [
             EDS_TOKENS_CSS,
-            *(
-                _asset("css/" + name + ".css")
-                for name in ("components", "gnd_workbench", "integrity")
-            ),
+            *(_asset(f"css/{name}") for name in _INTEGRITY_CSS_FILES),
         ]
     )
-    scripts = "\n".join(
-        _asset("js/" + name + ".js") for name in ("components", "gnd_charts", "integrity")
-    )
+    scripts = "\n".join(_asset(f"js/{name}") for name in _INTEGRITY_JS_FILES)
     payload = json.dumps(data, ensure_ascii=True, allow_nan=False).replace("<", r"\u003c")
     title = {"margins": "电压容差", "zprofile": "阻抗与阶跃", "crosstalk": "开关串扰"}[
         data["action"]

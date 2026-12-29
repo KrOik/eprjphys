@@ -5,6 +5,7 @@ from __future__ import annotations
 import colorsys
 import importlib.util
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -359,3 +360,47 @@ def test_lint_python_fstring_preserves_data_eds_tech(tmp_path: Path) -> None:
 
 def test_lint_runs_on_real_repo_in_report_only_mode() -> None:
     assert lint.main(["--root", str(REPO_ROOT), "--report-only", "--max-lines", "0"]) == 0
+
+
+def test_check_ui_spec_runs_stdlib_only_without_yaml(tmp_path: Path) -> None:
+    script = REPO_ROOT / "scripts" / "check_ui_spec.py"
+    runner = (
+        "import runpy, sys\n"
+        "class _BlockYaml:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'yaml' or fullname.startswith('yaml.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'yaml'\")\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _BlockYaml())\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    clean = subprocess.run(
+        [sys.executable, "-I", "-c", runner, str(script), "--root", str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert "PASSED" in clean.stdout
+
+    # Verify token mismatch detection works identically under stdlib-only execution.
+    _clean_repo(tmp_path)
+    tokens_rel = Path("src/eprjphys/report/design_tokens.py")
+    tokens_dst = tmp_path / tokens_rel
+    tokens_dst.parent.mkdir(parents=True, exist_ok=True)
+    tokens_dst.write_text((REPO_ROOT / tokens_rel).read_text(encoding="utf-8"), encoding="utf-8")
+    index = tmp_path / "jlc-extension/iframe/index.html"
+    index.write_text(
+        index.read_text(encoding="utf-8").replace("--fs-body: 12px", "--fs-body: 13px"),
+        encoding="utf-8",
+    )
+    mismatch = subprocess.run(
+        [sys.executable, "-I", "-c", runner, str(script), "--root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert mismatch.returncode == 1
+    assert "TOKEN_BLOCK_MISMATCH" in mismatch.stdout
+
