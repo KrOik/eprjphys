@@ -1917,6 +1917,7 @@
             targetOptsHtml +
           '</select>' +
           '<button type="button" class="btn btn-xs" id="btnSoCollision3d"' + (ui.collision3dBusy ? ' disabled' : '') + '>' + (ui.collision3dBusy ? '3D 核验中…' : '3D 实体干涉核验') + '</button>' +
+          '<button type="button" class="btn btn-xs" id="btnSoMechanicalExport" title="打开机械导出（3D 模型、顶/背板图纸与 1:1 尺寸预览）">机械导出</button>' +
           '<button type="button" class="btn btn-xs" id="btnSoEditRules">编辑项目规则</button>' +
           (rep
             ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新签核</button>'
@@ -1955,6 +1956,12 @@
           }
           btnCollision3d.addEventListener('click', () => {
             runCollision3DCheck();
+          });
+        }
+        const btnMechExport = slotEl.querySelector('#btnSoMechanicalExport');
+        if (btnMechExport) {
+          btnMechExport.addEventListener('click', () => {
+            Router.navigate('mechanical_export', { trigger: 'signoff_link' });
           });
         }
         const btnEditRules = slotEl.querySelector('#btnSoEditRules');

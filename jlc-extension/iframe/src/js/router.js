@@ -1,4 +1,4 @@
-  // ===== EDS Shell: router.js — 5 workspaces, keyboard 1-5, deep links, rail badges =====
+  // ===== EDS Shell: router.js — unified routing for 5 workspaces & full-width views =====
   const WS_ORDER = ['physics', 'review', 'signoff', 'versions', 'analytics'];
   const WS_PANEL_IDS = {
     physics: 'wsPanelPhysics',
@@ -14,30 +14,72 @@
     versions: 'railBadgeVersions',
     analytics: 'railBadgeAnalytics',
   };
+  const VIEW_ALIASES = {
+    about: 'mechanical_export',
+  };
 
   const Router = (() => {
     const registry = new Map();
+    const fullWidthRegistry = new Map();
     const mounted = new Set();
-    let activeWs = 'physics';
+    let activeView = 'physics';
+    let lastWs = 'physics';
     let lastOpts = {};
+
+    function resolveViewId(id) {
+      const key = String(id || '').trim();
+      return VIEW_ALIASES[key] || key;
+    }
+
+    function isStandardWs(id) {
+      return Boolean(WS_PANEL_IDS[id]);
+    }
+
+    function isFullWidthView(id) {
+      return fullWidthRegistry.has(resolveViewId(id));
+    }
 
     function getPanelEl(ws) {
       const id = WS_PANEL_IDS[ws];
       return id ? $(id) : null;
     }
 
+    function clearStandaloneBodyClasses() {
+      const body = document.querySelector('.eds-body');
+      if (!body) return;
+      for (const def of fullWidthRegistry.values()) {
+        if (def && def.bodyClass) body.classList.remove(def.bodyClass);
+      }
+    }
+
     function updateRailUi() {
+      const fullWidthActive = isFullWidthView(activeView);
       const rail = $('edsRail');
-      if (!rail) return;
-      rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((btn) => {
-        const ws = btn.getAttribute('data-ws');
-        const isAct = ws === activeWs;
-        btn.classList.toggle('active', isAct);
-        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
-      });
+      if (rail) {
+        rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((btn) => {
+          const ws = btn.getAttribute('data-ws');
+          const isAct = !fullWidthActive && ws === activeView;
+          btn.classList.toggle('active', isAct);
+          btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        });
+      }
+      const toolsBtn = $('btnRailTools');
+      if (toolsBtn) {
+        toolsBtn.classList.toggle('active', fullWidthActive);
+      }
+      const popover = $('edsToolsPopover');
+      if (popover) {
+        popover.querySelectorAll('[data-tool-view]').forEach((item) => {
+          const viewId = resolveViewId(item.getAttribute('data-tool-view'));
+          const isAct = fullWidthActive && viewId === activeView;
+          item.classList.toggle('active', isAct);
+          if (isAct) item.setAttribute('aria-current', 'true');
+          else item.removeAttribute('aria-current');
+        });
+      }
       for (const ws of WS_ORDER) {
         const panel = getPanelEl(ws);
-        if (panel) panel.classList.toggle('active', ws === activeWs);
+        if (panel) panel.classList.toggle('active', !fullWidthActive && ws === activeView);
       }
     }
 
@@ -67,13 +109,14 @@
     }
 
     function updateToolbar() {
-      const mod = registry.get(activeWs);
+      if (isFullWidthView(activeView)) return;
+      const mod = registry.get(activeView);
       const ctx = AppStore.get();
       const titleEl = $('edsWsTitle');
       const subEl = $('edsWsSubtitle');
       const secSlot = $('edsWsSecondary');
       const primSlot = $('edsWsPrimarySlot');
-      if (titleEl) titleEl.textContent = (mod && mod.title) || activeWs;
+      if (titleEl) titleEl.textContent = (mod && mod.title) || activeView;
       if (subEl) {
         let subText = '';
         if (mod && typeof mod.getSubtitle === 'function') {
@@ -96,7 +139,7 @@
         }
         if (cfg && typeof cfg.onClick === 'function') {
           const origOnClick = cfg.onClick;
-          const wsAtMount = activeWs;
+          const wsAtMount = activeView;
           const actionId = cfg.id || 'edsPrimaryActionBtn';
           cfg = Object.assign({}, cfg, {
             onClick: (ev) => {
@@ -112,14 +155,15 @@
     }
 
     function renderInspector() {
+      if (isFullWidthView(activeView)) return;
       const body = $('edsInspectorBody');
       const titleEl = $('edsInspectorTitle');
       if (!body) return;
       const ctx = AppStore.get();
-      const sel = AppStore.selection && (!AppStore.selection.ws || AppStore.selection.ws === activeWs)
+      const sel = AppStore.selection && (!AppStore.selection.ws || AppStore.selection.ws === activeView)
         ? AppStore.selection
         : null;
-      const mod = registry.get(activeWs);
+      const mod = registry.get(activeView);
       if (titleEl) {
         titleEl.textContent = sel && sel.label ? '检查器 · ' + sel.label : '检查器';
       }
@@ -139,7 +183,7 @@
             return;
           }
         } catch (err) {
-          console.error('[EprjPhys inspector]', activeWs, err);
+          console.error('[EprjPhys inspector]', activeView, err);
         }
       }
       if (titleEl) titleEl.textContent = '检查器';
@@ -152,28 +196,36 @@
         physics: state.boardToken ? '选择电源网络并运行分析，查看物理量。' : '读取 PCB 后可查看电源网络的分析结果。',
         review: state.vcs.diffData ? '选择变更项，查看对比详情。' : '选择对比范围并运行审查后，可查看变更详情。',
       };
-      body.innerHTML = hints[activeWs] ? EDS.EmptyState({
+      body.innerHTML = hints[activeView] ? EDS.EmptyState({
         title: mod?.title || '检查器',
-        description: hints[activeWs],
+        description: hints[activeView],
       }) : '';
     }
 
     function renderActive(opts) {
-      const mod = registry.get(activeWs);
-      const panel = getPanelEl(activeWs);
+      if (isFullWidthView(activeView)) {
+        const fw = fullWidthRegistry.get(activeView);
+        if (fw && typeof fw.refresh === 'function') {
+          try { fw.refresh(opts || {}); } catch (err) { console.error('[EprjPhys fullWidth refresh]', activeView, err); }
+        }
+        updateBadges();
+        return;
+      }
+      const mod = registry.get(activeView);
+      const panel = getPanelEl(activeView);
       const ctx = AppStore.get();
       if (mod && panel) {
-        if (!mounted.has(activeWs)) {
-          mounted.add(activeWs);
+        if (!mounted.has(activeView)) {
+          mounted.add(activeView);
           if (typeof mod.mount === 'function') {
-            try { mod.mount(panel, ctx, opts || {}); } catch (err) { console.error('[EprjPhys mount]', activeWs, err); }
+            try { mod.mount(panel, ctx, opts || {}); } catch (err) { console.error('[EprjPhys mount]', activeView, err); }
           }
         }
         if (typeof mod.render === 'function') {
           try {
             mod.render(panel, ctx, opts || {});
-            if (typeof WorkspaceLayout !== 'undefined') WorkspaceLayout.mount(activeWs, panel);
-          } catch (err) { console.error('[EprjPhys render]', activeWs, err); }
+            if (typeof WorkspaceLayout !== 'undefined') WorkspaceLayout.mount(activeView, panel);
+          } catch (err) { console.error('[EprjPhys render]', activeView, err); }
         }
       }
       updateToolbar();
@@ -182,36 +234,67 @@
     }
 
     function navigate(ws, opts) {
-      if (!WS_PANEL_IDS[ws]) return false;
-      const prev = activeWs;
-      const prevMod = registry.get(prev);
-      if (prev !== ws && typeof hideBanner === 'function') hideBanner();
-      if (prev !== ws && prevMod && typeof prevMod.unmount === 'function') {
-        const prevPanel = getPanelEl(prev);
-        try { prevMod.unmount(prevPanel); } catch (_e) { /* ignore */ }
-      }
-      activeWs = ws;
-      lastOpts = opts && typeof opts === 'object' ? opts : {};
-      updateRailUi();
-      if (lastOpts.select) {
-        if (typeof lastOpts.select === 'object') {
-          AppStore.selection = Object.assign({ ws }, lastOpts.select);
+      const target = resolveViewId(ws);
+      const targetIsStandard = isStandardWs(target);
+      const targetIsFull = isFullWidthView(target);
+      if (!targetIsStandard && !targetIsFull) return false;
+
+      const prev = activeView;
+      const nextOpts = opts && typeof opts === 'object' ? opts : {};
+
+      if (prev !== target) {
+        if (typeof hideBanner === 'function') hideBanner();
+        if (isFullWidthView(prev)) {
+          const prevFw = fullWidthRegistry.get(prev);
+          if (prevFw && typeof prevFw.deactivate === 'function') {
+            try { prevFw.deactivate(); } catch (err) { console.error('[EprjPhys deactivate]', prev, err); }
+          }
         } else {
-          AppStore.selection = { ws, id: String(lastOpts.select), label: String(lastOpts.select) };
+          const prevMod = registry.get(prev);
+          if (prevMod && typeof prevMod.unmount === 'function') {
+            const prevPanel = getPanelEl(prev);
+            try { prevMod.unmount(prevPanel); } catch (_e) { /* ignore */ }
+          }
         }
       }
-      renderActive(lastOpts);
-      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.flushIfStale === 'function') {
-        EpConfigBus.flushIfStale(activeWs, { trigger: 'navigate' });
+
+      clearStandaloneBodyClasses();
+      activeView = target;
+      if (targetIsStandard) lastWs = target;
+      lastOpts = nextOpts;
+
+      if (targetIsFull) {
+        const fw = fullWidthRegistry.get(target);
+        const body = document.querySelector('.eds-body');
+        if (body && fw && fw.bodyClass) body.classList.add(fw.bodyClass);
+        updateRailUi();
+        if (fw && typeof fw.activate === 'function') {
+          try { fw.activate(lastOpts, { alreadyOpen: prev === target }); } catch (err) { console.error('[EprjPhys activate]', target, err); }
+        }
+        updateBadges();
+      } else {
+        updateRailUi();
+        if (lastOpts.select) {
+          if (typeof lastOpts.select === 'object') {
+            AppStore.selection = Object.assign({ ws: target }, lastOpts.select);
+          } else {
+            AppStore.selection = { ws: target, id: String(lastOpts.select), label: String(lastOpts.select) };
+          }
+        }
+        renderActive(lastOpts);
+        if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.flushIfStale === 'function') {
+          EpConfigBus.flushIfStale(activeView, { trigger: 'navigate' });
+        }
+        if (activeView === 'physics') scheduleHeatmapRender();
       }
-      Bus.emit('navigate', { ws: activeWs, prev, opts: lastOpts });
+
+      Bus.emit('navigate', { ws: activeView, prev, opts: lastOpts, isFullWidth: targetIsFull });
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
         const trigger = (lastOpts && typeof lastOpts.trigger === 'string' && lastOpts.trigger)
           ? lastOpts.trigger
-          : (prev === activeWs ? 'refresh' : 'navigate');
-        EpTelemetry.trackWorkspaceSwitch(prev, activeWs, trigger);
+          : (prev === activeView ? 'refresh' : 'navigate');
+        EpTelemetry.trackWorkspaceSwitch(prev, activeView, trigger);
       }
-      if (activeWs === 'physics') scheduleHeatmapRender();
       return true;
     }
 
@@ -222,9 +305,20 @@
         registry.set(ws, def);
         mounted.delete(ws);
       },
+      registerFullWidth(id, def) {
+        const key = resolveViewId(id);
+        if (!key || WS_PANEL_IDS[key]) throw new Error('Invalid full-width view: ' + id);
+        fullWidthRegistry.set(key, def || {});
+      },
       navigate,
       current() {
-        return activeWs;
+        return activeView;
+      },
+      lastWorkspace() {
+        return lastWs;
+      },
+      isFullWidth(id) {
+        return isFullWidthView(id === undefined ? activeView : id);
       },
       refreshActive() {
         renderActive(lastOpts);
