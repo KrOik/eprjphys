@@ -1433,6 +1433,9 @@
       copperMaskSample() {
         const mask = this.getCopperMask();
         if (!mask) return null;
+        if (this._maskSample && this._maskKey !== null && this._maskSample.key === this._maskKey) {
+          return this._maskSample;
+        }
         const cacheKey = this._maskKey || (mask.width + 'x' + mask.height);
         if (this._maskSample && this._maskSample.key === cacheKey) {
           return this._maskSample;
