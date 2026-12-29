@@ -25,6 +25,8 @@ from eprjphys.solvers.declarative_assertions import (
     run_assertions,
     run_declarative_assertions,
 )
+from helpers.board_builders import rect
+from helpers.gate_assertions import finding_codes
 
 MIL = MIL_TO_MM
 
@@ -85,12 +87,11 @@ def _board() -> BoardGeometry:
         traces=traces,
         pads=pads,
         components=components,
-        outline=BoardOutline(((0.0, 0.0), (50.0, 0.0), (50.0, 30.0), (0.0, 30.0))),
+        outline=BoardOutline(rect(0.0, 0.0, 50.0, 30.0, closed=False)),
     )
 
 
-def _codes(report: dict[str, Any]) -> list[str]:
-    return [f["code"] for f in report["findings"]]
+_codes = finding_codes
 
 
 def _items(report: dict[str, Any]) -> list[str]:
