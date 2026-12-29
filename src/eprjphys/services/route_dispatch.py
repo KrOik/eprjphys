@@ -14,7 +14,7 @@ from typing import Any
 def snapshot_digest(path: Path) -> str | None:
     """Bind archive bytes or every source contributing to a project directory."""
     if path.is_dir() or path.suffix.lower() in (".eprj3", ".kicad_pcb", ".kicad_pro"):
-        from eprjphys.mcp.project_cache import read_project
+        from eprjphys.orchestration.project_cache import read_project
 
         return read_project(path).stamp.hex()
     if not path.is_file():
@@ -25,7 +25,7 @@ def snapshot_digest(path: Path) -> str | None:
 
 def route_source(path: Path, pcb_index: int | None = None):
     """Use the selected PCB for initial planning, execution and rollback retries."""
-    from eprjphys.mcp.project_cache import read_project
+    from eprjphys.orchestration.project_cache import read_project
 
     project = read_project(path, pcb_index)
     project.require_single()
