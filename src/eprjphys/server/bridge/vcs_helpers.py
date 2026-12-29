@@ -11,6 +11,7 @@ from typing import Any
 
 from eprjphys.core.intent import PowerIntent
 from eprjphys.pipeline import run_board_diff, save_intent
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path
 from eprjphys.vcs.manifest import load_manifest
 from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
@@ -112,6 +113,7 @@ def _vcs_compute_diff_bundle(
     repo = HardwareRepo(repo_root) if repo_root is not None else None
     repo_base = repo.root_dir if repo is not None else None
 
+    check_solver_cancelled()
     if base_ref is not None:
         assert repo is not None
         base_snapshot = repo.load_snapshot(base_ref)
@@ -122,6 +124,7 @@ def _vcs_compute_diff_bundle(
             raise FileNotFoundError(f"Base board path does not exist: {base_path_raw}")
         base_snapshot = extract_board_snapshot(base_p)
 
+    check_solver_cancelled()
     if head_ref is not None:
         assert repo is not None
         head_snapshot = repo.load_snapshot(head_ref)
@@ -132,10 +135,12 @@ def _vcs_compute_diff_bundle(
             raise FileNotFoundError(f"Head board path does not exist: {head_path_raw}")
         head_snapshot = extract_board_snapshot(head_p)
 
+    check_solver_cancelled()
     diff_result = compute_semantic_diff(
         base_snapshot, head_snapshot, move_tolerance_mm=move_tolerance_mm
     )
 
+    check_solver_cancelled()
     if include_physics:
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         raw_intent_field = data.get("intent")

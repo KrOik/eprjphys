@@ -1828,7 +1828,7 @@
     // The host URL transport has no AbortSignal. Closing a fetch connection
     // also leaves the server computing until its next cancellation check.
     const cancellableSolve = method === 'POST' && isLoopbackEndpointUrl(baseUrl) &&
-      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify))(?:$|[?])/.test(path);
+      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify)|gate\/collision|vcs\/diff)(?:$|[?])/.test(path);
     const requestId = cancellableSolve
       ? 'solve-' + Date.now().toString(36) + '-' + (++solveRequestSequence).toString(36)
       : null;

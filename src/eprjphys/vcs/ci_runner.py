@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -21,6 +22,7 @@ from eprjphys.adapters import LcedaCliAdapter, inspect_lceda_cli
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.pipeline import load_board_cached as load_board
 from eprjphys.pipeline import run_board_diff, run_impedance_scan, scan_all_rails
+from eprjphys.solvers.worker_runner import check_solver_cancelled, current_cancel
 from eprjphys.vcs.ci import stages as _stages
 from eprjphys.vcs.ci.board_inputs import (  # noqa: F401 - compatible re-exports
     _bom_rows_from_board,
@@ -167,6 +169,7 @@ def run_ci_pipeline(
     layout_limit_overrides: Mapping[str, Any] | None = None,
     review: dict | None = None,
     settings_blob: str | None = None,
+    cancel_event: threading.Event | None = None,
     _inspected_board: tuple[str, BoardGeometry] | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
@@ -187,33 +190,39 @@ def run_ci_pipeline(
             (root / name for name in ("eprjphys.yaml", "eprjphys.yml") if (root / name).is_file()),
             None,
         )
-    with contextlib.ExitStack() as stack:
-        board = stack.enter_context(materialized_board_path(board_path))
-        base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
-        return _run_ci_pipeline(
-            board,
-            base_board=base,
-            manifest_path=manifest_path,
-            manifest=manifest,
-            target=target,
-            repo_root=repo_root,
-            base_ref=base_ref,
-            out_dir=out_dir,
-            write_visual_diff=write_visual_diff,
-            commit_id=commit_id,
-            now_date=now_date,
-            require_full_signoff=require_full_signoff,
-            on_progress=on_progress,
-            host_drc=host_drc,
-            host_schematic=host_schematic,
-            schematic_fetch_diag=schematic_fetch_diag,
-            intent_override=intent_override,
-            rule_overrides=rule_overrides,
-            layout_limit_overrides=layout_limit_overrides,
-            review=review,
-            settings_blob=settings_blob,
-            _inspected_board=_inspected_board,
-        )
+    cancel_token = current_cancel.set(cancel_event) if cancel_event is not None else None
+    try:
+        check_solver_cancelled()
+        with contextlib.ExitStack() as stack:
+            board = stack.enter_context(materialized_board_path(board_path))
+            base = stack.enter_context(materialized_board_path(base_board)) if base_board else None
+            return _run_ci_pipeline(
+                board,
+                base_board=base,
+                manifest_path=manifest_path,
+                manifest=manifest,
+                target=target,
+                repo_root=repo_root,
+                base_ref=base_ref,
+                out_dir=out_dir,
+                write_visual_diff=write_visual_diff,
+                commit_id=commit_id,
+                now_date=now_date,
+                require_full_signoff=require_full_signoff,
+                on_progress=on_progress,
+                host_drc=host_drc,
+                host_schematic=host_schematic,
+                schematic_fetch_diag=schematic_fetch_diag,
+                intent_override=intent_override,
+                rule_overrides=rule_overrides,
+                layout_limit_overrides=layout_limit_overrides,
+                review=review,
+                settings_blob=settings_blob,
+                _inspected_board=_inspected_board,
+            )
+    finally:
+        if cancel_token is not None:
+            current_cancel.reset(cancel_token)
 
 
 def _run_ci_pipeline(
@@ -330,11 +339,14 @@ def _run_ci_pipeline(
             elapsed_ms=elapsed_ms,
         )
         for index, name in enumerate(ctx.target_cfg.stages):
+            check_solver_cancelled()
             stage_started = time.perf_counter()
             stage = progress.begin(index, name)
             if runner := _STAGE_RUNNERS.get(name):
                 runner(ctx, stage)
+            check_solver_cancelled()
             progress.finish(stage, _q((time.perf_counter() - stage_started) * 1000.0, 2) or 0.0)
+        check_solver_cancelled()
         active, waived = review_results(progress.records, ctx.metrics, progress.findings)
 
         design_review: dict[str, Any] = {}
@@ -408,6 +420,7 @@ def _run_ci_pipeline(
         }
         result["release_review"] = _release_review(result)
 
+        check_solver_cancelled()
         if out_dir is not None:
             write_artifacts(
                 result,

@@ -490,6 +490,7 @@
       diffHeadRef: '__WORKDIR__',
       diffData: null,
       diffBusy: false,
+      diffStartedAt: null,
       diffExportBusy: false,
       diffMode: 'overlay', // 'overlay' | 'swipe' | 'blink'
       swipeFrac: 0.5,
