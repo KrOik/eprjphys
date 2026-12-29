@@ -466,6 +466,7 @@ def test_stage_privacy_and_opt_out(tmp_path, monkeypatch):
         monkeypatch.delenv(var)
 
 
+@pytest.mark.integration
 def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main

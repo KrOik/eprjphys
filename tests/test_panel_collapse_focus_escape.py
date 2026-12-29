@@ -34,6 +34,7 @@ def _run_node(script: str) -> None:
         )
 
 
+@pytest.mark.node
 def test_host_entry_releases_focus_to_canvas_on_minimize_and_close() -> None:
     script = f"""
 const assert = require('node:assert/strict');
@@ -194,6 +195,7 @@ const api = ctx.edaEsbuildExportName;
     _run_node(script)
 
 
+@pytest.mark.node
 def test_worker_reuses_hidden_frame_without_window_or_local_storage() -> None:
     _run_node(f"""
 const assert = require('node:assert/strict');
@@ -222,6 +224,7 @@ vm.runInContext(fs.readFileSync({str(DIST_INDEX_JS)!r}, 'utf8'), ctx);
 """)
 
 
+@pytest.mark.node
 def test_iframe_shell_releases_focus_on_fold_and_forwards_escape_when_collapsed() -> None:
     script = f"""
 const assert = require('node:assert/strict');
@@ -532,6 +535,7 @@ function fireDocKeydown(key) {{
     _run_node(script)
 
 
+@pytest.mark.node
 def test_collapsed_bar_geometry_width_and_button_centered_clamping() -> None:
     script = f"""
 const assert = require('node:assert/strict');
@@ -616,6 +620,7 @@ assert.equal(narrow.left, 8);
     _run_node(script)
 
 
+@pytest.mark.node
 def test_host_panel_collapse_compact_bar_centers_on_button_and_restores_on_expand() -> None:
     script = f"""
 const assert = require('node:assert/strict');
@@ -1511,6 +1516,7 @@ def _find_playwright_module(node_bin: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
 
 
+@pytest.mark.browser
 def test_collapsed_bar_hover_no_overlap_in_real_browser(tmp_path: Path) -> None:
     node_bin = shutil.which("node")
     if node_bin is None:
@@ -1571,6 +1577,7 @@ def test_collapsed_bar_hover_no_overlap_in_real_browser(tmp_path: Path) -> None:
         assert abs(exp["top"] - 80) <= 2.0, (kind, exp)
 
 
+@pytest.mark.node
 def test_collapsed_bar_matches_blob_iframe_nested_dialog_and_hides_extra_header_items() -> None:
     script = f"""
 const assert = require('node:assert/strict');

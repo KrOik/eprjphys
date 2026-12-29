@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.telemetry import TelemetryTracker, get_telemetry_tracker
@@ -54,6 +56,7 @@ def _http_json(
         return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
     raw = demo_board_bytes()
     with _running_bridge() as base_url:
@@ -116,6 +119,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         assert st_sc2 == 200 and scan_2["cache_hit"] is True
 
 
+@pytest.mark.integration
 def test_http_bridge_dc_via_study_and_return_study_preview(
     tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -287,6 +291,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         assert private not in serialized
 
 
+@pytest.mark.integration
 def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     out_file = tmp_path / "gnd_scan.json"
     rc = cli_main(
@@ -340,6 +345,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     assert abs(c15["capacitance_nf"] - 22.0) < 1e-6
 
 
+@pytest.mark.node
 def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
     html = IFRAME_HTML.read_text(encoding="utf-8")
     for marker in (
@@ -374,6 +380,7 @@ def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
         assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.integration
 def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
     from eprjphys.core.telemetry import reset_default_tracker
     from eprjphys.naming import BOARD_STUDIES
@@ -450,6 +457,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
     reset_default_tracker()
 
 
+@pytest.mark.integration
 def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
     from eprjphys.core.telemetry import reset_default_tracker
 
@@ -479,6 +487,7 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
     reset_default_tracker()
 
 
+@pytest.mark.integration
 def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

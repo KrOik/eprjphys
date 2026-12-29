@@ -28,6 +28,8 @@ from eprjphys.mcp.toolsets import (
     McpAppBuilder,
 )
 
+pytestmark = pytest.mark.integration
+
 VAULT_A = b"a" * 32
 VAULT_B = b"b" * 32
 

@@ -121,6 +121,7 @@ def _port(data):
     return data["baseline"]["results"][0]
 
 
+@pytest.mark.integration
 def test_new_pitch_reuses_coarse_port_and_fine_readings_are_independent(tmp_path, counts):
     client = McpSyncTestClient(profile="pcb-probes")
     path = _write_mini_eprj3(tmp_path / "test.eprj3")
@@ -154,6 +155,7 @@ def test_new_pitch_reuses_coarse_port_and_fine_readings_are_independent(tmp_path
     assert "J1.1" not in json.dumps(diagnostic)
 
 
+@pytest.mark.integration
 def test_center_contacts_round_trip_through_the_serialized_port_cache(tmp_path, counts):
     client = McpSyncTestClient(profile="pcb-probes")
     board = _write_mini_eprj3(tmp_path / "contacts.eprj3")
@@ -184,6 +186,7 @@ def test_center_contacts_round_trip_through_the_serialized_port_cache(tmp_path, 
     assert project_cache.cache_info()["dc_port_hits"] == 2
 
 
+@pytest.mark.integration
 def test_currents_temp_origin_grid_limit_and_different_file_never_alias(tmp_path, counts):
     client = McpSyncTestClient(profile="pcb-probes")
     source = _write_mini_eprj3(tmp_path / "a.eprj3")
@@ -272,6 +275,7 @@ def test_port_lru_is_bounded_and_only_caches_solved_values(monkeypatch):
     assert project_cache.cache_info()["dc_port_hits"] == 0
 
 
+@pytest.mark.integration
 def test_concurrent_reader_reorders_two_excitations_without_solving_again(tmp_path, counts):
     client = McpSyncTestClient(profile="pcb-probes")
     path = _write_mini_eprj3(tmp_path / "c.eprj3")

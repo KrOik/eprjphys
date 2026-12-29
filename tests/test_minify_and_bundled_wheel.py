@@ -34,6 +34,7 @@ def test_minify_preserves_physics_page_descendant_selectors() -> None:
     assert mb.minify_css(".tab:is(.active) { color: red; }") == ".tab:is(.active){color:red}"
 
 
+@pytest.mark.node
 def test_minify_js_preserves_strings_templates_and_regexes_while_stripping_comments() -> None:
     mb = _load_module("_test_minify_bundle", EXT_DIR / "minify_bundle.py")
     sample = r"""
@@ -91,6 +92,7 @@ def calc(x: int) -> int:
     assert '"# not a comment"' in slim
 
 
+@pytest.mark.node
 def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
     tmp_path: Path,
     engine_wheel: Path,

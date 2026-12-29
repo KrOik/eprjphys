@@ -104,6 +104,7 @@ def test_vault_rotation_does_not_multiply_capacity():
         assert exc.value.code == "HANDLE_EXPIRED"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_bridge_resources_follow_request_vault_across_connections(tmp_path):
     bridge = BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True)

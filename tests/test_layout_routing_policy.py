@@ -168,6 +168,7 @@ def test_planner_payloads_require_complete_unbranched_physical_paths():
     assert "length_match" not in handoff()
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_dynamic_mcp_uses_the_planner_advertised_by_the_binding(tmp_path):
     from test_meander_planner import _make_synthetic_kicad_4layer_diff_project

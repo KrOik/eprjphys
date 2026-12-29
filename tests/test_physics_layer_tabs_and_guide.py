@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.node
+
 JS = Path(__file__).resolve().parents[1] / "jlc-extension" / "iframe" / "src" / "js"
 
 # Use only Node built-ins. The real three partials share one lexical scope in the iframe.

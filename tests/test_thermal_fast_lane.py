@@ -64,6 +64,7 @@ def bridge(tmp_path, monkeypatch):
         yield server.scheduler, post
 
 
+@pytest.mark.integration
 def test_eleven_http_jobs(bridge, monkeypatch):
     """Saturate solve admission before submitting the real, uncached thermal POST."""
     scheduler, post = bridge
@@ -118,6 +119,7 @@ def test_eleven_http_jobs(bridge, monkeypatch):
     assert pending >= 8
 
 
+@pytest.mark.integration
 def test_http_replaces_only_queued_same_view(bridge, monkeypatch):
     scheduler, post = bridge
     release = Event()
@@ -256,6 +258,7 @@ def test_write_barrier_and_background_progress_during_fast_burst():
     assert not scheduler.snapshot()["items"]
 
 
+@pytest.mark.integration
 def test_numeric_limits_and_context_restoration(monkeypatch):
     scheduler = Scheduler(capacity=2)
     runner = TerminableSolverRunner()
@@ -297,6 +300,7 @@ def test_numeric_limits_and_context_restoration(monkeypatch):
         assert heavy.result()
 
 
+@pytest.mark.integration
 def test_maximum_performance_load_reserves_a_physical_permit(bridge):
     scheduler, _ = bridge
     scheduler.capacity = MAX_SOLVE_SLOTS

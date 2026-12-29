@@ -11,7 +11,11 @@ import urllib.request
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION, BridgeServer
+
+pytestmark = pytest.mark.integration
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

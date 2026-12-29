@@ -101,6 +101,7 @@ def test_absolute_pose_rejects_conflicting_units_mixed_offsets_and_incomplete_re
         motions(index, [pose, dict(refdes="A1", dx_mm=1)])
 
 
+@pytest.mark.integration
 def test_absolute_pose_cli_mcp_and_projected_mil_evidence_preserve_order(tmp_path, capsys):
     client = McpSyncTestClient(
         runtime=McpRuntimeContext(profile="pcb-probes", max_inline_chars=512)
@@ -214,6 +215,7 @@ def test_readback_identifies_side_footprint_and_network_changes_and_incomplete_c
     assert right["pad_exceptions"][0]["after"] == "ambiguous"
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("detail", ["compact", "changes", "full"])
 def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_path, capsys, detail):
     client = McpSyncTestClient(profile="pcb-probes")
@@ -309,6 +311,7 @@ def test_checked_moves_use_saved_routes_and_do_not_pollute_snapshot_cache(tmp_pa
     assert path.read_bytes() == snapshot
 
 
+@pytest.mark.integration
 def test_edited_trace_only_is_not_evidence_of_requested_motion(tmp_path):
     client = McpSyncTestClient(profile="pcb-probes")
     project = _multiboard(tmp_path, "directory")

@@ -166,6 +166,7 @@ def test_decoupling_uses_placed_centers_and_keeps_schematic_candidates_separate(
     assert node.same_page_decoupling_refs == ("C1",)
 
 
+@pytest.mark.integration
 def test_cli_and_mcp_decoupling_radius_share_the_same_project_scope(capsys):
     board = PUBLIC / "mini_4layer.eprj3"
     args = ["board", "topology", str(board), "--decap-proximity-mm", "5.08", "--full"]
@@ -354,6 +355,7 @@ def test_renumbered_controller_requires_unique_pin_correspondence():
     assert {n.refdes for n in extract_board_topology(pins, board).nodes} == {"U1", "U2", "U3"}
 
 
+@pytest.mark.private_corpus
 def test_explicit_board_never_inherits_another_revisions_pin_names():
     path = export("S02")
     linked, standalone = pcb_documents(path)
@@ -382,6 +384,7 @@ def test_shared_led_pull_down_still_has_a_signal_driver():
     assert edge.shunt_components[0].refdes == "R1"
 
 
+@pytest.mark.private_corpus
 @pytest.mark.parametrize("case", [f"{tier}{i:02}" for tier in "SBCA" for i in range(1, 6)])
 def test_topology_corpus(case):
     t = load_project_topology(export(case))
@@ -433,6 +436,7 @@ def test_topology_corpus(case):
         assert t.net_directory["PG_1V8"]["net_class"] == "signal"
 
 
+@pytest.mark.private_corpus
 def test_gd32_tree_clocks_and_header_queries():
     t = load_project_topology(export("S02"))
     check_graph(t)
@@ -482,6 +486,7 @@ def test_gd32_tree_clocks_and_header_queries():
     )
 
 
+@pytest.mark.private_corpus
 def test_usb_isolator_channels():
     t = load_project_topology(export("S05"))
     check_graph(t)
@@ -502,6 +507,7 @@ def test_usb_isolator_channels():
     assert not query_topology_paths(t, "AGND", "U8", include_power_in_query=True)
 
 
+@pytest.mark.private_corpus
 def test_stm32_header_branches():
     t = load_project_topology(export("B01"))
     check_graph(t)
@@ -512,6 +518,7 @@ def test_stm32_header_branches():
     assert query_topology_paths(t, "U1", "H3")[0].series_refs == ("R16",)
 
 
+@pytest.mark.private_corpus
 def test_fpga_bucks_oscillator_hdmi_and_esd():
     t = load_project_topology(export("C05"))
     check_graph(t)
@@ -535,6 +542,7 @@ def test_fpga_bucks_oscillator_hdmi_and_esd():
     assert len(hdmi.series_components) == 6
 
 
+@pytest.mark.private_corpus
 def test_rk3588_bounded_extraction():
     start = time.perf_counter()
     pins, board = topology_sources(export("A01"))
@@ -562,7 +570,8 @@ def test_rk3588_bounded_extraction():
     assert local[0] < local[1] < local[2]
 
 
-@pytest.mark.parametrize("real", [False, True])
+@pytest.mark.integration
+@pytest.mark.parametrize("real", [False, pytest.param(True, marks=pytest.mark.private_corpus)])
 def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
     board = export("S02") if real else PUBLIC / "mini_4layer.eprj3"
     opts = dict(from_ref="USB1", to_ref="H2", net_filter="USB_D+") if real else dict(domain="power")
@@ -628,6 +637,7 @@ def test_cli_mcp_and_watermarks(real, tmp_path, capsys, monkeypatch):
     assert log == json.dumps(spool.read_recent_events())
 
 
+@pytest.mark.integration
 def test_bridge_decoupling_radius_scopes_cached_graph_queries_and_exports(tmp_path):
     board = PUBLIC / "mini_4layer.eprj3/PCB/board.epcb2"
     with _running_bridge(tmp_path) as base:
@@ -669,7 +679,8 @@ def test_bridge_decoupling_radius_scopes_cached_graph_queries_and_exports(tmp_pa
         assert post()[1]["decap_proximity_mm"] == 10
 
 
-@pytest.mark.parametrize("real", [False, True])
+@pytest.mark.integration
+@pytest.mark.parametrize("real", [False, pytest.param(True, marks=pytest.mark.private_corpus)])
 def test_bridge_sources_queries_cache_and_privacy(real, tmp_path):
     board = export("S02") if real else PUBLIC / "mini_2layer.epro2"
     raw = board.read_bytes()
@@ -711,7 +722,16 @@ def test_bridge_sources_queries_cache_and_privacy(real, tmp_path):
     assert all(v not in json.dumps(calls) for v in ("USB1", "H2", board.name, token, "USB_D+"))
 
 
-@pytest.mark.parametrize("board", ["mini_4layer.eprj3", "S02", "C05", "A01"])
+@pytest.mark.node
+@pytest.mark.parametrize(
+    "board",
+    [
+        "mini_4layer.eprj3",
+        pytest.param("S02", marks=pytest.mark.private_corpus),
+        pytest.param("C05", marks=pytest.mark.private_corpus),
+        pytest.param("A01", marks=pytest.mark.private_corpus),
+    ],
+)
 def test_topology_canvas_layout(board):
     node = shutil.which("node")
     if not node:
@@ -765,6 +785,7 @@ for (const vertical of [false,true]) {
     )
 
 
+@pytest.mark.node
 def test_topology_styles_are_isolated_from_solver_rules_and_presets():
     node = shutil.which("node")
     if not node:
@@ -851,6 +872,8 @@ assert.deepEqual(s.selected(bad).lines.clock,s.standard.lines.clock);
     )
 
 
+@pytest.mark.node
+@pytest.mark.private_corpus
 @pytest.mark.parametrize("board,center", [("S02", "U1"), ("C05", "U7"), ("A01", "U139")])
 def test_system_diagram_and_harnesses(board, center):
     node = shutil.which("node")
@@ -917,6 +940,7 @@ for (const group of [true,false]) {
     )
 
 
+@pytest.mark.node
 def test_canvas_selected_label_follows_pin_pairs_not_layout_side():
     if not (node := shutil.which("node")):
         pytest.skip("Node is required for card labels")
@@ -964,6 +988,7 @@ for (const net of ['CTRL','$2N2252']) {
     )
 
 
+@pytest.mark.node
 def test_iframe_graph_assembly():
     html = (ROOT / "jlc-extension/iframe/index.html").read_text(encoding="utf-8")
     assert all(

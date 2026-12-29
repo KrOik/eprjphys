@@ -59,6 +59,7 @@ def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
     assert review.update_document(generated)
 
 
+@pytest.mark.integration
 def test_schema_projection_keeps_validation_and_every_public_description():
     app = create_mcp_server(enable_unsafe=True)
     for tool in app.catalog.all_tools:
@@ -73,6 +74,7 @@ def test_schema_projection_keeps_validation_and_every_public_description():
             assert "ArtifactSpillEnvelope" not in json.dumps(tool.output_schema)
 
 
+@pytest.mark.integration
 def test_board_source_choices_match_handler_modes():
     catalog = create_mcp_server(enable_unsafe=True).catalog
 
@@ -105,6 +107,7 @@ def test_board_source_choices_match_handler_modes():
     assert not validator("signal_impedance").is_valid({"solve_width": False})
 
 
+@pytest.mark.integration
 def test_inspect_directory_layout_and_local_groups():
     tool = create_mcp_server().catalog.get("eprjphys_board_inspect")
     schema = tool.input_schema
@@ -156,6 +159,7 @@ def test_inspect_directory_layout_and_local_groups():
         tool.request_model.model_validate({**source, **args})
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_board_input_errors_precede_io_and_offer_recovery():
     async with open_mcp_session() as (session, _):
@@ -173,6 +177,7 @@ async def test_board_input_errors_precede_io_and_offer_recovery():
         assert result.is_error and "omitting view" in result.structured_content["message"]
 
 
+@pytest.mark.integration
 def test_spills_and_strict_schemas_keep_refs_and_original_constraints():
     class Detail(BaseModel):
         count: int = Field(gt=0)
@@ -224,6 +229,7 @@ def test_nullable_union_keeps_literals_bounds_and_data_named_title():
         Input(value=float("inf"))
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_initial_and_static_wire_budgets_and_documented_resource():
     budgets = _checker().BUDGET_BYTES
@@ -261,6 +267,7 @@ async def test_initial_and_static_wire_budgets_and_documented_resource():
                 assert by_name[name].input_schema == app.catalog.get(name).catalog_schema
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_profile_metadata_matches_actual_restrictions():
     async with open_mcp_session(profile="pcb-probes") as (session, _):
@@ -286,6 +293,7 @@ def test_router_rejects_cross_domain_names_and_misleading_aliases():
         router.add_tool("test_action", lambda: {})
 
 
+@pytest.mark.integration
 def test_field_provenance_schema_typed_and_forward_compatible():
     from eprjphys.mcp.schemas.gate_inputs import FullIntent
 

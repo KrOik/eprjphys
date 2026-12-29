@@ -304,6 +304,7 @@ def test_plan_load_and_recover_reject_oversized_journal(tmp_path, registry):
     assert calls == []
 
 
+@pytest.mark.integration
 def test_plan_resume_mcp_bridge_blocks_traversal_and_outside_root_writes(tmp_path, monkeypatch):
     allowed_root = tmp_path / "allowed_root"
     outside_root = tmp_path / "outside"

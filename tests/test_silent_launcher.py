@@ -28,6 +28,7 @@ def test_idle_exit_preserves_manual_ownership_and_waits_for_work(monkeypatch):
     assert life.retire(False)
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(os.name != "nt", reason="Windows process creation")
 def test_hidden_daemon_has_no_console_window(tmp_path):
     log = tmp_path / "daemon.log"
@@ -57,6 +58,7 @@ def test_installed_gui_entry_preserves_pipes():
     assert b"--port" in proc.stdout
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(os.name != "nt", reason="Windows process creation")
 def test_large_board_worker_uses_hidden_pipes(monkeypatch):
     from eprjphys.server.http_bridge import _LargeBoardWorker

@@ -105,6 +105,7 @@ def test_cli_parser_supports_serve_subcommand() -> None:
     assert http_args.port == 49622
 
 
+@pytest.mark.integration
 def test_board_cache_lru_eviction() -> None:
     cache = BoardCache(max_entries=2)
     for idx in range(3):
@@ -280,6 +281,7 @@ def _make_connected_epcb2_bytes() -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+@pytest.mark.integration
 def test_bridge_health_options_inspect_analyze_and_errors() -> None:
     assert MINI_EPRO2.is_file(), f"Missing public fixture: {MINI_EPRO2}"
     raw_epro2 = MINI_EPRO2.read_bytes()
@@ -502,6 +504,7 @@ def test_bridge_health_options_inspect_analyze_and_errors() -> None:
         assert err_json["error_type"] == "BoardTokenNotFoundError"
 
 
+@pytest.mark.integration
 def test_bridge_enforces_max_body_limit() -> None:
     with _running_bridge(max_body_bytes=64) as base_url:
         st, hdrs, body = _http_request(
@@ -516,6 +519,7 @@ def test_bridge_enforces_max_body_limit() -> None:
         assert payload["ok"] is False
 
 
+@pytest.mark.integration
 def test_bridge_supports_chunked_transfer_encoding() -> None:
     """Verify Transfer-Encoding: chunked POST bodies (as sent by JLC EDA sys_ClientUrl)."""
     import http.client
@@ -624,6 +628,7 @@ def _wrap_epcb2_as_epro2(
     return buf.getvalue()
 
 
+@pytest.mark.integration
 def test_geometry_hash_and_cache_survive_repacked_zip_and_disk_restart(tmp_path: Path) -> None:
     """Re-exporting an unchanged .epro2 with new ZIP timestamps must still hit solver cache."""
     # 1. Verify public fixture MINI_EPRO2 keeps identical geometry_hash when re-packed
@@ -805,6 +810,7 @@ def test_geometry_hash_and_cache_survive_repacked_zip_and_disk_restart(tmp_path:
         assert json.loads(b_after.decode("utf-8"))["cache"]["hit"] is False
 
 
+@pytest.mark.integration
 def test_bridge_friendly_errors_and_strict_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -926,6 +932,7 @@ def test_bridge_friendly_errors_and_strict_validation(
         assert em["error_code"] == "INVALID_FILE"
 
 
+@pytest.mark.integration
 def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
     conn_bytes = _make_connected_epcb2_bytes()
     with _running_bridge() as base_url:
@@ -1062,6 +1069,7 @@ def test_bridge_enriched_findings_heatmap_extent_and_defaults() -> None:
         assert native_patches[0]["kind_label"] and native_patches[0]["title"]
 
 
+@pytest.mark.integration
 def test_vectorized_downsample_preserves_exact_extent_and_nans() -> None:
     # Divisible case: 256 x 256 -> 128 x 128
     g_div = np.full((256, 256), np.nan, dtype=np.float64)
@@ -1086,6 +1094,7 @@ def test_vectorized_downsample_preserves_exact_extent_and_nans() -> None:
     assert np.isnan(out_o[64, 64])
 
 
+@pytest.mark.integration
 def test_summary_helpers_layer_names_grading_and_errors() -> None:
     assert layer_display_name("TopLayer") == "顶层"
     assert layer_display_name("BottomLayer") == "底层"

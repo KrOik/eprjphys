@@ -107,6 +107,7 @@ class _AsyncLinePipe:
             raise StopAsyncIteration from exc
 
 
+@pytest.mark.integration
 def test_subprocess_stdio_tunnel_exits_promptly_when_daemon_stops_with_stdin_open(
     tmp_path: Path,
 ) -> None:
@@ -355,6 +356,7 @@ def test_subprocess_standalone_rejects_empty_client_info_and_recovers() -> None:
         _terminate_proc(proc)
 
 
+@pytest.mark.integration
 def test_board_schema_strict_int_rejects_booleans() -> None:
     """Regression: `BoardNeighborhoodRequest.limit` and sibling board int fields reject bools."""
     # Direct Pydantic schema validation checks.

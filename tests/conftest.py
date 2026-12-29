@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import runpy
+import sys
 import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,6 +27,85 @@ from eprjphys.naming import MCP_COMMANDS
 from eprjphys.services.unsafe_service import ApiInvokePolicy
 
 STANDARD_TOOL_NAMES = frozenset(n for n in MCP_COMMANDS if not n.startswith("eprjphys_unsafe_"))
+_TIER_MARKERS = frozenset({"unit", "integration", "node", "browser", "private_corpus"})
+_TIER_GUARD_MODULE: Any | None = None
+
+
+def _load_tier_guard() -> Any:
+    global _TIER_GUARD_MODULE
+    if _TIER_GUARD_MODULE is None:
+        script_path = Path(__file__).resolve().parents[1] / "scripts" / "check_test_tiers.py"
+        spec = importlib.util.spec_from_file_location("check_test_tiers", script_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _TIER_GUARD_MODULE = module
+    return _TIER_GUARD_MODULE
+
+
+def _item_qualname(item: pytest.Item) -> str:
+    nodeid_parts = item.nodeid.split("::")[1:]
+    if not nodeid_parts:
+        return item.name.split("[", 1)[0]
+    cleaned = [part.split("[", 1)[0] for part in nodeid_parts]
+    return ".".join(cleaned)
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register opt-in CLI flags for heavy browser and private-corpus test tiers."""
+    parser.addoption(
+        "--run-browser",
+        action="store_true",
+        default=False,
+        help="Run opt-in Playwright/Chromium browser tests (@pytest.mark.browser).",
+    )
+    parser.addoption(
+        "--run-private-corpus",
+        action="store_true",
+        default=False,
+        help="Run opt-in private board corpus tests (@pytest.mark.private_corpus).",
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Auto-tag verified pure tests as ``unit`` and deselect opt-in tiers by default."""
+    tier_guard = _load_tier_guard()
+    analysis_cache: dict[Path, Any] = {}
+    run_browser = bool(config.getoption("--run-browser", default=False))
+    run_private_corpus = bool(config.getoption("--run-private-corpus", default=False))
+
+    selected: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+
+    for item in items:
+        has_tier_marker = any(item.get_closest_marker(m) is not None for m in _TIER_MARKERS)
+        if not has_tier_marker:
+            item_path = getattr(item, "path", None)
+            if isinstance(item_path, Path) and item_path.is_file():
+                analysis = analysis_cache.get(item_path)
+                if analysis is None:
+                    analysis = tier_guard.analyze_test_file(item_path)
+                    analysis_cache[item_path] = analysis
+                required = analysis.required_tiers_for(_item_qualname(item))
+                if not required:
+                    item.add_marker(pytest.mark.unit)
+            else:
+                item.add_marker(pytest.mark.unit)
+
+        skip_browser = item.get_closest_marker("browser") is not None and not run_browser
+        skip_private = (
+            item.get_closest_marker("private_corpus") is not None and not run_private_corpus
+        )
+        if skip_browser or skip_private:
+            deselected.append(item)
+        else:
+            selected.append(item)
+
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:

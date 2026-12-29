@@ -33,6 +33,7 @@ def _run_node(script: str) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+@pytest.mark.node
 def test_qor_requires_known_matching_conditions_for_physics_comparison() -> None:
     source = json.dumps(str(SRC_JS))
     built_in_catalog = json.dumps(catalog_as_dict(), ensure_ascii=False)
@@ -88,6 +89,7 @@ console.log(JSON.stringify({{
         assert counts and '不可比' not in counts.group(1)
 
 
+@pytest.mark.node
 def test_signoff_s0_banner_and_finding_metadata() -> None:
     """S0 failure must not show green integrity-passed chip or placeholder finding text."""
     ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))
@@ -253,6 +255,7 @@ console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHT
     assert "报告摘要哈希校验有效" in pass_html
 
 
+@pytest.mark.node
 def test_versions_workdir_matches_active_branch_and_inspector_state() -> None:
     """Working-tree node must show active VCS branch and match Inspector clean/dirty state."""
     ws_versions_path = json.dumps(str(SRC_JS / "ws_versions.js"))
@@ -360,6 +363,7 @@ console.log(JSON.stringify({{ clean: renderBoth(false), dirty: renderBoth(true) 
     assert "有未提交改动" in dirty_ins
 
 
+@pytest.mark.node
 def test_versions_git_commit_ux_plain_terms_and_tag_space_validation(tmp_path: Path) -> None:
     """Versions workspace renders Git Commit box, plain Git terms, and friendly tag validation."""
     from eprjphys.vcs.store import HardwareRepo, VcsError
@@ -644,6 +648,7 @@ def test_review_toolbar_css_allows_clean_wrapping() -> None:
     assert "overflow-x: auto" not in body
 
 
+@pytest.mark.node
 def test_analytics_localization_head_label_and_dropdown_disambiguation() -> None:
     """Analytics localizes audit/padcheck errors, avoids HEAD overlap, disambiguates dropdowns."""
     ws_analytics_path = json.dumps(str(SRC_JS / "ws_analytics.js"))
@@ -797,6 +802,7 @@ console.log(JSON.stringify({{ mergedHtml, connectedHtml, unmergedHtml }}));
     assert "#2" in unmerged_opts[1] and "12-16 10:25" in unmerged_opts[1]
 
 
+@pytest.mark.node
 def test_qor_trend_chart_five_fixes() -> None:
     """Check five QoR trend chart fixes across the store, components, analytics and CSS."""
     store_path = json.dumps(str(SRC_JS / "store.js"))
@@ -1033,6 +1039,7 @@ console.log(JSON.stringify({{ allHtml, insHtml }}));
     assert "auto-fill" in css_standard
 
 
+@pytest.mark.node
 def test_signoff_severity_copy_and_keepout_locate_flow() -> None:
     """Severity copy shows concise 严重/警告/通过 and keepout findings show object+region+locate."""
     ws_signoff_path = json.dumps(str(SRC_JS / "ws_signoff.js"))
@@ -1239,6 +1246,7 @@ console.log(JSON.stringify({{
 
 
 
+@pytest.mark.browser
 def test_revision_actions_and_confirmation_in_browser():
     from test_inspectable_items_ui import _run_playwright
 
@@ -1326,6 +1334,7 @@ const html = require('fs').readFileSync('jlc-extension/iframe/index.html', 'utf8
 """)
 
 
+@pytest.mark.node
 def test_vcs_tag_gate_required_checks_and_ref_validation() -> None:
     """Release tag must send required_checks (not ignored gate_target), default ref to HEAD,
     and pre-flight validate option-injection / reserved / .lock ref names."""
@@ -1437,6 +1446,7 @@ vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
     assert "gate_target" not in tag_body
 
 
+@pytest.mark.node
 def test_vcs_async_race_double_submit_and_filename_sanitization() -> None:
     """Verify double-submit commit guard, out-of-order refresh/diff seq guards,
     editorPending branch-switch guard, and visual-diff filename sanitization."""
@@ -1673,6 +1683,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
     assert res["exportedFname"].endswith(".html")
 
 
+@pytest.mark.node
 def test_editor_pending_dirty_consistency_and_force_resume_escape_hatch() -> None:
     """Verify editorPending never shows '与当前提交一致', top bar ignores outer gitRevision.dirty
     when Hardware VCS is active, and force_editor_sync breaks drifted-canvas deadlock."""
@@ -1837,6 +1848,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
     assert res["finalLiveSrc"] == "RESTORED_TARGET"
 
 
+@pytest.mark.node
 def test_collapsed_panel_inert_focus_and_host_escape_forwarding() -> None:
     """Minimized plugin window must mark iframe inert, release focusin back to PCB canvas,
     and forward Escape trapped inside the collapsed dialog to the PCB canvas."""
@@ -2044,6 +2056,7 @@ console.log(JSON.stringify({{
     assert res["keyListenersAfterExpand"] == 0
 
 
+@pytest.mark.node
 def test_workbench_bridge_canonical_jsonl_readback_and_reserialization() -> None:
     """EasyEDA Pro re-serializing HEAD/CANVAS/updateTime/floats after setDocumentSource must not
     abort restore with '恢复后源码回读不一致。', while a true no-op setDocumentSource still fails."""
@@ -2146,6 +2159,7 @@ const wb = vm.runInContext('WorkbenchBridge', sandbox);
     assert "恢复后源码回读不一致" in res["r3Err"]
 
 
+@pytest.mark.node
 def test_minimize_keeps_native_eda_window_and_workspace() -> None:
     """Native minimize must preserve the live iframe even when closeIFrame is available."""
     dist_index_path = json.dumps(str(REPO_ROOT / "jlc-extension" / "dist" / "index.js"))
@@ -2290,6 +2304,7 @@ const api = ctx.edaEsbuildExportName;
     assert res["openCount"] == 1
 
 
+@pytest.mark.node
 def test_vcs_refresh_all_parallelizes_log_and_ledger() -> None:
     """vcsRefreshAll dispatches /vcs/log and /vcs/ledger concurrently, isolates failures,
     skips follow-ups on uninitialized repos, and guards stale refreshes after allSettled."""

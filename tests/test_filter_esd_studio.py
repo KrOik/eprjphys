@@ -230,6 +230,7 @@ def _run_node(tmp_path: Path, filename: str, script: str, *args: Path) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+@pytest.mark.node
 def test_filter_esd_calc_engine(tmp_path: Path) -> None:
     result = _run_node(tmp_path, "filter_calc_harness.cjs", _FILTER_CALC_HARNESS, FILTER_CALC_JS)
     assert result["ok"] is True
@@ -547,6 +548,7 @@ process.stdout.write(JSON.stringify({ ok: true, addedId: added.id }) + '\n');
 """
 
 
+@pytest.mark.node
 def test_filter_custom_preset_flows_and_persistence(tmp_path: Path) -> None:
     result = _run_node(
         tmp_path,

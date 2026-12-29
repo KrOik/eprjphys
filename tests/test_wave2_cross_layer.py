@@ -202,6 +202,7 @@ def test_copper_fill_equivalent_and_invalidated_by_lattice_or_board(board):
     np.testing.assert_array_equal(trial(), reference())
 
 
+@pytest.mark.integration
 def test_integrity_http_preview_and_cancellation(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "ws"))

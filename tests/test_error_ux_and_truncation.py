@@ -51,6 +51,7 @@ def test_translate_bridge_error_no_open_project_and_truncation() -> None:
     assert len(env_huge["technical_detail"]) <= MAX_ERROR_TEXT_CHARS + 40
 
 
+@pytest.mark.node
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required for JS UX tests")
 def test_frontend_normalize_error_truncation_and_no_project_guidance() -> None:
     node_script = r"""

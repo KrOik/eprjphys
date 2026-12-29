@@ -1317,6 +1317,7 @@ def test_hardware_rss_buckets_and_priority_spool_protection(tmp_path: Path) -> N
     _ = telemetry_mod
 
 
+@pytest.mark.integration
 def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_null(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1465,6 +1466,7 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         thread.join(timeout=3)
 
 
+@pytest.mark.node
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
 def test_edge_worker_requires_and_binds_hmac_timestamp() -> None:
     worker_path = (

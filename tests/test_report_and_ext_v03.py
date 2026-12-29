@@ -138,6 +138,7 @@ def test_report_si_section_and_parse_warnings_render() -> None:
     assert "https://" not in doc.lower()
 
 
+@pytest.mark.node
 def test_report_si_rendering_is_deterministic_and_js_valid() -> None:
     doc_a = render_interactive_html_report(_si_report_data())
     doc_b = render_interactive_html_report(_si_report_data(reverse=True))
@@ -268,6 +269,7 @@ def test_iframe_v03_static_contract() -> None:
     assert "window.parent.eda" not in html_text
 
 
+@pytest.mark.node
 def test_iframe_inline_script_node_check(tmp_path: Path) -> None:
     if not shutil.which("node"):
         pytest.skip("node binary not installed")
@@ -380,6 +382,7 @@ def test_report_three_tier_hierarchy_and_large_grid_performance(tmp_path: Path) 
     assert agg["物理"]["error"] == 1 and agg["信号"]["warn"] == 1
 
 
+@pytest.mark.node
 def test_report_script_escaping_canvas_edges_and_diff_float_units() -> None:
     import numpy as np
 

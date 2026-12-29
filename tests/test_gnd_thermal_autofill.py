@@ -705,6 +705,7 @@ def test_si_crosstalk_infers_v_aggressor_from_driver_io_rail(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.private_corpus
 def test_real_boards_smoke_from_sample_40() -> None:
     if not SAMPLE_40_PATH.exists():
         pytest.skip("Local calibration sample_40.json not available")
@@ -896,6 +897,7 @@ def test_empty_pcb_values_resolved_via_schematic_pinout_in_gnd_and_thermal() -> 
     assert t_by_ref["U1"]["estimated_dissipation_w"] > 0.0
 
 
+@pytest.mark.private_corpus
 def test_thermal_catalog_lazy_epro2_source_path_extraction() -> None:
     """Passing source_path=.epro2 to thermal_catalog lazily extracts schematic MPNs."""
     epro2 = (

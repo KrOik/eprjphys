@@ -178,6 +178,7 @@ def test_evaluation_checks_non_board_data_even_when_circuit_is_identical(tmp_pat
     assert results["components"] and results["pad_nets"] and not results["other_project_data"]
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_layout_copy_is_a_pinned_new_file_on_the_write_lane(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
@@ -229,6 +230,7 @@ async def test_layout_copy_is_a_pinned_new_file_on_the_write_lane(tmp_path, monk
         assert src.read_bytes() == frozen
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_validate_reports_real_vias_and_new_format_faults_in_cli_and_mcp(tmp_path, capsys):
     demo = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"
@@ -263,6 +265,7 @@ def test_route_review_rejects_stale_and_changed_boundaries(tmp_path):
         route_style(read_project(trial), before_board_path=source)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_read_only_tools_match_cli_and_reject_stale_handles(tmp_path, capsys):
     board = _board(tmp_path / "local.kicad_pcb", routed=False)
@@ -312,6 +315,7 @@ async def test_read_only_tools_match_cli_and_reject_stale_handles(tmp_path, caps
         assert stale.is_error and stale.structured_content["error_code"] == "HANDLE_CONFLICT"
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_recovery_does_not_sign_off_or_mutate_evidence(tmp_path, capsys):
     board = _board(tmp_path / "trial.kicad_pcb")

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from eprjphys.core.ir import (
     BoardDesignRules,
     BoardGeometry,
@@ -1166,6 +1168,7 @@ def test_reject_even_a_tiny_connector_backtrack():
     assert any(f["rule_id"] == "PAIR_BACKTRACK" and f["at_mm"] == [x2, y2] for f in findings)
 
 
+@pytest.mark.integration
 def test_one_route_preview_selects_one_writer(tmp_path, monkeypatch):
     from conftest import McpSyncTestClient
     from eprjphys.services import route_dispatch

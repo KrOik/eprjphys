@@ -173,6 +173,7 @@ def test_solid_copper_thin_tongue_and_evidenced_paths(sample):
     assert verified["links"][0]["status"] == "internal_net_conflict"
 
 
+@pytest.mark.integration
 def test_savepoint_with_real_board(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "home"))
     src = Path(__file__).parent / "fixtures/public/mini_2layer.epro2"

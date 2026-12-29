@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.browser
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
 

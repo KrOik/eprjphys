@@ -149,6 +149,7 @@ const eda={
 """
 
 
+@pytest.mark.node
 @pytest.mark.parametrize("kind", ["track", "neck"])
 def test_js_readback_and_exact_reverse_operations(kind):
     node = shutil.which("node")
@@ -335,6 +336,7 @@ def test_no_active_geometry_reader_no_line_write():
     assert not client.calls
 
 
+@pytest.mark.node
 def test_mode_a_pure_fill_bridge_native_script_and_undo():
     """CLI/MCP LINE_SCRIPT applies and cleanly undoes Mode A pure-fill teardrop bridges."""
     node = shutil.which("node")
@@ -365,6 +367,7 @@ def test_mode_a_pure_fill_bridge_native_script_and_undo():
     assert inverse["undo"] and len(inverse["fills"]) == 1
 
 
+@pytest.mark.node
 def test_mode_a_undo_deletes_fill_when_fill_get_api_absent():
     """Without pcb_PrimitiveFill.get, Mode A undo must still call delete (never exit early)."""
     node = shutil.which("node")

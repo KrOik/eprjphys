@@ -328,6 +328,7 @@ def test_pipeline_2r_junction_solver_and_heatsink_trend(tmp_path: Path) -> None:
     assert r_hs.heat_to_board_ratio < r0.heat_to_board_ratio
 
 
+@pytest.mark.integration
 def test_demo_board_2r_pipeline_html_cli_and_mcp(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

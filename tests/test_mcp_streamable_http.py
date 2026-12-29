@@ -218,6 +218,7 @@ def test_runtime_context_handle_store_helpers(tmp_path: pathlib.Path) -> None:
         ctx_a.resolve_patch_refs(prefs, expected_board_ref="c_0000000000")
 
 
+@pytest.mark.integration
 def test_mcp_origin_allowlist_rules() -> None:
     assert is_mcp_origin_allowed(None) is True
     assert is_mcp_origin_allowed("") is True
@@ -232,6 +233,7 @@ def test_mcp_origin_allowlist_rules() -> None:
     assert is_mcp_origin_allowed("file:///C:/index.html") is False
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_streamable_http_post_get_sse_notifications_and_delete(
     tmp_path: pathlib.Path,
@@ -301,6 +303,7 @@ async def test_streamable_http_post_get_sse_notifications_and_delete(
             assert json.loads(probe_status.contents[0].text)["profile"] == PCB_PROBES_PROFILE  # type: ignore[union-attr]
 
 
+@pytest.mark.integration
 def test_streamable_http_origin_rejection_status_fields_and_draining_503(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -412,6 +415,7 @@ class _AsyncLinePipe:
             raise StopAsyncIteration from exc
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
     tmp_path: pathlib.Path,
@@ -500,6 +504,7 @@ async def test_stdio_tunnel_end_to_end_over_pipes_with_lifecycle_lease(
         assert bridge.life.snapshot()["clients"].get("mcp", 0) == 0
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize("modern", [False, True])
 async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_abi(
@@ -624,6 +629,7 @@ async def test_default_daemon_serves_dynamic_toolsets_over_cli_stdio_and_aligns_
         thread.join(timeout=5.0)
 
 
+@pytest.mark.integration
 def test_modern_first_post_can_call_a_tool_without_discovery(tmp_path: pathlib.Path) -> None:
     with running_bridge_with_mcp(tmp_path, dynamic_toolsets=True) as bridge:
         url = f"http://127.0.0.1:{bridge.port}/mcp"
@@ -661,6 +667,7 @@ def test_modern_first_post_can_call_a_tool_without_discovery(tmp_path: pathlib.P
         assert code == 400 and json.loads(data)["error"]["code"] == HEADER_MISMATCH
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_registry_http_without_session_headers_supports_compact_and_static_catalogs(
     tmp_path: pathlib.Path,
@@ -748,6 +755,7 @@ async def test_registry_http_without_session_headers_supports_compact_and_static
             thread.join(timeout=5)
 
 
+@pytest.mark.integration
 @pytest.mark.anyio
 async def test_old_private_header_cannot_change_catalog(tmp_path: pathlib.Path) -> None:
     with running_bridge_with_mcp(tmp_path, dynamic_toolsets=True) as bridge:

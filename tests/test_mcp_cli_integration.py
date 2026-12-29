@@ -28,6 +28,8 @@ from eprjphys.naming import MCP_COMMANDS
 from eprjphys.server.http_bridge import create_bridge_server
 from test_mcp_hot_reload_and_progressive import _drive_interactive_ndjson
 
+pytestmark = pytest.mark.integration
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 

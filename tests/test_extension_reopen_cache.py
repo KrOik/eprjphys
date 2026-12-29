@@ -10,7 +10,7 @@ import pytest
 
 JS_DIR = Path(__file__).resolve().parents[1] / "jlc-extension" / "iframe" / "src" / "js"
 NODE = shutil.which("node")
-pytestmark = pytest.mark.skipif(not NODE, reason="Node.js is needed for extension behavior tests")
+pytestmark = [pytest.mark.node, pytest.mark.skipif(not NODE, reason="Node.js is needed for extension behavior tests")]
 
 _HARNESS = r"""
 const assert = require('node:assert/strict');

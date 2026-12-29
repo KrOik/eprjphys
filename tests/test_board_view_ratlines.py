@@ -186,6 +186,7 @@ def test_builtin_demo_board_scene_ratlines() -> None:
     assert elapsed_ms < 250.0
 
 
+@pytest.mark.private_corpus
 @pytest.mark.skipif(
     not _DAPLINK_ROUTED.exists(), reason="Local CH32V305 DAP-Link fixture not present"
 )

@@ -154,6 +154,7 @@ def test_canonical_json_rejects_invalid_inputs_and_normalizes_neg_zero() -> None
             canonical_json(cyclic_dict, assume_string_keys=assume)
 
 
+@pytest.mark.integration
 def test_inspect_defers_baseline_and_materializes_on_commit_diff_and_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -242,6 +243,7 @@ def test_inspect_defers_baseline_and_materializes_on_commit_diff_and_replacement
         assert len(repo2.log()) == 2
 
 
+@pytest.mark.integration
 def test_vcs_diff_caches_snapshots_and_parses_each_archive_at_most_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

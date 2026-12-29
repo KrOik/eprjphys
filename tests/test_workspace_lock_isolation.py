@@ -55,6 +55,7 @@ def test_workspace_lock_for_normalization_reentrancy_and_weak_cleanup(tmp_path):
     assert key_a not in lifecycle._WORKSPACE_LOCKS
 
 
+@pytest.mark.integration
 def test_cross_project_isolation_sync_and_commit(tmp_path, monkeypatch):
     """Blocking workspace A inside I/O must not stall workspace B sync or commit."""
     entered_a = threading.Event()

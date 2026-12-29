@@ -329,6 +329,7 @@ def test_ci_metrics_keep_legacy_prbs_and_no_pair_is_not_a_pass():
     assert "mixed_mode" not in single["lanes"][0]
 
 
+@pytest.mark.integration
 def test_demo_named_pair_legacy_mcp_and_cli_overrides(tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
@@ -477,6 +478,7 @@ def test_demo_ci_reports_signed_band_gate_and_pda_violations_in_sarif():
     }
 
 
+@pytest.mark.integration
 def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermark():
     from conftest import McpSyncTestClient
     from eprjphys.core.ir import Via

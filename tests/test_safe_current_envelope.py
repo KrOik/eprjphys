@@ -428,6 +428,7 @@ def test_cli_zero_input_demo_includes_all_branches_one_question_and_verified_sea
     assert extracted["detail"]["mac_valid"] and extracted["payload"]["version"] == 1
 
 
+@pytest.mark.integration
 def test_mcp_envelope_survives_compaction_and_receives_overrides():
     client = McpSyncTestClient()
     args = {"board_path": str(demo_board_path()), "drop_pct": 3, "max_trace_rise_c": 30}

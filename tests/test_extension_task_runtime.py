@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.node
+
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
 def test_iframe_task_ota_and_bridge_diagnostics() -> None:

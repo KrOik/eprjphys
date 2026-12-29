@@ -7,6 +7,7 @@ import threading
 from typing import Any
 
 import anyio
+import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.memory import create_client_server_memory_streams
@@ -88,6 +89,7 @@ async def _drive_interactive_ndjson(
     return frames
 
 
+@pytest.mark.integration
 def test_initialize_declares_fixed_catalog_and_updated_instructions() -> None:
     async def _check() -> None:
         app = mcp_server.create_mcp_server()
@@ -157,6 +159,7 @@ def test_fixed_catalog_rejects_obsolete_actions_on_stdio() -> None:
     assert not any(f.get("method") == "notifications/tools/list_changed" for f in frames)
 
 
+@pytest.mark.integration
 def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True, dynamic_toolsets=True)
     port = int(srv.server_address[1])
@@ -213,6 +216,7 @@ def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
         thread.join(timeout=5)
 
 
+@pytest.mark.integration
 def test_http_bridge_streamable_http_profiles_resources_and_peers_empty_hint() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True)
     port = int(srv.server_address[1])

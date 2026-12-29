@@ -198,6 +198,7 @@ def test_naming_registers_watermark_and_telemetry_domains_and_commands() -> None
         assert cmd_map[key].surfaces == surfaces
 
 
+@pytest.mark.integration
 def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     isolated_telemetry_home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -259,6 +260,7 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_http_bridge_telemetry_routes_and_request_instrumentation(
     isolated_telemetry_home: Path,
 ) -> None:

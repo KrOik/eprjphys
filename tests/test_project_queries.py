@@ -166,6 +166,7 @@ def call_error(tool: str, profile: str = PROFILE, **args: Any) -> dict[str, Any]
     return err
 
 
+@pytest.mark.integration
 def test_stable_minimal_tool_manifest_and_profile_exclusion():
     regular = [
         t.model_dump(by_alias=True, exclude_none=True) for t in _client("standard").list_tools()
@@ -204,6 +205,7 @@ def test_stable_minimal_tool_manifest_and_profile_exclusion():
         assert err["error_code"] == expected_code
 
 
+@pytest.mark.integration
 def test_long_mcp_session_retires_finished_requests_cleanly():
     count = 128
 
@@ -220,6 +222,7 @@ def test_long_mcp_session_retires_finished_requests_cleanly():
     assert anyio.run(_exercise) == count
 
 
+@pytest.mark.integration
 def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_structured_errors():
     huge = '错"误\\🧭' * 400
     for bad in (dict(view=huge), {huge: True}):
@@ -249,12 +252,14 @@ def test_oversized_invalid_arguments_and_failed_lookups_keep_recovery_and_struct
         pytest.fail("Expected MCPError for missing artifact resource")
 
 
+@pytest.mark.integration
 def test_invalid_path_is_an_input_failure_without_a_local_prefix(tmp_path):
     err = call_error("board_inspect", board_path=str(tmp_path / "missing.epro2"))
     assert err["error_code"] == "FILE_NOT_FOUND"
     assert str(tmp_path) not in err["message"] and repr(str(tmp_path))[1:-1] not in err["message"]
 
 
+@pytest.mark.integration
 def test_feature_window_cli_and_mcp_match_and_resume_with_cursor(capsys):
     args = dict(
         board_path=DEMO,
@@ -312,6 +317,7 @@ def test_board_inspect_rejects_legacy_page_size_flag_and_config(tmp_path, capsys
     assert len(json.loads(capsys.readouterr().out)["rows"]) == 2
 
 
+@pytest.mark.integration
 def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
     bounds = [20, 6, 26, 10]
     result, body = call(
@@ -345,6 +351,7 @@ def test_space_can_summarize_six_kinds_in_one_small_read(capsys):
     }
 
 
+@pytest.mark.integration
 def test_exact_pad_selection_can_combine_parts_and_specific_pins_in_one_page(capsys):
     args = dict(board_path=DEMO, refs=["C18"], pad_names=["U1.36", "U1.35", "C18.2", "U1.999"])
     first, _ = call("board_inspect", **args, limit=3)
@@ -383,6 +390,7 @@ def test_ambiguous_and_unresolved_land_records_remain_visible_by_exact_name():
     assert "U1.22" not in idx._pad_positions
 
 
+@pytest.mark.integration
 def test_board_reference_accepts_same_relative_path_but_rejects_other_paths(tmp_path, monkeypatch):
     _write_mini_eprj3(tmp_path / "a.eprj3")
     _write_mini_eprj3(tmp_path / "b.eprj3")
@@ -528,6 +536,7 @@ def test_csv_budget_counts_escaping_and_recovers_a_wide_first_cell():
     assert collected == list(csv.reader(io.StringIO(idx.netlist.to_csv())))[1:]
 
 
+@pytest.mark.integration
 def test_long_title_keeps_directory_and_measurements_available(tmp_path, capsys):
     d = _multiboard(tmp_path, "directory")
     pcb = d / "PCB" / "board.epcb2"
@@ -633,6 +642,7 @@ def test_large_net_page_intersection_and_bounded_cursor_coverage():
     assert idx.query(view="pins", fmt="csv", offset=9000)["csv"].count("\n") == 1
 
 
+@pytest.mark.integration
 def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, capsys):
     load = project_cache.extract_project_pinout
     loads = []
@@ -656,6 +666,7 @@ def test_pinout_without_export_and_readable_names_use_one_parse(monkeypatch, cap
     }
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("ref", "sheet_net", "pcb_net", "second_net"),
     [
@@ -715,6 +726,7 @@ def test_pcb_net_lookup_is_independent_of_sample_cap_and_never_guesses_a_pad(mon
     assert all(observed[p] is None for p in ["1", "65", "66", "67"])
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("first", [False, True])
 def test_sheet_queries_share_postings_with_optional_pcb_parity(first, monkeypatch, capsys):
     load = project_cache.load_board
@@ -747,6 +759,7 @@ def test_sheet_queries_share_postings_with_optional_pcb_parity(first, monkeypatc
     assert page["project_digest"]["pcb_parity"] and calls == ["sheets", "board"]
 
 
+@pytest.mark.integration
 def test_repeated_sheet_titles_and_pin_names_keep_independent_rows(tmp_path, capsys):
     from test_schematic_pinout import _build_synthetic_epro2_bytes
 
@@ -814,6 +827,7 @@ def test_cli_exact_page_argument_keeps_commas(tmp_path, capsys):
     assert all(row[5] == "MAIN, MCU" for row in page["rows"])
 
 
+@pytest.mark.integration
 def test_unconnected_pin_directory_filters_before_paging(capsys):
     options = dict(board_path=DEMO, view="pins", net_class="unconnected", offset=1, limit=1)
     data, _ = call("board_pinout", **options)
@@ -836,6 +850,7 @@ def test_unconnected_pin_directory_filters_before_paging(capsys):
     assert {"ok": True, **json.loads(capsys.readouterr().out)} == data
 
 
+@pytest.mark.integration
 def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     params = dict(
         moves=[dict(refdes="C18", dx_mm=0.5)], pairs=[dict(from_pad="C18.2", to_pad="U1.36")]
@@ -901,6 +916,7 @@ def test_compact_wire_stability_overlay_and_safe_drill_down(capsys):
     assert cli["baseline"] == first["baseline"] and cli["preview"] == first["preview"]
 
 
+@pytest.mark.integration
 def test_reused_snapshots_return_isolated_values_and_not_just_path_mtime(tmp_path, monkeypatch):
     directory = _write_mini_eprj3(tmp_path / "mini.eprj3")
     load = project_cache.load_board
@@ -931,6 +947,7 @@ def test_reused_snapshots_return_isolated_values_and_not_just_path_mtime(tmp_pat
     assert changed["board_ref"] != ref and len(loads) == 2
 
 
+@pytest.mark.integration
 def test_footprint_file_change_invalidates_cached_pads_and_handle(tmp_path):
     directory = _write_mini_eprj3(tmp_path / "mini.eprj3")
     opts = dict(view="pads", refs=["J1"], board_path=str(directory))
@@ -948,6 +965,7 @@ def test_footprint_file_change_invalidates_cached_pads_and_handle(tmp_path):
     assert expired["error_code"] == "HANDLE_EXPIRED"
 
 
+@pytest.mark.integration
 def test_cli_and_mcp_use_the_same_optional_grid_origin(tmp_path, capsys):
     source = str(_write_mini_eprj3(tmp_path / "one.eprj3"))
     opts = dict(
@@ -997,6 +1015,7 @@ def test_cli_and_mcp_use_the_same_optional_grid_origin(tmp_path, capsys):
             assert turns == pytest.approx(round(turns), abs=1e-12)
 
 
+@pytest.mark.integration
 def test_revision_cache_key_covers_both_boards_mesh_and_currents(tmp_path, monkeypatch):
     import eprjphys.solvers.pad_resistance as dc
 
@@ -1132,6 +1151,7 @@ def test_artifact_store_capacity_and_pointer_validation():
     assert exp_err.value.error_code == "ARTIFACT_NOT_FOUND"
 
 
+@pytest.mark.integration
 def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
     pair_args = [dict(from_pad="C18.1", to_pad=f"U1.{i}") for i in (8, 23, 35, 47)]
     compact, _ = call("board_inspect", board_path=DEMO, pairs=pair_args, include_routes=True)
@@ -1157,6 +1177,7 @@ def test_array_endpoint_evidence_orders_xy_vs_saved_copper_routing():
     assert min(rows, key=lambda row: row[2])[0] == "U1.23"
 
 
+@pytest.mark.integration
 def test_oversized_tool_response_spills_to_artifact_resource_and_slices():
     small_rt = McpRuntimeContext(profile="standard", max_inline_chars=512)
     small_client = McpSyncTestClient(runtime=small_rt)
@@ -1174,6 +1195,7 @@ def test_oversized_tool_response_spills_to_artifact_resource_and_slices():
     assert first_node == full_doc["nodes"][0]
 
 
+@pytest.mark.integration
 def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
     options = dict(
         pairs=[
@@ -1209,6 +1231,7 @@ def test_repeated_trials_can_request_only_aligned_changes(capsys, tmp_path):
         assert required in err["message"] or any(required in h for h in err["recovery_hints"])
 
 
+@pytest.mark.integration
 def test_change_only_dc_preserves_unresolved_evidence(tmp_path):
     one = _write_mini_eprj3(tmp_path / "one.eprj3")
     two = _write_mini_eprj3(tmp_path / "two.eprj3")
@@ -1233,6 +1256,7 @@ def test_change_only_dc_preserves_unresolved_evidence(tmp_path):
     assert broken["ports"][0]["after_mesh"]["status"] == "unresolved"
 
 
+@pytest.mark.integration
 def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
     one = _write_mini_eprj3(tmp_path / "one.eprj3")
     two = _write_mini_eprj3(tmp_path / "two.eprj3")
@@ -1282,6 +1306,7 @@ def test_compare_saved_geometry_without_conflating_route_ids(tmp_path, capsys):
     assert "nets have changed" in mismatch["message"]
 
 
+@pytest.mark.integration
 def test_measurement_cache_limits_and_metrics_exclude_project_data(monkeypatch):
     monkeypatch.setattr(project_cache, "_MAX_SAVED_BYTES", 120)
     monkeypatch.setattr(project_cache, "_MAX_REPLY_BYTES", 100)
@@ -1298,6 +1323,7 @@ def test_measurement_cache_limits_and_metrics_exclude_project_data(monkeypatch):
     assert project_cache.cache_info()["measurement_hits"] == 0
 
 
+@pytest.mark.integration
 def test_topology_overview_and_pages_share_graph_and_keep_queries_small(capsys):
     def topo(**opts):
         return call("board_topology", profile="standard", board_path=DEMO, **opts)
@@ -1324,6 +1350,7 @@ def test_topology_overview_and_pages_share_graph_and_keep_queries_small(capsys):
     assert json.loads(capsys.readouterr().out)["rows"] == rows[2:4]
 
 
+@pytest.mark.integration
 def test_kicad_project_selection_motion_and_fixed_ports_share_read_only_scope(tmp_path):
     from test_whatif_and_kicad import KICAD_2LAYER, KICAD_4LAYER
 
@@ -1369,6 +1396,7 @@ def test_kicad_project_selection_motion_and_fixed_ports_share_read_only_scope(tm
     assert all(p.read_text(encoding="utf8") == source for p, source in sources.items())
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("kind", ["directory", "archive", "epcb", "two_epcb"])
 def test_larger_sheet_member_never_masks_the_physical_board(tmp_path, kind):
     source = _write_mini_eprj3(tmp_path / "mini.eprj3")
@@ -1438,6 +1466,7 @@ def _multiboard(tmp_path, kind):
     return archive
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("kind", ["directory", "archive", "stream", "members"])
 def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
     source = str(_multiboard(tmp_path, kind))
@@ -1502,6 +1531,7 @@ def test_shared_ids_never_mix_geometry_across_pcbs(tmp_path, capsys, kind):
     assert cli == {k: v for k, v in second.items() if k != "board_ref"}
 
 
+@pytest.mark.integration
 def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, monkeypatch, capsys):
     path = _multiboard(tmp_path, "directory")
     fp = path / "FOOTPRINT/fp_pad.efoo2"
@@ -1540,6 +1570,7 @@ def test_multi_pcb_topology_uses_only_project_pages_until_selected(tmp_path, mon
     assert all(r[-1] is not None for r in chosen["rows"])
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "tool,profile,options",
     [
@@ -1596,6 +1627,7 @@ def test_cursors_and_board_handles_allow_parallel_random_access(tool, profile, o
     assert tail["page"]["returned"] == 1 and "nextCursor" not in tail
 
 
+@pytest.mark.integration
 def test_cursor_rejects_conflicting_offset_or_mismatched_scope_and_stale_sheet_reads(tmp_path):
     from test_schematic_pinout import _build_synthetic_epro2_bytes
 
@@ -1689,6 +1721,7 @@ def test_cursor_rejects_conflicting_offset_or_mismatched_scope_and_stale_sheet_r
     )
 
 
+@pytest.mark.integration
 def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     source = _multiboard(tmp_path, "directory")
     boards, _ = call("board_inspect", board_path=str(source), view="boards", limit=1)
@@ -1734,6 +1767,7 @@ def test_multiboard_cursors_and_scoped_handles_detect_swapped_pcbs(tmp_path):
     )
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("tool", ["board_inspect", "power_resistance"])
 @pytest.mark.parametrize("side", [0, 1])
 def test_two_saved_board_references_match_paths_and_verify_both_versions(tmp_path, tool, side):
@@ -1786,6 +1820,7 @@ def test_column_projection_happens_before_clipping_and_guards_the_order():
             table_page(*opts, projection=invalid, offset=99)
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize(
     "command,view,selected",
     [
@@ -1827,6 +1862,7 @@ def test_cli_and_mcp_project_matching_columns_before_pagination(command, view, s
     assert cli["columns"] == selected and cli["rows"] == result["rows"]
 
 
+@pytest.mark.integration
 def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(tmp_path, capsys):
     args = dict(board_path=DEMO, view="pins", designators=["R9"])
     narrow, _ = call("board_pinout", columns=["pin"], **args)
@@ -1865,6 +1901,7 @@ def test_columns_preserve_mismatch_notice_and_csv_header_and_block_full_export(t
     assert "pcb_net" in bad["message"]
 
 
+@pytest.mark.integration
 def test_document_order_change_invalidates_scoped_handle_even_for_identical_pcbs(tmp_path):
     source = _multiboard(tmp_path, "directory")
     pcb = source / "PCB/board.epcb2"

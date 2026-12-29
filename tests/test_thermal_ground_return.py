@@ -9,6 +9,8 @@ from eprjphys.server.bridge.cache import CachedBoardEntry
 from eprjphys.server.http_bridge import create_bridge_server
 from test_bridge_v03 import _post_json, _serve
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def thermal_bridge(tmp_path, monkeypatch):

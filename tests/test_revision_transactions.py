@@ -59,6 +59,7 @@ def fake_gate(monkeypatch, outcomes):
     return calls
 
 
+@pytest.mark.integration
 def test_mcp_history_management(project, monkeypatch, tmp_path):
     board, repo, rpc = project
     original = board.read_bytes()
@@ -85,6 +86,7 @@ def test_mcp_history_management(project, monkeypatch, tmp_path):
     assert [c["commit_id"] for c in repo.log()] == [result["commit_id"], b, a]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("failure", [1, RuntimeError("interrupted CI")])
 def test_exactly_one_rollback_with_fresh_gates(project, monkeypatch, failure):
     board, repo, rpc = project
@@ -110,6 +112,7 @@ def test_exactly_one_rollback_with_fresh_gates(project, monkeypatch, failure):
     assert len(repo.log()) == 3
 
 
+@pytest.mark.integration
 def test_incomplete_quick_signoff_does_not_revert_a_passing_commit(project, monkeypatch):
     board, repo, rpc = project
     parent = repo.commit(board, "baseline")
@@ -134,6 +137,7 @@ def test_incomplete_quick_signoff_does_not_revert_a_passing_commit(project, monk
     assert len(repo.log()) == 2 and board.read_bytes() == changed
 
 
+@pytest.mark.integration
 def test_failed_revalidation_never_recurses(project, monkeypatch):
     board, repo, rpc = project
     fake_gate(monkeypatch, [1, 1])
@@ -147,6 +151,7 @@ def test_failed_revalidation_never_recurses(project, monkeypatch):
     assert len(repo.log()) == 3
 
 
+@pytest.mark.integration
 def test_ci_concurrent_user_edit_is_preserved(project, monkeypatch):
     board, repo, rpc = project
     a = repo.commit(board, "baseline")
@@ -221,6 +226,7 @@ def test_editor_fence_survives_stale_autosave(tmp_path, monkeypatch):
     assert not fence_path(repo).exists()
 
 
+@pytest.mark.integration
 def test_restore_from_plain_commit_runs_real_ci(project):
     board, repo, rpc = project
     yaml = board.parent / "power-intent.yaml"
@@ -242,6 +248,7 @@ def test_restore_from_plain_commit_runs_real_ci(project):
     )
 
 
+@pytest.mark.integration
 def test_keep_policy_and_clean_rollback_requirement(project, monkeypatch):
     board, repo, rpc = project
     (board.parent / POLICY_FILE).write_text("version: 1\non_ci_failure: keep\n")
@@ -265,6 +272,7 @@ def test_keep_policy_and_clean_rollback_requirement(project, monkeypatch):
     assert len(repo.log()) == 2
 
 
+@pytest.mark.node
 @pytest.mark.skipif(not shutil.which("node"), reason="Node required for host simulation")
 def test_panel_restore_checks_document_source_save_and_export():
     source = (
@@ -389,6 +397,7 @@ def test_managed_editor_restore_and_reexport(tmp_path, monkeypatch):
     assert out["revalidation"]["passed"] and out["board_ref"] == "c_fresh"
 
 
+@pytest.mark.integration
 def test_cli_transaction_and_revert_use_registered_schema(project, monkeypatch, capsys):
     from eprjphys.cli.main import main
 
@@ -409,6 +418,7 @@ def test_cli_transaction_and_revert_use_registered_schema(project, monkeypatch, 
     assert len(repo.log()) == 3
 
 
+@pytest.mark.integration
 def test_status_fast_path_skips_reparse_when_clean(project, monkeypatch):
     from eprjphys.vcs import store as store_mod
 

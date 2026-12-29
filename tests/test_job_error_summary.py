@@ -132,6 +132,7 @@ def test_scheduler_snapshot_exposes_recent_error_reasons_and_mine_ownership() ->
     assert snap_b["recent"][1]["mine"] is False
 
 
+@pytest.mark.integration
 def test_jobs_list_endpoint_returns_error_code_error_summary_and_mine() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     import threading

@@ -10,7 +10,7 @@ import pytest
 
 EXTENSION = Path(__file__).resolve().parents[1] / "jlc-extension"
 NODE = shutil.which("node")
-pytestmark = pytest.mark.skipif(not NODE, reason="Node required for EDA host mock")
+pytestmark = [pytest.mark.node, pytest.mark.skipif(not NODE, reason="Node required for EDA host mock")]
 
 
 def test_canvas_dirty_preserves_results_and_shows_warnings() -> None:

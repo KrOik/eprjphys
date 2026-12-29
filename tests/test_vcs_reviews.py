@@ -303,6 +303,7 @@ def test_review_bundle_deterministic_merge_no_duplicates_and_preserves_newer(
     assert exc_info.value.error_code == "VCS_REVIEW_PAIR_MISMATCH"
 
 
+@pytest.mark.integration
 def test_bridge_reviews_endpoint_and_visual_diff_embedding(tmp_path: Path) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()

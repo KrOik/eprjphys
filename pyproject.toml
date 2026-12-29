@@ -95,8 +95,15 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: Pure Python unit tests with no browser, Node, MCP/daemon, or private-corpus dependencies.",
+    "integration: Tests exercising MCP sessions, HTTP bridge servers, daemons, or live EDA contracts.",
+    "node: Tests that spawn Node.js or npm subprocesses.",
+    "browser: Opt-in Playwright/Chromium browser tests (require --run-browser).",
+    "private_corpus: Opt-in tests requiring optional local/private board exports (require --run-private-corpus).",
+]
 
 [tool.ruff]
 line-length = 100

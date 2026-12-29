@@ -159,6 +159,7 @@ def test_live_stitch_cancel_releases_worker_and_blocks_stale_results(server, mon
     assert not final["deltas"]
 
 
+@pytest.mark.browser
 def test_stitch_browser_split_cancel_and_invalidation():
     from test_physics_result_views import _run_browser_probe
 

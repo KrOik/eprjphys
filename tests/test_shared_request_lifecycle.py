@@ -20,6 +20,7 @@ from eprjphys.solvers.mesh_25d import _foil_graph
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 
+@pytest.mark.integration
 def test_http_cancel_is_scoped_and_releases_solve_slot(tmp_path, monkeypatch):
     started = threading.Event()
 

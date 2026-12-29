@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.browser
+
 
 def test_topology_canvas_gestures():
     pw = pytest.importorskip("playwright.sync_api")

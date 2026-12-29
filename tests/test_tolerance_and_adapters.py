@@ -112,6 +112,7 @@ def test_connected_sweep_and_thermal(tmp_path):
     assert not (tmp_path / "private").exists()
 
 
+@pytest.mark.integration
 def test_cli_and_mcp(tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main

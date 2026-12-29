@@ -9,6 +9,8 @@ import pytest
 
 from test_iframe_dialog_surfaces import _find_playwright_module
 
+pytestmark = pytest.mark.browser
+
 ROOT = Path(__file__).resolve().parents[1]
 
 

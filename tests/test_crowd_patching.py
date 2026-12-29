@@ -298,6 +298,7 @@ def test_stm32_power_rails_fixed_width_screen(enable_trace_widening):
     assert protected > 0 and accepted + protected >= 45 and rescued == {"3V3", "+5V"}
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("kind", ["track", "neck"])
 def test_backend_patch_preview_round_trip_is_not_via_or_centered(enable_trace_widening, kind):
     from eprjphys.server.http_bridge import (

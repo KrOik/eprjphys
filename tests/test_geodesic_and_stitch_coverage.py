@@ -138,6 +138,7 @@ def test_topology_distinct_from_repairable_copper_and_pitch():
         ground_radius_mm(board, -1)
 
 
+@pytest.mark.integration
 def test_public_commands_and_report(tmp_path, monkeypatch):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import build_parser

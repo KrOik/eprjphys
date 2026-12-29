@@ -305,6 +305,7 @@ def test_via_check_impedance_and_layout_pitfalls_honor_overrides() -> None:
         assert not (codes_default & {issue.rule_code for issue in audit_disabled.findings})
 
 
+@pytest.mark.integration
 def test_bridge_analyze_demo_board_impedance_and_stitch_honor_overrides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -421,6 +422,7 @@ def test_bridge_analyze_demo_board_impedance_and_stitch_honor_overrides(
                 assert params["pad_mm"] >= 0.70 - 1e-6
 
 
+@pytest.mark.integration
 def test_bridge_ci_run_and_vcs_diff_honor_rule_overrides_and_move_tolerance(
     tmp_path: Path,
 ) -> None:

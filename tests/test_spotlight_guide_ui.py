@@ -133,6 +133,7 @@ def _exercise(scenario: str) -> None:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.node
 def test_target_click_also_runs_host_action_and_marks_only_this_guide() -> None:
     _exercise(r"""
 assert.equal(window.EpSpotlightGuide, guide);
@@ -165,6 +166,7 @@ assertClean();
 """)
 
 
+@pytest.mark.node
 def test_manual_replay_buttons_escape_reset_and_nonpersistent_dismiss() -> None:
     _exercise(r"""
 storage.set(key, '1');
@@ -196,6 +198,7 @@ assert(!guide.maybeAutoStart(id, steps));
 """)
 
 
+@pytest.mark.node
 def test_dialog_avoidance_and_missing_or_replaced_targets() -> None:
     _exercise(r"""
 for (const sel of ['dialog[open]', '.eds-drawer-backdrop.show', '.eds-drawer-backdrop.open']) {
@@ -229,6 +232,7 @@ assert(!storage.has(key));
 """)
 
 
+@pytest.mark.node
 def test_viewport_clamp_on_resize_scroll_scale_and_teardown() -> None:
     _exercise(r"""
 assert(guide.start(id, steps));
@@ -257,6 +261,7 @@ assertClean();
 """)
 
 
+@pytest.mark.node
 def test_long_copy_does_not_cover_a_target_near_the_edge_of_a_small_window() -> None:
     _exercise(r"""
 window.innerWidth = 260;
@@ -271,6 +276,7 @@ assertClean();
 """)
 
 
+@pytest.mark.node
 def test_restricted_storage_uses_session_memory_without_blocking_manual_start() -> None:
     _exercise(r"""
 Object.defineProperty(window, 'localStorage', {get() { throw new Error('denied'); }});

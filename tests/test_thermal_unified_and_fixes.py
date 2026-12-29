@@ -635,6 +635,7 @@ def test_cache_key_invalidation_and_phy_device_tj_finding() -> None:
     assert tj_findings[0]["measured"] > tj_findings[0]["limit"]
 
 
+@pytest.mark.integration
 def test_mcp_power_thermal_catalog_and_solve() -> None:
     """MCP eprjphys_power_thermal_catalog and eprjphys_power_thermal_solve work end-to-end."""
     clear_thermal_study_cache()
@@ -669,6 +670,7 @@ def test_mcp_power_thermal_catalog_and_solve() -> None:
     assert len(ldo.get("derating_curve", [])) >= 2
 
 
+@pytest.mark.integration
 def test_review_fix_intent_io_and_mcp_exclude_unset_thermal_env(tmp_path: Path) -> None:
     """intent_from_dict preserves thermal_env/thermal_model_source; MCP inherits intent.thermal_env."""
     clear_thermal_study_cache()

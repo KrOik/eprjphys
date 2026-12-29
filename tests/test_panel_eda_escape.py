@@ -19,6 +19,7 @@ def test_assembled_panel_has_no_host_dom_dependencies() -> None:
             assert token not in source, f"{file} depends on {token}"
 
 
+@pytest.mark.node
 @pytest.mark.parametrize("origin", ["https://host.test", "https://plugin.test"])
 def test_hidden_panel_does_not_claim_pcb_escape(origin: str) -> None:
     node = shutil.which("node")

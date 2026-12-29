@@ -1,6 +1,10 @@
 """Exercise revision selection in the assembled design review workspace."""
 
+import pytest
+
 from test_physics_result_views import _run_browser_probe
+
+pytestmark = pytest.mark.browser
 
 
 def test_review_revision_choices():

@@ -336,6 +336,7 @@ def test_cli_diff_on_kicad_revisions(tmp_path: Path, capsys: Any) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_mcp_manifest_preserved_and_new_semantic_tools_exposed() -> None:
     client = McpSyncTestClient()
     tools = client.list_tools()
@@ -346,6 +347,7 @@ def test_mcp_manifest_preserved_and_new_semantic_tools_exposed() -> None:
     assert "eprjphys_unsafe_check_eda_api" not in names
 
 
+@pytest.mark.integration
 def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     jlc_board = _write_jlc_board(tmp_path / "mcp_imp.eprj3")
@@ -384,6 +386,7 @@ def test_mcp_impedance_with_board_ref_reuse_and_compaction(tmp_path: Path) -> No
     assert pair_slice["pair_name"] == "USB"
 
 
+@pytest.mark.integration
 def test_mcp_board_diff_success_board_ref_and_path_traversal_rejection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -537,6 +540,7 @@ def test_mcp_delegates_to_pipeline_hooks_when_available(
     assert calls[1][1]["include_impedance"] is False
 
 
+@pytest.mark.integration
 def test_mcp_jsonrpc_tools_call_impedance_kicad_and_schema_error(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     kicad_board = _write_kicad_board(tmp_path / "rpc_demo.kicad_pcb")

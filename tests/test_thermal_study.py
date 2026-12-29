@@ -15,6 +15,7 @@ from test_bridge_v03 import _post_json, _serve
 from test_thermal_2r_integration import _make_board_with_ic_footprints
 
 
+@pytest.mark.integration
 def test_thermal_trial_through_bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
@@ -526,6 +527,7 @@ def test_thermal_study_validation_and_cancellation_and_schema_parity():
         PowerSolveRequest(board_path="board.epro2", airflow_m_per_s=120.0)
 
 
+@pytest.mark.integration
 def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
     """Worker-isolated coupled solve preserves forced convection, edge/connector BCs & health_level."""
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))

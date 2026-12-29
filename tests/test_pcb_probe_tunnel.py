@@ -166,6 +166,7 @@ def _cli_tunnel_call(
     return anyio.run(_run)
 
 
+@pytest.mark.integration
 def test_generated_config_is_bound_to_current_environment_without_client_edits(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -273,6 +274,7 @@ def test_codex_toml_roundtrips_non_ascii_and_escaped_install_paths(
     }
 
 
+@pytest.mark.integration
 def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> None:
     port = bridge.server_address[1]
 
@@ -312,6 +314,7 @@ def test_pcb_probes_profile_enforced_over_http_and_in_memory(bridge: Any) -> Non
         }
 
 
+@pytest.mark.integration
 def test_static_stdio_uses_fixed_endpoint_on_dynamic_daemon(bridge: Any, tmp_path: Path) -> None:
     error, data = _cli_tunnel_call(
         tmp_path,
@@ -325,6 +328,7 @@ def test_static_stdio_uses_fixed_endpoint_on_dynamic_daemon(bridge: Any, tmp_pat
     assert bridge.mcp_host.server.runtime.dynamic_toolsets is True
 
 
+@pytest.mark.integration
 def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
     bridge: Any,
     tmp_path: Path,
@@ -384,6 +388,7 @@ def test_shared_window_counts_and_cursor_continuations_use_one_selected_board(
     assert board.read_bytes() == demo_board_path().read_bytes()
 
 
+@pytest.mark.integration
 def test_relative_saved_paths_belong_to_the_client_and_match_direct_results(
     bridge: Any,
     tmp_path: Path,
@@ -448,6 +453,7 @@ def test_relative_saved_paths_belong_to_the_client_and_match_direct_results(
     assert data["delta"][0]["resistance_mohm"] == pytest.approx(full_board[1] - full_board[0])
 
 
+@pytest.mark.integration
 def test_installed_probe_check_with_standalone_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

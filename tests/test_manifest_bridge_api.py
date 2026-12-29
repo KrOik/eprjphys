@@ -299,6 +299,7 @@ def test_manifest_full_round_trip_and_atomic_save(tmp_path: Path) -> None:
     assert extracted.surface == "cli"
 
 
+@pytest.mark.integration
 def test_manifest_bridge_read_save_validation_and_traversal_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -580,6 +581,7 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
     reset_default_tracker()
 
 
+@pytest.mark.integration
 def test_protected_branches_enforcement_and_vcs_status_manifest_summary(tmp_path: Path) -> None:
     repo_dir = tmp_path / "vcs_repo"
     repo_dir.mkdir()

@@ -17,6 +17,8 @@ from eprjphys.solvers import mesh_25d
 from eprjphys.solvers.thermal_25d import CachedThermalModel
 from test_bridge_v03 import _post_json, _serve
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.fixture
 def post(tmp_path, monkeypatch):

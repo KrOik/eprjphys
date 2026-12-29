@@ -553,6 +553,7 @@ def test_ci_full_signoff_when_all_stages_execute_cleanly(connected_mini: Path) -
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path: Path) -> None:
     cache_dir = tmp_path / "solver_cache"
     pcb_bytes = _make_connected_kicad_pcb_bytes()
@@ -668,6 +669,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
         assert resp_d["provenance"]["computed_at"] == prov_1["computed_at"]
 
 
+@pytest.mark.integration
 def test_bridge_ci_diff_and_visual_diff_provenance(
     connected_mini: Path,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

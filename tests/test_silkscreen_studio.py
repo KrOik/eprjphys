@@ -594,6 +594,7 @@ def _run_node(tmp_path: Path, filename: str, script: str, *args: Path) -> dict:
     return json.loads(proc.stdout.strip())
 
 
+@pytest.mark.node
 def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> None:
     assert MANIFEST_JSON.is_file(), f"missing official SVG manifest: {MANIFEST_JSON}"
     manifest = json.loads(MANIFEST_JSON.read_text(encoding="utf-8"))
@@ -617,12 +618,14 @@ def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> No
     assert result["categoryCount"] == 7
 
 
+@pytest.mark.node
 def test_silkscreen_renderer_compose_and_dfm(tmp_path: Path) -> None:
     result = _run_node(tmp_path, "renderer_harness.cjs", _RENDERER_HARNESS, CATALOG_JS, RENDERER_JS)
     assert result["ok"] is True
     assert result["dfmPassLevel"] == "pass"
 
 
+@pytest.mark.node
 def test_task_module_silkscreen_place_and_delete(tmp_path: Path) -> None:
     result = _run_node(tmp_path, "bridge_harness.cjs", _BRIDGE_HARNESS, TASK_MODULE_JS)
     assert result == {
@@ -745,6 +748,7 @@ process.stdout.write(JSON.stringify({ ok: true }) + '\n');
 """
 
 
+@pytest.mark.node
 def test_watermark_default_off_hot_reload_and_lock_modes(tmp_path: Path) -> None:
     result = _run_node(tmp_path, "watermark_harness.cjs", _WATERMARK_HARNESS, WATERMARK_JS)
     assert result == {"ok": True}
@@ -789,11 +793,13 @@ process.stdout.write(JSON.stringify({ ok: true }) + '\n');
 """
 
 
+@pytest.mark.node
 def test_remote_solver_engine_url_validation(tmp_path: Path) -> None:
     result = _run_node(tmp_path, "remote_url_harness.cjs", _REMOTE_URL_HARNESS, CORE_STATE_JS)
     assert result == {"ok": True}
 
 
+@pytest.mark.integration
 def test_canonical_upload_digest_cache_hit_on_reopened_zip() -> None:
     from eprjphys.server.http_bridge import _canonical_upload_digest
 
@@ -1057,6 +1063,7 @@ process.stdout.write(JSON.stringify({ ok: true, qrAspects }) + '\n');
 """
 
 
+@pytest.mark.node
 def test_qr_code_and_barcode_generators_and_layouts(tmp_path: Path) -> None:
     result = _run_node(
         tmp_path, "qr_barcode_harness.cjs", _QR_BARCODE_HARNESS, CATALOG_JS, RENDERER_JS

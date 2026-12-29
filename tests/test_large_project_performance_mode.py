@@ -342,6 +342,7 @@ def test_worker_runner_expands_env_memory_and_timeout_in_performance_mode(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_analysis_cache_key_isolates_performance_mode() -> None:
     common = dict(
         geometry_hash="abc123",
@@ -414,6 +415,7 @@ def test_run_board_analysis_skips_intent_redraft_when_endpoints_known(
     assert bundle_from_intent.target_net == "3V3"
 
 
+@pytest.mark.integration
 def test_http_bridge_skip_board_audits_and_layout_audit_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -541,6 +543,7 @@ def test_http_bridge_skip_board_audits_and_layout_audit_cache(
         assert layout_call_count == 2
 
 
+@pytest.mark.integration
 def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
     raw_bytes = demo_board_bytes()
 
@@ -636,6 +639,7 @@ def test_http_bridge_inspect_and_performance_mode_flow(tmp_path: Path) -> None:
         assert res_scan_409["error_code"] == "LARGE_PROJECT_CONFIRM_REQUIRED"
 
 
+@pytest.mark.integration
 def test_http_bridge_defers_vcs_baseline_for_large_project_and_commits_lazily(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

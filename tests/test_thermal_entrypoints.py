@@ -51,6 +51,7 @@ def _check_demo(result):
     return result["peak_temp_c"]
 
 
+@pytest.mark.integration
 def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path):
     peaks = []
     upload = dict(
@@ -84,6 +85,7 @@ def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path):
     assert peaks == pytest.approx([peaks[0]] * len(peaks), abs=1e-6)
 
 
+@pytest.mark.integration
 def test_cli_watts_and_mcp_actual_current_match_and_fan_reduces_peak(capsys, tmp_path):
     path = str(demo_board_path())
     output = tmp_path / "out" / "thermal.json"

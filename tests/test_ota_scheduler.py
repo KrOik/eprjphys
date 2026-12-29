@@ -289,6 +289,7 @@ def test_disabled_when_unconfigured_and_env_parsing(monkeypatch: pytest.MonkeyPa
     assert host_cpu is None or (0.0 <= host_cpu <= 100.0)
 
 
+@pytest.mark.integration
 def test_http_bridge_exposes_auto_update_status_and_stops_cleanly(tmp_path: Path):
     _reg, store, pub_b64, manifest_bytes, pack_bytes = _signed_remote_fixture(tmp_path)
     sync_client = OtaRemoteSyncClient(

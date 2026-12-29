@@ -87,6 +87,7 @@ def _audits(server):
     return server.return_path_cache, server.impedance_cache, server.layout_audit_cache
 
 
+@pytest.mark.integration
 def test_reopen_both_phases_and_reuse_board_audits_for_other_rail(tmp_path, monkeypatch):
     root = tmp_path / "disk"
     with _bridge(root) as (server, request):
@@ -147,6 +148,7 @@ def test_reopen_both_phases_and_reuse_board_audits_for_other_rail(tmp_path, monk
         assert not list(root.rglob("*.enc"))
 
 
+@pytest.mark.integration
 def test_header_isolation_and_clear_survive_restart(tmp_path):
     a, b = "78" * 32, "87" * 32
     root = tmp_path / "cache"
@@ -182,6 +184,7 @@ def test_header_isolation_and_clear_survive_restart(tmp_path):
         )
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("local", [True, False])
 @pytest.mark.parametrize("override", [None, "1.5", "0", "-1", "nan"])
 def test_bind_policy_and_ttl(tmp_path, monkeypatch, local, override):
@@ -217,6 +220,7 @@ def test_bind_policy_and_ttl(tmp_path, monkeypatch, local, override):
     assert current_vault_key() is original
 
 
+@pytest.mark.integration
 def test_embedded_explicit_scope_is_not_overridden(tmp_path):
     explicit = bytes(range(32))
     with vault_key_scope(explicit), _bridge(tmp_path) as (server, _):
@@ -224,6 +228,7 @@ def test_embedded_explicit_scope_is_not_overridden(tmp_path):
         assert server.ephemeral_vault_key != explicit
 
 
+@pytest.mark.integration
 def test_creator_scope_restored_when_serving_thread_closes_socket(tmp_path):
     original = current_vault_key()
     server = bridge.create_bridge_server(host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path)
@@ -355,6 +360,7 @@ def test_clear_waits_for_deferred_write_and_zero_disables_reuse(tmp_path):
     assert not list(tmp_path.glob("*.enc"))
 
 
+@pytest.mark.integration
 def test_optional_study_gnd_and_clear_contract(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setenv("EPRJPHYS_CACHE_TTL_HOURS", "2.5")

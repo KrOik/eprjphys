@@ -37,6 +37,7 @@ def test_setup_versions_and_bundled_guide(capsys: pytest.CaptureFixture[str]) ->
     assert capsys.readouterr().out.strip() == _read(guide).strip()
 
 
+@pytest.mark.node
 @pytest.mark.parametrize("mode", ["dev", "release"])
 def test_panel_commands_round_trip(
     mode: str, capsys: pytest.CaptureFixture[str]

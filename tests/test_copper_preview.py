@@ -172,6 +172,7 @@ def test_seeded_cap_preview_retains_explicit_order_and_reuses_anchors(monkeypatc
     np.testing.assert_allclose(current.updated_transfer_ohm, ref.updated_transfer_ohm, atol=1e-8)
 
 
+@pytest.mark.integration
 def test_bridge_width_binding_cache_and_sub_millihertz(enable_trace_widening):
     from eprjphys.server.http_bridge import CachedBoardEntry, _preview_return
 

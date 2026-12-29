@@ -69,6 +69,7 @@ def _http_post_json(url: str, payload: dict) -> tuple[int, dict]:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_duplicate_bridge_server_port_binding_fails(tmp_path: Path) -> None:
     port = _pick_free_port()
     srv1 = BridgeServer("127.0.0.1", port, cache_dir=tmp_path / "c1", quiet=True)
@@ -149,6 +150,7 @@ def test_daemon_run_duplicate_port_exits_nonzero(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_corrupt_epro2_rejected_by_parser_http_and_cli(tmp_path: Path) -> None:
     corrupt_both = tmp_path / "corrupt_both.epro2"
     with zipfile.ZipFile(corrupt_both, "w") as zf:
@@ -248,6 +250,7 @@ def test_non_pcb_text_files_rejected_by_parser_and_validate(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_packaged_eprj3_upload_and_inspect_succeeds(tmp_path: Path) -> None:
     assert ".eprj3" in ALLOWED_EXTENSIONS
 

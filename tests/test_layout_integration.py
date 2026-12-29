@@ -74,6 +74,7 @@ def _sample():
     )
 
 
+@pytest.mark.integration
 def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     before = hashlib.sha256(DEMO.read_bytes()).digest()
     output = tmp_path / "report.json"
@@ -119,6 +120,7 @@ def test_demo_readiness_cli_and_mcp_power_share_the_same_answer(tmp_path):
     assert hashlib.sha256(DEMO.read_bytes()).digest() == before
 
 
+@pytest.mark.integration
 def test_audit_and_probes_share_exact_physical_endpoints_in_both_directions():
     import shapely as sh
 
@@ -195,6 +197,7 @@ def test_audit_and_probes_share_exact_physical_endpoints_in_both_directions():
                 assert solid.covers(segment) or solid.buffer(1e-7).covers(segment)
 
 
+@pytest.mark.integration
 def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
     board = load_board(DEMO)
     intent = load_power_intent(DEMO.with_name("power-intent.yaml"))
@@ -255,6 +258,7 @@ def test_http_cached_slices_worker_and_assembly_cache_key(tmp_path):
         thread.join(timeout=5)
 
 
+@pytest.mark.integration
 def test_layout_gate_respects_waivers_and_incomplete_inputs(monkeypatch, tmp_path):
     board = _sample()
     monkeypatch.setattr(ci_runner, "load_board", lambda _: board)

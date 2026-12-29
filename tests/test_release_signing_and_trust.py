@@ -98,6 +98,7 @@ def test_rfc8032_ed25519_vectors(
     assert rt.ed25519_verify(pub, msg + b"\x00", sig) is False
 
 
+@pytest.mark.node
 def test_ed25519_node22_cross_interop() -> None:
     node = shutil.which("node")
     if not node:
@@ -688,6 +689,7 @@ def test_universal_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # 3. HTTP Bridge & CLI Source Checkout Fail-Closed -dev Enforcement
 # ---------------------------------------------------------------------------
+@pytest.mark.integration
 def test_http_bridge_and_cli_enforce_dev_in_source_checkout(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -733,6 +735,7 @@ def _runtime_build_info(entry_js: str) -> dict:
     return json.loads(proc.stdout)
 
 
+@pytest.mark.node
 def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -> None:
     mod = _load_build_eext()
 

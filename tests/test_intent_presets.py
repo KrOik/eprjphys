@@ -267,6 +267,7 @@ def test_pipeline_legacy_aliases_backwards_compatible():
     assert intent.loads[0].dc_tolerance == "3.0%"
 
 
+@pytest.mark.integration
 def test_http_bridge_intent_presets_endpoint():
     server = create_bridge_server(host="127.0.0.1", port=0)
     port = server.server_address[1]

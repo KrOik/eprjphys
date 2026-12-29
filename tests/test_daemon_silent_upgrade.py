@@ -146,6 +146,7 @@ def bridge(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_clean_version_metadata_and_upgrade_csrf_guards(bridge: BridgeServer) -> None:
     assert clean_display_version("0.4.2-dev+nogit+202612260631") == "0.4.2-dev"
     assert clean_display_version("v0.4.2+7c64fba+202612260631") == "0.4.2"
@@ -372,6 +373,7 @@ def test_dev_and_release_upgrade_decisions_prevent_ping_pong_loops() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_control_upgrade_idle_switch_busy_defer_and_corrupt_rejection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -490,6 +492,7 @@ def test_control_upgrade_idle_switch_busy_defer_and_corrupt_rejection(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_wedged_task_force_reclaim_unblocks_deferred_upgrade(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -592,6 +595,7 @@ def test_wedged_task_force_reclaim_unblocks_deferred_upgrade(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_legacy_mismatched_daemon_without_drain_or_working_stop_is_replaced_silently(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -962,6 +966,7 @@ def test_execute_switch_plan_installs_atomically_and_rolls_back_on_failure(
     assert read_installed_wheel_sha256(site_dir / "eprjphys", runtime_dir=rdir) == wheel_sha
     assert read_last_update_error(rdir) is None
 
+@pytest.mark.integration
 def test_cancelled_waiter_still_releases_reclaimed_http_request(tmp_path):
     # No service thread. Force the waiter itself to discover the expired read.
     with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path, quiet=True) as server:
@@ -995,6 +1000,7 @@ def test_cancelled_waiter_still_releases_reclaimed_http_request(tmp_path):
             worker.join(2)
 
 
+@pytest.mark.integration
 def test_live_slow_job_never_forced_out_by_watcher(bridge, tmp_path, monkeypatch):
     cfg = daemon.DaemonConfig(port=bridge.port)
     original = daemon.status(cfg)
@@ -1012,6 +1018,7 @@ def test_live_slow_job_never_forced_out_by_watcher(bridge, tmp_path, monkeypatch
     assert result["reason"] == "timeout"
 
 
+@pytest.mark.integration
 def test_switch_rechecks_work_after_staging_and_recovers_spawn_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(engine_upgrade, "detect_install_kind", lambda *_a, **_kw: "wheel")
     with BridgeServer("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True) as server:
@@ -1040,6 +1047,7 @@ def test_switch_rechecks_work_after_staging_and_recovers_spawn_failure(tmp_path,
         server.schedule_shutdown.assert_called_once()
 
 
+@pytest.mark.integration
 def test_unmocked_cross_version_execute_switch_plan_does_not_rollback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1210,6 +1218,7 @@ def test_detached_stdlib_switcher_never_preimports_eprjphys_and_rolls_back_clean
     assert err is not None and err["code"] == "UPGRADE_INSTALL_FAILED"
 
 
+@pytest.mark.integration
 def test_mcp_stdio_tunnel_never_downgrades_newer_running_daemon(
     bridge: BridgeServer,
     monkeypatch: pytest.MonkeyPatch,

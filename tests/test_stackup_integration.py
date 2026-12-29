@@ -368,6 +368,7 @@ def test_cli_stackup_and_jlc_calculator(capsys: pytest.CaptureFixture[str]) -> N
     assert payload["stackup_preset"] == "JLC021620"
 
 
+@pytest.mark.integration
 def test_mcp_stackup_and_jlc_calculator(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     mcp_board = tmp_path / "demo_mcp.epro2"

@@ -96,6 +96,7 @@ def _progress(server, job_id, seq=0, **kwargs):
     return _request(server, f"{POLL}?job_id={job_id}&since_seq={seq}", **kwargs)
 
 
+@pytest.mark.integration
 def test_performance_studies_enter_solver_concurrently(server, rail, monkeypatch):
     entered = threading.Barrier(3)
     release = threading.Event()
@@ -123,6 +124,7 @@ def test_performance_studies_enter_solver_concurrently(server, rail, monkeypatch
         assert all(job.result(timeout=5)["ok"] for job in jobs)
 
 
+@pytest.mark.integration
 def test_channel_cache_bypasses_running_pdn_study(server, rail, monkeypatch):
     started, release = threading.Event(), threading.Event()
     calls = []
@@ -158,6 +160,7 @@ def test_channel_cache_bypasses_running_pdn_study(server, rail, monkeypatch):
     assert not changed["cache"]["hit"] and changed["lanes"] != first["lanes"]
 
 
+@pytest.mark.integration
 def test_return_filters_use_full_cached_audit_before_paging(server):
     from eprjphys.solvers.return_path import (
         BoardReturnPathCrossing,
@@ -251,6 +254,7 @@ def _merge(frames, metadata):
     return result
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("coupled", [False, True])
 def test_analyze_stream_precedes_slow_audit_and_matches_sync(server, rail, monkeypatch, coupled):
     entered, release = threading.Event(), threading.Event()
@@ -340,6 +344,7 @@ def test_analyze_stream_precedes_slow_audit_and_matches_sync(server, rail, monke
         assert combined[k] == sync[k], k
 
 
+@pytest.mark.integration
 def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
     params = {"board_token": rail["board_token"], "progressive": True, "performance_mode": True}
     started = _request(server, "scan-rails", params)
@@ -397,6 +402,7 @@ def test_scan_rails_stream_and_cancel(server, rail, monkeypatch):
     assert len(seen) == 1  # the cancelled queued job never entered the solver
 
 
+@pytest.mark.integration
 def test_shared_scene_and_pinout_across_workspaces(server, monkeypatch):
     counts = {"scene": 0, "pins": 0}
     original_scene = bridge.build_pcb_scene
@@ -428,6 +434,7 @@ def test_shared_scene_and_pinout_across_workspaces(server, monkeypatch):
     assert tasks[0].result()["scene"] == tasks[1].result()["scene"]
 
 
+@pytest.mark.integration
 def test_gnd_scan_complete_and_cache(server, monkeypatch):
     from eprjphys.solvers import gnd_return
 
@@ -460,6 +467,7 @@ def test_gnd_scan_complete_and_cache(server, monkeypatch):
     assert verify_structured_dict(cached).surface == "ext_ui"
 
 
+@pytest.mark.integration
 def test_synchronous_preflight_and_bad_cursor(server, rail, monkeypatch):
     for path, invalid in [
         ("analyze", {"dx_mm": 0}),
@@ -493,6 +501,7 @@ def test_synchronous_preflight_and_bad_cursor(server, rail, monkeypatch):
     assert len(server.progressive_jobs) == 0
 
 
+@pytest.mark.integration
 def test_ci_partial_fields_and_vault(server):
     partial = dict(
         elapsed_ms=125,
@@ -549,6 +558,7 @@ def test_registry_capacity_ttl_concurrency_and_replay():
     assert len(registry) == 0
 
 
+@pytest.mark.integration
 def test_worker_cold_dc_and_separate_cache(server, rail):
     """The opt-in path must not downgrade use_worker or leak a preview-only flag."""
     # Windows cold-spawn latency under parallel CI is not what this test measures.
@@ -599,6 +609,7 @@ def test_replay_isolated_from_mutation_and_cancel_is_terminal():
     assert registry.poll(job.job_id, key, 1)["deltas"] == []
 
 
+@pytest.mark.integration
 def test_solver_failure_after_first_frame_does_not_poison_cache(server, rail, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("expected test failure")
@@ -629,6 +640,7 @@ def test_solver_failure_after_first_frame_does_not_poison_cache(server, rail, mo
     assert _merge(frames, meta)["layout_audit"]["deferred"]
 
 
+@pytest.mark.integration
 def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_path):
     """One operating point, one supply drop and field rise on every surface."""
     from eprjphys.vcs.store import HardwareRepo
@@ -714,6 +726,7 @@ def test_current_trial_matches_scan_review_signoff_and_ledger(server, rail, tmp_
     assert saved["max_drop_mv"] == single["max_drop_mv"]
 
 
+@pytest.mark.integration
 def test_progressive_rail_scan_cache_clear_and_reproject(server, rail):
     params = dict(board_token=rail["board_token"], progressive=True, dx_mm=0.5)
     first, _ = _drain(server, _request(server, "scan-rails", params))
@@ -726,6 +739,7 @@ def test_progressive_rail_scan_cache_clear_and_reproject(server, rail):
     assert first[-1]["patch"]["rails"] == again[-1]["patch"]["rails"]
 
 
+@pytest.mark.integration
 def test_coupled_rail_reuse_skip_audits_top_n_and_timing(server, rail):
     req = dict(rail, progressive=True, coupled=True, top_n=1, skip_board_audits=True)
     first, meta = _drain(server, _request(server, "analyze", req))

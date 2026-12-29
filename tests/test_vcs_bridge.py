@@ -11,9 +11,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from eprjphys.core.envelope import unpack_envelope
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.store import HardwareRepo
+
+pytestmark = pytest.mark.integration
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

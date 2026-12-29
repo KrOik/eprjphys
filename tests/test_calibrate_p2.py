@@ -111,6 +111,7 @@ def test_cli_kit_calibrate_builtin_and_reference_json(
     assert out_fail["reference_calibration"]["passed_cases"] == 1
 
 
+@pytest.mark.integration
 def test_mcp_kit_calibrate_builtin_and_reference_json(tmp_path: Path) -> None:
     client = McpSyncTestClient()
     res = client.call_dict("eprjphys_kit_benchmark", {})
