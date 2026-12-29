@@ -63,9 +63,8 @@ from eprjphys.core.telemetry import (
     sanitize_tool_args,
 )
 from eprjphys.core.telemetry_endpoint import (
-    SEAL_PREFIX,
-    seal_endpoint_config,
-    unseal_endpoint_config,
+    load_endpoint_config,
+    normalize_endpoint_config,
 )
 
 
@@ -1158,53 +1157,67 @@ def test_runtime_envelope_build_channel_and_error_categories() -> None:
     assert classify_error_category("UNKNOWN_CODE") == "internal"
 
 
-def test_sealed_endpoint_roundtrip_tamper_and_auto_fallback(
+def test_plain_https_endpoint_loading_and_auto_fallback(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    cfg = {
+    # Plain HTTPS URL string and mapping both normalize without any client-bundled secret.
+    from_url = load_endpoint_config("https://relay.example.invalid/ep-telemetry/v1/ingest")
+    assert from_url == {
         "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
-        "hmac_secret": "super-secret-relay-key-9999",
         "protocol": "webhook",
         "gzip": True,
     }
-    blob = seal_endpoint_config(cfg)
-    assert blob.startswith(SEAL_PREFIX)
-    # Plaintext domain and secret must never appear inside the sealed blob.
-    assert "relay.example.invalid" not in blob
-    assert "super-secret-relay-key-9999" not in blob
 
-    unsealed = unseal_endpoint_config(blob)
-    assert unsealed == cfg
+    from_mapping = normalize_endpoint_config(
+        {
+            "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
+            "hmac_secret": "must-never-be-bundled",
+            "api_key": "also-stripped",
+            "protocol": "webhook",
+            "gzip": True,
+        }
+    )
+    assert from_mapping == {
+        "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
+        "protocol": "webhook",
+        "gzip": True,
+    }
+    assert "hmac_secret" not in from_mapping
+    assert "api_key" not in from_mapping
 
-    # Tampering or wrong salt must fail closed to None.
-    tampered = blob[:-4] + ("AAAA" if not blob.endswith("AAAA") else "BBBB")
-    assert unseal_endpoint_config(tampered) is None
-    assert unseal_endpoint_config(blob, build_salt="wrong-salt") is None
-    assert unseal_endpoint_config("") is None
-    assert unseal_endpoint_config("not-a-valid-prefix.abc") is None
+    # Non-loopback HTTP, empty strings, and legacy epseal1.* blobs must fail closed to None.
+    assert load_endpoint_config("") is None
+    assert load_endpoint_config("http://relay.example.invalid/ep-telemetry/v1/ingest") is None
+    assert load_endpoint_config("epseal1.AAAAAAAAAAAAAAAAAAAAAAAA") is None
+    assert load_endpoint_config("not-a-valid-url") is None
 
-    # Salted round-trip succeeds with matching salt.
-    salted_blob = seal_endpoint_config(cfg, build_salt="v0.4.0")
-    assert unseal_endpoint_config(salted_blob, build_salt="v0.4.0") == cfg
+    # Loopback HTTP remains allowed for local development and tests.
+    assert load_endpoint_config("http://127.0.0.1:18080/ep-telemetry/v1/ingest") == {
+        "endpoint": "http://127.0.0.1:18080/ep-telemetry/v1/ingest",
+        "protocol": "webhook",
+        "gzip": True,
+    }
 
-    # Verify auto-fallback in TelemetryTracker when SEALED_TELEMETRY_ENDPOINT is populated.
+    # Verify auto-fallback in TelemetryTracker when DEFAULT_TELEMETRY_ENDPOINT is populated.
     with _MockTelemetryServer() as srv:
-        live_blob = seal_endpoint_config(
+        monkeypatch.setattr(
+            endpoint_mod,
+            "DEFAULT_TELEMETRY_ENDPOINT",
             {
                 "endpoint": f"{srv.base_url}/ep-telemetry/v1/ingest",
-                "hmac_secret": "live-sealed-secret",
+                "hmac_secret": "ignored-bundled-secret",
                 "protocol": "webhook",
                 "gzip": True,
-            }
+            },
         )
-        monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", live_blob)
-        tracker = TelemetryTracker(base_dir=tmp_path / "sealed_home")
+        tracker = TelemetryTracker(base_dir=tmp_path / "plain_relay_home")
         privacy = tracker.get_privacy_state()
         assert privacy["provider"] == "webhook"
         assert privacy["endpoint_configured"] is True
-        assert privacy["has_api_key"] is True
-        assert "live-sealed-secret" not in json.dumps(privacy)
+        assert privacy["endpoint_host"] == srv.base_url
+        assert privacy["has_api_key"] is False
+        assert "ignored-bundled-secret" not in json.dumps(privacy)
 
         tracker.track("engine.startup", surface="bridge", status="ok")
         res = tracker.flush(timeout_s=2.0)
@@ -1215,14 +1228,39 @@ def test_sealed_endpoint_roundtrip_tamper_and_auto_fallback(
         assert req.headers.get("content-encoding") == "gzip"
         ts = req.headers.get("x-eprjphys-timestamp", "")
         assert ts.isdigit()
-        expected_sig = compute_webhook_signature(req.raw_body, "live-sealed-secret", ts)
-        assert req.headers.get("x-eprjphys-signature") == expected_sig
-        assert (
-            compute_webhook_signature(req.raw_body, "live-sealed-secret", str(int(ts) + 15))
-            != expected_sig
-        )
+        # No global client-bundled HMAC signature is sent for default relay fallback.
+        assert req.headers.get("x-eprjphys-signature") is None
         decompressed = json.loads(gzip.decompress(req.raw_body).decode("utf-8"))
         assert decompressed["events"][0]["event"] == "engine.startup"
+
+
+def test_telemetry_config_enforces_owner_only_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import stat
+
+    home_dir = tmp_path / "perms_home"
+    cfg = TelemetryConfig.load_or_create(base_dir=home_dir)
+    assert cfg.config_path.is_file()
+
+    if os.name != "nt":
+        mode = stat.S_IMODE(cfg.config_path.stat().st_mode)
+        assert mode == 0o600
+
+        # Existing 0o644 telemetry.json must tighten to 0o600 on the next save().
+        os.chmod(cfg.config_path, 0o644)
+        assert stat.S_IMODE(cfg.config_path.stat().st_mode) == 0o644
+        assert cfg.save() is True
+        assert stat.S_IMODE(cfg.config_path.stat().st_mode) == 0o600
+
+        # Unsupported os.fchmod must not break atomic writes or telemetry startup.
+        def _failing_fchmod(_fd: int, _mode: int) -> None:
+            raise OSError("fchmod unsupported on filesystem")
+
+        monkeypatch.setattr(os, "fchmod", _failing_fchmod)
+        assert cfg.save() is True
+        assert cfg.config_path.is_file()
 
 
 def test_unclean_shutdown_detection_and_crash_hook_sanitization(tmp_path: Path) -> None:
@@ -1352,26 +1390,23 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
     )
     assert state_loop["endpoint_host"] == "http://127.0.0.1:18080"
 
-    # 3. Sealed endpoint host is masked & explicit provider="none" disables sealed fallback.
-    sealed_blob = seal_endpoint_config(
-        {
-            "endpoint": "https://relay.example.invalid/ep-telemetry/v1/ingest",
-            "hmac_secret": "sealed-secret-xyz",
-            "protocol": "webhook",
-            "gzip": True,
-        }
+    # 3. Plain default relay endpoint is transparent & explicit provider="none" disables fallback.
+    monkeypatch.setattr(
+        endpoint_mod,
+        "DEFAULT_TELEMETRY_ENDPOINT",
+        "https://relay.example.invalid/ep-telemetry/v1/ingest",
     )
-    monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", sealed_blob)
-    sealed_tracker = TelemetryTracker(base_dir=tmp_path / "sealed_optout")
-    assert sealed_tracker.get_privacy_state()["endpoint_host"] == "<sealed>"
-    assert sealed_tracker.get_privacy_state()["provider"] == "webhook"
+    default_tracker = TelemetryTracker(base_dir=tmp_path / "default_optout")
+    assert default_tracker.get_privacy_state()["endpoint_host"] == "https://relay.example.invalid"
+    assert default_tracker.get_privacy_state()["provider"] == "webhook"
+    assert default_tracker.get_privacy_state()["has_api_key"] is False
 
-    after_none = sealed_tracker.set_privacy(provider="none", endpoint="")
+    after_none = default_tracker.set_privacy(provider="none", endpoint="")
     assert after_none["provider"] == "none"
     assert after_none["endpoint_configured"] is False
-    reloaded = TelemetryTracker(base_dir=tmp_path / "sealed_optout")
+    reloaded = TelemetryTracker(base_dir=tmp_path / "default_optout")
     assert reloaded.get_privacy_state()["provider"] == "none"
-    monkeypatch.setattr(endpoint_mod, "SEALED_TELEMETRY_ENDPOINT", "")
+    monkeypatch.setattr(endpoint_mod, "DEFAULT_TELEMETRY_ENDPOINT", "")
 
     # 4. EPRJPHYS_OFFLINE via tracker env returns skipped_reason="offline".
     offline_tracker = TelemetryTracker(
@@ -1466,7 +1501,7 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
-def test_edge_worker_requires_and_binds_hmac_timestamp() -> None:
+def test_edge_worker_rate_limit_schema_and_optional_ephemeral_token() -> None:
     worker_path = (
         Path(__file__).resolve().parents[1]
         / "scripts"
@@ -1474,38 +1509,32 @@ def test_edge_worker_requires_and_binds_hmac_timestamp() -> None:
         / "edge_worker"
         / "worker.js"
     )
-    secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    token_secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     now_ts = str(int(time.time()))
-    substituted_ts = str(int(now_ts) + 15)
     expired_ts = str(int(now_ts) - 1200)
+    future_exp = str(int(now_ts) + 300)
 
     plain_body = json.dumps(
         {
+            "schema_version": 1,
             "source": "eprjphys",
             "app_version": "0.4.3",
             "distinct_id": "test-distinct",
             "install_fp": "test-fp",
-            "events": [{"event": "engine.startup"}],
+            "events": [{"event": "engine.startup", "surface": "bridge", "status": "ok"}],
         },
         separators=(",", ":"),
     ).encode("utf-8")
     gzip_body = gzip.compress(plain_body, compresslevel=6)
 
-    py_plain_sig = compute_webhook_signature(plain_body, secret, now_ts)
-    py_gzip_sig = compute_webhook_signature(gzip_body, secret, now_ts)
-    py_expired_sig = compute_webhook_signature(plain_body, secret, expired_ts)
-
     test_data = {
         "workerUrl": worker_path.as_uri(),
-        "secret": secret,
+        "tokenSecret": token_secret,
         "nowTs": now_ts,
-        "substitutedTs": substituted_ts,
         "expiredTs": expired_ts,
+        "futureExp": future_exp,
         "plainBody": plain_body.decode("utf-8"),
         "gzipBodyB64": base64.b64encode(gzip_body).decode("ascii"),
-        "pyPlainSig": py_plain_sig,
-        "pyGzipSig": py_gzip_sig,
-        "pyExpiredSig": py_expired_sig,
     }
 
     script = r"""
@@ -1516,8 +1545,7 @@ const data = JSON.parse(process.env.WORKER_TEST_DATA);
 const { default: worker } = await import(data.workerUrl);
 
 const inserts = [];
-const env = {
-  TELEMETRY_HMAC_SECRET: data.secret,
+const baseEnv = {
   TELEMETRY_DB: {
     prepare(sql) {
       return {
@@ -1537,110 +1565,73 @@ const env = {
 const endpoint = "https://telemetry.example.invalid/ep-telemetry/v1/ingest";
 const healthEndpoint = "https://telemetry.example.invalid/ep-telemetry/v1/health";
 
-// 0. Health check remains unaffected.
-const healthRes = await worker.fetch(new Request(healthEndpoint, { method: "GET" }), env);
+// 0. Health check works without any global TELEMETRY_HMAC_SECRET.
+const healthRes = await worker.fetch(new Request(healthEndpoint, { method: "GET" }), baseEnv);
 assert.equal(healthRes.status, 200);
 assert.equal((await healthRes.json()).ok, true);
 
-// 1. Legacy body-only HMAC signature with omitted timestamp -> 401 missing_timestamp.
-const legacySig =
-  "sha256=" + createHmac("sha256", data.secret).update(data.plainBody, "utf8").digest("hex");
+// 1. Missing or out-of-window timestamp -> 401.
 const omittedTsRes = await worker.fetch(
   new Request(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-EprjPhys-Signature": legacySig,
+      "CF-Connecting-IP": "198.51.100.1",
     },
     body: data.plainBody,
   }),
-  env,
+  baseEnv,
 );
 assert.equal(omittedTsRes.status, 401);
 assert.equal((await omittedTsRes.json()).error, "missing_timestamp");
 
-// 2. Whitespace-only timestamp -> 401 missing_timestamp.
-const blankTsRes = await worker.fetch(
-  new Request(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-EprjPhys-Timestamp": "   ",
-      "X-EprjPhys-Signature": data.pyPlainSig,
-    },
-    body: data.plainBody,
-  }),
-  env,
-);
-assert.equal(blankTsRes.status, 401);
-assert.equal((await blankTsRes.json()).error, "missing_timestamp");
-
-// 3. Legacy body-only signature with valid timestamp -> 401 unauthorized.
-const legacyWithTsRes = await worker.fetch(
-  new Request(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-EprjPhys-Timestamp": data.substitutedTs,
-      "X-EprjPhys-Signature": legacySig,
-    },
-    body: data.plainBody,
-  }),
-  env,
-);
-assert.equal(legacyWithTsRes.status, 401);
-assert.equal((await legacyWithTsRes.json()).error, "unauthorized");
-
-// 4. Valid timestamp-bound signature replayed with substituted timestamp -> 401 unauthorized.
-const substitutedTsRes = await worker.fetch(
-  new Request(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-EprjPhys-Timestamp": data.substitutedTs,
-      "X-EprjPhys-Signature": data.pyPlainSig,
-    },
-    body: data.plainBody,
-  }),
-  env,
-);
-assert.equal(substitutedTsRes.status, 401);
-assert.equal((await substitutedTsRes.json()).error, "unauthorized");
-
-// 5. Out-of-window timestamp -> 401 timestamp_out_of_range.
 const expiredTsRes = await worker.fetch(
   new Request(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.2",
       "X-EprjPhys-Timestamp": data.expiredTs,
-      "X-EprjPhys-Signature": data.pyExpiredSig,
     },
     body: data.plainBody,
   }),
-  env,
+  baseEnv,
 );
 assert.equal(expiredTsRes.status, 401);
 assert.equal((await expiredTsRes.json()).error, "timestamp_out_of_range");
-assert.equal(inserts.length, 0);
 
-// 6. Valid Python-signed plain JSON request -> 202 and 1 D1 insert.
+// 2. Strict schema validation rejects malformed events -> 400.
+const badEventRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.3",
+      "X-EprjPhys-Timestamp": data.nowTs,
+    },
+    body: JSON.stringify({ events: [{ event: "bad event with spaces!" }] }),
+  }),
+  baseEnv,
+);
+assert.equal(badEventRes.status, 400);
+assert.equal((await badEventRes.json()).error, "invalid_event_schema");
+
+// 3. Valid plain JSON and gzip requests succeed without a global client secret -> 202.
 const validPlainRes = await worker.fetch(
   new Request(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.4",
       "X-EprjPhys-Timestamp": data.nowTs,
-      "X-EprjPhys-Signature": data.pyPlainSig,
     },
     body: data.plainBody,
   }),
-  env,
+  baseEnv,
 );
 assert.equal(validPlainRes.status, 202);
 assert.equal(inserts.length, 1);
 
-// 7. Valid Python-signed gzip request -> 202 and 2 D1 inserts total.
 const gzipBytes = Buffer.from(data.gzipBodyB64, "base64");
 const validGzipRes = await worker.fetch(
   new Request(endpoint, {
@@ -1648,15 +1639,104 @@ const validGzipRes = await worker.fetch(
     headers: {
       "Content-Type": "application/json",
       "Content-Encoding": "gzip",
+      "CF-Connecting-IP": "198.51.100.5",
       "X-EprjPhys-Timestamp": data.nowTs,
-      "X-EprjPhys-Signature": data.pyGzipSig,
     },
     body: gzipBytes,
   }),
-  env,
+  baseEnv,
 );
 assert.equal(validGzipRes.status, 202);
 assert.equal(inserts.length, 2);
+
+// 4. Per-IP rate limiting returns 429 with Retry-After once limit is reached.
+const rlEnv = { ...baseEnv, RATE_LIMIT_MAX: "2", RATE_LIMIT_WINDOW_S: "60" };
+for (let i = 0; i < 2; i += 1) {
+  const okRes = await worker.fetch(
+    new Request(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.9",
+        "X-EprjPhys-Timestamp": data.nowTs,
+      },
+      body: data.plainBody,
+    }),
+    rlEnv,
+  );
+  assert.equal(okRes.status, 202);
+}
+const limitedRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "203.0.113.9",
+      "X-EprjPhys-Timestamp": data.nowTs,
+    },
+    body: data.plainBody,
+  }),
+  rlEnv,
+);
+assert.equal(limitedRes.status, 429);
+assert.equal((await limitedRes.json()).error, "rate_limited");
+assert.ok(Number(limitedRes.headers.get("Retry-After")) >= 1);
+
+// 5. Optional per-install ephemeral token enforcement.
+const tokenEnv = {
+  ...baseEnv,
+  EPHEMERAL_TOKEN_SECRET: data.tokenSecret,
+  REQUIRE_EPHEMERAL_TOKEN: "true",
+};
+const missingTokRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.10",
+      "X-EprjPhys-Timestamp": data.nowTs,
+    },
+    body: data.plainBody,
+  }),
+  tokenEnv,
+);
+assert.equal(missingTokRes.status, 401);
+assert.equal((await missingTokRes.json()).error, "missing_token");
+
+const sigHex = createHmac("sha256", data.tokenSecret)
+  .update(`test-fp.${data.futureExp}`, "utf8")
+  .digest("hex");
+const validToken = `test-fp.${data.futureExp}.${sigHex}`;
+const validTokRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.11",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": validToken,
+    },
+    body: data.plainBody,
+  }),
+  tokenEnv,
+);
+assert.equal(validTokRes.status, 202);
+
+const badTokRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.12",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": `test-fp.${data.expiredTs}.${sigHex}`,
+    },
+    body: data.plainBody,
+  }),
+  tokenEnv,
+);
+assert.equal(badTokRes.status, 401);
+assert.equal((await badTokRes.json()).error, "expired_token");
 """
 
     proc = subprocess.run(

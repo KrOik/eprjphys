@@ -31,6 +31,7 @@ import platform
 import random
 import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -48,7 +49,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from eprjphys.core.observability import redact_pii, summarize_args, truncate_string
-from eprjphys.core.telemetry_endpoint import unseal_endpoint_config
+from eprjphys.core.telemetry_endpoint import load_endpoint_config
 
 if os.name == "nt":
     import msvcrt
@@ -701,17 +702,71 @@ def classify_error_category(
     return "internal"
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _restrict_windows_file_acl(path: Path) -> None:
+    """Best-effort owner-only ACL tightening on Windows using icacls."""
+    username = (os.environ.get("USERNAME") or "").strip()
+    if not username:
+        logger.warning(
+            "Unable to restrict Windows ACLs on %s: USERNAME environment variable is unset.",
+            path,
+        )
+        return
+    userdomain = (os.environ.get("USERDOMAIN") or "").strip()
+    principal = f"{userdomain}\\{username}" if userdomain else username
+    try:
+        proc = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:(R,W)"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            logger.warning(
+                "icacls failed to restrict permissions on %s (rc=%s): %s",
+                path,
+                proc.returncode,
+                detail,
+            )
+    except OSError as exc:
+        logger.warning("Unable to run icacls to restrict permissions on %s: %s", path, exc)
+
+
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    restrict_permissions: bool = False,
+) -> None:
     """Atomically write UTF-8 text to *path* using a same-directory temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_name = f".{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
     tmp_path = path.parent / tmp_name
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        if restrict_permissions and os.name != "nt":
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                try:
+                    os.fchmod(fd, 0o600)
+                except (AttributeError, OSError) as exc:
+                    logger.warning("Unable to enforce 0o600 mode on %s: %s", path, exc)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fd = -1
+                    fh.write(text)
+            finally:
+                if fd >= 0:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+        else:
+            tmp_path.write_text(text, encoding="utf-8")
+
         last_exc: OSError | None = None
         for attempt in range(4):
             try:
                 os.replace(tmp_path, path)
+                if restrict_permissions and os.name == "nt":
+                    _restrict_windows_file_acl(path)
                 return
             except PermissionError as exc:
                 last_exc = exc
@@ -1246,7 +1301,6 @@ class TelemetryConfig:
             key_from_env = False
 
         gzip_enabled = bool(self.gzip_enabled)
-        sealed_fallback_used = False
         if not provider_from_env and not endpoint_from_env and (
             provider == "none" or not endpoint
         ):
@@ -1261,17 +1315,14 @@ class TelemetryConfig:
                 endpoint_from_env = True
             else:
                 if not self.provider_explicit:
-                    sealed_cfg = unseal_endpoint_config()
-                    if sealed_cfg is not None:
-                        raw_proto = str(sealed_cfg.get("protocol") or "webhook").strip().lower()
+                    default_cfg = load_endpoint_config()
+                    if default_cfg is not None:
+                        raw_proto = str(default_cfg.get("protocol") or "webhook").strip().lower()
                         provider = (
                             raw_proto if raw_proto in VALID_PROVIDERS else "webhook"  # type: ignore[assignment]
                         )
-                        endpoint = str(sealed_cfg.get("endpoint") or "")
-                        if not key_from_env and sealed_cfg.get("hmac_secret"):
-                            api_key = str(sealed_cfg["hmac_secret"])
-                        gzip_enabled = bool(sealed_cfg.get("gzip", True))
-                        sealed_fallback_used = True
+                        endpoint = str(default_cfg.get("endpoint") or "")
+                        gzip_enabled = bool(default_cfg.get("gzip", True))
 
         return {
             "enabled": effective_enabled,
@@ -1282,7 +1333,6 @@ class TelemetryConfig:
             "endpoint": endpoint,
             "api_key": api_key,
             "gzip_enabled": gzip_enabled,
-            "sealed_endpoint_active": sealed_fallback_used,
             "dnt_optout": dnt_optout,
             "tel_optout": tel_optout,
             "provider_from_env": provider_from_env,
@@ -1316,7 +1366,7 @@ class TelemetryConfig:
             return False
         try:
             payload = json.dumps(self.to_persisted_dict(), indent=2, sort_keys=True) + "\n"
-            _atomic_write_text(self.config_path, payload)
+            _atomic_write_text(self.config_path, payload, restrict_permissions=True)
             return True
         except OSError:
             self.in_memory_fallback = True
@@ -3680,11 +3730,7 @@ class TelemetryTracker:
             "opt_out_reason": eff["opt_out_reason"],
             "provider": eff["provider"],
             "endpoint_configured": bool(eff["endpoint"]),
-            "endpoint_host": (
-                "<sealed>"
-                if eff["sealed_endpoint_active"]
-                else _safe_endpoint_host(eff["endpoint"])
-            ),
+            "endpoint_host": _safe_endpoint_host(eff["endpoint"]),
             "has_api_key": bool(eff["api_key"]),
             "flush_interval_s": float(self._config.flush_interval_s),
             "batch_size": int(self._config.batch_size),
