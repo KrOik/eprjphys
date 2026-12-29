@@ -479,12 +479,14 @@ class BoardGeometryCache:
         self._lock = threading.Lock()
         self._loading = _KeyedLocks()
         self._entries: OrderedDict[
-            tuple[str, int | str, int, int, str], tuple[BoardGeometry, int]
+            tuple[str, int | str, int, int, str, int | None], tuple[BoardGeometry, int]
         ] = OrderedDict()
         self._hits = 0
         self._misses = 0
 
-    def _lookup(self, sig: tuple[str, int | str, int, int, str]) -> BoardGeometry | None:
+    def _lookup(
+        self, sig: tuple[str, int | str, int, int, str, int | None]
+    ) -> BoardGeometry | None:
         with self._lock:
             cached = self._entries.get(sig)
             if cached is None:
@@ -498,11 +500,12 @@ class BoardGeometryCache:
         board_path: Path | str,
         *,
         force_refresh: bool = False,
+        pcb_index: int | None = None,
     ) -> BoardGeometry:
         path = Path(board_path)
         from eprjphys.core.vault_crypto import vault_key_fingerprint
 
-        sig = (*_path_signature(path), vault_key_fingerprint())
+        sig = (*_path_signature(path), vault_key_fingerprint(), pcb_index)
         if not force_refresh and (board := self._lookup(sig)) is not None:
             return board
 
@@ -510,13 +513,24 @@ class BoardGeometryCache:
         with self._loading.hold(sig):
             if not force_refresh and (board := self._lookup(sig)) is not None:
                 return board
-            board = load_board(path)
+            board = (
+                load_board(path, pcb_index=pcb_index)
+                if pcb_index is not None
+                else load_board(path)
+            )
             weight = _board_weight_bytes(board)
             with self._lock:
                 self._misses += 1
-                # Evict stale signatures for the same resolved path.
+                # Evict stale signatures for the same resolved path (keeping other pcb_index
+                # entries when the underlying file signature is unchanged).
                 resolved_str = sig[0]
-                for old_key in [k for k in self._entries if k[0] == resolved_str and k != sig]:
+                for old_key in [
+                    k
+                    for k in self._entries
+                    if k[0] == resolved_str
+                    and (k[-1] == pcb_index or k[:4] != sig[:4])
+                    and k != sig
+                ]:
                     del self._entries[old_key]
                 self._entries[sig] = (board, weight)
                 self._entries.move_to_end(sig)
@@ -634,6 +648,7 @@ def load_board_cached(
     board_path: Path | str,
     *,
     force_refresh: bool = False,
+    pcb_index: int | None = None,
 ) -> BoardGeometry:
     """Load `BoardGeometry` using the process-wide path/mtime-keyed cache."""
     t0_ns = time.perf_counter_ns()
@@ -645,7 +660,9 @@ def load_board_cached(
     if force_refresh:
         _INTENT_DRAFT_CACHE.invalidate(p)
     try:
-        board = _BOARD_GEOMETRY_CACHE.get_or_load(board_path, force_refresh=force_refresh)
+        board = _BOARD_GEOMETRY_CACHE.get_or_load(
+            board_path, force_refresh=force_refresh, pcb_index=pcb_index
+        )
     except Exception as exc:
         with contextlib.suppress(Exception):
             from eprjphys.core.telemetry import get_telemetry_tracker

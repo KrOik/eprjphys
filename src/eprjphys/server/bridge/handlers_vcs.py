@@ -40,7 +40,7 @@ from eprjphys.vcs.lifecycle import (
     editor_source,
     read_fence,
     rebuilt_copper_summary,
-    workspace_lock,
+    workspace_lock_for,
 )
 from eprjphys.vcs.manifest import (
     default_manifest,
@@ -99,6 +99,32 @@ from .workspace import (
 
 if TYPE_CHECKING:
     from .server import BridgeServer
+
+
+def _accepts_text_html(accept_header: str | None) -> bool:
+    """Return True when the HTTP Accept header explicitly opts in to ``text/html``."""
+    if not accept_header:
+        return False
+    for raw_part in accept_header.split(","):
+        segments = [seg.strip() for seg in raw_part.split(";") if seg.strip()]
+        if not segments:
+            continue
+        if segments[0].lower() != "text/html":
+            continue
+        rejected = False
+        for param in segments[1:]:
+            if "=" not in param:
+                continue
+            k, v = param.split("=", 1)
+            if k.strip().lower() == "q":
+                try:
+                    if float(v.strip()) <= 0.0:
+                        rejected = True
+                except ValueError:
+                    rejected = True
+        if not rejected:
+            return True
+    return False
 
 
 class _VcsHandlersMixin:
@@ -590,7 +616,7 @@ class _VcsHandlersMixin:
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
         expected = _vcs_opt_str(data, "expected_source")
-        with workspace_lock:
+        with workspace_lock_for(repo.root_dir):
             if read_fence(repo):
                 raise VcsError(
                     "工作区已恢复，请先完成画布同步再提交。",
@@ -1021,6 +1047,7 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=diff_conditions,
             intent_override=active_intent_obj,
+            board_cache=self.server.board_cache,
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -1072,6 +1099,7 @@ class _VcsHandlersMixin:
             intent_override=(
                 intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
             ),
+            board_cache=self.server.board_cache,
         )
 
         base_label = (
@@ -1131,6 +1159,39 @@ class _VcsHandlersMixin:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(html_text, encoding="utf-8", newline="\n")
             written_out_path = str(out_p)
+
+        response_format_raw = _vcs_opt_str(data, "response_format")
+        if response_format_raw is not None:
+            response_format = response_format_raw.lower()
+            if response_format not in {"json", "html"}:
+                raise BridgeValidationError(
+                    "Visual-diff 'response_format' must be 'json' or 'html'."
+                )
+        else:
+            response_format = None
+
+        accept_header = (
+            self.headers.get("Accept") if getattr(self, "headers", None) is not None else None
+        )
+        want_raw_html = (
+            response_format == "html"
+            if response_format is not None
+            else _accepts_text_html(accept_header)
+        )
+
+        if want_raw_html:
+            filename = (
+                Path(written_out_path).name
+                if written_out_path is not None
+                else "eprjphys_visual_diff.html"
+            )
+            self._send_html(HTTPStatus.OK, html_text, filename=filename)
+            return {
+                "ok": True,
+                "html_bytes": html_bytes,
+                "wrote_file": written_out_path is not None,
+                "response_format": "html",
+            }
 
         if data.get("return_html") is not None:
             return_html = bool(data["return_html"])
