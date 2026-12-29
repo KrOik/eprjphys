@@ -109,6 +109,7 @@ interface PanelTags {
   "btnInsSoLocateEda": "button";
   "btnInsSoOpenPhysics": "button";
   "btnInsSoOpenReview": "button";
+  "btnInsSoRerunStage": "button";
   "btnInsSoWaiveFinding": "button";
   "btnInspectorCollapse": "button";
   "btnInspectorExpand": "button";
@@ -128,7 +129,6 @@ interface PanelTags {
   "btnMfYamlCopy": "button";
   "btnMfYamlReload": "button";
   "btnMfYamlReset": "button";
-  "btnOpenBuiltinDemo": "button";
   "btnOpenCal": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
@@ -139,9 +139,7 @@ interface PanelTags {
   "btnPerfConfirm95": "button";
   "btnPerfDeferSolve": "button";
   "btnPerfDialogClose": "button";
-  "btnPhyGuideDemo": "button";
   "btnPhyGuideReturn": "button";
-  "btnPhyGuideSync": "button";
   "btnPhyIssuesFold": "button";
   "btnPhyKpiExpand": "button";
   "btnPhyKpiFold": "button";
@@ -457,6 +455,10 @@ interface PanelTags {
   "engineAgentHint": "p";
   "engineAgentSetup": "details";
   "engineApply": "button";
+  "engineBridgeCheckStatus": "p";
+  "engineBridgeUrl": "input";
+  "engineBtnApplyUrl": "button";
+  "engineBtnCheck": "button";
   "engineCheck": "button";
   "engineClose": "button";
   "engineCodexText": "code";
@@ -469,10 +471,11 @@ interface PanelTags {
   "engineCopyPip": "button";
   "engineCopyUv": "button";
   "engineCopyWheel": "button";
+  "engineDiagnosticsDetails": "details";
   "engineDownloadSkills": "button";
   "engineDownloadWheel": "button";
   "engineDrawer": "dialog";
-  "engineGuide": "button";
+  "engineEndpointDetails": "details";
   "engineHint": "p";
   "engineInstall": "button";
   "engineInstallGuide": "p";
@@ -485,6 +488,8 @@ interface PanelTags {
   "engineMessage": "p";
   "engineOffline": "button";
   "enginePackage": "p";
+  "enginePanelAdvanced": "div";
+  "enginePanelSetup": "div";
   "enginePhase": "strong";
   "engineRepair": "button";
   "engineRestart": "button";
@@ -493,6 +498,8 @@ interface PanelTags {
   "engineSetupNotice": "p";
   "engineStats": "div";
   "engineStop": "button";
+  "engineTabAdvanced": "button";
+  "engineTabSetup": "button";
   "engineTechnical": "p";
   "engineTitle": "h2";
   "engineUpdates": "details";
@@ -1114,6 +1121,9 @@ interface PanelTags {
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";
+  "wsRevImportBundleInput": "input";
+  "wsRevInsCommentInput": "input";
+  "wsRevInsCommentSave": "button";
   "wsRevIsolateBtn": "button";
   "wsRevIsolateClear": "button";
   "wsRevIsolateSearch": "button";
@@ -1122,7 +1132,15 @@ interface PanelTags {
   "wsRevLayersBtn": "button";
   "wsRevLayersNone": "button";
   "wsRevMoveTol": "input";
+  "wsRevPinCancel": "button";
+  "wsRevPinInput": "textarea";
+  "wsRevPinMode": "button";
+  "wsRevPinSave": "button";
   "wsRevRuler": "button";
+  "wsRevSignoffApprove": "button";
+  "wsRevSignoffAuthor": "input";
+  "wsRevSignoffChanges": "button";
+  "wsRevSignoffNote": "input";
   "wsRevStepNext": "button";
   "wsRevStepPrev": "button";
   "wsRevSwap": "button";

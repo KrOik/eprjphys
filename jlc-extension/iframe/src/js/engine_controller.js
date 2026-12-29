@@ -773,8 +773,84 @@
       }
     }
 
+    function setActiveTab(tab) {
+      const next = tab === 'advanced' ? 'advanced' : 'setup';
+      const setupTab = $('engineTabSetup');
+      const advTab = $('engineTabAdvanced');
+      const setupPanel = $('enginePanelSetup');
+      const advPanel = $('enginePanelAdvanced');
+      if (setupTab) {
+        setupTab.classList.toggle('active', next === 'setup');
+        setupTab.setAttribute('aria-selected', next === 'setup' ? 'true' : 'false');
+      }
+      if (advTab) {
+        advTab.classList.toggle('active', next === 'advanced');
+        advTab.setAttribute('aria-selected', next === 'advanced' ? 'true' : 'false');
+      }
+      if (setupPanel) setupPanel.hidden = next !== 'setup';
+      if (advPanel) advPanel.hidden = next !== 'advanced';
+    }
+
+    function setEngineEndpointStatus(msg, tone) {
+      const el = $('engineBridgeCheckStatus');
+      if (!el) return;
+      if (!msg) {
+        el.textContent = '';
+        el.hidden = true;
+        el.style.color = '';
+        el.removeAttribute('data-tone');
+        return;
+      }
+      el.textContent = msg;
+      el.hidden = false;
+      el.setAttribute('data-tone', tone || 'info');
+      if (tone === 'ok') el.style.color = 'var(--verdict-pass-fg)';
+      else if (tone === 'err') el.style.color = 'var(--verdict-fail-fg)';
+      else el.style.color = 'var(--text-secondary)';
+    }
+
+    async function handleEngineEndpointCheck() {
+      if (typeof checkBridgeEndpointDraft === 'function') {
+        return checkBridgeEndpointDraft({
+          key: 'engine',
+          inputId: 'engineBridgeUrl',
+          buttonId: 'engineBtnCheck',
+          statusId: 'engineBridgeCheckStatus',
+        });
+      }
+    }
+
+    async function handleEngineEndpointApply() {
+      const inputEl = $('engineBridgeUrl');
+      if (!inputEl || typeof confirmAndApplyBridgeUrl !== 'function') return;
+      if (typeof resetBridgeEndpointCheck === 'function') {
+        resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
+      }
+      let res;
+      try {
+        res = await confirmAndApplyBridgeUrl(inputEl.value);
+      } catch (err) {
+        const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎地址校验失败') : null;
+        setEngineEndpointStatus((info && info.message) || String(err?.message || err), 'err');
+        return;
+      }
+      if (!res || !res.accepted) {
+        setEngineEndpointStatus('已取消修改引擎地址。', 'info');
+        return;
+      }
+      syncSetup(true);
+      setEngineEndpointStatus(
+        res.changed ? '✓ 已应用新地址，正在连接引擎…' : '当前已使用该地址，正在重新连接…',
+        'ok',
+      );
+      await retryNow();
+    }
+
     function closeDrawer() {
       if (!drawer) return;
+      if (typeof resetBridgeEndpointCheck === 'function') {
+        resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
+      }
       try {
         if (typeof drawer.close === 'function' && drawer.open) {
           drawer.close();
@@ -787,8 +863,23 @@
       drawer.removeAttribute('open');
     }
 
-    function open() {
+    function open(opts) {
+      const o = (opts && typeof opts === 'object') ? opts : {};
       closeOverlayBackdrops();
+      setActiveTab(o.tab === 'advanced' ? 'advanced' : 'setup');
+      const origin = getValidatedBridgeBase();
+      const epInfo = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(origin) : null;
+      const endpointInput = $('engineBridgeUrl');
+      if (endpointInput) endpointInput.value = origin;
+      if (typeof resetBridgeEndpointCheck === 'function') {
+        resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
+      } else {
+        setEngineEndpointStatus('', '');
+      }
+      const endpointDetails = $('engineEndpointDetails');
+      if (endpointDetails) {
+        endpointDetails.open = Boolean(o.focusEndpoint || (epInfo && !epInfo.isLoopback));
+      }
       if (setupOrigin) syncSetup();
       if (current && !probe) schedule(150);
       if (drawer) {
@@ -796,6 +887,10 @@
           if (typeof drawer.showModal === 'function') drawer.showModal();
           else drawer.setAttribute('open', '');
         }
+      }
+      if (o.focusEndpoint && endpointInput) {
+        endpointInput.focus();
+        endpointInput.select();
       }
       if (current) fetchAndRenderJobs();
     }
@@ -2086,7 +2181,7 @@
               wasOnline ? 'RECOVERING' : 'UNAVAILABLE',
               wasOnline
                 ? '连接中断，正在尝试恢复。请勿重复提交写操作。'
-                : '请启动服务，或在设置中检查引擎地址。',
+                : '请启动服务，或在下方检查引擎地址。',
             );
             if (retry < later.length) schedule(later[retry++]);
           }
@@ -2116,11 +2211,49 @@
       };
       drawer.addEventListener('cancel', (ev) => {
         ev.preventDefault();
+        if (isBackdropOpen('edsConfirmBackdrop') && typeof closeSettingsConfirmModal === 'function') {
+          closeSettingsConfirmModal(false);
+          return;
+        }
         closeDrawer();
       });
       drawer.addEventListener('click', (ev) => {
         if (ev.target === drawer) closeDrawer();
       });
+      for (const [tabId, tabName] of /** @type {const} */ ([
+        ['engineTabSetup', 'setup'],
+        ['engineTabAdvanced', 'advanced'],
+      ])) {
+        const el = $(tabId);
+        if (el) {
+          el.addEventListener('click', () => setActiveTab(tabName));
+        }
+      }
+      if ($('engineBtnCheck')) {
+        $('engineBtnCheck').addEventListener('click', () => {
+          Promise.resolve().then(handleEngineEndpointCheck).catch(failure);
+        });
+      }
+      if ($('engineBtnApplyUrl')) {
+        $('engineBtnApplyUrl').addEventListener('click', () => {
+          Promise.resolve().then(handleEngineEndpointApply).catch(failure);
+        });
+      }
+      if ($('engineBridgeUrl')) {
+        $('engineBridgeUrl').addEventListener('input', () => {
+          if (typeof resetBridgeEndpointCheck === 'function') {
+            resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
+          } else {
+            setEngineEndpointStatus('', '');
+          }
+        });
+        $('engineBridgeUrl').addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            Promise.resolve().then(handleEngineEndpointCheck).catch(failure);
+          }
+        });
+      }
       const closeDrawerIfOpen = () => {
         if (drawer && (drawer.open || drawer.hasAttribute('open'))) closeDrawer();
       };

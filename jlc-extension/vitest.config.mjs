@@ -205,6 +205,13 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:empty-engine': {
+    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'physics_inspector', 'physics_standard', 'engine_controller'],
+    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+      'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
+      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
+  },
   'panel:review-audit': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],

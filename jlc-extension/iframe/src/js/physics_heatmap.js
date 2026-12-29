@@ -510,7 +510,14 @@
       host.appendChild(overlay);
     }
     overlay.hidden = false;
-    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) return;
+    const editionKey = (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) ? 'standard' : 'advanced';
+    if (
+      mode === 'intro' &&
+      overlay.querySelector('.phy-guide-card') &&
+      overlay.dataset.connected === String(Boolean(state.connected)) &&
+      overlay.dataset.hasBoard === String(Boolean(state.boardToken)) &&
+      overlay.dataset.edition === editionKey
+    ) return;
     const empty = mode === 'empty';
     overlay.className = 'phy-canvas-guide' + (empty ? ' is-net-empty' : '');
     // Standalone build without the quick bar stylesheet: never displace the canvas.
