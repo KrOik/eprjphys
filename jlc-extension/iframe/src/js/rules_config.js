@@ -1638,10 +1638,12 @@
         const startW = rect.width;
         const startH = rect.height;
         const onMove = (mEv) => {
-          const maxW = Math.max(640, window.innerWidth - 24);
-          const maxH = Math.max(420, window.innerHeight - 24);
-          const nextW = Math.min(maxW, Math.max(640, Math.round(startW + (mEv.clientX - startX) * 2)));
-          const nextH = Math.min(maxH, Math.max(420, Math.round(startH + (mEv.clientY - startY) * 2)));
+          const minW = Math.max(0, Math.min(360, window.innerWidth - 24));
+          const maxW = Math.max(minW, window.innerWidth - 24);
+          const minH = Math.max(0, Math.min(420, window.innerHeight - 24));
+          const maxH = Math.max(minH, window.innerHeight - 24);
+          const nextW = Math.min(maxW, Math.max(minW, Math.round(startW + (mEv.clientX - startX) * 2)));
+          const nextH = Math.min(maxH, Math.max(minH, Math.round(startH + (mEv.clientY - startY) * 2)));
           dialogEl.style.width = nextW + 'px';
           dialogEl.style.height = nextH + 'px';
         };
