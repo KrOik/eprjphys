@@ -684,6 +684,24 @@ class _SystemHandlersMixin:
             "revision": active_snap.manifest.revision,
         }
 
+    @staticmethod
+    def _sanitize_ota_sync_error(exc: OtaCatalogStoreError) -> str:
+        safe_messages = {
+            "OTA_SYNC_UNCONFIGURED": "Remote OTA catalog URL is not configured.",
+            "OTA_SYNC_HTTPS_REQUIRED": "Remote OTA sync requires an HTTPS URL.",
+            "OTA_SYNC_INVALID_URL": "Remote OTA catalog URL is invalid or not allowed.",
+            "OTA_SYNC_NETWORK_ERROR": "Remote OTA catalog fetch failed due to a network error.",
+            "OTA_SYNC_HTTP_ERROR": "Remote OTA catalog endpoint returned an error response.",
+            "OTA_SYNC_TOO_LARGE": "Remote OTA catalog response exceeded the maximum allowed size.",
+            "OTA_SYNC_INVALID_JSON": "Remote OTA catalog response was not valid JSON.",
+            "OTA_SYNC_HASH_MISMATCH": "Remote OTA catalog SHA-256 verification failed.",
+            "OTA_VALIDATION_FAILED": "Remote OTA catalog payload failed schema validation.",
+            "OTA_SIGNATURE_INVALID": (
+                "Remote OTA knowledge pack failed Ed25519 signature verification."
+            ),
+        }
+        return safe_messages.get(exc.code, "Remote OTA catalog sync failed.")
+
     def _handle_ota_catalog_sync(self, body: bytes) -> dict[str, Any]:
         if not self._check_ota_loopback():
             return {"ok": False, "error_code": "OTA_LOOPBACK_REQUIRED"}
@@ -707,7 +725,11 @@ class _SystemHandlersMixin:
             )
             self._send_json(
                 status,
-                {"ok": False, "error_code": exc.code, "error": str(exc)},
+                {
+                    "ok": False,
+                    "error_code": exc.code,
+                    "error": self._sanitize_ota_sync_error(exc),
+                },
                 extra_headers=OTA_RESPONSE_HEADERS,
             )
             return {"ok": False, "error_code": exc.code}
