@@ -1467,18 +1467,6 @@
     return false;
   }
 
-  async function vcsCancelCiPipeline() {
-    const jid = state.vcs && state.vcs.ciJobId;
-    if (!jid) return false;
-    try {
-      await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
-      return true;
-    } catch (err) {
-      vcsShowErrorBanner(err, '取消签核任务失败');
-      return false;
-    }
-  }
-
   async function vcsRunCiPipeline(opts) {
     if (state.vcs.ciBusy) return null;
     const wasDirty = Boolean(state.boardDirty);
