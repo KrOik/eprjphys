@@ -78,6 +78,7 @@ from eprjphys.core.passive_fields import (
     capacitor_fields,
     package_cap_rl,
 )
+from eprjphys.core.payload import crossing_sort_key
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.progressive import current_progressive_tracker
@@ -8186,20 +8187,33 @@ def solve_gnd_return_noise_scan(
         if tracker is not None:
             tracker.update_subprogress("gnd_scan_full", 0.4, "检查跨分割与换层回流路径")
         # Local 1 A probes are independent of the driver/supply ports used for Z21.
-        geometry = return_geometry
-        if geometry is None:
-            active_nets = {
-                a.associated_net
-                for a in active_aggs
-                if a.associated_net
-                and a.associated_net != gnd_net
-                and not is_config_or_control_net(a.associated_net)
-                and not _is_dc_supply_rail_net(board, a.associated_net)
-            }
-            high_speed = board_high_speed_nets(
-                board, {item.net for group in (board.traces, board.vias) for item in group}
-            )
-            geometry = scan_return_geometry(board, sorted(active_nets | high_speed))
+        active_nets = {
+            a.associated_net
+            for a in active_aggs
+            if a.associated_net
+            and a.associated_net != gnd_net
+            and not is_config_or_control_net(a.associated_net)
+            and not _is_dc_supply_rail_net(board, a.associated_net)
+        }
+        high_speed = board_high_speed_nets(
+            board, {item.net for group in (board.traces, board.vias) for item in group}
+        )
+        required_nets = {n for n in (active_nets | high_speed) if not is_unassigned_net_name(n)}
+        if return_geometry is None:
+            crossings = scan_return_geometry(board, sorted(required_nets)).crossings
+        else:
+            scanned_nets = getattr(return_geometry, "scanned_nets", None)
+            if scanned_nets is None:
+                crossings = list(return_geometry.crossings)
+            else:
+                missing_nets = sorted(required_nets - set(scanned_nets))
+                crossings = [c for c in return_geometry.crossings if c.net in required_nets]
+                if missing_nets:
+                    delta = scan_return_geometry(board, missing_nets)
+                    crossings.extend(delta.crossings)
+                    crossings.sort(key=crossing_sort_key)
+        # Avoid evaluating high-speed return crossings at DC or 10 kHz unless requested.
+        if cfg.cursor_freq_hz is not None and cfg.cursor_freq_hz > 0.0:
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
         elif frequencies_hz[-1] >= 1.0e6:
             target_lf = min(100.0e6, float(frequencies_hz[-1]))
@@ -8207,7 +8221,7 @@ def solve_gnd_return_noise_scan(
             local_freq = min(ac_fs, key=lambda f: abs(f - target_lf))
         else:
             local_freq = frequencies_hz[cursor_idx] or next(f for f in frequencies_hz if f > 0)
-        selected = geometry.crossings[:12]
+        selected = crossings[:12]
         check_solver_cancelled()
         if tracker is not None:
             tracker.update_subprogress("gnd_scan_full", 0.85, "核对局部回流阻抗")

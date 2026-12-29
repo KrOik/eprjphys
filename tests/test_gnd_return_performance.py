@@ -134,3 +134,96 @@ def test_geodesic_precompute_and_demand_share_exact_seeds(monkeypatch):
     for key in keys:
         assert not np.any(scene.distances(key))
     assert calls == [1, 1]
+
+
+def test_solve_gnd_return_noise_scan_return_geometry_parity_and_delta_nets(monkeypatch):
+    from pathlib import Path
+
+    from eprjphys.orchestration.board_cache import load_board_cached
+    from eprjphys.solvers import gnd_return as gnd
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    demo_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "eprjphys"
+        / "demo"
+        / "eprjphys_demo.epro2"
+    )
+    board = load_board_cached(demo_path)
+    full_report = geometry.scan_return_geometry(board)
+    assert len(full_report.scanned_nets) >= 2
+    assert full_report.crossings
+
+    port_cache = gnd.GndPortCache()
+    base_cfg = gnd.GndReturnScanConfig(dx_mm=2.0, n_points=17)
+    grid = CachedDiscretization(board, base_cfg.dx_mm, base_cfg.max_ac_cells)
+
+    # 1. Exact parity with default local_freq and explicit cursor_freq_hz override.
+    orig_scan = gnd.scan_return_geometry
+    for cursor_hz in (None, 1.0e6):
+        cfg = gnd.GndReturnScanConfig(dx_mm=2.0, n_points=17, cursor_freq_hz=cursor_hz)
+        uncached = gnd.solve_gnd_return_noise_scan(
+            board, cfg, discretization=grid, port_cache=port_cache
+        )
+        scan_calls: list[list[str] | None] = []
+
+        def record_scan(b, nets=None, _calls=scan_calls, _orig=orig_scan, **kwargs):
+            _calls.append(list(nets) if nets is not None else None)
+            return _orig(b, nets, **kwargs)
+
+        monkeypatch.setattr(gnd, "scan_return_geometry", record_scan)
+        cached = gnd.solve_gnd_return_noise_scan(
+            board,
+            cfg,
+            discretization=grid,
+            port_cache=port_cache,
+            return_geometry=full_report,
+        )
+        monkeypatch.setattr(gnd, "scan_return_geometry", orig_scan)
+        assert scan_calls == []
+        assert cached.local_returns == uncached.local_returns
+        assert len(cached.local_returns) > 0
+
+    # 2. Active aggressor referencing a non-high-speed net absent from cached report:
+    #    only the missing delta net should be scanned and results must match uncached bit-for-bit.
+    ident = port_cache.identify(board, gnd_net=None, intent=None)
+    scanned_set = set(full_report.scanned_nets)
+    extra_net = next(
+        t.net
+        for t in board.traces
+        if t.net
+        and t.net != ident.primary_gnd_net
+        and t.net not in scanned_set
+        and not gnd.is_config_or_control_net(t.net)
+        and not gnd._is_dc_supply_rail_net(board, t.net)
+    )
+    from dataclasses import replace as dc_replace
+
+    aggs = list(ident.aggressors)
+    aggs[0] = dc_replace(aggs[0], associated_net=extra_net)
+    delta_cfg = gnd.GndReturnScanConfig(
+        dx_mm=2.0, n_points=17, aggressors=aggs, victims=list(ident.victims)
+    )
+    uncached_delta = gnd.solve_gnd_return_noise_scan(
+        board, delta_cfg, discretization=grid, port_cache=port_cache
+    )
+
+    delta_calls: list[list[str] | None] = []
+    orig_scan = gnd.scan_return_geometry
+
+    def record_delta_scan(b, nets=None, **kwargs):
+        delta_calls.append(list(nets) if nets is not None else None)
+        return orig_scan(b, nets, **kwargs)
+
+    monkeypatch.setattr(gnd, "scan_return_geometry", record_delta_scan)
+    cached_delta = gnd.solve_gnd_return_noise_scan(
+        board,
+        delta_cfg,
+        discretization=grid,
+        port_cache=port_cache,
+        return_geometry=full_report,
+    )
+    assert delta_calls == [[extra_net]]
+    assert cached_delta.local_returns == uncached_delta.local_returns
+
