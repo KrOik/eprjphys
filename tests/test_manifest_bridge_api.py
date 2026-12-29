@@ -426,6 +426,142 @@ def test_manifest_bridge_read_save_validation_and_traversal_guard(
         assert ext_err["error_code"] == "MANIFEST_INVALID"
         assert not (repo_dir / "eprjphys.txt").exists()
 
+        # 8. Out-of-root read (relative traversal & absolute) -> 400 MANIFEST_INVALID
+        outside_txt = tmp_path / "canary_outside.txt"
+        outside_txt.write_text("SECRET_OUTSIDE_CANARY", encoding="utf-8")
+        outside_yaml = tmp_path / "canary_outside.yaml"
+        outside_yaml.write_text("schema_version: eprjphys/manifest/v1\n", encoding="utf-8")
+
+        st, read_trav_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {
+                "repo_root": str(repo_dir),
+                "manifest_path": "../canary_outside.txt",
+            },
+        )
+        assert st == 400
+        assert read_trav_err["error_code"] == "MANIFEST_INVALID"
+        assert "SECRET_OUTSIDE_CANARY" not in json.dumps(read_trav_err)
+
+        st, read_abs_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {
+                "repo_root": str(repo_dir),
+                "manifest_path": str(outside_yaml),
+            },
+        )
+        assert st == 400
+        assert read_abs_err["error_code"] == "MANIFEST_INVALID"
+
+        # 9. Non-YAML manifest_path read inside repo_root -> 400 MANIFEST_INVALID
+        inside_txt = repo_dir / "notes.txt"
+        inside_txt.write_text("PRIVATE_NOTES", encoding="utf-8")
+        st, read_ext_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {
+                "repo_root": str(repo_dir),
+                "manifest_path": "notes.txt",
+            },
+        )
+        assert st == 400
+        assert read_ext_err["error_code"] == "MANIFEST_INVALID"
+        assert "PRIVATE_NOTES" not in json.dumps(read_ext_err)
+
+        # 10. .git and .eprjphys metadata directory targets -> 400 MANIFEST_INVALID
+        for meta_dir_name in (".git", ".eprjphys"):
+            meta_dir = repo_dir / meta_dir_name
+            meta_dir.mkdir(exist_ok=True)
+            meta_yaml = meta_dir / "config.yaml"
+            meta_yaml.write_text("secret: true\n", encoding="utf-8")
+
+            st, meta_read_err = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/read",
+                {
+                    "repo_root": str(repo_dir),
+                    "manifest_path": f"{meta_dir_name}/config.yaml",
+                },
+            )
+            assert st == 400
+            assert meta_read_err["error_code"] == "MANIFEST_INVALID"
+
+            meta_write_target = meta_dir / "injected.yaml"
+            st, meta_save_err = _post_json(
+                base_url,
+                "/api/v1/ci/manifest/save",
+                {
+                    "repo_root": str(repo_dir),
+                    "manifest_path": f"{meta_dir_name}/injected.yaml",
+                    "mode": "structured",
+                    "manifest": full_mf.to_dict(),
+                },
+            )
+            assert st == 400
+            assert meta_save_err["error_code"] == "MANIFEST_INVALID"
+            assert not meta_write_target.exists()
+
+        # 11. Symlink escape inside repo_root -> 400 MANIFEST_INVALID on read and save
+        symlink_escape = repo_dir / "escape_link.yaml"
+        symlink_escape.symlink_to(outside_yaml)
+        st, sym_read_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {
+                "repo_root": str(repo_dir),
+                "manifest_path": "escape_link.yaml",
+            },
+        )
+        assert st == 400
+        assert sym_read_err["error_code"] == "MANIFEST_INVALID"
+
+        symlink_write_target = tmp_path / "symlink_write_target.yaml"
+        symlink_write = repo_dir / "escape_write.yaml"
+        symlink_write.symlink_to(symlink_write_target)
+        st, sym_save_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(repo_dir),
+                "manifest_path": "escape_write.yaml",
+                "mode": "structured",
+                "manifest": full_mf.to_dict(),
+            },
+        )
+        assert st == 400
+        assert sym_save_err["error_code"] == "MANIFEST_INVALID"
+        assert not symlink_write_target.exists()
+
+        # 12. manifest_path without repo_root, board_token, or board_path -> 400 MANIFEST_INVALID
+        canary_write = tmp_path / "uncontained_write.yaml"
+        st, nobase_read_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/read",
+            {"manifest_path": str(outside_yaml)},
+        )
+        assert st == 400
+        assert nobase_read_err["error_code"] == "MANIFEST_INVALID"
+
+        st, nobase_save_err = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "manifest_path": str(canary_write),
+                "mode": "yaml",
+                "yaml_text": (
+                    "schema_version: eprjphys/manifest/v1\n"
+                    "project:\n"
+                    "  name: canary\n"
+                    "  board: board.epro2\n"
+                ),
+            },
+        )
+        assert st == 400
+        assert nobase_save_err["error_code"] == "MANIFEST_INVALID"
+        assert not canary_write.exists()
+
     # 8. Telemetry zero-PII & DO_NOT_TRACK check
     tracker = get_telemetry_tracker()
     assert not tracker.is_enabled
