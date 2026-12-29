@@ -407,28 +407,47 @@ const inspector = {
   querySelectorAll(sel) { return sel === 'details' ? this.details : []; },
 };
 let ws, root = {scrollTop:0};
-const node = value => ({
-  getAttribute: () => value, addEventListener(k, fn) { this[k] = fn; },
-  classList: {remove() {}, toggle() {}},
-});
-const cards = stages.map(s => node(s.id)), filter = node(stages[0].id);
+const panelListeners = {};
+const node = (value, kind) => {
+  const el = {
+    getAttribute: (attr) => attr === 'data-stage-filter' || attr === 'data-stage-id' || attr === 'data-fid' ? value : null,
+    addEventListener(k, fn) { this[k] = fn; },
+    classList: {add() {}, remove() {}, toggle() {}},
+    closest(sel) {
+      if (kind === 'stage' && sel.includes('.eds-stage-card')) return el;
+      if (kind === 'filter' && sel.includes('.so-filter-pill')) return el;
+      if (kind === 'row' && sel.includes('.so-finding-row')) return el;
+      return null;
+    },
+    click(ev) {
+      (panelListeners.click || []).forEach(fn => fn({target: el, stopPropagation() {}, ...(ev || {})}));
+    },
+  };
+  return el;
+};
+const cards = stages.map(s => node(s.id, 'stage')), filter = node(stages[0].id, 'filter');
 let row;
 const panel = {
   scrollTop:0,
+  contains: () => true,
+  addEventListener(k, fn) { (panelListeners[k] ||= []).push(fn); },
   set innerHTML(s) { this.html = s; root = {scrollTop:0}; this.scrollTop = 0; },
   querySelector: sel => sel === '.so-root' ? root : null,
   querySelectorAll(sel) {
     if (sel.startsWith('.so-stage-grid')) return cards;
     if (sel.startsWith('.so-filter-pill')) return [filter];
     if (sel === '.so-finding-row[data-fid]') {
-      row = node(this.html.match(/data-fid="([^"]+)"/)[1]);
+      row = node(this.html.match(/data-fid="([^"]+)"/)[1], 'row');
       return [row];
     }
     return [];
   },
 };
+let inspectorHtml = '';
 function inspect() {
-  ws.renderInspector(store.selection, ctx);
+  const out = ws.renderInspector(store.selection, ctx);
+  if (out && typeof out === 'object' && out.__edsKeepInspector === true) return;
+  inspectorHtml = typeof out === 'string' ? out : '';
   inspector.firstElementChild = {dataset:{}};
   inspector.details = [{open:false}, {open:false}];
   inspector.scrollTop = 0;
@@ -459,8 +478,9 @@ assert.match(panel.html, /components=2/);
 assert.match(panel.html, /eds-stage-card is-running/);
 assert.match(panel.html, /eds-stage-card is-pending/);
 assert.doesNotMatch(panel.html, /so-skeleton|so-pass-notice|components=999|so-prev-report/);
-assert.equal(cards[1].click, undefined);
-assert.equal(cards[2].click, undefined);
+cards[1].click();
+cards[2].click();
+assert.equal(store.selection, undefined);
 bus['vcs:ci-tick']({elapsed_ms:5000, eta_ms:7000});
 assert.match(clock.textContent, /5s · 预计剩余 ~7s/);
 bus['vcs:ci-tick']({elapsed_ms:13000, eta_ms:0, percent:40});
@@ -501,7 +521,7 @@ vcs.ciProgress.partial_findings = [blocker,{...warning}];
 render();
 assert.equal(store.selection.id, fid);
 assert.equal(store.selection.item.rule_id, 'EARLY');
-assert.match(ws.renderInspector(store.selection, ctx), /early/);
+assert.match(inspectorHtml, /early/);
 assert.equal(inspector.details[0].open, true);
 assert.equal(inspector.scrollTop, 130);
 assert.match(panel.html, /so-filter-pill active" data-stage-filter="S0:integrity"/);

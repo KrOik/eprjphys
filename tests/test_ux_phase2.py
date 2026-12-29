@@ -204,9 +204,11 @@ def test_html_report_before_after_phase2_metrics_and_determinism(tmp_path: Path)
         scripts = re.findall(r"<script>(.*?)</script>", html_a, flags=re.S)
         assert len(scripts) == 1
         proc = subprocess.run(
-            ["node", "-e", "new Function(process.argv[1]);", scripts[0]],
+            ["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=scripts[0],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=10,
             check=False,
         )

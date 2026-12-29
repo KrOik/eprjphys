@@ -150,9 +150,11 @@ def test_report_si_rendering_is_deterministic_and_js_valid() -> None:
         scripts = re.findall(r"<script>(.*?)</script>", doc_a, flags=re.S)
         assert len(scripts) == 1
         proc = subprocess.run(
-            ["node", "-e", "new Function(process.argv[1]);", scripts[0]],
+            ["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=scripts[0],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=10,
             check=False,
         )
@@ -239,11 +241,14 @@ def test_iframe_v03_static_contract() -> None:
     assert "setParseWarnings('analyze'" in html_text
     assert "'<li>' + escapeHtml(w) + '</li>'" in html_text
 
-    # widen_trace native apply inside the same DRC-gated command group
+    # widen_trace native apply consolidated in task_module.js (#102)
+    task_module_text = (
+        IFRAME_HTML.parents[1] / "task_module.js"
+    ).read_text(encoding="utf-8")
     assert "widen_trace" in html_text
-    assert "eda.pcb_PrimitiveLine.getAll" in html_text
-    assert "eda.pcb_PrimitiveLine.modify" in html_text
-    assert "applyWidenTracePatchNative" in html_text
+    assert "eda.pcb_PrimitiveLine.getAll" in task_module_text
+    assert "eda.pcb_PrimitiveLine.modify" in task_module_text
+    assert "applyWidenTracePatch" in task_module_text
     # The command group order is checked in native_widen.test.mjs.
 
     # All pre-existing tabs and IDs preserved
@@ -419,9 +424,11 @@ def test_report_script_escaping_canvas_edges_and_diff_float_units() -> None:
         scripts = re.findall(r"<script>(.*?)</script>", stitch, flags=re.S)
         assert len(scripts) == 1
         proc = subprocess.run(
-            ["node", "-e", "new Function(process.argv[1]);", scripts[0]],
+            ["node", "-e", "new Function(require('fs').readFileSync(0, 'utf8'));"],
+            input=scripts[0],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=10,
             check=False,
         )
