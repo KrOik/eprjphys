@@ -817,7 +817,14 @@ class DesignPlanRunner:
 
         # Start fresh journal for a new run_id (write-ahead header).
         target_log.parent.mkdir(parents=True, exist_ok=True)
-        with target_log.open("w", encoding="utf-8") as fh:
+        try:
+            fh = target_log.open("x", encoding="utf-8")
+        except FileExistsError as exc:
+            raise DesignPlanError(
+                f"Plan run log {target_log.name!r} already exists. Choose a new filename.",
+                error_code="PLAN_LOG_EXISTS",
+            ) from exc
+        with fh:
             header = {
                 "event": "plan_started",
                 "version": 1,

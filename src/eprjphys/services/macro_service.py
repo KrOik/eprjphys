@@ -34,6 +34,7 @@ from eprjphys.mcp.middleware import (
 from eprjphys.mcp.router_base import RegisteredTool
 from eprjphys.mcp.toolsets import ToolsetCatalog
 from eprjphys.services.intent_service import validate_output_file_path
+from eprjphys.services.output_paths import require_new_output
 
 _DENIED_RECURSIVE_MACRO_TOOLS: frozenset[str] = frozenset(
     {
@@ -280,10 +281,11 @@ def run_macro_launch(
             if isinstance(log_path, Path)
             else validate_output_file_path(
                 str(log_path),
-                allowed_suffixes=(".jsonl", ".log", ".json"),
+                allowed_suffixes=(".jsonl", ".log"),
                 allowed_roots=allowed_output_roots,
             )
         )
+        require_new_output(validated_log)
 
     executor = _build_step_executor(
         runtime=eff_runtime,
