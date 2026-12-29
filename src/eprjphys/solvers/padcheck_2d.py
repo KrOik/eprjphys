@@ -21,10 +21,11 @@ polygons and ``STRtree`` spatial indexing:
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import shapely as shp
 from shapely import LineString, Point, Polygon, STRtree, box
 from shapely.geometry.base import BaseGeometry
@@ -59,6 +60,8 @@ DEFAULT_PADCHECK_RULES: dict[str, float] = {
 
 _EPS = 1e-6
 _QUAD_SEGS = 12
+_TRACE_BUFFER_CHUNK = 1024
+_QUERY_CHUNK = 512
 
 _TOP_TOKENS = frozenset({"top", "toplayer", "f.cu", "l1", "1"})
 _BOTTOM_TOKENS = frozenset({"bottom", "bottomlayer", "b.cu", "l2", "2"})
@@ -277,6 +280,66 @@ def clearance_windows(geometries, margin: float):
     """Conservative STRtree envelopes. Actual clearances use the original copper."""
     x0, y0, x1, y1 = shp.bounds(geometries).T
     return shp.box(x0 - margin, y0 - margin, x1 + margin, y1 + margin)
+
+
+def _batch_clearance_pairs(
+    query_geoms: np.ndarray,
+    query_windows: np.ndarray,
+    target_tree: STRtree,
+    target_geoms: np.ndarray,
+    max_dist: float,
+    *,
+    self_query: bool = False,
+    pair_filter: Callable[[int, int], bool] | None = None,
+    inclusive_max: bool = False,
+    use_dwithin: bool = False,
+) -> Iterator[tuple[int, int, float]]:
+    """Query ``target_tree`` in chunks, pre-filter pairs, and yield sorted hits."""
+    n_queries = len(query_windows)
+    for first in checked(range(0, n_queries, _QUERY_CHUNK)):
+        rows, cols = target_tree.query(query_windows[first : first + _QUERY_CHUNK])
+        if rows.size == 0:
+            continue
+        rows = rows + first
+        if self_query:
+            mask = cols > rows
+            rows = rows[mask]
+            cols = cols[mask]
+            if rows.size == 0:
+                continue
+
+        if pair_filter is not None:
+            kept_i: list[int] = []
+            kept_j: list[int] = []
+            for i, j in zip(rows.tolist(), cols.tolist(), strict=True):
+                if pair_filter(i, j):
+                    kept_i.append(i)
+                    kept_j.append(j)
+            if not kept_i:
+                continue
+            cand_i = np.asarray(kept_i, dtype=np.intp)
+            cand_j = np.asarray(kept_j, dtype=np.intp)
+        else:
+            cand_i = rows
+            cand_j = cols
+
+        if use_dwithin:
+            near_mask = shp.dwithin(query_geoms[cand_i], target_geoms[cand_j], max_dist + _EPS)
+            if not np.any(near_mask):
+                continue
+            cand_i = cand_i[near_mask]
+            cand_j = cand_j[near_mask]
+
+        dists = shp.distance(query_geoms[cand_i], target_geoms[cand_j])
+        hit_mask = dists <= max_dist if inclusive_max else dists < max_dist
+        if not np.any(hit_mask):
+            continue
+        hit_i = cand_i[hit_mask]
+        hit_j = cand_j[hit_mask]
+        hit_d = dists[hit_mask]
+        order = np.lexsort((hit_j, hit_i))
+        for k in order.tolist():
+            yield int(hit_i[k]), int(hit_j[k]), float(hit_d[k])
 
 
 def _midpoint(geom_a: BaseGeometry, geom_b: BaseGeometry) -> tuple[float, float]:
@@ -571,12 +634,42 @@ def run_padcheck(
             )
 
     trace_items: list[_TraceItem] = []
-    for idx, trace in enumerate(checked(board.traces)):
-        geom = trace_polygon(trace)
-        if geom is not None:
-            trace_items.append(
-                _TraceItem(idx=idx, trace=trace, geom=geom, layer=canonical_layer(trace.layer))
-            )
+    traces_seq = board.traces
+    for first in checked(range(0, len(traces_seq), _TRACE_BUFFER_CHUNK)):
+        batch = traces_seq[first : first + _TRACE_BUFFER_CHUNK]
+        normal_pos: list[int] = []
+        normal_coords: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        normal_radii: list[float] = []
+        for offset, trace in enumerate(batch):
+            if trace.width_mm <= 0:
+                continue
+            if trace.start_mm != trace.end_mm:
+                normal_pos.append(offset)
+                normal_coords.append((trace.start_mm, trace.end_mm))
+                normal_radii.append(trace.width_mm / 2.0)
+
+        batch_geoms: list[BaseGeometry | None] = [None] * len(batch)
+        if normal_pos:
+            lines = shp.linestrings(normal_coords)
+            buffered = shp.buffer(lines, normal_radii, quad_segs=8, cap_style="round")
+            for pos, geom in zip(normal_pos, buffered, strict=True):
+                batch_geoms[pos] = geom
+
+        for offset, trace in enumerate(batch):
+            if trace.width_mm <= 0:
+                continue
+            geom = batch_geoms[offset]
+            if geom is None:
+                geom = trace_polygon(trace)
+            if geom is not None:
+                trace_items.append(
+                    _TraceItem(
+                        idx=first + offset,
+                        trace=trace,
+                        geom=geom,
+                        layer=canonical_layer(trace.layer),
+                    )
+                )
 
     poly_items: list[_PolyItem] = []
     for idx, cpoly in enumerate(checked(board.polygons)):
@@ -587,269 +680,299 @@ def run_padcheck(
             poly_items.append(_PolyItem(idx=idx, poly=cpoly, geom=geom, layers=p_layers))
 
     gate_step("model", "clearance")
+    pad_geoms = np.asarray([p.geom for p in pad_items], dtype=object) if pad_items else None
+    pad_tree = STRtree(pad_geoms) if pad_geoms is not None else None
+
     # 2. Pad-to-Pad checks (SAME_NET_OVERLAP, SAME_NET_GAP, SHORT, INTRA)
-    if len(pad_items) >= 2:
-        pad_geoms = [p.geom for p in pad_items]
-        pad_tree = STRtree(pad_geoms)
-        query_margin = (
-            max(
-                cfg["short_error_mm"],
-                cfg["intra_error_mm"],
-                cfg["short_warn_mm"],
-                cfg["same_net_gap_warn_mm"],
-                cfg["intra_warn_mm"],
-            )
-            + 1e-4
+    if len(pad_items) >= 2 and pad_geoms is not None and pad_tree is not None:
+        max_pad_thresh = max(
+            cfg["short_error_mm"],
+            cfg["intra_error_mm"],
+            cfg["short_warn_mm"],
+            cfg["same_net_gap_warn_mm"],
+            cfg["intra_warn_mm"],
         )
+        query_margin = max_pad_thresh + 1e-4
+        pad_windows = clearance_windows(pad_geoms, query_margin)
 
-        for i, a in enumerate(checked(pad_items)):
-            for j in pad_tree.query(_query_box(a.geom, query_margin)):
-                j = int(j)
-                if j <= i:
-                    continue
-                b = pad_items[j]
-                shared_layers = a.layers & b.layers
-                if not shared_layers:
-                    continue
-                dist = float(a.geom.distance(b.geom))
-                overlaps = dist <= _EPS and (
-                    a.geom.intersection(b.geom).area > _EPS or a.geom.intersects(b.geom)
-                )
-                overlap_area = float(a.geom.intersection(b.geom).area) if overlaps else 0.0
-                same_comp = bool(a.pad.refdes and a.pad.refdes == b.pad.refdes)
-                same_net = are_same_assigned_net(a.pad.net, b.pad.net)
-                layer_label = sorted(shared_layers)[0]
-                loc = _midpoint(a.geom, b.geom)
-                refs = tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r}))
-                nets = tuple(sorted({n for n in (a.pad.net, b.pad.net) if n}))
+        def _pad_pair_ok(i: int, j: int) -> bool:
+            a = pad_items[i]
+            b = pad_items[j]
+            if not (a.layers & b.layers):
+                return False
+            return not (
+                a.pad.refdes
+                and a.pad.refdes == b.pad.refdes
+                and a.pad.pin
+                and a.pad.pin == b.pad.pin
+            )
 
-                if same_comp:
-                    if a.pad.pin and a.pad.pin == b.pad.pin:
-                        continue
-                    if dist < cfg["intra_error_mm"] - _EPS:
-                        report.error(
-                            "INTRA",
-                            (
-                                f"Intra-component pad clearance on {a.pad.refdes} "
-                                f"(pins {a.pad.pin}/{b.pad.pin}) is {dist:.4f} mm "
-                                f"(< {cfg['intra_error_mm']:.4f} mm)."
-                            ),
-                            fix=(
-                                "Verify footprint pad pitch or replace with a "
-                                "manufacturable footprint."
-                            ),
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": dist,
-                                "threshold_mm": cfg["intra_error_mm"],
-                                "overlap_area_mm2": overlap_area,
-                                "pins": [a.pad.pin, b.pad.pin],
-                            },
-                        )
-                    elif dist < cfg["intra_warn_mm"] - _EPS:
-                        report.warning(
-                            "INTRA",
-                            (
-                                f"Tight intra-component pad clearance on {a.pad.refdes} "
-                                f"(pins {a.pad.pin}/{b.pad.pin}): {dist:.4f} mm "
-                                f"(< {cfg['intra_warn_mm']:.4f} mm)."
-                            ),
-                            fix="Confirm fine-pitch assembly capability and solder mask dam.",
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": dist,
-                                "threshold_mm": cfg["intra_warn_mm"],
-                                "pins": [a.pad.pin, b.pad.pin],
-                            },
-                        )
-                    continue
+        for i, j, dist in _batch_clearance_pairs(
+            pad_geoms,
+            pad_windows,
+            pad_tree,
+            pad_geoms,
+            max(max_pad_thresh, _EPS),
+            self_query=True,
+            pair_filter=_pad_pair_ok,
+            inclusive_max=True,
+        ):
+            a = pad_items[i]
+            b = pad_items[j]
+            same_comp = bool(a.pad.refdes and a.pad.refdes == b.pad.refdes)
 
-                if same_net:
-                    if overlaps:
-                        report.error(
-                            "SAME_NET_OVERLAP",
-                            (
-                                f"Same-net pads from different components "
-                                f"({a.pad.refdes}.{a.pad.pin} and {b.pad.refdes}.{b.pad.pin}, "
-                                f"net {a.pad.net}) overlap by {overlap_area:.4f} mm^2."
-                            ),
-                            fix="Separate the components so their land patterns do not overlap.",
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": 0.0,
-                                "overlap_area_mm2": overlap_area,
-                            },
-                        )
-                    elif dist < cfg["same_net_gap_warn_mm"] - _EPS:
-                        report.warning(
-                            "SAME_NET_GAP",
-                            (
-                                f"Same-net pads from different components "
-                                f"({a.pad.refdes}.{a.pad.pin} and {b.pad.refdes}.{b.pad.pin}, "
-                                f"net {a.pad.net}) are only {dist:.4f} mm apart "
-                                f"(< {cfg['same_net_gap_warn_mm']:.2f} mm)."
-                            ),
-                            fix="Increase spacing between components to prevent solder bridging.",
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": dist,
-                                "threshold_mm": cfg["same_net_gap_warn_mm"],
-                            },
-                        )
-                else:
-                    if overlaps or dist < cfg["short_error_mm"] - _EPS:
-                        report.error(
-                            "SHORT",
-                            (
-                                f"Diff-net pads {a.pad.refdes}.{a.pad.pin} "
-                                f"({a.pad.net or 'unnetted'}) "
-                                f"and {b.pad.refdes}.{b.pad.pin} ({b.pad.net or 'unnetted'}) "
-                                f"have clearance {dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
-                            ),
-                            fix="Move components apart to restore diff-net copper clearance.",
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": dist,
-                                "threshold_mm": cfg["short_error_mm"],
-                                "overlap_area_mm2": overlap_area,
-                            },
-                        )
-                    elif dist < cfg["short_warn_mm"] - _EPS:
-                        report.warning(
-                            "SHORT",
-                            (
-                                f"Tight diff-net pad clearance between {a.pad.refdes}.{a.pad.pin} "
-                                f"and {b.pad.refdes}.{b.pad.pin}: {dist:.4f} mm "
-                                f"(< {cfg['short_warn_mm']:.4f} mm)."
-                            ),
-                            fix="Increase spacing between components for additional DFM margin.",
-                            refdes=refs,
-                            nets=nets,
-                            layer=layer_label,
-                            at_mm=loc,
-                            metrics={
-                                "clearance_mm": dist,
-                                "threshold_mm": cfg["short_warn_mm"],
-                            },
-                        )
-
-    # 3. Pad-to-Via checks (PAD_VIA)
-    if pad_items and via_items:
-        pad_tree = STRtree([p.geom for p in pad_items])
-        margin = cfg["pad_via_error_mm"] + 1e-4
-        for v in checked(via_items):
-            for pi in pad_tree.query(_query_box(v.geom, margin)):
-                p = pad_items[int(pi)]
-                shared = v.layers & p.layers
-                if not shared:
-                    continue
-                if are_same_assigned_net(v.via.net, p.pad.net):
-                    continue
-                dist = float(v.geom.distance(p.geom))
-                if dist < cfg["pad_via_error_mm"] - _EPS:
-                    overlap_area = float(v.geom.intersection(p.geom).area) if dist <= _EPS else 0.0
+            if same_comp:
+                if dist < cfg["intra_error_mm"] - _EPS:
+                    overlaps = dist <= _EPS and a.geom.intersects(b.geom)
+                    overlap_area = float(a.geom.intersection(b.geom).area) if overlaps else 0.0
                     report.error(
-                        "PAD_VIA",
+                        "INTRA",
                         (
-                            f"Diff-net via ({v.via.net or 'unnetted'}) at "
-                            f"({v.via.x_mm:.2f}, {v.via.y_mm:.2f}) is {dist:.4f} mm from pad "
-                            f"{p.pad.refdes}.{p.pad.pin} ({p.pad.net or 'unnetted'}) "
-                            f"(< {cfg['pad_via_error_mm']:.4f} mm)."
-                        ),
-                        fix="Relocate the via away from the diff-net pad.",
-                        refdes=(p.pad.refdes,) if p.pad.refdes else (),
-                        nets=tuple(sorted({n for n in (v.via.net, p.pad.net) if n})),
-                        layer=sorted(shared)[0],
-                        at_mm=_midpoint(v.geom, p.geom),
-                        metrics={
-                            "clearance_mm": dist,
-                            "threshold_mm": cfg["pad_via_error_mm"],
-                            "overlap_area_mm2": overlap_area,
-                        },
-                    )
-
-    # 4. Drill hole checks (HOLE_PAD and HOLE_HOLE)
-    if hole_items and pad_items:
-        pad_tree = STRtree([p.geom for p in pad_items])
-        margin = cfg["hole_pad_error_mm"] + 1e-4
-        for h in checked(hole_items):
-            for pi in pad_tree.query(_query_box(h.geom, margin)):
-                p = pad_items[int(pi)]
-                if h.pad_idx is not None and h.pad_idx == p.idx:
-                    continue
-                shared = h.layers & p.layers
-                if not shared:
-                    continue
-                if are_same_assigned_net(h.net, p.pad.net):
-                    continue
-                dist = float(h.geom.distance(p.geom))
-                if dist < cfg["hole_pad_error_mm"] - _EPS:
-                    report.error(
-                        "HOLE_PAD",
-                        (
-                            f"Drill hole at ({h.x_mm:.2f}, {h.y_mm:.2f}) is {dist:.4f} mm "
-                            f"from diff-net pad {p.pad.refdes}.{p.pad.pin} "
-                            f"(< {cfg['hole_pad_error_mm']:.2f} mm)."
+                            f"Intra-component pad clearance on {a.pad.refdes} "
+                            f"(pins {a.pad.pin}/{b.pad.pin}) is {dist:.4f} mm "
+                            f"(< {cfg['intra_error_mm']:.4f} mm)."
                         ),
                         fix=(
-                            "Move the drill hole or pad to maintain >= 0.20 mm "
-                            "hole-to-copper clearance."
+                            "Verify footprint pad pitch or replace with a "
+                            "manufacturable footprint."
                         ),
-                        refdes=tuple(sorted({r for r in (h.refdes, p.pad.refdes) if r})),
-                        nets=tuple(sorted({n for n in (h.net, p.pad.net) if n})),
-                        layer=sorted(shared)[0],
-                        at_mm=_midpoint(h.geom, p.geom),
-                        metrics={
-                            "clearance_mm": dist,
-                            "threshold_mm": cfg["hole_pad_error_mm"],
-                        },
-                    )
-
-    if len(hole_items) >= 2:
-        hole_tree = STRtree([h.geom for h in hole_items])
-        margin = cfg["hole_hole_error_mm"] + 1e-4
-        for i, a in enumerate(checked(hole_items)):
-            for j in hole_tree.query(_query_box(a.geom, margin)):
-                j = int(j)
-                if j <= i:
-                    continue
-                b = hole_items[j]
-                if not (a.layers & b.layers):
-                    continue
-                dist = float(a.geom.distance(b.geom))
-                if dist < cfg["hole_hole_error_mm"] - _EPS:
-                    report.error(
-                        "HOLE_HOLE",
-                        (
-                            f"Hole-wall clearance between ({a.x_mm:.2f}, {a.y_mm:.2f}) and "
-                            f"({b.x_mm:.2f}, {b.y_mm:.2f}) is {dist:.4f} mm "
-                            f"(< {cfg['hole_hole_error_mm']:.4f} mm)."
-                        ),
-                        fix="Increase drill spacing to meet the hole-wall clearance.",
-                        refdes=tuple(sorted({r for r in (a.refdes, b.refdes) if r})),
-                        nets=tuple(sorted({n for n in (a.net, b.net) if n})),
-                        layer="Multi-Layer",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
                         at_mm=_midpoint(a.geom, b.geom),
                         metrics={
                             "clearance_mm": dist,
-                            "threshold_mm": cfg["hole_hole_error_mm"],
+                            "threshold_mm": cfg["intra_error_mm"],
+                            "overlap_area_mm2": overlap_area,
+                            "pins": [a.pad.pin, b.pad.pin],
                         },
                     )
+                elif dist < cfg["intra_warn_mm"] - _EPS:
+                    report.warning(
+                        "INTRA",
+                        (
+                            f"Tight intra-component pad clearance on {a.pad.refdes} "
+                            f"(pins {a.pad.pin}/{b.pad.pin}): {dist:.4f} mm "
+                            f"(< {cfg['intra_warn_mm']:.4f} mm)."
+                        ),
+                        fix="Confirm fine-pitch assembly capability and solder mask dam.",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["intra_warn_mm"],
+                            "pins": [a.pad.pin, b.pad.pin],
+                        },
+                    )
+                continue
+
+            same_net = are_same_assigned_net(a.pad.net, b.pad.net)
+            overlaps = dist <= _EPS and a.geom.intersects(b.geom)
+
+            if same_net:
+                if overlaps:
+                    overlap_area = float(a.geom.intersection(b.geom).area)
+                    report.error(
+                        "SAME_NET_OVERLAP",
+                        (
+                            f"Same-net pads from different components "
+                            f"({a.pad.refdes}.{a.pad.pin} and {b.pad.refdes}.{b.pad.pin}, "
+                            f"net {a.pad.net}) overlap by {overlap_area:.4f} mm^2."
+                        ),
+                        fix="Separate the components so their land patterns do not overlap.",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={
+                            "clearance_mm": 0.0,
+                            "overlap_area_mm2": overlap_area,
+                        },
+                    )
+                elif dist < cfg["same_net_gap_warn_mm"] - _EPS:
+                    report.warning(
+                        "SAME_NET_GAP",
+                        (
+                            f"Same-net pads from different components "
+                            f"({a.pad.refdes}.{a.pad.pin} and {b.pad.refdes}.{b.pad.pin}, "
+                            f"net {a.pad.net}) are only {dist:.4f} mm apart "
+                            f"(< {cfg['same_net_gap_warn_mm']:.2f} mm)."
+                        ),
+                        fix="Increase spacing between components to prevent solder bridging.",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["same_net_gap_warn_mm"],
+                        },
+                    )
+            else:
+                if overlaps or dist < cfg["short_error_mm"] - _EPS:
+                    overlap_area = float(a.geom.intersection(b.geom).area) if overlaps else 0.0
+                    report.error(
+                        "SHORT",
+                        (
+                            f"Diff-net pads {a.pad.refdes}.{a.pad.pin} "
+                            f"({a.pad.net or 'unnetted'}) "
+                            f"and {b.pad.refdes}.{b.pad.pin} ({b.pad.net or 'unnetted'}) "
+                            f"have clearance {dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
+                        ),
+                        fix="Move components apart to restore diff-net copper clearance.",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["short_error_mm"],
+                            "overlap_area_mm2": overlap_area,
+                        },
+                    )
+                elif dist < cfg["short_warn_mm"] - _EPS:
+                    report.warning(
+                        "SHORT",
+                        (
+                            f"Tight diff-net pad clearance between {a.pad.refdes}.{a.pad.pin} "
+                            f"and {b.pad.refdes}.{b.pad.pin}: {dist:.4f} mm "
+                            f"(< {cfg['short_warn_mm']:.4f} mm)."
+                        ),
+                        fix="Increase spacing between components for additional DFM margin.",
+                        refdes=tuple(sorted({r for r in (a.pad.refdes, b.pad.refdes) if r})),
+                        nets=tuple(sorted({n for n in (a.pad.net, b.pad.net) if n})),
+                        layer=sorted(a.layers & b.layers)[0],
+                        at_mm=_midpoint(a.geom, b.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["short_warn_mm"],
+                        },
+                    )
+
+    # 3. Pad-to-Via checks (PAD_VIA)
+    if pad_items and via_items and pad_geoms is not None and pad_tree is not None:
+        via_geoms = np.asarray([v.geom for v in via_items], dtype=object)
+        margin = cfg["pad_via_error_mm"] + 1e-4
+        via_windows = clearance_windows(via_geoms, margin)
+
+        def _via_pad_ok(vi: int, pi: int) -> bool:
+            v = via_items[vi]
+            p = pad_items[pi]
+            return bool(v.layers & p.layers) and not are_same_assigned_net(v.via.net, p.pad.net)
+
+        for vi, pi, dist in _batch_clearance_pairs(
+            via_geoms,
+            via_windows,
+            pad_tree,
+            pad_geoms,
+            cfg["pad_via_error_mm"] - _EPS,
+            pair_filter=_via_pad_ok,
+        ):
+            v = via_items[vi]
+            p = pad_items[pi]
+            overlap_area = float(v.geom.intersection(p.geom).area) if dist <= _EPS else 0.0
+            report.error(
+                "PAD_VIA",
+                (
+                    f"Diff-net via ({v.via.net or 'unnetted'}) at "
+                    f"({v.via.x_mm:.2f}, {v.via.y_mm:.2f}) is {dist:.4f} mm from pad "
+                    f"{p.pad.refdes}.{p.pad.pin} ({p.pad.net or 'unnetted'}) "
+                    f"(< {cfg['pad_via_error_mm']:.4f} mm)."
+                ),
+                fix="Relocate the via away from the diff-net pad.",
+                refdes=(p.pad.refdes,) if p.pad.refdes else (),
+                nets=tuple(sorted({n for n in (v.via.net, p.pad.net) if n})),
+                layer=sorted(v.layers & p.layers)[0],
+                at_mm=_midpoint(v.geom, p.geom),
+                metrics={
+                    "clearance_mm": dist,
+                    "threshold_mm": cfg["pad_via_error_mm"],
+                    "overlap_area_mm2": overlap_area,
+                },
+            )
+
+    # 4. Drill hole checks (HOLE_PAD and HOLE_HOLE)
+    hole_geoms = np.asarray([h.geom for h in hole_items], dtype=object) if hole_items else None
+    if hole_geoms is not None and pad_geoms is not None and pad_tree is not None:
+        margin = cfg["hole_pad_error_mm"] + 1e-4
+        hole_pad_windows = clearance_windows(hole_geoms, margin)
+
+        def _hole_pad_ok(hi: int, pi: int) -> bool:
+            h = hole_items[hi]
+            p = pad_items[pi]
+            if h.pad_idx is not None and h.pad_idx == p.idx:
+                return False
+            return bool(h.layers & p.layers) and not are_same_assigned_net(h.net, p.pad.net)
+
+        for hi, pi, dist in _batch_clearance_pairs(
+            hole_geoms,
+            hole_pad_windows,
+            pad_tree,
+            pad_geoms,
+            cfg["hole_pad_error_mm"] - _EPS,
+            pair_filter=_hole_pad_ok,
+        ):
+            h = hole_items[hi]
+            p = pad_items[pi]
+            report.error(
+                "HOLE_PAD",
+                (
+                    f"Drill hole at ({h.x_mm:.2f}, {h.y_mm:.2f}) is {dist:.4f} mm "
+                    f"from diff-net pad {p.pad.refdes}.{p.pad.pin} "
+                    f"(< {cfg['hole_pad_error_mm']:.2f} mm)."
+                ),
+                fix=(
+                    "Move the drill hole or pad to maintain >= 0.20 mm "
+                    "hole-to-copper clearance."
+                ),
+                refdes=tuple(sorted({r for r in (h.refdes, p.pad.refdes) if r})),
+                nets=tuple(sorted({n for n in (h.net, p.pad.net) if n})),
+                layer=sorted(h.layers & p.layers)[0],
+                at_mm=_midpoint(h.geom, p.geom),
+                metrics={
+                    "clearance_mm": dist,
+                    "threshold_mm": cfg["hole_pad_error_mm"],
+                },
+            )
+
+    if len(hole_items) >= 2 and hole_geoms is not None:
+        hole_tree = STRtree(hole_geoms)
+        margin = cfg["hole_hole_error_mm"] + 1e-4
+        hole_windows = clearance_windows(hole_geoms, margin)
+
+        def _hole_hole_ok(i: int, j: int) -> bool:
+            return bool(hole_items[i].layers & hole_items[j].layers)
+
+        for i, j, dist in _batch_clearance_pairs(
+            hole_geoms,
+            hole_windows,
+            hole_tree,
+            hole_geoms,
+            cfg["hole_hole_error_mm"] - _EPS,
+            self_query=True,
+            pair_filter=_hole_hole_ok,
+        ):
+            a = hole_items[i]
+            b = hole_items[j]
+            report.error(
+                "HOLE_HOLE",
+                (
+                    f"Hole-wall clearance between ({a.x_mm:.2f}, {a.y_mm:.2f}) and "
+                    f"({b.x_mm:.2f}, {b.y_mm:.2f}) is {dist:.4f} mm "
+                    f"(< {cfg['hole_hole_error_mm']:.4f} mm)."
+                ),
+                fix="Increase drill spacing to meet the hole-wall clearance.",
+                refdes=tuple(sorted({r for r in (a.refdes, b.refdes) if r})),
+                nets=tuple(sorted({n for n in (a.net, b.net) if n})),
+                layer="Multi-Layer",
+                at_mm=_midpoint(a.geom, b.geom),
+                metrics={
+                    "clearance_mm": dist,
+                    "threshold_mm": cfg["hole_hole_error_mm"],
+                },
+            )
 
     # 5. Solder mask dam / merge checks (MASK_MERGE, MASK_DAM)
     for side in ("top", "bottom"):
@@ -864,65 +987,73 @@ def run_padcheck(
                 openings.append((v.mask_geom, v.via.net, "", "", "via"))
         if len(openings) < 2:
             continue
-        tree = STRtree([o[0] for o in openings])
+        open_geoms = np.asarray([o[0] for o in openings], dtype=object)
+        tree = STRtree(open_geoms)
         margin = cfg["mask_dam_warn_mm"] + 1e-4
-        for i, (ga, net_a, ref_a, _pin_a, kind_a) in enumerate(checked(openings)):
-            for j in tree.query(_query_box(ga, margin)):
-                j = int(j)
-                if j <= i:
-                    continue
-                gb, net_b, ref_b, _pin_b, kind_b = openings[j]
-                # Like padcheck.js, mask dams inside one footprint are the footprint
-                # author's call (fine-pitch ICs); only cross-object pairs are checked.
-                if ref_a and ref_a == ref_b:
-                    continue
-                if are_same_assigned_net(net_a, net_b):
-                    continue
-                dist = float(ga.distance(gb))
-                refs = tuple(sorted({r for r in (ref_a, ref_b) if r}))
-                nets = tuple(sorted({n for n in (net_a, net_b) if n}))
-                loc = _midpoint(ga, gb)
-                if dist <= _EPS and ga.intersects(gb):
-                    report.error(
-                        "MASK_MERGE",
-                        (
-                            f"Solder mask openings merge on {side_layer} between "
-                            f"{kind_a} ({ref_a or net_a or 'unnetted'}) and "
-                            f"{kind_b} ({ref_b or net_b or 'unnetted'})."
-                        ),
-                        fix=(
-                            "Reduce solder mask expansion, tent nearby vias, "
-                            "or increase pad spacing."
-                        ),
-                        refdes=refs,
-                        nets=nets,
-                        layer=side_layer,
-                        at_mm=loc,
-                        metrics={
-                            "mask_dam_mm": 0.0,
-                            "threshold_mm": cfg["mask_dam_warn_mm"],
-                        },
-                    )
-                elif dist < cfg["mask_dam_warn_mm"] - _EPS:
-                    report.warning(
-                        "MASK_DAM",
-                        (
-                            f"Narrow solder mask dam ({dist:.4f} mm < "
-                            f"{cfg['mask_dam_warn_mm']:.2f} mm) on {side_layer}."
-                        ),
-                        fix=(
-                            "Keep solder mask dam >= 0.10 mm to avoid solder "
-                            "bridging during reflow."
-                        ),
-                        refdes=refs,
-                        nets=nets,
-                        layer=side_layer,
-                        at_mm=loc,
-                        metrics={
-                            "mask_dam_mm": dist,
-                            "threshold_mm": cfg["mask_dam_warn_mm"],
-                        },
-                    )
+        open_windows = clearance_windows(open_geoms, margin)
+
+        def _mask_pair_ok(i: int, j: int, rows=openings) -> bool:
+            _, net_a, ref_a, _, _ = rows[i]
+            _, net_b, ref_b, _, _ = rows[j]
+            # Like padcheck.js, mask dams inside one footprint are the footprint
+            # author's call (fine-pitch ICs); only cross-object pairs are checked.
+            if ref_a and ref_a == ref_b:
+                return False
+            return not are_same_assigned_net(net_a, net_b)
+
+        for i, j, dist in _batch_clearance_pairs(
+            open_geoms,
+            open_windows,
+            tree,
+            open_geoms,
+            max(cfg["mask_dam_warn_mm"], _EPS),
+            self_query=True,
+            pair_filter=_mask_pair_ok,
+            inclusive_max=True,
+        ):
+            ga, net_a, ref_a, _pin_a, kind_a = openings[i]
+            gb, net_b, ref_b, _pin_b, kind_b = openings[j]
+            if dist <= _EPS and ga.intersects(gb):
+                report.error(
+                    "MASK_MERGE",
+                    (
+                        f"Solder mask openings merge on {side_layer} between "
+                        f"{kind_a} ({ref_a or net_a or 'unnetted'}) and "
+                        f"{kind_b} ({ref_b or net_b or 'unnetted'})."
+                    ),
+                    fix=(
+                        "Reduce solder mask expansion, tent nearby vias, "
+                        "or increase pad spacing."
+                    ),
+                    refdes=tuple(sorted({r for r in (ref_a, ref_b) if r})),
+                    nets=tuple(sorted({n for n in (net_a, net_b) if n})),
+                    layer=side_layer,
+                    at_mm=_midpoint(ga, gb),
+                    metrics={
+                        "mask_dam_mm": 0.0,
+                        "threshold_mm": cfg["mask_dam_warn_mm"],
+                    },
+                )
+            elif dist < cfg["mask_dam_warn_mm"] - _EPS:
+                report.warning(
+                    "MASK_DAM",
+                    (
+                        f"Narrow solder mask dam ({dist:.4f} mm < "
+                        f"{cfg['mask_dam_warn_mm']:.2f} mm) on {side_layer}."
+                    ),
+                    fix=(
+                        "Keep solder mask dam >= 0.10 mm to avoid solder "
+                        "bridging during reflow."
+                    ),
+                    refdes=tuple(sorted({r for r in (ref_a, ref_b) if r})),
+                    nets=tuple(sorted({n for n in (net_a, net_b) if n})),
+                    layer=side_layer,
+                    at_mm=_midpoint(ga, gb),
+                    metrics={
+                        "mask_dam_mm": dist,
+                        "threshold_mm": cfg["mask_dam_warn_mm"],
+                    },
+                )
 
     # 6. Layer 48 component body over other component exposed pad or untented via (BODY)
     bodies_checked = 0
@@ -1178,172 +1309,207 @@ def run_padcheck(
                 )
 
     gate_step("outline", "routing")
-    # 8. Track clearance checks (TRACK_CLEAR: track-track, track-pad, track-via)
-    if trace_items:
-        traces_by_layer: dict[str, list[_TraceItem]] = defaultdict(list)
+    traces_by_layer: dict[str, list[_TraceItem]] = defaultdict(list)
+    pads_by_layer: dict[str, list[_PadItem]] = defaultdict(list)
+    vias_by_layer: dict[str, list[_ViaItem]] = defaultdict(list)
+    if trace_items or poly_items:
         for t in checked(trace_items):
             traces_by_layer[t.layer].append(t)
-
-        pads_by_layer: dict[str, list[_PadItem]] = defaultdict(list)
         for p in checked(pad_items):
             for lname in p.layers:
                 pads_by_layer[lname].append(p)
-
-        vias_by_layer: dict[str, list[_ViaItem]] = defaultdict(list)
         for v in checked(via_items):
             for lname in v.layers:
                 vias_by_layer[lname].append(v)
 
-        margin = max(cfg["track_clear_warn_mm"], cfg["track_clear_error_mm"],
-                     cfg["track_pair_warn_mm"], cfg["track_pair_error_mm"]) + 1e-4
+    trace_layer_cache: dict[str, tuple[np.ndarray, STRtree]] = {}
+    pad_layer_cache: dict[str, tuple[np.ndarray, STRtree]] = {}
+    via_layer_cache: dict[str, tuple[np.ndarray, STRtree]] = {}
+
+    def _layer_geoms_tree(
+        layer: str,
+        items: list[Any],
+        cache: dict[str, tuple[np.ndarray, STRtree]],
+    ) -> tuple[np.ndarray, STRtree]:
+        cached = cache.get(layer)
+        if cached is None:
+            geoms = np.asarray([item.geom for item in items], dtype=object)
+            cached = (geoms, STRtree(geoms))
+            cache[layer] = cached
+        return cached
+
+    # 8. Track clearance checks (TRACK_CLEAR: track-track, track-pad, track-via)
+    if trace_items:
+        max_track_pair_thresh = max(cfg["track_pair_error_mm"], cfg["track_pair_warn_mm"])
+        max_track_clear_thresh = max(cfg["track_clear_error_mm"], cfg["track_clear_warn_mm"])
+        margin = max(max_track_pair_thresh, max_track_clear_thresh) + 1e-4
 
         for k, (layer, layer_traces) in enumerate(sorted(traces_by_layer.items())):
             study_progress("gate_routing", f"走线净距 · {layer}", k, len(traces_by_layer))
-            traces = [t.geom for t in layer_traces]
-            windows = clearance_windows(traces, margin)
             if len(layer_traces) >= 2:
-                t_tree = STRtree(traces)
-                for i, ta in enumerate(checked(layer_traces)):
-                    for j in t_tree.query(windows[i]):
-                        j = int(j)
-                        if j <= i:
-                            continue
-                        tb = layer_traces[j]
-                        if are_same_assigned_net(ta.trace.net, tb.trace.net):
-                            continue
-                        dist = float(ta.geom.distance(tb.geom))
-                        nets = tuple(sorted({n for n in (ta.trace.net, tb.trace.net) if n}))
-                        loc = _midpoint(ta.geom, tb.geom)
-                        if dist < cfg["track_pair_error_mm"] - _EPS:
-                            report.error(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Diff-net track clearance on {layer} is {dist:.4f} mm "
-                                    f"(< {cfg['track_pair_error_mm']:.4f} mm)."
-                                ),
-                                fix="Reroute tracks to meet the specified clearance.",
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_pair_error_mm"],
-                                    "pair_kind": "track_track",
-                                },
-                            )
-                        elif dist < cfg["track_pair_warn_mm"] - _EPS:
-                            report.warning(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Tight diff-net track clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_pair_warn_mm']:.4f} mm)."
-                                ),
-                                fix="Increase track spacing where space permits.",
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_pair_warn_mm"],
-                                    "pair_kind": "track_track",
-                                },
-                            )
+                t_geoms, t_tree = _layer_geoms_tree(layer, layer_traces, trace_layer_cache)
+            else:
+                t_geoms = np.asarray([t.geom for t in layer_traces], dtype=object)
+                t_tree = None
+            windows = clearance_windows(t_geoms, margin)
+
+            if t_tree is not None:
+                def _track_track_ok(i: int, j: int, rows=layer_traces) -> bool:
+                    return not are_same_assigned_net(rows[i].trace.net, rows[j].trace.net)
+
+                for i, j, dist in _batch_clearance_pairs(
+                    t_geoms,
+                    windows,
+                    t_tree,
+                    t_geoms,
+                    max_track_pair_thresh - _EPS,
+                    self_query=True,
+                    pair_filter=_track_track_ok,
+                ):
+                    ta = layer_traces[i]
+                    tb = layer_traces[j]
+                    if dist < cfg["track_pair_error_mm"] - _EPS:
+                        report.error(
+                            "TRACK_CLEAR",
+                            (
+                                f"Diff-net track clearance on {layer} is {dist:.4f} mm "
+                                f"(< {cfg['track_pair_error_mm']:.4f} mm)."
+                            ),
+                            fix="Reroute tracks to meet the specified clearance.",
+                            nets=tuple(sorted({n for n in (ta.trace.net, tb.trace.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, tb.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_pair_error_mm"],
+                                "pair_kind": "track_track",
+                            },
+                        )
+                    elif dist < cfg["track_pair_warn_mm"] - _EPS:
+                        report.warning(
+                            "TRACK_CLEAR",
+                            (
+                                f"Tight diff-net track clearance on {layer}: {dist:.4f} mm "
+                                f"(< {cfg['track_pair_warn_mm']:.4f} mm)."
+                            ),
+                            fix="Increase track spacing where space permits.",
+                            nets=tuple(sorted({n for n in (ta.trace.net, tb.trace.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, tb.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_pair_warn_mm"],
+                                "pair_kind": "track_track",
+                            },
+                        )
 
             layer_pads = pads_by_layer.get(layer, [])
             if layer_pads:
-                p_tree = STRtree([p.geom for p in layer_pads])
-                for ta, window in checked(zip(layer_traces, windows, strict=True)):
-                    for pi in p_tree.query(window):
-                        p = layer_pads[int(pi)]
-                        if are_same_assigned_net(ta.trace.net, p.pad.net):
-                            continue
-                        dist = float(ta.geom.distance(p.geom))
-                        nets = tuple(sorted({n for n in (ta.trace.net, p.pad.net) if n}))
-                        loc = _midpoint(ta.geom, p.geom)
-                        if dist < cfg["track_clear_error_mm"] - _EPS:
-                            report.error(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Track ({ta.trace.net or 'unnetted'}) is {dist:.4f} mm "
-                                    f"from diff-net pad {p.pad.refdes}.{p.pad.pin} on {layer} "
-                                    f"(< {cfg['track_clear_error_mm']:.4f} mm)."
-                                ),
-                                fix="Reroute track clear of the diff-net pad.",
-                                refdes=(p.pad.refdes,) if p.pad.refdes else (),
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_error_mm"],
-                                    "pair_kind": "track_pad",
-                                },
-                            )
-                        elif dist < cfg["track_clear_warn_mm"] - _EPS:
-                            report.warning(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Tight track-to-pad clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
-                                ),
-                                fix="Increase track-to-pad clearance.",
-                                refdes=(p.pad.refdes,) if p.pad.refdes else (),
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_warn_mm"],
-                                    "pair_kind": "track_pad",
-                                },
-                            )
+                lp_geoms, p_tree = _layer_geoms_tree(layer, layer_pads, pad_layer_cache)
+
+                def _track_pad_ok(ti: int, pi: int, ts=layer_traces, ps=layer_pads) -> bool:
+                    return not are_same_assigned_net(ts[ti].trace.net, ps[pi].pad.net)
+
+                for ti, pi, dist in _batch_clearance_pairs(
+                    t_geoms,
+                    windows,
+                    p_tree,
+                    lp_geoms,
+                    max_track_clear_thresh - _EPS,
+                    pair_filter=_track_pad_ok,
+                ):
+                    ta = layer_traces[ti]
+                    p = layer_pads[pi]
+                    if dist < cfg["track_clear_error_mm"] - _EPS:
+                        report.error(
+                            "TRACK_CLEAR",
+                            (
+                                f"Track ({ta.trace.net or 'unnetted'}) is {dist:.4f} mm "
+                                f"from diff-net pad {p.pad.refdes}.{p.pad.pin} on {layer} "
+                                f"(< {cfg['track_clear_error_mm']:.4f} mm)."
+                            ),
+                            fix="Reroute track clear of the diff-net pad.",
+                            refdes=(p.pad.refdes,) if p.pad.refdes else (),
+                            nets=tuple(sorted({n for n in (ta.trace.net, p.pad.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, p.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_clear_error_mm"],
+                                "pair_kind": "track_pad",
+                            },
+                        )
+                    elif dist < cfg["track_clear_warn_mm"] - _EPS:
+                        report.warning(
+                            "TRACK_CLEAR",
+                            (
+                                f"Tight track-to-pad clearance on {layer}: {dist:.4f} mm "
+                                f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
+                            ),
+                            fix="Increase track-to-pad clearance.",
+                            refdes=(p.pad.refdes,) if p.pad.refdes else (),
+                            nets=tuple(sorted({n for n in (ta.trace.net, p.pad.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, p.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_clear_warn_mm"],
+                                "pair_kind": "track_pad",
+                            },
+                        )
 
             layer_vias = vias_by_layer.get(layer, [])
             if layer_vias:
-                v_tree = STRtree([v.geom for v in layer_vias])
-                for ta, window in checked(zip(layer_traces, windows, strict=True)):
-                    for vi in v_tree.query(window):
-                        v = layer_vias[int(vi)]
-                        if are_same_assigned_net(ta.trace.net, v.via.net):
-                            continue
-                        dist = float(ta.geom.distance(v.geom))
-                        nets = tuple(sorted({n for n in (ta.trace.net, v.via.net) if n}))
-                        loc = _midpoint(ta.geom, v.geom)
-                        if dist < cfg["track_clear_error_mm"] - _EPS:
-                            report.error(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Track ({ta.trace.net or 'unnetted'}) is {dist:.4f} mm "
-                                    f"from diff-net via on {layer} "
-                                    f"(< {cfg['track_clear_error_mm']:.4f} mm)."
-                                ),
-                                fix="Reroute track clear of the diff-net via.",
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_error_mm"],
-                                    "pair_kind": "track_via",
-                                },
-                            )
-                        elif dist < cfg["track_clear_warn_mm"] - _EPS:
-                            report.warning(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Tight track-to-via clearance on {layer}: {dist:.4f} mm "
-                                    f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
-                                ),
-                                fix="Increase track-to-via clearance.",
-                                nets=nets,
-                                layer=layer,
-                                at_mm=loc,
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_warn_mm"],
-                                    "pair_kind": "track_via",
-                                },
-                            )
+                lv_geoms, v_tree = _layer_geoms_tree(layer, layer_vias, via_layer_cache)
+
+                def _track_via_ok(ti: int, vi: int, ts=layer_traces, vs=layer_vias) -> bool:
+                    return not are_same_assigned_net(ts[ti].trace.net, vs[vi].via.net)
+
+                for ti, vi, dist in _batch_clearance_pairs(
+                    t_geoms,
+                    windows,
+                    v_tree,
+                    lv_geoms,
+                    max_track_clear_thresh - _EPS,
+                    pair_filter=_track_via_ok,
+                ):
+                    ta = layer_traces[ti]
+                    v = layer_vias[vi]
+                    if dist < cfg["track_clear_error_mm"] - _EPS:
+                        report.error(
+                            "TRACK_CLEAR",
+                            (
+                                f"Track ({ta.trace.net or 'unnetted'}) is {dist:.4f} mm "
+                                f"from diff-net via on {layer} "
+                                f"(< {cfg['track_clear_error_mm']:.4f} mm)."
+                            ),
+                            fix="Reroute track clear of the diff-net via.",
+                            nets=tuple(sorted({n for n in (ta.trace.net, v.via.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, v.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_clear_error_mm"],
+                                "pair_kind": "track_via",
+                            },
+                        )
+                    elif dist < cfg["track_clear_warn_mm"] - _EPS:
+                        report.warning(
+                            "TRACK_CLEAR",
+                            (
+                                f"Tight track-to-via clearance on {layer}: {dist:.4f} mm "
+                                f"(< {cfg['track_clear_warn_mm']:.4f} mm)."
+                            ),
+                            fix="Increase track-to-via clearance.",
+                            nets=tuple(sorted({n for n in (ta.trace.net, v.via.net) if n})),
+                            layer=layer,
+                            at_mm=_midpoint(ta.geom, v.geom),
+                            metrics={
+                                "clearance_mm": dist,
+                                "threshold_mm": cfg["track_clear_warn_mm"],
+                                "pair_kind": "track_via",
+                            },
+                        )
 
     # 9. Copper polygon diff-net clearance checks (SHORT / PAD_VIA / TRACK_CLEAR / POUR_CLEAR)
     if poly_items:
@@ -1351,17 +1517,6 @@ def run_padcheck(
         for cp in checked(poly_items):
             for lname in cp.layers:
                 polys_by_layer[lname].append(cp)
-        p_by_ly: dict[str, list[_PadItem]] = defaultdict(list)
-        for p in checked(pad_items):
-            for lname in p.layers:
-                p_by_ly[lname].append(p)
-        v_by_ly: dict[str, list[_ViaItem]] = defaultdict(list)
-        for v in checked(via_items):
-            for lname in v.layers:
-                v_by_ly[lname].append(v)
-        t_by_ly: dict[str, list[_TraceItem]] = defaultdict(list)
-        for t in checked(trace_items):
-            t_by_ly[t.layer].append(t)
 
         poly_margin = max(
             cfg["short_error_mm"],
@@ -1372,135 +1527,166 @@ def run_padcheck(
         ) + 1e-4
 
         for layer, lpolys in sorted(polys_by_layer.items()):
-            p_geoms = [cp.geom for cp in lpolys]
+            p_geoms = np.asarray([cp.geom for cp in lpolys], dtype=object)
+            shp.prepare(p_geoms)
             p_windows = clearance_windows(p_geoms, poly_margin)
 
             if len(lpolys) >= 2:
                 cp_tree = STRtree(p_geoms)
-                for i, ca in enumerate(checked(lpolys)):
-                    for j in cp_tree.query(p_windows[i]):
-                        j = int(j)
-                        if j <= i:
-                            continue
-                        cb = lpolys[j]
-                        if are_same_assigned_net(ca.poly.net, cb.poly.net):
-                            continue
-                        dist = float(ca.geom.distance(cb.geom))
-                        if dist < cfg["short_error_mm"] - _EPS:
-                            overlap_area = (
-                                float(ca.geom.intersection(cb.geom).area) if dist <= _EPS else 0.0
-                            )
-                            report.error(
-                                "SHORT",
-                                (
-                                    f"Diff-net copper polygons ({ca.poly.net or 'unnetted'} / "
-                                    f"{cb.poly.net or 'unnetted'}) on {layer} have clearance "
-                                    f"{dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
-                                ),
-                                fix="Rebuild copper pours or increase polygon clearance.",
-                                nets=tuple(sorted({n for n in (ca.poly.net, cb.poly.net) if n})),
-                                layer=layer,
-                                at_mm=_midpoint(ca.geom, cb.geom),
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["short_error_mm"],
-                                    "overlap_area_mm2": overlap_area,
-                                    "pair_kind": "pour_pour",
-                                },
-                            )
 
-            lpads = p_by_ly.get(layer, [])
+                def _poly_poly_ok(i: int, j: int, rows=lpolys) -> bool:
+                    return not are_same_assigned_net(rows[i].poly.net, rows[j].poly.net)
+
+                for i, j, dist in _batch_clearance_pairs(
+                    p_geoms,
+                    p_windows,
+                    cp_tree,
+                    p_geoms,
+                    cfg["short_error_mm"] - _EPS,
+                    self_query=True,
+                    pair_filter=_poly_poly_ok,
+                    use_dwithin=True,
+                ):
+                    ca = lpolys[i]
+                    cb = lpolys[j]
+                    overlap_area = (
+                        float(ca.geom.intersection(cb.geom).area) if dist <= _EPS else 0.0
+                    )
+                    report.error(
+                        "SHORT",
+                        (
+                            f"Diff-net copper polygons ({ca.poly.net or 'unnetted'} / "
+                            f"{cb.poly.net or 'unnetted'}) on {layer} have clearance "
+                            f"{dist:.4f} mm (< {cfg['short_error_mm']:.4f} mm)."
+                        ),
+                        fix="Rebuild copper pours or increase polygon clearance.",
+                        nets=tuple(sorted({n for n in (ca.poly.net, cb.poly.net) if n})),
+                        layer=layer,
+                        at_mm=_midpoint(ca.geom, cb.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["short_error_mm"],
+                            "overlap_area_mm2": overlap_area,
+                            "pair_kind": "pour_pour",
+                        },
+                    )
+
+            lpads = pads_by_layer.get(layer, [])
             if lpads:
-                lp_tree = STRtree([p.geom for p in lpads])
-                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
-                    for pi in lp_tree.query(win):
-                        p = lpads[int(pi)]
-                        if are_same_assigned_net(ca.poly.net, p.pad.net):
-                            continue
-                        dist = float(ca.geom.distance(p.geom))
-                        if dist < cfg["short_error_mm"] - _EPS:
-                            overlap_area = (
-                                float(ca.geom.intersection(p.geom).area) if dist <= _EPS else 0.0
-                            )
-                            report.error(
-                                "SHORT",
-                                (
-                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
-                                    f"{dist:.4f} mm from diff-net pad {p.pad.refdes}.{p.pad.pin} "
-                                    f"on {layer} (< {cfg['short_error_mm']:.4f} mm)."
-                                ),
-                                fix="Rebuild copper pour or clear polygon away from diff-net pad.",
-                                refdes=(p.pad.refdes,) if p.pad.refdes else (),
-                                nets=tuple(sorted({n for n in (ca.poly.net, p.pad.net) if n})),
-                                layer=layer,
-                                at_mm=_midpoint(ca.geom, p.geom),
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["short_error_mm"],
-                                    "overlap_area_mm2": overlap_area,
-                                    "pair_kind": "pour_pad",
-                                },
-                            )
+                lp_geoms, lp_tree = _layer_geoms_tree(layer, lpads, pad_layer_cache)
 
-            lvias = v_by_ly.get(layer, [])
+                def _poly_pad_ok(ci: int, pi: int, cps=lpolys, ps=lpads) -> bool:
+                    return not are_same_assigned_net(cps[ci].poly.net, ps[pi].pad.net)
+
+                for ci, pi, dist in _batch_clearance_pairs(
+                    p_geoms,
+                    p_windows,
+                    lp_tree,
+                    lp_geoms,
+                    cfg["short_error_mm"] - _EPS,
+                    pair_filter=_poly_pad_ok,
+                    use_dwithin=True,
+                ):
+                    ca = lpolys[ci]
+                    p = lpads[pi]
+                    overlap_area = (
+                        float(ca.geom.intersection(p.geom).area) if dist <= _EPS else 0.0
+                    )
+                    report.error(
+                        "SHORT",
+                        (
+                            f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                            f"{dist:.4f} mm from diff-net pad {p.pad.refdes}.{p.pad.pin} "
+                            f"on {layer} (< {cfg['short_error_mm']:.4f} mm)."
+                        ),
+                        fix="Rebuild copper pour or clear polygon away from diff-net pad.",
+                        refdes=(p.pad.refdes,) if p.pad.refdes else (),
+                        nets=tuple(sorted({n for n in (ca.poly.net, p.pad.net) if n})),
+                        layer=layer,
+                        at_mm=_midpoint(ca.geom, p.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["short_error_mm"],
+                            "overlap_area_mm2": overlap_area,
+                            "pair_kind": "pour_pad",
+                        },
+                    )
+
+            lvias = vias_by_layer.get(layer, [])
             if lvias:
-                lv_tree = STRtree([v.geom for v in lvias])
-                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
-                    for vi in lv_tree.query(win):
-                        v = lvias[int(vi)]
-                        if are_same_assigned_net(ca.poly.net, v.via.net):
-                            continue
-                        dist = float(ca.geom.distance(v.geom))
-                        if dist < cfg["pad_via_error_mm"] - _EPS:
-                            overlap_area = (
-                                float(ca.geom.intersection(v.geom).area) if dist <= _EPS else 0.0
-                            )
-                            report.error(
-                                "PAD_VIA",
-                                (
-                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
-                                    f"{dist:.4f} mm from diff-net via on {layer} "
-                                    f"(< {cfg['pad_via_error_mm']:.4f} mm)."
-                                ),
-                                fix="Rebuild copper pour around diff-net via antipad.",
-                                nets=tuple(sorted({n for n in (ca.poly.net, v.via.net) if n})),
-                                layer=layer,
-                                at_mm=_midpoint(ca.geom, v.geom),
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["pad_via_error_mm"],
-                                    "overlap_area_mm2": overlap_area,
-                                    "pair_kind": "pour_via",
-                                },
-                            )
+                lv_geoms, lv_tree = _layer_geoms_tree(layer, lvias, via_layer_cache)
 
-            ltraces = t_by_ly.get(layer, [])
+                def _poly_via_ok(ci: int, vi: int, cps=lpolys, vs=lvias) -> bool:
+                    return not are_same_assigned_net(cps[ci].poly.net, vs[vi].via.net)
+
+                for ci, vi, dist in _batch_clearance_pairs(
+                    p_geoms,
+                    p_windows,
+                    lv_tree,
+                    lv_geoms,
+                    cfg["pad_via_error_mm"] - _EPS,
+                    pair_filter=_poly_via_ok,
+                    use_dwithin=True,
+                ):
+                    ca = lpolys[ci]
+                    v = lvias[vi]
+                    overlap_area = (
+                        float(ca.geom.intersection(v.geom).area) if dist <= _EPS else 0.0
+                    )
+                    report.error(
+                        "PAD_VIA",
+                        (
+                            f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                            f"{dist:.4f} mm from diff-net via on {layer} "
+                            f"(< {cfg['pad_via_error_mm']:.4f} mm)."
+                        ),
+                        fix="Rebuild copper pour around diff-net via antipad.",
+                        nets=tuple(sorted({n for n in (ca.poly.net, v.via.net) if n})),
+                        layer=layer,
+                        at_mm=_midpoint(ca.geom, v.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["pad_via_error_mm"],
+                            "overlap_area_mm2": overlap_area,
+                            "pair_kind": "pour_via",
+                        },
+                    )
+
+            ltraces = traces_by_layer.get(layer, [])
             if ltraces:
-                lt_tree = STRtree([t.geom for t in ltraces])
-                for ca, win in checked(zip(lpolys, p_windows, strict=True)):
-                    for ti in lt_tree.query(win):
-                        ta = ltraces[int(ti)]
-                        if are_same_assigned_net(ca.poly.net, ta.trace.net):
-                            continue
-                        dist = float(ca.geom.distance(ta.geom))
-                        if dist < cfg["track_clear_error_mm"] - _EPS:
-                            report.error(
-                                "TRACK_CLEAR",
-                                (
-                                    f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
-                                    f"{dist:.4f} mm from diff-net track ({ta.trace.net or 'unnetted'}) "
-                                    f"on {layer} (< {cfg['track_clear_error_mm']:.4f} mm)."
-                                ),
-                                fix="Rebuild copper pour or clear polygon away from diff-net track.",
-                                nets=tuple(sorted({n for n in (ca.poly.net, ta.trace.net) if n})),
-                                layer=layer,
-                                at_mm=_midpoint(ca.geom, ta.geom),
-                                metrics={
-                                    "clearance_mm": dist,
-                                    "threshold_mm": cfg["track_clear_error_mm"],
-                                    "pair_kind": "pour_track",
-                                },
-                            )
+                lt_geoms, lt_tree = _layer_geoms_tree(layer, ltraces, trace_layer_cache)
+
+                def _poly_track_ok(ci: int, ti: int, cps=lpolys, ts=ltraces) -> bool:
+                    return not are_same_assigned_net(cps[ci].poly.net, ts[ti].trace.net)
+
+                for ci, ti, dist in _batch_clearance_pairs(
+                    p_geoms,
+                    p_windows,
+                    lt_tree,
+                    lt_geoms,
+                    cfg["track_clear_error_mm"] - _EPS,
+                    pair_filter=_poly_track_ok,
+                    use_dwithin=True,
+                ):
+                    ca = lpolys[ci]
+                    ta = ltraces[ti]
+                    report.error(
+                        "TRACK_CLEAR",
+                        (
+                            f"Copper polygon ({ca.poly.net or 'unnetted'}) is "
+                            f"{dist:.4f} mm from diff-net track ({ta.trace.net or 'unnetted'}) "
+                            f"on {layer} (< {cfg['track_clear_error_mm']:.4f} mm)."
+                        ),
+                        fix="Rebuild copper pour or clear polygon away from diff-net track.",
+                        nets=tuple(sorted({n for n in (ca.poly.net, ta.trace.net) if n})),
+                        layer=layer,
+                        at_mm=_midpoint(ca.geom, ta.geom),
+                        metrics={
+                            "clearance_mm": dist,
+                            "threshold_mm": cfg["track_clear_error_mm"],
+                            "pair_kind": "pour_track",
+                        },
+                    )
 
     gate_step("routing", "results")
     report.summary(
