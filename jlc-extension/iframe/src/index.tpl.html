@@ -80,6 +80,7 @@
 
   function createWidgetsModule() {
 @@include js/components.js
+@@include js/dialog_focus.js
 @@include js/spotlight_guide.js
 @@include js/term_help.js
 @@include js/router.js
@@ -135,10 +136,10 @@
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
       vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-      vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+      vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-      confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
+      confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+      syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
       resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
     };
   }
@@ -147,10 +148,10 @@
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
     vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
-    vcsRunDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
+    vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
-    confirmSignoffExport, vcsRunCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
-    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openConnectDrawer,
+    confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
+    syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
     resetSettingsBridgeCheck, closeConnectDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.

@@ -4,6 +4,9 @@
     let collision3dGen = 0;
     let collision3dController = null;
     let collision3dBoardKey = null;
+    let collision3dStartedAt = 0;
+    let collision3dTickTimer = null;
+    let collision3dProgressHost = null;
     let activeDeps = null;
 
     function resolveDeps(deps) {
@@ -25,6 +28,7 @@
         AppStore: typeof AppStore !== 'undefined' ? AppStore : { selection: null, select() {} },
         EDS: typeof EDS !== 'undefined' ? EDS : {},
         Router: typeof Router !== 'undefined' ? Router : { updateToolbar() {}, refreshActive() {} },
+        ProgressiveRunner: typeof ProgressiveRunner !== 'undefined' ? ProgressiveRunner : null,
         EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
         bridgeRequest: typeof bridgeRequest !== 'undefined' ? bridgeRequest : null,
         showBanner: typeof showBanner === 'function' ? showBanner : () => {},
@@ -65,14 +69,77 @@
       });
     }
 
+    function stopCollision3DTick() {
+      if (collision3dTickTimer !== null) {
+        clearInterval(collision3dTickTimer);
+        collision3dTickTimer = null;
+      }
+    }
+
     function abortPending(deps) {
       const d = resolveDeps(deps);
       collision3dGen += 1;
+      stopCollision3DTick();
+      collision3dStartedAt = 0;
       if (collision3dController) {
         try { collision3dController.abort(); } catch (_e) { /* ignore */ }
         collision3dController = null;
       }
       if (d.ui) d.ui.collision3dBusy = false;
+    }
+
+    function cancelCollision3DCheck(deps) {
+      const d = resolveDeps(deps);
+      if (!d.ui?.collision3dBusy && !collision3dController) return false;
+      abortPending(d);
+      if (d.ui) d.ui.collision3dError = null;
+      d.Router?.updateToolbar?.();
+      d.Router?.refreshActive?.();
+      d.showBanner?.('已取消 3D 实体干涉核验。', 'info');
+      return true;
+    }
+
+    function paintCollision3DProgress(panel, deps) {
+      const d = resolveDeps(deps);
+      const ui = d.ui || {};
+      const host = panel && typeof panel.querySelector === 'function'
+        ? panel.querySelector('[data-c3d-progress]')
+        : collision3dProgressHost;
+      if (host) collision3dProgressHost = host;
+      if (!host || (host.isConnected === false)) {
+        if (!ui.collision3dBusy) stopCollision3DTick();
+        return;
+      }
+      if (!ui.collision3dBusy) {
+        stopCollision3DTick();
+        if (d.ProgressiveRunner && typeof d.ProgressiveRunner.paint === 'function') {
+          d.ProgressiveRunner.paint(host, null);
+        }
+        return;
+      }
+      const elapsedMs = collision3dStartedAt > 0 ? Math.max(0, Date.now() - collision3dStartedAt) : 0;
+      const pct = Math.min(95, Math.max(8, Math.round(10 + 85 * (1 - Math.exp(-elapsedMs / 15000)))));
+      if (d.ProgressiveRunner && typeof d.ProgressiveRunner.paint === 'function') {
+        d.ProgressiveRunner.paint(host, {
+          state: 'running',
+          current_label_zh: '3D 实体干涉核验',
+          current_detail_zh: '正在采集 3D 模型网格并执行三维几何求交…',
+          percent: pct,
+          elapsed_ms: elapsedMs,
+          eta_ms: null,
+        }, {
+          onCancel: () => cancelCollision3DCheck(d),
+        });
+      }
+      if (collision3dTickTimer === null) {
+        collision3dTickTimer = setInterval(() => {
+          if (!d.ui?.collision3dBusy || !collision3dProgressHost || collision3dProgressHost.isConnected === false) {
+            stopCollision3DTick();
+            return;
+          }
+          paintCollision3DProgress(null, d);
+        }, 1000);
+      }
     }
 
     function resetForBoardChange(deps) {
@@ -311,9 +378,10 @@
       ui.collision3dError = null;
       ui.collision3dFilter = 'all';
       ui.collision3dCollapsed = false;
+      const t0 = Date.now();
+      collision3dStartedAt = t0;
       d.Router?.updateToolbar?.();
       d.Router?.refreshActive?.();
-      const t0 = Date.now();
       if (d.EpTelemetry && typeof d.EpTelemetry.track === 'function') {
         d.EpTelemetry.track('signoff.collision3d_run', {
           ws: 'signoff',
@@ -391,6 +459,8 @@
         d.showErrorBanner?.(err, '3D 实体干涉核验失败');
       } finally {
         if (reqGen === collision3dGen) {
+          stopCollision3DTick();
+          collision3dStartedAt = 0;
           ui.collision3dBusy = false;
           if (collision3dController === controller) collision3dController = null;
           d.Router?.updateToolbar?.();
@@ -438,8 +508,8 @@
         return '<section class="so-section" id="soCollision3dSection">' +
           '<div class="so-section-head">' +
             '<h3 class="so-section-title">3D 实体干涉核验</h3>' +
-            '<span class="so-section-sub">正在采集 3D 模型网格并执行三维几何求交…</span>' +
           '</div>' +
+          '<div class="prog-bar" id="soCollision3dProgress" data-c3d-progress></div>' +
         '</section>';
       }
       if (ui.collision3dError && !ui.collision3dResult) {
@@ -523,11 +593,11 @@
       '</div>';
 
       const filterPillsHtml = '<div class="so-findings-controls" role="tablist" aria-label="3D 核验分类筛选">' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" data-c3d-filter="all">全部类别（' + stats.normalized.length + '）</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'overlap' ? ' active' : '') + '" data-c3d-filter="overlap">' + esc(stats.labels.overlap) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'contact' ? ' active' : '') + '" data-c3d-filter="contact">' + esc(stats.labels.contact) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'missing_model' ? ' active' : '') + '" data-c3d-filter="missing_model">' + esc(stats.labels.missing_model) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'unmapped' ? ' active' : '') + '" data-c3d-filter="unmapped">' + esc(stats.labels.unmapped) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'all' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'all' ? '0' : '-1') + '" data-c3d-filter="all">全部类别（' + stats.normalized.length + '）</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'overlap' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'overlap' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'overlap' ? '0' : '-1') + '" data-c3d-filter="overlap">' + esc(stats.labels.overlap) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'contact' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'contact' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'contact' ? '0' : '-1') + '" data-c3d-filter="contact">' + esc(stats.labels.contact) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'missing_model' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'missing_model' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'missing_model' ? '0' : '-1') + '" data-c3d-filter="missing_model">' + esc(stats.labels.missing_model) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'unmapped' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'unmapped' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'unmapped' ? '0' : '-1') + '" data-c3d-filter="unmapped">' + esc(stats.labels.unmapped) + '</button>' +
       '</div>';
 
       const categorySections = [
@@ -595,6 +665,7 @@
     function bindCollision3DEvents(panel, deps) {
       const d = resolveDeps(deps);
       if (!panel) return;
+      paintCollision3DProgress(panel, d);
       const ui = d.ui || {};
       const st = d.state || {};
       const retryBtn = typeof panel.querySelector === 'function'
@@ -702,6 +773,7 @@
       renderCollision3DSection,
       bindCollision3DEvents,
       abortPending,
+      cancelCollision3DCheck,
       resetForBoardChange,
     };
   })();

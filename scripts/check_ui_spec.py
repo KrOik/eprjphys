@@ -80,11 +80,13 @@ VISIBLE_ATTRS: frozenset[str] = frozenset({"title", "placeholder", "aria-label",
 ALLOW_HEX_MARKER = "eds-allow: hex"
 ALLOW_TERM_MARKER = "eds-allow: term"
 ALLOW_COPY_MARKER = "eds-allow: copy"
+ALLOW_DIALOG_MARKER = "eds-allow: dialog"
 
 IFRAME_SRC_DIR = "jlc-extension/iframe/src"
 IFRAME_INDEX = "jlc-extension/iframe/index.html"
 SHELL_CSS = "jlc-extension/iframe/src/css/shell.css"
 VISUAL_DIFF = "src/eprjphys/vcs/visual_diff.py"
+HTML_ASSETS = "src/eprjphys/report/html_assets.py"
 UI_SUFFIXES: frozenset[str] = frozenset({".css", ".js", ".html"})
 
 _TOKENS_BEGIN_PREFIX = "/* EDS:TOKENS:BEGIN"
@@ -119,6 +121,7 @@ _JS_TOKEN_RE = re.compile(
     r"|'(?:[^'\\\n]|\\.)*'",
     re.S,
 )
+_NATIVE_DIALOG_RE = re.compile(r"\b(?:window\s*\.\s*)?(prompt|confirm)\s*\(")
 _TEMPLATE_EXPR_RE = re.compile(r"\$\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}")
 _VOID_TAGS: frozenset[str] = frozenset(
     {
@@ -502,6 +505,24 @@ def _python_string_constants(source: str) -> list[tuple[int, str]]:
 # ---------------------------------------------------------------------------
 
 
+def _js_native_dialog_violations(path: str, code: str, first_line: int = 1) -> list[Violation]:
+    """Flag raw window.prompt() / window.confirm() calls in JS code (outside comments/strings)."""
+    stripped = _JS_TOKEN_RE.sub(lambda m: "\n" * m.group(0).count("\n"), code)
+    out: list[Violation] = []
+    for m in _NATIVE_DIALOG_RE.finditer(stripped):
+        lineno = first_line + stripped.count("\n", 0, m.start())
+        out.append(
+            Violation(
+                "NATIVE_BROWSER_DIALOG",
+                path,
+                lineno,
+                f"raw browser dialog call '{m.group(0).rstrip('(')}()' is disallowed in iframe UI; "
+                "use the shared EDS <dialog> confirm/prompt helper",
+            )
+        )
+    return out
+
+
 def lint_ui_text(path: str, text: str, kind: str, expected_tokens: str) -> list[Violation]:
     """Lint one CSS/JS/HTML source. *kind* is ``css``, ``js`` or ``html``."""
     text = text.replace("\r\n", "\n")
@@ -513,8 +534,10 @@ def lint_ui_text(path: str, text: str, kind: str, expected_tokens: str) -> list[
         out += _html_visible_violations(path, blanked)
     elif kind == "js":
         out += _js_visible_violations(path, blanked)
+        out += _js_native_dialog_violations(path, blanked)
     out = _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
-    return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
+    out = _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
+    return _filter_allowed(out, lines, ALLOW_DIALOG_MARKER, "NATIVE_BROWSER_DIALOG")
 
 
 def lint_python_ui(path: str, source: str, expected_tokens: str) -> list[Violation]:
@@ -541,7 +564,7 @@ def collect_targets(repo_root: Path) -> list[Path]:
         targets.extend(
             p for p in sorted(src_dir.rglob("*")) if p.is_file() and p.suffix in UI_SUFFIXES
         )
-    for rel in (IFRAME_INDEX, VISUAL_DIFF):
+    for rel in (IFRAME_INDEX, VISUAL_DIFF, HTML_ASSETS):
         p = repo_root / rel
         if p.is_file():
             targets.append(p)
@@ -557,6 +580,18 @@ def check_ui_spec(repo_root: Path) -> dict[str, object]:
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8")
         if path.suffix == ".py":
+            if rel == HTML_ASSETS:
+                if "EDS_TOKENS_CSS" not in text:
+                    violations.append(
+                        Violation(
+                            "TOKEN_BLOCK_MISSING",
+                            rel,
+                            1,
+                            "HTML report assets must import and inline "
+                            "eprjphys.report.design_tokens.EDS_TOKENS_CSS",
+                        )
+                    )
+                continue
             violations += lint_python_ui(rel, text, expected)
             if rel == VISUAL_DIFF and "EDS_TOKENS_CSS" not in text:
                 violations.append(

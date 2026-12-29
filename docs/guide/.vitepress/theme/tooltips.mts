@@ -230,8 +230,21 @@ export function installGuideHoverTooltips(): () => void {
     document.body.appendChild(tip)
   }
 
+  const HIDE_DELAY_MS = 200
   let activeTarget: HTMLElement | null = null
   let showTimer: number | null = null
+  let hideTimer: number | null = null
+  let pointerOverTip = false
+
+  const clearHideTimer = () => {
+    if (hideTimer !== null) {
+      window.clearTimeout(hideTimer)
+      hideTimer = null
+    }
+  }
+
+  const isTargetFocused = () =>
+    Boolean(activeTarget && document.activeElement && activeTarget.contains(document.activeElement))
 
   const clearNativeTitle = (el: HTMLElement) => {
     const existing = el.getAttribute('title')
@@ -254,6 +267,8 @@ export function installGuideHoverTooltips(): () => void {
       window.clearTimeout(showTimer)
       showTimer = null
     }
+    clearHideTimer()
+    pointerOverTip = false
     if (activeTarget) {
       activeTarget.removeAttribute('aria-describedby')
       restoreNativeTitle(activeTarget)
@@ -263,6 +278,15 @@ export function installGuideHoverTooltips(): () => void {
       tip.classList.remove('is-visible')
       tip.hidden = true
     }
+  }
+
+  const scheduleHideTip = () => {
+    if (hideTimer !== null) return
+    hideTimer = window.setTimeout(() => {
+      hideTimer = null
+      if (pointerOverTip || isTargetFocused()) return
+      hideTip()
+    }, HIDE_DELAY_MS)
   }
 
   const positionTip = (anchor: HTMLElement) => {
@@ -353,11 +377,15 @@ export function installGuideHoverTooltips(): () => void {
   const handleEnter = (ev: Event) => {
     const resolved = resolveCandidate(ev.target)
     if (!resolved) return
-    if (resolved.el === activeTarget) return
+    if (resolved.el === activeTarget) {
+      clearHideTimer()
+      return
+    }
     hideTip()
     activeTarget = resolved.el
     const delay = ev.type === 'focusin' ? 40 : 160
     showTimer = window.setTimeout(() => {
+      showTimer = null
       if (!activeTarget) return
       if (resolved.mode === 'term') {
         const entry = EPRJ_PHYSICS_TERMS[resolved.el.dataset.eprjTerm || '']
@@ -372,18 +400,46 @@ export function installGuideHoverTooltips(): () => void {
   const handleMove = (ev: PointerEvent) => {
     if (!activeTarget) return
     const target = ev.target
-    if (target instanceof Node && activeTarget.contains(target)) return
-    hideTip()
+    if (target instanceof Node && (activeTarget.contains(target) || (tip && tip.contains(target)))) {
+      clearHideTimer()
+      return
+    }
+    if (isTargetFocused()) {
+      clearHideTimer()
+      return
+    }
+    if (tip?.hidden) {
+      hideTip()
+      return
+    }
+    scheduleHideTip()
+  }
+
+  const handleTipEnter = () => {
+    pointerOverTip = true
+    clearHideTimer()
+  }
+
+  const handleTipLeave = () => {
+    pointerOverTip = false
+    scheduleHideTip()
   }
 
   const handleFocusOut = (ev: FocusEvent) => {
-    if (activeTarget && ev.target === activeTarget) hideTip()
+    if (!activeTarget) return
+    const target = ev.target
+    if (target instanceof Node && activeTarget.contains(target)) {
+      if (pointerOverTip || activeTarget.matches(':hover')) return
+      hideTip()
+    }
   }
 
   const handleKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') hideTip()
   }
 
+  tip.addEventListener('pointerenter', handleTipEnter)
+  tip.addEventListener('pointerleave', handleTipLeave)
   document.addEventListener('pointerover', handleEnter, true)
   document.addEventListener('pointermove', handleMove, { passive: true })
   document.addEventListener('focusin', handleEnter)
@@ -395,6 +451,8 @@ export function installGuideHoverTooltips(): () => void {
 
   return () => {
     hideTip()
+    tip?.removeEventListener('pointerenter', handleTipEnter)
+    tip?.removeEventListener('pointerleave', handleTipLeave)
     document.removeEventListener('pointerover', handleEnter, true)
     document.removeEventListener('pointermove', handleMove)
     document.removeEventListener('focusin', handleEnter)

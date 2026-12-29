@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from eprjphys.vcs.ci.catalog import STAGE_IDS, STAGE_LABELS_ZH
@@ -26,7 +26,13 @@ _CI_STAGE_PRIOR_MS = {
 class _CiProgressClock:
     """Per-run weighted clock. Calibrate to the measured rate without ETA jumps."""
 
-    def __init__(self, config: TargetConfig, *, has_base: bool) -> None:
+    def __init__(
+        self,
+        config: TargetConfig,
+        *,
+        has_base: bool,
+        stages: Sequence[str] | None = None,
+    ) -> None:
         priors = dict(_CI_STAGE_PRIOR_MS)
         if not has_base:
             priors["semantic_diff"] = 10
@@ -36,8 +42,9 @@ class _CiProgressClock:
             priors["physics"] += 3500
         if config.include_impedance:
             priors["physics"] += 1000
-        self.weights = [priors.get(name, 200) for name in config.stages]
-        self.total = sum(self.weights)
+        stage_names = list(stages) if stages is not None else list(config.stages)
+        self.weights = [priors.get(name, 200) for name in stage_names]
+        self.total = sum(self.weights) or 1
         self.last_work = 0.0
         self.smoothed_rate = 1.0
         self.last_eta: float | None = None
@@ -80,15 +87,19 @@ class ProgressReporter:
         required: frozenset[str],
         review: Review,
         elapsed_ms: Callable[[], float],
+        stages: Sequence[str] | None = None,
     ) -> None:
         self.ctx = ctx
+        self._stages = list(stages) if stages is not None else list(ctx.target_cfg.stages)
         self.records: list[dict[str, Any]] = []
         self.findings: list[dict[str, Any]] = []
         self._on_progress = on_progress
         self._required = required
         self._review = review
         self._elapsed_ms = elapsed_ms
-        self._clock = _CiProgressClock(ctx.target_cfg, has_base=ctx.base_path is not None)
+        self._clock = _CiProgressClock(
+            ctx.target_cfg, has_base=ctx.base_path is not None, stages=self._stages
+        )
         self._seq = 0
         self._index = 0
         self._stage: StageRun | None = None
@@ -116,7 +127,7 @@ class ProgressReporter:
                 **stage.extra,
             }
         )
-        if self._index + 1 < len(self.ctx.target_cfg.stages):
+        if self._index + 1 < len(self._stages):
             self.emit(detail="已跳过" if stage.status == "skipped" else "已完成")
 
     def emit(
@@ -145,7 +156,7 @@ class ProgressReporter:
             "state": "done" if report is not None else "running",
             "progress_seq": self._seq,
             "current_stage_index": self._index,
-            "total_stages": len(self.ctx.target_cfg.stages),
+            "total_stages": len(self._stages),
             "current_stage": stage.name,
             "current_stage_id": stage.id,
             "completed_stages": completed,
@@ -178,8 +189,8 @@ class ProgressReporter:
             if stage.name == "physics":
                 summary.update({k: v for k, v in stage.metrics.items() if v is not None})
         active, waived = self._review(partial, summary, [dict(f) for f in findings])
-        for index in range(len(self.records), len(self.ctx.target_cfg.stages)):
-            name = self.ctx.target_cfg.stages[index]
+        for index in range(len(self.records), len(self._stages)):
+            name = self._stages[index]
             current = index == self._index
             partial.append(
                 {

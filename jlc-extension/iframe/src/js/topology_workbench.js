@@ -5,7 +5,7 @@
       return match instanceof HTMLElement ? match : null;
     }
 
-    let graph, opened = false, data, source, currentToken, generation = 0, extracting = false;
+    let graph, opened = false, data, source, currentToken, generation = 0, extracting = false, exporting = false;
     let viewNodes = [], viewEdges = [], directory = false;
     let mode = 'all', selection, rows = [], query = null, results = [];
     let focusItem = null, layers, center = '';
@@ -32,16 +32,41 @@
     function radiusChanged() {
       return radiusMm() !== (data?.decap_proximity_mm ?? defaultRadiusMm);
     }
+    const EXPORT_GUARD_KEY = 'topology.export';
+    /** @returns {HTMLButtonElement[]} */
+    function exportMenuButtons() {
+      const out = [];
+      for (const id of Object.values(exports)) {
+        const el = /** @type {HTMLButtonElement | null} */ ($('btnTopoExport' + id));
+        if (el) out.push(el);
+      }
+      return out;
+    }
     function updateExport() {
       const btn = $('btnTopoExport');
       if (!btn) return;
       const waiting = extracting || pendingFind === generation;
       const changed = radiusChanged();
-      btn.disabled = !data || waiting || changed;
-      btn.title = !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
+      const disabled = !data || waiting || changed || exporting;
+      btn.disabled = disabled;
+      if (exporting) {
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.removeAttribute('aria-busy');
+      }
+      btn.title = exporting ? '正在导出拓扑报告…' :
+        !data ? '请先点击「解析板级拓扑」生成拓扑后再导出' :
         waiting ? '拓扑解析与寻路完成后可导出' : changed ? '请按新的去耦邻近半径重新解析' :
           '导出拓扑报告（Markdown / CSV / JSON）';
       btn.setAttribute('aria-label', btn.disabled ? btn.title : '导出拓扑报告');
+      for (const item of exportMenuButtons()) {
+        item.disabled = disabled;
+        if (exporting) {
+          item.setAttribute('aria-busy', 'true');
+        } else {
+          item.removeAttribute('aria-busy');
+        }
+      }
     }
     function setExtracting(active) {
       extracting = active;
@@ -529,13 +554,45 @@
       }
     }
     async function download(ext) {
-      if (!data || extracting || pendingFind === generation || radiusChanged()) return;
-      try {
+      if (!data || extracting || pendingFind === generation || radiusChanged() || exporting) return;
+      const ticket = generation;
+      const btn = $('btnTopoExport');
+      const items = exportMenuButtons();
+      const run = async () => {
         const reply = await request({ ...source, ...(mode === 'query' ? query : {domain:mode}),
           pass_series:passSeries(), export_format:ext });
+        if (ticket !== generation) return;
         const text = ext === 'json' ? JSON.stringify(reply.report,null,2) : reply.report;
         downloadTextBlob(text, 'board_topology.'+ext, {md:'text/markdown',csv:'text/csv',json:'application/json'}[ext]);
-      } catch (err) { showErrorBanner(err,'导出失败'); }
+      };
+      const onBusyChange = (busy) => {
+        exporting = busy;
+        updateExport();
+      };
+      const onError = (err) => {
+        if (ticket === generation) showErrorBanner(err,'导出失败');
+      };
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
+        await EDS.runAsyncAction(EXPORT_GUARD_KEY, run, {
+          button: btn,
+          buttons: items,
+          busyLabel: '导出中…',
+          onBusyChange,
+          onError,
+        });
+        return;
+      }
+      const prevText = btn ? btn.textContent : '';
+      onBusyChange(true);
+      if (btn) btn.textContent = '导出中…';
+      try {
+        await run();
+      } catch (err) {
+        onError(err);
+      } finally {
+        if (btn) btn.textContent = prevText;
+        onBusyChange(false);
+      }
     }
 
     function inspector(show) {
@@ -637,6 +694,7 @@
       if (!opened) return;
       if (typeof hideBanner === 'function') hideBanner();
       closeMenus();
+      if (graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       toggle(false);
       EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
@@ -657,9 +715,10 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
+      if (graph && typeof graph.connectObservers === 'function') graph.connectObservers();
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
-        b.setAttribute('aria-selected','false');
+        b.removeAttribute('aria-current');
       });
       if (data && currentToken !== state.boardToken) invalidate();
       graph.fit();
@@ -670,6 +729,7 @@
     }
     function bind() {
       graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
+      if (!opened && graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       layers = TopologyFilters((action,item) => {
         EpTelemetry.recordCanvasInteraction('topology',action==='mark' ? 'highlight' : 'layer');
         if (action==='mark') {
@@ -714,12 +774,14 @@
         handle.id = 'topoSplitHandle';
         handle.className = 'eds-splitter eds-splitter-h';
         handle.title = '拖动调整拓扑画布与检查器宽度（双击恢复默认）';
+        handle.setAttribute('aria-label', '调整拓扑画布与检查器宽度');
         workarea.insertBefore(handle, topoIns);
         EDS.attachSplitter(handle, {
           direction: 'horizontal',
           targetEl: workarea,
           sizeEl: topoIns,
           cssVar: '--topo-inspector-w',
+          label: '调整拓扑画布与检查器宽度',
           invert: true,
           min: 220,
           max: () => Math.max(320, Math.floor((workarea.clientWidth || 900) * 0.58)),
@@ -737,6 +799,7 @@
           targetEl: pathsEl,
           sizeEl: pathsEl,
           cssVar: '--topo-paths-h',
+          label: '调整通路列表高度',
           activeClass: 'is-resized',
           min: 80,
           max: () => Math.max(180, Math.floor((topoIns.clientHeight || 500) * 0.72)),

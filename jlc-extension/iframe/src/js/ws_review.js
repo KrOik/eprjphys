@@ -4,11 +4,13 @@
   (() => {
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom'
+      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
       showLabels: true,
+      pinMode: false,
+      pendingPin: null,
       ecnQuery: '',
       lastHandledOpts: null,
       pendingDeepDiff: false,
@@ -24,6 +26,7 @@
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
+      selectedPinId: null,
       cache: {
         base: { canvas: null, diff: null, key: null },
         head: { canvas: null, diff: null, key: null },
@@ -36,6 +39,7 @@
     const diffOverlayBoundsCache = new WeakMap();
 
     function invalidateOffscreenCaches(releaseBacking) {
+      revUi.cacheRev = (revUi.cacheRev || 0) + 1;
       const slots = ['base', 'head', 'overlay'];
       for (let i = 0; i < slots.length; i++) {
         const entry = revUi.cache[slots[i]];
@@ -51,18 +55,12 @@
 
     function buildCacheKey(slot, tw, th, dpr) {
       const c = state.vcs.diffCam;
-      const f = state.vcs.filters;
-      const filterBits = f
-        ? ((f.top ? 1 : 0)
-          | (f.bottom ? 2 : 0)
-          | (f.inner ? 4 : 0)
-          | (f.vias ? 8 : 0)
-          | (f.pads ? 16 : 0)
-          | (f.outline ? 32 : 0))
-        : 0;
+      const iso = state.vcs.diffIsolation;
+      const isoSig = iso ? (iso.kind + ':' + (iso.value || '')) : '';
       return slot + '|' + tw + '|' + th + '|' + dpr + '|'
         + c.scale + '|' + c.ox + '|' + c.oy + '|'
-        + filterBits + '|' + (state.vcs.diffOnly ? 1 : 0) + '|'
+        + (revUi.cacheRev || 0) + '|' + isoSig + '|'
+        + (state.vcs.diffOnly ? 1 : 0) + '|'
         + (revUi.showLabels ? 1 : 0) + '|' + revUi.themeRev;
     }
 
@@ -262,6 +260,7 @@
         unchanged: getCssToken('--change-unchanged'),
         unchangedAlpha: parseFloat(getCssToken('--change-unchanged-opacity')) || 0.35,
         focus: getCssToken('--int-selected'),
+        accentOn: getCssToken('--accent-on'),
         layerTop: getCssToken('--pcb-layer-top'),
         layerBottom: getCssToken('--pcb-layer-bottom'),
         layerInner: getCssToken('--pcb-layer-inner'),
@@ -287,16 +286,151 @@
       if (low.includes('bot') || low === 'b.cu') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
+      if (/in2|inner2|l3/.test(low)) return 'rgb(192, 132, 252)';
+      if (/in3|inner3|l4/.test(low)) return 'rgb(56, 189, 248)';
+      if (/in4|inner4|l5/.test(low)) return 'rgb(251, 146, 60)';
       return t.layerInner;
     }
 
-    function layerVisible(layerName) {
+    function ensureFiltersState() {
       const f = state.vcs.filters;
-      const low = String(layerName || '').toLowerCase();
-      if (low.includes('top') || low === 'f.cu' || low === 'l1') return Boolean(f.top);
-      if (low.includes('bot') || low === 'b.cu') return Boolean(f.bottom);
-      if (low.includes('multi')) return Boolean(f.vias || f.top || f.bottom);
-      return Boolean(f.inner);
+      if (!f || typeof f !== 'object' || !f.layers || !f.kinds) {
+        state.vcs.filters = {
+          layers: {},
+          kinds: {
+            traces: true,
+            pours: true,
+            vias: true,
+            pads: true,
+            components: true,
+            outline: true,
+          },
+        };
+      }
+      return state.vcs.filters;
+    }
+
+    function ensureIsolationState() {
+      if (!state.vcs.diffIsolation || typeof state.vcs.diffIsolation !== 'object') {
+        state.vcs.diffIsolation = { active: false, source: 'none' };
+      }
+      return state.vcs.diffIsolation;
+    }
+
+    function ensureRulerState() {
+      if (!state.vcs.diffRuler || typeof state.vcs.diffRuler !== 'object') {
+        state.vcs.diffRuler = { active: false, p1: null, p2: null, snapPoint: null };
+      }
+      return state.vcs.diffRuler;
+    }
+
+    function collectLayers(diff) {
+      const set = new Set(Object.keys((diff && diff.layer_diff) || {}));
+      for (const g of [diff && diff.base_geometry, diff && diff.head_geometry]) {
+        if (!g) continue;
+        for (const k of ['traces', 'vias', 'pads', 'pours', 'keepouts', 'components']) {
+          for (const it of (g[k] || [])) {
+            if (it && it.layer) set.add(it.layer);
+          }
+        }
+      }
+      if (set.size === 0) set.add('TopLayer');
+      return Array.from(set).sort();
+    }
+
+    function syncLayerFilters(diff) {
+      const layers = collectLayers(diff);
+      const f = ensureFiltersState();
+      layers.forEach((lyr) => {
+        if (!Object.prototype.hasOwnProperty.call(f.layers, lyr)) {
+          f.layers[lyr] = true;
+        }
+      });
+      return layers;
+    }
+
+    function countLayerDelta(diff, layerName) {
+      const ld = (diff && diff.layer_diff && diff.layer_diff[layerName]) || {};
+      let add = 0;
+      let rem = 0;
+      let mod = 0;
+      for (const k of ['traces', 'vias', 'pads', 'pours', 'keepouts']) {
+        if (ld[k]) {
+          add += (ld[k].added || []).length;
+          rem += (ld[k].removed || []).length;
+          mod += (ld[k].modified || []).length;
+        }
+      }
+      return { add, rem, mod, total: add + rem + mod };
+    }
+
+    function layerVisible(layerName) {
+      if (!layerName) return true;
+      const f = ensureFiltersState();
+      if (Object.prototype.hasOwnProperty.call(f.layers, layerName)) {
+        return Boolean(f.layers[layerName]);
+      }
+      return true;
+    }
+
+    function kindVisible(kind) {
+      const f = ensureFiltersState();
+      return f.kinds[kind] !== false;
+    }
+
+    function getActiveIsolationTarget(diff) {
+      const iso = ensureIsolationState();
+      if (!iso.active) return null;
+      if (iso.source === 'search') {
+        const raw = revUi.ecnQuery.trim();
+        if (!raw) return null;
+        return { mode: 'query', query: raw.toLowerCase(), label: raw };
+      }
+      if (iso.source === 'ecn') {
+        const items = (diff && diff.ecn_items) || [];
+        const ecn = items.find((e) => e.id === revUi.selectedEcnId) || null;
+        if (!ecn) return null;
+        const net = String(ecn.net || '').trim().toLowerCase();
+        const refdes = String(ecn.refdes || '').trim().toLowerCase();
+        if (!net && !refdes) return null;
+        return {
+          mode: 'ecn',
+          net,
+          refdes,
+          label: [ecn.net, ecn.refdes].filter(Boolean).join(' · '),
+        };
+      }
+      return null;
+    }
+
+    function matchesIsolation(item, target) {
+      if (!target) return true;
+      if (!item) return false;
+      const checkOne = (obj) => {
+        if (!obj || typeof obj !== 'object') return false;
+        const iNet = String(obj.net || '').trim().toLowerCase();
+        const iRef = String(obj.refdes || '').trim().toLowerCase();
+        if (target.mode === 'query') {
+          return Boolean((iNet && iNet.includes(target.query)) || (iRef && iRef.includes(target.query)));
+        }
+        return Boolean((target.net && iNet === target.net) || (target.refdes && iRef === target.refdes));
+      };
+      if (item.base || item.head) {
+        return checkOne(item.base) || checkOne(item.head);
+      }
+      return checkOne(item);
+    }
+
+    function getFilteredEcnItems(diff) {
+      const items = (diff && diff.ecn_items) || [];
+      const sevFilter = state.vcs.ecnSevFilter || 'all';
+      const q = revUi.ecnQuery.trim().toLowerCase();
+      return items.filter((e) => {
+        if (sevFilter !== 'all' && e.severity !== sevFilter) return false;
+        if (!q) return true;
+        return [e.id, e.title, e.detail, e.refdes, e.net, e.layer, e.category]
+          .join(' ').toLowerCase().includes(q);
+      });
     }
 
     function inferChangeKind(ecn) {
@@ -327,6 +461,93 @@
       if (s === 'high') return '<span class="badge warn">高</span>';
       if (s === 'medium') return '<span class="badge info">中</span>';
       return '<span class="badge skipped">低</span>';
+    }
+
+    function currentReviewData() {
+      const r = state.vcs && state.vcs.reviewData;
+      return (r && typeof r === 'object') ? r : { pins: [], ecn_statuses: {}, checklist: [], signoffs: [] };
+    }
+
+    function ecnReviewStatus(ecnId) {
+      const st = currentReviewData().ecn_statuses?.[ecnId]?.status;
+      return (st === 'approved' || st === 'needs_fix') ? st : 'pending';
+    }
+
+    function ecnReviewStatusLabel(st) {
+      if (st === 'approved') return '已通过';
+      if (st === 'needs_fix') return '需修改';
+      return '待审';
+    }
+
+    function ecnReviewStatusBadge(st) {
+      const safeSt = (st === 'approved' || st === 'needs_fix') ? st : 'pending';
+      return '<span class="ws-rev-status-badge ws-rev-st-' + safeSt + '">' + escapeHtml(ecnReviewStatusLabel(safeSt)) + '</span>';
+    }
+
+    function countPinsForEcn(ecn) {
+      if (!ecn) return 0;
+      const pins = currentReviewData().pins || [];
+      return pins.filter((p) =>
+        (p.ecn_id && p.ecn_id === ecn.id) || (ecn.refdes && p.refdes && p.refdes === ecn.refdes)
+      ).length;
+    }
+
+    function renderPinCardHtml(pin, idx) {
+      const replies = Array.isArray(pin.replies) ? pin.replies : [];
+      const repliesHtml = replies.map((r) =>
+        '<div class="ws-rev-reply-item"><strong>' + escapeHtml(r.author || 'reviewer') + ':</strong> ' +
+        escapeHtml(r.body || '') + '</div>'
+      ).join('');
+      const st = pin.status === 'resolved' ? 'resolved' : 'open';
+      return '<div class="ws-rev-pin-card" data-pin-card="' + escapeHtml(pin.pin_id) + '">' +
+        '<div class="ws-rev-pin-meta">' +
+          '<span><strong>#' + escapeHtml(String(idx)) + '</strong> ' + escapeHtml(pin.author || 'reviewer') +
+          ' (' + escapeHtml(Number(pin.x_mm || 0).toFixed(2)) + ', ' + escapeHtml(Number(pin.y_mm || 0).toFixed(2)) + ' mm)</span>' +
+          '<span class="ws-rev-status-badge ws-rev-st-' + st + '">' + (st === 'resolved' ? '已解决' : '待处理') + '</span>' +
+        '</div>' +
+        '<div class="ws-rev-pin-body">' + escapeHtml(pin.body || '') + '</div>' +
+        (repliesHtml ? '<div class="ws-rev-reply-list">' + repliesHtml + '</div>' : '') +
+        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
+          '<button type="button" class="btn btn-xs" data-pin-toggle="' + escapeHtml(pin.pin_id) + '" data-pin-next="' + (st === 'resolved' ? 'open' : 'resolved') + '">' +
+            (st === 'resolved' ? '重新打开' : '标记已解决') +
+          '</button>' +
+          '<button type="button" class="btn btn-xs" data-pin-focus="' + escapeHtml(pin.pin_id) + '">定位</button>' +
+        '</div>' +
+        '<div class="ws-rev-inline-row" style="margin-top:4px;">' +
+          '<input type="text" class="ws-rev-input" placeholder="添加回复…" data-pin-reply-input="' + escapeHtml(pin.pin_id) + '" style="flex:1;">' +
+          '<button type="button" class="btn btn-xs" data-pin-reply-save="' + escapeHtml(pin.pin_id) + '">回复</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    function bindPinCardEvents(container) {
+      if (!container) return;
+      container.querySelectorAll('[data-pin-toggle]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-toggle');
+          const next = btn.getAttribute('data-pin-next') || 'resolved';
+          if (pid) vcsSetReviewPinStatus(pid, next);
+        });
+      });
+      container.querySelectorAll('[data-pin-focus]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-focus');
+          if (pid) selectPinById(pid, true);
+        });
+      });
+      container.querySelectorAll('[data-pin-reply-save]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pid = btn.getAttribute('data-pin-reply-save');
+          const inp = container.querySelector('[data-pin-reply-input="' + pid + '"]');
+          const text = inp ? inp.value.trim() : '';
+          if (!pid || !text) return;
+          if (inp) inp.value = '';
+          vcsReplyReviewPin(pid, text);
+        });
+      });
     }
 
     function shortRef(ref) {
@@ -479,7 +700,20 @@
 
     // ===== Canvas Camera & Rendering =====
     function getCanvasEl() {
-      return revUi.panel ? revUi.panel.querySelector('#wsRevCanvas') : null;
+      if (!revUi.panel) return null;
+      if ((state.vcs.diffMode || 'overlay') === 'side-by-side') {
+        const cvA = revUi.panel.querySelector('#wsRevCanvasA');
+        if (cvA) return cvA;
+      }
+      return revUi.panel.querySelector('#wsRevCanvas');
+    }
+
+    function getDualCanvasEls() {
+      if (!revUi.panel) return [null, null];
+      return [
+        revUi.panel.querySelector('#wsRevCanvasA'),
+        revUi.panel.querySelector('#wsRevCanvasB'),
+      ];
     }
 
     function fitBbox(bbox, animate) {
@@ -717,79 +951,102 @@
     function renderSnapshotGeom(ctx, geom, w, h, overrideColor, alphaBoost) {
       if (!geom) return;
       const t = tok();
-      const f = state.vcs.filters;
+      const diff = vcsCurrentDiff();
+      const f = ensureFiltersState();
+      const layersMap = f.layers;
+      const kindsMap = f.kinds;
+      const iso = getActiveIsolationTarget(diff);
+      const dimFactor = 0.1;
       const bounds = ensureGeomBounds(geom);
       const [vx0, vy0, vx1, vy1] = getVisibleWorldBounds(w, h);
 
       ctx.save();
-      if (f.outline) {
+      if (kindsMap.outline !== false) {
         const outline = geom.outline || [];
         for (let i = 0; i < outline.length; i++) {
-          drawPoly(ctx, outline[i], h, overrideColor || t.layerOutline, 0.03, 1.4);
+          drawPoly(ctx, outline[i], h, overrideColor || t.layerOutline, iso ? 0.01 : 0.03, 1.4);
         }
       }
-      const pours = geom.pours || [];
-      const pourBounds = bounds.pours;
-      for (let i = 0; i < pours.length; i++) {
-        const off = i * 4;
-        if (pourBounds[off + 2] < vx0 || pourBounds[off] > vx1 || pourBounds[off + 3] < vy0 || pourBounds[off + 1] > vy1) continue;
-        const pr = pours[i];
-        if (!layerVisible(pr.layer)) continue;
-        drawPoly(ctx, pr.points, h, overrideColor || layerColor(pr.layer), 0.12 * alphaBoost, 1.1);
+      if (kindsMap.pours !== false) {
+        const pours = geom.pours || [];
+        const pourBounds = bounds.pours;
+        for (let i = 0; i < pours.length; i++) {
+          const off = i * 4;
+          if (pourBounds[off + 2] < vx0 || pourBounds[off] > vx1 || pourBounds[off + 3] < vy0 || pourBounds[off + 1] > vy1) continue;
+          const pr = pours[i];
+          if (pr.layer && layersMap[pr.layer] === false) continue;
+          const match = iso ? matchesIsolation(pr, iso) : true;
+          const col = match ? (overrideColor || layerColor(pr.layer)) : (overrideColor || t.unchanged);
+          const fillA = match ? (0.12 * alphaBoost) : (0.015 * alphaBoost);
+          drawPoly(ctx, pr.points, h, col, fillA, match ? 1.1 : 0.8);
+        }
       }
-      const traces = geom.traces || [];
-      const traceBounds = bounds.traces;
-      for (let i = 0; i < traces.length; i++) {
-        const off = i * 4;
-        if (traceBounds[off + 2] < vx0 || traceBounds[off] > vx1 || traceBounds[off + 3] < vy0 || traceBounds[off + 1] > vy1) continue;
-        const tr = traces[i];
-        if (!layerVisible(tr.layer)) continue;
-        drawTrace(ctx, tr, h, overrideColor || layerColor(tr.layer), alphaBoost, null, false);
+      if (kindsMap.traces !== false) {
+        const traces = geom.traces || [];
+        const traceBounds = bounds.traces;
+        for (let i = 0; i < traces.length; i++) {
+          const off = i * 4;
+          if (traceBounds[off + 2] < vx0 || traceBounds[off] > vx1 || traceBounds[off + 3] < vy0 || traceBounds[off + 1] > vy1) continue;
+          const tr = traces[i];
+          if (tr.layer && layersMap[tr.layer] === false) continue;
+          const match = iso ? matchesIsolation(tr, iso) : true;
+          const col = match ? (overrideColor || layerColor(tr.layer)) : (overrideColor || t.unchanged);
+          drawTrace(ctx, tr, h, col, match ? alphaBoost : (alphaBoost * dimFactor), null, false);
+        }
       }
-      if (f.pads) {
+      if (kindsMap.pads !== false) {
         const pads = geom.pads || [];
         const padBounds = bounds.pads;
         for (let i = 0; i < pads.length; i++) {
           const off = i * 4;
           if (padBounds[off + 2] < vx0 || padBounds[off] > vx1 || padBounds[off + 3] < vy0 || padBounds[off + 1] > vy1) continue;
           const pd = pads[i];
-          if (!layerVisible(pd.layer)) continue;
-          drawPad(ctx, pd, h, overrideColor || layerColor(pd.layer), alphaBoost, false, null);
+          if (pd.layer && layersMap[pd.layer] === false) continue;
+          const match = iso ? matchesIsolation(pd, iso) : true;
+          const col = match ? (overrideColor || layerColor(pd.layer)) : (overrideColor || t.unchanged);
+          drawPad(ctx, pd, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      if (f.vias) {
+      if (kindsMap.vias !== false) {
         const vias = geom.vias || [];
         const viaBounds = bounds.vias;
         for (let i = 0; i < vias.length; i++) {
           const off = i * 4;
           if (viaBounds[off + 2] < vx0 || viaBounds[off] > vx1 || viaBounds[off + 3] < vy0 || viaBounds[off + 1] > vy1) continue;
           const v = vias[i];
-          if (!layerVisible(v.layer)) continue;
-          drawVia(ctx, v, h, overrideColor || t.layerMulti, alphaBoost, false, null);
+          if (v.layer && layersMap[v.layer] === false) continue;
+          const match = iso ? matchesIsolation(v, iso) : true;
+          const col = match ? (overrideColor || t.layerMulti) : (overrideColor || t.unchanged);
+          drawVia(ctx, v, h, col, match ? alphaBoost : (alphaBoost * dimFactor), false, null);
         }
       }
-      const comps = geom.components || [];
-      const compBounds = bounds.components;
-      for (let i = 0; i < comps.length; i++) {
-        const off = i * 4;
-        if (compBounds[off + 2] < vx0 || compBounds[off] > vx1 || compBounds[off + 3] < vy0 || compBounds[off + 1] > vy1) continue;
-        const c = comps[i];
-        if (c.layer && !layerVisible(c.layer)) continue;
-        drawComp(ctx, c, h, overrideColor || t.layerSilkTop, alphaBoost * 0.85, null);
+      if (kindsMap.components !== false) {
+        const comps = geom.components || [];
+        const compBounds = bounds.components;
+        for (let i = 0; i < comps.length; i++) {
+          const off = i * 4;
+          if (compBounds[off + 2] < vx0 || compBounds[off] > vx1 || compBounds[off + 3] < vy0 || compBounds[off + 1] > vy1) continue;
+          const c = comps[i];
+          if (c.layer && layersMap[c.layer] === false) continue;
+          const match = iso ? matchesIsolation(c, iso) : true;
+          const col = match ? (overrideColor || t.layerSilkTop) : (overrideColor || t.unchanged);
+          drawComp(ctx, c, h, col, match ? (alphaBoost * 0.85) : (alphaBoost * dimFactor), null);
+        }
       }
       ctx.restore();
     }
 
     function renderDiffOverlay(ctx, diff, w, h) {
       const t = tok();
-      const f = state.vcs.filters;
+      const iso = getActiveIsolationTarget(diff);
+      const dimA = 0.1;
       const overlayBounds = ensureDiffOverlayBounds(diff);
       const [vx0, vy0, vx1, vy1] = getVisibleWorldBounds(w, h);
 
       ctx.save();
       if (!state.vcs.diffOnly) {
         renderSnapshotGeom(ctx, diff.base_geometry, w, h, t.unchanged, t.unchangedAlpha);
-      } else if (f.outline) {
+      } else if (kindVisible('outline')) {
         for (const ring of ((diff.head_geometry || {}).outline || [])) {
           drawPoly(ctx, ring, h, t.pcbFrame, 0, 1.3);
         }
@@ -798,117 +1055,155 @@
       for (const [layer, cats] of Object.entries(diff.layer_diff || {})) {
         if (!layerVisible(layer)) continue;
         const lb = overlayBounds && overlayBounds.layers[layer];
-        const poursRem = (cats.pours && cats.pours.removed) || [];
-        for (let i = 0; i < poursRem.length; i++) {
-          const off = i * 4;
-          if (lb && (lb.poursRemoved[off + 2] < vx0 || lb.poursRemoved[off] > vx1 || lb.poursRemoved[off + 3] < vy0 || lb.poursRemoved[off + 1] > vy1)) continue;
-          drawPoly(ctx, poursRem[i].points, h, t.removed, 0, 1.7, remDash);
-        }
-        const poursAdd = (cats.pours && cats.pours.added) || [];
-        for (let i = 0; i < poursAdd.length; i++) {
-          const off = i * 4;
-          if (lb && (lb.poursAdded[off + 2] < vx0 || lb.poursAdded[off] > vx1 || lb.poursAdded[off + 3] < vy0 || lb.poursAdded[off + 1] > vy1)) continue;
-          drawPoly(ctx, poursAdd[i].points, h, t.added, 0.08, 1.7);
-        }
-        const poursMod = (cats.pours && cats.pours.modified) || [];
-        for (let i = 0; i < poursMod.length; i++) {
-          const off = i * 4;
-          const m = poursMod[i];
-          if (!lb || (lb.poursModBase[off + 2] >= vx0 && lb.poursModBase[off] <= vx1 && lb.poursModBase[off + 3] >= vy0 && lb.poursModBase[off + 1] <= vy1)) {
-            drawPoly(ctx, m.base.points, h, t.removed, 0, 1.0, remDash);
+        if (kindVisible('pours')) {
+          const poursRem = (cats.pours && cats.pours.removed) || [];
+          for (let i = 0; i < poursRem.length; i++) {
+            const off = i * 4;
+            if (lb && (lb.poursRemoved[off + 2] < vx0 || lb.poursRemoved[off] > vx1 || lb.poursRemoved[off + 3] < vy0 || lb.poursRemoved[off + 1] > vy1)) continue;
+            const p = poursRem[i];
+            const match = matchesIsolation(p, iso);
+            drawPoly(ctx, p.points, h, match ? t.removed : t.unchanged, 0, match ? 1.7 : 0.8, remDash);
           }
-          if (!lb || (lb.poursModHead[off + 2] >= vx0 && lb.poursModHead[off] <= vx1 && lb.poursModHead[off + 3] >= vy0 && lb.poursModHead[off + 1] <= vy1)) {
-            drawPoly(ctx, m.head.points, h, t.modified, 0.08, 1.7);
+          const poursAdd = (cats.pours && cats.pours.added) || [];
+          for (let i = 0; i < poursAdd.length; i++) {
+            const off = i * 4;
+            if (lb && (lb.poursAdded[off + 2] < vx0 || lb.poursAdded[off] > vx1 || lb.poursAdded[off + 3] < vy0 || lb.poursAdded[off + 1] > vy1)) continue;
+            const p = poursAdd[i];
+            const match = matchesIsolation(p, iso);
+            drawPoly(ctx, p.points, h, match ? t.added : t.unchanged, match ? 0.08 : 0.01, match ? 1.7 : 0.8);
           }
-        }
-        const tracesRem = (cats.traces && cats.traces.removed) || [];
-        for (let i = 0; i < tracesRem.length; i++) {
-          const off = i * 4;
-          if (lb && (lb.tracesRemoved[off + 2] < vx0 || lb.tracesRemoved[off] > vx1 || lb.tracesRemoved[off + 3] < vy0 || lb.tracesRemoved[off + 1] > vy1)) continue;
-          drawTrace(ctx, tracesRem[i], h, t.removed, 0.95, remDash, true);
-        }
-        const tracesAdd = (cats.traces && cats.traces.added) || [];
-        for (let i = 0; i < tracesAdd.length; i++) {
-          const off = i * 4;
-          if (lb && (lb.tracesAdded[off + 2] < vx0 || lb.tracesAdded[off] > vx1 || lb.tracesAdded[off + 3] < vy0 || lb.tracesAdded[off + 1] > vy1)) continue;
-          drawTrace(ctx, tracesAdd[i], h, t.added, 0.95, null, true);
-        }
-        const tracesMod = (cats.traces && cats.traces.modified) || [];
-        for (let i = 0; i < tracesMod.length; i++) {
-          const off = i * 4;
-          const m = tracesMod[i];
-          if (!lb || (lb.tracesModBase[off + 2] >= vx0 && lb.tracesModBase[off] <= vx1 && lb.tracesModBase[off + 3] >= vy0 && lb.tracesModBase[off + 1] <= vy1)) {
-            drawTrace(ctx, m.base, h, t.removed, 0.48, remDash, true);
-          }
-          if (!lb || (lb.tracesModHead[off + 2] >= vx0 && lb.tracesModHead[off] <= vx1 && lb.tracesModHead[off + 3] >= vy0 && lb.tracesModHead[off + 1] <= vy1)) {
-            drawTrace(ctx, m.head, h, t.modified, 0.95, null, true);
+          const poursMod = (cats.pours && cats.pours.modified) || [];
+          for (let i = 0; i < poursMod.length; i++) {
+            const off = i * 4;
+            const m = poursMod[i];
+            const match = matchesIsolation(m, iso);
+            if (!lb || (lb.poursModBase[off + 2] >= vx0 && lb.poursModBase[off] <= vx1 && lb.poursModBase[off + 3] >= vy0 && lb.poursModBase[off + 1] <= vy1)) {
+              drawPoly(ctx, m.base.points, h, match ? t.removed : t.unchanged, 0, match ? 1.0 : 0.7, remDash);
+            }
+            if (!lb || (lb.poursModHead[off + 2] >= vx0 && lb.poursModHead[off] <= vx1 && lb.poursModHead[off + 3] >= vy0 && lb.poursModHead[off + 1] <= vy1)) {
+              drawPoly(ctx, m.head.points, h, match ? t.modified : t.unchanged, match ? 0.08 : 0.01, match ? 1.7 : 0.8);
+            }
           }
         }
-        if (f.pads) {
+        if (kindVisible('traces')) {
+          const tracesRem = (cats.traces && cats.traces.removed) || [];
+          for (let i = 0; i < tracesRem.length; i++) {
+            const off = i * 4;
+            if (lb && (lb.tracesRemoved[off + 2] < vx0 || lb.tracesRemoved[off] > vx1 || lb.tracesRemoved[off + 3] < vy0 || lb.tracesRemoved[off + 1] > vy1)) continue;
+            const tr = tracesRem[i];
+            const match = matchesIsolation(tr, iso);
+            drawTrace(ctx, tr, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, remDash, true);
+          }
+          const tracesAdd = (cats.traces && cats.traces.added) || [];
+          for (let i = 0; i < tracesAdd.length; i++) {
+            const off = i * 4;
+            if (lb && (lb.tracesAdded[off + 2] < vx0 || lb.tracesAdded[off] > vx1 || lb.tracesAdded[off + 3] < vy0 || lb.tracesAdded[off + 1] > vy1)) continue;
+            const tr = tracesAdd[i];
+            const match = matchesIsolation(tr, iso);
+            drawTrace(ctx, tr, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, null, true);
+          }
+          const tracesMod = (cats.traces && cats.traces.modified) || [];
+          for (let i = 0; i < tracesMod.length; i++) {
+            const off = i * 4;
+            const m = tracesMod[i];
+            const match = matchesIsolation(m, iso);
+            if (!lb || (lb.tracesModBase[off + 2] >= vx0 && lb.tracesModBase[off] <= vx1 && lb.tracesModBase[off + 3] >= vy0 && lb.tracesModBase[off + 1] <= vy1)) {
+              drawTrace(ctx, m.base, h, match ? t.removed : t.unchanged, match ? 0.48 : dimA, remDash, true);
+            }
+            if (!lb || (lb.tracesModHead[off + 2] >= vx0 && lb.tracesModHead[off] <= vx1 && lb.tracesModHead[off + 3] >= vy0 && lb.tracesModHead[off + 1] <= vy1)) {
+              drawTrace(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null, true);
+            }
+          }
+        }
+        if (kindVisible('pads')) {
           const padsRem = (cats.pads && cats.pads.removed) || [];
           for (let i = 0; i < padsRem.length; i++) {
             const off = i * 4;
             if (lb && (lb.padsRemoved[off + 2] < vx0 || lb.padsRemoved[off] > vx1 || lb.padsRemoved[off + 3] < vy0 || lb.padsRemoved[off + 1] > vy1)) continue;
-            drawPad(ctx, padsRem[i], h, t.removed, 0.95, true, remDash);
+            const p = padsRem[i];
+            const match = matchesIsolation(p, iso);
+            drawPad(ctx, p, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, true, remDash);
           }
           const padsAdd = (cats.pads && cats.pads.added) || [];
           for (let i = 0; i < padsAdd.length; i++) {
             const off = i * 4;
             if (lb && (lb.padsAdded[off + 2] < vx0 || lb.padsAdded[off] > vx1 || lb.padsAdded[off + 3] < vy0 || lb.padsAdded[off + 1] > vy1)) continue;
-            drawPad(ctx, padsAdd[i], h, t.added, 0.95, true, null);
+            const p = padsAdd[i];
+            const match = matchesIsolation(p, iso);
+            drawPad(ctx, p, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, true, null);
           }
           const padsMod = (cats.pads && cats.pads.modified) || [];
           for (let i = 0; i < padsMod.length; i++) {
             const off = i * 4;
             if (lb && (lb.padsModHead[off + 2] < vx0 || lb.padsModHead[off] > vx1 || lb.padsModHead[off + 3] < vy0 || lb.padsModHead[off + 1] > vy1)) continue;
-            drawPad(ctx, padsMod[i].head, h, t.modified, 0.95, true, null);
+            const m = padsMod[i];
+            const match = matchesIsolation(m, iso);
+            drawPad(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, true, null);
           }
         }
-        if (f.vias) {
+        if (kindVisible('vias')) {
           const viasRem = (cats.vias && cats.vias.removed) || [];
           for (let i = 0; i < viasRem.length; i++) {
             const off = i * 4;
             if (lb && (lb.viasRemoved[off + 2] < vx0 || lb.viasRemoved[off] > vx1 || lb.viasRemoved[off + 3] < vy0 || lb.viasRemoved[off + 1] > vy1)) continue;
-            drawVia(ctx, viasRem[i], h, t.removed, 0.95, true, remDash);
+            const v = viasRem[i];
+            const match = matchesIsolation(v, iso);
+            drawVia(ctx, v, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, true, remDash);
           }
           const viasAdd = (cats.vias && cats.vias.added) || [];
           for (let i = 0; i < viasAdd.length; i++) {
             const off = i * 4;
             if (lb && (lb.viasAdded[off + 2] < vx0 || lb.viasAdded[off] > vx1 || lb.viasAdded[off + 3] < vy0 || lb.viasAdded[off + 1] > vy1)) continue;
-            drawVia(ctx, viasAdd[i], h, t.added, 0.95, true, null);
+            const v = viasAdd[i];
+            const match = matchesIsolation(v, iso);
+            drawVia(ctx, v, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, true, null);
           }
           const viasMod = (cats.vias && cats.vias.modified) || [];
           for (let i = 0; i < viasMod.length; i++) {
             const off = i * 4;
             if (lb && (lb.viasModHead[off + 2] < vx0 || lb.viasModHead[off] > vx1 || lb.viasModHead[off + 3] < vy0 || lb.viasModHead[off + 1] > vy1)) continue;
-            drawVia(ctx, viasMod[i].head, h, t.modified, 0.95, true, null);
+            const m = viasMod[i];
+            const match = matchesIsolation(m, iso);
+            drawVia(ctx, m.head, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, true, null);
           }
         }
       }
-      const bd = diff.bom_diff || {};
-      const bomRem = bd.removed || [];
-      for (let i = 0; i < bomRem.length; i++) {
-        const off = i * 4;
-        if (overlayBounds && (overlayBounds.bomRemoved[off + 2] < vx0 || overlayBounds.bomRemoved[off] > vx1 || overlayBounds.bomRemoved[off + 3] < vy0 || overlayBounds.bomRemoved[off + 1] > vy1)) continue;
-        drawComp(ctx, bomRem[i], h, t.removed, 0.95, remDash);
-      }
-      const bomAdd = bd.added || [];
-      for (let i = 0; i < bomAdd.length; i++) {
-        const off = i * 4;
-        if (overlayBounds && (overlayBounds.bomAdded[off + 2] < vx0 || overlayBounds.bomAdded[off] > vx1 || overlayBounds.bomAdded[off + 3] < vy0 || overlayBounds.bomAdded[off + 1] > vy1)) continue;
-        drawComp(ctx, bomAdd[i], h, t.added, 0.95, null);
-      }
-      const bomMod = bd.modified || [];
-      for (let i = 0; i < bomMod.length; i++) {
-        const off = i * 4;
-        if (overlayBounds && (overlayBounds.bomModified[off + 2] < vx0 || overlayBounds.bomModified[off] > vx1 || overlayBounds.bomModified[off + 3] < vy0 || overlayBounds.bomModified[off + 1] > vy1)) continue;
-        drawComp(ctx, { refdes: bomMod[i].refdes, bbox_mm: bomMod[i].bbox_mm }, h, t.modified, 0.95, null);
-      }
-      const placement = diff.placement_diff || [];
-      for (let i = 0; i < placement.length; i++) {
-        const off = i * 4;
-        if (overlayBounds && (overlayBounds.placement[off + 2] < vx0 || overlayBounds.placement[off] > vx1 || overlayBounds.placement[off + 3] < vy0 || overlayBounds.placement[off + 1] > vy1)) continue;
-        drawComp(ctx, { refdes: placement[i].refdes, bbox_mm: placement[i].bbox_mm }, h, t.modified, 0.95, null);
+      if (kindVisible('components')) {
+        const bd = diff.bom_diff || {};
+        const bomRem = bd.removed || [];
+        for (let i = 0; i < bomRem.length; i++) {
+          const off = i * 4;
+          if (overlayBounds && (overlayBounds.bomRemoved[off + 2] < vx0 || overlayBounds.bomRemoved[off] > vx1 || overlayBounds.bomRemoved[off + 3] < vy0 || overlayBounds.bomRemoved[off + 1] > vy1)) continue;
+          const c = bomRem[i];
+          if (c.layer && !layerVisible(c.layer)) continue;
+          const match = matchesIsolation(c, iso);
+          drawComp(ctx, c, h, match ? t.removed : t.unchanged, match ? 0.95 : dimA, remDash);
+        }
+        const bomAdd = bd.added || [];
+        for (let i = 0; i < bomAdd.length; i++) {
+          const off = i * 4;
+          if (overlayBounds && (overlayBounds.bomAdded[off + 2] < vx0 || overlayBounds.bomAdded[off] > vx1 || overlayBounds.bomAdded[off + 3] < vy0 || overlayBounds.bomAdded[off + 1] > vy1)) continue;
+          const c = bomAdd[i];
+          if (c.layer && !layerVisible(c.layer)) continue;
+          const match = matchesIsolation(c, iso);
+          drawComp(ctx, c, h, match ? t.added : t.unchanged, match ? 0.95 : dimA, null);
+        }
+        const bomMod = bd.modified || [];
+        for (let i = 0; i < bomMod.length; i++) {
+          const off = i * 4;
+          if (overlayBounds && (overlayBounds.bomModified[off + 2] < vx0 || overlayBounds.bomModified[off] > vx1 || overlayBounds.bomModified[off + 3] < vy0 || overlayBounds.bomModified[off + 1] > vy1)) continue;
+          const m = bomMod[i];
+          const match = matchesIsolation(m, iso);
+          drawComp(ctx, { refdes: m.refdes, bbox_mm: m.bbox_mm }, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null);
+        }
+        const placement = diff.placement_diff || [];
+        for (let i = 0; i < placement.length; i++) {
+          const off = i * 4;
+          if (overlayBounds && (overlayBounds.placement[off + 2] < vx0 || overlayBounds.placement[off] > vx1 || overlayBounds.placement[off + 3] < vy0 || overlayBounds.placement[off + 1] > vy1)) continue;
+          const mv = placement[i];
+          const match = matchesIsolation(mv, iso);
+          drawComp(ctx, { refdes: mv.refdes, bbox_mm: mv.bbox_mm }, h, match ? t.modified : t.unchanged, match ? 0.95 : dimA, null);
+        }
       }
       ctx.restore();
     }
@@ -937,6 +1232,153 @@
       return off;
     }
 
+    function drawCrosshair(ctx, w, h) {
+      const cw = state.vcs.diffCursorWorld;
+      if (!cw || cw.length < 2) return;
+      const [sx, sy] = worldToScreen(cw[0], cw[1], h);
+      const t = tok();
+      ctx.save();
+      ctx.strokeStyle = t.focus;
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, h);
+      ctx.moveTo(0, sy);
+      ctx.lineTo(w, sy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function findSnapPoint(diff, wx, wy) {
+      if (!diff) return null;
+      const tol = 10 / Math.max(state.vcs.diffCam.scale, 1);
+      let bestDist = tol;
+      let best = null;
+      const checkGeom = (geom) => {
+        if (!geom) return;
+        if (kindVisible('vias')) {
+          for (const v of (geom.vias || [])) {
+            if (!layerVisible(v.layer)) continue;
+            const d = Math.hypot((v.x_mm || 0) - wx, (v.y_mm || 0) - wy);
+            if (d < bestDist) {
+              bestDist = d;
+              best = { x: Number(v.x_mm), y: Number(v.y_mm), label: v.net ? ('Via ' + v.net) : 'Via' };
+            }
+          }
+        }
+        if (kindVisible('pads')) {
+          for (const p of (geom.pads || [])) {
+            if (!layerVisible(p.layer)) continue;
+            const d = Math.hypot((p.x_mm || 0) - wx, (p.y_mm || 0) - wy);
+            if (d < bestDist) {
+              bestDist = d;
+              const lbl = p.refdes && p.pin ? (p.refdes + '.' + p.pin) : (p.net || 'Pad');
+              best = { x: Number(p.x_mm), y: Number(p.y_mm), label: lbl };
+            }
+          }
+        }
+      };
+      checkGeom(diff.head_geometry);
+      checkGeom(diff.base_geometry);
+      return best;
+    }
+
+    function getRulerSegment() {
+      const r = ensureRulerState();
+      if (!r.p1) return null;
+      const end = r.p2 || (r.active ? (r.snapPoint || (state.vcs.diffCursorWorld ? { x: state.vcs.diffCursorWorld[0], y: state.vcs.diffCursorWorld[1] } : null)) : null);
+      if (!end) return { p1: r.p1, p2: null, dx: 0, dy: 0, dist: 0 };
+      const dx = end.x - r.p1.x;
+      const dy = end.y - r.p1.y;
+      return { p1: r.p1, p2: end, dx, dy, dist: Math.hypot(dx, dy) };
+    }
+
+    function updateRulerStatus() {
+      const el = revUi.panel && revUi.panel.querySelector('#wsRevMeasure');
+      if (!el) return;
+      const r = ensureRulerState();
+      const seg = getRulerSegment();
+      if (seg && seg.p2) {
+        el.textContent = '测距 ' + seg.dist.toFixed(2) + ' mm (dx ' + Math.abs(seg.dx).toFixed(2) + ', dy ' + Math.abs(seg.dy).toFixed(2) + ' mm)';
+      } else if (r.active && seg && seg.p1) {
+        el.textContent = '起点 (' + seg.p1.x.toFixed(2) + ', ' + seg.p1.y.toFixed(2) + ') mm — 点击终点';
+      } else if (r.active) {
+        el.textContent = '测距模式：点击两点（自动吸附焊盘/过孔）';
+      } else {
+        el.textContent = '';
+      }
+    }
+
+    function drawRuler(ctx, h) {
+      const r = state.vcs.diffRuler;
+      if (!r || (!r.active && !r.p1)) return;
+      const t = tok();
+      ctx.save();
+      if (r.active && r.snapPoint) {
+        const [sx, sy] = worldToScreen(r.snapPoint.x, r.snapPoint.y, h);
+        ctx.strokeStyle = t.focus;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      const seg = getRulerSegment();
+      if (!seg) {
+        ctx.restore();
+        return;
+      }
+      const [x1, y1] = worldToScreen(seg.p1.x, seg.p1.y, h);
+      ctx.fillStyle = t.focus;
+      ctx.beginPath();
+      ctx.arc(x1, y1, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (seg.p2) {
+        const [x2, y2] = worldToScreen(seg.p2.x, seg.p2.y, h);
+        ctx.strokeStyle = t.focus;
+        ctx.globalAlpha = 0.45;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const label = seg.dist.toFixed(2) + ' mm (dx ' + Math.abs(seg.dx).toFixed(2) + ', dy ' + Math.abs(seg.dy).toFixed(2) + ')';
+        ctx.font = '600 11px ' + t.fontMono;
+        const tw = ctx.measureText(label).width;
+        const mx = 0.5 * (x1 + x2);
+        const my = 0.5 * (y1 + y2) - 14;
+        const padX = 6;
+        const boxW = tw + padX * 2;
+        const boxH = 18;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
+        ctx.strokeStyle = t.focus;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(mx - boxW * 0.5, my - boxH * 0.5, boxW, boxH);
+        ctx.fillStyle = t.accentOn;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, mx, my);
+      }
+      ctx.restore();
+    }
+
     function drawFocusRing(ctx, h) {
       const bb = state.vcs.diffFocusBox;
       if (!bb || bb.length !== 4) return;
@@ -951,13 +1393,55 @@
       ctx.restore();
     }
 
+    function drawReviewPins(ctx, h) {
+      const rd = state.vcs.reviewData;
+      const pins = rd && rd.pins;
+      if (!pins || !pins.length) return;
+      const t = tok();
+      ctx.save();
+      pins.forEach((pin, idx) => {
+        const [sx, sy] = worldToScreen(Number(pin.x_mm || 0), Number(pin.y_mm || 0), h);
+        const isSelected = revUi.selectedPinId === pin.pin_id;
+        const isResolved = pin.status === 'resolved';
+        const r = isSelected ? 11 : 9;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = isResolved ? t.added : t.modified;
+        ctx.fill();
+        ctx.lineWidth = isSelected ? 2.5 : 1.5;
+        ctx.strokeStyle = isSelected ? t.focus : t.accentOn;
+        ctx.stroke();
+        ctx.fillStyle = t.accentOn;
+        ctx.font = 'bold 11px ' + (t.fontMono || 'monospace');
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(idx + 1), sx, sy + 0.5);
+      });
+      ctx.restore();
+    }
+
+    function prepCanvas(cv) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = cv.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      const tw = Math.floor(rect.width * dpr);
+      const th = Math.floor(rect.height * dpr);
+      if (cv.width !== tw || cv.height !== th) {
+        cv.width = tw;
+        cv.height = th;
+      }
+      const ctx = cv.getContext('2d');
+      if (!ctx) return null;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
     function drawFrame() {
       revUi.rafId = null;
       if (Router.current() !== 'review') return;
-      const cv = getCanvasEl();
       const diff = vcsCurrentDiff();
-      if (!cv || !diff) {
-        if (!diff) invalidateOffscreenCaches(true);
+      if (!diff) {
+        invalidateOffscreenCaches(true);
         return;
       }
 
@@ -974,70 +1458,122 @@
         }
       }
 
-      const dpr = window.devicePixelRatio || 1;
-      const rect = cv.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) {
-        revUi.rafId = requestAnimationFrame(drawFrame);
-        return;
-      }
-      const tw = Math.floor(rect.width * dpr);
-      const th = Math.floor(rect.height * dpr);
-      if (cv.width !== tw || cv.height !== th) {
-        cv.width = tw;
-        cv.height = th;
-      }
-      const ctx = cv.getContext('2d');
-      if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const w = rect.width;
-      const h = rect.height;
-      const blitW = tw / dpr;
-      const blitH = th / dpr;
       const t = tok();
-
-      ctx.fillStyle = t.pcbBg;
-      ctx.fillRect(0, 0, w, h);
-      drawGrid(ctx, w, h);
-
       const mode = state.vcs.diffMode || 'overlay';
-      if (mode === 'overlay') {
-        const overlayOff = getCachedLayerCanvas('overlay', diff, w, h, tw, th, dpr);
-        if (overlayOff) {
-          ctx.drawImage(overlayOff, 0, 0, blitW, blitH);
-        } else {
-          renderDiffOverlay(ctx, diff, w, h);
+      if (mode === 'side-by-side') {
+        const [cvA, cvB] = getDualCanvasEls();
+        if (!cvA || !cvB) return;
+        const pA = prepCanvas(cvA);
+        const pB = prepCanvas(cvB);
+        if (!pA || !pB) {
+          revUi.rafId = requestAnimationFrame(drawFrame);
+          return;
         }
-      } else if (mode === 'swipe') {
-        const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
-        const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
-        if (handle) handle.style.left = splitX + 'px';
-        const baseOff = getCachedLayerCanvas('base', diff, w, h, tw, th, dpr);
-        const headOff = getCachedLayerCanvas('head', diff, w, h, tw, th, dpr);
-        ctx.save();
-        ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
-        if (baseOff) ctx.drawImage(baseOff, 0, 0, blitW, blitH);
-        else renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
-        ctx.restore();
-        ctx.save();
-        ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
-        if (headOff) ctx.drawImage(headOff, 0, 0, blitW, blitH);
-        else renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
-        ctx.restore();
-      } else if (mode === 'blink') {
-        const slot = state.vcs.blinkShowHead ? 'head' : 'base';
-        const blinkOff = getCachedLayerCanvas(slot, diff, w, h, tw, th, dpr);
-        if (blinkOff) {
-          ctx.drawImage(blinkOff, 0, 0, blitW, blitH);
-        } else if (state.vcs.blinkShowHead) {
-          renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
-        } else {
-          renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+        const dpr = window.devicePixelRatio || 1;
+        const twA = cvA.width;
+        const thA = cvA.height;
+        const twB = cvB.width;
+        const thB = cvB.height;
+        pA.ctx.fillStyle = t.pcbBg;
+        pA.ctx.fillRect(0, 0, pA.w, pA.h);
+        drawGrid(pA.ctx, pA.w, pA.h);
+        const baseOff = getCachedLayerCanvas('base', diff, pA.w, pA.h, twA, thA, dpr);
+        if (baseOff) pA.ctx.drawImage(baseOff, 0, 0, twA / dpr, thA / dpr);
+        else renderSnapshotGeom(pA.ctx, diff.base_geometry, pA.w, pA.h, null, 0.9);
+        drawFocusRing(pA.ctx, pA.h);
+        drawRuler(pA.ctx, pA.h);
+        drawCrosshair(pA.ctx, pA.w, pA.h);
+
+        pB.ctx.fillStyle = t.pcbBg;
+        pB.ctx.fillRect(0, 0, pB.w, pB.h);
+        drawGrid(pB.ctx, pB.w, pB.h);
+        const headOff = getCachedLayerCanvas('head', diff, pB.w, pB.h, twB, thB, dpr);
+        if (headOff) pB.ctx.drawImage(headOff, 0, 0, twB / dpr, thB / dpr);
+        else renderSnapshotGeom(pB.ctx, diff.head_geometry, pB.w, pB.h, null, 0.92);
+        drawFocusRing(pB.ctx, pB.h);
+        drawRuler(pB.ctx, pB.h);
+        drawCrosshair(pB.ctx, pB.w, pB.h);
+      } else {
+        const panel = revUi.panel;
+        if (!panel) return;
+        let cv = revUi.canvasEl;
+        if (!cv || revUi.canvasPanel !== panel || !cv.isConnected) {
+          cv = panel.querySelector('#wsRevCanvas');
+          revUi.canvasEl = cv;
+          revUi.canvasPanel = panel;
+          revUi.zoomEl = null;
+          revUi.lastZoomText = null;
+        }
+        if (!cv) return;
+        const p = prepCanvas(cv);
+        if (!p) {
+          revUi.rafId = requestAnimationFrame(drawFrame);
+          return;
+        }
+        const { ctx, w, h } = p;
+        const dpr = window.devicePixelRatio || 1;
+        const tw = cv.width;
+        const th = cv.height;
+        const blitW = tw / dpr;
+        const blitH = th / dpr;
+        ctx.fillStyle = t.pcbBg;
+        ctx.fillRect(0, 0, w, h);
+        drawGrid(ctx, w, h);
+
+        if (mode === 'overlay') {
+          const overlayOff = getCachedLayerCanvas('overlay', diff, w, h, tw, th, dpr);
+          if (overlayOff) {
+            ctx.drawImage(overlayOff, 0, 0, blitW, blitH);
+          } else {
+            renderDiffOverlay(ctx, diff, w, h);
+          }
+        } else if (mode === 'swipe') {
+          const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
+          const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
+          if (handle) handle.style.left = splitX + 'px';
+          const baseOff = getCachedLayerCanvas('base', diff, w, h, tw, th, dpr);
+          const headOff = getCachedLayerCanvas('head', diff, w, h, tw, th, dpr);
+          ctx.save();
+          ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
+          if (baseOff) ctx.drawImage(baseOff, 0, 0, blitW, blitH);
+          else renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+          ctx.restore();
+          ctx.save();
+          ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
+          if (headOff) ctx.drawImage(headOff, 0, 0, blitW, blitH);
+          else renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
+          ctx.restore();
+        } else if (mode === 'blink') {
+          const slot = state.vcs.blinkShowHead ? 'head' : 'base';
+          const blinkOff = getCachedLayerCanvas(slot, diff, w, h, tw, th, dpr);
+          if (blinkOff) {
+            ctx.drawImage(blinkOff, 0, 0, blitW, blitH);
+          } else if (state.vcs.blinkShowHead) {
+            renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
+          } else {
+            renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
+          }
+        }
+        drawFocusRing(ctx, h);
+        drawRuler(ctx, h);
+        drawReviewPins(ctx, h);
+      }
+
+      const panel = revUi.panel;
+      if (panel) {
+        let zoomEl = revUi.zoomEl;
+        if (!zoomEl || revUi.canvasPanel !== panel || !zoomEl.isConnected) {
+          zoomEl = panel.querySelector('#wsRevZoom');
+          revUi.zoomEl = zoomEl;
+        }
+        if (zoomEl) {
+          const zoomText = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
+          if (zoomText !== revUi.lastZoomText) {
+            revUi.lastZoomText = zoomText;
+            zoomEl.textContent = zoomText;
+          }
         }
       }
-      drawFocusRing(ctx, h);
-
-      const zoomEl = revUi.panel && revUi.panel.querySelector('#wsRevZoom');
-      if (zoomEl) zoomEl.textContent = '缩放 ' + Math.round((state.vcs.diffCam.scale / 6) * 100) + '%';
 
       if (state.vcs.diffTargetCam) {
         revUi.rafId = requestAnimationFrame(drawFrame);
@@ -1095,6 +1631,14 @@
     function hitTestCanvas(wx, wy) {
       const diff = vcsCurrentDiff();
       if (!diff) return null;
+      const pinTol = 12 / Math.max(state.vcs.diffCam.scale, 1);
+      const pins = currentReviewData().pins || [];
+      for (let i = pins.length - 1; i >= 0; i--) {
+        const p = pins[i];
+        if (Math.hypot(wx - Number(p.x_mm || 0), wy - Number(p.y_mm || 0)) <= pinTol) {
+          return { kind: 'pin', item: p, index: i + 1 };
+        }
+      }
       const tol = 8 / Math.max(state.vcs.diffCam.scale, 1);
       for (const ecn of (diff.ecn_items || [])) {
         const bb = ecn.bbox_mm;
@@ -1113,12 +1657,30 @@
       return null;
     }
 
+    function selectPinById(pinId, shouldFocus) {
+      const pins = currentReviewData().pins || [];
+      const idx = pins.findIndex((p) => p.pin_id === pinId);
+      if (idx === -1) return false;
+      const pin = pins[idx];
+      revUi.selectedPinId = pin.pin_id;
+      revUi.selectedEcnId = null;
+      AppStore.select({ ws: 'review', kind: 'pin', id: pin.pin_id, item: pin, label: '图钉 #' + (idx + 1) });
+      if (shouldFocus) {
+        const x = Number(pin.x_mm || 0);
+        const y = Number(pin.y_mm || 0);
+        focusBbox([x - 2, y - 2, x + 2, y + 2]);
+      }
+      scheduleDraw();
+      return true;
+    }
+
     // ===== Selection & Deep Link Resolution =====
     function selectEcnById(ecnId, shouldFocus, automatic = false) {
       const diff = vcsCurrentDiff();
       const items = (diff && diff.ecn_items) || [];
       const found = items.find((e) => e.id === ecnId) || null;
       if (!found) return false;
+      revUi.selectedPinId = null;
       revUi.selectedEcnId = found.id;
       const lbl = found.id + (found.refdes ? (' · ' + found.refdes) : (found.net ? (' · ' + found.net) : ''));
       AppStore.select({ ws: 'review', kind: 'ecn', id: found.id, item: found, label: lbl, automatic });
@@ -1128,8 +1690,87 @@
         state.vcs.diffFocusBox = found.bbox_mm;
       }
       updateSelectedTableRow();
+      updateEcnStepperUi();
+      updateIsolationUi();
       scheduleDraw();
       return true;
+    }
+
+    function updateEcnStepperUi() {
+      if (!revUi.panel) return;
+      const diff = vcsCurrentDiff();
+      const filtered = getFilteredEcnItems(diff);
+      const total = filtered.length;
+      const idx = filtered.findIndex((e) => e.id === revUi.selectedEcnId);
+      const text = (idx >= 0 ? (idx + 1) : 0) + ' / ' + total;
+      ['#wsRevStepCount', '#wsRevDrawerStepCount'].forEach((sel) => {
+        const el = revUi.panel.querySelector(sel);
+        if (el) el.textContent = text;
+      });
+      ['#wsRevStepPrev', '#wsRevStepNext', '#wsRevDrawerStepPrev', '#wsRevDrawerStepNext'].forEach((sel) => {
+        const btn = revUi.panel.querySelector(sel);
+        if (btn instanceof HTMLButtonElement) btn.disabled = total === 0;
+      });
+    }
+
+    function stepEcn(delta) {
+      const diff = vcsCurrentDiff();
+      const filtered = getFilteredEcnItems(diff);
+      if (!filtered.length) return false;
+      const idx = filtered.findIndex((e) => e.id === revUi.selectedEcnId);
+      let nextIdx;
+      if (idx === -1) {
+        nextIdx = delta >= 0 ? 0 : filtered.length - 1;
+      } else {
+        nextIdx = (idx + delta + filtered.length) % filtered.length;
+      }
+      const ok = selectEcnById(filtered[nextIdx].id, true);
+      if (ok && revUi.panel) {
+        const row = revUi.panel.querySelector('tr[data-ecn-id].selected');
+        if (row && typeof row.scrollIntoView === 'function') {
+          row.scrollIntoView({ block: 'nearest' });
+        }
+      }
+      return ok;
+    }
+
+    function updateIsolationUi() {
+      if (!revUi.panel) return;
+      const diff = vcsCurrentDiff();
+      const iso = ensureIsolationState();
+      const target = getActiveIsolationTarget(diff);
+      const pill = revUi.panel.querySelector('#wsRevIsolatePill');
+      const pillLabel = revUi.panel.querySelector('#wsRevIsolateLabel');
+      if (pill && pillLabel) {
+        if (target) {
+          pillLabel.textContent = '隔离: ' + target.label;
+          pill.style.display = '';
+        } else {
+          pill.style.display = 'none';
+        }
+      }
+      const btnBar = revUi.panel.querySelector('#wsRevIsolateBtn');
+      if (btnBar) btnBar.classList.toggle('active', Boolean(iso.active && target));
+      const btnSearch = revUi.panel.querySelector('#wsRevIsolateSearch');
+      if (btnSearch) btnSearch.classList.toggle('active', Boolean(iso.active && iso.source === 'search'));
+    }
+
+    function toggleRulerMode(forceState) {
+      const r = ensureRulerState();
+      r.active = typeof forceState === 'boolean' ? forceState : !r.active;
+      if (!r.active) {
+        r.p1 = null;
+        r.p2 = null;
+        r.snapPoint = null;
+      }
+      if (revUi.panel) {
+        const btn = revUi.panel.querySelector('#wsRevRuler');
+        if (btn) btn.classList.toggle('active', r.active);
+        const stage = revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.toggle('measuring', r.active);
+      }
+      updateRulerStatus();
+      scheduleDraw();
     }
 
     function resolveDeepSelect(target) {
@@ -1172,7 +1813,8 @@
         return true;
       }
       // Clear stale non-ECN selection (e.g. Signoff finding deep-link) when no ECN matched
-      if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+      if (AppStore.selection && AppStore.selection.ws === 'review' &&
+          AppStore.selection.kind !== 'ecn' && AppStore.selection.kind !== 'pin') {
         AppStore.selection = null;
       }
       // Fallback: if finding carries coordinates directly, highlight bbox even without ECN match
@@ -1391,13 +2033,8 @@
     function renderEcnDrawerHtml(diff) {
       const items = (diff && diff.ecn_items) || [];
       const sevFilter = state.vcs.ecnSevFilter || 'all';
-      const q = revUi.ecnQuery.trim().toLowerCase();
-      const filtered = items.filter((e) => {
-        if (sevFilter !== 'all' && e.severity !== sevFilter) return false;
-        if (!q) return true;
-        return [e.id, e.title, e.detail, e.refdes, e.net, e.layer, e.category]
-          .join(' ').toLowerCase().includes(q);
-      });
+      const filtered = getFilteredEcnItems(diff);
+      const iso = ensureIsolationState();
       const sevs = [
         { k: 'all', l: '全部' },
         { k: 'critical', l: '高风险' },
@@ -1407,7 +2044,18 @@
       ];
       const filterBar =
         '<div class="ws-rev-filter-row">' +
-          '<input type="search" id="wsRevEcnSearch" class="ws-rev-search" placeholder="筛选编号、位号、网络、描述…" value="' + escapeHtml(revUi.ecnQuery) + '">' +
+          '<div class="ws-rev-group">' +
+            EDS.FormField({
+              id: 'wsRevEcnSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选 ECN 变更',
+              srOnly: true,
+              placeholder: '筛选编号、位号、网络、描述…',
+              value: revUi.ecnQuery,
+            }) +
+            '<button type="button" class="btn btn-xs' + (iso.active && iso.source === 'search' ? ' active' : '') + '" id="wsRevIsolateSearch" title="按当前搜索词隔离画布中的匹配网络或位号">画布隔离</button>' +
+          '</div>' +
           '<div class="ws-rev-chip-row">' +
             sevs.map((s) =>
               '<button type="button" class="ws-rev-chip' + (sevFilter === s.k ? ' active' : '') + '" data-ecn-sev="' + s.k + '">' + s.l + '</button>'
@@ -1424,19 +2072,79 @@
         const kind = inferChangeKind(e);
         const obj = [e.refdes, e.net, e.layer].filter(Boolean).join(' · ') || categoryZh(e.category);
         const selCls = revUi.selectedEcnId === e.id ? ' selected' : '';
+        const st = ecnReviewStatus(e.id);
+        const pinCnt = countPinsForEcn(e);
         return '<tr class="clickable' + selCls + '" data-ecn-id="' + escapeHtml(e.id) + '">' +
           '<td class="ws-rev-mono">' + escapeHtml(e.id) + '</td>' +
           '<td>' + EDS.ChangeChip(kind) + '</td>' +
           '<td class="ws-rev-mono">' + escapeHtml(obj) + '</td>' +
           '<td>' + escapeHtml(e.title) + '</td>' +
           '<td>' + riskBadge(e.severity) + '</td>' +
+          '<td>' + ecnReviewStatusBadge(st) + '</td>' +
+          '<td class="ws-rev-mono">' + (pinCnt > 0 ? ('💬 ' + pinCnt) : '—') + '</td>' +
         '</tr>';
       }).join('');
       return filterBar +
         '<table class="ws-rev-table">' +
-          '<thead><tr><th>编号</th><th>变更</th><th>对象</th><th>说明</th><th>风险</th></tr></thead>' +
+          '<thead><tr><th>编号</th><th>变更</th><th>对象</th><th>说明</th><th>风险</th><th>审查状态</th><th>批注</th></tr></thead>' +
           '<tbody>' + rows + '</tbody>' +
         '</table>';
+    }
+
+    function renderReviewsDrawerHtml() {
+      const rev = currentReviewData();
+      const pins = Array.isArray(rev.pins) ? rev.pins : [];
+      const openPins = pins.filter((p) => p.status !== 'resolved').length;
+      const cl = Array.isArray(rev.checklist) ? rev.checklist : [];
+      const clDone = cl.filter((c) => c.checked).length;
+      const sigs = Array.isArray(rev.signoffs) ? rev.signoffs : [];
+      const authorDefault = String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer';
+
+      const pinsHtml = pins.length > 0
+        ? pins.map((p, i) => renderPinCardHtml(p, i + 1)).join('')
+        : '<div class="ws-rev-ins-desc">尚无空间图钉批注。点击工具栏「图钉批注」并在画布任意坐标点击即可添加。</div>';
+
+      const clHtml = cl.length > 0
+        ? cl.map((item) =>
+            '<label class="ws-rev-checklist-item">' +
+              '<input type="checkbox" data-rev-chk="' + escapeHtml(item.item_id) + '"' + (item.checked ? ' checked' : '') + '>' +
+              '<span>' + escapeHtml(item.label || item.item_id) + '</span>' +
+            '</label>'
+          ).join('')
+        : '<div class="ws-rev-ins-desc">加载审查数据后将显示审查清单。</div>';
+
+      const sigsHtml = sigs.length > 0
+        ? sigs.map((s) =>
+            '<div class="ws-rev-pin-meta">' +
+              '<span class="ws-rev-status-badge ws-rev-st-' + escapeHtml(s.decision || 'approve') + '">' +
+                (s.decision === 'approve' ? '已批准' : '需修改') +
+              '</span>' +
+              '<span>' + escapeHtml(s.author || '') + (s.note ? (' · ' + escapeHtml(s.note)) : '') +
+              ' · ' + escapeHtml(vcsFormatShortTime(s.created_at_utc)) + '</span>' +
+            '</div>'
+          ).join('')
+        : '<div class="ws-rev-ins-desc">尚未记录版本签核结论。</div>';
+
+      return '<div class="ws-rev-review-grid">' +
+        '<div class="ws-rev-review-box">' +
+          '<h4>空间图钉批注（待处理 ' + openPins + ' / 共 ' + pins.length + '）</h4>' +
+          pinsHtml +
+        '</div>' +
+        '<div class="ws-rev-review-box">' +
+          '<h4>审查清单（' + clDone + ' / ' + cl.length + '）</h4>' +
+          clHtml +
+          '<h4 style="margin-top:8px;">版本签核与离线审查包导入</h4>' +
+          '<input type="text" id="wsRevSignoffAuthor" class="ws-rev-input" placeholder="签核人姓名" value="' + escapeHtml(authorDefault) + '">' +
+          '<input type="text" id="wsRevSignoffNote" class="ws-rev-input" placeholder="签核意见（可选）">' +
+          '<div class="ws-rev-inline-row">' +
+            '<button type="button" class="btn btn-xs btn-primary" id="wsRevSignoffApprove">批准 (Approve)</button>' +
+            '<button type="button" class="btn btn-xs" id="wsRevSignoffChanges">退回修改 (Request Changes)</button>' +
+            '<label class="btn btn-xs" style="cursor:pointer;">导入离线审查包<input type="file" id="wsRevImportBundleInput" accept=".json,application/json" style="display:none;"></label>' +
+          '</div>' +
+          '<h4 style="margin-top:6px;">签核历史</h4>' +
+          sigsHtml +
+        '</div>' +
+      '</div>';
     }
 
     function renderPhysicsDrawerHtml(diff, ctx) {
@@ -1535,7 +2243,7 @@
 
     function renderReviewInspector(sel, ctx) {
       const clearStaleNonEcnHeader = () => {
-        if (sel && sel.ws === 'review' && sel.kind !== 'ecn') {
+        if (sel && sel.ws === 'review' && sel.kind !== 'ecn' && sel.kind !== 'pin') {
           if (AppStore.selection === sel) AppStore.selection = null;
           const titleEl = $('edsInspectorTitle');
           if (titleEl) titleEl.textContent = '检查器';
@@ -1548,6 +2256,15 @@
           title: '未运行设计对比',
           description: '选择基准版本和对比版本并点击「运行对比」后，在此检查选中变更的前后值与物理归因。',
         });
+      }
+      const pins = currentReviewData().pins || [];
+      const activePinId = (sel && sel.kind === 'pin') ? sel.id : revUi.selectedPinId;
+      if (activePinId) {
+        const pinIdx = pins.findIndex((p) => p.pin_id === activePinId);
+        if (pinIdx !== -1) {
+          const pin = pins[pinIdx];
+          return EDS.InspectorSection('空间图钉批注 #' + (pinIdx + 1), renderPinCardHtml(pin, pinIdx + 1));
+        }
       }
       const allAttrs = Array.isArray(diff.physics_attribution) ? diff.physics_attribution : [];
       const ecn = (sel && sel.item && sel.kind === 'ecn')
@@ -1586,7 +2303,12 @@
           (ecn.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(ecn.layer)) + '</dd>' : '') +
           '<dt>坐标框</dt><dd class="mono">' + escapeHtml(bbTxt) + '</dd>' +
         '</dl>' +
-        (ecn.bbox_mm ? '<div class="eds-ins-actions"><button type="button" class="btn btn-xs" id="btnInsRevFocus">定位画布</button></div>' : '');
+        ((ecn.bbox_mm || ecn.net || ecn.refdes)
+          ? '<div class="eds-ins-actions">' +
+              (ecn.bbox_mm ? '<button type="button" class="btn btn-xs" id="btnInsRevFocus">定位画布</button>' : '') +
+              ((ecn.net || ecn.refdes) ? '<button type="button" class="btn btn-xs" id="btnInsRevIsolate">隔离此对象</button>' : '') +
+            '</div>'
+          : '');
 
       const linkedIndices = [];
       allAttrs.forEach((a, idx) => {
@@ -1611,7 +2333,25 @@
         { label: 'raw_bbox_mm', value: ecn.bbox_mm ? JSON.stringify(ecn.bbox_mm) : '' },
       ]);
 
+      const curEcnSt = ecnReviewStatus(ecn.id);
+      const linkedPins = pins
+        .map((p, i) => ({ pin: p, idx: i + 1 }))
+        .filter((x) => (x.pin.ecn_id && x.pin.ecn_id === ecn.id) || (ecn.refdes && x.pin.refdes === ecn.refdes));
+      const reviewSectionHtml =
+        '<div class="ws-rev-inline-row" style="margin-bottom:6px;">' +
+          ecnReviewStatusBadge(curEcnSt) +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'pending' ? ' active' : '') + '" data-ins-ecn-st="pending">待审</button>' +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'approved' ? ' active' : '') + '" data-ins-ecn-st="approved">通过</button>' +
+          '<button type="button" class="btn btn-xs' + (curEcnSt === 'needs_fix' ? ' active' : '') + '" data-ins-ecn-st="needs_fix">需修改</button>' +
+        '</div>' +
+        linkedPins.map((x) => renderPinCardHtml(x.pin, x.idx)).join('') +
+        '<div class="ws-rev-inline-row" style="margin-top:6px;">' +
+          '<input type="text" id="wsRevInsCommentInput" class="ws-rev-input" placeholder="为此变更添加批注…" style="flex:1;">' +
+          '<button type="button" id="wsRevInsCommentSave" class="btn btn-xs btn-primary">添加批注</button>' +
+        '</div>';
+
       return EDS.InspectorSection('变更概要', headHtml) +
+        EDS.InspectorSection('审查状态与批注', reviewSectionHtml) +
         EDS.InspectorSection('变更前后对比', renderBeforeAfterHtml(ecn, diff)) +
         EDS.InspectorSection(physTitle, physBody) +
         techHtml;
@@ -1620,10 +2360,52 @@
     function bindReviewInspector(body, sel) {
       const diff = vcsCurrentDiff();
       const attrs = (diff && diff.physics_attribution) || [];
+      const ecn = (sel && sel.item && sel.kind === 'ecn')
+        ? sel.item
+        : ((diff && diff.ecn_items) || []).find((e) => e.id === revUi.selectedEcnId) || null;
       const btnFocus = body.querySelector('#btnInsRevFocus');
-      if (btnFocus && sel && sel.item && sel.item.bbox_mm) {
+      if (btnFocus && ecn && ecn.bbox_mm) {
         btnFocus.addEventListener('click', () => {
-          focusBbox(sel.item.bbox_mm);
+          focusBbox(ecn.bbox_mm);
+          scheduleDraw();
+        });
+      }
+      bindPinCardEvents(body);
+      if (ecn) {
+        body.querySelectorAll('[data-ins-ecn-st]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const st = btn.getAttribute('data-ins-ecn-st');
+            if (st) vcsSetEcnReviewStatus(ecn.id, st);
+          });
+        });
+        const cmtSave = body.querySelector('#wsRevInsCommentSave');
+        const cmtInp = body.querySelector('#wsRevInsCommentInput');
+        if (cmtSave && cmtInp) {
+          cmtSave.addEventListener('click', () => {
+            const text = cmtInp.value.trim();
+            if (!text) return;
+            const bb = ecn.bbox_mm;
+            const cx = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[0] + bb[2]) : 0;
+            const cy = (Array.isArray(bb) && bb.length === 4) ? 0.5 * (bb[1] + bb[3]) : 0;
+            cmtInp.value = '';
+            vcsUpsertReviewPin({
+              x_mm: cx,
+              y_mm: cy,
+              body: text,
+              ecn_id: ecn.id,
+              refdes: ecn.refdes || null,
+              layer: ecn.layer || null,
+            });
+          });
+        }
+      }
+      const btnIso = body.querySelector('#btnInsRevIsolate');
+      if (btnIso && sel && sel.item) {
+        btnIso.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          iso.active = true;
+          iso.source = 'ecn';
+          updateIsolationUi();
           scheduleDraw();
         });
       }
@@ -1677,7 +2459,8 @@
           } else {
             revUi.pendingSelect = opts.select;
             revUi.pendingDeepDiff = true;
-            if (AppStore.selection && AppStore.selection.ws === 'review' && AppStore.selection.kind !== 'ecn') {
+            if (AppStore.selection && AppStore.selection.ws === 'review' &&
+                AppStore.selection.kind !== 'ecn' && AppStore.selection.kind !== 'pin') {
               AppStore.selection = null;
             }
           }
@@ -1726,31 +2509,84 @@
       const bd = (diff && diff.bom_diff) || {};
       const bomCount = (bd.added || []).length + (bd.removed || []).length +
         (bd.modified || []).length + ((diff && diff.placement_diff) || []).length;
+      const pinCount = (currentReviewData().pins || []).length;
       const counts = countChangeSummary(diff);
       const mode = state.vcs.diffMode || 'overlay';
-      const f = state.vcs.filters;
+      const layers = syncLayerFilters(diff);
+      const f = ensureFiltersState();
+      const iso = ensureIsolationState();
+      const isoTarget = getActiveIsolationTarget(diff);
+      const ruler = ensureRulerState();
+      const filteredEcns = getFilteredEcnItems(diff);
+      const stepIdx = filteredEcns.findIndex((e) => e.id === revUi.selectedEcnId);
+      const stepText = (stepIdx >= 0 ? (stepIdx + 1) : 0) + ' / ' + filteredEcns.length;
+      const stepDisabled = filteredEcns.length === 0 ? ' disabled' : '';
+
+      const layerStats = layers.map((lyr) => {
+        const d = countLayerDelta(diff, lyr);
+        return { name: lyr, vis: layerVisible(lyr), color: layerColor(lyr), delta: d };
+      });
+      const visibleLayerCount = layerStats.filter((l) => l.vis).length;
+      const quickLayers = layerStats.slice(0, 6);
+      const layerPopoverRows = layerStats.map((l) => {
+        const d = l.delta;
+        const deltaTxt = d.total > 0 ? ('+' + d.add + '/-' + d.rem + '/~' + d.mod) : '0';
+        const disp = typeof formatLayerDisplay === 'function' ? formatLayerDisplay(l.name) : l.name;
+        return '<label class="ws-rev-layer-row" title="' + escapeHtml(disp) + '">' +
+          '<span class="ws-rev-layer-row-left">' +
+            '<input type="checkbox" data-rev-layer="' + escapeHtml(l.name) + '"' + (l.vis ? ' checked' : '') + '>' +
+            '<span class="ws-rev-swatch" style="background:' + escapeHtml(l.color) + '"></span>' +
+            '<span class="ws-rev-layer-name">' + escapeHtml(l.name) + '</span>' +
+          '</span>' +
+          '<span class="ws-rev-layer-delta' + (d.total > 0 ? ' has-diff' : '') + '">' + escapeHtml(deltaTxt) + '</span>' +
+        '</label>';
+      }).join('');
+      const quickChipsHtml = quickLayers.map((l) => {
+        const d = l.delta;
+        const cntHtml = d.total > 0 ? ('<span class="ws-rev-layer-cnt">' + d.total + '</span>') : '';
+        return '<button type="button" class="ws-rev-layer-chip' + (l.vis ? ' active' : '') + '" data-rev-layer-chip="' + escapeHtml(l.name) + '" aria-pressed="' + String(l.vis) + '" title="' + escapeHtml(l.name + (d.total ? (' (+' + d.add + '/-' + d.rem + '/~' + d.mod + ')') : '')) + '">' +
+          '<span class="ws-rev-swatch" style="background:' + escapeHtml(l.color) + '"></span>' +
+          '<span>' + escapeHtml(l.name) + '</span>' +
+          cntHtml +
+        '</button>';
+      }).join('');
+      const kindDefs = [
+        { k: 'traces', l: '走线' },
+        { k: 'pours', l: '铺铜' },
+        { k: 'vias', l: '过孔' },
+        { k: 'pads', l: '焊盘' },
+        { k: 'components', l: '器件' },
+        { k: 'outline', l: '板框' },
+      ];
+      const kindsHtml = kindDefs.map((kd) =>
+        '<label class="ws-rev-chk"><input type="checkbox" data-rev-kind="' + kd.k + '"' + (f.kinds[kd.k] !== false ? ' checked' : '') + '>' + kd.l + '</label>'
+      ).join('');
 
       const drawerBodyHtml = renderDrawerBodyHtml(diff, ctx, diffError);
 
       const needsSnapshot = ctx.project.connected && !choices.head && !v.commits?.length && !v.statusBusy;
       const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
-        ? '<div class="ws-rev-stage-empty">' + (diffError
-            ? EDS.ErrorState(diffError, { className: 'ws-rev-error-card', actions: buildDiffErrorActions(diffError, 'Stage') })
-            : EDS.EmptyState({
-                title: v.diffBusy ? '正在对比设计…' : needsSnapshot ? '尚未建立快照' :
-                  unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
-                description: v.diffBusy ? '' : !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
-                  needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
-                  unchanged ? '' :
-                  v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
-                  '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
-                actionHtml: v.diffBusy ? '' : ctx.project.connected
-                  ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
-                    (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
-                  : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
-              })) + '</div>'
-        : '';
+        ? (v.diffBusy
+            ? '<div class="ws-rev-stage-empty"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
+            : '<div class="ws-rev-stage-empty">' + (diffError
+                ? EDS.ErrorState(diffError, { className: 'ws-rev-error-card', actions: buildDiffErrorActions(diffError, 'Stage') })
+                : EDS.EmptyState({
+                    title: needsSnapshot ? '尚未建立快照' :
+                      unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
+                    description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+                      needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
+                      unchanged ? '' :
+                      v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
+                      '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
+                    actionHtml: ctx.project.connected
+                      ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
+                        (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
+                      : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
+                  })) + '</div>')
+        : (v.diffBusy
+            ? '<div class="ws-rev-diff-progress-overlay"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
+            : '');
 
       panel.innerHTML =
         '<div class="ws-rev-root">' +
@@ -1758,36 +2594,66 @@
             renderPair(choices) +
             '<div class="ws-rev-group">' +
               '<div class="ws-rev-seg" role="tablist" aria-label="对比视图模式">' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" data-rev-mode="swipe">Swipe</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'overlay' ? 'true' : 'false') + '" tabindex="' + (mode === 'overlay' ? '0' : '-1') + '" data-rev-mode="overlay">Overlay</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'swipe' ? 'true' : 'false') + '" tabindex="' + (mode === 'swipe' ? '0' : '-1') + '" data-rev-mode="swipe">Swipe</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'blink' ? 'true' : 'false') + '" tabindex="' + (mode === 'blink' ? '0' : '-1') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
-                '<input type="range" id="wsRevBlinkHz" min="0.5" max="4" step="0.5" value="' + escapeHtml(String(state.vcs.blinkHz || 1.5)) + '">' +
+                EDS.FormField({
+                  id: 'wsRevBlinkHz',
+                  type: 'range',
+                  label: '闪烁频率',
+                  srOnly: true,
+                  min: '0.5',
+                  max: '4',
+                  step: '0.5',
+                  value: String(state.vcs.blinkHz || 1.5),
+                }) +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
+              '</div>' +
+              '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
+                '<button type="button" class="btn btn-xs" id="wsRevStepPrev" title="上一项 ECN 变更 ([)"' + stepDisabled + '>‹</button>' +
+                '<span id="wsRevStepCount" class="ws-rev-step-count">' + escapeHtml(stepText) + '</span>' +
+                '<button type="button" class="btn btn-xs" id="wsRevStepNext" title="下一项 ECN 变更 (])"' + stepDisabled + '>›</button>' +
               '</div>' +
             '</div>' +
             '<div class="ws-rev-group">' +
               '<label class="ws-rev-chk" title="小于此位移阈值的元件坐标微调将被忽略">' +
-                '<span>位移忽略容差 (mm)</span>' +
-                '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:62px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
+                '<span>容差(mm)</span>' +
+                '<input type="number" id="wsRevMoveTol" class="jlc-rules-cell-input" style="width:66px;" step="0.01" min="0" max="5" value="' + escapeHtml(String(state.vcs.moveToleranceMm != null ? state.vcs.moveToleranceMm : 0.05)) + '" />' +
               '</label>' +
               '<button type="button" class="btn btn-xs" id="wsRevFit">适配视图</button>' +
               '<button type="button" class="btn btn-xs' + (state.vcs.diffOnly ? ' active' : '') + '" id="wsRevDiffOnly">仅变更</button>' +
               '<button type="button" class="btn btn-xs' + (revUi.showLabels ? ' active' : '') + '" id="wsRevLabels">位号</button>' +
+              '<button type="button" class="btn btn-xs' + (revUi.pinMode ? ' active' : '') + '" id="wsRevPinMode" title="开启后点击画布任意坐标添加空间批注图钉">图钉批注</button>' +
+              '<button type="button" class="btn btn-xs' + (iso.active && isoTarget ? ' active' : '') + '" id="wsRevIsolateBtn" title="隔离当前选中 ECN 的网络/位号（Esc 清除）">隔离</button>' +
+              '<button type="button" class="btn btn-xs' + (ruler.active ? ' active' : '') + '" id="wsRevRuler" title="点对点测距 (快捷键 M)">测距</button>' +
               '<button type="button" class="btn btn-xs ws-rev-adv-only' + (!revUi.filtersCollapsed ? ' active' : '') + '" id="wsRevToggleFilters" aria-controls="wsRevFilters" aria-expanded="' + String(!revUi.filtersCollapsed) + '" title="收起或展开图层筛选条">' + (revUi.filtersCollapsed ? '展开筛选 ▾' : '收起筛选 ▴') + '</button>' +
             '</div>' +
           '</div>' +
 
           '<div id="wsRevFilters" class="ws-rev-filters' + (revUi.filtersCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-chk-group">' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="top"' + (f.top ? ' checked' : '') + '><span class="ws-rev-swatch sw-top"></span>顶层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="bottom"' + (f.bottom ? ' checked' : '') + '><span class="ws-rev-swatch sw-bottom"></span>底层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="inner"' + (f.inner ? ' checked' : '') + '><span class="ws-rev-swatch sw-inner"></span>内层</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="vias"' + (f.vias ? ' checked' : '') + '><span class="ws-rev-swatch sw-multi"></span>过孔</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="pads"' + (f.pads ? ' checked' : '') + '>焊盘</label>' +
-              '<label class="ws-rev-chk"><input type="checkbox" data-rev-filter="outline"' + (f.outline ? ' checked' : '') + '><span class="ws-rev-swatch sw-outline"></span>板框</label>' +
+              '<button type="button" class="btn btn-xs" id="wsRevLayersBtn" popovertarget="wsRevLayersPopover" title="按铜层与机械层精细筛选">图层 (<span id="wsRevLayersCount">' + visibleLayerCount + '/' + layerStats.length + '</span>) ▾</button>' +
+              '<div popover="auto" id="wsRevLayersPopover" class="ws-rev-layers-pop" aria-label="图层筛选">' +
+                '<div class="ws-rev-layers-pop-head">' +
+                  '<span>铜层与机械层 (' + layerStats.length + ')</span>' +
+                  '<div class="ws-rev-layers-pop-actions">' +
+                    '<button type="button" class="btn btn-xs" id="wsRevLayersAll">全选</button>' +
+                    '<button type="button" class="btn btn-xs" id="wsRevLayersNone">全不选</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="ws-rev-layers-pop-list">' + layerPopoverRows + '</div>' +
+              '</div>' +
+              quickChipsHtml +
+              '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+              kindsHtml +
+              '<span id="wsRevIsolatePill" class="ws-rev-isolate-pill"' + (isoTarget ? '' : ' style="display:none"') + '>' +
+                '<span id="wsRevIsolateLabel">' + (isoTarget ? escapeHtml('隔离: ' + isoTarget.label) : '') + '</span>' +
+                '<button type="button" id="wsRevIsolateClear" title="清除画布隔离 (Esc)" aria-label="清除画布隔离">×</button>' +
+              '</span>' +
             '</div>' +
             '<div class="ws-rev-legend">' +
               EDS.ChangeChip('added', String(counts.add)) +
@@ -1797,8 +2663,18 @@
             '</div>' +
           '</div>' +
 
-          '<div id="wsRevStage" class="ws-rev-stage">' +
-            '<canvas id="wsRevCanvas" class="ws-rev-canvas"></canvas>' +
+          '<div id="wsRevStage" class="ws-rev-stage' + (revUi.pinMode ? ' pin-mode' : '') + (ruler.active ? ' measuring' : '') + '">' +
+            '<canvas id="wsRevCanvas" class="ws-rev-canvas' + (mode === 'side-by-side' ? ' is-hidden' : '') + '"></canvas>' +
+            '<div id="wsRevSplit" class="ws-rev-split' + (mode === 'side-by-side' ? ' show' : '') + '">' +
+              '<div class="ws-rev-pane">' +
+                '<canvas id="wsRevCanvasA" class="ws-rev-canvas"></canvas>' +
+                '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '</span>' +
+              '</div>' +
+              '<div class="ws-rev-pane">' +
+                '<canvas id="wsRevCanvasB" class="ws-rev-canvas"></canvas>' +
+                '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '</span>' +
+              '</div>' +
+            '</div>' +
             '<div id="wsRevSwipeTags" class="ws-rev-swipe-tags' + (mode === 'swipe' && diff ? ' show' : '') + '">' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('A') + escapeHtml(shortRef(state.vcs.diffBaseRef)) + '（左）</span>' +
               '<span class="ws-rev-pane-tag">' + EDS.RoleBadge('B') + escapeHtml(shortRef(state.vcs.diffHeadRef)) + '（右）</span>' +
@@ -1807,24 +2683,39 @@
               '<div class="ws-rev-swipe-knob">⇄</div>' +
             '</div>' +
             '<div id="wsRevHud" class="ws-rev-hud"></div>' +
+            '<div id="wsRevPinComposer" class="ws-rev-pin-composer">' +
+              '<div class="ws-rev-pin-composer-hdr"><span>添加图钉批注</span><span id="wsRevPinCoord"></span></div>' +
+              '<textarea id="wsRevPinInput" class="ws-rev-textarea" rows="3" placeholder="输入审查意见…"></textarea>' +
+              '<div class="ws-rev-inline-row">' +
+                '<button type="button" class="btn btn-xs btn-primary" id="wsRevPinSave">保存图钉</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevPinCancel">取消</button>' +
+              '</div>' +
+            '</div>' +
             stageEmptyHtml +
           '</div>' +
 
           '<div class="ws-rev-canvas-status">' +
             '<span id="wsRevCoord">X 0.00 mm  Y 0.00 mm</span>' +
+            '<span id="wsRevMeasure" class="ws-rev-measure"></span>' +
             '<span id="wsRevModeStatus">模式 ' + escapeHtml(mode.toUpperCase()) + '</span>' +
             '<span id="wsRevZoom">缩放 100%</span>' +
           '</div>' +
 
-          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）"></div>' +
+          '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）" aria-label="调整变更清单高度"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
-              '<div class="ws-rev-tabs" role="tablist">' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+              '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
+                '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
+                  '<button type="button" class="btn btn-xs" id="wsRevDrawerStepPrev" title="上一项 ECN 变更 ([)"' + stepDisabled + '>‹ 上一项</button>' +
+                  '<span id="wsRevDrawerStepCount" class="ws-rev-step-count">' + escapeHtml(stepText) + '</span>' +
+                  '<button type="button" class="btn btn-xs" id="wsRevDrawerStepNext" title="下一项 ECN 变更 (])"' + stepDisabled + '>下一项 ›</button>' +
+                '</div>' +
                 '<button type="button" class="btn btn-xs" id="wsRevToggleDrawer" aria-controls="wsRevDrawerBody" aria-expanded="' + String(!revUi.drawerCollapsed) + '">' + (revUi.drawerCollapsed ? '展开 ▴' : '收起 ▾') + '</button>' +
               '</div>' +
             '</div>' +
@@ -1833,6 +2724,7 @@
         '</div>';
 
       bindReviewEvents(panel, ctx, choices);
+      updateRulerStatus();
       if (diff) {
         setTimeout(() => {
           if (!state.vcs.diffFocusBox) fitBbox(state.vcs.diffBoardBbox, false);
@@ -1874,6 +2766,51 @@
       });
     }
 
+    function stopDiffProgressTick() {
+      if (revUi.diffTickTimer != null) {
+        clearInterval(revUi.diffTickTimer);
+        revUi.diffTickTimer = null;
+      }
+    }
+
+    function paintDiffProgress(panel) {
+      const host = panel ? panel.querySelector('[data-rev-diff-progress]') : null;
+      if (!state.vcs.diffBusy || !host || host.isConnected === false) {
+        stopDiffProgressTick();
+        if (host && typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+          ProgressiveRunner.paint(host, null);
+        }
+        return;
+      }
+      const startedAt = Number(state.vcs.diffStartedAt) || Date.now();
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      const pct = Math.min(95, Math.max(8, Math.round(10 + 85 * (1 - Math.exp(-elapsedMs / 15000)))));
+      const detail = 'A ' + shortRef(state.vcs.diffBaseRef) + ' → B ' + shortRef(state.vcs.diffHeadRef);
+      if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+        ProgressiveRunner.paint(host, {
+          state: 'running',
+          current_label_zh: '正在对比设计',
+          current_detail_zh: detail,
+          percent: pct,
+          elapsed_ms: elapsedMs,
+          eta_ms: null,
+        }, {
+          onCancel: () => {
+            if (typeof vcsCancelDiff === 'function') vcsCancelDiff();
+          },
+        });
+      }
+      if (revUi.diffTickTimer == null) {
+        revUi.diffTickTimer = setInterval(() => {
+          if (!state.vcs.diffBusy || !revUi.panel || Router.current() !== 'review') {
+            stopDiffProgressTick();
+            return;
+          }
+          paintDiffProgress(revUi.panel);
+        }, 1000);
+      }
+    }
+
     function renderDrawerBodyHtml(diff, ctx, diffErrorOpt) {
       const v = state.vcs;
       if (!diff) {
@@ -1891,11 +2828,13 @@
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
+      if (revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
     }
 
     function bindReviewEvents(panel, ctx, choices) {
       bindPair(panel, choices);
+      paintDiffProgress(panel);
 
       const emptyRun = panel.querySelector('#wsRevEmptyRunBtn');
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
@@ -1904,27 +2843,99 @@
 
       bindDiffErrorActions(panel);
 
+      const modeTablist = panel.querySelector('.ws-rev-seg[role="tablist"]');
+      const modeTabCtrl = modeTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(modeTablist, {
+          tabSelector: '[data-rev-mode]',
+          onSelect: (tab) => {
+            applyDiffMode(tab.getAttribute('data-rev-mode') || 'overlay', tab, true);
+          },
+        })
+        : null;
+      const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
+        const prevMode = state.vcs.diffMode || 'overlay';
+        state.vcs.diffMode = nextMode;
+        if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
+          if (nextMode !== 'blink') stopBlinkLoop();
+          Router.refreshActive();
+          if (preserveFocus) {
+            const nextBtn = revUi.panel && revUi.panel.querySelector('[data-rev-mode="' + nextMode + '"]');
+            if (nextBtn && typeof nextBtn.focus === 'function') nextBtn.focus();
+          }
+          requestAnimationFrame(() => {
+            fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
+            scheduleDraw();
+          });
+          return;
+        }
+        const hasDiff = Boolean(vcsCurrentDiff());
+        if (modeTabCtrl && activeBtn) {
+          modeTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-mode') === nextMode;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        const blinkBar = panel.querySelector('.ws-rev-blink');
+        if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
+        const swipeTags = panel.querySelector('#wsRevSwipeTags');
+        if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
+        if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const modeStatus = panel.querySelector('#wsRevModeStatus');
+        if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
+        if (nextMode === 'blink') startBlinkLoop();
+        else stopBlinkLoop();
+        scheduleDraw();
+      };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const nextMode = btn.getAttribute('data-rev-mode') || 'overlay';
-          state.vcs.diffMode = nextMode;
-          const hasDiff = Boolean(vcsCurrentDiff());
-          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-mode') === nextMode);
-          });
-          const blinkBar = panel.querySelector('.ws-rev-blink');
-          if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
-          const swipeTags = panel.querySelector('#wsRevSwipeTags');
-          if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
-          if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const modeStatus = panel.querySelector('#wsRevModeStatus');
-          if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-          if (nextMode === 'blink') startBlinkLoop();
-          else stopBlinkLoop();
-          scheduleDraw();
+          applyDiffMode(btn.getAttribute('data-rev-mode') || 'overlay', btn, false);
         });
       });
+
+      const stepPrevBtns = [panel.querySelector('#wsRevStepPrev'), panel.querySelector('#wsRevDrawerStepPrev')];
+      const stepNextBtns = [panel.querySelector('#wsRevStepNext'), panel.querySelector('#wsRevDrawerStepNext')];
+      stepPrevBtns.forEach((b) => { if (b) b.addEventListener('click', () => stepEcn(-1)); });
+      stepNextBtns.forEach((b) => { if (b) b.addEventListener('click', () => stepEcn(1)); });
+
+      const rulerBtn = panel.querySelector('#wsRevRuler');
+      if (rulerBtn) {
+        rulerBtn.addEventListener('click', () => toggleRulerMode());
+      }
+
+      const isoBtn = panel.querySelector('#wsRevIsolateBtn');
+      if (isoBtn) {
+        isoBtn.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          const diff = vcsCurrentDiff();
+          if (iso.active && getActiveIsolationTarget(diff)) {
+            iso.active = false;
+            iso.source = 'none';
+          } else if (revUi.ecnQuery.trim()) {
+            iso.active = true;
+            iso.source = 'search';
+          } else {
+            iso.active = true;
+            iso.source = 'ecn';
+          }
+          updateIsolationUi();
+          scheduleDraw();
+        });
+      }
+      const isoClear = panel.querySelector('#wsRevIsolateClear');
+      if (isoClear) {
+        isoClear.addEventListener('click', () => {
+          const iso = ensureIsolationState();
+          iso.active = false;
+          iso.source = 'none';
+          updateIsolationUi();
+          scheduleDraw();
+        });
+      }
 
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
@@ -1980,11 +2991,146 @@
           scheduleDraw();
         });
       }
+      const pinModeBtn = panel.querySelector('#wsRevPinMode');
+      if (pinModeBtn) {
+        pinModeBtn.addEventListener('click', () => {
+          revUi.pinMode = !revUi.pinMode;
+          pinModeBtn.classList.toggle('active', revUi.pinMode);
+          const stageEl = panel.querySelector('#wsRevStage');
+          if (stageEl) stageEl.classList.toggle('pin-mode', revUi.pinMode);
+          if (!revUi.pinMode) {
+            revUi.pendingPin = null;
+            const comp = panel.querySelector('#wsRevPinComposer');
+            if (comp) comp.classList.remove('show');
+          }
+        });
+      }
+      const pinCancelBtn = panel.querySelector('#wsRevPinCancel');
+      if (pinCancelBtn) {
+        pinCancelBtn.addEventListener('click', () => {
+          revUi.pendingPin = null;
+          const comp = panel.querySelector('#wsRevPinComposer');
+          if (comp) comp.classList.remove('show');
+        });
+      }
+      const pinSaveBtn = panel.querySelector('#wsRevPinSave');
+      if (pinSaveBtn) {
+        pinSaveBtn.addEventListener('click', async () => {
+          const inp = panel.querySelector('#wsRevPinInput');
+          const text = inp ? inp.value.trim() : '';
+          if (!revUi.pendingPin || !text) return;
+          const req = Object.assign({}, revUi.pendingPin, { body: text });
+          revUi.pendingPin = null;
+          const comp = panel.querySelector('#wsRevPinComposer');
+          if (comp) comp.classList.remove('show');
+          if (inp) inp.value = '';
+          const resp = await vcsUpsertReviewPin(req);
+          if (resp && resp.pin && resp.pin.pin_id) {
+            selectPinById(resp.pin.pin_id, false);
+          }
+        });
+      }
 
-      panel.querySelectorAll('[data-rev-filter]').forEach((inp) => {
+      const syncLayerFilterDom = () => {
+        const f = ensureFiltersState();
+        const inputs = panel.querySelectorAll('[data-rev-layer]');
+        let vis = 0;
+        inputs.forEach((inp) => {
+          if (!(inp instanceof HTMLInputElement)) return;
+          const lyr = inp.getAttribute('data-rev-layer') || '';
+          const on = f.layers[lyr] !== false;
+          inp.checked = on;
+          if (on) vis++;
+        });
+        panel.querySelectorAll('[data-rev-layer-chip]').forEach((chip) => {
+          const lyr = chip.getAttribute('data-rev-layer-chip') || '';
+          const on = f.layers[lyr] !== false;
+          chip.classList.toggle('active', on);
+          chip.setAttribute('aria-pressed', String(on));
+        });
+        const cntEl = panel.querySelector('#wsRevLayersCount');
+        if (cntEl) cntEl.textContent = vis + '/' + inputs.length;
+      };
+
+      const layersTrigger = panel.querySelector('#wsRevLayersBtn');
+      const layersPop = panel.querySelector('#wsRevLayersPopover');
+      if (layersTrigger && layersPop) {
+        let popFrame = 0;
+        layersPop.addEventListener('beforetoggle', (ev) => {
+          cancelAnimationFrame(popFrame);
+          if (ev.newState !== 'open') return;
+          layersPop.style.visibility = 'hidden';
+          popFrame = requestAnimationFrame(() => {
+            if (!layersPop.matches(':popover-open')) return;
+            const rect = layersTrigger.getBoundingClientRect();
+            const popRect = layersPop.getBoundingClientRect();
+            layersPop.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - popRect.width - 4)) + 'px';
+            layersPop.style.top = Math.max(4, Math.min(rect.bottom + 4, window.innerHeight - popRect.height - 4)) + 'px';
+            layersPop.style.visibility = '';
+          });
+        });
+      }
+
+      panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
         inp.addEventListener('change', () => {
-          const k = inp.getAttribute('data-rev-filter');
-          state.vcs.filters[k] = Boolean(inp.checked);
+          if (!(inp instanceof HTMLInputElement)) return;
+          const lyr = inp.getAttribute('data-rev-layer');
+          if (!lyr) return;
+          const f = ensureFiltersState();
+          f.layers[lyr] = Boolean(inp.checked);
+          syncLayerFilterDom();
+          invalidateOffscreenCaches(false);
+          scheduleDraw();
+        });
+      });
+
+      panel.querySelectorAll('[data-rev-layer-chip]').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const lyr = chip.getAttribute('data-rev-layer-chip');
+          if (!lyr) return;
+          const f = ensureFiltersState();
+          f.layers[lyr] = !(f.layers[lyr] !== false);
+          syncLayerFilterDom();
+          invalidateOffscreenCaches(false);
+          scheduleDraw();
+        });
+      });
+
+      const layersAllBtn = panel.querySelector('#wsRevLayersAll');
+      if (layersAllBtn) {
+        layersAllBtn.addEventListener('click', () => {
+          const f = ensureFiltersState();
+          panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
+            const lyr = inp.getAttribute('data-rev-layer');
+            if (lyr) f.layers[lyr] = true;
+          });
+          syncLayerFilterDom();
+          invalidateOffscreenCaches(false);
+          scheduleDraw();
+        });
+      }
+
+      const layersNoneBtn = panel.querySelector('#wsRevLayersNone');
+      if (layersNoneBtn) {
+        layersNoneBtn.addEventListener('click', () => {
+          const f = ensureFiltersState();
+          panel.querySelectorAll('[data-rev-layer]').forEach((inp) => {
+            const lyr = inp.getAttribute('data-rev-layer');
+            if (lyr) f.layers[lyr] = false;
+          });
+          syncLayerFilterDom();
+          invalidateOffscreenCaches(false);
+          scheduleDraw();
+        });
+      }
+
+      panel.querySelectorAll('[data-rev-kind]').forEach((inp) => {
+        inp.addEventListener('change', () => {
+          if (!(inp instanceof HTMLInputElement)) return;
+          const k = inp.getAttribute('data-rev-kind');
+          if (!k) return;
+          const f = ensureFiltersState();
+          f.kinds[k] = Boolean(inp.checked);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
@@ -2024,32 +3170,50 @@
       const drawerSplitterEl = panel.querySelector('#wsRevDrawerSplitter');
       const drawerBodyEl = panel.querySelector('#wsRevDrawerBody');
       const toggleDrawer = panel.querySelector('#wsRevToggleDrawer');
+      const drawerTablist = panel.querySelector('.ws-rev-tabs[role="tablist"]');
+      const drawerTabCtrl = drawerTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(drawerTablist, {
+          tabSelector: '[data-rev-tab]',
+          onSelect: (tab) => {
+            applyDrawerTab(tab.getAttribute('data-rev-tab') || 'ecn', tab);
+          },
+        })
+        : null;
+      const applyDrawerTab = (nextTab, activeBtn) => {
+        const wasCollapsed = revUi.drawerCollapsed;
+        revUi.activeTab = nextTab;
+        revUi.drawerCollapsed = false;
+        if (drawerTabCtrl && activeBtn) {
+          drawerTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-tab') === nextTab;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        if (wasCollapsed) {
+          const dr = panel.querySelector('#wsRevDrawer');
+          if (dr) dr.classList.remove('collapsed');
+          if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
+          if (toggleDrawer) {
+            toggleDrawer.setAttribute('aria-expanded', 'true');
+            toggleDrawer.textContent = '收起 ▾';
+          }
+          refitAndDrawCanvas();
+        }
+        if (drawerBodyEl) {
+          const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
+            ? AppStore.get()
+            : ctx;
+          drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
+          bindDiffErrorActions(drawerBodyEl);
+        }
+      };
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const nextTab = btn.getAttribute('data-rev-tab') || 'ecn';
-          const wasCollapsed = revUi.drawerCollapsed;
-          revUi.activeTab = nextTab;
-          revUi.drawerCollapsed = false;
-          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-tab') === nextTab);
-          });
-          if (wasCollapsed) {
-            const dr = panel.querySelector('#wsRevDrawer');
-            if (dr) dr.classList.remove('collapsed');
-            if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
-            if (toggleDrawer) {
-              toggleDrawer.setAttribute('aria-expanded', 'true');
-              toggleDrawer.textContent = '收起 ▾';
-            }
-            refitAndDrawCanvas();
-          }
-          if (drawerBodyEl) {
-            const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
-              ? AppStore.get()
-              : ctx;
-            drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
-            bindDiffErrorActions(drawerBodyEl);
-          }
+          applyDrawerTab(btn.getAttribute('data-rev-tab') || 'ecn', btn);
         });
       });
       if (drawerSplitterEl && drawerBodyEl && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
@@ -2058,6 +3222,7 @@
           targetEl: drawerBodyEl,
           sizeEl: drawerBodyEl,
           cssVar: '--ws-rev-drawer-h',
+          label: '调整变更清单高度',
           invert: true,
           min: 96,
           max: () => Math.max(200, Math.floor(((rootEl && rootEl.clientHeight) || 600) * 0.55)),
@@ -2098,18 +3263,82 @@
           const focus = document.activeElement === input;
           const start = input.selectionStart, end = input.selectionEnd;
           body.innerHTML = renderEcnDrawerHtml(diff);
+          updateEcnStepperUi();
+          updateIsolationUi();
+          if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
+            scheduleDraw();
+          }
           const next = body.querySelector('#wsRevEcnSearch');
           if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
         }, 120);
       });
+      body.addEventListener('change', (ev) => {
+        const target = ev.target;
+        if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
+          const itemId = target.getAttribute('data-rev-chk');
+          if (itemId) {
+            vcsUpdateReviewChecklist([{ item_id: itemId, checked: Boolean(target.checked) }]);
+          }
+          return;
+        }
+        if (target && target.id === 'wsRevImportBundleInput' && target.files && target.files[0]) {
+          const file = target.files[0];
+          const reader = new FileReader();
+          reader.onload = () => {
+            try {
+              const parsed = JSON.parse(String(reader.result || '{}'));
+              vcsImportReviewBundle(parsed);
+            } catch (_e) {
+              showBanner('无法解析所选 JSON 审查包，请确认文件格式有效。', 'warn');
+            }
+          };
+          reader.readAsText(file, 'utf-8');
+          target.value = '';
+        }
+      });
       body.addEventListener('click', ev => {
-        const el = ev.target.closest('[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const pinBtn = ev.target.closest('[data-pin-toggle],[data-pin-focus],[data-pin-reply-save],#wsRevSignoffApprove,#wsRevSignoffChanges');
+        if (pinBtn && body.contains(pinBtn)) {
+          ev.stopPropagation();
+          if (pinBtn.hasAttribute('data-pin-toggle')) {
+            vcsSetReviewPinStatus(pinBtn.getAttribute('data-pin-toggle'), pinBtn.getAttribute('data-pin-next') || 'resolved');
+          } else if (pinBtn.hasAttribute('data-pin-focus')) {
+            selectPinById(pinBtn.getAttribute('data-pin-focus'), true);
+          } else if (pinBtn.hasAttribute('data-pin-reply-save')) {
+            const pid = pinBtn.getAttribute('data-pin-reply-save');
+            const inp = body.querySelector('[data-pin-reply-input="' + pid + '"]');
+            const text = inp ? inp.value.trim() : '';
+            if (pid && text) {
+              if (inp) inp.value = '';
+              vcsReplyReviewPin(pid, text);
+            }
+          } else if (pinBtn.id === 'wsRevSignoffApprove' || pinBtn.id === 'wsRevSignoffChanges') {
+            const authorEl = body.querySelector('#wsRevSignoffAuthor');
+            const noteEl = body.querySelector('#wsRevSignoffNote');
+            const decision = pinBtn.id === 'wsRevSignoffApprove' ? 'approve' : 'request_changes';
+            vcsRecordReviewSignoff(decision, noteEl ? noteEl.value.trim() : '', authorEl ? authorEl.value.trim() : '');
+          }
+          return;
+        }
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
-        if (el.hasAttribute('data-ecn-sev')) {
+        if (el.id === 'wsRevIsolateSearch') {
+          const iso = ensureIsolationState();
+          if (iso.active && iso.source === 'search') {
+            iso.active = false;
+            iso.source = 'none';
+          } else {
+            iso.active = true;
+            iso.source = revUi.ecnQuery.trim() ? 'search' : 'ecn';
+          }
+          updateIsolationUi();
+          scheduleDraw();
+        } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
           state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
           if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
+          updateEcnStepperUi();
         } else if (el.hasAttribute('data-open-physics')) {
           ev.stopPropagation();
           const attr = diff?.physics_attribution?.[Number(el.getAttribute('data-open-physics'))];
@@ -2189,130 +3418,202 @@
       };
 
       let revActiveBtn = -1;
-      cv.addEventListener('mousedown', (ev) => {
-        if (!state.vcs.diffData) return;
-        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-        const ctrl = reviewControls();
-        revActiveBtn = ev.button;
-        revUi.dragMoved = false;
-        const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
-          || (ev.button === 1 && ctrl.middleDrag === 'pan')
-          || (ev.button === 2 && ctrl.rightDrag === 'pan');
-        if (!isPanBtn) return;
-        pushRevHist();
-        revUi.dragging = true;
-        state.vcs.diffTargetCam = null;
-        stage.classList.add('dragging');
-        revUi.dragStart = {
-          x: ev.clientX,
-          y: ev.clientY,
-          ox: state.vcs.diffCam.ox,
-          oy: state.vcs.diffCam.oy,
-        };
-      });
-      cv.addEventListener('mouseup', (ev) => {
-        if (ev.button === 3 || ev.button === 4) ev.preventDefault();
-        const btn = revActiveBtn;
-        revActiveBtn = -1;
-        if (revUi.dragMoved) {
-          pushRevHist();
-          return;
-        }
-        if (btn >= 1 && ev.button === btn) {
+      const bindSingleCanvas = (targetCv) => {
+        let lastHudKey = null;
+        let lastHudItem = null;
+        targetCv.addEventListener('mousedown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
           const ctrl = reviewControls();
-          const act = btn === 1 ? ctrl.middleClick
-            : btn === 2 ? ctrl.rightClick
-            : btn === 3 ? ctrl.sideBackClick
-            : btn === 4 ? ctrl.sideForwardClick : 'none';
-          runRevAuxAction(act);
-        }
-      });
-      cv.addEventListener('auxclick', (ev) => {
-        if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-      });
-      cv.addEventListener('contextmenu', (ev) => {
-        const ctrl = reviewControls();
-        if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
-      });
-
-      let lastHudKey = null;
-      let lastHudItem = null;
-      cv.addEventListener('mousemove', (ev) => {
-        if (!state.vcs.diffData) return;
-        const rect = cv.getBoundingClientRect();
-        const sx = ev.clientX - rect.left;
-        const sy = ev.clientY - rect.top;
-        if (revUi.dragging) {
-          const dx = ev.clientX - revUi.dragStart.x;
-          const dy = ev.clientY - revUi.dragStart.y;
-          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
-          state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
-          state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
-          scheduleDraw();
-        }
-        const [wx, wy] = screenToWorld(sx, sy, rect.height);
-        if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
-        if (hud) {
-          const hit = !revUi.dragging ? hitTestCanvas(wx, wy) : null;
-          if (hit) {
-            const hitKey = hit.kind === 'ecn'
-              ? ('ecn:' + hit.item.id)
-              : ('comp:' + hit.item.refdes);
-            if (hitKey !== lastHudKey || hit.item !== lastHudItem) {
-              lastHudKey = hitKey;
-              lastHudItem = hit.item;
-              if (hit.kind === 'ecn') {
-                hud.innerHTML = '<strong>' + escapeHtml(hit.item.id + ' · ' + hit.item.title) + '</strong>' +
-                  '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.detail) + '</div>';
-              } else {
-                hud.innerHTML = '<strong>' + escapeHtml(hit.item.refdes + ' (' + (hit.item.value || '—') + ')') + '</strong>' +
-                  '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.layer || '') + '</div>';
-              }
-            }
-            hud.style.left = Math.min(Math.max(8, rect.width - 268), sx + 12) + 'px';
-            hud.style.top = Math.max(8, sy - 8) + 'px';
-            hud.classList.add('show');
-          } else {
-            lastHudKey = null;
-            lastHudItem = null;
-            hud.classList.remove('show');
+          revActiveBtn = ev.button;
+          revUi.dragMoved = false;
+          const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
+            || (ev.button === 1 && ctrl.middleDrag === 'pan')
+            || (ev.button === 2 && ctrl.rightDrag === 'pan');
+          if (!isPanBtn) return;
+          pushRevHist();
+          revUi.dragging = true;
+          state.vcs.diffTargetCam = null;
+          stage.classList.add('dragging');
+          revUi.dragStart = {
+            x: ev.clientX,
+            y: ev.clientY,
+            ox: state.vcs.diffCam.ox,
+            oy: state.vcs.diffCam.oy,
+          };
+        });
+        targetCv.addEventListener('mouseup', (ev) => {
+          if (ev.button === 3 || ev.button === 4) ev.preventDefault();
+          const btn = revActiveBtn;
+          revActiveBtn = -1;
+          if (revUi.dragMoved) {
+            pushRevHist();
+            return;
           }
-        }
-      });
+          if (btn >= 1 && ev.button === btn) {
+            const ctrl = reviewControls();
+            const act = btn === 1 ? ctrl.middleClick
+              : btn === 2 ? ctrl.rightClick
+              : btn === 3 ? ctrl.sideBackClick
+              : btn === 4 ? ctrl.sideForwardClick : 'none';
+            runRevAuxAction(act);
+          }
+        });
+        targetCv.addEventListener('auxclick', (ev) => {
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+        });
+        targetCv.addEventListener('contextmenu', (ev) => {
+          const ctrl = reviewControls();
+          if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
+        });
 
-      cv.addEventListener('mouseleave', () => {
-        lastHudKey = null;
-        lastHudItem = null;
-        if (hud) hud.classList.remove('show');
-      });
+        targetCv.addEventListener('mousemove', (ev) => {
+          const diff = vcsCurrentDiff();
+          if (!diff) return;
+          const rect = targetCv.getBoundingClientRect();
+          const stageRect = stage.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          if (revUi.dragging) {
+            const dx = ev.clientX - revUi.dragStart.x;
+            const dy = ev.clientY - revUi.dragStart.y;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
+            state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
+            state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
+            scheduleDraw();
+          }
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
+          state.vcs.diffCursorWorld = [wx, wy];
+          if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
-      cv.addEventListener('click', (ev) => {
-        if (revUi.dragMoved || !state.vcs.diffData) return;
-        const rect = cv.getBoundingClientRect();
-        const [wx, wy] = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, rect.height);
-        const hit = hitTestCanvas(wx, wy);
-        if (hit && hit.kind === 'ecn') {
-          selectEcnById(hit.item.id, false);
-        } else if (hit && hit.kind === 'comp') {
-          resolveDeepSelect(hit.item.refdes);
-        }
-      });
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            ruler.snapPoint = findSnapPoint(diff, wx, wy);
+            updateRulerStatus();
+            scheduleDraw();
+          } else if ((state.vcs.diffMode || 'overlay') === 'side-by-side') {
+            scheduleDraw();
+          }
 
-      cv.addEventListener('wheel', (ev) => {
-        if (!state.vcs.diffData) return;
-        ev.preventDefault();
-        state.vcs.diffTargetCam = null;
-        const rect = cv.getBoundingClientRect();
-        const sx = ev.clientX - rect.left;
-        const sy = ev.clientY - rect.top;
-        const [wx, wy] = screenToWorld(sx, sy, rect.height);
-        const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
-        const nextScale = Math.max(0.4, Math.min(240, state.vcs.diffCam.scale * factor));
-        state.vcs.diffCam.scale = nextScale;
-        state.vcs.diffCam.ox = sx - wx * nextScale;
-        state.vcs.diffCam.oy = (rect.height - sy) - wy * nextScale;
-        scheduleDraw();
-      }, { passive: false });
+          if (hud) {
+            const hit = (!revUi.dragging && !ruler.active) ? hitTestCanvas(wx, wy) : null;
+            if (hit) {
+              const hitKey = hit.kind === 'pin'
+                ? ('pin:' + (hit.item.pin_id || hit.index))
+                : hit.kind === 'ecn'
+                  ? ('ecn:' + hit.item.id)
+                  : ('comp:' + hit.item.refdes);
+              if (hitKey !== lastHudKey || hit.item !== lastHudItem) {
+                lastHudKey = hitKey;
+                lastHudItem = hit.item;
+                if (hit.kind === 'pin') {
+                  hud.innerHTML = '<strong>#' + escapeHtml(String(hit.index)) + ' · ' + escapeHtml(hit.item.author || 'reviewer') + '</strong>' +
+                    '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.body || '') + '</div>';
+                } else if (hit.kind === 'ecn') {
+                  hud.innerHTML = '<strong>' + escapeHtml(hit.item.id + ' · ' + hit.item.title) + '</strong>' +
+                    '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.detail) + '</div>';
+                } else {
+                  hud.innerHTML = '<strong>' + escapeHtml(hit.item.refdes + ' (' + (hit.item.value || '—') + ')') + '</strong>' +
+                    '<div class="ws-rev-hud-sub">' + escapeHtml(hit.item.layer || '') + '</div>';
+                }
+              }
+              const stageX = ev.clientX - stageRect.left;
+              const stageY = ev.clientY - stageRect.top;
+              hud.style.left = Math.min(Math.max(8, stageRect.width - 268), stageX + 12) + 'px';
+              hud.style.top = Math.max(8, stageY - 8) + 'px';
+              hud.classList.add('show');
+            } else {
+              lastHudKey = null;
+              lastHudItem = null;
+              hud.classList.remove('show');
+            }
+          }
+        });
+
+        targetCv.addEventListener('mouseleave', () => {
+          lastHudKey = null;
+          lastHudItem = null;
+          state.vcs.diffCursorWorld = null;
+          if (hud) hud.classList.remove('show');
+          if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
+            scheduleDraw();
+          }
+        });
+
+        targetCv.addEventListener('click', (ev) => {
+          const diff = vcsCurrentDiff();
+          if (revUi.dragMoved || !diff) return;
+          const rect = targetCv.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
+          const ruler = ensureRulerState();
+          if (ruler.active) {
+            const snapped = findSnapPoint(diff, wx, wy);
+            const pt = snapped || { x: wx, y: wy };
+            if (!ruler.p1 || (ruler.p1 && ruler.p2)) {
+              ruler.p1 = pt;
+              ruler.p2 = null;
+            } else {
+              ruler.p2 = pt;
+            }
+            updateRulerStatus();
+            scheduleDraw();
+            return;
+          }
+          const hit = hitTestCanvas(wx, wy);
+          if (hit && hit.kind === 'pin') {
+            selectPinById(hit.item.pin_id, false);
+            return;
+          }
+          if (revUi.pinMode) {
+            revUi.pendingPin = {
+              x_mm: Number(wx.toFixed(4)),
+              y_mm: Number(wy.toFixed(4)),
+              ecn_id: (hit && hit.kind === 'ecn') ? hit.item.id : (revUi.selectedEcnId || null),
+              refdes: (hit && hit.kind === 'comp') ? hit.item.refdes : ((hit && hit.kind === 'ecn') ? (hit.item.refdes || null) : null),
+              layer: (hit && hit.item && hit.item.layer) ? hit.item.layer : null,
+            };
+            const comp = panel.querySelector('#wsRevPinComposer');
+            const coordLbl = panel.querySelector('#wsRevPinCoord');
+            const pinInp = panel.querySelector('#wsRevPinInput');
+            if (comp) {
+              comp.style.left = Math.max(8, Math.min(rect.width - 264, sx + 10)) + 'px';
+              comp.style.top = Math.max(8, Math.min(rect.height - 148, sy + 10)) + 'px';
+              if (coordLbl) coordLbl.textContent = 'X ' + wx.toFixed(2) + ', Y ' + wy.toFixed(2) + ' mm';
+              if (pinInp) pinInp.value = '';
+              comp.classList.add('show');
+              if (pinInp) pinInp.focus();
+            }
+            return;
+          }
+          if (hit && hit.kind === 'ecn') {
+            selectEcnById(hit.item.id, false);
+          } else if (hit && hit.kind === 'comp') {
+            resolveDeepSelect(hit.item.refdes);
+          }
+        });
+
+        targetCv.addEventListener('wheel', (ev) => {
+          if (!state.vcs.diffData) return;
+          ev.preventDefault();
+          state.vcs.diffTargetCam = null;
+          const rect = targetCv.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const [wx, wy] = screenToWorld(sx, sy, rect.height);
+          const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
+          const nextScale = Math.max(0.4, Math.min(240, state.vcs.diffCam.scale * factor));
+          state.vcs.diffCam.scale = nextScale;
+          state.vcs.diffCam.ox = sx - wx * nextScale;
+          state.vcs.diffCam.oy = (rect.height - sy) - wy * nextScale;
+          scheduleDraw();
+        }, { passive: false });
+      };
+
+      const cvA = panel.querySelector('#wsRevCanvasA');
+      const cvB = panel.querySelector('#wsRevCanvasB');
+      [cv, cvA, cvB].filter(Boolean).forEach(bindSingleCanvas);
 
       if (swipeHandle) {
         swipeHandle.addEventListener('mousedown', (ev) => {
@@ -2338,6 +3639,54 @@
       scheduleDraw();
     });
 
+    // Review-scoped keyboard shortcuts ([ / ] ECN step, M ruler, Escape clear ruler/isolation)
+    document.addEventListener('keydown', (ev) => {
+      if (Router.current() !== 'review') return;
+      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      if ((ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
+          (ev.target instanceof Element && ev.target.closest('input, textarea, select, [role="textbox"]'))) {
+        return;
+      }
+      if (ev.key === 'Escape') {
+        const confirmBd = $('edsConfirmBackdrop');
+        const connectBd = $('edsConnectBackdrop');
+        if ((confirmBd && confirmBd.classList.contains('open')) ||
+            (connectBd && connectBd.classList.contains('open'))) {
+          return;
+        }
+        try {
+          if (document.querySelector(':popover-open')) return;
+        } catch (_e) {
+          // Ignore environments without :popover-open selector support
+        }
+        const ruler = ensureRulerState();
+        if (ruler.active || ruler.p1 || ruler.p2) {
+          ev.preventDefault();
+          toggleRulerMode(false);
+          return;
+        }
+        const iso = ensureIsolationState();
+        if (iso.active) {
+          ev.preventDefault();
+          iso.active = false;
+          iso.source = 'none';
+          updateIsolationUi();
+          scheduleDraw();
+        }
+        return;
+      }
+      if (ev.key === '[') {
+        ev.preventDefault();
+        stepEcn(-1);
+      } else if (ev.key === ']') {
+        ev.preventDefault();
+        stepEcn(1);
+      } else if (ev.key === 'm' || ev.key === 'M') {
+        ev.preventDefault();
+        toggleRulerMode();
+      }
+    });
+
     Bus.on('theme', () => {
       revUi.tokens = readReviewTokens();
       revUi.themeRev += 1;
@@ -2352,8 +3701,13 @@
         invalidateOffscreenCaches(!vcsCurrentDiff());
       }
       if (Router.current() !== 'review') return;
-      if (invalidated) revUi.selectedEcnId = null;
-      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start') {
+      if (invalidated) {
+        revUi.selectedEcnId = null;
+        revUi.selectedPinId = null;
+      }
+      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' ||
+          reason === 'diff-start' || reason === 'review-updated' || reason === 'diff-cancelled') {
+        if (reason === 'diff-end' || reason === 'diff-cancelled') stopDiffProgressTick();
         Router.refreshActive();
       } else {
         Router.updateToolbar();
@@ -2462,6 +3816,7 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        stopDiffProgressTick();
         revUi.drawerSplitter?.destroy?.();
         revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();
