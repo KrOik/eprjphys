@@ -8,14 +8,14 @@ Provides:
 - `run_telemetry_summary` / `run_telemetry_privacy`
 """
 
-import time
-from copy import deepcopy
-from functools import lru_cache
 import contextlib
 import importlib
 import importlib.util
 import inspect
+import time
 from collections.abc import Mapping
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from eprjphys.mcp.handle_store import HandleStore
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
 from eprjphys.report.browser_runtime import inspect_browser_runtime
 from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
+from eprjphys.services.board_selector import get_runtime_handle_store
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
@@ -65,17 +66,7 @@ def _call_supported(fn: Any, *args: Any, **kwargs: Any) -> Any:
 
 def resolve_runtime_handles(runtime: McpRuntimeContext | None) -> HandleStore:
     """Return the lifespan-scoped `HandleStore` on `runtime` (zero module globals)."""
-    if runtime is None:
-        return HandleStore()
-    existing = getattr(runtime, "handles", None)
-    if isinstance(existing, HandleStore):
-        return existing
-    fallback = getattr(runtime.artifacts, "_instance_handle_store", None)
-    if isinstance(fallback, HandleStore):
-        return fallback
-    created = HandleStore()
-    runtime.artifacts._instance_handle_store = created  # type: ignore[attr-defined]
-    return created
+    return get_runtime_handle_store(runtime)
 
 
 def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
