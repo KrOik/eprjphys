@@ -1243,13 +1243,21 @@
         '</span>';
       }).join('');
 
+      const activeJobId = (state.vcs && state.vcs.ciJobId) ? String(state.vcs.ciJobId) : '';
+      const cancelBtnHtml = '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci="' + escapeHtml(activeJobId) + '"' +
+        (activeJobId ? '' : ' disabled') +
+        ' title="取消当前正在运行的签核任务">取消签核</button>';
+
       return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
         '<div class="so-progress-head">' +
           '<div class="so-progress-title">' +
             '<span class="so-progress-dot" aria-hidden="true"></span>' +
             '<span>正在执行签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）· 当前阶段：' + escapeHtml(curLabel) + '</span>' +
           '</div>' +
-          '<span class="so-progress-pct mono">' + done + '/' + total + ' · ' + pct + '%</span>' +
+          '<div class="so-progress-actions">' +
+            '<span class="so-progress-pct mono">' + done + '/' + total + ' · ' + pct + '%</span>' +
+            cancelBtnHtml +
+          '</div>' +
         '</div>' +
         '<div class="so-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
           '<div class="so-progress-fill" style="width:' + Math.max(pct, 4) + '%"></div>' +
@@ -1260,6 +1268,44 @@
         '</div>' +
         (stepsHtml ? '<div class="so-progress-stages">' + stepsHtml + '</div>' : '') +
       '</section>';
+    }
+
+    function bindLiveCancelButton(panel) {
+      const btnCancel = panel.querySelector('#btnSoCancelCi');
+      if (!btnCancel) return;
+      btnCancel.addEventListener('click', async () => {
+        const jid = (state.vcs && state.vcs.ciJobId) || btnCancel.getAttribute('data-so-cancel-ci') || '';
+        if (!jid) return;
+        btnCancel.disabled = true;
+        btnCancel.textContent = '正在取消…';
+        if (typeof vcsCancelCiPipeline === 'function') {
+          await vcsCancelCiPipeline();
+        } else if (typeof bridgeRequest === 'function') {
+          try {
+            await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
+          } catch (_cancelErr) { /* ignore */ }
+        }
+      });
+    }
+
+    function canonicalStageName(stageOrId) {
+      const rawName = (stageOrId && typeof stageOrId === 'object')
+        ? String(stageOrId.name || stageOrId.id || '').trim()
+        : String(stageOrId || '').trim();
+      if (!rawName) return '';
+      const stripped = rawName.includes(':') ? rawName.split(':').slice(1).join(':') : rawName;
+      const valid = ['integrity', 'bom_netlist', 'semantic_diff', 'physics', 'constraints', 'native_drc', 'netcheck'];
+      if (valid.includes(stripped)) return stripped;
+      const byCode = {
+        S0: 'integrity',
+        S1: 'bom_netlist',
+        S2: 'semantic_diff',
+        S3: 'physics',
+        S4: 'constraints',
+        S5: 'native_drc',
+        S6: 'netcheck',
+      };
+      return byCode[rawName.toUpperCase()] || '';
     }
 
     const PIPELINE_FLOW_STEPS = [
@@ -1505,10 +1551,15 @@
         }
       }
 
+      const stageKey = canonicalStageName(stage);
+      const canRerunStage = Boolean(stageKey) && !(state.vcs && state.vcs.ciBusy);
       const actionsHtml = EDS.InspectorSection('阶段操作',
         '<div class="eds-ins-actions">' +
           (!executed && isS6Netcheck
             ? '<button type="button" class="btn btn-xs btn-primary" data-so-rerun-s6' + (state.vcs && state.vcs.ciBusy ? ' disabled' : '') + '>重新读取原理图并复检</button>'
+            : '') +
+          (stageKey
+            ? '<button type="button" class="btn btn-xs' + (executed || !isS6Netcheck ? ' btn-primary' : '') + '" id="btnInsSoRerunStage" data-so-rerun-stage="' + escapeHtml(stageKey) + '"' + (!canRerunStage ? ' disabled' : '') + '>仅复检此阶段</button>'
             : '') +
           '<button type="button" class="btn btn-xs" id="btnInsSoFilterStage">' +
             (ui.stageFilter === sid ? '显示全部阶段发现' : '仅筛选此阶段发现') +
@@ -1811,11 +1862,32 @@
     });
 
     if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
-      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], () => {
+      EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], (ev) => {
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
-        if (hasBoard && completedSignoffReport() && !state.vcs.ciBusy) {
-          vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
+        const rep = completedSignoffReport();
+        if (hasBoard && rep && !state.vcs.ciBusy) {
+          const target = state.vcs.ciTarget || 'pr-fast';
+          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+          const hasManifest = domains.includes('manifest');
+          const stages = [];
+          if (!hasManifest && domains.length > 0) {
+            if (domains.includes('design_rules') || domains.includes('layout_limits')) {
+              stages.push('constraints');
+            }
+            if (domains.includes('power_intent')) {
+              stages.push('physics');
+            }
+          }
+          const baseJobId = (!state.boardDirty && state.vcs.ciLastJobId && (!rep.target || rep.target === target))
+            ? state.vcs.ciLastJobId
+            : undefined;
+          const runOpts = { target };
+          if (stages.length > 0 && baseJobId) {
+            runOpts.stages = stages;
+            runOpts.baseJobId = baseJobId;
+          }
+          vcsRunCiPipeline(runOpts);
         } else if (Router.current() === 'signoff') {
           Router.refreshActive();
         }
@@ -2032,6 +2104,7 @@
         const rep = currentSignoffReport();
         if (state.vcs.ciBusy && !rep) {
           panel.innerHTML = renderLoadingState();
+          bindLiveCancelButton(panel);
           return;
         }
         if (!rep) {
@@ -2215,6 +2288,9 @@
           });
         });
 
+        if (rep._live) {
+          bindLiveCancelButton(panel);
+        }
         bindCollision3DEvents(panel);
         bindTemplateDrawerEvents(panel);
       },
@@ -2326,6 +2402,25 @@
         const btnRev = body.querySelector('#btnInsSoOpenReview');
         if (btnRev) {
           btnRev.addEventListener('click', () => Router.navigate('review'));
+        }
+        const btnRerunStage = body.querySelector('[data-so-rerun-stage]');
+        if (btnRerunStage) {
+          btnRerunStage.addEventListener('click', () => {
+            const stageName = btnRerunStage.getAttribute('data-so-rerun-stage');
+            if (!stageName || (state.vcs && state.vcs.ciBusy)) return;
+            const rep = currentSignoffReport();
+            if (stageName === 'netcheck') {
+              rerunS6WithSchematicRefresh(rep);
+              return;
+            }
+            const target = (rep && rep.target) || (state.vcs && state.vcs.ciTarget) || 'pr-fast';
+            const baseJobId = (!state.boardDirty && state.vcs && state.vcs.ciLastJobId && (!rep || !rep.target || rep.target === target))
+              ? state.vcs.ciLastJobId
+              : undefined;
+            const runOpts = { target, stages: [stageName], triggerSource: 'manual' };
+            if (baseJobId) runOpts.baseJobId = baseJobId;
+            vcsRunCiPipeline(runOpts);
+          });
         }
         const s6RerunBtns = body.querySelectorAll('[data-so-rerun-s6]');
         if (s6RerunBtns && s6RerunBtns.length > 0) {

@@ -626,6 +626,12 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   50% { opacity: 0.45; transform: scale(0.85); }
 }
 
+.so-progress-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 .so-progress-pct {
   font-size: var(--fs-meta);
   font-weight: var(--fw-strong);

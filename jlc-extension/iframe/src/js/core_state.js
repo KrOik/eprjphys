@@ -511,6 +511,7 @@
       ciTarget: 'pr-fast',
       ciBusy: false,
       ciJobId: null,
+      ciLastJobId: null,
       ciProgress: null,
       ciReport: null,
       ciGeneration: 0,

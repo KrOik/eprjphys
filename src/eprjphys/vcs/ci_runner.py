@@ -12,8 +12,9 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -130,7 +131,7 @@ from eprjphys.vcs.ci.signoff import (  # noqa: F401 - compatible re-exports
     _waiver_matches_finding,
     review_stages,
 )
-from eprjphys.vcs.manifest import ProjectManifest
+from eprjphys.vcs.manifest import ProjectManifest, normalize_stage_ref
 from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 
 _STAGE_RUNNERS: dict[str, Callable[[CiRunContext, StageRun], None]] = {
@@ -142,6 +143,211 @@ _STAGE_RUNNERS: dict[str, Callable[[CiRunContext, StageRun], None]] = {
     "constraints": _stages.constraints.run,
     "native_drc": _stages.native_drc.run,
 }
+
+# Top-level ctx.metrics keys owned by each stage (cleared before re-running that stage).
+_STAGE_OWNED_METRICS: dict[str, tuple[str, ...]] = {
+    "integrity": (
+        "copper_layers",
+        "nets",
+        "components",
+        "parse_warnings_count",
+        "format_audit_errors",
+    ),
+    "bom_netlist": (
+        "duplicate_refdes_count",
+        "single_pin_nets_count",
+        "floating_nets_count",
+    ),
+    "semantic_diff": (
+        "critical_ecn",
+        "high_ecn",
+        "total_ecn_changes",
+    ),
+    "physics": (
+        "worst_ir_drop_mv",
+        "worst_temp_rise_c",
+        "impedance_violations",
+        "diff_geometry_errors",
+        "diff_geometry_warnings",
+    ),
+    "constraints": (
+        "constraint_violations",
+        "padcheck_errors",
+        "padcheck_unresolved_pad_records",
+    ),
+    "netcheck": ("electrical_errors",),
+    "native_drc": ("drc_errors", "drc_warnings"),
+}
+
+
+def _is_cancelled(cancel_event: Any | None) -> bool:
+    return bool(
+        cancel_event is not None
+        and hasattr(cancel_event, "is_set")
+        and cancel_event.is_set()
+    )
+
+
+def _cancelled_report(
+    *,
+    board_path: Path,
+    target: str,
+    project_name: str,
+    source_sha256: str,
+    stage_records: list[dict[str, Any]],
+    metrics: dict[str, Any],
+    duration_ms: float,
+) -> dict[str, Any]:
+    return {
+        "schema_version": CI_REPORT_SCHEMA_VERSION,
+        "status": "cancelled",
+        "cancelled": True,
+        "exit_code": 0,
+        "target": target,
+        "target_label": format_target_label_zh(target),
+        "project": project_name,
+        "board": board_path.name,
+        "source_sha256": source_sha256,
+        "source_integrity_verified": True,
+        "stages": stage_records,
+        "findings": [],
+        "waived_findings": [],
+        "metrics": metrics,
+        "physics_diff": None,
+        "semantic_diff_summary": None,
+        "artifacts": {},
+        "duration_ms": duration_ms,
+    }
+
+
+def _resolve_partial_plan(
+    *,
+    requested_stages: Sequence[str] | None,
+    target_stages: Sequence[str],
+    base_report: Mapping[str, Any] | None,
+    source_sha256: str,
+    target: str,
+) -> tuple[list[str], Mapping[str, Any] | None, bool, bool]:
+    """Decide whether to execute a stage subset merged with `base_report` or a full run.
+
+    Returns ``(stages_to_run, verified_base_report, is_partial, downgraded_from_partial)``.
+    """
+    full_stages = list(target_stages)
+    if not requested_stages:
+        return full_stages, None, False, False
+    normalized: set[str] = set()
+    for ref in requested_stages:
+        name = normalize_stage_ref(ref)
+        if name is not None:
+            normalized.add(name)
+    subset = [name for name in full_stages if name in normalized]
+    if not subset:
+        return full_stages, None, False, True
+    if len(subset) >= len(full_stages):
+        return full_stages, None, False, False
+    base_ok = (
+        isinstance(base_report, Mapping)
+        and bool(base_report.get("source_integrity_verified", False))
+        and str(base_report.get("source_sha256") or "") == source_sha256
+        and str(base_report.get("target") or "") == target
+        and isinstance(base_report.get("stages"), list)
+    )
+    if not base_ok:
+        return full_stages, None, False, True
+    base_names = {
+        str(rec.get("name") or "")
+        for rec in base_report["stages"]
+        if isinstance(rec, Mapping)
+    }
+    # Any target stage missing from the base report must also execute.
+    run_set = set(subset) | {name for name in full_stages if name not in base_names}
+    run_stages = [name for name in full_stages if name in run_set]
+    if len(run_stages) >= len(full_stages):
+        return full_stages, None, False, False
+    return run_stages, base_report, True, False
+
+
+def _seed_context_from_base(
+    ctx: CiRunContext,
+    base_report: Mapping[str, Any],
+    run_stages: Sequence[str],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Seed unchanged stage records, findings, and metrics from a verified base report."""
+    run_set = set(run_stages)
+    base_stage_by_name: dict[str, dict[str, Any]] = {}
+    for rec in base_report.get("stages") or []:
+        if isinstance(rec, Mapping) and rec.get("name"):
+            base_stage_by_name[str(rec["name"])] = copy.deepcopy(dict(rec))
+
+    # Seed metrics from base report, dropping keys owned by stages being re-run.
+    seeded_metrics = copy.deepcopy(dict(base_report.get("metrics") or {}))
+    for stage_name in run_set:
+        for k in _STAGE_OWNED_METRICS.get(stage_name, ()):
+            seeded_metrics.pop(k, None)
+        old_rec = base_stage_by_name.get(stage_name)
+        if isinstance(old_rec, Mapping) and isinstance(old_rec.get("metrics"), Mapping):
+            for k in old_rec["metrics"]:
+                seeded_metrics.pop(k, None)
+    if ctx.layout_stage in run_set:
+        for k in (
+            "layout_checks_count",
+            "layout_skipped_count",
+            "layout_unwaived_count",
+            "layout_limit",
+            "layout_gate_failed",
+        ):
+            seeded_metrics.pop(k, None)
+    ctx.metrics.update(seeded_metrics)
+
+    # Avoid duplicating S1 BOM findings in S4 when S1 already ran in the base report.
+    s1_rec = base_stage_by_name.get("bom_netlist")
+    if (
+        "bom_netlist" not in run_set
+        and isinstance(s1_rec, Mapping)
+        and bool(s1_rec.get("executed", s1_rec.get("status") != "skipped"))
+    ):
+        ctx.bom_stage_ran = True
+
+    if "physics" not in run_set and base_report.get("physics_diff") is not None:
+        ctx.physics_diff = copy.deepcopy(base_report["physics_diff"])
+    if "semantic_diff" not in run_set and base_report.get("semantic_diff_summary") is not None:
+        ctx.semantic_diff_summary = copy.deepcopy(base_report["semantic_diff_summary"])
+    if (
+        "netcheck" not in run_set
+        and ctx.report_schematic_diag is None
+        and base_report.get("schematic_fetch_diag") is not None
+    ):
+        ctx.report_schematic_diag = copy.deepcopy(base_report["schematic_fetch_diag"])
+    if "native_drc" not in run_set:
+        base_cond = (base_report.get("signoff") or {}).get("conditional_reasons")
+        if isinstance(base_cond, list):
+            ctx.conditional_reasons.extend(str(r) for r in base_cond)
+
+    # Carry over findings from unchanged stages so waivers and blocking grades re-evaluate cleanly.
+    rerun_stage_ids = {STAGE_IDS.get(n, n) for n in run_set}
+    carried_findings: list[dict[str, Any]] = []
+    for bucket in ("findings", "waived_findings"):
+        for f in base_report.get(bucket) or []:
+            if not isinstance(f, Mapping):
+                continue
+            f_stage = str(f.get("stage") or "")
+            f_rule = str(f.get("rule_id") or "")
+            if f_stage in rerun_stage_ids or f_stage == "waivers":
+                continue
+            if f_rule in {"GATE_MAX_LAYOUT_FINDINGS", "INTEGRITY_SOURCE_MUTATED"}:
+                continue
+            cloned = copy.deepcopy(dict(f))
+            waived_by = cloned.get("waived_by")
+            if (
+                isinstance(waived_by, Mapping)
+                and waived_by.get("kind") != "flow_through_esd_open_link"
+            ):
+                cloned.pop("waived_by", None)
+            cloned.pop("blocks_signoff", None)
+            cloned.pop("blocking_reason", None)
+            carried_findings.append(cloned)
+
+    return base_stage_by_name, carried_findings
 
 
 def run_ci_pipeline(
@@ -167,6 +373,10 @@ def run_ci_pipeline(
     layout_limit_overrides: Mapping[str, Any] | None = None,
     review: dict | None = None,
     settings_blob: str | None = None,
+    stages: Sequence[str] | None = None,
+    base_report: Mapping[str, Any] | None = None,
+    base_job_id: str | None = None,
+    cancel_event: Any | None = None,
     _inspected_board: tuple[str, BoardGeometry] | None = None,
 ) -> dict[str, Any]:
     """Execute the multi-stage read-only hardware CI/CD signoff pipeline.
@@ -212,6 +422,10 @@ def run_ci_pipeline(
             layout_limit_overrides=layout_limit_overrides,
             review=review,
             settings_blob=settings_blob,
+            stages=stages,
+            base_report=base_report,
+            base_job_id=base_job_id,
+            cancel_event=cancel_event,
             _inspected_board=_inspected_board,
         )
 
@@ -239,6 +453,10 @@ def _run_ci_pipeline(
     layout_limit_overrides: Mapping[str, Any] | None = None,
     review: dict | None = None,
     settings_blob: str | None = None,
+    stages: Sequence[str] | None = None,
+    base_report: Mapping[str, Any] | None = None,
+    base_job_id: str | None = None,
+    cancel_event: Any | None = None,
     _inspected_board: tuple[str, BoardGeometry] | None = None,
 ) -> dict[str, Any]:
     started_at = time.perf_counter()
@@ -271,6 +489,36 @@ def _run_ci_pipeline(
 
     # Strictly read-only pre-run SHA-256
     source_sha256 = _compute_path_sha256(board_p)
+    run_stages, verified_base, is_partial, downgraded_from_partial = _resolve_partial_plan(
+        requested_stages=stages,
+        target_stages=settings.target_cfg.stages,
+        base_report=base_report,
+        source_sha256=source_sha256,
+        target=target,
+    )
+    if downgraded_from_partial and require_full_signoff:
+        return _config_error_report(
+            board_path=board_p,
+            target=target,
+            project_name=settings.manifest.project.name,
+            messages=[
+                "Partial stage rerun with require_full_signoff=True requires a verified "
+                "base report matching the current board SHA-256 and target."
+            ],
+            duration_ms=_q(elapsed_ms(), 2) or 0.0,
+        )
+
+    if _is_cancelled(cancel_event):
+        return _cancelled_report(
+            board_path=board_p,
+            target=target,
+            project_name=settings.manifest.project.name,
+            source_sha256=source_sha256,
+            stage_records=[],
+            metrics={},
+            duration_ms=_q(elapsed_ms(), 2) or 0.0,
+        )
+
     repo = _open_repository(repo_root)
     with contextlib.ExitStack() as stack:
         intent, intent_path = resolve_intent_override(intent_override, stack)
@@ -316,6 +564,13 @@ def _run_ci_pipeline(
             inspected_board=_inspected_board,
         )
 
+        base_stage_by_name: dict[str, dict[str, Any]] = {}
+        carried_findings: list[dict[str, Any]] = []
+        if is_partial and verified_base is not None:
+            base_stage_by_name, carried_findings = _seed_context_from_base(
+                ctx, verified_base, run_stages
+            )
+
         def review_results(records, summary, findings):
             active, waived = review_stages(ctx, records, summary, findings, today=settings.today)
             _annotate_blocking(active, waived=False)
@@ -328,14 +583,48 @@ def _run_ci_pipeline(
             required=_resolve_required_stages(ctx.gates),
             review=review_results,
             elapsed_ms=elapsed_ms,
+            stages=run_stages,
         )
-        for index, name in enumerate(ctx.target_cfg.stages):
+        for index, name in enumerate(run_stages):
+            if _is_cancelled(cancel_event):
+                return _cancelled_report(
+                    board_path=board_p,
+                    target=target,
+                    project_name=ctx.manifest.project.name,
+                    source_sha256=source_sha256,
+                    stage_records=progress.records,
+                    metrics=ctx.metrics,
+                    duration_ms=_q(elapsed_ms(), 2) or 0.0,
+                )
             stage_started = time.perf_counter()
             stage = progress.begin(index, name)
             if runner := _STAGE_RUNNERS.get(name):
                 runner(ctx, stage)
             progress.finish(stage, _q((time.perf_counter() - stage_started) * 1000.0, 2) or 0.0)
-        active, waived = review_results(progress.records, ctx.metrics, progress.findings)
+
+        if _is_cancelled(cancel_event):
+            return _cancelled_report(
+                board_path=board_p,
+                target=target,
+                project_name=ctx.manifest.project.name,
+                source_sha256=source_sha256,
+                stage_records=progress.records,
+                metrics=ctx.metrics,
+                duration_ms=_q(elapsed_ms(), 2) or 0.0,
+            )
+
+        if is_partial:
+            fresh_by_name = {rec["name"]: rec for rec in progress.records}
+            merged_records = [
+                fresh_by_name[name] if name in fresh_by_name else base_stage_by_name[name]
+                for name in ctx.target_cfg.stages
+            ]
+            combined_findings = carried_findings + progress.findings
+        else:
+            merged_records = progress.records
+            combined_findings = progress.findings
+
+        active, waived = review_results(merged_records, ctx.metrics, combined_findings)
 
         design_review: dict[str, Any] = {}
         if review is not None:
@@ -359,7 +648,7 @@ def _run_ci_pipeline(
         status, exit_code = overall_verdict(active, source_verified=source_verified)
         signoff = _build_signoff(
             overall_status=status,
-            stage_records=progress.records,
+            stage_records=merged_records,
             active_findings=active,
             waived_findings=waived,
             require_full_signoff=require_full_signoff,
@@ -384,7 +673,7 @@ def _run_ci_pipeline(
             "board": board_p.name,
             "source_sha256": source_sha256,
             "source_integrity_verified": source_verified,
-            "stages": progress.records,
+            "stages": merged_records,
             "findings": active,
             "waived_findings": waived,
             "metrics": ctx.metrics,
@@ -393,6 +682,16 @@ def _run_ci_pipeline(
             "signoff": signoff,
             "conditions": conditions,
             "conditions_hash": _conditions_hash(conditions),
+            **(
+                {
+                    "partial_rerun": {
+                        "stages": list(run_stages),
+                        "base_job_id": base_job_id,
+                    }
+                }
+                if is_partial
+                else {}
+            ),
             **(
                 {"design_review": design_review, "settings_blob": settings_blob}
                 if review is not None

@@ -69,7 +69,7 @@
     Object.assign(state.vcs, {
       branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
-      diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
+      diffData: null, ciReport: null, ciProgress: null, ciJobId: null, ciLastJobId: null, ciEmitters: null,
       workspaceManaged: false, conflictAlert: null,
     });
     if (typeof _clearQueuedForcedSchematicHarvest === 'function') {

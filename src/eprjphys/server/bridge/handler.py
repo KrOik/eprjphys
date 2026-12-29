@@ -1138,6 +1138,11 @@ class _BridgeRequestHandler(
                         if ev is not None and hasattr(ev, "set"):
                             ev.set()
                         ci_entry["status"] = "cancelled"
+                        if isinstance(ci_entry.get("progress"), dict):
+                            ci_entry["progress"] = {
+                                **ci_entry["progress"],
+                                "state": "cancelled",
+                            }
                         cancelled = True
                 self.server.scheduler.enforce_deadlines()
                 self._send_json(200, {"ok": cancelled, "id": jid})
