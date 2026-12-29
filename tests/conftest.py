@@ -91,6 +91,9 @@ def engine_wheel(tmp_path: Path) -> Path:
         archive.writestr(
             f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
         )
+        repo_root = Path(__file__).resolve().parents[1]
+        for rel in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/GPL-3.0-only.txt"):
+            archive.writestr(f"{info}/licenses/{rel}", (repo_root / rel).read_bytes())
     return wheel
 
 

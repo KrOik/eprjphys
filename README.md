@@ -141,7 +141,7 @@
 
 如有问题反馈、功能建议或合作想法，欢迎提交 [GitHub Issues](https://github.com/KrOik/eprjphys/issues)，也欢迎直接在 **嘉立创 EDA 扩展广场评论区留言**。参与文档、算法或代码协作，请参阅[贡献指南](CONTRIBUTING.md)。
 
-项目代码采用 [Apache-2.0](LICENSE) 许可，第三方代码的来源与许可见[第三方声明](THIRD_PARTY_NOTICES.md)。
+项目源码采用 [Apache-2.0](LICENSE) 许可，[`docs/guide/`](docs/guide/) 下的原创用户指南内容采用 [CC BY-NC-SA 4.0](docs/guide/LICENSE) 许可（详见[网站与教程授权说明](docs/guide/disclaimer.md)）；第三方组件与示例板的来源及许可见[第三方声明](THIRD_PARTY_NOTICES.md)及 [GPL-3.0 许可全文](LICENSES/GPL-3.0-only.txt)。
 
 ## 隐私与产物溯源
 
