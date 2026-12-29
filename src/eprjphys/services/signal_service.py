@@ -12,7 +12,7 @@ from eprjphys.core.intent import load_power_intent
 from eprjphys.core.payload import dumps_canonical, normalize_path_str
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.server.board_studies import file_study
+from eprjphys.orchestration.board_studies import file_study
 from eprjphys.services.power_service import run_field_preview
 from eprjphys.solvers.gnd_return import (
     auto_identify_gnd_noise_setup,

@@ -71,7 +71,7 @@ def _resolve_directory_payload(
     runtime: McpRuntimeContext | None,
     entry: Any,
 ) -> dict[str, Any]:
-    from eprjphys.server.http_bridge import _matches_managed_upload
+    from eprjphys.orchestration.bridge_workspace import matches_managed_upload
 
     if not entry.managed_workspace_root or not entry.managed_board_path:
         raise McpToolError(
@@ -79,7 +79,7 @@ def _resolve_directory_payload(
             error_code="WORKSPACE_UNAVAILABLE",
         )
     path = Path(entry.managed_board_path)
-    if not _matches_managed_upload(entry, read_board_bytes(path)):
+    if not matches_managed_upload(entry, read_board_bytes(path)):
         raise McpToolError(
             "The workspace has a newer PCB. Synchronize again.",
             error_code="STALE_BOARD",
@@ -366,7 +366,7 @@ def run_workbench_mirror(
     """Synchronize a live PCB or local `.epro2` gateway export into its private workspace."""
     bridge = _require_bridge(runtime, action="mirror")
     if gateway_export is not None and gateway_export.strip():
-        from eprjphys.server.http_bridge import _inspect_board_bytes
+        from eprjphys.orchestration.bridge_inspect import inspect_board_bytes
 
         if not getattr(bridge, "is_loopback_bound", True) or not project_uuid or not document_uuid:
             raise McpToolError(
@@ -391,7 +391,7 @@ def run_workbench_mirror(
                 "Export exceeds the bridge maximum upload size limit.",
                 error_code="PAYLOAD_TOO_LARGE",
             )
-        inspected = _inspect_board_bytes(
+        inspected = inspect_board_bytes(
             bridge.board_cache,
             path.read_bytes(),
             path.name,
@@ -434,14 +434,14 @@ def run_workbench_mirror(
         with workspace_lock:
             result = {"ok": True, **_resolve_directory_payload(runtime, entry)}
             if reply.get("document_source"):
-                from eprjphys.server.http_bridge import _canonical_upload_digest
+                from eprjphys.orchestration.bridge_workspace import canonical_upload_digest
 
                 board_p = Path(result["board_path"])
                 capture_source(
                     HardwareRepo(result["repo_root"]),
                     board_p,
                     reply["document_source"],
-                    canonical_digest=_canonical_upload_digest(read_board_bytes(board_p)),
+                    canonical_digest=canonical_upload_digest(read_board_bytes(board_p)),
                 )
         return result
 

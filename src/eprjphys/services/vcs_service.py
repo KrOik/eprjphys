@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import eprjphys.server.build_info as _build_info_mod
+import eprjphys.core.build_info as _build_info_mod
 from eprjphys.core.payload import dumps_canonical, normalize_path_str, sanitize_error_text
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.vault_crypto import MAGIC_EPV1

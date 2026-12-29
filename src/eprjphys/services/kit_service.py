@@ -37,7 +37,7 @@ from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.orchestration.handle_store import HandleStore
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
 from eprjphys.report.browser_runtime import inspect_browser_runtime
-from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
+from eprjphys.core.build_info import get_abi_fingerprint, get_build_info
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
