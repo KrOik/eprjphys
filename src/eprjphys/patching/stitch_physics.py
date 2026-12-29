@@ -5,7 +5,8 @@ from dataclasses import dataclass
 
 from eprjphys.core.intent import PowerIntent
 from eprjphys.patching.models import AdditivePatch
-from eprjphys.solvers.gnd_return import _auto_detect_decaps, evaluate_crossings
+from eprjphys.solvers.gnd_decap_helpers import auto_detect_decaps
+from eprjphys.solvers.gnd_return import evaluate_crossings
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_geometry import (
     BoardReturnPathCrossing,
@@ -67,7 +68,7 @@ def compare_mounting(before, after, patches, grounds):
         return {
             c.refdes: c.mounting_esl_h * 1e9
             for n in sorted(grounds)
-            for c in _auto_detect_decaps(board, n, layers)
+            for c in auto_detect_decaps(board, n, layers)
             if c.refdes in refs and c.power_contact and c.ground_contact
         }
 

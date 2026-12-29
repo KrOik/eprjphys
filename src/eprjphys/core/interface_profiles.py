@@ -2,11 +2,12 @@
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 from .component_catalog import ComponentSpecMatch, match_component_spec
 from .ir import NetClassSpec
 from .net_classification import split_compound_net_segments
-from .ota_registry import get_ota_compiled, get_ota_domain
+from .ota_registry import get_active_ota_snapshot, get_ota_compiled, get_ota_domain
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +183,10 @@ PROFILES = {
     )
     for n, std, r, tr, z, _ in _DATA
 }
+_NORMALIZE_RE = re.compile(r"[^A-Z0-9+-]")
+_COMPILED_DATA: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
+    (name, name.upper(), re.compile(pattern)) for name, *_, pattern in _DATA
+)
 GENERIC = InterfaceProfile("generic", "Generic NRZ estimate", 1, 150)
 
 
@@ -298,17 +303,42 @@ def _resolve_profile_by_name(
     return base
 
 
-def match_interface_profile(net="", net_class="", device=""):
+def _active_ota_key() -> tuple[str, str]:
+    snap = get_active_ota_snapshot()
+    return (snap.manifest.revision, snap.sha256)
+
+
+@lru_cache(maxsize=16)
+def _ota_profile_tables(
+    _ota_key: tuple[str, str],
+) -> tuple[
+    tuple[tuple[str, str, re.Pattern[str]], ...],
+    dict[str, InterfaceProfile],
+    dict[str, tuple[float, int]],
+]:
     ota = get_ota_domain("interfaces_and_nets")
     ota_profiles = ota.get("interface_profiles") or ()
-    ota_compiled = get_ota_compiled("interfaces_and_nets").get("interface_profiles") or ()
-    ota_rx = ota.get("rx_search") or {}
-    merged_rx = {**_RX_SEARCH, **{k: tuple(v) for k, v in ota_rx.items()}} if ota_rx else _RX_SEARCH
+    raw_compiled = get_ota_compiled("interfaces_and_nets").get("interface_profiles") or ()
+    ota_compiled = tuple((name, name.upper(), pat) for name, pat in raw_compiled)
+    ota_rx_raw = ota.get("rx_search") or {}
+    ota_rx = {k: (v[0], int(v[1])) for k, v in ota_rx_raw.items()} if ota_rx_raw else {}
+    merged_rx = {**_RX_SEARCH, **ota_rx} if ota_rx else _RX_SEARCH
     ota_by_name = (
         {p["name"]: _build_profile_from_ota(p, merged_rx) for p in ota_profiles}
         if ota_profiles
         else {}
     )
+    return ota_compiled, ota_by_name, ota_rx
+
+
+@lru_cache(maxsize=8192)
+def _match_interface_profile_cached(
+    net: str,
+    net_class: str,
+    device: str,
+    ota_key: tuple[str, str],
+) -> InterfaceProfile | None:
+    ota_compiled, ota_by_name, ota_rx = _ota_profile_tables(ota_key)
 
     for text in (net_class, net, device):
         if not text:
@@ -316,14 +346,14 @@ def match_interface_profile(net="", net_class="", device=""):
         segs = split_compound_net_segments(text)
         candidates = (*segs, text) if len(segs) > 1 else (text,)
         for cand in candidates:
-            normalized = re.sub("[^A-Z0-9+-]", "", cand.upper())
+            normalized = _NORMALIZE_RE.sub("", cand.upper())
             if not normalized:
                 continue
-            for name, pat in ota_compiled:
-                if normalized == name.upper() or pat.search(normalized):
+            for name, upper_name, pat in ota_compiled:
+                if normalized == upper_name or pat.search(normalized):
                     return ota_by_name[name]
-            for name, *_, pattern in _DATA:
-                if normalized == name.upper() or re.search(pattern, normalized):
+            for name, upper_name, pat in _COMPILED_DATA:
+                if normalized == upper_name or pat.search(normalized):
                     return _resolve_profile_by_name(name, ota_by_name, ota_rx)
 
     if device:
@@ -332,6 +362,15 @@ def match_interface_profile(net="", net_class="", device=""):
         if prof_name:
             return _resolve_profile_by_name(prof_name, ota_by_name, ota_rx)
     return None
+
+
+def match_interface_profile(net="", net_class="", device=""):
+    return _match_interface_profile_cached(
+        net or "",
+        net_class or "",
+        device or "",
+        _active_ota_key(),
+    )
 
 
 def match_interface_profile_for_component(
@@ -354,15 +393,7 @@ def match_interface_profile_for_component(
     prof_name = _profile_name_for_catalog_match(spec)
     if not prof_name:
         return None
-    ota = get_ota_domain("interfaces_and_nets")
-    ota_profiles = ota.get("interface_profiles") or ()
-    ota_rx = ota.get("rx_search") or {}
-    merged_rx = {**_RX_SEARCH, **{k: tuple(v) for k, v in ota_rx.items()}} if ota_rx else _RX_SEARCH
-    ota_by_name = (
-        {p["name"]: _build_profile_from_ota(p, merged_rx) for p in ota_profiles}
-        if ota_profiles
-        else {}
-    )
+    _, ota_by_name, ota_rx = _ota_profile_tables(_active_ota_key())
     return _resolve_profile_by_name(prof_name, ota_by_name, ota_rx)
 
 

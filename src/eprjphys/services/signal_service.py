@@ -1,43 +1,17 @@
 """Transport-agnostic signal integrity, impedance, return-path, crosstalk, and GND noise."""
 
-import inspect
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.adapters import load_board
-from eprjphys.core.intent import load_power_intent
 from eprjphys.core.payload import dumps_canonical, normalize_path_str
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.server.board_studies import file_study
+from eprjphys.orchestration.board_studies import file_study
+from eprjphys.services.pipeline_dispatch import call_supported
 from eprjphys.services.power_service import run_field_preview
-from eprjphys.solvers.gnd_return import (
-    auto_identify_gnd_noise_setup,
-    parse_gnd_scan_config,
-    solve_gnd_return_noise_scan,
-)
-from eprjphys.solvers.impedance import (
-    calculate_jlc_impedance,
-    scan_board_impedance,
-    solve_jlc_trace_width,
-)
-
-
-def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` forwarding only keyword arguments accepted by its signature."""
-    sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    if accepts_varkw:
-        filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
-        return fn(*args, **filtered)
-    allowed = set(sig.parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
-    return fn(*args, **filtered)
 
 
 def run_signal_coverage(
@@ -240,51 +214,20 @@ def run_jlc_impedance_calc(
     pretty: bool = False,
 ) -> dict[str, Any]:
     """Run standalone JLCPCB Impedance Calculator (forward Z0/Zdiff or inverse width synthesis)."""
-    if hasattr(pipeline, "run_jlc_impedance_calc"):
-        return _call_supported(
-            pipeline.run_jlc_impedance_calc,
-            width_mm=width_mm,
-            target_ohm=target_ohm,
-            differential=differential,
-            spacing_mm=spacing_mm,
-            coplanar_gap_mm=coplanar_gap_mm,
-            preset_id=preset_id,
-            signal_layer=signal_layer,
-            topology=topology,
-            include_soldermask=include_soldermask,
-            out_json=out_json,
-            pretty=pretty,
-        )
-    if width_mm is not None:
-        calc_res = calculate_jlc_impedance(
-            width_mm=float(width_mm),
-            spacing_mm=spacing_mm,
-            coplanar_gap_mm=coplanar_gap_mm,
-            preset_id=preset_id,
-            signal_layer=signal_layer,
-            topology=topology,
-            include_soldermask=include_soldermask,
-        )
-        return {"calculator_mode": "calculate", **calc_res.to_dict()}
-    if target_ohm is not None:
-        solved = solve_jlc_trace_width(
-            target_ohm=float(target_ohm),
-            differential=differential,
-            spacing_mm=spacing_mm,
-            coplanar_gap_mm=coplanar_gap_mm,
-            preset_id=preset_id,
-            signal_layer=signal_layer,
-            topology=topology,
-            include_soldermask=include_soldermask,
-        )
-        if solved is None:
-            raise ValueError(f"Could not synthesize trace width for target {target_ohm} ohm.")
-        return {
-            "calculator_mode": "synthesize",
-            "target_ohm": float(target_ohm),
-            **solved.to_dict(),
-        }
-    raise ValueError("Provide either width_mm or target_ohm for JLC impedance calculator.")
+    return call_supported(
+        pipeline.run_jlc_impedance_calc,
+        width_mm=width_mm,
+        target_ohm=target_ohm,
+        differential=differential,
+        spacing_mm=spacing_mm,
+        coplanar_gap_mm=coplanar_gap_mm,
+        preset_id=preset_id,
+        signal_layer=signal_layer,
+        topology=topology,
+        include_soldermask=include_soldermask,
+        out_json=out_json,
+        pretty=pretty,
+    )
 
 
 def run_impedance(
@@ -322,30 +265,9 @@ def run_impedance(
         raise ValueError(f"top_n must be >= 1, got {top_n!r}.")
 
     net_list = list(nets) if nets is not None else None
-    if hasattr(pipeline, "run_impedance_scan"):
-        res = _call_supported(
-            pipeline.run_impedance_scan,
-            board_path,
-            nets=net_list,
-            default_er=default_er,
-            se_target_ohm=se_target_ohm,
-            tolerance_pct=tolerance_pct,
-            max_skew_ps=max_skew_ps,
-            top_n=top_n,
-            stackup_preset=stackup_preset,
-            auto_detect_stackup=auto_detect_stackup,
-            include_soldermask=include_soldermask,
-            detect_cpwg=detect_cpwg,
-            solver=solver,
-            include_fab_band=include_fab_band,
-            out_json=out_json,
-            pretty=pretty,
-        )
-        return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
-
-    board = load_board(board_path)
-    report = scan_board_impedance(
-        board,
+    res = call_supported(
+        pipeline.run_impedance_scan,
+        board_path,
         nets=net_list,
         default_er=default_er,
         se_target_ohm=se_target_ohm,
@@ -358,19 +280,10 @@ def run_impedance(
         detect_cpwg=detect_cpwg,
         solver=solver,
         include_fab_band=include_fab_band,
+        out_json=out_json,
+        pretty=pretty,
     )
-    summary = report.to_compact_dict(top_n=top_n)
-    if board.parse_warnings:
-        summary["parse_warnings"] = list(board.parse_warnings)
-    if out_json is not None:
-        out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(
-            dumps_canonical(summary, pretty=pretty) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        summary["out_json"] = normalize_path_str(out_json)
-    return summary
+    return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
 
 
 def run_signal_impedance(
@@ -467,27 +380,12 @@ def run_gnd_noise(
     cfg_map = dict(config) if config is not None else {}
 
     if identify_only:
-        if hasattr(pipeline, "identify_board_gnd_noise"):
-            out = pipeline.identify_board_gnd_noise(
-                board_path,
-                gnd_net=cfg_map.get("gnd_net"),
-                intent_path=intent_path,
-                surface=surface,
-            )
-        else:
-            board = load_board(board_path)
-            folder = board_path if board_path.is_dir() else board_path.parent
-            sibling = folder / "power-intent.yaml"
-            source = intent_path or (sibling if sibling.is_file() else None)
-            eff_intent = load_power_intent(source) if source is not None else None
-            out = seal_structured_dict(
-                auto_identify_gnd_noise_setup(
-                    board,
-                    gnd_net=cfg_map.get("gnd_net"),
-                    intent=eff_intent,
-                ).to_dict(),
-                build_watermark_payload(surface=surface),
-            )
+        out = pipeline.identify_board_gnd_noise(
+            board_path,
+            gnd_net=cfg_map.get("gnd_net"),
+            intent_path=intent_path,
+            surface=surface,
+        )
         if out_json is not None:
             out_json.parent.mkdir(parents=True, exist_ok=True)
             out_json.write_text(
@@ -498,35 +396,14 @@ def run_gnd_noise(
             out["out_json"] = normalize_path_str(out_json)
         return out
 
-    if hasattr(pipeline, "run_gnd_noise_scan"):
-        return pipeline.run_gnd_noise_scan(
-            board_path,
-            surface=surface,
-            config=cfg_map,
-            intent_path=intent_path,
-            out_json=out_json,
-            pretty=pretty,
-        )
-
-    board = load_board(board_path)
-    sibling = (board_path if board_path.is_dir() else board_path.parent) / "power-intent.yaml"
-    source = intent_path or (sibling if sibling.is_file() else None)
-    eff_intent = load_power_intent(source) if source is not None else None
-    scan_res = solve_gnd_return_noise_scan(
-        board,
-        parse_gnd_scan_config(cfg_map),
-        intent=eff_intent,
+    return pipeline.run_gnd_noise_scan(
+        board_path,
+        surface=surface,
+        config=cfg_map,
+        intent_path=intent_path,
+        out_json=out_json,
+        pretty=pretty,
     )
-    out = seal_structured_dict(scan_res.to_dict(), build_watermark_payload(surface=surface))
-    if out_json is not None:
-        out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(
-            dumps_canonical(out, pretty=pretty) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        out["out_json"] = normalize_path_str(out_json)
-    return out
 
 
 run_signal_gndnoise = run_gnd_noise

@@ -606,3 +606,98 @@ def test_jlc_bom_crlf_snapped_arc_outline_and_protel2_footprint_key(tmp_path: Pa
     nl_file = tmp_path / "bom_netlist.json"
     nl_file.write_bytes(b"\xef\xbb\xbf" + nl_json.encode("utf-8"))
     assert len(extract_project_pinout(nl_file).components) == 1
+
+
+def test_schematic_snap_enforces_euclidean_distance() -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    # Two pins 4.214 units apart (e.g. (0.01, 0.01) vs (2.99, 2.99), diagonal ~4.214)
+    # previously fell into adjacent 3x3 buckets and were silently shorted.
+    # Also test fine-grid adjacent pins at 1.6 and 2.5 units (> 1.5), and valid snaps <= 1.5.
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "pin1"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        # Case A: 4.214 units apart -> must remain isolated (VCC_12V vs GND)
+        _record("COMPONENT", "c_vcc", {"symbol": "pin1", "designator": "J1", "x": 0.01, "y": 0.01}),
+        _record("COMPONENT", "c_gnd", {"symbol": "pin1", "designator": "J2", "x": 2.99, "y": 2.99}),
+        _record("NET_LABEL", "l_vcc", {"x": 0.01, "y": 0.01, "name": "VCC_12V"}),
+        _record("NET_LABEL", "l_gnd", {"x": 2.99, "y": 2.99, "name": "GND"}),
+        # Case B: Fine-grid adjacent pins 1.6 units apart (> _SNAP_TOLERANCE=1.5) -> isolated
+        _record("COMPONENT", "c_fg1", {"symbol": "pin1", "designator": "R1", "x": 50.0, "y": 0.0}),
+        _record("COMPONENT", "c_fg2", {"symbol": "pin1", "designator": "R2", "x": 51.6, "y": 0.0}),
+        _record("NET_LABEL", "l_fg1", {"x": 50.0, "y": 0.0, "name": "SIG_A"}),
+        _record("NET_LABEL", "l_fg2", {"x": 51.6, "y": 0.0, "name": "SIG_B"}),
+        # Case C: Within _SNAP_TOLERANCE (1.5 units exact & 1.49 diagonal) -> must snap
+        _record(
+            "COMPONENT", "c_ok1", {"symbol": "pin1", "designator": "R3", "x": 100.75, "y": 0.0}
+        ),
+        _record("NET_LABEL", "l_ok1", {"x": 102.25, "y": 0.0, "name": "SNAP_EXACT"}),
+        _record("COMPONENT", "c_ok2", {"symbol": "pin1", "designator": "R4", "x": 120.0, "y": 0.0}),
+        _record("NET_LABEL", "l_ok2", {"x": 121.0, "y": 1.0, "name": "SNAP_DIAG"}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode(), filename="snap_dist.esch2", include_pcb_parity=False
+    )
+    by_ref = {p.designator: p.net for p in netlist.iter_pins()}
+    assert by_ref == {
+        "J1": "VCC_12V",
+        "J2": "GND",
+        "R1": "SIG_A",
+        "R2": "SIG_B",
+        "R3": "SNAP_EXACT",
+        "R4": "SNAP_DIAG",
+    }
+
+
+def test_schematic_mid_segment_t_junctions_and_crossing_isolation() -> None:
+    from eprjphys.adapters.jlc_schematic import extract_project_pinout
+
+    rows = [
+        _record("DOCHEAD", "", {"docType": "SYMBOL", "uuid": "pin1"}),
+        _record("PIN", "p1", {"number": "1", "x": 0, "y": 0}),
+        _record("DOCHEAD", "", {"docType": "SCH_PAGE", "uuid": "sheet"}),
+        # 1. Horizontal wire (0, 0) -> (100, 0) with:
+        #    - mid-segment floating NET_LABEL at (25, 0)
+        #    - mid-segment component pin R2.1 at (50, 0)
+        #    - mid-segment branch wire (75, 0) -> (75, 40) feeding R3.1
+        _record("WIRE", "w_h", {"dots": [0, 0, 100, 0]}),
+        _record("NET_LABEL", "l_h", {"x": 25, "y": 0, "name": "BUS_H"}),
+        _record("COMPONENT", "c_r2", {"symbol": "pin1", "designator": "R2", "x": 50, "y": 0}),
+        _record("WIRE", "w_h_branch", {"dots": [75, 0, 75, 40]}),
+        _record("COMPONENT", "c_r3", {"symbol": "pin1", "designator": "R3", "x": 75, "y": 40}),
+        # 2. Vertical wire (200, 0) -> (200, 100) with mid-segment pin R4.1 at (200, 50)
+        #    and mid-segment label at (200, 20)
+        _record("WIRE", "w_v", {"dots": [200, 0, 200, 100]}),
+        _record("NET_LABEL", "l_v", {"x": 200, "y": 20, "name": "BUS_V"}),
+        _record("COMPONENT", "c_r4", {"symbol": "pin1", "designator": "R4", "x": 200, "y": 50}),
+        # 3. Diagonal wire (300, 0) -> (400, 100) with mid-segment pin R5.1 at (350, 50)
+        #    and branch wire (370, 70) -> (420, 70) feeding R6.1
+        _record("WIRE", "w_d", {"dots": [300, 0, 400, 100], "net": "BUS_D"}),
+        _record("COMPONENT", "c_r5", {"symbol": "pin1", "designator": "R5", "x": 350, "y": 50}),
+        _record("WIRE", "w_d_branch", {"dots": [370, 70, 420, 70]}),
+        _record("COMPONENT", "c_r6", {"symbol": "pin1", "designator": "R6", "x": 420, "y": 70}),
+        # 4. Zero-length degenerate wire segment must not cause division by zero
+        _record("WIRE", "w_deg", {"dots": [500, 0, 500, 0], "net": "DEG_NET"}),
+        _record("COMPONENT", "c_r7", {"symbol": "pin1", "designator": "R7", "x": 500, "y": 0}),
+        # 5. Crossing wires without junction at (650, 0) must stay isolated
+        _record("WIRE", "w_cross_h", {"dots": [600, 0, 700, 0], "net": "CROSS_H"}),
+        _record("WIRE", "w_cross_v", {"dots": [650, -50, 650, 50], "net": "CROSS_V"}),
+        _record("COMPONENT", "c_xh", {"symbol": "pin1", "designator": "U1", "x": 600, "y": 0}),
+        _record("COMPONENT", "c_xv", {"symbol": "pin1", "designator": "U2", "x": 650, "y": 50}),
+    ]
+    netlist = extract_project_pinout(
+        "".join(rows).encode(), filename="tjunction.esch2", include_pcb_parity=False
+    )
+    by_ref = {p.designator: p.net for p in netlist.iter_pins()}
+    assert by_ref == {
+        "R2": "BUS_H",
+        "R3": "BUS_H",
+        "R4": "BUS_V",
+        "R5": "BUS_D",
+        "R6": "BUS_D",
+        "R7": "DEG_NET",
+        "U1": "CROSS_H",
+        "U2": "CROSS_V",
+    }
+

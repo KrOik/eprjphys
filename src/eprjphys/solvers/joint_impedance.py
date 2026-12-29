@@ -13,7 +13,11 @@ from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.core.passive_fields import matches_capacitor_site
-from eprjphys.solvers.gnd_return import DecapElement, _auto_detect_decaps, parse_capacitance_farads
+from eprjphys.solvers.gnd_decap_helpers import auto_detect_decaps
+from eprjphys.solvers.gnd_return import (
+    DecapElement,
+    parse_capacitance_farads,
+)
 
 # Engineering fits to TDK's characterization plots, not guaranteed vendor parameters.
 # See docs/design/joint-synthesis.md for provenance and the series-RLC fit convention.
@@ -133,7 +137,7 @@ def bound_capacitors(board, ground, power, voltage, temp, intent):
     layers = [layer.name for layer in board.copper_layers()]
     parts = {c.refdes: c for c in board.components}
     fitted = replace(board, components=[replace(c, dnp=False) for c in board.components])
-    caps = _auto_detect_decaps(fitted, ground, layers, intent=intent)
+    caps = auto_detect_decaps(fitted, ground, layers, intent=intent)
     models = (intent.models or {}).get("capacitors", {}) if intent else {}
     values = intent.c_at_bias if intent else {}
     result = {}

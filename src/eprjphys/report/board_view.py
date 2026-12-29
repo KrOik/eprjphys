@@ -26,10 +26,6 @@ _MAX_POUR_REFINE_VERTS = 25000
 _RING_VECTORIZE_THRESHOLD = 48
 
 
-def _r3(val: float) -> float:
-    return round(float(val), 3) if math.isfinite(val) else 0.0
-
-
 def _rdp_simplify(
     pts: list[tuple[float, float]],
     eps: float,

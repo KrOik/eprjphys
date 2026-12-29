@@ -41,6 +41,7 @@ import numpy as np
 from eprjphys.core.gate_findings import GateFinding, GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.schematic_ir import BBox, Component3DAnchor, Mesh3DSnapshot
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 WELD_TOLERANCE_MM: float = 1e-5
 PAD_EXPAND_MM: float = 0.8
@@ -466,12 +467,6 @@ def _anchor_expanded_rect(anchor: Component3DAnchor, expand_mm: float) -> BBox:
     if y1 - y0 < MIN_PAD_SPAN_MM:
         y0, y1 = y0 - half_min, y1 + half_min
     return (x0 - expand_mm, y0 - expand_mm, x1 + expand_mm, y1 + expand_mm)
-
-
-def _point_to_rect_distance(px: float, py: float, rect: BBox) -> float:
-    dx = max(rect[0] - px, 0.0, px - rect[2])
-    dy = max(rect[1] - py, 0.0, py - rect[3])
-    return math.hypot(dx, dy)
 
 
 def attribute_solids(
@@ -1343,9 +1338,12 @@ def audit_collision_3d(
     else:
         resolved_anchors = []
 
+    check_solver_cancelled()
     solids = segment_solids(mesh, weld_tolerance_mm=weld_tolerance_mm)
+    check_solver_cancelled()
     board_surface, comp_solids = identify_board_solid(solids)
 
+    check_solver_cancelled()
     mapped_solids, unmapped_entries = attribute_solids(
         comp_solids,
         resolved_anchors,
@@ -1477,12 +1475,14 @@ def audit_collision_3d(
     comp_aabbs: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {}
     comp_bvhs: dict[str, list[TriangleBVH]] = {}
     for ref in mapped_refs:
+        check_solver_cancelled()
         c_solids = mapped_solids[ref]
         comp_aabbs[ref] = _union_aabb(c_solids)
         comp_bvhs[ref] = [TriangleBVH(s.vertices, s.faces) for s in c_solids]
 
     # 3. Pairwise 3D INTERSECTION & TOUCH checks
     for i in range(len(mapped_refs)):
+        check_solver_cancelled()
         ref_a = mapped_refs[i]
         a_min, a_max = comp_aabbs[ref_a]
         bvhs_a = comp_bvhs[ref_a]

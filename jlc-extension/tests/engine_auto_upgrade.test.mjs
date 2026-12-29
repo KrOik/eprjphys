@@ -884,3 +884,13 @@ test('background host vacates draining daemon or active switch lock and re-regis
   await host.deactivate();
 });
 
+test('panel:engine computeSha256Hex fallback works without SubtleCrypto or vault_security.js', async () => {
+  const { computeSha256Hex } = await import('panel:engine');
+  vi.stubGlobal('crypto', { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+  const payload = new TextEncoder().encode('eprjphys-shared-sha256-fallback');
+  const expected = createHash('sha256').update(payload).digest('hex');
+  expect(await computeSha256Hex(payload)).toBe(expected);
+  expect(await computeSha256Hex(new Uint8Array(0))).toBe(createHash('sha256').update('').digest('hex'));
+});
+
+
