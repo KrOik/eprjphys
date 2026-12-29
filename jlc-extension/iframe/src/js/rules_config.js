@@ -13,6 +13,7 @@
     sideForwardClick: 'view_forward',
     fitKey: 'k',
     clearKey: 'Escape',
+    probeKey: 'm',
   };
 
   function normalizeCanvasControls(raw) {

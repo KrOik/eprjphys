@@ -551,3 +551,210 @@ test('physics comparison uses ext for chamfer pours', async () => {
   assert.deepEqual(pair[1].scene.pours[0].ext, ring);
   assert.equal('exterior' in pair[1].scene.pours[0], false);
 });
+
+test('widen trace supports inner layers, millimeter inputs, and multi-segment undoLog rollback', async () => {
+  const MM_TO_MIL = 1 / 0.0254;
+  const lines = [
+    makeLine('L_in1_a', 'VCC_3V3', 15, 0, 0, 2 * MM_TO_MIL, 0, 8),
+    makeLine('L_in1_b', 'VCC_3V3', 15, 2 * MM_TO_MIL, 0, 5 * MM_TO_MIL, 0, 10),
+    makeLine('L_in2', 'VCC_3V3', 16, 0, 100, 200, 100, 12),
+  ];
+
+  // 1) Multi-segment mm widening on InnerLayer1 + single-segment on InnerLayer2.
+  {
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: [] }, { errors: [] }] });
+    const mod = await loadModule(eda);
+    assert.equal(mod.resolveLayerId({ layer: 'InnerLayer1' }), 15);
+    assert.equal(mod.resolveLayerId({ layer: 'InnerLayer2' }), 16);
+    const r = await apply(mod, [
+      {
+        patch_id: 'p_in1',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer1',
+        segments_mm: [[[0, 0], [2, 0]], [[2, 0], [5, 0]]],
+        target_width_mm: 0.5,
+      },
+      {
+        patch_id: 'p_in2',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer2',
+        start_mil: [0, 100],
+        end_mil: [200, 100],
+        target_width_mil: 24,
+      },
+    ]);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.committed, true);
+    assert.deepEqual(r.results[0].primitiveIds, ['L_in1_a', 'L_in1_b']);
+    assert.equal(r.results[0].segmentCount, 2);
+    assert.equal(r.results[1].primitiveId, 'L_in2');
+    assert.ok(log.includes('getAll:VCC_3V3:15'));
+    assert.ok(log.includes('getAll:VCC_3V3:16'));
+  }
+
+  // 2) Multi-segment rollback replays restore_line for every modified segment when group rollback fails.
+  {
+    const newErr = [{ rule: 'Clearance', message: 'Track to Pad', layer: 15, x: 50, y: 0 }];
+    const { eda, log } = makeEda({ lines, drcSeq: [{ errors: [] }, { errors: newErr }] });
+    eda.pcb_Document.rollbackCommandGroup = async () => false;
+    const mod = await loadModule(eda);
+    const r = await apply(mod, [
+      {
+        patch_id: 'p_rb',
+        kind: 'widen_trace',
+        net: 'VCC_3V3',
+        layer: 'InnerLayer1',
+        segments_mil: [[[0, 0], [2 * MM_TO_MIL, 0]], [[2 * MM_TO_MIL, 0], [5 * MM_TO_MIL, 0]]],
+        target_width_mil: 20,
+      },
+    ]);
+    assert.equal(r.committed, false);
+    assert.equal(r.error, 'ROLLBACK_FAILED');
+    assert.deepEqual(
+      log.filter((entry) => entry.startsWith('modify:')),
+      ['modify:L_in1_a:20', 'modify:L_in1_b:20', 'modify:L_in1_b:10', 'modify:L_in1_a:8'],
+    );
+  }
+});
+
+test('uint8ToBase64Safe matches bit-for-bit across Buffer.from and chunked btoa paths', async () => {
+  vi.resetModules();
+  vi.stubGlobal('eda', {});
+  const { helpers } = await import('panel:task');
+  const { uint8ToBase64Safe } = helpers;
+
+  function makePatternBytes(length) {
+    const buf = new Uint8Array(length);
+    for (let i = 0; i < length; i += 1) {
+      buf[i] = (i * 131 + 17) & 0xff;
+    }
+    return buf;
+  }
+
+  const lengths = [0, 1, 2, 3, 12287, 12288, 12289, 15 * 1024 * 1024];
+  const origBuffer = globalThis.Buffer;
+  const origBtoa = globalThis.btoa;
+
+  try {
+    for (const len of lengths) {
+      const input = makePatternBytes(len);
+      const expected = origBuffer.from(input.buffer, input.byteOffset, input.byteLength).toString('base64');
+
+      // 1) Native Buffer.from path
+      globalThis.Buffer = origBuffer;
+      const viaBuffer = uint8ToBase64Safe(input);
+      assert.equal(viaBuffer, expected, `Buffer.from mismatch at length ${len}`);
+
+      // 2) Chunked btoa path (when Buffer is absent)
+      globalThis.Buffer = undefined;
+      globalThis.btoa = origBtoa;
+      const viaBtoa = uint8ToBase64Safe(input);
+      assert.equal(viaBtoa, expected, `chunked btoa mismatch at length ${len}`);
+    }
+
+    // Subarray with non-zero byteOffset must encode only the view slice
+    const parent = makePatternBytes(64);
+    const view = parent.subarray(7, 41);
+    const expectedView = origBuffer.from(view.buffer, view.byteOffset, view.byteLength).toString('base64');
+    globalThis.Buffer = origBuffer;
+    assert.equal(uint8ToBase64Safe(view), expectedView);
+    globalThis.Buffer = undefined;
+    assert.equal(uint8ToBase64Safe(view), expectedView);
+
+    // Fallback error when neither Buffer.from nor btoa is available
+    globalThis.Buffer = undefined;
+    globalThis.btoa = undefined;
+    assert.throws(() => uint8ToBase64Safe(new Uint8Array([1, 2, 3])), /BASE64_ENCODER_UNAVAILABLE/);
+  } finally {
+    globalThis.Buffer = origBuffer;
+    globalThis.btoa = origBtoa;
+  }
+}, 60000);
+
+test('bytesContainSchematicPayload detects all markers across offsets and rejects PCB-only buffers', async () => {
+  vi.resetModules();
+  vi.stubGlobal('eda', {});
+  const { helpers } = await import('panel:task');
+  const { bytesContainSchematicPayload } = helpers;
+
+  const encoder = new TextEncoder();
+  const markers = ['.esch2', '.esch', 'SHEET/', 'SCH_PAGE', '"docType":"SCHEMATIC"', '"SCHEMATIC"'];
+  const MAX_SCAN = 4 * 1024 * 1024;
+  const CHUNK_BOUNDARY = 0x8000;
+  const origBuffer = globalThis.Buffer;
+
+  try {
+    for (const useBuffer of [true, false]) {
+      globalThis.Buffer = useBuffer ? origBuffer : undefined;
+      const mode = useBuffer ? 'Buffer' : 'Uint8Array';
+
+      assert.equal(bytesContainSchematicPayload(null), false, `${mode}: null`);
+      assert.equal(bytesContainSchematicPayload(undefined), false, `${mode}: undefined`);
+      assert.equal(bytesContainSchematicPayload(new Uint8Array(0)), false, `${mode}: empty`);
+
+      // PCB-only 4 MiB buffer with no schematic markers
+      const pcbOnly = new Uint8Array(MAX_SCAN);
+      pcbOnly.fill(0x41); // 'A'
+      pcbOnly.set(encoder.encode('PK\x03\x04PCB/board.epcb2'), 0);
+      assert.equal(bytesContainSchematicPayload(pcbOnly), false, `${mode}: pcb-only`);
+
+      for (const marker of markers) {
+        const markerBytes = encoder.encode(marker);
+
+        // 1) Offset 0
+        const atStart = new Uint8Array(64);
+        atStart.set(markerBytes, 0);
+        assert.equal(bytesContainSchematicPayload(atStart), true, `${mode}: marker ${marker} at offset 0`);
+
+        // 2) Spanning a 32 KiB (0x8000) chunk boundary
+        const acrossChunk = new Uint8Array(CHUNK_BOUNDARY + 64);
+        acrossChunk.fill(0x20);
+        acrossChunk.set(markerBytes, CHUNK_BOUNDARY - Math.floor(markerBytes.length / 2));
+        assert.equal(bytesContainSchematicPayload(acrossChunk), true, `${mode}: marker ${marker} across 32 KiB boundary`);
+
+        // 3) Ending exactly at the 4 MiB scan bound
+        const nearLimit = new Uint8Array(MAX_SCAN + 128);
+        nearLimit.fill(0x20);
+        nearLimit.set(markerBytes, MAX_SCAN - markerBytes.length);
+        assert.equal(bytesContainSchematicPayload(nearLimit), true, `${mode}: marker ${marker} at 4 MiB bound`);
+
+        // 4) Beyond the 4 MiB scan bound must not match
+        const beyondLimit = new Uint8Array(MAX_SCAN + 128);
+        beyondLimit.fill(0x20);
+        beyondLimit.set(markerBytes, MAX_SCAN);
+        assert.equal(bytesContainSchematicPayload(beyondLimit), false, `${mode}: marker ${marker} beyond 4 MiB bound`);
+      }
+    }
+  } finally {
+    globalThis.Buffer = origBuffer;
+  }
+});
+
+test('read-project-pinout skips PCB-only archive candidate and encodes schematic archive identically', async () => {
+  const encoder = new TextEncoder();
+  const pcbBytes = new Uint8Array(1024);
+  pcbBytes.set(encoder.encode('PK\x03\x04PCB/only_board.epcb2'), 0);
+
+  const schBytes = new Uint8Array(25000);
+  for (let i = 0; i < schBytes.length; i += 1) schBytes[i] = (i * 73 + 11) & 0xff;
+  schBytes.set(encoder.encode('PK\x03\x04SHEET/main.esch2'), 12280);
+
+  const eda = {
+    sys_FileManager: {
+      getSchematicFile: async () => ({ name: 'pcb_only.epro2', arrayBuffer: async () => pcbBytes.buffer }),
+      getProjectFile: async () => ({ name: 'demo.epro2', arrayBuffer: async () => schBytes.buffer }),
+    },
+  };
+  const mod = await loadModule(eda, false);
+  const res = await mod.handlers['/bridge/eprjphys/read-project-pinout']({ projectName: 'demo' });
+  const parsed = JSON.parse(res.eprjphysPinoutJson);
+
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.source, 'sys_project_archive');
+  assert.equal(parsed.eda_netlist.archive_filename, 'demo.epro2');
+  assert.equal(parsed.eda_netlist.archive_base64, Buffer.from(schBytes).toString('base64'));
+  assert.ok(parsed.diag.attempts.some((a) => a.step === 'sys_FileManager.getSchematicFile' && a.status === 'pcb_only_no_schematic_entries'));
+  assert.ok(parsed.diag.attempts.some((a) => a.step === 'sys_FileManager.getProjectFile' && a.status === 'ok'));
+});

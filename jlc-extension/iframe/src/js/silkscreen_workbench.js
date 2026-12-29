@@ -1224,6 +1224,8 @@
       return null;
     }
 
+    let cancelBoardFrame = null;
+
     function bindBoardCanvasInteractions() {
       const canvas = $('silkBoardCanvas');
       if (!canvas || !boardEngine) return;
@@ -1239,6 +1241,54 @@
       let resizeStartCompW = 6;
       let resizeStartCompH = 6;
       let rotationCenter = [0, 0];
+      let frameHandle = 0;
+      let dirtyBoard = false;
+      let dirtyMark = false;
+      let dirtyDfm = false;
+
+      function flushScheduledBoardFrame() {
+        frameHandle = 0;
+        const needBoard = dirtyBoard;
+        const needMark = dirtyMark;
+        const needDfm = dirtyDfm;
+        dirtyBoard = false;
+        dirtyMark = false;
+        dirtyDfm = false;
+        if (needBoard) {
+          if (shouldShowBoardPreview()) renderBoardPreview();
+        } else if (needMark) {
+          if (shouldShowBoardPreview()) drawMark();
+        }
+        if (needDfm) {
+          renderDfm(getActiveItems());
+        }
+      }
+
+      /** @param {{ board?: boolean, mark?: boolean, dfm?: boolean }} flags */
+      function scheduleBoardFrame(flags) {
+        if (flags.board) dirtyBoard = true;
+        if (flags.mark) dirtyMark = true;
+        if (flags.dfm) dirtyDfm = true;
+        if (frameHandle) return;
+        if (typeof requestAnimationFrame === 'function') {
+          frameHandle = requestAnimationFrame(flushScheduledBoardFrame);
+        } else {
+          flushScheduledBoardFrame();
+        }
+      }
+
+      function cancelScheduledBoardFrame() {
+        if (frameHandle) {
+          if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(frameHandle);
+          }
+          frameHandle = 0;
+        }
+        dirtyBoard = false;
+        dirtyMark = false;
+        dirtyDfm = false;
+      }
+      cancelBoardFrame = cancelScheduledBoardFrame;
 
       function setCanvasCursorClass(cls) {
         canvas.classList.remove('dragging-mark', 'resizing-nwse', 'resizing-nesw', 'rotating-mark', 'panning');
@@ -1252,7 +1302,7 @@
         const rect = canvas.getBoundingClientRect();
         const factor = ev.deltaY < 0 ? 1.18 : 1 / 1.18;
         boardEngine.zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, factor);
-        renderBoardPreview();
+        scheduleBoardFrame({ board: true });
       }, { passive: false });
 
       canvas.addEventListener('pointerdown', (ev) => {
@@ -1339,7 +1389,7 @@
           if ($('silkAnchorSelect')) $('silkAnchorSelect').value = 'manual';
           if ($('silkPosX')) $('silkPosX').value = String(sState.xMm);
           if ($('silkPosY')) $('silkPosY').value = String(sState.yMm);
-          drawMark();
+          scheduleBoardFrame({ mark: true });
         } else if (dragKind === 'resize') {
           const [cx, cy] = boardEngine.worldToScreen(sState.xMm, sState.yMm);
           const curDist = Math.max(4, Math.hypot(sx - cx, sy - cy));
@@ -1351,8 +1401,7 @@
           sState.composedHeightMm = Number((resizeStartCompH * effRatio).toFixed(2));
           sState.widthMm = sState.composedWidthMm;
           updateDimensionReadouts();
-          renderDfm(getActiveItems());
-          drawMark();
+          scheduleBoardFrame({ mark: true, dfm: true });
         } else if (dragKind === 'rotate') {
           const [cx, cy] = rotationCenter;
           const rawDeg = (-(Math.atan2(sy - cy, sx - cx) * 180) / Math.PI - 90 + 360) % 360;
@@ -1360,12 +1409,12 @@
           sState.rotation = deg;
           syncRotationControl();
           applyAnchorCoords();
-          drawMark();
+          scheduleBoardFrame({ mark: true });
         } else if (dragKind === 'pan') {
           boardEngine.panBy(ev.clientX - lastX, ev.clientY - lastY);
           lastX = ev.clientX;
           lastY = ev.clientY;
-          renderBoardPreview();
+          scheduleBoardFrame({ board: true });
         }
       });
 
@@ -1374,13 +1423,27 @@
         pointerId = null;
         const wasResize = dragKind === 'resize';
         const wasRotate = dragKind === 'rotate';
+        const hadDirtyBoard = dirtyBoard;
+        const hadDirtyMark = dirtyMark;
+        const hadDirtyDfm = dirtyDfm;
+        cancelScheduledBoardFrame();
         const snap = dragStartSnap;
         dragKind = null;
         dragStartSnap = null;
         sState.rotatingActive = false;
         setCanvasCursorClass('');
-        if (wasResize) renderPreview();
-        else if (wasRotate) drawMark();
+        if (wasResize) {
+          renderPreview();
+        } else if (wasRotate) {
+          drawMark();
+        } else if (hadDirtyBoard) {
+          if (shouldShowBoardPreview()) renderBoardPreview();
+        } else if (hadDirtyMark) {
+          if (shouldShowBoardPreview()) drawMark();
+        }
+        if (!wasResize && hadDirtyDfm) {
+          renderDfm(getActiveItems());
+        }
         if (snap) commitUndoIfChanged(snap);
       }
       for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
@@ -1389,7 +1452,7 @@
 
       if (typeof ResizeObserver !== 'undefined') {
         new ResizeObserver(() => {
-          if (sState.opened && shouldShowBoardPreview()) renderBoardPreview();
+          if (sState.opened && shouldShowBoardPreview()) scheduleBoardFrame({ board: true });
         }).observe($('silkPreviewStage'));
       }
     }
@@ -1505,7 +1568,37 @@
       reader.readAsDataURL(file);
     }
 
+    let customRenderFrame = 0;
+
+    function cancelScheduledCustomRender() {
+      if (customRenderFrame) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(customRenderFrame);
+        }
+        customRenderFrame = 0;
+      }
+    }
+
+    function flushScheduledCustomRender() {
+      if (!customRenderFrame) return;
+      cancelScheduledCustomRender();
+      renderCustomImage();
+    }
+
+    function scheduleCustomImageRender() {
+      if (customRenderFrame) return;
+      if (typeof requestAnimationFrame === 'function') {
+        customRenderFrame = requestAnimationFrame(() => {
+          customRenderFrame = 0;
+          renderCustomImage();
+        });
+      } else {
+        renderCustomImage();
+      }
+    }
+
     function renderCustomImage(convertedImage) {
+      cancelScheduledCustomRender();
       $('silkCustomPanel').hidden = sState.mode !== 'custom';
       $('silkPreviewHost').hidden = sState.mode === 'custom';
       $('silkCustomPreviewWrap').hidden = sState.mode !== 'custom';
@@ -1972,6 +2065,7 @@
       if (!hasValidSilkHeight()) return;
       const fname = currentExportBaseName() + '.svg';
       if (sState.mode === 'custom') {
+        flushScheduledCustomRender();
         if (!sState.customResult || !sState.customResult.canvas) {
           setStatus('请先选择并转换自定义图片。', 'warn');
           return;
@@ -2010,6 +2104,7 @@
       const fname = currentExportBaseName() + '.png';
       try {
         if (sState.mode === 'custom') {
+          flushScheduledCustomRender();
           if (!sState.customResult || !sState.customResult.dataUrl) {
             setStatus('请先选择并转换自定义图片。', 'warn');
             return;
@@ -2093,6 +2188,7 @@
       setStatus('正在光栅化并放置到 PCB…', '');
       try {
         const isCustom = sState.mode === 'custom';
+        if (isCustom) flushScheduledCustomRender();
         const svg = sState.lastComposed?.svg;
         const customPng = sState.customResult?.base64;
         if (isCustom && !customPng) {
@@ -2227,7 +2323,12 @@
 
     function close() {
       if (!sState.opened) return;
+      if (typeof cancelBoardFrame === 'function') cancelBoardFrame();
+      cancelScheduledCustomRender();
       if (typeof hideBanner === 'function') hideBanner();
+      if (boardEngine && typeof boardEngine.releaseBuffers === 'function') {
+        boardEngine.releaseBuffers();
+      }
       toggle(false);
     }
 
@@ -2682,12 +2783,12 @@
       });
       $('silkCustomMode').addEventListener('change', (ev) => {
         sState.customMode = /** @type {HTMLSelectElement} */ (ev.target).value;
-        renderCustomImage();
+        scheduleCustomImageRender();
       });
       $('silkCustomThreshold').addEventListener('input', (ev) => {
         sState.customThreshold = Number(/** @type {HTMLInputElement} */ (ev.target).value);
         $('silkCustomThresholdVal').textContent = String(sState.customThreshold);
-        renderCustomImage();
+        scheduleCustomImageRender();
       });
 
       $('silkBoardControls').addEventListener('click', (ev) => {

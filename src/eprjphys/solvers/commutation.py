@@ -9,7 +9,8 @@ from copy import copy
 import shapely as sh
 from shapely import affinity
 
-from .padcheck_2d import placement_faces
+from eprjphys.core.pcb_geometry import placement_faces
+
 from .stitch_coverage import pad_shape
 
 # Engineering policy for compact switching loops, independent of task scoring.
