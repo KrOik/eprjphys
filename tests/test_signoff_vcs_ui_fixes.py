@@ -22,7 +22,8 @@ def _run_node(script: str) -> dict:
     if not node:
         pytest.skip("node not available")
     proc = subprocess.run(
-        [node, "-e", script],
+        [node, "-"],
+        input=script,
         capture_output=True,
         text=True,
         encoding="utf-8",

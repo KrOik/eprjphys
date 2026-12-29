@@ -365,7 +365,9 @@ console.log(JSON.stringify({{
   afterOverride,
 }}));
 """
-    proc = subprocess.run([node, "-e", probe], capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run(
+        [node, "-"], input=probe, capture_output=True, text=True, encoding="utf-8"
+    )
     assert proc.returncode == 0, f"Node failed:\n{proc.stderr}"
     res = json.loads(proc.stdout.strip())
 
@@ -446,7 +448,7 @@ for (const f of ['core_state.js', 'store.js', 'ws_analytics.js']) {{
 console.log('ok');
 """
     proc2 = subprocess.run(
-        [node, "-e", standalone_probe], capture_output=True, text=True, encoding="utf-8"
+        [node, "-"], input=standalone_probe, capture_output=True, text=True, encoding="utf-8"
     )
     assert proc2.returncode == 0 and proc2.stdout.strip() == "ok", proc2.stderr
 
