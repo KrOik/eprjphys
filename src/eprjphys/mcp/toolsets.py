@@ -244,6 +244,7 @@ def _make_unavailable_tool_error(
     error_code: str,
     message: str,
     recovery_hints: list[str],
+    retry_safe: bool = False,
 ) -> types.CallToolResult:
     payload: dict[str, Any] = {
         "ok": False,
@@ -252,7 +253,7 @@ def _make_unavailable_tool_error(
         "message": message,
         "recovery_hints": recovery_hints,
         "correlation_id": get_correlation_id(),
-        "retry_safe": True,
+        "retry_safe": retry_safe,
     }
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return types.CallToolResult(
@@ -363,7 +364,10 @@ class McpAppBuilder:
                     not isinstance(name, str)
                     or not name
                     or envelope.keys() - {"name", "arguments"}
-                    or ("arguments" in envelope and not isinstance(envelope["arguments"], dict))
+                    or (
+                        envelope.get("arguments") is not None
+                        and not isinstance(envelope["arguments"], dict)
+                    )
                 ):
                     return _make_unavailable_tool_error(
                         via,
