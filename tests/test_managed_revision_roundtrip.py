@@ -124,7 +124,7 @@ def test_identical_archive_keeps_per_revision_editor_original_and_rejects_stale_
         ws = first["workspace"]
         args = dict(repo_root=ws["repo_root"], board_path=ws["board_path"])
         repo = HardwareRepo(ws["repo_root"])
-        a = repo.get_commit()
+        a = post("vcs/log", **args)["commits"][0]
         inspect(KICAD_BASE_BOARD, "second source")
         b = post("vcs/commit", **args, message="second")["commit"]
         latest = inspect(KICAD_HEAD_BOARD, "latest source")
@@ -228,8 +228,8 @@ def test_native_reexport_before_and_after_restore_with_receipt(tmp_path):
 
         ws = inspect(a)["workspace"]
         repo = HardwareRepo(ws["repo_root"])
-        first = repo.get_commit()
         args = dict(repo_root=ws["repo_root"], board_path=ws["board_path"])
+        first = post("vcs/log", **args)["commits"][0]
         inspect(b)
         second = post("vcs/commit", **args, message="changed title")["commit"]
         live = inspect(reexport(b))
@@ -423,6 +423,7 @@ def test_confirmed_copper_rebuild_survives_refresh_without_dirty_snapshot(tmp_pa
     with _running_bridge(tmp_path) as url:
         ws = inspect(original, target)["workspace"]
         repo = HardwareRepo(ws["repo_root"])
+        bridge._ensure_managed_baseline(ws["repo_root"], board_path=ws["board_path"])
         head = repo.get_commit()
         fence_path(repo).write_text(json.dumps(dict(
             board="PCB.epro2", transaction_id="tx", from_sha="0" * 64,
@@ -501,7 +502,7 @@ def test_restore_after_repacking_and_restart(tmp_path):
         ws = inspect(a, 1, 1)["workspace"]
         repo = HardwareRepo(ws["repo_root"])
         args = dict(repo_root=ws["repo_root"], board_path=ws["board_path"])
-        original = repo.get_commit()
+        original = post("vcs/log", **args)["commits"][0]
         token = inspect(b, 2, 2)["board_token"]
         second = post("vcs/commit", **args, board_token=token, message="route")["commit"]
         fresh = inspect(b, 2, 3)
