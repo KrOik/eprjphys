@@ -50,7 +50,7 @@ def _bom_rows_from_board(board: BoardGeometry) -> list[dict[str, Any]]:
             "layer": c.layer,
             "x_mm": c.x_mm,
             "y_mm": c.y_mm,
-            "dnp": False,
+            "dnp": bool(c.dnp),
         }
         for c in board.components
     ]

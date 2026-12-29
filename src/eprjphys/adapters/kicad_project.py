@@ -9,8 +9,8 @@ from dataclasses import replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from eprjphys.adapters.device_fields import _device_attributes
 from eprjphys.adapters.format_errors import describe_error
+from eprjphys.core.device_fields import device_attributes
 from eprjphys.core.interface_profiles import parse_net_class
 from eprjphys.core.ir import AssemblyVariantSpec, BoardDesignRules, BoardGeometry
 from eprjphys.formats.kicad_sexpr import (
@@ -199,8 +199,8 @@ def _schematic_fields(board: BoardGeometry, path: Path) -> None:
         if not comp:
             continue
         # A stale schematic must not overwrite a changed PCB part.
-        attrs = _device_attributes(props)
-        pcb = _device_attributes(comp.attributes)
+        attrs = device_attributes(props)
+        pcb = device_attributes(comp.attributes)
         if any(
             pcb.get(k) and attrs.get(k) and pcb[k] != attrs[k]
             for k in ("model", "supplier_part", "value")

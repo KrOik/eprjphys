@@ -169,12 +169,32 @@ _IND_MPN_VALUE_RE = re.compile(
 )
 
 
+_SMD_PKG_ZERO_RE = re.compile(r"^0\d{3}$")
+_RES_SEARCH_RKM_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+)([rRkKmM])(\d+)(?![A-Za-z0-9%])")
+_RES_SEARCH_UNIT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*"
+    r"(?:([mM][eE][gG]|[kKmMgG]?)\s*(?:Ω|ω|[Oo]hms?|OHMS?|欧姆|欧)"
+    r"|([mM][eE][gG]|[rRkKmMgG]))(?![A-Za-z0-9])"
+)
+
+
 def _normalized(s):
     return str(s).strip().replace("µ", "u").replace("μ", "u").replace("Ω", "Ω").replace("％", "%")
 
 
-def _scale(prefix):
+def _scale(prefix: str) -> float:
+    if prefix and prefix.lower() == "meg":
+        return 1e6
     return _SCALE.get(prefix, _SCALE.get(prefix.lower(), 1))
+
+
+def _parse_rkm(whole: str, prefix: str, frac: str, *, milli_m: bool = False) -> float | None:
+    """Convert an RKM/IEC shorthand triple (e.g. ``('4', 'k', '7')``) to a float."""
+    if not (whole or frac):
+        return None
+    pfx = "R" if prefix == "r" else ("m" if (milli_m and prefix == "M") else prefix)
+    v = float(f"{whole or 0}.{frac or 0}") * _scale(pfx)
+    return v if math.isfinite(v) else None
 
 
 def _scale_with_unit(prefix: str, matched_unit: str) -> float:
@@ -196,7 +216,7 @@ def quantity(text, unit, *, bare=False):
     if bare and re.fullmatch(r"[+-]?" + _NUMBER, s):
         v = float(s)
     elif m := re.search(
-        rf"(?<![a-zA-Z0-9.+-])([+-]?{_NUMBER})\s*([pPnNuUmkKM]?)\s*"
+        rf"(?<![a-zA-Z0-9.+-])([+-]?{_NUMBER})\s*((?:meg|[pPnNuUmkKM])?)\s*"
         rf"({unit})(?![a-zA-Z0-9])",
         s,
         re.I,
@@ -207,28 +227,51 @@ def quantity(text, unit, *, bare=False):
     return v if math.isfinite(v) else None
 
 
-def resistance(text, *, milli_m: bool = False):
+def resistance(
+    text,
+    *,
+    milli_m: bool = False,
+    search: bool = False,
+    allow_bare: bool = True,
+    reject_smd_package_code: bool = False,
+):
+    if text is None:
+        return None
     s = _normalized(text)
+    if not s:
+        return None
     head = _RESISTOR_TRAIL_RE.sub("", s).strip()
-    v = quantity(head, "Ω|ohms?|欧姆|欧|R", bare=True)
-    if v is not None and milli_m and re.search(r"\d\s*M\s*(?:Ω|ohm|欧)", head):
+    if not head:
+        return None
+    smd_pkg_blocked = reject_smd_package_code and bool(_SMD_PKG_ZERO_RE.fullmatch(head))
+    v = quantity(head, "Ω|ω|ohms?|欧姆|欧|R", bare=allow_bare and not smd_pkg_blocked)
+    if v is not None and milli_m and re.search(r"\d\s*M\s*(?:Ω|ω|ohm|欧)", head):
         # Parasitic ESR/DCR cannot physically be Megaohms; uppercase MΩ/Mohm in ESR/DCR is mΩ.
         v *= 1.0e-9
+    if v is None and search:
+        if m := _RES_SEARCH_RKM_RE.search(head):
+            v = _parse_rkm(m[1], m[2], m[3], milli_m=milli_m)
+        elif m := _RES_SEARCH_UNIT_RE.search(head):
+            raw_pfx = m[2] or m[3] or ""
+            pfx = (
+                "R"
+                if raw_pfx == "r"
+                else ("m" if (milli_m and raw_pfx == "M") else raw_pfx)
+            )
+            v = float(m[1]) * _scale(pfx)
     if v is None and (
         m := re.fullmatch(
-            r"([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([rRkKmMgG])\s*(?:Ω|[Oo]hms?|欧姆|欧)?",
+            r"([+]?(?:\d+(?:\.\d*)?|\.\d+))\s*([mM][eE][gG]|[rRkKmMgG])\s*"
+            r"(?:Ω|ω|[Oo]hms?|OHMS?|欧姆|欧)?",
             head,
         )
     ):
         pfx = "R" if m[2] == "r" else ("m" if (milli_m and m[2] == "M") else m[2])
         v = float(m[1]) * _scale(pfx)
     if v is None and (
-        m := re.fullmatch(r"(\d*)\s*([rRkKmM])(\d*)\s*(?:Ω|[Oo]hms?|欧姆|欧)?", head)
+        m := re.fullmatch(r"(\d*)\s*([rRkKmM])(\d*)\s*(?:Ω|ω|[Oo]hms?|OHMS?|欧姆|欧)?", head)
     ):
-        if not (m[1] or m[3]):
-            return None
-        pfx = "R" if m[2] == "r" else ("m" if (milli_m and m[2] == "M") else m[2])
-        v = float(f"{m[1] or 0}.{m[3] or 0}") * _scale(pfx)
+        v = _parse_rkm(m[1], m[2], m[3], milli_m=milli_m)
     return v if v is not None and 0 <= v <= 1e10 else None
 
 

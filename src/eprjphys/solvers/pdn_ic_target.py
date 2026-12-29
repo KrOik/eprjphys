@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import math
+from contextlib import nullcontext
 from dataclasses import replace
 
 import numpy as np
@@ -16,13 +16,15 @@ from eprjphys.core.intent import _ACTIVE_DEVICE_REF_RE, BoostSpec, PowerRailInte
 
 from .decap_mounting import MountingCache, _active_mountings, extract_mountings
 from .decap_ports import contacts
+from .gnd_decap_helpers import (
+    auto_detect_decaps,
+    dielectric_between_layers,
+)
 from .gnd_return import (
-    _auto_detect_decaps,
-    _dielectric_between_layers,
     sheet_impedance_ohm_per_sq,
     via_partial_inductance_h,
 )
-from .mesh_25d import _board_layer_z_positions_mm
+from .mesh_geometry import board_layer_z_positions_mm
 from .progressive_hooks import study_progress
 
 _EPS0 = 8.8541878128e-12
@@ -121,7 +123,7 @@ def _spreading_height(board, z, cap, fallback):
     return sum(
         wi
         * wj
-        * (_dielectric_between_layers(board, p[0], g[0], z)[0] if p[0] != g[0] else fallback)
+        * (dielectric_between_layers(board, p[0], g[0], z)[0] if p[0] != g[0] else fallback)
         for p, wi in power
         for g, wj in ground
     )
@@ -236,7 +238,7 @@ def _plane_cavity_overlap(
     c_h_num = 0.0
     for i in range(len(cu_layers) - 1):
         la, lb = cu_layers[i], cu_layers[i + 1]
-        h_m, er, td = _dielectric_between_layers(board, la, lb, z_map)
+        h_m, er, td = dielectric_between_layers(board, la, lb, z_map)
         for p_ly, g_ly in ((la, lb), (lb, la)):
             gp = cache.get((p_ly, rail_net))
             gg = cache.get((g_ly, gnd_net))
@@ -340,7 +342,7 @@ def evaluate_pdn_targets(
     cu_stack = board.copper_layers()
     layers = [layer.name for layer in cu_stack]
     cu_t_mean = float(np.mean([ly.thickness_m for ly in cu_stack])) if cu_stack else 35.0e-6
-    z_map = _board_layer_z_positions_mm(board, 1.6)
+    z_map = board_layer_z_positions_mm(board, 1.6)
     results = []
     warnings = []
     dnp = {c.refdes for c in board.components if c.dnp}
@@ -490,7 +492,7 @@ def evaluate_pdn_targets(
                     )
     with mount_scope:
         caps = {
-            gnd: _auto_detect_decaps(board, gnd, layers, intent=intent, power_nets=nets)
+            gnd: auto_detect_decaps(board, gnd, layers, intent=intent, power_nets=nets)
             for gnd, nets in needed.items()
         }
         if ic_best_pairs:

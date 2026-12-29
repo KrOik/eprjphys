@@ -8,6 +8,8 @@ from typing import Any
 REPO_SCHEMA_VERSION: str = "eprjphys/vcs-repo/v1"
 LOCKS_SCHEMA_VERSION: str = "eprjphys/vcs-locks/v1"
 EXPERIMENTS_SCHEMA_VERSION: str = "eprjphys/vcs-experiments/v1"
+REVIEWS_SCHEMA_VERSION: str = "eprjphys/vcs-reviews/v1"
+REVIEW_BUNDLE_SCHEMA_VERSION: str = "eprjphys/vcs-review-bundle/v1"
 
 
 class VcsError(RuntimeError):

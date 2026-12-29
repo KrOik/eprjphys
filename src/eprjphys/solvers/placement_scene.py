@@ -11,18 +11,18 @@ import shapely as sh
 
 from eprjphys.core.json_snapshot import JsonSnapshot, encode_json
 from eprjphys.core.net_classification import are_same_assigned_net
+from eprjphys.core.pcb_geometry import (
+    canonical_layer,
+    ordered_copper_layers,
+    pad_layers,
+    trace_polygon,
+    via_copper_polygon,
+    via_layers,
+)
 from eprjphys.core.units import MIL_TO_MM
 
 from .layout_model import footprint_hull
 from .pad_probes import PadIndex, label
-from .padcheck_2d import (
-    _pad_layers,
-    _via_layers,
-    canonical_layer,
-    ordered_copper_layers,
-    trace_polygon,
-    via_copper_polygon,
-)
 from .placement_geometry import Motion, land_shape, outline_shape, pair_metrics, project
 
 _EPS = 1e-8
@@ -105,7 +105,7 @@ class SceneIndex:
                 "pad",
                 positions[id(p)],
                 p.net,
-                _pad_layers(p, self.layers),
+                pad_layers(p, self.layers),
                 land_shape(p, {}),
                 {"pad": label(p), "xy_mm": project(p, {})},
                 p.refdes,
@@ -190,7 +190,7 @@ class SceneIndex:
                 kind,
                 i,
                 v.net,
-                _via_layers(v, self.layers),
+                via_layers(v, self.layers),
                 via_copper_polygon(v),
                 dict(xy_mm=[v.x_mm, v.y_mm], drill_mm=v.drill_mm, pad_mm=v.pad_mm),
             )

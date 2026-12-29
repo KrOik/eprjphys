@@ -206,22 +206,29 @@ def run_task_module_precheck(
     if not task_module_path.is_file():
         raise ValueError(f"Missing task module: {task_module_path}")
 
+    task_module_bytes = task_module_path.read_bytes()
     proc = subprocess.run(
         [
             node_bin,
+            "--permission",
+            f"--allow-fs-read={script_path}",
+            "--allow-child-process",
             str(script_path),
-            str(task_module_path),
+            "--stdin",
             "--timeout",
             str(int(timeout_ms)),
             "--json",
         ],
         cwd=str(ext_dir.parent),
+        input=task_module_bytes,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         capture_output=True,
-        text=True,
         timeout=max(5.0, (timeout_ms / 1000.0) + 5.0),
         check=False,
     )
-    output_text = (proc.stdout or proc.stderr or "").strip()
+    stdout_text = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+    stderr_text = proc.stderr.decode("utf-8", errors="replace") if proc.stderr else ""
+    output_text = (stdout_text or stderr_text).strip()
     if proc.returncode != 0:
         raise ValueError(
             f"Task module sandbox precheck FAILED (exit {proc.returncode}): {output_text}"
@@ -454,12 +461,12 @@ def validate_engine_wheel(data: bytes, version: str) -> None:
     raise ValueError(f"Expected universal engine wheel metadata for {version}, Python >=3.11")
 
 
-def prepare_extension(ext_dir: Path) -> int:
+def prepare_extension(ext_dir: Path, *, rebuild: bool = True) -> int:
     root = ext_dir.resolve().parent
     checker = root / "scripts/check_versions.py"
     if checker.is_file():
         runpy.run_path(str(checker))["check_versions"](root)
-    return run_iframe_build_check(ext_dir, rebuild=True)
+    return run_iframe_build_check(ext_dir, rebuild=rebuild)
 
 
 def build_eext(
@@ -830,7 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        partials = prepare_extension(ext_dir)
+        partials = prepare_extension(ext_dir, rebuild=not args.check_only)
         manifest = validate_extension_dir(ext_dir)
         precheck_info = ""
         if args.precheck:
