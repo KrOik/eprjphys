@@ -11,7 +11,11 @@ import numpy as np
 from shapely.geometry import Point
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.solvers.mesh_25d import ViaSpec, _to_polygon_geom, via_stencils
+from eprjphys.solvers.mesh_25d import (
+    ViaSpec,
+    via_stencils,
+)
+from eprjphys.solvers.mesh_geometry import to_polygon_geom
 from eprjphys.solvers.return_geometry import BoardReturnPathCrossing, _ForeignObstacleIndex
 from eprjphys.solvers.return_voids import compute_gap_defect_roi
 
@@ -218,7 +222,7 @@ def solve_image_ports(
     pours = {}
     for poly in board.polygons:
         if poly.net == gnd:
-            pours.setdefault(poly.layer, []).append(_to_polygon_geom(poly))
+            pours.setdefault(poly.layer, []).append(to_polygon_geom(poly))
     obstacles = _ForeignObstacleIndex(board)
 
     def location(node):

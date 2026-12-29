@@ -21,13 +21,13 @@ from eprjphys.solvers.dc_ir_25d import (
     resolve_board_terminals,
     solve_dc_ir_from_board,
 )
-from eprjphys.solvers.dc_ir_core import _pad_copper_layer
 from eprjphys.solvers.dc_types import (
     ContactCalibration,
     CoupledRoiConfig,
     DisconnectedSinksError,
     RoiBcMode,
 )
+from eprjphys.solvers.mesh_geometry import pad_copper_layer
 from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents
 
 
@@ -335,7 +335,7 @@ def resolve_return_path(
                 resolved_gnd_src.append(
                     TerminalSpec(
                         name=f"{pad.refdes}.{pad.pin}",
-                        layer=_pad_copper_layer(pad, layer_names),
+                        layer=pad_copper_layer(pad, layer_names),
                         region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                         voltage_v=0.0,
                     )
@@ -350,7 +350,7 @@ def resolve_return_path(
                 resolved_gnd_src.append(
                     TerminalSpec(
                         name=f"{nearest.refdes}.{nearest.pin}",
-                        layer=_pad_copper_layer(nearest, layer_names),
+                        layer=pad_copper_layer(nearest, layer_names),
                         region=(nearest.x_mm, nearest.y_mm, nearest.width_mm, nearest.height_mm),
                         voltage_v=0.0,
                     )
@@ -407,7 +407,7 @@ def resolve_return_path(
                     resolved_gnd_snk.append(
                         TerminalSpec(
                             name=tname,
-                            layer=_pad_copper_layer(pad, layer_names),
+                            layer=pad_copper_layer(pad, layer_names),
                             region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                             current_a=per_pad_i,
                         )
@@ -423,7 +423,7 @@ def resolve_return_path(
                     resolved_gnd_snk.append(
                         TerminalSpec(
                             name=tname,
-                            layer=_pad_copper_layer(nearest, layer_names),
+                            layer=pad_copper_layer(nearest, layer_names),
                             region=(
                                 nearest.x_mm,
                                 nearest.y_mm,

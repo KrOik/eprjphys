@@ -84,19 +84,19 @@ from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.topology_parts import is_mechanical_part
 from eprjphys.core.units import mm_to_m
 from eprjphys.solvers.analytical import copper_resistivity, via_barrel_resistance_ohm
-from eprjphys.solvers.dc_ir_core import (
-    _pad_copper_layer,
-    _to_polygon_geom,
-    build_board_layer_specs,
-)
+from eprjphys.solvers.dc_ir_core import build_board_layer_specs
 from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.decap_ports import DecapPorts, contacts
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
     LayerCopperSpec,
-    _board_layer_z_positions_mm,
-    _CachedViaMeta,
+)
+from eprjphys.solvers.mesh_geometry import (
+    CachedViaMeta,
+    board_layer_z_positions_mm,
+    pad_copper_layer,
+    to_polygon_geom,
 )
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.parallel_pool import ParallelSweepExecutor, shared_complex_rows, sweep_threads
@@ -117,6 +117,12 @@ from eprjphys.solvers.return_waveform import (
     reconstruct_bounce,
 )
 from eprjphys.solvers.worker_runner import current_cancel, current_deadline
+
+# Compatibility aliases for legacy private geometry symbols referenced inside/via gnd_return.
+_CachedViaMeta = CachedViaMeta
+_board_layer_z_positions_mm = board_layer_z_positions_mm
+_pad_copper_layer = pad_copper_layer
+_to_polygon_geom = to_polygon_geom
 
 DEFAULT_ER: float = 4.4
 DEFAULT_TAN_DELTA: float = 0.02

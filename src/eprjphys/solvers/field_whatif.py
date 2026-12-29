@@ -38,9 +38,9 @@ from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
     ViaSpec,
-    _CachedViaMeta,
     via_stencils,
 )
+from eprjphys.solvers.mesh_geometry import CachedViaMeta
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_linear import (
     KrylovSweep,
@@ -54,7 +54,7 @@ from eprjphys.solvers.return_path import BoardReturnPathCrossing
 
 def _contacts(
     mesh: CopperMesh | _GndMesh, vias: Sequence[ViaSpec], net: str
-) -> tuple[np.ndarray, np.ndarray, tuple[_CachedViaMeta, ...]]:
+) -> tuple[np.ndarray, np.ndarray, tuple[CachedViaMeta, ...]]:
     for via in vias:
         if via.net and via.net != net:
             raise RebuildRequiredError("Via belongs to another net.")
@@ -560,7 +560,7 @@ class ReturnStudy:
         freq: float,
         via_u: np.ndarray,
         via_v: np.ndarray,
-        contacts: tuple[_CachedViaMeta, ...],
+        contacts: tuple[CachedViaMeta, ...],
         cap_changes: Sequence[tuple[int, DecapElement, int, int]],
         fields: dict[str, Any] | None = None,
         copper: ReturnCopper | None = None,

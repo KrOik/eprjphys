@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import math
+from contextlib import nullcontext
 from dataclasses import replace
 
 import numpy as np
@@ -22,7 +22,7 @@ from .gnd_return import (
     sheet_impedance_ohm_per_sq,
     via_partial_inductance_h,
 )
-from .mesh_25d import _board_layer_z_positions_mm
+from .mesh_geometry import board_layer_z_positions_mm
 from .progressive_hooks import study_progress
 
 _EPS0 = 8.8541878128e-12
@@ -340,7 +340,7 @@ def evaluate_pdn_targets(
     cu_stack = board.copper_layers()
     layers = [layer.name for layer in cu_stack]
     cu_t_mean = float(np.mean([ly.thickness_m for ly in cu_stack])) if cu_stack else 35.0e-6
-    z_map = _board_layer_z_positions_mm(board, 1.6)
+    z_map = board_layer_z_positions_mm(board, 1.6)
     results = []
     warnings = []
     dnp = {c.refdes for c in board.components if c.dnp}
