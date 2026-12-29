@@ -601,16 +601,14 @@ def test_multithreaded_track_safety_and_nonblocking_hot_path() -> None:
         except BaseException as exc:
             errors.append(exc)
 
-    t0 = time.perf_counter()
     threads = [threading.Thread(target=_worker, args=(tid,)) for tid in range(4)]
     for th in threads:
         th.start()
     for th in threads:
         th.join(timeout=5.0)
-    elapsed_s = time.perf_counter() - t0
+        assert not th.is_alive()
 
     assert errors == []
-    assert elapsed_s < 5.0
     assert tracker.spool.pending_count() == 100
     assert tracker.summary()["stats"]["total_events"] == 100
 

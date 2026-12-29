@@ -7,7 +7,6 @@ import http.client
 import inspect
 import json
 import threading
-import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -867,20 +866,30 @@ def test_bridge_server_coordinator_rate_limit_and_coalescing() -> None:
     srv = BridgeServer("127.0.0.1", 0, coordinator=coord, quiet=True)
     try:
 
+        entered = threading.Event()
+        second_started = threading.Event()
+        release = threading.Event()
+
         def _work() -> dict[str, Any]:
             calls["n"] += 1
-            time.sleep(0.05)
+            entered.set()
+            assert release.wait(timeout=5.0)
             return {"ok": True, "count": calls["n"]}
 
         results: list[dict[str, Any]] = []
 
-        def _worker() -> None:
+        def _worker(is_second: bool = False) -> None:
+            if is_second:
+                second_started.set()
             results.append(srv.execute_coordinated("shared-key", _work, use_cache=True))
 
         t1 = threading.Thread(target=_worker)
-        t2 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker, args=(True,))
         t1.start()
+        assert entered.wait(timeout=5.0)
         t2.start()
+        assert second_started.wait(timeout=5.0)
+        release.set()
         t1.join(timeout=5.0)
         t2.join(timeout=5.0)
 

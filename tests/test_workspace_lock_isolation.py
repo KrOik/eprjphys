@@ -140,13 +140,20 @@ def test_same_workspace_serialization_and_deferred_baseline_reentrancy(monkeypat
     max_concurrent = 0
     counter_lock = threading.Lock()
 
+    first_in_write = threading.Event()
+    release_first_write = threading.Event()
+
     def tracked_write(target: Path, data: bytes) -> None:
         nonlocal active_count, max_concurrent
         with counter_lock:
             active_count += 1
             max_concurrent = max(max_concurrent, active_count)
+            is_first = not first_in_write.is_set()
+            if is_first:
+                first_in_write.set()
         try:
-            time.sleep(0.03)
+            if is_first:
+                release_first_write.wait(timeout=5.0)
             real_write(target, data)
         finally:
             with counter_lock:
@@ -154,7 +161,8 @@ def test_same_workspace_serialization_and_deferred_baseline_reentrancy(monkeypat
 
     monkeypatch.setattr(ws_mod, "_write_managed_file", tracked_write)
 
-    # First sync defers the baseline commit.
+    # First sync defers the baseline commit (release immediately so first sync completes).
+    release_first_write.set()
     first = ws_mod._sync_managed_workspace(
         KICAD_BASE_BOARD.encode(),
         "same.kicad_pcb",
@@ -163,6 +171,10 @@ def test_same_workspace_serialization_and_deferred_baseline_reentrancy(monkeypat
         defer_baseline_commit=True,
     )
     assert "workspace_error" not in first
+
+    # Reset gate for the two concurrent syncs on the same workspace.
+    first_in_write.clear()
+    release_first_write.clear()
 
     # Second sync with modified board triggers nested _ensure_managed_baseline
     # while holding workspace_lock_for(ws_dir); also run a concurrent sync on the same workspace.
@@ -177,7 +189,9 @@ def test_same_workspace_serialization_and_deferred_baseline_reentrancy(monkeypat
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         f1 = pool.submit(sync_head)
+        assert first_in_write.wait(timeout=5.0)
         f2 = pool.submit(sync_head)
+        release_first_write.set()
         r1 = f1.result(timeout=10.0)
         r2 = f2.result(timeout=10.0)
 
@@ -236,16 +250,30 @@ def test_pruning_isolation_while_unrelated_workspace_locked():
 
 
 def test_eight_distinct_workspaces_run_concurrently(monkeypatch):
-    """8 concurrent 50ms operations on distinct workspaces should complete in ~50ms, not ~400ms."""
+    """8 concurrent distinct-workspace ops all reach _write_managed_file simultaneously."""
     real_write = ws_mod._write_managed_file
+    barrier = threading.Barrier(8, timeout=5.0)
+    active = 0
+    max_active = 0
+    active_lock = threading.Lock()
 
-    def sleep_write(target: Path, data: bytes) -> None:
-        time.sleep(0.05)
-        real_write(target, data)
+    def barrier_write(target: Path, data: bytes) -> None:
+        nonlocal active, max_active
+        with active_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            # All 8 workers must arrive inside _write_managed_file at the same time;
+            # any cross-workspace serialization would raise BrokenBarrierError.
+            barrier.wait()
+            real_write(target, data)
+        finally:
+            with active_lock:
+                active -= 1
 
-    monkeypatch.setattr(ws_mod, "_write_managed_file", sleep_write)
+    monkeypatch.setattr(ws_mod, "_write_managed_file", barrier_write)
 
-    # Pre-warm vault key so first-call key generation isn't counted in the timed window.
+    # Pre-warm vault key so key initialization is already complete.
     current_vault_key()
 
     def sync_one(idx: int) -> dict:
@@ -257,10 +285,8 @@ def test_eight_distinct_workspaces_run_concurrently(monkeypatch):
             defer_baseline_commit=True,
         )
 
-    start = time.perf_counter()
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(sync_one, range(8)))
-    elapsed = time.perf_counter() - start
 
     assert all("workspace_error" not in r for r in results)
-    assert elapsed < 0.25, f"Expected concurrent execution well under 400ms, took {elapsed:.3f}s"
+    assert max_active == 8
