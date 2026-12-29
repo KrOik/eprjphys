@@ -663,6 +663,142 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
 
+def test_transactional_adapter_rejects_incomplete_baseline_and_after_drc(
+    tmp_path: Path,
+) -> None:
+    epcb2 = tmp_path / "incomplete_drc.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"u3"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8", newline="\n")
+    orig_sha = compute_sha256(epcb2.read_bytes())
+
+    patch = AdditivePatch(
+        patch_id="p_via_inc_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="Inner1_GND",
+        params={"x_mm": 12.0, "y_mm": 12.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert stitching via.",
+    )
+    incomplete_report = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="INCOMPLETE_RESULT",
+                severity="error",
+                message="DRC reported 2 failed item(s)",
+            )
+        ],
+    )
+    contradictory_report = DrcReport(passed=False, issues=[])
+    clean_report = DrcReport(passed=True, issues=[])
+    preexisting_error_report = DrcReport(
+        passed=False,
+        issues=[
+            DrcIssue(
+                rule="Clearance",
+                severity="error",
+                message="Pre-existing clearance issue",
+                x_mm=1.0,
+                y_mm=1.0,
+                layer="1",
+            )
+        ],
+    )
+
+    class _StubTxClient:
+        def __init__(self, reports: list[DrcReport]) -> None:
+            self._reports = iter(reports)
+            self.save_calls = 0
+            self.invoke_labels: list[str] = []
+
+        def run_detailed_drc(self, sid: str) -> DrcReport:
+            return next(self._reports)
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoke_labels.append(method)
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def save_document(self, sid: str) -> bool:
+            self.save_calls += 1
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 1
+
+    writer_calls = {"n": 0}
+
+    def mutate_disk(path: Path, _: AdditivePatch) -> None:
+        writer_calls["n"] += 1
+        path.write_text(original_text + '{"type":"VIA","id":"v_inc"}||{}|\n', encoding="utf-8")
+
+    # 1. Both baseline and after return INCOMPLETE_RESULT -> blocked before write or save
+    client1 = _StubTxClient([incomplete_report, incomplete_report])
+    adapter1 = LcedaCliAdapter(client1, epcb2_path=epcb2, session_id="sess-inc-1")
+    res1 = adapter1.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res1.status == "cli_error"
+    assert res1.validation_ok is False
+    assert "Incomplete baseline DRC" in res1.message
+    assert writer_calls["n"] == 0
+    assert client1.save_calls == 0
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 2. Baseline passed=False with issues=[] on editor path -> no invoke, no save
+    client2 = _StubTxClient([contradictory_report])
+    adapter2 = LcedaCliAdapter(client2, epcb2_path=epcb2, session_id="sess-inc-2")
+    res2 = adapter2.apply_patch_transactionally(patch)
+    assert res2.status == "cli_error"
+    assert res2.validation_ok is False
+    assert client2.invoke_labels == []
+    assert client2.save_calls == 0
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 3. Clean baseline + post-patch INCOMPLETE_RESULT -> rolled_back, snapshot restored, no save
+    client3 = _StubTxClient([clean_report, incomplete_report])
+    adapter3 = LcedaCliAdapter(client3, epcb2_path=epcb2, session_id="sess-inc-3")
+    res3 = adapter3.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res3.status == "rolled_back"
+    assert res3.rollback_verified is True
+    assert client3.save_calls == 0
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 4. Clean baseline + post-patch passed=False & issues=[] -> rolled_back, snapshot restored
+    client4 = _StubTxClient([clean_report, contradictory_report])
+    adapter4 = LcedaCliAdapter(client4, epcb2_path=epcb2, session_id="sess-inc-4")
+    res4 = adapter4.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res4.status == "rolled_back"
+    assert res4.rollback_verified is True
+    assert client4.save_calls == 0
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 5. Pre-existing complete error + post-patch passed=False & issues=[] -> rolled_back, no save
+    client5 = _StubTxClient([preexisting_error_report, contradictory_report])
+    adapter5 = LcedaCliAdapter(client5, epcb2_path=epcb2, session_id="sess-inc-5")
+    res5 = adapter5.apply_patch_transactionally(patch, patch_writer=mutate_disk)
+    assert res5.status == "rolled_back"
+    assert res5.rollback_verified is True
+    assert client5.save_calls == 0
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 6. No snapshot + post-patch passed=False & issues=[] -> rolled_back, rollback_verified=False
+    client6 = _StubTxClient([clean_report, contradictory_report])
+    adapter6 = LcedaCliAdapter(client6, epcb2_path=None, session_id="sess-inc-6")
+    res6 = adapter6.apply_patch_transactionally(patch)
+    assert res6.status == "rolled_back"
+    assert res6.rollback_verified is False
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in client6.invoke_labels
+    assert client6.save_calls == 1  # only the pre-validate save; final commit save skipped
+
+
 # ---------------------------------------------------------------------------
 # 2. Full-board high-speed return-path scanner
 # ---------------------------------------------------------------------------

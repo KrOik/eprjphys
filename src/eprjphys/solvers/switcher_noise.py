@@ -23,8 +23,10 @@ from eprjphys.core.passive_fields import resistance
 from .mesh_25d import (
     BoardDiscretization,
     ViaClearances,
-    _board_layer_z_positions_mm,
-    _to_polygon_geom,
+)
+from .mesh_geometry import (
+    board_layer_z_positions_mm,
+    to_polygon_geom,
 )
 from .parallel_pool import ParallelSweepExecutor
 from .pdn_network import _contact, _CopperBlock
@@ -77,10 +79,10 @@ def _ground_planes(board, z):
                         geom = shapely.from_wkb(prev_wkb)
                         break
                 if geom is None:
-                    geom = _to_polygon_geom(p)
+                    geom = to_polygon_geom(p)
                     twin_cache.setdefault(sig, []).append((p, shapely.to_wkb(geom)))
             else:
-                geom = _to_polygon_geom(p)
+                geom = to_polygon_geom(p)
             groups.setdefault((p.layer, p.net), []).append(geom)
     planes = []
     clearance = getattr(board.design_rules, "min_clearance_mm", None) or 0.1
@@ -467,7 +469,7 @@ class _NoiseIndex:
 
     def __init__(self, board):
         self.board = board
-        self.z = _board_layer_z_positions_mm(board)
+        self.z = board_layer_z_positions_mm(board)
         self.sources = {}
         self.distances = {}
         self.signals = None
@@ -500,7 +502,7 @@ class _NoiseIndex:
             ]
             for p in self.board.polygons:
                 if p.net == net:
-                    geom = _to_polygon_geom(p)
+                    geom = to_polygon_geom(p)
                     lines.append((geom, self.z[p.layer], max(0.01, np.sqrt(geom.area))))
             self.sources[net] = lines
         return self.sources[net]
@@ -725,7 +727,7 @@ def _strip_edges(board, legs):
             amps = edges.get(key, (0, 0))[0] + (weight if tuple(p) == a else -weight)
             edges[key] = (amps, w)
     # Shared sections carry the sum, not the sum of squared branch currents.
-    z = _board_layer_z_positions_mm(board)
+    z = board_layer_z_positions_mm(board)
     t = {c.name: c.thickness_m or 35e-6 for c in board.copper_layers()}
     start, end, current, widths = [], [], [], []
     resistance = 0.0
@@ -753,7 +755,7 @@ def _parallel_bars(board, legs, plane, bar_paths=None):
     Keep the distributed solve for R, shared ground voltage and local fields.
     Any alternative current path, bend or width change needs the mesh for L too.
     """
-    z = _board_layer_z_positions_mm(board)
+    z = board_layer_z_positions_mm(board)
     thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
     bars = []
     seen = set()
@@ -870,14 +872,14 @@ def hot_loop(board, grid, src, *, planes=None, diagnostics=None, bar_paths=None)
     if len(a) > 6000:
         raise ValueError("Hot loop too large. Increase dx_mm")
     if planes is None:
-        planes = _ground_planes(board, _board_layer_z_positions_mm(board))
+        planes = _ground_planes(board, board_layer_z_positions_mm(board))
     plane = _loop_reference(planes, a, b, widths) if src.plane_images else None
     plane_z = plane.surface_m(a[0, 2]) if plane is not None else None
     bars = _parallel_bars(board, src.hot_loops, plane, bar_paths)
     if bars:
         partial, correction = bars
     else:
-        z = _board_layer_z_positions_mm(board)
+        z = board_layer_z_positions_mm(board)
         thickness = {z[c.name] * 1e-3: c.thickness_m or 35e-6 for c in board.copper_layers()}
         partial, correction = _mesh_inductance(a, b, amps, widths, plane_z, thickness)
     if diagnostics is not None:
@@ -1209,7 +1211,7 @@ def _near_field(board, src, voltage, current, z, flow, height, plane_z_mm=None):
     segments = [(*_xyz(t, z), 1) for t in traces] if flow is None else list(zip(*flow, strict=True))
     if height <= 0:
         raise ValueError("Field height must be positive")
-    patches = [(_to_polygon_geom(p), z[p.layer]) for p in board.polygons if p.net == src.net]
+    patches = [(to_polygon_geom(p), z[p.layer]) for p in board.polygons if p.net == src.net]
     coords = [_xyz(t, z) for t in traces]
     coords.extend(
         np.array([[x0, y0, depth], [x1, y1, depth]]) * 0.001

@@ -73,7 +73,9 @@ def test_unassigned_targets(name):
     board = board_with_tracks([name])
     assert is_unassigned_net_name(None)
     assert not are_same_assigned_net(name, name)
-    assert not scan_board_impedance(board, nets=[name]).scanned_nets
+    imp_report = scan_board_impedance(board, nets=[name])
+    assert not imp_report.scanned_nets
+    assert imp_report.passed is False
     cfg = GndReturnScanConfig(gnd_net=name)
     for call in (
         lambda: solve_dc_ir_from_board(board, name),
@@ -165,7 +167,10 @@ def test_kicad_diagnostics(tmp_path):
     assert board.nets["/sheet/FOO_EN_N"].is_high_speed
     assert run_validate(path)["unassigned_traces"] == 20
     assert any("20/20" in w for w in board.parse_warnings)
-    assert "网表同步提示" in scan_board_impedance(board).note
+    imp_report = scan_board_impedance(board)
+    assert imp_report.scanned_nets == []
+    assert imp_report.passed is False
+    assert "网表同步提示" in imp_report.note
     payload = _inspect_board_bytes(BoardCache(), path.read_bytes(), path.name)
     assert payload["board_summary"]["counts"]["unassigned_traces"] == 20
 

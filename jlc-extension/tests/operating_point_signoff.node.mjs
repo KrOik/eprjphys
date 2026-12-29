@@ -177,7 +177,7 @@ test('toolbar total scales loads, applies to scan and review, and separates curr
       onDone({summary:{net,current_a:payload.current_a},rails:[]},{fromDirect:true});
     }, paint() {},
   };
-  for (const name of ['showAnalysisProgress','switchRightTab','renderRailScanProgress','updateRailsTabBadge','renderRightPane','withInspectorScroll']) e[name] = () => {};
+  for (const name of ['showAnalysisProgress','switchRightTab','renderRailScanProgress','updateRailsTabBadge','renderRightPane','withInspectorScroll','renderKpis']) e[name] = () => {};
   e.EngineController = {syncComputeHud() {}};
   const origins = [];
   e.applyAnalysisResult = (data,origin) => origins.push(origin);
@@ -228,7 +228,7 @@ test('profile change rerenders guide, S4 counts active findings only, locate als
   sel.value = 'physics-full';
   sel.dispatchEvent(new e.window.Event('change'));
   assert.match(panel.textContent,/流水线说明 · 物理检查/);
-  assert.match(panel.textContent,/S3/);
+  assert.match(panel.textContent,/物理求解/);
   assert.deepEqual([...e.selectedCheckStages()],['semantic_diff','physics','constraints']);
   const id = 'S4:constraints';
   const f = {stage:id, rule_id:'CLEARANCE',severity:'error',net:'VCC',x_mm:12,y_mm:3};
@@ -244,7 +244,7 @@ test('profile change rerenders guide, S4 counts active findings only, locate als
   e.invokeHostLocate = async item => {calls.push(item);return {ok:true,selectedCount:1};};
   e.showErrorBanner = err => { throw err; };
   ws.render(panel,ctx);
-  assert.match(panel.querySelector('.so-findings-controls').textContent,/S4（366）/);
+  assert.match(panel.querySelector('.so-findings-controls').textContent,/项目规则校验（366）/);
   assert.match(panel.textContent,/已豁免（18）/);
   assert.match(panel.textContent,/S4:constraints=366/);
   assert.equal(ws.getBadge().text,'366');
@@ -267,6 +267,7 @@ test('swap keeps the canvas while re-running in reverse and restores refs on fai
   const v = e.state.vcs;
   const old = {summary:{total_changes:1}};
   Object.assign(v,{repoRoot:'repo',boardPath:'board',headCommit:{commit_id:'abc'},diffBaseRef:'HEAD',diffHeadRef:'__WORKDIR__',diffData:old});
+  vm.runInContext('vcsDiffResultKey = vcsDiffKey()', e);
   const panel = e.document.createElement('div');
   panel.innerHTML = '<button id="wsRevSwap"></button><div id="wsRevBaseSelList"></div><div id="wsRevHeadSelList"></div>';
   e.bindPair(panel,{resolve: x => x});

@@ -522,7 +522,10 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
         else '<div class="meta">所有筛查项目均在基线允许范围内。</div>'
     )
 
-    nav_html = f'<nav class="report-nav" id="report-nav">{"".join(nav_links)}</nav>'
+    nav_html = (
+        f'<nav class="report-nav" id="report-nav" aria-label="报告导航">'
+        f'{"".join(nav_links)}</nav>'
+    )
     v_cls = summary["verdict"]
     v_lbl = html.escape(summary["verdict_label"])
     exec_html = (
@@ -740,7 +743,8 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     for hs in sorted_hs:
         label = html.escape(f"#{hs.rank} {hs.net} ({hs.value:.2f} {hs.unit})", quote=True)
         rows.append(
-            f'<tr class="locatable" data-locate-layer="{html.escape(hs.layer, quote=True)}" '
+            f'<tr class="locatable" tabindex="0" '
+            f'data-locate-layer="{html.escape(hs.layer, quote=True)}" '
             f'data-locate-x="{_q0(hs.x_mm, PREC_MM)}" data-locate-y="{_q0(hs.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
             f"<td>#{html.escape(str(hs.rank))}</td>"
@@ -756,9 +760,10 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
     tools = (
         '<div class="table-tools" data-filter-table="hotspots-table">'
         '<input class="table-search" type="search" '
+        'aria-label="按网络、铜层或备注筛选热点" '
         'placeholder="按网络、铜层或备注筛选热点..." />'
         f'<span class="meta" data-filter-count>{len(sorted_hs)} / {len(sorted_hs)} 行</span>'
-        '<span class="meta">&bull; 点击任意行即可在热力图中定位</span>'
+        '<span class="meta">&bull; 点击任意行或按 Enter 键即可在热力图中定位</span>'
         "</div>"
         if sorted_hs
         else ""
@@ -850,7 +855,12 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
     器件结温分析（双热阻模型） {summary_badge}
   </h2>
   <div class="table-tools" data-filter-table="device-junction-table">
-    <input class="table-search" type="search" placeholder="按位号或铜层筛选器件..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="按位号或铜层筛选器件"
+      placeholder="按位号或铜层筛选器件..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超温 / 低裕量</label>
     <span class="meta" data-filter-count>{len(sorted_rows)} / {len(sorted_rows)} 行</span>
   </div>
@@ -881,7 +891,8 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
         dt_str = f"{v.temp_rise_c:.1f} &deg;C" if v.temp_rise_c is not None else "N/A"
         label = html.escape(f"过孔 {v.net} ({v.utilization_ratio * 100.0:.0f}%)", quote=True)
         rows.append(
-            f'<tr class="{row_cls}" data-locate-layer="{html.escape(v.start_layer, quote=True)}" '
+            f'<tr class="{row_cls}" tabindex="0" '
+            f'data-locate-layer="{html.escape(v.start_layer, quote=True)}" '
             f'data-locate-x="{_q0(v.x_mm, PREC_MM)}" data-locate-y="{_q0(v.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
             f"<td><code>{html.escape(v.net)}</code></td>"
@@ -900,7 +911,9 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
     )
     tools = (
         '<div class="table-tools" data-filter-table="via-assessment-table">'
-        '<input class="table-search" type="search" placeholder="按网络或层跨度筛选过孔..." />'
+        '<input class="table-search" type="search" '
+        'aria-label="按网络或层跨度筛选过孔" '
+        'placeholder="按网络或层跨度筛选过孔..." />'
         '<label class="meta">'
         '<input type="checkbox" data-fail-only /> 仅看警告 / 过载'
         "</label>"
@@ -1088,6 +1101,42 @@ def _render_si_section(
     dp_tally_cls = "bad" if dp_fail else "good"
     se_n = len(impedance_rows)
     dp_n = len(diff_pair_rows)
+    def _sort_th(kind: str, label: str) -> str:
+        return (
+            f'<th data-sort="{kind}" aria-sort="none">'
+            f'<button type="button" class="sort-btn">{label}</button></th>'
+        )
+
+    se_headers = "".join(
+        _sort_th(k, lbl)
+        for k, lbl in (
+            ("text", "网络"),
+            ("text", "铜层"),
+            ("text", "拓扑"),
+            ("num", "线宽 (mm)"),
+            ("num", "Z0 / 目标值"),
+            ("num", "偏差"),
+            ("num", "最大阶跃"),
+            ("num", "长度"),
+            ("num", "时延"),
+            ("text", "备注"),
+        )
+    )
+    dp_headers = "".join(
+        _sort_th(k, lbl)
+        for k, lbl in (
+            ("text", "差分对"),
+            ("text", "P / N 网络"),
+            ("text", "铜层"),
+            ("num", "线宽 / 间距 (mm)"),
+            ("num", "Zdiff / 目标值"),
+            ("num", "偏差"),
+            ("num", "长度偏差"),
+            ("num", "时延偏差"),
+            ("text", "备注"),
+        )
+    )
+
     return f"""<section class="panel" id="si-impedance-panel">
   <h2>
     <span class="tier-tag">明细</span>
@@ -1100,40 +1149,38 @@ def _render_si_section(
   </p>
   <h3>单端阻抗 Z0</h3>
   <div class="table-tools" data-filter-table="si-impedance-table">
-    <input class="table-search" type="search" placeholder="筛选单端网络..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="筛选单端网络"
+      placeholder="筛选单端网络..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
     <span class="meta" data-filter-count>{se_n} / {se_n} 行</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-impedance-table">
       <thead>
-        <tr>
-          <th data-sort="text">网络</th><th data-sort="text">铜层</th>
-          <th data-sort="text">拓扑</th><th data-sort="num">线宽 (mm)</th>
-          <th data-sort="num">Z0 / 目标值</th><th data-sort="num">偏差</th>
-          <th data-sort="num">最大阶跃</th><th data-sort="num">长度</th>
-          <th data-sort="num">时延</th><th data-sort="text">备注</th>
-        </tr>
+        <tr>{se_headers}</tr>
       </thead>
       <tbody>{se_body}</tbody>
     </table>
   </div>
   <h3>差分对 Zdiff 与等长偏差</h3>
   <div class="table-tools" data-filter-table="si-diffpair-table">
-    <input class="table-search" type="search" placeholder="筛选差分对..." />
+    <input
+      class="table-search"
+      type="search"
+      aria-label="筛选差分对"
+      placeholder="筛选差分对..."
+    />
     <label class="meta"><input type="checkbox" data-fail-only /> 仅看超差项</label>
     <span class="meta" data-filter-count>{dp_n} / {dp_n} 行</span>
   </div>
   <div class="table-wrap">
     <table class="si-sortable" id="si-diffpair-table">
       <thead>
-        <tr>
-          <th data-sort="text">差分对</th><th data-sort="text">P / N 网络</th>
-          <th data-sort="text">铜层</th><th data-sort="num">线宽 / 间距 (mm)</th>
-          <th data-sort="num">Zdiff / 目标值</th><th data-sort="num">偏差</th>
-          <th data-sort="num">长度偏差</th><th data-sort="num">时延偏差</th>
-          <th data-sort="text">备注</th>
-        </tr>
+        <tr>{dp_headers}</tr>
       </thead>
       <tbody>{dp_body}</tbody>
     </table>
@@ -1199,6 +1246,7 @@ def render_interactive_html_report(
   </header>
 
   {nav_html}
+  <main id="report-main">
   {parse_warnings_html}
   {exec_summary_html}
   {_render_adaptive_dc(data.adaptive_dc)}
@@ -1209,8 +1257,12 @@ def render_interactive_html_report(
       交互式铜层热力图与回流路径检查
     </h2>
     <div class="toolbar">
-      <div class="tab-group" id="layer-tabs"><span class="tab-label">铜层：</span></div>
-      <div class="tab-group" id="mode-tabs"><span class="tab-label">视图模式：</span></div>
+      <div class="tab-group" id="layer-tabs" role="group" aria-label="铜层">
+        <span class="tab-label" aria-hidden="true">铜层：</span>
+      </div>
+      <div class="tab-group" id="mode-tabs" role="group" aria-label="视图模式">
+        <span class="tab-label" aria-hidden="true">视图模式：</span>
+      </div>
       <div class="overlay-toggles">
         <label><input type="checkbox" id="tog-hotspots" checked /> 热点</label>
         <label><input type="checkbox" id="tog-splits" checked /> 跨分割</label>
@@ -1219,13 +1271,32 @@ def render_interactive_html_report(
     </div>
     <div class="canvas-stage">
       <div class="canvas-wrap">
-        <canvas id="heatmap-canvas" width="760" height="460"></canvas>
+        <canvas
+          id="heatmap-canvas"
+          width="760"
+          height="460"
+          tabindex="0"
+          role="img"
+          aria-label="交互式 PCB 物理场热力图"
+        ></canvas>
         <div class="canvas-footer">
-          <span>滚轮缩放 &bull; 拖拽平移 &bull; 双击重置</span>
+          <span>
+            滚轮或 +/- 缩放 &bull; 拖拽或方向键平移 &bull; 双击或按 0 重置
+          </span>
           <div class="tab-group">
             <span class="meta" id="zoom-readout">1.0x</span>
-            <button type="button" class="ctrl-btn" id="btn-zoom-out">-</button>
-            <button type="button" class="ctrl-btn" id="btn-zoom-in">+</button>
+            <button
+              type="button"
+              class="ctrl-btn"
+              id="btn-zoom-out"
+              aria-label="缩小"
+            >-</button>
+            <button
+              type="button"
+              class="ctrl-btn"
+              id="btn-zoom-in"
+              aria-label="放大"
+            >+</button>
             <button type="button" class="ctrl-btn" id="btn-zoom-reset">重置视图</button>
           </div>
         </div>
@@ -1241,8 +1312,8 @@ def render_interactive_html_report(
         <div class="cb-labels">
           <span id="cb-min">0</span><span id="cb-unit">mV</span><span id="cb-max">1</span>
         </div>
-        <p class="meta" id="ro-note" style="margin-top:10px;">
-          将鼠标移至板卡画布上方，即可查看坐标与物理场数值。
+        <p class="meta" id="ro-note" role="status" aria-live="polite" style="margin-top:10px;">
+          将鼠标移至板卡画布上方，或使用方向键、+/- 与 0 键查看坐标与物理场数值。
         </p>
       </aside>
     </div>
@@ -1258,6 +1329,7 @@ def render_interactive_html_report(
     <h2>建模边界与适用范围声明</h2>
     <div class="disclaimer">{disclaimer_html}</div>
   </section>
+  </main>
 
   {_WM_SPEC_MARKER}
   <script id="eprjphys-data" type="application/json">{payload_json}</script>
