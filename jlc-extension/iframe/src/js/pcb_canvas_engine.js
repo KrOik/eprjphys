@@ -157,6 +157,8 @@
         this._maskReadbackCanvas = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
+        this._tagWidthCache = null;
+        this._tagWidthCacheFont = '';
         /** @type {Set<() => void>} */
         this._interactionUnbinds = new Set();
         this._activeLod = {
@@ -1367,9 +1369,14 @@
         const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
         const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
-        mask.width = Math.max(1, Math.floor(width * dpr));
-        mask.height = Math.max(1, Math.floor(height * dpr));
+        const mw = Math.max(1, Math.floor(width * dpr));
+        const mh = Math.max(1, Math.floor(height * dpr));
+        if (mask.width !== mw) mask.width = mw;
+        if (mask.height !== mh) mask.height = mh;
         const ctx = mask.getContext('2d');
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, mw, mh);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (this._interacting) {
           const wide = this._gestureMask();
@@ -1420,9 +1427,14 @@
         const pad = this._gesturePadding();
         return this._withPaddedView(pad, () => {
           const { width, height } = this.viewport;
-          canvas.width = Math.max(1, Math.floor(width * dpr));
-          canvas.height = Math.max(1, Math.floor(height * dpr));
+          const cw = Math.max(1, Math.floor(width * dpr));
+          const ch = Math.max(1, Math.floor(height * dpr));
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
           const ctx = canvas.getContext('2d');
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, cw, ch);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           this._paintCopperMask(ctx);
           this._wideMask = { canvas, meta: this._viewMeta(staticKey) };
@@ -1668,7 +1680,11 @@
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
         const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
-        this._drawBoardBase(ctx, theme, copper, new Set(components.keys()));
+        const hiCompSet = new Set(components.keys());
+        this._drawBoardBase(ctx, theme, copper);
+        if (!hideCopper && hiCompSet.size > 0) {
+          this._drawHighlightedComponentPads(ctx, theme, hiCompSet, copper);
+        }
         this._drawHeatmapOverlay(ctx);
         if (!hideCopper) {
           this._drawPadDrills(ctx);

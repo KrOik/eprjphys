@@ -37,6 +37,9 @@
     const SPATIAL_GRID_COLS = 24;
     const SPATIAL_GRID_ROWS = 24;
     const SPATIAL_MIN_ITEMS = 120;
+    const EMPTY_SET = new Set();
+    const TAG_FONT = 'bold 11px Consolas, monospace';
+    const TAG_WIDTH_CACHE_MAX = 4096;
 
     function createSpatialGrid(bbox, items, getBounds) {
       if (!Array.isArray(items) || items.length < SPATIAL_MIN_ITEMS) return null;
@@ -401,6 +404,8 @@
         const clearance = this._maskClearance();
         const lod = this._activeLod;
         const outline = this.scene.outline;
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
         if (outline && outline.exterior && outline.exterior.length >= 3) {
           ctx.beginPath();
           this._tracePolygonRing(ctx, outline.exterior);
@@ -545,19 +550,30 @@
           }
         }
         if (drillCount > 0) ctx.fill();
+        ctx.restore();
       },
 
-      // Cache the parsed vector stack independently of the scalar field. The
-      // exact same geometry, highlight sets and camera feed every result mode.
-      // During active pan/zoom, reproject the cached bitmap in O(1) when covered,
-      // then rebuild at the settled zoom tier once the gesture stops.
-      _drawBoardBase(ctx, theme, copper, components) {
-        const effLayer = this._effectiveLayer();
+      _copperBaseAlpha(theme) {
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (isGndProfile) return 1;
+        if (theme && theme.paper) return 0.22;
+        const anyOverlayActive = this._isHeatmapOverlayActive();
+        if (!anyOverlayActive) return 1;
+        const outlineField = Boolean(this.overlay && this.overlay.maskMode === 'outline');
+        return outlineField ? 0.72 : 0.42;
+      },
+
+      // Cache the parsed vector stack independently of the scalar field and
+      // hovered components. During active pan/zoom, reproject the cached bitmap
+      // in O(1) when covered, then rebuild at the settled zoom tier once the
+      // gesture stops.
+      _drawBoardBase(ctx, theme, copper) {
+        const effLayer = this._effectiveLayer();
         const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         const anyOverlayActive = this._isHeatmapOverlayActive();
         const overlayActive = !theme.paper && anyOverlayActive;
         const outlineField = Boolean(overlayActive && this.overlay && this.overlay.maskMode === 'outline');
+        const copperAlpha = this._copperBaseAlpha(theme);
         const substratePalette = theme.paper
           ? theme
           : (overlayActive ? { bg: SUBSTRATE_STYLE.fr4OverlayFill, edge: SUBSTRATE_STYLE.fr4Edge } : null);
@@ -565,20 +581,14 @@
           this._drawSubstrate(target, substratePalette);
           if (hideCopper) return;
           target.save();
-          if (!isGndProfile) {
-            if (theme.paper) {
-              target.globalAlpha = 0.22;
-            } else if (outlineField) {
-              target.globalAlpha = 0.72;
-            } else if (overlayActive) {
-              // Soften underlying copper layers while physics heatmap overlay is active
-              // so voltage-drop / current-density / thermal fields stand out clearly.
-              target.globalAlpha = 0.42;
-            }
+          if (copperAlpha < 1) {
+            // Soften underlying copper layers while physics heatmap overlay or
+            // paper theme is active so scalar fields stand out clearly.
+            target.globalAlpha = copperAlpha;
           }
           this._drawPours(target, copper, copper.size > 0);
           this._drawTraces(target, copper, copper.size > 0);
-          this._drawPads(target, components, copper, copper.size > 0);
+          this._drawPads(target, EMPTY_SET, copper, copper.size > 0);
           target.restore();
         };
         if (typeof document === 'undefined') return draw(ctx);
@@ -588,7 +598,7 @@
         const lodTier = lod ? lod.tier : 'detail';
         const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
         const staticKey = JSON.stringify([effLayer, anyOverlayActive, outlineField, Boolean(theme.paper),
-          theme.bg, theme.edge, voKey, [...copper], [...components]]);
+          theme.bg, theme.edge, voKey, [...copper]]);
 
         // Fast-path during active wheel-zoom / pan: GPU-reproject cached board bitmap in <1ms
         if (this._interacting && this._boardBase && this._boardBaseMeta && this._boardBaseMeta.staticKey === staticKey) {
@@ -609,19 +619,39 @@
           this.cam.scale, this.cam.offsetX, this.cam.offsetY, staticKey]);
         const base = this._boardBase || (this._boardBase = document.createElement('canvas'));
         if (this._boardBaseKey !== key) {
-          base.width = Math.max(1, Math.floor(fullW * baseDpr));
-          base.height = Math.max(1, Math.floor(fullH * baseDpr));
+          const bw = Math.max(1, Math.floor(fullW * baseDpr));
+          const bh = Math.max(1, Math.floor(fullH * baseDpr));
+          if (base.width !== bw) base.width = bw;
+          if (base.height !== bh) base.height = bh;
           const bg = base.getContext('2d');
+          bg.setTransform(1, 0, 0, 1, 0, 0);
+          bg.clearRect(0, 0, bw, bh);
           bg.setTransform(baseDpr, 0, 0, baseDpr, 0, 0);
+          bg.save();
           this._withPaddedView(pad, () => {
             draw(bg);
             this._boardBaseMeta = this._viewMeta(staticKey);
           });
+          bg.restore();
           this._boardBaseKey = key;
         }
         ctx.save();
         ctx.imageSmoothingEnabled = baseDpr < dpr;
         ctx.drawImage(base, -pad.left, -pad.top, fullW, fullH);
+        ctx.restore();
+      },
+
+      _drawHighlightedComponentPads(ctx, theme, hiCompSet, activeCopperSet) {
+        if (!hiCompSet || hiCompSet.size === 0) return;
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        if (hideCopper || isGndProfile) return;
+        const copperAlpha = this._copperBaseAlpha(theme);
+        ctx.save();
+        if (copperAlpha < 1) {
+          ctx.globalAlpha = copperAlpha;
+        }
+        this._drawPads(ctx, hiCompSet, activeCopperSet, activeCopperSet.size > 0, true);
         ctx.restore();
       },
 
@@ -1062,7 +1092,7 @@
         }
       },
 
-      _drawPads(ctx, hiCompSet, activeCopperSet, hasCopperDim) {
+      _drawPads(ctx, hiCompSet, activeCopperSet, hasCopperDim, onlyHighlightedComponents = false) {
         const effLayer = this._effectiveLayer();
         const bucket = this._getLayerBucket(effLayer);
         const frustum = this._getWorldFrustum(16);
@@ -1083,6 +1113,7 @@
 
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         if (isGndProfile) {
+          if (onlyHighlightedComponents) return;
           const fieldActive = this._isHeatmapOverlayActive();
           const light = Boolean(this._isLightTheme);
           const padFill = fieldActive
@@ -1120,10 +1151,11 @@
 
         for (let i = 0; i < pads.length; i += 1) {
           const p = pads[i];
+          const isCompHi = hiCompSet.has(p.ref);
+          if (onlyHighlightedComponents && !isCompHi) continue;
           if (!bucket && !this._matchLayer(p.layer, effLayer)) continue;
           if (!this._padInFrustum(p, frustum)) continue;
           const isTht = p.drill > 0;
-          const isCompHi = hiCompSet.has(p.ref);
           const isNetHi = activeCopperSet.has(p.net);
           const sw = p._bbox ? (p._bbox[2] - p._bbox[0]) * scale : finiteOr(p.w, 0) * scale;
           const sh = p._bbox ? (p._bbox[3] - p._bbox[1]) * scale : finiteOr(p.h, 0) * scale;
@@ -1380,11 +1412,11 @@
         const maxBy = Math.max(minBy + 18, ch - 4);
         const th = 15;
 
-        const overlaps = (a, b, pad) => (
-          a[0] < b[0] + b[2] + pad &&
-          a[0] + a[2] + pad > b[0] &&
-          a[1] < b[1] + b[3] + pad &&
-          a[1] + a[3] + pad > b[1]
+        const overlapsRect = (ax, ay, aw, ah, b, pad) => (
+          ax < b[0] + b[2] + pad &&
+          ax + aw + pad > b[0] &&
+          ay < b[1] + b[3] + pad &&
+          ay + ah + pad > b[1]
         );
 
         const courtyardBoxes = hiTagItems.map((it) => [
@@ -1396,70 +1428,151 @@
           || ((b.hi.priority || 0) - (a.hi.priority || 0)),
         );
 
-        ctx.font = 'bold 11px Consolas, monospace';
+        const cellSize = Math.max(48, Math.ceil(Math.max(cw, ch) / 48));
+        const invCell = 1 / cellSize;
+        const gridCols = Math.max(1, Math.ceil(cw * invCell));
+        const gridRows = Math.max(1, Math.ceil(ch * invCell));
+        const cellCount = gridCols * gridRows;
+        const courtyardGrid = new Array(cellCount);
+        const placedGrid = new Array(cellCount);
+        const insertBox = (grid, box, itemIdx) => {
+          const c0 = Math.max(0, Math.min(gridCols - 1, Math.floor(box[0] * invCell)));
+          const c1 = Math.max(0, Math.min(gridCols - 1, Math.floor((box[0] + box[2]) * invCell)));
+          const r0 = Math.max(0, Math.min(gridRows - 1, Math.floor(box[1] * invCell)));
+          const r1 = Math.max(0, Math.min(gridRows - 1, Math.floor((box[1] + box[3]) * invCell)));
+          for (let r = r0; r <= r1; r += 1) {
+            const rowOff = r * gridCols;
+            for (let c = c0; c <= c1; c += 1) {
+              const ci = rowOff + c;
+              let list = grid[ci];
+              if (!list) {
+                list = [];
+                grid[ci] = list;
+              }
+              list.push(itemIdx);
+            }
+          }
+        };
+        for (let j = 0; j < courtyardBoxes.length; j += 1) {
+          insertBox(courtyardGrid, courtyardBoxes[j], j);
+        }
+        const seenPlaced = new Int32Array(order.length);
+        const seenCourtyard = new Int32Array(courtyardBoxes.length);
+        const candX = new Float64Array(10);
+        const candY = new Float64Array(10);
+        let queryStamp = 0;
+
+        ctx.font = TAG_FONT;
+        if (!this._tagWidthCache || this._tagWidthCacheFont !== TAG_FONT) {
+          this._tagWidthCache = new Map();
+          this._tagWidthCacheFont = TAG_FONT;
+        }
+        const tagWidthCache = this._tagWidthCache;
         const placed = [];
+        const maxYLimit = Math.max(minBy, maxBy - th);
         for (let idx = 0; idx < order.length; idx += 1) {
           const it = order[idx];
           const tag = it.hi.label || it.c.ref;
-          const tw = Math.ceil(ctx.measureText(tag).width) + 8;
+          let tw = tagWidthCache.get(tag);
+          if (tw === undefined) {
+            tw = Math.ceil(ctx.measureText(tag).width) + 8;
+            if (tagWidthCache.size >= TAG_WIDTH_CACHE_MAX) tagWidthCache.clear();
+            tagWidthCache.set(tag, tw);
+          }
           it.tag = tag;
           it.tw = tw;
           it.th = th;
           const { cx, cy, hw, hh } = it;
-          const candidates = [
-            [cx - tw * 0.5, cy - hh - th - 2],
-            [cx - tw * 0.5, cy + hh + 3],
-            [cx + hw + 5, cy - th * 0.5],
-            [cx - hw - tw - 5, cy - th * 0.5],
-            [cx + hw + 4, cy - hh - th - 2],
-            [cx - hw - tw - 4, cy - hh - th - 2],
-            [cx + hw + 4, cy + hh + 2],
-            [cx - hw - tw - 4, cy + hh + 2],
-            [cx - tw * 0.5, cy - hh - th - 20],
-            [cx - tw * 0.5, cy + hh + 20],
-          ];
-          let bestRect = null;
+          const maxXLimit = Math.max(minBx, maxBx - tw);
+          candX[0] = cx - tw * 0.5; candY[0] = cy - hh - th - 2;
+          candX[1] = cx - tw * 0.5; candY[1] = cy + hh + 3;
+          candX[2] = cx + hw + 5; candY[2] = cy - th * 0.5;
+          candX[3] = cx - hw - tw - 5; candY[3] = cy - th * 0.5;
+          candX[4] = cx + hw + 4; candY[4] = cy - hh - th - 2;
+          candX[5] = cx - hw - tw - 4; candY[5] = cy - hh - th - 2;
+          candX[6] = cx + hw + 4; candY[6] = cy + hh + 2;
+          candX[7] = cx - hw - tw - 4; candY[7] = cy + hh + 2;
+          candX[8] = cx - tw * 0.5; candY[8] = cy - hh - th - 20;
+          candX[9] = cx - tw * 0.5; candY[9] = cy + hh + 20;
+          let bestBx = 0;
+          let bestBy = 0;
+          let hasBest = false;
           let bestScore = Infinity;
-          const clampX = (v) => Math.max(minBx, Math.min(Math.max(minBx, maxBx - tw), Math.round(v)));
-          const clampY = (v) => Math.max(minBy, Math.min(Math.max(minBy, maxBy - th), Math.round(v)));
-          for (let k = 0; k < candidates.length; k += 1) {
-            const rawX = candidates[k][0];
-            const rawY = candidates[k][1];
-            const bx = clampX(rawX);
-            const by = clampY(rawY);
-            const cand = [bx, by, tw, th];
+          for (let k = 0; k < 10; k += 1) {
+            const rawX = candX[k];
+            const rawY = candY[k];
+            const bx = Math.max(minBx, Math.min(maxXLimit, Math.round(rawX)));
+            const by = Math.max(minBy, Math.min(maxYLimit, Math.round(rawY)));
+            queryStamp += 1;
             let collidesTag = false;
-            for (let p = 0; p < placed.length; p += 1) {
-              if (overlaps(cand, placed[p], 3)) {
-                collidesTag = true;
-                break;
+            const pc0 = Math.max(0, Math.min(gridCols - 1, Math.floor((bx - 3) * invCell)));
+            const pc1 = Math.max(0, Math.min(gridCols - 1, Math.floor((bx + tw + 3) * invCell)));
+            const pr0 = Math.max(0, Math.min(gridRows - 1, Math.floor((by - 3) * invCell)));
+            const pr1 = Math.max(0, Math.min(gridRows - 1, Math.floor((by + th + 3) * invCell)));
+            for (let r = pr0; r <= pr1 && !collidesTag; r += 1) {
+              const rowOff = r * gridCols;
+              for (let c = pc0; c <= pc1 && !collidesTag; c += 1) {
+                const list = placedGrid[rowOff + c];
+                if (!list) continue;
+                for (let n = 0; n < list.length; n += 1) {
+                  const pIdx = list[n];
+                  if (seenPlaced[pIdx] === queryStamp) continue;
+                  seenPlaced[pIdx] = queryStamp;
+                  if (overlapsRect(bx, by, tw, th, placed[pIdx], 3)) {
+                    collidesTag = true;
+                    break;
+                  }
+                }
               }
             }
             if (collidesTag) continue;
             let score = k * 2.0 + Math.hypot(bx - rawX, by - rawY) * 0.35;
-            for (let j = 0; j < courtyardBoxes.length; j += 1) {
-              const cb = courtyardBoxes[j];
-              if (overlaps(cand, cb, 1)) {
-                score += cb[4] === it.c.ref ? 50 : 95;
+            const cc0 = Math.max(0, Math.min(gridCols - 1, Math.floor((bx - 1) * invCell)));
+            const cc1 = Math.max(0, Math.min(gridCols - 1, Math.floor((bx + tw + 1) * invCell)));
+            const cr0 = Math.max(0, Math.min(gridRows - 1, Math.floor((by - 1) * invCell)));
+            const cr1 = Math.max(0, Math.min(gridRows - 1, Math.floor((by + th + 1) * invCell)));
+            for (let r = cr0; r <= cr1; r += 1) {
+              const rowOff = r * gridCols;
+              for (let c = cc0; c <= cc1; c += 1) {
+                const list = courtyardGrid[rowOff + c];
+                if (!list) continue;
+                for (let n = 0; n < list.length; n += 1) {
+                  const j = list[n];
+                  if (seenCourtyard[j] === queryStamp) continue;
+                  seenCourtyard[j] = queryStamp;
+                  const cb = courtyardBoxes[j];
+                  if (overlapsRect(bx, by, tw, th, cb, 1)) {
+                    score += cb[4] === it.c.ref ? 50 : 95;
+                  }
+                }
               }
             }
             if (score < bestScore) {
               bestScore = score;
-              bestRect = cand;
+              bestBx = bx;
+              bestBy = by;
+              hasBest = true;
               if (score < 0.5) break;
             }
           }
-          if (!bestRect) {
-            bestRect = [clampX(cx - tw * 0.5), clampY(cy - hh - th - 2), tw, th];
-          }
+          const bestRect = hasBest
+            ? [bestBx, bestBy, tw, th]
+            : [
+              Math.max(minBx, Math.min(maxXLimit, Math.round(cx - tw * 0.5))),
+              Math.max(minBy, Math.min(maxYLimit, Math.round(cy - hh - th - 2))),
+              tw,
+              th,
+            ];
+          const placedIdx = placed.length;
           placed.push(bestRect);
+          insertBox(placedGrid, bestRect, placedIdx);
           it.badgeRect = bestRect;
         }
 
         const paintOrder = hiTagItems.slice().sort((a, b) =>
           Number(Boolean(a.hi.active)) - Number(Boolean(b.hi.active)),
         );
-        ctx.font = 'bold 11px Consolas, monospace';
+        ctx.font = TAG_FONT;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         for (let idx = 0; idx < paintOrder.length; idx += 1) {
