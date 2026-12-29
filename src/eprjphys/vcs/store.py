@@ -610,7 +610,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
                 self.get_blob(editor_source_blob).decode("utf-8")
         else:
             editor_source_blob = None
-        snapshot_bytes = canonical_json(snapshot).encode("utf-8")
+        snapshot_bytes = canonical_json(snapshot, assume_string_keys=True).encode("utf-8")
         snapshot_blob = self.put_blob(snapshot_bytes)
 
         branch = self.current_branch()
