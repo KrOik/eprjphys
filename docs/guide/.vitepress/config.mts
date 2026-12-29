@@ -92,6 +92,7 @@ export default defineConfig({
         text: '规范说明',
         items: [
           { text: '网站与教程授权说明', link: '/disclaimer' },
+          { text: '隐私政策', link: '/privacy-policy' },
           { text: '后端计算服务规范说明', link: '/backend-disclaimer' },
           { text: '遥测数据规范说明', link: '/telemetry-policy' },
           { text: 'MCP 通信架构', link: '/agent-mcp-architecture' },
@@ -133,7 +134,7 @@ export default defineConfig({
 
     footer: {
       message:
-        'EprjPhys 扩展插件及配套工具用户指南（宿主界面与商标归各自原权利人所有；外部组件声明见 THIRD_PARTY_NOTICES.md，原创图文遵循 CC BY-NC-SA 4.0） · <a href="/disclaimer">网站与教程授权说明</a> · <a href="/backend-disclaimer">后端服务规范说明</a> · <a href="/telemetry-policy">遥测数据规范说明</a>',
+        'EprjPhys 扩展插件及配套工具用户指南（宿主界面与商标归各自原权利人所有；外部组件声明见 THIRD_PARTY_NOTICES.md，原创图文遵循 CC BY-NC-SA 4.0） · <a href="/disclaimer">网站与教程授权说明</a> · <a href="/privacy-policy">隐私政策</a> · <a href="/backend-disclaimer">后端服务规范说明</a> · <a href="/telemetry-policy">遥测数据规范说明</a>',
       copyright: 'EprjPhys 用户指南 · 受控部署快速物理预检工具文档（按“现状 AS IS”提供）',
     },
 
@@ -154,6 +155,7 @@ export default defineConfig({
         items: [
           { text: '教程总览', link: guideHome },
           { text: '网站与教程授权说明', link: '/disclaimer' },
+          { text: '隐私政策', link: '/privacy-policy' },
           { text: '后端计算服务规范说明', link: '/backend-disclaimer' },
           { text: '遥测数据规范说明', link: '/telemetry-policy' },
           { text: 'MCP 通信架构', link: '/agent-mcp-architecture' },

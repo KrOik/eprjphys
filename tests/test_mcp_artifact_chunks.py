@@ -1,6 +1,7 @@
 """MCP artifact paging, budget enforcement and stale reference recovery."""
 
 import json
+from pathlib import Path
 
 import pytest
 from mcp.shared.exceptions import MCPError
@@ -10,8 +11,14 @@ from eprjphys.core.vault_crypto import vault_key_scope
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactResourceStore
 from eprjphys.mcp.context import PCB_PROBES_PROFILE, McpRuntimeContext
 from eprjphys.mcp.handle_store import HandleStore, HandleStoreError
-from eprjphys.mcp.middleware import apply_payload_budget_guardrail, map_exception_to_error_result
+from eprjphys.mcp.middleware import (
+    McpToolError,
+    apply_payload_budget_guardrail,
+    map_exception_to_error_result,
+)
 from eprjphys.mcp.resources import read_eprjphys_resource
+from eprjphys.orchestration.bridge_common import BridgeValidationError
+from eprjphys.server.coordinator import CoordinatorError
 from eprjphys.services.intent_service import raise_handle_tool_error
 
 TOOL = "eprjphys_kit_artifact"
@@ -194,3 +201,178 @@ def test_dispatched_route_is_never_suggested_for_replay():
     assert not error.structured_content["retry_safe"]
     assert "Do not replay" in error.structured_content["recovery_hints"][0]
     assert "plan_route" not in error.content[0].text
+
+
+def test_map_exception_redacts_pii_in_mcp_tool_error_hints_and_details():
+    class _LeakyObj:
+        def __str__(self) -> str:
+            return "token Bearer supersecrettoken123 at /Users/alice/project.eprj3"
+
+    raw_details = {
+        "board_path": Path("/Users/alice/secret/board.eprj3"),
+        "/home/bob/config.json": "contact alice@example.com with Bearer abcdefgh12345678",
+        "nested": {
+            "items": [
+                "file:///Users/alice/board.epro2",
+                {"win": r"C:\Users\alice\board.eprj3", "count": 42, "ratio": 0.5, "ok": True},
+            ],
+            "tuple_vals": ("/tmp/work/out.log", None, False),
+            "set_vals": {"/var/log/eprjphys.log"},
+            "obj": _LeakyObj(),
+        },
+        "retry_after_ms": 250,
+        "handle": "c_1234567890",
+    }
+    raw_hints = [
+        "Inspect /Users/alice/secret/board.eprj3 or email ops@example.com",
+        "Avoid header Bearer tokensecret999999",
+        "Check schema at eprjphys://schemas/sample_tool/input.",
+    ]
+    exc = McpToolError(
+        "Failed to open /Users/alice/secret/board.eprj3 for alice@example.com",
+        error_code="LOAD_FAILED",
+        recovery_hints=raw_hints,
+        retry_safe=False,
+        details=raw_details,
+    )
+
+    result, code, status = map_exception_to_error_result(
+        exc, tool_name="sample_tool", correlation_id="corr_123"
+    )
+    assert code == "LOAD_FAILED"
+    assert status == "error"
+
+    structured = result.structured_content
+    text = result.content[0].text
+    assert structured == json.loads(text)
+
+    for leaked in (
+        "/Users/alice",
+        "/home/bob",
+        "/tmp/work",
+        "/var/log",
+        r"C:\Users\alice",
+        "alice@example.com",
+        "ops@example.com",
+        "abcdefgh12345678",
+        "tokensecret999999",
+        "supersecrettoken123",
+    ):
+        assert leaked not in text
+
+    assert structured["correlation_id"] == "corr_123"
+    assert structured["retry_safe"] is False
+    assert structured["recovery_hints"][2] == "Check schema at eprjphys://schemas/sample_tool/input."
+    assert "<redacted_path>" in structured["recovery_hints"][0]
+    assert "<redacted_email>" in structured["recovery_hints"][0]
+    assert "Bearer <redacted>" in structured["recovery_hints"][1]
+
+    details = structured["details"]
+    assert details["board_path"] == "<redacted_path>"
+    assert "<redacted_path>" in details
+    assert details["<redacted_path>"] == "contact <redacted_email> with Bearer <redacted>"
+    assert details["retry_after_ms"] == 250
+    assert details["handle"] == "c_1234567890"
+    assert details["nested"]["items"][0] == "<redacted_path>"
+    assert details["nested"]["items"][1] == {
+        "win": "<redacted_path>",
+        "count": 42,
+        "ratio": 0.5,
+        "ok": True,
+    }
+    assert details["nested"]["tuple_vals"] == ["<redacted_path>", None, False]
+    assert details["nested"]["set_vals"] == ["<redacted_path>"]
+    assert details["nested"]["obj"] == "token Bearer <redacted> at <redacted_path>"
+
+    # Original exception details and hints must not be mutated in place.
+    assert exc.details["board_path"] == Path("/Users/alice/secret/board.eprj3")
+    assert "/home/bob/config.json" in exc.details
+    assert exc.recovery_hints[0] == (
+        "Inspect /Users/alice/secret/board.eprj3 or email ops@example.com"
+    )
+
+
+def test_map_exception_redacts_pii_in_bridge_validation_and_handle_store_errors():
+    bridge_exc = BridgeValidationError(
+        "Invalid path /Users/alice/board.eprj3",
+        error_code="INVALID_BOARD",
+        user_message="User alice@example.com passed /home/alice/board.eprj3",
+        hints=["Use Bearer mysecrettoken1234 or check /tmp/debug.log"],
+    )
+    bridge_res, bridge_code, _ = map_exception_to_error_result(
+        bridge_exc, tool_name="sample_tool", correlation_id="corr_b"
+    )
+    assert bridge_code == "INVALID_BOARD"
+    bridge_text = bridge_res.content[0].text
+    assert bridge_res.structured_content == json.loads(bridge_text)
+    for leaked in (
+        "/Users/alice",
+        "/home/alice",
+        "/tmp/debug.log",
+        "alice@example.com",
+        "mysecrettoken1234",
+    ):
+        assert leaked not in bridge_text
+    assert bridge_res.structured_content["details"]["user_message"] == (
+        "User <redacted_email> passed <redacted_path>"
+    )
+    assert bridge_res.structured_content["recovery_hints"] == [
+        "Use Bearer <redacted> or check <redacted_path>"
+    ]
+
+    handle_exc = HandleStoreError(
+        "HANDLE_NOT_FOUND",
+        "Unknown handle c_deadbeef00 at /Users/alice/board.eprj3",
+        handle="c_deadbeef00",
+        details={
+            "source_path": Path("/Users/alice/board.eprj3"),
+            "owner": "owner@example.com",
+            "auth": "Bearer secretvalue98765",
+        },
+    )
+    handle_res, handle_code, _ = map_exception_to_error_result(
+        handle_exc, tool_name="sample_tool", correlation_id="corr_h"
+    )
+    assert handle_code == "HANDLE_NOT_FOUND"
+    handle_text = handle_res.content[0].text
+    assert handle_res.structured_content == json.loads(handle_text)
+    for leaked in ("/Users/alice", "owner@example.com", "secretvalue98765"):
+        assert leaked not in handle_text
+    assert handle_res.structured_content["details"]["handle"] == "c_deadbeef00"
+    assert handle_res.structured_content["details"]["source_path"] == "<redacted_path>"
+    assert handle_res.structured_content["details"]["owner"] == "<redacted_email>"
+    assert handle_res.structured_content["details"]["auth"] == "Bearer <redacted>"
+
+
+def test_map_exception_redacts_cyclic_and_deep_details_and_preserves_retry_after():
+    cyclic: dict[str, object] = {"path": "/Users/alice/cyclic.eprj3"}
+    cyclic["self"] = cyclic
+
+    deep: dict[str, object] = {"leaf": "/Users/alice/deep.eprj3"}
+    for _ in range(12):
+        deep = {"next": deep}
+
+    exc = McpToolError(
+        "Deep error",
+        error_code="DEEP_ERROR",
+        details={"cyclic": cyclic, "deep": deep},
+    )
+    res, code, _ = map_exception_to_error_result(
+        exc, tool_name="sample_tool", correlation_id="corr_c"
+    )
+    assert code == "DEEP_ERROR"
+    text = res.content[0].text
+    assert "/Users/alice" not in text
+    assert res.structured_content["details"]["cyclic"]["path"] == "<redacted_path>"
+    assert res.structured_content["details"]["cyclic"]["self"] == "<cyclic>"
+    assert "<truncated>" in text
+
+    coord_res, coord_code, _ = map_exception_to_error_result(
+        CoordinatorError("Busy", error_code="BUSY", retry_after_ms=500, retry_safe=True),
+        tool_name="sample_tool",
+        correlation_id="corr_r",
+    )
+    assert coord_code == "BUSY"
+    assert coord_res.structured_content["details"] == {"retry_after_ms": 500}
+    assert coord_res.structured_content["retry_safe"] is True
+

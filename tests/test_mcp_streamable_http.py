@@ -942,3 +942,238 @@ def test_mcp_asgi_host_handle_http_concurrent_close_during_lazy_start(
         assert racy_host._closed is True
         assert racy_host._thread is None
 
+
+class _FakeHttpHandler:
+    """Minimal handler stub for direct `McpAsgiHost.handle_http` tests."""
+
+    def __init__(
+        self,
+        *,
+        command: str = "GET",
+        path: str = "/mcp",
+        headers: dict[str, str] | None = None,
+        body: bytes = b"",
+    ) -> None:
+        from email.message import Message
+
+        self.command = command
+        self.path = path
+        self.headers = Message()
+        for k, v in (headers or {}).items():
+            self.headers[k] = v
+        self.rfile = io.BytesIO(body)
+        self.wfile = io.BytesIO()
+        self.close_connection = False
+        self.client_address = ("127.0.0.1", 54321)
+        self.server = type("_FakeServer", (), {"server_address": ("127.0.0.1", 49620)})()
+        self.connection = None
+        self.status_code: int | None = None
+        self.sent_headers: dict[str, str] = {}
+
+    def send_response(self, code: int, _message: str | None = None) -> None:
+        self.status_code = code
+
+    def send_header(self, keyword: str, value: str) -> None:
+        self.sent_headers[keyword.lower()] = value
+
+    def end_headers(self) -> None:
+        return None
+
+
+@pytest.mark.integration
+def test_draining_rejects_mcp_get_with_session_id_and_preserves_delete_and_tools_list(
+    tmp_path: pathlib.Path,
+) -> None:
+    with running_bridge_with_mcp(tmp_path) as bridge:
+        base_url = f"http://127.0.0.1:{bridge.port}"
+
+        init_body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": LATEST_MODERN_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "pytest-drain-client", "version": "1.0.0"},
+                },
+            }
+        ).encode("utf-8")
+        init_req = urllib.request.Request(
+            f"{base_url}/mcp",
+            data=init_body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        init_code, init_hdrs, _ = _no_proxy_open(init_req)
+        assert init_code == 200
+        session_id = init_hdrs.get("mcp-session-id")
+        assert session_id
+
+        drain_req = urllib.request.Request(
+            f"{base_url}/control/drain",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                CONTROL_STOP_HEADER: CONTROL_DRAIN_VALUE,
+            },
+        )
+        dc, _, draw = _no_proxy_open(drain_req)
+        assert dc == 200
+        assert json.loads(draw.decode("utf-8"))["draining"] is True
+
+        # Existing session GET /mcp (SSE stream reconnect) must be rejected with 503 during drain.
+        get_req = urllib.request.Request(
+            f"{base_url}/mcp",
+            method="GET",
+            headers={
+                "Accept": "text/event-stream",
+                "Mcp-Session-Id": session_id,
+            },
+        )
+        gcode, ghdrs, graw = _no_proxy_open(get_req)
+        assert gcode == 503
+        assert ghdrs.get("retry-after") == "1"
+        assert json.loads(graw.decode("utf-8"))["error_code"] == "DAEMON_DRAINING"
+        assert bridge.mcp_host is not None
+        assert not any(is_idle for _, is_idle in bridge.mcp_host._active_disconnects.values())
+
+        # Existing session POST tools/list and DELETE session cleanup remain allowed during drain.
+        list_req = urllib.request.Request(
+            f"{base_url}/mcp",
+            data=json.dumps(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+            ).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Mcp-Session-Id": session_id,
+            },
+        )
+        lcode, _, _ = _no_proxy_open(list_req)
+        assert lcode == 200
+
+        del_req = urllib.request.Request(
+            f"{base_url}/mcp",
+            method="DELETE",
+            headers={"Mcp-Session-Id": session_id},
+        )
+        del_code, _, _ = _no_proxy_open(del_req)
+        assert del_code in (200, 204)
+
+
+def _make_test_mcp_host(*, autostart: bool = True) -> McpAsgiHost:
+    runtime = McpRuntimeContext(
+        profile=STANDARD_PROFILE,
+        dynamic_toolsets=False,
+        log_stream=io.StringIO(),
+    )
+    mcp_server = McpAppBuilder().include_routers(_make_test_routers()).build(runtime)
+    return McpAsgiHost(mcp_server, autostart=autostart)
+
+
+@pytest.mark.integration
+def test_asgi_host_persists_draining_for_idle_get() -> None:
+    host = _make_test_mcp_host()
+    try:
+        host.begin_drain()
+        assert host._draining is True
+
+        handler = _FakeHttpHandler(
+            command="GET",
+            path="/mcp",
+            headers={"Accept": "text/event-stream", "Mcp-Session-Id": "sess-123"},
+        )
+        obs_status, obs_result, obs_error = host.handle_http(handler)  # type: ignore[arg-type]
+        assert obs_status == "failed"
+        assert obs_result["http_status"] == 503
+        assert obs_error == "DAEMON_DRAINING"
+        assert handler.status_code == 503
+        assert handler.sent_headers.get("retry-after") == "1"
+        assert json.loads(handler.wfile.getvalue().decode("utf-8"))["error_code"] == (
+            "DAEMON_DRAINING"
+        )
+        assert host._active_disconnects == {}
+    finally:
+        host.close()
+
+    # Draining before lazy start on an autostart=False host must also persist across start().
+    lazy_host = _make_test_mcp_host(autostart=False)
+    try:
+        lazy_host.begin_drain()
+        assert lazy_host._draining is True
+        lazy_handler = _FakeHttpHandler(
+            command="GET",
+            path="/mcp",
+            headers={"Accept": "text/event-stream", "Mcp-Session-Id": "sess-lazy"},
+        )
+        obs_status, obs_result, obs_error = lazy_host.handle_http(lazy_handler)  # type: ignore[arg-type]
+        assert obs_status == "failed"
+        assert obs_result["http_status"] == 503
+        assert obs_error == "DAEMON_DRAINING"
+        assert lazy_host._draining is True
+    finally:
+        lazy_host.close()
+
+
+@pytest.mark.integration
+def test_asgi_host_latches_disconnect_when_begin_drain_races_drive_asgi_startup() -> None:
+    host = _make_test_mcp_host()
+    try:
+        received_disconnect = threading.Event()
+
+        async def _fake_sse_app(scope: Any, receive: Any, send: Any) -> None:
+            first = await receive()
+            assert first["type"] == "http.request"
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 200,
+                    "headers": [(b"content-type", b"text/event-stream")],
+                }
+            )
+            second = await receive()
+            if second.get("type") == "http.disconnect":
+                received_disconnect.set()
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        host._asgi_app = _fake_sse_app
+
+        orig_register = host._register_disconnect
+
+        def _racing_register(callback: Any, *, is_idle_get: bool) -> int | None:
+            sid = orig_register(callback, is_idle_get=is_idle_get)
+            # Fire begin_drain() synchronously before _drive_asgi() is even scheduled on the loop.
+            host.begin_drain()
+            host.begin_drain()
+            return sid
+
+        host._register_disconnect = _racing_register  # type: ignore[method-assign]
+
+        handler = _FakeHttpHandler(
+            command="GET",
+            path="/mcp",
+            headers={"Accept": "text/event-stream"},
+        )
+        outcome: dict[str, Any] = {}
+
+        def _run_request() -> None:
+            outcome["result"] = host.handle_http(handler)  # type: ignore[arg-type]
+
+        worker = threading.Thread(target=_run_request, daemon=True)
+        worker.start()
+        worker.join(timeout=3.0)
+
+        assert not worker.is_alive(), "handle_http hung after begin_drain raced _drive_asgi startup"
+        assert received_disconnect.is_set()
+        assert outcome["result"][0] == "completed"
+        assert outcome["result"][1]["http_status"] == 200
+        assert host._active_disconnects == {}
+    finally:
+        host.close()
+

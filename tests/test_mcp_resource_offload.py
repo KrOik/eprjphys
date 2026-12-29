@@ -19,7 +19,7 @@ from pydantic import Field
 
 from eprjphys.core.ir import BoardGeometry, Pad, StackupLayer, TraceSegment, Via
 from eprjphys.core.vault_crypto import vault_key_scope
-from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.context import DEFAULT_SESSION_ID, McpRuntimeContext, McpSessionState
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas import McpRequestModel
 from eprjphys.mcp.toolsets import (
@@ -134,7 +134,7 @@ async def test_read_and_list_resources_offload_off_event_loop_with_heartbeat(
 ) -> None:
     """Resource reads and listings must execute on worker threads without stalling the loop."""
     loop_thread = threading.get_ident()
-    board_ref = "c_uncached_heartbeat"
+    board_ref = "tok_uncached_heartbeat"
     bridge = _SlowBoardBridge(board_ref, _make_small_board(8), delay_s=0.08)
     runtime = McpRuntimeContext(bridge_server=bridge)
     server = McpAppBuilder().build(runtime)
@@ -218,6 +218,12 @@ async def test_concurrent_vault_isolated_resource_reads_and_lists(
         return orig_get_payload(artifact_id)
 
     monkeypatch.setattr(runtime.artifacts, "get_payload", _synchronized_get_payload)
+    # Pin both connections to the same session_id to isolate vault-key propagation.
+    monkeypatch.setattr(
+        McpRuntimeContext,
+        "get_session_state",
+        lambda _self, _ctx=None: McpSessionState(session_id=DEFAULT_SESSION_ID),
+    )
 
     server = McpAppBuilder().build(runtime)
 
@@ -291,6 +297,11 @@ async def test_resource_limiter_saturation_does_not_starve_tool_calls(
         return orig_get_payload(artifact_id)
 
     monkeypatch.setattr(runtime.artifacts, "get_payload", _blocking_get_payload)
+    monkeypatch.setattr(
+        McpRuntimeContext,
+        "get_session_state",
+        lambda _self, _ctx=None: McpSessionState(session_id=DEFAULT_SESSION_ID),
+    )
 
     limiter = anyio.CapacityLimiter(2)
     server = McpAppBuilder().include_router(router).build(runtime, resource_limiter=limiter)

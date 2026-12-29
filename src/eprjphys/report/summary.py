@@ -518,7 +518,7 @@ def layout_summary(
         "loops_omitted": len(audit.loops) - len(audit.loops[:top_n]),
         "scope_note": (
             "按已识别的引脚和实际铜形预筛。长度与面积来自布板几何估算，"
-            "复杂铜面采用近似路径；不代替实测或投板签核。"
+            "复杂铜面采用近似路径；不代替实测或投板签核。"  # eds-allow: copy
         ),
     }
 

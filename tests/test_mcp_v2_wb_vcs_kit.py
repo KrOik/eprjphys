@@ -27,7 +27,7 @@ from mcp import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
 
 from eprjphys.core.telemetry import TelemetryTracker
-from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
+from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext, session_scope
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.routers import (
     engine as engine_router_mod,
@@ -598,10 +598,11 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
 
     bridge = create_bridge_server(port=0, quiet=True)
     try:
+        log_buf = io.StringIO()
         runtime = McpRuntimeContext(
             profile=STANDARD_PROFILE,
             bridge_server=bridge,
-            log_stream=io.StringIO(),
+            log_stream=log_buf,
         )
         app = McpAppBuilder().include_routers(_all_seven_routers()).build(runtime)
 
@@ -629,9 +630,11 @@ async def test_workbench_peers_mirror_handle_minting_and_live_panel(
             repo_root = str(m_data["repo_root"])
             assert board_ref.startswith("c_")
 
-            # Confirm handle was registered in runtime.handles and board summary resource cached.
+            # Confirm handle was registered in runtime.handles under this session.
             handles = resolve_runtime_handles(runtime)
-            rec = handles.resolve(board_ref, expected_prefix="c")
+            session_id = json.loads(log_buf.getvalue().splitlines()[-1])["session_id"]
+            with session_scope(session_id):
+                rec = handles.resolve(board_ref, expected_prefix="c")
             assert pathlib.Path(rec.payload["board_path"]).is_file()
 
             board_res = await session.read_resource(f"eprjphys://boards/{board_ref}/summary")

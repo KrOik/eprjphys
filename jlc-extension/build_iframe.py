@@ -41,6 +41,7 @@ BRIDGE_PROTOCOL_MARKER = "/* @@bridge-protocol */"
 INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
 TOKENS_DIRECTIVE = "@@eds-tokens"
 METRIC_CATALOG_DIRECTIVE = "@@metric-catalog"
+PROVENANCE_COPY_DIRECTIVE = "@@provenance-copy"
 MAX_DEPTH = 8
 
 
@@ -147,6 +148,15 @@ def load_metric_catalog_js(repo_root: Path | None = None) -> str:
     return f"  const BUILT_IN_METRIC_CATALOG = {payload};"
 
 
+def load_provenance_copy_js(repo_root: Path | None = None) -> str:
+    """Serialize ``as_dict()`` from the shared provenance copy registry as a JS const."""
+    root = repo_root or EXT_DIR.parent
+    path = root / "src/eprjphys/report/provenance_copy.py"
+    registry = runpy.run_path(str(path))["as_dict"]()
+    payload = json.dumps(registry, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return f"  const EDS_PROVENANCE_COPY = {payload}; // eds-allow: copy"
+
+
 def _expand(
     path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...], partials: list[str] | None = None
 ) -> list[str]:
@@ -199,6 +209,8 @@ def _expand(
             out.append(css[:-1] if css.endswith("\n") else css)
         elif line == METRIC_CATALOG_DIRECTIVE:
             out.append(load_metric_catalog_js())
+        elif line == PROVENANCE_COPY_DIRECTIVE:
+            out.append(load_provenance_copy_js())
         else:
             out.append(line)
     return out

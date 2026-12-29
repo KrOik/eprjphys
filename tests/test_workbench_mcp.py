@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import anyio
+import anyio.from_thread
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -42,12 +44,23 @@ def bridge(tmp_path, monkeypatch):
     server = create_bridge_server(port=0, quiet=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    sessions: dict[str, ClientSession] = {}
+    with (
+        anyio.from_thread.start_blocking_portal() as portal,
+        contextlib.ExitStack() as stack,
+    ):
+        server._test_rpc_portal = portal
+        server._test_rpc_sessions = sessions
+        server._test_rpc_stack = stack
+        server._test_rpc_lock = threading.Lock()
+        try:
+            yield server
+        finally:
+            stack.close()
+            sessions.clear()
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 def post(server, path, payload):
@@ -63,6 +76,50 @@ def post(server, path, payload):
 def rpc(server, tool, *, dynamic=False, **args):
     endpoint = "/mcp/dynamic" if dynamic else "/mcp/static"
     url = f"http://127.0.0.1:{server.server_port}{endpoint}"
+    portal = getattr(server, "_test_rpc_portal", None)
+    sessions = getattr(server, "_test_rpc_sessions", None)
+    stack = getattr(server, "_test_rpc_stack", None)
+    lock = getattr(server, "_test_rpc_lock", None)
+
+    async def _call_on_session(session: ClientSession):
+        name = "eprjphys_" + tool
+        if dynamic:
+            found = await session.call_tool("eprjphys_kit_tools", {"query": name})
+            via = found.structured_content["matches"][0].get("call_via")
+            if via:
+                name, args_for_call = via, {"name": name, "arguments": args}
+            else:
+                args_for_call = args
+        else:
+            args_for_call = args
+        res = await session.call_tool(name, args_for_call)
+        payload = parse_call_tool_dict(res)
+        spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
+        if not res.is_error and payload.get("truncated") is True and isinstance(spill_uri, str):
+            art = await session.read_resource(spill_uri)
+            if art.contents:
+                raw = getattr(art.contents[0], "text", "")
+                if raw:
+                    doc = json.loads(raw)
+                    if isinstance(doc, dict):
+                        return doc
+        return payload
+
+    if portal is not None and sessions is not None and stack is not None and lock is not None:
+        with lock:
+            session = sessions.get(endpoint)
+            if session is None:
+                read_stream, write_stream = stack.enter_context(
+                    portal.wrap_async_context_manager(streamable_http_client(url))
+                )
+                session = stack.enter_context(
+                    portal.wrap_async_context_manager(
+                        ClientSession(read_stream, write_stream, validate_tool_results=True)
+                    )
+                )
+                portal.call(session.initialize)
+                sessions[endpoint] = session
+        return portal.call(_call_on_session, session)
 
     async def _call():
         async with (
@@ -70,28 +127,7 @@ def rpc(server, tool, *, dynamic=False, **args):
             ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
         ):
             await session.initialize()
-            name = "eprjphys_" + tool
-            if dynamic:
-                found = await session.call_tool("eprjphys_kit_tools", {"query": name})
-                via = found.structured_content["matches"][0].get("call_via")
-                if via:
-                    name, args_for_call = via, {"name": name, "arguments": args}
-                else:
-                    args_for_call = args
-            else:
-                args_for_call = args
-            res = await session.call_tool(name, args_for_call)
-            payload = parse_call_tool_dict(res)
-            spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
-            if not res.is_error and payload.get("truncated") is True and isinstance(spill_uri, str):
-                art = await session.read_resource(spill_uri)
-                if art.contents:
-                    raw = getattr(art.contents[0], "text", "")
-                    if raw:
-                        doc = json.loads(raw)
-                        if isinstance(doc, dict):
-                            return doc
-            return payload
+            return await _call_on_session(session)
 
     return anyio.run(_call)
 

@@ -192,6 +192,7 @@ def test_naming_registers_watermark_and_telemetry_domains_and_commands() -> None
         ("telemetry", "privacy"): frozenset({"cli", "mcp"}),
         ("telemetry", "flush"): frozenset({"cli"}),
         ("telemetry", "export"): frozenset({"cli"}),
+        ("telemetry", "purge"): frozenset({"cli"}),
     }
     for key, surfaces in expected_surfaces.items():
         assert key in cmd_map, f"Missing canonical command {key} in naming.COMMANDS"
@@ -221,7 +222,15 @@ def test_cli_and_mcp_telemetry_hooks_emit_events_and_honor_opt_out(
     ):
         assert tool_name in visible_tools, f"Missing MCP tool registration: {tool_name}"
 
-    # Enabled smoke run: CLI and MCP emit cli.command / mcp.tool_call into isolated home.
+    # Clean install defaults to opt-in (disabled): zero events recorded before explicit enable.
+    assert get_telemetry_tracker().is_enabled is False
+    assert cli_main(["kit", "info"]) == 0
+    capsys.readouterr()
+    assert get_telemetry_tracker().export_dossier().get("recent_events", []) == []
+
+    # Opt in explicitly: CLI and MCP emit cli.command / mcp.tool_call into isolated home.
+    assert cli_main(["telemetry", "privacy", "--enable"]) == 0
+    capsys.readouterr()
     rc = cli_main(["kit", "info"])
     capsys.readouterr()
     assert rc == 0
@@ -278,7 +287,9 @@ def test_http_bridge_telemetry_routes_and_request_instrumentation(
             f"http_bridge.py missing telemetry/watermark contract token {required_token}"
         )
 
-    server = BridgeServer("127.0.0.1", 0, quiet=True, telemetry_tracker=get_telemetry_tracker())
+    tracker = get_telemetry_tracker()
+    tracker.set_privacy(enabled=True)
+    server = BridgeServer("127.0.0.1", 0, quiet=True, telemetry_tracker=tracker)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

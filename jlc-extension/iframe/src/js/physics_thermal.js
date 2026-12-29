@@ -565,7 +565,7 @@
       const map = {
         user: ['手动', 'ep-prov-user'],
         user_manual: ['手动', 'ep-prov-user'],
-        measured: ['实测', 'ep-prov-user'],
+        measured: ['实测', 'ep-prov-user'], // eds-allow: copy
         datasheet_catalog: ['数据手册', 'ep-prov-datasheet'],
         assumed_scenario: ['假设工况', 'ep-prov-assumed'],
         circuit_derived: ['工况推算', 'ep-prov-derived'],
@@ -987,7 +987,7 @@
       const field=(title,key,placeholder)=>`<label>${title}<input type="number" required step="any" min="0" data-sink-param="${key}" placeholder="${esc(placeholder)}" value="${esc(sinkDraft[key]??'')}"></label>`;
       return `<div class="th-hs-box">
         <strong>${esc(d.ref)} · 鳍片式散热片</strong>
-        <small>请按手册或实测值填写结到板、结到外壳的热阻。</small>
+        <small>请按手册或实测值填写结到板、结到外壳的热阻。</small><!-- eds-allow: copy -->
         ${field('θJB (K/W)','jb','结到板')}
         ${field('θJC 顶 (K/W)','jc','结到外壳')}
         ${field('鳍片高度 (mm)','height','')}
@@ -1056,7 +1056,7 @@
         ? ((r ? r.pad_heat_only || r.heat_source_kind==='pad_flux' : pads) ? '焊盘热流不能验证实际结温。' :
            advanced && d.status?.thermal_model_status==='theta_ja_only_no_2r'?'仅有 θJA，无法推算本板结温。':'器件区域均匀入板，结果为附近板温。')
         : r?.over_temp?'估算结温超出设定上限，请核对工作功耗与散热条件。'
-        : r?.temperature_kind==='junction_estimate'?'结温采用估算热阻，需用手册或实测数据复核。'
+        : r?.temperature_kind==='junction_estimate'?'结温采用估算热阻，需用手册或实测数据复核。' // eds-allow: copy
         :'根据封装热阻估算结温，请核对热参数和温限依据。';
       const tempClass=r && !resultStale ? cls : '';
       const readings=`<div class="th-part">
@@ -1129,7 +1129,7 @@
           ${numeric('θJB (K/W)','theta_jb_c_per_w',r?.theta_jb??'未指定')}
           ${numeric('θJC 顶 (K/W)','theta_jc_c_per_w',r?.theta_jc??'未指定')}
           <label class="th-calibration">热阻标定依据（可选）
-            <input type="text" maxlength="240" data-spec="thermal_model_source" placeholder="手册页码或实测记录编号" value="${esc(spec.thermal_model_source||'')}" ${spec.theta_jb_c_per_w && spec.theta_jc_c_per_w?'':'disabled'}>
+            <input type="text" maxlength="240" data-spec="thermal_model_source" placeholder="手册页码或实测记录编号" value="${esc(spec.thermal_model_source||'')}" ${spec.theta_jb_c_per_w && spec.theta_jc_c_per_w?'':'disabled'}><!-- eds-allow: copy -->
           </label>
           <small ${pads?'hidden':''}>手动填写 θJB、θJC 后可补充标定依据。缺少依据时仅作估算，单独使用 θJA 无法推算本板结温。</small>
           </div>

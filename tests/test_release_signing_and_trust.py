@@ -788,97 +788,55 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
 
 
 # ---------------------------------------------------------------------------
-# 5. Compile-Time Sealed Telemetry Endpoint Injection (Release Shield Staging)
+# 5. Plain HTTPS Telemetry Endpoint & Owner-Only Config Permissions
 # ---------------------------------------------------------------------------
-def test_staging_injects_sealed_telemetry_endpoint_without_plaintext_leak(
+def test_plain_telemetry_endpoint_has_no_key_shares_and_tightens_config_perms(
     tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
-    from release_shield import cli as shield_cli
-    from release_shield import config as shield_cfg
-    from release_shield import windows_engine_adapter as win_adapter
+    import os
+    import stat
 
-    relay_cfg_path = tmp_path / "telemetry_relay.json"
-    secret_val = "a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff"
-    endpoint_host = "relay-test.internal.example"
-    relay_payload = {
-        "endpoint": f"https://{endpoint_host}/ep-telemetry/v1/ingest",
-        "hmac_secret": secret_val,
+    from eprjphys.core.telemetry import TelemetryConfig
+    from eprjphys.core.telemetry_endpoint import load_endpoint_config
+
+    te_src = (REPO_ROOT / "src" / "eprjphys" / "core" / "telemetry_endpoint.py").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in (
+        "_SHARE_A",
+        "_SHARE_B",
+        "_SHARE_C",
+        "_derive_master_key",
+        "_ctr_xor",
+        "seal_endpoint_config",
+    ):
+        assert forbidden not in te_src
+
+    # Plain HTTPS relay config loads without bundling hmac_secret.
+    loaded = load_endpoint_config(
+        {
+            "endpoint": "https://relay-test.internal.example/ep-telemetry/v1/ingest",
+            "hmac_secret": "should-never-be-returned",
+            "protocol": "webhook",
+            "gzip": True,
+        }
+    )
+    assert loaded == {
+        "endpoint": "https://relay-test.internal.example/ep-telemetry/v1/ingest",
         "protocol": "webhook",
         "gzip": True,
     }
-    relay_cfg_path.write_text(json.dumps(relay_payload), encoding="utf-8")
+    assert "hmac_secret" not in loaded
+    assert load_endpoint_config("http://relay-test.internal.example/ep-telemetry/v1/ingest") is None
+    assert load_endpoint_config("epseal1.AAAAAAAAAAAAAAAAAAAAAAAA") is None
 
-    cfg = shield_cfg.load_config()
-    cfg.telemetry_relay_config = relay_cfg_path
-    staging_dir = tmp_path / "staging"
-    staged = win_adapter._stage_engine_source(
-        cfg,
-        staging_dir,
-        version="0.4.0",
-        channel="release:hardened",
-        telemetry_seal=True,
-    )
-    assert staged.telemetry_seal_info["sealed"] is True
-    assert staged.telemetry_seal_info["status"] == "applied"
-
-    staged_te_path = staged.staged_pkg / "core" / "telemetry_endpoint.py"
-    staged_text = staged_te_path.with_name("_relay_config.py").read_text(encoding="utf-8")
-    assert "epseal1." in staged_text
-    # Zero plaintext domain or HMAC secret in staged source
-    assert endpoint_host not in staged_text
-    assert secret_val not in staged_text
-
-    # Original git-tracked source remains completely untouched (empty placeholder)
-    orig_text = (REPO_ROOT / "src" / "eprjphys" / "core" / "telemetry_endpoint.py").read_text(
-        encoding="utf-8"
-    )
-    assert staged_te_path.read_text(encoding="utf-8") == orig_text
-
-    # Resolve relative imports against the isolated package exactly as the runtime does.
-    result = subprocess.run(
-        [
-            sys.executable, "-I", "-c",
-            "import sys, json; sys.path.insert(0, sys.argv[1]); "
-            "from eprjphys.core.telemetry_endpoint import unseal_endpoint_config; "
-            "assert unseal_endpoint_config() == json.load(sys.stdin)",
-            str(staged.staged_pkg.parent),
-        ],
-        input=json.dumps(relay_payload),
-        encoding="utf-8",
-        capture_output=True,
-        timeout=20,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-
-    # Missing relay config cleanly skips sealing without mutating placeholder
-    cfg.telemetry_relay_config = tmp_path / "nonexistent_relay.json"
-    staged_missing = win_adapter._stage_engine_source(
-        cfg,
-        tmp_path / "staging_missing",
-        version="0.4.0",
-        channel="release:hardened",
-        telemetry_seal=True,
-    )
-    assert not (staged_missing.staged_pkg / "core/_relay_config.py").exists()
-    assert staged_missing.telemetry_seal_info["sealed"] is False
-    assert staged_missing.telemetry_seal_info["status"] == "missing_relay_config"
-
-    # CLI `seal-telemetry --json` round-trip check & zero secret leakage on stdout
-    rc = shield_cli.main(
-        ["seal-telemetry", "--relay-config", str(relay_cfg_path), "--json"]
-    )
-    assert rc == 0
-    captured = capsys.readouterr().out
-    assert secret_val not in captured
-    assert endpoint_host not in captured
-    cli_out = json.loads(captured)
-    assert cli_out["ok"] is True
-    assert cli_out["roundtrip_verified"] is True
-    assert cli_out["plaintext_leak_free"] is True
+    # TelemetryConfig.save() creates 0o600 telemetry.json and tightens existing 0o644 files.
+    cfg = TelemetryConfig.load_or_create(base_dir=tmp_path / "telemetry_home")
+    assert cfg.config_path.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(cfg.config_path.stat().st_mode) == 0o600
+        os.chmod(cfg.config_path, 0o644)
+        assert stat.S_IMODE(cfg.config_path.stat().st_mode) == 0o644
+        assert cfg.save() is True
+        assert stat.S_IMODE(cfg.config_path.stat().st_mode) == 0o600
 
