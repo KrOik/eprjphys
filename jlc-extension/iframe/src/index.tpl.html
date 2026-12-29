@@ -279,6 +279,7 @@
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
 @@include js/physics_warnings.js
+@@include js/physics_readiness.js
 @@include js/physics_impedance.js
 @@include js/physics_widen.js
 @@include js/physics_inspector.js
@@ -300,7 +301,7 @@
       updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
-      fmtSignedPct, mountBoardStudies, blockedWidening,
+      fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
       evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
     };
@@ -317,7 +318,7 @@
     updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
-    fmtSignedPct, mountBoardStudies, blockedWidening,
+    fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
     evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
   } = createRenderingModule();

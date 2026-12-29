@@ -222,6 +222,19 @@ const groups = {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],
   },
+  'panel:readiness': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
+      'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EpConfigBus', 'EpProvenance',
+      'PhysicsReadiness', 'PhysicsPanel', 'mountBoardStudies',
+      'hydrateRailRoleDefaults', 'seedRailRolesFromRails', 'buildIntentPayloadForSave',
+      'closeOtherPhysicsDrawers', 'syncPhysicsDrawerChrome', 'initPhysicsPanelCollapsers',
+    ],
+  },
   'panel:empty-engine': {
     files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
       'physics_inspector', 'physics_standard', 'engine_controller'],

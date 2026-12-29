@@ -2662,6 +2662,9 @@
       srcPill.textContent = label;
       srcPill.className = 'badge ' + (state.intentSource === 'file' ? 'ok' : (state.intentDirty || state.intentSource === 'memory' ? 'warn' : 'info'));
     }
+    if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.updateToggleUi === 'function') {
+      PhysicsReadiness.updateToggleUi();
+    }
   }
 
   function updateCachePill(origin, meta) {
