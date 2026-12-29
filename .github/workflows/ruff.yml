@@ -1,0 +1,36 @@
+name: Ruff Lint & Format
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ruff-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruff:
+    name: Ruff check & format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install locked Python dev dependencies
+        run: uv sync --locked --extra dev
+
+      - name: Run Ruff lint check
+        run: uv run ruff check src tests scripts
+
+      - name: Run Ruff format check
+        run: uv run ruff format --check src tests scripts

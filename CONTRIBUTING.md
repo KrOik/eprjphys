@@ -49,7 +49,7 @@ npm ci --prefix jlc-extension
 | --- | --- |
 | 文档或示例 | 预览排版、打开相关链接，或照着步骤试一次 |
 | 问题修复 | 用原先的步骤复现问题，再确认修改后的表现。有条件时可以补一个回归测试 |
-| Python 后端 | 运行相关测试文件，例如修改命令命名时可用 `uv run pytest tests/test_naming_policy.py` |
+| Python 后端 | 运行相关测试文件（例如 `uv run pytest tests/test_naming_policy.py`），并执行 `uv run ruff check src tests scripts` 与 `uv run ruff format --check src tests scripts` 检查代码规范与格式（需要自动格式化时可运行 `uv run ruff format src tests scripts`） |
 | 求解器或算法 | 用同一组输入对比修改前后的结果，注明单位和预期差异 |
 | 扩展界面 | 试用受影响的操作，或运行 `npm run check --prefix jlc-extension`。截图也有助于说明变化 |
 
