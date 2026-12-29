@@ -13,8 +13,8 @@ hero:
       text: 快速上手
       link: /getting-started/quickstart
     - theme: alt
-      text: 求解器对标
-      link: /getting-started/accuracy-and-ansys-benchmark
+      text: 精度验证
+      link: /getting-started/accuracy-and-benchmarks
     - theme: alt
       text: 我们的碎碎念
       link: '#三十五、我们的碎碎念'
@@ -44,7 +44,7 @@ hero:
 
 ### 四、精度验证
 
-[4.1 对标测试概览](/getting-started/accuracy-and-ansys-benchmark) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression) · [4.6 精度自测与三块 Demo 板实测对比](/getting-started/demo-accuracy) · [4.7 全引擎标准算例对标](/getting-started/canonical-benchmark) · [4.8 实板全网络多域对标](/getting-started/realboard-benchmark) · [4.9 大板求解性能实测](/getting-started/performance-and-thermal-check)
+[4.1 验证测试概览](/getting-started/accuracy-and-benchmarks) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression) · [4.6 精度自测与三块 Demo 板实测对比](/getting-started/demo-accuracy) · [4.7 全引擎标准算例验证](/getting-started/canonical-benchmark) · [4.8 实板全网络多域验证](/getting-started/realboard-benchmark) · [4.9 大板求解性能实测](/getting-started/performance-and-thermal-check)
 
 <span id="二、主界面与工程连接"></span>
 

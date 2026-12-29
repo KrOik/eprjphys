@@ -114,8 +114,8 @@
 
 ## 4.9.5 相关教程
 
-- [4.1 对标测试概览](accuracy-and-ansys-benchmark.md)
+- [4.1 验证测试概览](accuracy-and-benchmarks.md)
 - [4.3 电热耦合验证](thermal.md)
-- [4.8 实板全网络多域对标](realboard-benchmark.md)
+- [4.8 实板全网络多域验证](realboard-benchmark.md)
 - [6.5 大板性能设置](../interface/performance.md)
 - [13.6 发热源与板温分析](../physics/thermal-study.md)
