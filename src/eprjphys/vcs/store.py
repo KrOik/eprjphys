@@ -48,6 +48,8 @@ from eprjphys.vcs.store_errors import (
     EXPERIMENTS_SCHEMA_VERSION,
     LOCKS_SCHEMA_VERSION,
     REPO_SCHEMA_VERSION,
+    REVIEW_BUNDLE_SCHEMA_VERSION,
+    REVIEWS_SCHEMA_VERSION,
     IntegrityError,
     LockConflictError,
     ProtectedBranchError,
@@ -78,6 +80,7 @@ from eprjphys.vcs.store_io import (
 )
 from eprjphys.vcs.store_ledger import _HardwareRepoLedgerMixin
 from eprjphys.vcs.store_locks import _HardwareRepoLocksMixin
+from eprjphys.vcs.store_reviews import _HardwareRepoReviewsMixin
 
 TRACKED = ("eprjphys.yaml", "eprjphys.yml", "power-intent.yaml")
 
@@ -96,7 +99,7 @@ def snapshot_yaml(repo: HardwareRepo) -> dict[str, str | None]:
     return files
 
 
-class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
+class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareRepoReviewsMixin):
     """Content-addressed local Hardware VCS repository rooted at `<root_dir>/.eprjphys/`."""
 
     def __init__(self, root_dir: str | Path, *, vault_key: bytes | None = None) -> None:
@@ -114,6 +117,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
         self.ledger_file: Path = self.vcs_dir / "ledger.jsonl"
         self.experiments_file: Path = self.vcs_dir / "experiments.json"
         self.tag_meta_file: Path = self.vcs_dir / "tag_metadata.json"
+        self.reviews_file: Path = self.vcs_dir / "reviews.json"
 
     # ------------------------------------------------------------------
     # Repository lifecycle & internal helpers
@@ -203,6 +207,12 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
             _atomic_write_json(self.tag_meta_file, {})
         if not self.ledger_file.is_file():
             _atomic_write_bytes(self.ledger_file, b"")
+        if not self.reviews_file.is_file():
+            with sidecar_write_lock(self.reviews_file):
+                if not self.reviews_file.is_file():
+                    self._write_reviews_store_raw(
+                        {"schema_version": REVIEWS_SCHEMA_VERSION, "pairs": {}}
+                    )
 
         config = self._read_config()
         return {
@@ -600,7 +610,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin):
                 self.get_blob(editor_source_blob).decode("utf-8")
         else:
             editor_source_blob = None
-        snapshot_bytes = canonical_json(snapshot).encode("utf-8")
+        snapshot_bytes = canonical_json(snapshot, assume_string_keys=True).encode("utf-8")
         snapshot_blob = self.put_blob(snapshot_bytes)
 
         branch = self.current_branch()
@@ -1145,6 +1155,8 @@ __all__ = [
     "EXPERIMENTS_SCHEMA_VERSION",
     "LOCKS_SCHEMA_VERSION",
     "REPO_SCHEMA_VERSION",
+    "REVIEWS_SCHEMA_VERSION",
+    "REVIEW_BUNDLE_SCHEMA_VERSION",
     "TRACKED",
     "HardwareRepo",
     "IntegrityError",

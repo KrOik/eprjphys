@@ -59,7 +59,7 @@
   margin: var(--sp-2) 0;
 }
 .topo-palette button { height: 21px; cursor: pointer; border: 1px solid var(--border-control); }
-.topo-palette button:hover, .topo-palette button:focus-visible { outline: 2px solid var(--accent); }
+.topo-palette button:hover, .topo-palette button:focus-visible { outline: 2px solid var(--int-focus); }
 #topoColorPicker form { justify-content: space-between; }
 #topoColorPicker input[type=color] { width: 32px; height: 24px; cursor: pointer; padding: 0; border: 1px solid var(--border-control); }
 #topoColorPicker > button {

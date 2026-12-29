@@ -307,8 +307,9 @@ test('design rules modal closes immediately when clean across all four dismiss t
   const triggers = [
     () => byId('btnRulesCloseX').click(),
     () => byId('btnRulesCancel').click(),
-    () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
-    () => rulesBd.dispatchEvent(new MouseEvent('click', { bubbles: true })),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => rulesBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => rulesBd.dispatchEvent(new Event('cancel', { cancelable: true })),
   ];
 
   for (const trigger of triggers) {
@@ -333,8 +334,9 @@ test('design rules modal prompts before discarding dirty rule edits across all d
   const triggers = [
     () => byId('btnRulesCloseX').click(),
     () => byId('btnRulesCancel').click(),
-    () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
-    () => rulesBd.dispatchEvent(new MouseEvent('click', { bubbles: true })),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => rulesBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => rulesBd.dispatchEvent(new Event('cancel', { cancelable: true })),
   ];
 
   for (const trigger of triggers) {
@@ -436,7 +438,7 @@ test('Escape closes #edsConfirmBackdrop before #rulesModalBackdrop and prevents 
   dropInput.dispatchEvent(new Event('input', { bubbles: true }));
 
   // First Escape opens confirm modal
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await flushMicrotasks();
   expect(confirmBd.classList.contains('open')).toBe(true);
   expect(rulesBd.classList.contains('open')).toBe(true);
@@ -448,7 +450,7 @@ test('Escape closes #edsConfirmBackdrop before #rulesModalBackdrop and prevents 
   expect(rulesBd.classList.contains('open')).toBe(true);
 
   // Second Escape closes #edsConfirmBackdrop (canceling discard) while keeping #rulesModalBackdrop open
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await flushMicrotasks();
   expect(confirmBd.classList.contains('open')).toBe(false);
   expect(rulesBd.classList.contains('open')).toBe(true);
@@ -494,8 +496,9 @@ test('connect drawer closes immediately when clean and prompts before discarding
   const triggers = [
     () => byId('btnCloseConnectDrawer').click(),
     () => byId('btnCancelConnectDrawer').click(),
-    () => connectBd.dispatchEvent(new MouseEvent('click', { bubbles: true })),
-    () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => connectBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => connectBd.dispatchEvent(new Event('cancel', { cancelable: true })),
   ];
 
   // Clean close across all 4 triggers
@@ -527,7 +530,7 @@ test('connect drawer closes immediately when clean and prompts before discarding
     expect(confirmBd.classList.contains('open')).toBe(true);
 
     // Escape closes confirm modal first, keeping drawer open
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await flushMicrotasks();
     expect(confirmBd.classList.contains('open')).toBe(false);
     expect(connectBd.classList.contains('open')).toBe(true);

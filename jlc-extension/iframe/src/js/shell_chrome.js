@@ -322,17 +322,24 @@
     const staleEl = $('ctxStaleChip');
     if (staleEl) {
       if (state.boardDirty) {
+        staleEl.hidden = false;
         staleEl.style.display = '';
-        staleEl.textContent = '⚠ 画布已变更';
+        const textEl = $('ctxStaleText');
+        const label = state.analysis ? '⚠ 画布已变更（上次结果）' : '⚠ 画布已变更';
+        if (textEl) textEl.textContent = label;
+        else staleEl.textContent = label;
         staleEl.title = c.freshness.stale || '画布已修改，请重新同步并检查';
+        const resyncBtn = $('btnCtxResync');
+        if (resyncBtn) resyncBtn.disabled = Boolean(state.txRunning);
       } else {
-        staleEl.style.display = 'none';
+        staleEl.hidden = true;
       }
     }
   }
 
   let pathEditUnlocked = false;
   let confirmModalResolver = null;
+  let confirmModalMode = 'confirm';
   let confirmModalHasCheckbox = false;
   let settingsBridgeCheck = null;
   /** @type {Record<string, string | boolean> | null} */
@@ -360,25 +367,67 @@
     return Object.keys(connectDrawerInitialValues).some((k) => current[k] !== connectDrawerInitialValues[k]);
   }
 
+  function showNativeDialog(dlg) {
+    if (!dlg) return;
+    dlg.classList.add('open');
+    if (typeof dlg.showModal === 'function' && !dlg.open) {
+      try {
+        dlg.showModal();
+      } catch (_e) {
+        dlg.setAttribute?.('open', 'open');
+      }
+    }
+  }
+
+  function closeNativeDialog(dlg) {
+    if (!dlg) return;
+    dlg.classList.remove('open');
+    if (typeof dlg.close === 'function' && dlg.open) {
+      try {
+        dlg.close();
+      } catch (_e) {}
+    } else if (typeof dlg.removeAttribute === 'function') {
+      dlg.removeAttribute('open');
+    }
+  }
+
+  function settlePendingConfirmModal() {
+    if (!confirmModalResolver) return;
+    const prev = confirmModalResolver;
+    const prevMode = confirmModalMode;
+    const prevHasCheckbox = confirmModalHasCheckbox;
+    confirmModalResolver = null;
+    confirmModalMode = 'confirm';
+    confirmModalHasCheckbox = false;
+    if (prevMode === 'prompt') {
+      prev(null);
+    } else {
+      prev(prevHasCheckbox ? { accepted: false, checked: false } : false);
+    }
+  }
+
   function openSettingsConfirmModal(opts) {
     const o = opts || {};
     const hasCheckbox = Boolean(o.checkboxLabel);
     const bd = $('edsConfirmBackdrop');
     if (!bd) {
-      const ok = Boolean(window.confirm(o.message || '确认继续？'));
-      return Promise.resolve(hasCheckbox ? { accepted: ok, checked: false } : ok);
+      // Fail closed in sandboxed/headless environments instead of calling window.confirm().
+      return Promise.resolve(hasCheckbox ? { accepted: false, checked: false } : false);
     }
-    if (confirmModalResolver) {
-      const prev = confirmModalResolver;
-      const prevHasCheckbox = confirmModalHasCheckbox;
-      confirmModalResolver = null;
-      confirmModalHasCheckbox = false;
-      prev(prevHasCheckbox ? { accepted: false, checked: false } : false);
-    }
+    settlePendingConfirmModal();
     if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '确认操作';
     if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
     if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
     if ($('btnConfirmOk')) $('btnConfirmOk').textContent = o.confirmLabel || '确认';
+    const inputRow = $('edsConfirmInputRow');
+    const inputEl = $('edsConfirmInput');
+    const inputErr = $('edsConfirmInputError');
+    if (inputRow) inputRow.hidden = true;
+    if (inputEl) inputEl.value = '';
+    if (inputErr) {
+      inputErr.textContent = '';
+      inputErr.hidden = true;
+    }
     const cbRow = $('edsConfirmCheckboxRow');
     const cb = $('edsConfirmCheckbox');
     const cbLabel = $('edsConfirmCheckboxLabel');
@@ -386,15 +435,56 @@
       if (hasCheckbox) {
         cbLabel.textContent = String(o.checkboxLabel);
         cb.checked = Boolean(o.checkboxChecked);
-        cbRow.style.display = 'flex';
+        cbRow.hidden = false;
       } else {
         cbLabel.textContent = '';
         cb.checked = false;
-        cbRow.style.display = 'none';
+        cbRow.hidden = true;
       }
     }
-    bd.classList.add('open');
+    confirmModalMode = 'confirm';
     confirmModalHasCheckbox = hasCheckbox;
+    showNativeDialog(bd);
+    if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
+      try { $('btnConfirmOk').focus(); } catch (_e) {}
+    }
+    return new Promise((resolve) => {
+      confirmModalResolver = resolve;
+    });
+  }
+
+  function openSettingsPromptModal(opts) {
+    const o = opts || {};
+    const bd = $('edsConfirmBackdrop');
+    const inputRow = $('edsConfirmInputRow');
+    const inputEl = $('edsConfirmInput');
+    if (!bd || !inputRow || !inputEl) {
+      return Promise.resolve(null);
+    }
+    settlePendingConfirmModal();
+    if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '请输入';
+    if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
+    if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
+    if ($('btnConfirmOk')) $('btnConfirmOk').textContent = o.confirmLabel || '确认';
+    const cbRow = $('edsConfirmCheckboxRow');
+    const cb = $('edsConfirmCheckbox');
+    if (cb) cb.checked = false;
+    if (cbRow) cbRow.hidden = true;
+    inputEl.value = o.defaultValue != null ? String(o.defaultValue) : '';
+    inputEl.placeholder = o.placeholder != null ? String(o.placeholder) : '';
+    inputRow.hidden = false;
+    const inputErr = $('edsConfirmInputError');
+    if (inputErr) {
+      inputErr.textContent = '';
+      inputErr.hidden = true;
+    }
+    confirmModalMode = 'prompt';
+    confirmModalHasCheckbox = false;
+    showNativeDialog(bd);
+    try {
+      inputEl.focus();
+      if (typeof inputEl.select === 'function') inputEl.select();
+    } catch (_e) {}
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
     });
@@ -402,17 +492,30 @@
 
   function closeSettingsConfirmModal(accepted) {
     const bd = $('edsConfirmBackdrop');
-    if (bd) bd.classList.remove('open');
+    const mode = confirmModalMode;
+    const inputEl = $('edsConfirmInput');
+    const inputValue = inputEl ? inputEl.value : '';
     const cb = $('edsConfirmCheckbox');
     const checked = Boolean(accepted && cb && cb.checked);
     const hasCheckbox = confirmModalHasCheckbox;
+    closeNativeDialog(bd);
+    confirmModalMode = 'confirm';
     confirmModalHasCheckbox = false;
     if (cb) cb.checked = false;
-    if ($('edsConfirmCheckboxRow')) $('edsConfirmCheckboxRow').style.display = 'none';
+    if ($('edsConfirmCheckboxRow')) $('edsConfirmCheckboxRow').hidden = true;
+    if ($('edsConfirmInputRow')) $('edsConfirmInputRow').hidden = true;
+    if ($('edsConfirmInputError')) {
+      $('edsConfirmInputError').textContent = '';
+      $('edsConfirmInputError').hidden = true;
+    }
     if (confirmModalResolver) {
       const fn = confirmModalResolver;
       confirmModalResolver = null;
-      fn(hasCheckbox ? { accepted: Boolean(accepted), checked } : Boolean(accepted));
+      if (mode === 'prompt') {
+        fn(accepted ? inputValue : null);
+      } else {
+        fn(hasCheckbox ? { accepted: Boolean(accepted), checked } : Boolean(accepted));
+      }
     }
   }
 
@@ -563,7 +666,7 @@
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = snapshotConnectDrawerValues();
-    bd.classList.add('open');
+    showNativeDialog(bd);
     if ($('cfgOwner')) $('cfgOwner').focus();
   }
 
@@ -677,7 +780,7 @@
     setPathEditUnlocked(false);
     connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
-    if (bd) bd.classList.remove('open');
+    if (bd) closeNativeDialog(bd);
   }
 
   async function requestCloseConnectDrawer() {
@@ -1105,13 +1208,33 @@
       }
     });
 
-    // Connect Project drawer triggers
+    // Connect Project drawer triggers & inline stale Re-sync action
+    if ($('btnCtxResync')) {
+      $('btnCtxResync').addEventListener('click', () => {
+        if (state.txRunning) return;
+        if (typeof handleReadCurrentPcb === 'function') {
+          handleReadCurrentPcb({ autoAnalyze: Boolean(state.analysis), forceRefresh: true });
+        }
+      });
+    }
     if ($('btnCloseConfirmModal')) $('btnCloseConfirmModal').addEventListener('click', () => closeSettingsConfirmModal(false));
     if ($('btnConfirmCancel')) $('btnConfirmCancel').addEventListener('click', () => closeSettingsConfirmModal(false));
     if ($('btnConfirmOk')) $('btnConfirmOk').addEventListener('click', () => closeSettingsConfirmModal(true));
+    if ($('edsConfirmInput')) {
+      $('edsConfirmInput').addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+          ev.preventDefault();
+          closeSettingsConfirmModal(true);
+        }
+      });
+    }
     if ($('edsConfirmBackdrop')) {
       $('edsConfirmBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConfirmBackdrop')) closeSettingsConfirmModal(false);
+      });
+      $('edsConfirmBackdrop').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeSettingsConfirmModal(false);
       });
     }
 
@@ -1212,6 +1335,10 @@
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConnectBackdrop')) void requestCloseConnectDrawer();
       });
+      $('edsConnectBackdrop').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        void requestCloseConnectDrawer();
+      });
     }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
@@ -1292,6 +1419,7 @@
       }
       if ($('btnUiZoomReset')) {
         $('btnUiZoomReset').textContent = clamped + '%';
+        $('btnUiZoomReset').setAttribute('aria-label', clamped + '% 重置界面缩放');
       }
       if ($('btnUiZoomOut')) $('btnUiZoomOut').disabled = clamped <= UI_SCALE_MIN;
       if ($('btnUiZoomIn')) $('btnUiZoomIn').disabled = clamped >= UI_SCALE_MAX;

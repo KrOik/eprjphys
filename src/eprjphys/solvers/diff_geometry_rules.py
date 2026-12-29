@@ -71,13 +71,13 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
+from eprjphys.core.pcb_geometry import pad_copper_polygon, valid_polygon
 from eprjphys.solvers.impedance import (
     LayerTransmissionGeometry,
     _resolve_layer_transmission_geometry,
     detect_differential_pairs,
     detect_topology_diff_pairs,
 )
-from eprjphys.solvers.padcheck_2d import pad_copper_polygon
 from eprjphys.solvers.si_crosstalk import scan_crosstalk
 
 SI_DIFF_WIDTH_UNIFORMITY: str = "SI_DIFF_WIDTH_UNIFORMITY"
@@ -710,10 +710,14 @@ def _pad_geom(
     _ctx: _DiffGeometryContext | None = None,
 ) -> Any:
     if pad.copper_polygons:
-        parts: list[Any] = []
         layered = layer is not None and len({
             getattr(p, "layer", pad.layer) for p in pad.copper_polygons
         }) > 1
+        if not layered and all(hasattr(item, "exterior_mm") for item in pad.copper_polygons):
+            geom = pad_copper_polygon(pad, allow_placeholder=True)
+            if geom is not None:
+                return geom
+        parts: list[Any] = []
         for item in pad.copper_polygons:
             if layered and not _layers_match(
                 getattr(item, "layer", pad.layer), layer, wildcard_all=True
@@ -722,10 +726,7 @@ def _pad_geom(
             if hasattr(item, "exterior_mm"):
                 g = _ctx.copper_poly_geom(item) if _ctx is not None else _copper_poly_geom(item)
             elif isinstance(item, (list, tuple)) and len(item) >= 3:
-                poly = Polygon(item)
-                if not poly.is_valid:
-                    poly = poly.buffer(0)
-                g = None if poly.is_empty else poly
+                g = valid_polygon(item)
             else:
                 g = None
             if g is not None:
@@ -737,20 +738,15 @@ def _pad_geom(
     hw = 0.5 * max(float(pad.width_mm), 0.0)
     hh = 0.5 * max(float(pad.height_mm), 0.0)
     if hw > 1e-4 and hh > 1e-4:
+        geom = pad_copper_polygon(pad, allow_placeholder=True)
+        if geom is not None:
+            return geom
         return box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
     return Point(pad.x_mm, pad.y_mm).buffer(max(0.5 * float(pad.drill_mm), 0.1))
 
 
 def _copper_poly_geom(poly: CopperPolygon) -> Any | None:
-    if len(poly.exterior_mm) < 3:
-        return None
-    holes = [h for h in poly.holes_mm if len(h) >= 3]
-    geom = Polygon(poly.exterior_mm, holes=holes)
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    if geom.is_empty:
-        return None
-    return geom
+    return valid_polygon(poly.exterior_mm, poly.holes_mm)
 
 
 def _dedup_stroke_facets(segs: Sequence[TraceSegment]) -> list[TraceSegment]:
@@ -1197,41 +1193,6 @@ def _classify_single_sided_phase_bump(
             return False, False
 
     return True, False
-
-
-def _is_clean_single_sided_phase_bump(
-    *,
-    run_pts: Sequence[tuple[float, float]],
-    coupled_before: bool,
-    coupled_after: bool,
-    pos_segs: Sequence[TraceSegment],
-    neg_segs: Sequence[TraceSegment],
-    neg_lines: Sequence[LineString],
-    neg_tree: STRtree,
-    w_nom: float,
-    width_rel_tol: float,
-    width_abs_tol_mm: float,
-    max_phase_bump_span_mm: float,
-    meander_bad_pts: Sequence[tuple[float, float]],
-    arc_max_phase_bump_span_mm: float = 25.0,
-) -> bool:
-    """Return True if a widened-gap run is a valid local single-sided phase bump."""
-    is_clean, _ = _classify_single_sided_phase_bump(
-        run_pts=run_pts,
-        coupled_before=coupled_before,
-        coupled_after=coupled_after,
-        pos_segs=pos_segs,
-        neg_segs=neg_segs,
-        neg_lines=neg_lines,
-        neg_tree=neg_tree,
-        w_nom=w_nom,
-        width_rel_tol=width_rel_tol,
-        width_abs_tol_mm=width_abs_tol_mm,
-        max_phase_bump_span_mm=max_phase_bump_span_mm,
-        meander_bad_pts=meander_bad_pts,
-        arc_max_phase_bump_span_mm=arc_max_phase_bump_span_mm,
-    )
-    return is_clean
 
 
 def _check_diff_gap_uniformity(
@@ -4447,11 +4408,11 @@ def _connector_fork(segs, pads, arc_centers, vertex, min_angle, min_through, par
     if sorted(map(len, arms.values())) != [1, 2]:
         return None
     ref = next(ref for ref, rays in arms.items() if len(rays) == 2)
-    from eprjphys.solvers.gnd_return import _is_connector_component
+    from eprjphys.solvers.gnd_decap_helpers import is_connector_component
 
     if any(parts[name].dnp for name in arms if name in parts):
         return None
-    if not _is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
+    if not is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
         return None
     remote = next(ref2 for ref2 in arms if ref2 != ref)
     tx, ty = arms[remote][0][1]

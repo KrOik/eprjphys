@@ -137,8 +137,10 @@ var edaEsbuildExportName = (() => {
     return trimmed.replace(/\/+$/, '');
   }
 
-  const BridgeProtocol = (() => {
+  function createBridgeProtocol() {
     const PANEL_PRESENCE_TOPIC = 'eprjphys.panel.presence';
+    const BRIDGE_TOKEN_TOPIC = 'eprjphys.bridge.token';
+    const BRIDGE_TOKEN_HEADER = 'X-EprjPhys-Bridge-Token';
     const LEASE_PREFIX = 'lease:';
     const LEGACY_ONLINE_CLIENT_ID = '__legacy_panel__';
     const LEASE_PROTOCOL_VERSION = 1;
@@ -479,7 +481,7 @@ var edaEsbuildExportName = (() => {
       }
     }
 
-    function sameEditorSource(a, b) {
+    function sameEditorSource(a, b, opts) {
       if (a === b) return true;
       if (typeof a !== 'string' || typeof b !== 'string') return false;
       const aHasCr = a.indexOf('\r') >= 0;
@@ -493,7 +495,10 @@ var edaEsbuildExportName = (() => {
       if (streamMatch === true) return true;
       if (streamMatch === false) return false;
       // Avoid synchronous multi-MB JSON.parse + full sort on the shared EasyEDA main thread.
-      if (Math.max(na.length, nb.length) > LARGE_CANONICAL_LIMIT_BYTES) {
+      const limit = (opts && typeof opts.largeCanonicalLimitBytes === 'number')
+        ? opts.largeCanonicalLimitBytes
+        : LARGE_CANONICAL_LIMIT_BYTES;
+      if (Math.max(na.length, nb.length) > limit) {
         return false;
       }
       const ca = canonicalizeEditorJsonl(na, true);
@@ -810,6 +815,8 @@ var edaEsbuildExportName = (() => {
 
     return {
       PANEL_PRESENCE_TOPIC,
+      BRIDGE_TOKEN_TOPIC,
+      BRIDGE_TOKEN_HEADER,
       LEASE_PREFIX,
       LEASE_PROTOCOL_VERSION,
       LEASE_ACTIVE_TTL_MS,
@@ -832,8 +839,10 @@ var edaEsbuildExportName = (() => {
       decodePanelLease,
       createHostLeaseCoordinator,
       createPanelLeasePublisher,
+      createBridgeProtocol,
     };
-  })();
+  }
+  const BridgeProtocol = createBridgeProtocol();
 
   function packJsonEnvelope(key, payload, statusOnly) {
     return BridgeProtocol.packJsonEnvelope(key, payload, statusOnly);
@@ -1030,6 +1039,56 @@ var edaEsbuildExportName = (() => {
   let token = null;
   let binding = '';
   let subscription;
+  let bridgeTokenSubscription;
+  // In-memory per-origin daemon session tokens; never persisted or logged.
+  const bridgeSessionTokens = new Map();
+  const bridgeTokenFetches = new Map();
+
+  function publishBridgeSessionToken(origin, sessionToken, instanceId) {
+    const validOrigin = validateEngineEndpointUrl(origin);
+    const cleaned = typeof sessionToken === 'string' ? sessionToken.trim() : '';
+    if (!validOrigin || !isLoopbackEndpointUrl(validOrigin) || !cleaned) return;
+    const inst = typeof instanceId === 'string' ? instanceId.trim() : '';
+    bridgeSessionTokens.set(validOrigin, { token: cleaned, instanceId: inst });
+    try {
+      eda.sys_MessageBus?.publish(
+        BridgeProtocol.BRIDGE_TOKEN_TOPIC,
+        JSON.stringify({
+          type: 'bridge_token',
+          origin: validOrigin,
+          token: cleaned,
+          instanceId: inst,
+        }),
+      );
+    } catch (_) {
+      // Message bus is optional in standalone test environments.
+    }
+  }
+
+  async function fetchBridgeSessionToken(origin) {
+    const validOrigin = validateEngineEndpointUrl(origin || getSavedBridgeUrl() || DEFAULT_BRIDGE_URL);
+    if (!validOrigin || !isLoopbackEndpointUrl(validOrigin)) return null;
+    if (typeof eda === 'undefined' || !eda.sys_ClientUrl || typeof eda.sys_ClientUrl.request !== 'function') {
+      return null;
+    }
+    const existing = bridgeTokenFetches.get(validOrigin);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const status = await localRequest(validOrigin, '/status');
+        const sessionToken = typeof status?.bridge_session_token === 'string'
+          ? status.bridge_session_token.trim()
+          : '';
+        return sessionToken || null;
+      } catch (_) {
+        return null;
+      } finally {
+        bridgeTokenFetches.delete(validOrigin);
+      }
+    })();
+    bridgeTokenFetches.set(validOrigin, task);
+    return task;
+  }
 
   function isSwitchLockActiveForOrigin(origin) {
     try {
@@ -1088,6 +1147,13 @@ var edaEsbuildExportName = (() => {
         const body = unpackJsonEnvelope(await parseResponseJson(resp),
           'eprjphysResultJson', 'eprjphysInspectJson', 'eprjphysHealthJson');
         if (!body || body.ok === false || resp.status >= 400) throw new Error('Local engine unavailable');
+        if (typeof body.bridge_session_token === 'string' && body.bridge_session_token.trim()) {
+          publishBridgeSessionToken(
+            origin,
+            body.bridge_session_token,
+            typeof body.instance_id === 'string' ? body.instance_id : '',
+          );
+        }
         return body;
       };
       return await Promise.race([
@@ -1305,6 +1371,11 @@ var edaEsbuildExportName = (() => {
     try { subscription?.unsubscribe?.(); } catch (_) {}
     try { /** @type {any} */ (subscription)?.cancel?.(); } catch (_) {}
     subscription = undefined;
+    try { bridgeTokenSubscription?.unsubscribe?.(); } catch (_) {}
+    try { /** @type {any} */ (bridgeTokenSubscription)?.cancel?.(); } catch (_) {}
+    bridgeTokenSubscription = undefined;
+    bridgeSessionTokens.clear();
+    bridgeTokenFetches.clear();
     hostLease.reset();
     try {
       if (typeof globalThis !== 'undefined' && globalThis[HOST_CLEANUP_KEY] === hostCleanup) {
@@ -1335,6 +1406,25 @@ var edaEsbuildExportName = (() => {
     try {
       subscription = eda.sys_MessageBus?.subscribe(BridgeProtocol.PANEL_PRESENCE_TOPIC, state => {
         hostLease.receive(state);
+      });
+    } catch (_) {}
+    try {
+      bridgeTokenSubscription = eda.sys_MessageBus?.subscribe(BridgeProtocol.BRIDGE_TOKEN_TOPIC, raw => {
+        let msg = null;
+        if (typeof raw === 'string') {
+          try { msg = JSON.parse(raw); } catch (_) { return; }
+        } else if (raw && typeof raw === 'object') {
+          msg = raw;
+        }
+        if (!msg || typeof msg !== 'object' || msg.type !== 'bridge_token_request') return;
+        const reqOrigin = validateEngineEndpointUrl(msg.origin || getSavedBridgeUrl() || DEFAULT_BRIDGE_URL);
+        if (!reqOrigin || !isLoopbackEndpointUrl(reqOrigin)) return;
+        const cached = !msg.forceRefresh ? bridgeSessionTokens.get(reqOrigin) : null;
+        if (cached && cached.token) {
+          publishBridgeSessionToken(reqOrigin, cached.token, cached.instanceId);
+          return;
+        }
+        fetchBridgeSessionToken(reqOrigin).catch(() => {});
       });
     } catch (_) {}
     timer = setTimeout(pollHost, 0);
@@ -4011,6 +4101,15 @@ var edaEsbuildExportName = (() => {
         }
         panelOpenedOnce = true;
         hostLease.notePanelOpened();
+        const panelBridgeOrigin = getSavedBridgeUrl();
+        if (panelBridgeOrigin && isLoopbackEndpointUrl(panelBridgeOrigin)) {
+          const cachedTok = bridgeSessionTokens.get(panelBridgeOrigin);
+          if (cachedTok && cachedTok.token) {
+            publishBridgeSessionToken(panelBridgeOrigin, cachedTok.token, cachedTok.instanceId);
+          } else {
+            fetchBridgeSessionToken(panelBridgeOrigin).catch(() => {});
+          }
+        }
         return true;
       } catch (_) {
         // A duplicate open may reject instead of returning false.

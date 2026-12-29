@@ -575,6 +575,23 @@ def compute_semantic_diff(
         )
 
     # 5e. Per-layer geometry ECNs
+    def _pad_label(p: Mapping[str, Any]) -> str:
+        if p.get("refdes") and p.get("pin"):
+            return f"{p['refdes']}.{p['pin']}"
+        return p.get("id") or p.get("refdes") or "pad"
+
+    def _pad_value_summary(p: Mapping[str, Any]) -> str:
+        parts = [f"{p['w_mm']}x{p['h_mm']}mm"]
+        drill = _q(p.get("drill_mm", 0.0))
+        plated_raw = p.get("plated", True)
+        plated = True if plated_raw is None else bool(plated_raw)
+        if drill > 0.0 or not plated:
+            parts.append(f"drill={drill}mm")
+            parts.append("PTH" if plated else "NPTH")
+        if p.get("copper_polygons"):
+            parts.append(f"polys={len(p['copper_polygons'])}")
+        return ", ".join(parts)
+
     for layer_name, ldiff in sorted(layer_diff.items()):
         for ko in ldiff["keepouts"]["added"]:
             _add_ecn(
@@ -705,6 +722,91 @@ def compute_semantic_diff(
                 bbox_mm=via["bbox_mm"],
                 base_value=None,
                 head_value=f"drill={via['drill_mm']}mm",
+            )
+
+        for pad in ldiff["pads"]["removed"]:
+            net = pad["net"]
+            label = _pad_label(pad)
+            summary_val = _pad_value_summary(pad)
+            _add_ecn(
+                severity="high" if _is_critical_net(net) else "medium",
+                category="pad",
+                title=f"Pad removed: {label} ({layer_name})",
+                detail=(
+                    f"Removed pad '{label}' ({summary_val}) on net '{net or 'unassigned'}' "
+                    f"({layer_name})."
+                ),
+                refdes=pad["refdes"] or None,
+                net=net or None,
+                layer=layer_name,
+                bbox_mm=pad["bbox_mm"],
+                base_value=summary_val,
+                head_value=None,
+            )
+        for pad in ldiff["pads"]["modified"]:
+            b_pad = pad["base"]
+            h_pad = pad["head"]
+            net = pad.get("net") or h_pad["net"] or b_pad["net"]
+            refdes = h_pad["refdes"] or b_pad["refdes"] or None
+            label = (
+                _pad_label(h_pad)
+                if (h_pad.get("refdes") or h_pad.get("id"))
+                else _pad_label(b_pad)
+            )
+            net_changed = b_pad["net"] != h_pad["net"]
+            b_drill = _q(b_pad.get("drill_mm", 0.0))
+            h_drill = _q(h_pad.get("drill_mm", 0.0))
+            drill_changed = b_drill != h_drill
+            b_plated_raw = b_pad.get("plated", True)
+            h_plated_raw = h_pad.get("plated", True)
+            b_plated = True if b_plated_raw is None else bool(b_plated_raw)
+            h_plated = True if h_plated_raw is None else bool(h_plated_raw)
+            plated_changed = b_plated != h_plated
+            is_high = (
+                plated_changed
+                or drill_changed
+                or net_changed
+                or _is_critical_net(b_pad["net"])
+                or _is_critical_net(h_pad["net"])
+            )
+            b_val = _pad_value_summary(b_pad)
+            h_val = _pad_value_summary(h_pad)
+            if net_changed:
+                b_val = f"net={b_pad['net'] or 'unassigned'}, {b_val}"
+                h_val = f"net={h_pad['net'] or 'unassigned'}, {h_val}"
+            _add_ecn(
+                severity="high" if is_high else "medium",
+                category="pad",
+                title=f"Pad modified: {label} ({layer_name})",
+                detail=(
+                    f"Pad '{label}' on net '{net or 'unassigned'}' ({layer_name}) modified: "
+                    f"{', '.join(pad['changes'])}."
+                ),
+                refdes=refdes,
+                net=net or None,
+                layer=layer_name,
+                bbox_mm=pad["bbox_mm"],
+                base_value=b_val,
+                head_value=h_val,
+            )
+        for pad in ldiff["pads"]["added"]:
+            net = pad["net"]
+            label = _pad_label(pad)
+            summary_val = _pad_value_summary(pad)
+            _add_ecn(
+                severity="high" if _is_critical_net(net) else "medium",
+                category="pad",
+                title=f"Pad added: {label} ({layer_name})",
+                detail=(
+                    f"Added pad '{label}' ({summary_val}) on net '{net or 'unassigned'}' "
+                    f"({layer_name})."
+                ),
+                refdes=pad["refdes"] or None,
+                net=net or None,
+                layer=layer_name,
+                bbox_mm=pad["bbox_mm"],
+                base_value=None,
+                head_value=summary_val,
             )
 
         for pour in ldiff["pours"]["removed"]:

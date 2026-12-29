@@ -6,280 +6,36 @@ context; neither request handlers nor boards are retained by the registry.
 
 from __future__ import annotations
 
-import contextvars
 import copy
-import math
 import secrets
 import threading
 import time
 from collections import OrderedDict
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from eprjphys.core.progressive import (
+    ProgressiveTracker,
+    StageSpec,
+    current_progressive_tracker,
+    estimate_analyze_stages,
+    estimate_gnd_scan_stages,
+    estimate_rail_scan_stages,
+    progressive_tracker_scope,
+)
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 
 from .jobs import JobRejectedError, current_job_heartbeat
 
-try:
-    import eprjphys.core.progressive as _core
-except ModuleNotFoundError as exc:
-    # Only support a missing optional module, never hide a broken core import.
-    if exc.name != "eprjphys.core.progressive":
-        raise
-    _core = None
-
-
-@dataclass(frozen=True, slots=True)
-class _StageSpec:
-    id: str
-    label_zh: str
-    weight: float
-    prior_ms: float
-    optional: bool = False
-
-
-@dataclass(slots=True)
-class _Stage:
-    spec: Any
-    state: str = "pending"
-    started: float | None = None
-    ended: float | None = None
-    fraction: float | None = None
-    detail: str = ""
-    done_units: int | None = None
-    total_units: int | None = None
-
-
-class _FallbackTracker:
-    """Compatibility path for installations predating core.progressive."""
-
-    def __init__(self, stages, *, cancel_event=None):
-        self._lock = threading.RLock()
-        self._stages = {s.id: _Stage(s) for s in stages}
-        self.cancel_event = cancel_event or threading.Event()
-        self._start = time.monotonic()
-        self._end: float | None = None
-        self._state = "running"
-        self._frames: list[dict[str, Any]] = []
-        self._immutable_seqs: set[int] = set()
-        self._percent = 0
-        self._eta: float | None = None
-        self._last_sample = self._start
-        self._callbacks: dict[str, list] = {}
-
-    def has_stage(self, stage_id):
-        return stage_id in self._stages
-
-    def register_callback(self, name, callback):
-        with self._lock:
-            self._callbacks.setdefault(name, []).append(callback)
-
-        def unregister():
-            with self._lock:
-                if callback in self._callbacks[name]:
-                    self._callbacks[name].remove(callback)
-
-        return unregister
-
-    def emit_solver_event(self, event_name, payload):
-        with self._lock:
-            listeners = list(self._callbacks.get(event_name, ()))
-        for callback in listeners:
-            callback(payload)
-
-    def start_stage(self, stage_id, detail_zh=None):
-        with self._lock:
-            stage = self._stages[stage_id]
-            if stage.state == "pending":
-                stage.started = time.monotonic()
-                stage.state = "running"
-            if detail_zh is not None:
-                stage.detail = detail_zh
-
-    def update_subprogress(
-        self, stage_id, fraction, detail_zh=None, done_units=None, total_units=None
-    ):
-        with self._lock:
-            self.start_stage(stage_id, detail_zh)
-            stage = self._stages[stage_id]
-            if stage.state == "running":
-                stage.fraction = max(stage.fraction or 0.0, min(float(fraction), 1.0))
-                stage.done_units, stage.total_units = done_units, total_units
-
-    def _end_stage(self, stage_id, state, detail):
-        with self._lock:
-            stage = self._stages[stage_id]
-            if stage.ended is None:
-                self.start_stage(stage_id, detail)
-                stage.state = state
-                stage.ended = time.monotonic()
-
-    def finish_stage(self, stage_id, detail_zh=None):
-        self._end_stage(stage_id, "done", detail_zh)
-
-    def skip_stage(self, stage_id, detail_zh=None):
-        self._end_stage(stage_id, "skipped", detail_zh)
-
-    def fail_stage(self, stage_id, detail_zh=None):
-        self._end_stage(stage_id, "error", detail_zh)
-
-    def finish(self):
-        with self._lock:
-            for sid in self._stages:
-                self.finish_stage(sid)
-            self._end = time.monotonic()
-            self._state = "done"
-
-    def fail(self, detail_zh=None):
-        with self._lock:
-            for sid, stage in self._stages.items():
-                if stage.state == "running":
-                    self.fail_stage(sid, detail_zh)
-            self._end = time.monotonic()
-            self._state = "error"
-
-    def emit_delta(
-        self, item_key, patch, *, stage_id=None, mark_stage_done=False, immutable=False
-    ):
-        # Take ownership before locking: copying a large field must not stall cancellation.
-        if immutable:
-            owned = dict(patch) if isinstance(patch, dict) else patch
-        else:
-            owned = copy.deepcopy(patch)
-        with self._lock:
-            seq = len(self._frames) + 1
-            if immutable:
-                self._immutable_seqs.add(seq)
-            self._frames.append(
-                {
-                    "seq": seq,
-                    "item_key": item_key,
-                    "patch": owned,
-                    "at_ms": (time.monotonic() - self._start) * 1000,
-                }
-            )
-            if stage_id and mark_stage_done:
-                self.finish_stage(stage_id)
-            return seq
-
-    def _clone_frames(self, frames, immutable_seqs, *, copy_frames):
-        if not frames:
-            return []
-        if not copy_frames or (
-            immutable_seqs and all(frame["seq"] in immutable_seqs for frame in frames)
-        ):
-            return [dict(frame) for frame in frames]
-        if not immutable_seqs:
-            return copy.deepcopy(frames)
-        return [
-            dict(frame) if frame["seq"] in immutable_seqs else copy.deepcopy(frame)
-            for frame in frames
-        ]
-
-    def deltas_since(self, since_seq=0, *, copy_frames=True):
-        with self._lock:
-            end = len(self._frames)
-            frames = self._frames[max(0, since_seq) : end]
-            immutable_seqs = frozenset(self._immutable_seqs)
-        return end, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames)
-
-    def read_since(self, since_seq=0, *, copy_frames=True):
-        # The stage completion and its delta must describe the same instant.
-        # Cloning the potentially large JSON arrays happens outside the lock.
-        with self._lock:
-            end = len(self._frames)
-            frames = self._frames[max(0, since_seq) : end]
-            immutable_seqs = frozenset(self._immutable_seqs)
-            progress = self.snapshot_progress()
-        return end, self._clone_frames(frames, immutable_seqs, copy_frames=copy_frames), progress
-
-    def snapshot_progress(self):
-        with self._lock:
-            now = self._end or time.monotonic()
-            elapsed = (now - self._start) * 1000
-            pending, rows = [], []
-            current = None
-            total = done = partial = prior = 0.0
-            for sid, stage in self._stages.items():
-                spec = stage.spec
-                ms = ((stage.ended or now) - (stage.started or now)) * 1000
-                total += spec.weight
-                prior += spec.prior_ms
-                fraction = 0.0
-                if stage.state in {"done", "skipped"}:
-                    done += spec.weight
-                    fraction = 1.0
-                else:
-                    pending.append(sid)
-                    if stage.state == "running":
-                        current = current or stage
-                        fraction = stage.fraction
-                        if fraction is None:
-                            fraction = 0.85 * (1 - math.exp(-ms / max(1.0, spec.prior_ms)))
-                        partial += fraction * spec.weight
-                rows.append(
-                    dict(
-                        id=sid,
-                        label_zh=spec.label_zh,
-                        status=stage.state,
-                        optional=spec.optional,
-                        fraction=fraction,
-                        elapsed_ms=ms,
-                        started_ms=(stage.started - self._start) * 1000 if stage.started else None,
-                        ended_ms=(stage.ended - self._start) * 1000 if stage.ended else None,
-                        done_units=stage.done_units,
-                        total_units=stage.total_units,
-                        detail_zh=stage.detail,
-                        weight=spec.weight,
-                        prior_ms=spec.prior_ms,
-                    )
-                )
-            total = max(total, 1e-9)
-            progress = min(1.0, (done + partial) / total)
-            self._percent = max(self._percent, min(99, int(progress * 100)))
-            alpha = min(1.0, done / (0.2 * total))
-            measured = elapsed / progress if progress else prior
-            raw = (1.0 - progress) * ((1.0 - alpha) * prior + alpha * measured)
-            if self._eta is None:
-                self._eta = raw
-            else:
-                # Wall-clock smoothing: repeated polling cannot accelerate the ETA.
-                gain = 1.0 - math.exp(-max(0.0, now - self._last_sample) / 0.8)
-                self._eta += gain * min(0.0, raw - self._eta)
-            self._last_sample = now
-            return dict(
-                state=self._state,
-                percent=100 if self._state == "done" else self._percent,
-                elapsed_ms=elapsed,
-                eta_ms=0.0 if self._end else self._eta,
-                completed_items=len(rows) - len(pending),
-                total_items=len(rows),
-                current_stage_id=current.spec.id if current else "",
-                current_label_zh=current.spec.label_zh if current else "",
-                current_detail_zh=current.detail if current else "",
-                pending_items=pending,
-                stages=rows,
-            )
-
-
-_current = contextvars.ContextVar("bridge_progressive_tracker", default=None)
-
-
-@contextmanager
-def _fallback_scope(tracker):
-    token = _current.set(tracker)
-    try:
-        yield tracker
-    finally:
-        _current.reset(token)
-
-
-HAS_PROGRESSIVE_CORE = _core is not None
-StageSpec = _core.StageSpec if _core else _StageSpec
-ProgressiveTracker = _core.ProgressiveTracker if _core else _FallbackTracker
-progressive_tracker_scope = _core.progressive_tracker_scope if _core else _fallback_scope
-current_progressive_tracker = _core.current_progressive_tracker if _core else _current.get
+__all__ = [
+    "ProgressiveJob",
+    "ProgressiveJobRegistry",
+    "ProgressiveTracker",
+    "StageSpec",
+    "current_progressive_tracker",
+    "job_stages",
+    "progressive_tracker_scope",
+]
 
 
 def job_stages(
@@ -297,29 +53,29 @@ def job_stages(
     skip_return_path=False,
     skip_board_audits=False,
 ):
-    """Keep wire ids stable even with different core versions."""
+    """Estimate job stages while preserving wire stage ordering and disabled-stage filtering."""
     threads = budget.cpu_threads if budget else 1
-    labels = {
-        "analyze": [
-            ("grid_roles", "准备网格与供电角色", 45),
-            ("dc_ir_vias", "计算冷态压降和过孔电流", 250),
-            ("safe_current_envelope", "估算支路安全电流", 200),
-            ("thermal_coupled", "迭代温升场", 850),
-            ("loop_and_roi", "计算回路和局部热点", 320),
-            ("rail_patches", "生成改板建议", 85),
-            ("return_path", "复核回流路径", 130),
-            ("impedance", "计算阻抗", 90),
-            ("layout_audit", "复核全板布线", 210),
-        ],
-        "scan-rails": [
-            ("rails_init", "识别电源轨", 30),
-            ("rail_scan", "逐路扫描电源", (1100 if coupled else 270) * max(1, rail_count)),
-        ],
-        "gnd-return/scan": [
-            ("mesh_ports", "准备地网与端口", 150),
-            ("freq_batch", "扫描频点", 35 * n_points),
-            ("gnd_scan_full", "汇总地回流场", 60),
-        ],
+    stage_order = {
+        "analyze": (
+            "grid_roles",
+            "dc_ir_vias",
+            "safe_current_envelope",
+            "thermal_coupled",
+            "loop_and_roi",
+            "rail_patches",
+            "return_path",
+            "impedance",
+            "layout_audit",
+        ),
+        "scan-rails": (
+            "rails_init",
+            "rail_scan",
+        ),
+        "gnd-return/scan": (
+            "mesh_ports",
+            "freq_batch",
+            "gnd_scan_full",
+        ),
     }
     disabled = set()
     if not coupled:
@@ -330,40 +86,27 @@ def job_stages(
         disabled.update(("return_path", "impedance"))
     if skip_board_audits:
         disabled.add("layout_audit")
-    core_specs = {}
-    if _core:
-        estimate = {
-            "analyze": _core.estimate_analyze_stages,
-            "scan-rails": _core.estimate_rail_scan_stages,
-            "gnd-return/scan": _core.estimate_gnd_scan_stages,
-        }[kind]
-        options = dict(
-            dx_mm=dx_mm,
-            performance_mode=bool(budget),
-            cpu_threads=threads,
-            cache_hits=set(cache_hits),
-        )
-        if kind == "gnd-return/scan":
-            options.update(n_points=n_points)
+    estimate = {
+        "analyze": estimate_analyze_stages,
+        "scan-rails": estimate_rail_scan_stages,
+        "gnd-return/scan": estimate_gnd_scan_stages,
+    }[kind]
+    options = dict(
+        dx_mm=dx_mm,
+        performance_mode=bool(budget),
+        cpu_threads=threads,
+        cache_hits=set(cache_hits),
+    )
+    if kind == "gnd-return/scan":
+        options.update(n_points=n_points)
+    else:
+        options.update(coupled=coupled, include_loop_gnd=include_loop_gnd)
+        if kind == "scan-rails":
+            options.update(rail_count=rail_count)
         else:
-            options.update(coupled=coupled, include_loop_gnd=include_loop_gnd)
-            if kind == "scan-rails":
-                options.update(rail_count=rail_count)
-            else:
-                options.update(roi_zoom=roi_zoom)
-        core_specs = {spec.id: spec for spec in estimate(board, **options)}
-    scale = (1 + len(board.traces) / 5000 + len(board.vias) / 2000) ** 0.5
-    scale *= max(1, len(board.copper_layers()) / 2) * max(0.25, 0.5 / dx_mm)
-    result = []
-    for sid, label, ms in labels[kind]:
-        if sid in disabled:
-            continue
-        if sid in core_specs:
-            result.append(core_specs[sid])
-        else:
-            prior = 1.0 if sid in cache_hits else max(1.0, ms * scale / math.sqrt(threads))
-            result.append(StageSpec(sid, label, prior, prior))
-    return result
+            options.update(roi_zoom=roi_zoom)
+    core_specs = {spec.id: spec for spec in estimate(board, **options)}
+    return [core_specs[sid] for sid in stage_order[kind] if sid not in disabled]
 
 
 @dataclass(slots=True)
