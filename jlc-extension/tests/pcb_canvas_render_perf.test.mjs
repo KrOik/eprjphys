@@ -188,13 +188,25 @@ test('hover preserves _boardBaseKey, keeps compPadHi overlay z-order/alpha, and 
   assert.equal(engine._boardBaseKey, initialKey, 'hover must not invalidate _boardBaseKey');
   assert.equal(baseCtx.ops.length, baseOpsAfterFirst, '_boardBase must not be redrawn on hover');
 
-  // Verify highlighted pad is rendered on mainCtx with SUBSTRATE_STYLE.compPadHi after _boardBase and before _drawPadDrills
+  // Verify highlighted pad is rendered on mainCtx with SUBSTRATE_STYLE.compPadHi after _boardBase and before pad drills (_boardDetail surface)
   const drawBaseIdx = mainCtx.ops.findIndex(o => o.op === 'drawImage' && o.args[0] === baseCanvas);
   const hiPadFillIdx = mainCtx.ops.findIndex(o => o.op === 'fill' && o.fillStyle === 'rgba(120, 250, 182, 0.92)');
+  const detailCanvas = engine._boardDetail;
   const drillFillIdx = mainCtx.ops.findIndex(o => o.op === 'fill' && o.fillStyle === 'rgb(40, 46, 54)');
+  const drawDetailIdx = detailCanvas ? mainCtx.ops.findIndex(o => o.op === 'drawImage' && o.args[0] === detailCanvas) : -1;
   assert.ok(drawBaseIdx >= 0, 'expected _boardBase drawImage');
   assert.ok(hiPadFillIdx > drawBaseIdx, 'highlighted component pad must draw after _boardBase');
-  assert.ok(drillFillIdx > hiPadFillIdx, 'pad drills must draw after highlighted component pads');
+  if (drillFillIdx >= 0) {
+    assert.ok(drillFillIdx > hiPadFillIdx, 'pad drills must draw after highlighted component pads');
+  } else {
+    assert.ok(detailCanvas, 'expected _boardDetail offscreen canvas when pad drills are cached');
+    const detailCtx = detailCanvas.getContext();
+    assert.ok(
+      detailCtx.ops.some(o => o.op === 'fill' && o.fillStyle === 'rgb(40, 46, 54)'),
+      'expected pad drills to be drawn onto _boardDetail',
+    );
+    assert.ok(drawDetailIdx > hiPadFillIdx, '_boardDetail (containing pad drills) must draw after highlighted component pads');
+  }
 
   // Verify alpha matches _drawBoardBase when paper theme is active (0.22)
   mainCtx.ops.length = 0;

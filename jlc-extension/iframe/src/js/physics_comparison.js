@@ -334,6 +334,7 @@
         unbind.forEach(off=>off());
         views.forEach(({canvas, engine})=>{
           if (engine && typeof engine.destroy === 'function') engine.destroy();
+          else if (engine && typeof engine.dispose === 'function') engine.dispose();
           if (canvas) {
             canvas.width = 0;
             canvas.height = 0;
