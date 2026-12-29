@@ -78,6 +78,7 @@ from .heatmaps import _build_heatmaps_payload
 from .inspect import _resolve_cached_rail_inputs
 from .studies import _build_what_if_model_scope, _preview_dc_via, _preview_return
 from .workspace import (
+    _ensure_managed_baseline,
     _managed_workspaces_root,
     _scope_intent_review,
     _snapshot_managed_repair,
@@ -1078,6 +1079,7 @@ class _WhatIfHandlersMixin:
                     or target_path.name != "power-intent.yaml"
                 ):
                     raise VaultAccessDeniedError()
+                _ensure_managed_baseline(target_path.resolve().parent)
                 if is_yaml_mode and isinstance(raw_yaml_text, str):
                     text_out = (
                         raw_yaml_text if raw_yaml_text.endswith("\n") else raw_yaml_text + "\n"

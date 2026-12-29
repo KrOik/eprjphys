@@ -52,6 +52,7 @@ _CANONICAL_VOLATILE_KEYS: frozenset[str] = frozenset(
         "durationMs",
     }
 )
+_VOLATILE_JSON_TOKENS: tuple[str, ...] = tuple(f'"{k}":' for k in _CANONICAL_VOLATILE_KEYS)
 
 _LCSC_ATTR_KEYS: tuple[str, ...] = (
     "supplier part",
@@ -188,6 +189,10 @@ def _strip_volatile(value: Any) -> Any:
     return value
 
 
+def _ring_key(pts: list[list[float]]) -> tuple[tuple[float, float], ...]:
+    return tuple((pt[0], pt[1]) for pt in pts)
+
+
 def canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
     """Serialize the canonical engineering payload of *snapshot* to UTF-8 JSON bytes.
 
@@ -197,9 +202,13 @@ def canonicalize_snapshot_bytes(snapshot: dict[str, Any]) -> bytes:
     """
     if "geometry" in snapshot or "board_meta" in snapshot:
         core_keys = ("schema_version", "board_meta", "stackup", "bom", "netlist", "geometry")
-        payload = {k: _strip_volatile(snapshot[k]) for k in core_keys if k in snapshot}
-    else:
-        payload = _strip_volatile(snapshot)
+        payload = {k: snapshot[k] for k in core_keys if k in snapshot}
+        encoded = canonical_json(payload, assume_string_keys=True)
+        if any(tok in encoded for tok in _VOLATILE_JSON_TOKENS):
+            stripped = {k: _strip_volatile(snapshot[k]) for k in core_keys if k in snapshot}
+            encoded = canonical_json(stripped, assume_string_keys=True)
+        return encoded.encode("utf-8")
+    payload = _strip_volatile(snapshot)
     return canonical_json(payload).encode("utf-8")
 
 
@@ -612,7 +621,14 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
     # Pours: preserve both declared PourRegion boundaries and actual poured/split CopperPolygons
     # (including interior cutouts/holes_mm), de-duplicating only exact identical solid rings.
     pour_rows: list[dict[str, Any]] = []
-    seen_pour_rings: set[tuple[str, str, str]] = set()
+    seen_pour_rings: set[
+        tuple[
+            str,
+            str,
+            tuple[tuple[float, float], ...],
+            tuple[tuple[tuple[float, float], ...], ...],
+        ]
+    ] = set()
     for poly in board.polygons:
         pts = _q_ring(poly.exterior_mm)
         if not pts:
@@ -628,16 +644,16 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         }
         if holes:
             pour_entry["holes"] = holes
-        ring_sig = canonical_json([pts, holes])
-        dedup_key = (poly.layer, poly.net, ring_sig)
+        pts_key = _ring_key(pts)
+        holes_key = tuple(_ring_key(h) for h in holes)
+        dedup_key = (poly.layer, poly.net, pts_key, holes_key)
         if dedup_key in seen_pour_rings:
             continue
         seen_pour_rings.add(dedup_key)
         pour_rows.append(pour_entry)
-        for hole in holes:
+        for hole, hole_ring_key in zip(holes, holes_key, strict=True):
             cutout_net = f"{poly.net}#cutout"
-            hole_sig = canonical_json([hole, []])
-            hole_key = (poly.layer, cutout_net, hole_sig)
+            hole_key = (poly.layer, cutout_net, hole_ring_key, ())
             if hole_key not in seen_pour_rings:
                 seen_pour_rings.add(hole_key)
                 pour_rows.append(
@@ -652,8 +668,7 @@ def _build_geometry(board: BoardGeometry) -> dict[str, Any]:
         pts = _q_ring(pour.exterior_mm)
         if not pts:
             continue
-        ring_sig = canonical_json([pts, []])
-        dedup_key = (pour.layer, pour.net, ring_sig)
+        dedup_key = (pour.layer, pour.net, _ring_key(pts), ())
         if dedup_key in seen_pour_rings:
             continue
         seen_pour_rings.add(dedup_key)
@@ -716,10 +731,14 @@ def extract_board_bom(target: Path, board: BoardGeometry) -> list[dict[str, Any]
 
 
 def extract_board_snapshot(
-    board_path: str | Path, *, vault_key: bytes | None = None, board=None
+    board_path: str | Path,
+    *,
+    vault_key: bytes | None = None,
+    board=None,
+    source_digest: str | None = None,
 ) -> dict[str, Any]:
     with materialized_board_path(board_path, vault_key=vault_key) as path:
-        return _extract_snapshot(path, board=board)
+        return _extract_snapshot(path, board=board, source_digest=source_digest)
 
 
 def _extract_snapshot(board_path: str | Path, *, board=None, source_digest=None) -> dict[str, Any]:

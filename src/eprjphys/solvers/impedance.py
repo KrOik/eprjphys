@@ -1360,21 +1360,21 @@ def _resolve_layer_transmission_geometry(
             note=note,
         )
 
-    (ref_a, h_a), (ref_b, h_b) = gaps
-    h1 = min(h_a, h_b)
-    h2 = max(h_a, h_b)
-    b_mm = h_a + h_b + t_mm
+    (ref_near, h1), (ref_far, h2) = gaps
+    if h2 < h1:
+        (ref_near, h1), (ref_far, h2) = (ref_far, h2), (ref_near, h1)
+    b_mm = h1 + h2 + t_mm
     symmetric = (h2 - h1) <= _SYMMETRY_REL_TOL * h2
     return LayerTransmissionGeometry(
         layer=layer_name,
         topology="stripline" if symmetric else "asymmetric_stripline",
         t_mm=t_mm,
-        h_mm=h1 if not symmetric else 0.5 * (h_a + h_b),
+        h_mm=h1 if not symmetric else 0.5 * (h1 + h2),
         er=er,
         b_mm=b_mm,
         h1_mm=h1,
         h2_mm=h2,
-        reference_layers=(ref_a, ref_b),
+        reference_layers=(ref_near, ref_far),
         inferred=inferred,
         note=note,
     )
@@ -2797,6 +2797,7 @@ def scan_board_impedance(
         | {poly.net for poly in working_board.polygons if poly.net}
     )
 
+    requested: list[str] = []
     if nets is not None:
         requested = sorted({n for n in nets if n})
         candidates = sorted({n for n in requested if n in traces_by_net})
@@ -2973,12 +2974,21 @@ def scan_board_impedance(
             )
     se_kept, se_omitted = truncate_top_n(se_all, top_n)
     dp_kept, dp_omitted = truncate_top_n(dp_all, top_n)
+    has_checks = bool(se_all or dp_all)
+    unresolved_nets = {n for n, _ in ctx.unresolved}
+    missing_requested = (
+        [n for n in requested if n not in stats_by_net and n not in unresolved_nets]
+        if nets is not None
+        else []
+    )
     notes: list[str] = []
     if not stats_by_net:
         summary = summarize_unassigned_copper(working_board)
         notes.append(
             summary.warning if summary.is_mostly_unassigned else "没有找到已布线的高速网络"
         )
+    if missing_requested:
+        notes.append("指定网络缺失或未布线：" + "、".join(missing_requested))
     if ctx.unresolved:
         notes.append("No reference ground: " + ", ".join(n for n, _ in sorted(ctx.unresolved)))
     if ctx.ignored_pours:
@@ -2995,7 +3005,7 @@ def scan_board_impedance(
         single_ended_checks=se_kept,
         diff_pair_checks=dp_kept,
         violations_count=violations,
-        passed=violations == 0 and not ctx.unresolved,
+        passed=has_checks and not missing_requested and violations == 0 and not ctx.unresolved,
         unresolved_sections=[ctx.unresolved[k] for k in sorted(ctx.unresolved)],
         stackup_inferred_er=_stackup_mean_er(working_board, default_er),
         note="；".join(notes),

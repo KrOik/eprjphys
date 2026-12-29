@@ -1,14 +1,26 @@
 """Catalog policy must survive plan compilation, journaling and recovery."""
 
 import json
+import threading
+from pathlib import Path
 
+import anyio
 import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
+from conftest import parse_call_tool_dict
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.design_plan import DesignPlanError, DesignPlanRunner, PlanStepSpec
+from eprjphys.mcp.design_plan import (
+    LOG_BYTE_LIMIT,
+    DesignPlanError,
+    DesignPlanRunner,
+    PlanStepSpec,
+)
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.common import EmptyToolRequest, TargetRoutingMixin
 from eprjphys.mcp.toolsets import ToolsetCatalog
+from eprjphys.server.http_bridge import BridgeServer
 from eprjphys.services.macro_service import run_macro_launch, run_macro_recover
 
 
@@ -147,3 +159,242 @@ def test_plan_rejects_conflicting_document(tmp_path, registry, location):
         )
     assert refused.value.error_code == "PLAN_DOCUMENT_CONFLICT"
     assert not calls
+
+
+def test_plan_run_rejects_metadata_dirs_json_suffix_and_existing_files(
+    tmp_path, monkeypatch, registry
+):
+    catalog, calls = registry
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+    steps = [{"id": "r", "tool": "eprjphys_board_read"}]
+
+    meta_dir = tmp_path / ".eprjphys"
+    meta_dir.mkdir()
+    locks_json = meta_dir / "locks.json"
+    locks_json.write_text('{"canary":"locks"}\n', encoding="utf-8")
+    locks_jsonl = meta_dir / "locks.jsonl"
+    locks_jsonl.write_text('{"canary":"locks-jsonl"}\n', encoding="utf-8")
+    canary_json = tmp_path / "existing-canary.json"
+    canary_json.write_text('{"canary":"json"}\n', encoding="utf-8")
+    existing_jsonl = tmp_path / "existing-run.jsonl"
+    existing_jsonl.write_text('{"canary":"jsonl"}\n', encoding="utf-8")
+
+    # String paths: .json suffix, .eprjphys metadata dir, and existing .jsonl are all rejected.
+    with pytest.raises(ValueError, match="extensions"):
+        run_macro_launch(steps, log_path=str(locks_json), catalog=catalog)
+    with pytest.raises(ValueError, match=r"\.git|\.eprjphys"):
+        run_macro_launch(steps, log_path=str(locks_jsonl), catalog=catalog)
+    with pytest.raises(ValueError, match="extensions"):
+        run_macro_launch(steps, log_path=str(canary_json), catalog=catalog)
+    with pytest.raises(ValueError, match="already exists"):
+        run_macro_launch(steps, log_path=str(existing_jsonl), catalog=catalog)
+
+    # Path objects pointing to existing files are also rejected by run_macro_launch and runner.run.
+    with pytest.raises(ValueError, match="already exists"):
+        run_macro_launch(steps, log_path=existing_jsonl, catalog=catalog)
+    with pytest.raises(DesignPlanError) as exists_err:
+        DesignPlanRunner().run(
+            [PlanStepSpec("r", "eprjphys_board_read", {}, read_only=True)],
+            lambda *_: {"ok": True},
+            log_path=existing_jsonl,
+        )
+    assert exists_err.value.error_code == "PLAN_LOG_EXISTS"
+
+    assert locks_json.read_text(encoding="utf-8") == '{"canary":"locks"}\n'
+    assert locks_jsonl.read_text(encoding="utf-8") == '{"canary":"locks-jsonl"}\n'
+    assert canary_json.read_text(encoding="utf-8") == '{"canary":"json"}\n'
+    assert existing_jsonl.read_text(encoding="utf-8") == '{"canary":"jsonl"}\n'
+    assert calls == []
+
+    # Fresh .jsonl path still succeeds.
+    fresh = tmp_path / "fresh-run.jsonl"
+    result = run_macro_launch(steps, log_path=str(fresh), catalog=catalog)
+    assert result["ok"] is True
+    assert fresh.is_file()
+    assert calls == ["read"]
+
+
+def _write_interrupted_read_journal(log_path: Path, *, tool: str = "eprjphys_board_read") -> int:
+    """Create a valid v1 journal interrupted mid-read so resume_run would execute and append."""
+    runner = DesignPlanRunner(read_only_tools=frozenset({tool}))
+    runner.run([{"id": "r", "tool": tool}], lambda *_: {"ok": True}, log_path=log_path)
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    interrupted = [
+        ln
+        for ln in lines
+        if '"event":"step_finished"' not in ln and '"event":"plan_finished"' not in ln
+    ]
+    log_path.write_text("\n".join(interrupted) + "\n", encoding="utf-8")
+    return len(interrupted)
+
+
+def test_plan_recover_validates_log_path_policy(tmp_path, monkeypatch, registry):
+    catalog, calls = registry
+    allowed_root = tmp_path / "allowed"
+    outside_root = tmp_path / "outside"
+    allowed_root.mkdir()
+    outside_root.mkdir()
+
+    outside_jsonl = outside_root / "canary.jsonl"
+    outside_lines = _write_interrupted_read_journal(outside_jsonl)
+    outside_txt = outside_root / "canary.txt"
+    outside_txt.write_text("not-json\n", encoding="utf-8")
+
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(allowed_root))
+
+    # Traversal segments are rejected before any filesystem existence check.
+    for bad_traversal in (
+        f"{allowed_root}/../outside/canary.jsonl",
+        f"{allowed_root}/../outside/does-not-exist.jsonl",
+    ):
+        with pytest.raises(ValueError, match="Path traversal"):
+            run_macro_recover(bad_traversal, catalog=catalog)
+
+    # Disallowed extensions are rejected before load_run.
+    inside_txt = allowed_root / "notes.txt"
+    inside_txt.write_text("plain text\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="extensions"):
+        run_macro_recover(str(inside_txt), catalog=catalog)
+
+    # .git paths are rejected.
+    with pytest.raises(ValueError, match=r"\.git"):
+        run_macro_recover(str(allowed_root / ".git" / "plan.jsonl"), catalog=catalog)
+
+    # Paths outside EPRJPHYS_MCP_OUTPUT_ROOT are rejected for both str and Path callers.
+    with pytest.raises(ValueError, match="EPRJPHYS_MCP_OUTPUT_ROOT"):
+        run_macro_recover(str(outside_jsonl), catalog=catalog)
+    with pytest.raises(ValueError, match="EPRJPHYS_MCP_OUTPUT_ROOT"):
+        run_macro_recover(outside_jsonl, catalog=catalog)
+    assert len(outside_jsonl.read_text(encoding="utf-8").splitlines()) == outside_lines
+
+    # Explicit allowed_output_roots overrides env and enforces confinement for str and Path.
+    other_root = tmp_path / "other_allowed"
+    other_root.mkdir()
+    valid_log = allowed_root / "valid.jsonl"
+    _write_interrupted_read_journal(valid_log)
+    with pytest.raises(ValueError, match="outside allowed output roots"):
+        run_macro_recover(str(valid_log), catalog=catalog, allowed_output_roots=(other_root,))
+    with pytest.raises(ValueError, match="outside allowed output roots"):
+        run_macro_recover(valid_log, catalog=catalog, allowed_output_roots=(other_root,))
+
+    # Valid journals inside allowed_root continue to resume normally for allowed suffixes.
+    assert run_macro_recover(str(valid_log), catalog=catalog)["ok"] is True
+    assert calls == ["read"]
+
+    for suffix in (".log", ".json"):
+        alt_log = allowed_root / f"resume{suffix}"
+        _write_interrupted_read_journal(alt_log)
+        assert run_macro_recover(str(alt_log), catalog=catalog)["ok"] is True
+    assert calls == ["read", "read", "read"]
+
+
+def test_plan_load_and_recover_reject_oversized_journal(tmp_path, registry):
+    catalog, calls = registry
+    oversized = tmp_path / "huge.jsonl"
+    with oversized.open("wb") as fh:
+        fh.truncate(LOG_BYTE_LIMIT + 1)
+
+    with pytest.raises(DesignPlanError) as load_err:
+        DesignPlanRunner().load_run(oversized)
+    assert load_err.value.error_code == "PLAN_LOG_TOO_LARGE"
+
+    with pytest.raises(DesignPlanError) as recover_err:
+        run_macro_recover(str(oversized), catalog=catalog, allowed_output_roots=(tmp_path,))
+    assert recover_err.value.error_code == "PLAN_LOG_TOO_LARGE"
+    assert calls == []
+
+
+def test_plan_resume_mcp_bridge_blocks_traversal_and_outside_root_writes(tmp_path, monkeypatch):
+    allowed_root = tmp_path / "allowed_root"
+    outside_root = tmp_path / "outside"
+    allowed_root.mkdir()
+    outside_root.mkdir()
+
+    canary_txt = outside_root / "canary-marker.txt"
+    canary_txt.write_text("canary-not-jsonl\n", encoding="utf-8")
+    canary_jsonl = outside_root / "canary-plan.jsonl"
+    initial_line_count = _write_interrupted_read_journal(canary_jsonl, tool="eprjphys_kit_doctor")
+
+    valid_jsonl = allowed_root / "valid-plan.jsonl"
+    _write_interrupted_read_journal(valid_jsonl, tool="eprjphys_kit_doctor")
+
+    oversized_jsonl = allowed_root / "oversized-plan.jsonl"
+    with oversized_jsonl.open("wb") as fh:
+        fh.truncate(LOG_BYTE_LIMIT + 1)
+
+    traversal_txt = f"{allowed_root}/../outside/canary-marker.txt"
+    traversal_jsonl = f"{allowed_root}/../outside/canary-plan.jsonl"
+
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(allowed_root))
+
+    srv = BridgeServer(("127.0.0.1", 0), quiet=True)
+    port = int(srv.server_address[1])
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+
+        def _extract_text(res) -> str:
+            return "\n".join(getattr(block, "text", "") for block in res.content)
+
+        async def _exercise() -> None:
+            url = f"http://127.0.0.1:{port}/mcp/static"
+            async with (
+                streamable_http_client(url) as (read_stream, write_stream),
+                ClientSession(read_stream, write_stream, validate_tool_results=True) as session,
+            ):
+                await session.initialize()
+
+                txt_res = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": traversal_txt}
+                )
+                assert txt_res.is_error is True
+                assert "PLAN_LOG_CORRUPT" not in _extract_text(txt_res)
+                assert parse_call_tool_dict(txt_res)["error_code"] == "INVALID_VALUE"
+
+                jsonl_res = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": traversal_jsonl}
+                )
+                assert jsonl_res.is_error is True
+                assert parse_call_tool_dict(jsonl_res)["error_code"] == "INVALID_VALUE"
+
+                direct_outside = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": str(canary_jsonl)}
+                )
+                assert direct_outside.is_error is True
+                assert parse_call_tool_dict(direct_outside)["error_code"] == "INVALID_VALUE"
+
+                disallowed_ext = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": str(allowed_root / "bad.txt")}
+                )
+                assert disallowed_ext.is_error is True
+                assert parse_call_tool_dict(disallowed_ext)["error_code"] == "INVALID_VALUE"
+
+                git_res = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": str(allowed_root / ".git" / "plan.jsonl")}
+                )
+                assert git_res.is_error is True
+                assert parse_call_tool_dict(git_res)["error_code"] == "INVALID_VALUE"
+
+                oversized_res = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": str(oversized_jsonl)}
+                )
+                assert oversized_res.is_error is True
+                assert parse_call_tool_dict(oversized_res)["error_code"] == "PLAN_LOG_TOO_LARGE"
+
+                assert len(canary_jsonl.read_text(encoding="utf-8").splitlines()) == (
+                    initial_line_count
+                )
+
+                valid_res = await session.call_tool(
+                    "eprjphys_plan_resume", {"log_path": str(valid_jsonl)}
+                )
+                assert valid_res.is_error is False
+                valid_payload = parse_call_tool_dict(valid_res)
+                assert valid_payload["ok"] is True
+                assert valid_payload["status"] == "completed"
+
+        anyio.run(_exercise)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
