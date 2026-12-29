@@ -40,9 +40,13 @@
     const EDA_DEFAULT_RGB = _pal.EDA_DEFAULT_RGB;
     const SUBSTRATE_STYLE = _pal.SUBSTRATE_STYLE;
     const PHYSICS_HEAT_STOPS = _pal.PHYSICS_HEAT_STOPS;
+    const SCALAR_PALETTES = _pal.SCALAR_PALETTES;
     const parseAnyRgb = _pal.parseAnyRgb;
     const buildDynamicLayerPalette = _pal.buildDynamicLayerPalette;
     const samplePhysicsHeatRamp = _pal.samplePhysicsHeatRamp;
+    const getScalarPalette = _pal.getScalarPalette;
+    const listScalarPalettes = _pal.listScalarPalettes;
+    const paletteCssGradient = _pal.paletteCssGradient;
     const resolveCanvasBackdrop = _pal.resolveCanvasBackdrop;
     const resolveCanvasGrid = _pal.resolveCanvasGrid;
     const classifyLayerKind = _pal.classifyLayerKind;
@@ -1916,7 +1920,11 @@
     Engine.isoSegments = isoSegments;
     Engine.drawContours = drawContours;
     Engine.PHYSICS_HEAT_STOPS = PHYSICS_HEAT_STOPS;
+    Engine.SCALAR_PALETTES = SCALAR_PALETTES;
     Engine.samplePhysicsHeatRamp = samplePhysicsHeatRamp;
+    Engine.getScalarPalette = getScalarPalette;
+    Engine.listScalarPalettes = listScalarPalettes;
+    Engine.paletteCssGradient = paletteCssGradient;
     Engine.SUBSTRATE_STYLE = SUBSTRATE_STYLE;
     Engine.create = function create(opts) {
       return new Engine(opts);

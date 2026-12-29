@@ -381,10 +381,9 @@
           ? 320
           : (isStreaming ? Math.min(lodCap, 512) : Math.min(lodCap, 768));
         if (!ov.offscreen || this._overlayTexCap !== targetCap) {
-          const usePhysicsRamp = !ov.hm.cells && PHYSICS_SCALAR_MODES.has(ov.mode);
-          const ramp = usePhysicsRamp
-            ? samplePhysicsHeatRamp
-            : (ov.colorRamp || samplePhysicsHeatRamp);
+          const ramp = typeof ov.colorRamp === 'function'
+            ? ov.colorRamp
+            : samplePhysicsHeatRamp;
           ov.offscreen = fieldTexture(ov.hm, ov.fieldArr, ov.vmin, ov.vmax, ramp,
             !this.scene.gridOnly, this._texture, targetCap);
           this._texture = ov.offscreen;

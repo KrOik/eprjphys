@@ -141,6 +141,7 @@ interface PanelTags {
   "btnPhyIssuesFold": "button";
   "btnPhyKpiExpand": "button";
   "btnPhyKpiFold": "button";
+  "btnPhyScale": "button";
   "btnPiApplyPreset": "button";
   "btnPiSmartFillFromPcb": "button";
   "btnPiToggleYaml": "button";
@@ -1018,6 +1019,7 @@ interface PanelTags {
   "thRestore": "button";
   "thRetryResistance": "button";
   "thScale": "span";
+  "thScaleBtn": "button";
   "thScaleMax": "span";
   "thScaleMin": "span";
   "thScaleSide": "div";
