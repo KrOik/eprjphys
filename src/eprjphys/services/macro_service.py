@@ -4,6 +4,7 @@ and `ToolsetCatalog`.
 
 import contextlib
 import json
+import os
 import secrets
 import threading
 from collections.abc import Mapping, Sequence
@@ -34,7 +35,7 @@ from eprjphys.mcp.middleware import (
 from eprjphys.mcp.router_base import RegisteredTool
 from eprjphys.mcp.toolsets import ToolsetCatalog
 from eprjphys.services.intent_service import validate_output_file_path
-from eprjphys.services.output_paths import require_new_output
+from eprjphys.services.output_paths import check_output_root, require_new_output
 
 _DENIED_RECURSIVE_MACRO_TOOLS: frozenset[str] = frozenset(
     {
@@ -311,6 +312,7 @@ def run_macro_recover(
     runtime: McpRuntimeContext | None = None,
     catalog: ToolsetCatalog | None = None,
     call_ctx: ToolCallContext | None = None,
+    allowed_output_roots: tuple[Path, ...] | None = None,
 ) -> dict[str, Any]:
     """Safely resume an incomplete DAG plan run from its JSONL journal."""
     if not str(log_path).strip():
@@ -323,13 +325,27 @@ def run_macro_recover(
     ro_tools = collect_catalog_read_only_tools(eff_catalog)
     runner = _resolve_plan_runner(eff_runtime, read_only_tools=ro_tools)
 
+    if isinstance(log_path, Path):
+        resolved_log = log_path.resolve()
+        validated_log = (
+            check_output_root(resolved_log, allowed_output_roots)
+            if allowed_output_roots is not None or os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT")
+            else resolved_log
+        )
+    else:
+        validated_log = validate_output_file_path(
+            str(log_path).strip(),
+            allowed_suffixes=(".jsonl", ".log", ".json"),
+            allowed_roots=allowed_output_roots,
+        )
+
     executor = _build_step_executor(
         runtime=eff_runtime,
         catalog=eff_catalog,
         outer_call_ctx=call_ctx,
     )
     state = runner.resume_run(
-        Path(str(log_path).strip()),
+        validated_log,
         executor,
         read_only_tools=ro_tools,
         target_document_tools=_document_tools(eff_catalog),
