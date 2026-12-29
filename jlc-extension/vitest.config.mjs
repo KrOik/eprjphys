@@ -155,6 +155,11 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
   },
+  'panel:eda-ipc': {
+    files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
+    exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
+    private: ['probeHostBoardStats'],
+  },
 };
 
 export default defineConfig({
