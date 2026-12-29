@@ -95,8 +95,14 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 addopts = "-q"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "analytical: fast closed-form, conservation, and physical invariant tests without MCP, HTTP, CLI, or full-board fixtures",
+    "numerical: solver numerical accuracy, convergence, cache, and synthetic mesh tests",
+    "integration: MCP, HTTP bridge, CLI subprocess, and full-board (.epro2/.eprj3/.kicad_pcb) fixture tests",
+]
 
 [tool.ruff]
 line-length = 100
