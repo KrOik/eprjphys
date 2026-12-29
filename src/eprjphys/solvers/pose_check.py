@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 
+from eprjphys.core.pcb_geometry import canonical_layer
+
 from .pad_probes import PadIndex
-from .padcheck_2d import canonical_layer
 from .placement_geometry import Motion, project
 from .placement_scene import part_row
 

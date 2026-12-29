@@ -383,6 +383,148 @@ def test_node_precheck_kills_infinite_loop_worker_on_timeout() -> None:
     assert elapsed < 5.0
 
 
+def test_node_precheck_blocks_vm_realm_leak_and_dynamic_codegen() -> None:
+    # Inert realm-isolation proof: setTimeout.constructor must stay inside the VM realm
+    # (hostFn === Function, so leakedHostRealmFunction is false and isIdle() returns false).
+    realm_probe = (
+        "const hostFn = typeof setTimeout !== 'undefined' && setTimeout\n"
+        "  ? setTimeout.constructor : null;\n"
+        "const leakedHostRealmFunction = typeof hostFn === 'function' && hostFn !== Function;\n"
+        "const eprjphysTaskModule = {\n"
+        "  abi: 1,\n"
+        "  isIdle: () => leakedHostRealmFunction,\n"
+        "  setOwnershipGuard: () => {},\n"
+        "  setExecutionDeadline: () => {},\n"
+        "  handlers: { '/bridge/eprjphys/realm_check': () => {} },\n"
+        "};\n"
+    )
+    rc, res = _run_node_precheck_cli(realm_probe)
+    assert rc == 1
+    assert res["ok"] is False
+    assert res["code"] == "TASK_MODULE_ABI_MISMATCH"
+
+    with pytest.raises(OtaError) as ota_exc:
+        run_node_precheck(realm_probe, script_path=PRECHECK_SCRIPT)
+    assert ota_exc.value.code == "TASK_MODULE_ABI_MISMATCH"
+
+    # Also verify setInterval and fetch constructors belong solely to the VM realm.
+    for guard_name in ("setInterval", "fetch"):
+        probe = realm_probe.replace("setTimeout", guard_name)
+        rc_g, res_g = _run_node_precheck_cli(probe)
+        assert rc_g == 1
+        assert res_g["ok"] is False
+        assert res_g["code"] == "TASK_MODULE_ABI_MISMATCH"
+
+    # Catching a side-effect error must still fail with TOP_LEVEL_SIDE_EFFECT_FORBIDDEN.
+    caught_probe = (
+        "let leaked = false;\n"
+        "try { eda.pcb_Document; } catch (err) {\n"
+        "  leaked = err.constructor !== Error || err.constructor.constructor !== Function;\n"
+        "}\n"
+        + _make_valid_task_module("caught")
+    )
+    rc_c, res_c = _run_node_precheck_cli(caught_probe)
+    assert rc_c == 1
+    assert res_c["ok"] is False
+    assert res_c["code"] == "TOP_LEVEL_SIDE_EFFECT_FORBIDDEN"
+
+    # Dynamic code generation (eval / new Function) must be blocked by vm codeGeneration.
+    for expr in ("eval('1 + 1');", "new Function('return 1')();"):
+        rc_d, res_d = _run_node_precheck_cli(expr + "\n" + _make_valid_task_module("codegen"))
+        assert rc_d == 1
+        assert res_d["ok"] is False
+        assert res_d["code"] == "TASK_MODULE_EVAL_ERROR"
+
+
+def test_node_precheck_enforces_permission_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Verify run_node_precheck invokes Node with --permission, --allow-fs-read, and --stdin.
+    recorded_cmds: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _spy_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list):
+            recorded_cmds.append([str(c) for c in cmd])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr("eprjphys.server.ota.subprocess.run", _spy_run)
+    res = run_node_precheck(_make_valid_task_module("perm"), script_path=PRECHECK_SCRIPT)
+    assert res["ok"] is True
+    assert len(recorded_cmds) == 1
+    ota_cmd = recorded_cmds[0]
+    assert "--permission" in ota_cmd
+    assert f"--allow-fs-read={PRECHECK_SCRIPT.resolve()}" in ota_cmd
+    assert "--stdin" in ota_cmd
+    assert not any(arg.startswith("--allow-fs-write") for arg in ota_cmd)
+    assert "--allow-worker" not in ota_cmd
+    assert "--allow-addons" not in ota_cmd
+
+    # 2. Verify build_eext.run_task_module_precheck also passes --permission and --stdin.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_test_build_eext", BUILD_EEXT_PY)
+    assert spec is not None and spec.loader is not None
+    build_eext_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_eext_mod)
+
+    build_cmds: list[list[str]] = []
+
+    def _spy_build_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list):
+            build_cmds.append([str(c) for c in cmd])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(build_eext_mod.subprocess, "run", _spy_build_run)
+    build_res = build_eext_mod.run_task_module_precheck(EXT_DIR)
+    assert build_res["ok"] is True
+    assert len(build_cmds) == 1
+    b_cmd = build_cmds[0]
+    assert "--permission" in b_cmd
+    assert f"--allow-fs-read={PRECHECK_SCRIPT.resolve()}" in b_cmd
+    assert "--stdin" in b_cmd
+    assert not any(arg.startswith("--allow-fs-write") for arg in b_cmd)
+    assert "--allow-worker" not in b_cmd
+    assert "--allow-addons" not in b_cmd
+
+    # 3. Verify Node --permission with no --allow-* flags (the child evaluator profile)
+    # denies host filesystem read/write, child_process, and worker_threads.
+    perm_probe = real_run(
+        [
+            "node",
+            "--permission",
+            "--max-old-space-size=64",
+            "-e",
+            (
+                "const fs = require('node:fs');"
+                "const cp = require('node:child_process');"
+                "const { Worker } = require('node:worker_threads');"
+                "const results = {};"
+                "for (const [name, fn] of ["
+                "  ['fsRead', () => fs.readFileSync('/etc/hosts')],"
+                "  ['fsWrite', () => fs.writeFileSync('/tmp/eprjphys_perm_test', 'x')],"
+                "  ['childProc', () => cp.spawnSync(process.execPath, ['-v'])],"
+                "  ['worker', () => new Worker('1', { eval: true })],"
+                "]) {"
+                "  try { fn(); results[name] = 'ALLOWED'; }"
+                "  catch (err) { results[name] = err && err.code ? err.code : String(err); }"
+                "}"
+                "console.log(JSON.stringify(results));"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert perm_probe.returncode == 0, perm_probe.stderr
+    perm_results = json.loads(perm_probe.stdout.strip().splitlines()[-1])
+    assert perm_results == {
+        "fsRead": "ERR_ACCESS_DENIED",
+        "fsWrite": "ERR_ACCESS_DENIED",
+        "childProc": "ERR_ACCESS_DENIED",
+        "worker": "ERR_ACCESS_DENIED",
+    }
+
+
 # ---------------------------------------------------------------------------
 # 4. hot_update.js state machine tests (live loopback HTTP + Node WebCrypto)
 # ---------------------------------------------------------------------------

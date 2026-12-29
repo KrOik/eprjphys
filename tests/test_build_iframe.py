@@ -266,3 +266,244 @@ def test_build_eext_check_only_is_read_only_on_stale_artifacts(tmp_path: Path) -
     assert dist_js.read_bytes() != orig_dist
     assert iframe_html.read_bytes() != orig_iframe
 
+
+def test_embedded_metric_catalog_matches_python_and_rejects_stale_bundle(tmp_path: Path) -> None:
+    import re
+
+    from eprjphys.vcs.metric_catalog import CATALOG, METRIC_ALIASES, catalog_as_dict
+
+    builder = _load_builder()
+    expected = catalog_as_dict()
+
+    html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+    assert "@@metric-catalog" not in html_text
+    match = re.search(r"^\s*const BUILT_IN_METRIC_CATALOG = (\{.*?\});\s*$", html_text, re.M)
+    assert match is not None, "BUILT_IN_METRIC_CATALOG must be embedded in iframe/index.html"
+    embedded = json.loads(match.group(1))
+    assert embedded == expected
+
+    # Verify exact catalog coverage invariants
+    assert len(embedded["metrics"]) == len(CATALOG) == 102
+    assert len(embedded["aliases"]) == len(METRIC_ALIASES) == 8
+    assert sum(1 for spec in embedded["metrics"].values() if spec["polarity"] != "neutral") == 76
+    assert sum(1 for spec in embedded["metrics"].values() if spec["condition_sensitive"]) == 38
+
+    # Verify build_iframe.check() rejects stale embedded catalogs
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "index.tpl.html").write_text("<script>\n@@metric-catalog\n</script>\n", encoding="utf-8")
+    out = tmp_path / "index.html"
+    assert builder.write(out, src) is True
+    assert builder.check(out, src) == []
+    stale_text = out.read_text(encoding="utf-8").replace(
+        '"schema_version":' + json.dumps(expected["schema_version"]),
+        '"schema_version":"stale"',
+        1,
+    )
+    assert stale_text != out.read_text(encoding="utf-8")
+    out.write_text(stale_text, encoding="utf-8")
+    problems = builder.check(out, src)
+    assert problems and "stale" in problems[0]
+
+
+def test_iframe_metric_catalog_runtime_parity_and_standalone_partials() -> None:
+    import re
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.metric_catalog import CATALOG, METRIC_ALIASES, catalog_as_dict
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+
+    html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+    match = re.search(r"^\s*const BUILT_IN_METRIC_CATALOG = (\{.*?\});\s*$", html_text, re.M)
+    assert match is not None
+    embedded_decl = match.group(0)
+
+    src_js = EXT_DIR / "iframe" / "src" / "js"
+    # 1. Verify runtime parity before daemon sync using the embedded catalog from index.html
+    probe = f"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const srcJs = {json.dumps(str(src_js))};
+
+const sandbox = {{
+  console,
+  setTimeout: () => {{}},
+  window: {{}},
+  document: {{}},
+  state: {{ vcs: {{}} }},
+  escapeHtml: (s) => String(s ?? ''),
+  Router: {{ register() {{}} }},
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(
+  {json.dumps(embedded_decl)} + '\\nthis.__BUILT_IN_METRIC_CATALOG = BUILT_IN_METRIC_CATALOG;',
+  sandbox
+);
+vm.runInContext(
+  fs.readFileSync(path.join(srcJs, 'core_state.js'), 'utf8') +
+  '\\nthis.__CHECK_METRIC_LABELS = CHECK_METRIC_LABELS;',
+  sandbox
+);
+vm.runInContext(
+  fs.readFileSync(path.join(srcJs, 'store.js'), 'utf8') +
+  '\\nthis.__AppStore = AppStore;',
+  sandbox
+);
+const analyticsSrc = fs.readFileSync(path.join(srcJs, 'ws_analytics.js'), 'utf8');
+// Expose internal lookup helpers from WsAnalytics IIFE for direct verification
+const patchedAnalytics = analyticsSrc.replace(
+  'renderInspector(sel) {{',
+  '__inspect: {{ canonicalKey, isConditionSensitive, getPolarityInfo, ' +
+  'conditionSensitiveKeys: Array.from(CONDITION_SENSITIVE_METRICS) }},\\n' +
+  'renderInspector(sel) {{'
+);
+vm.runInContext(patchedAnalytics + '\\nthis.__WsAnalytics = WsAnalytics;', sandbox);
+
+const labels = sandbox.__CHECK_METRIC_LABELS;
+const store = sandbox.__AppStore;
+const inspect = sandbox.__WsAnalytics.__inspect;
+const catalog = sandbox.__BUILT_IN_METRIC_CATALOG;
+
+const specs = {{}};
+const polarities = {{}};
+const condSensitive = {{}};
+for (const key of Object.keys(catalog.metrics)) {{
+  specs[key] = store.getMetricSpec(key);
+  polarities[key] = inspect.getPolarityInfo(key).polarity;
+  condSensitive[key] = inspect.isConditionSensitive(key);
+}}
+const aliasResolved = {{}};
+const aliasSpecs = {{}};
+for (const alias of Object.keys(catalog.aliases)) {{
+  aliasResolved[alias] = inspect.canonicalKey(alias);
+  aliasSpecs[alias] = store.getMetricSpec(alias);
+}}
+const legacyIrDropSpec = store.getMetricSpec('ir_drop_mv');
+const nonexistentCond = {{}};
+for (const k of ['max_delta_t_c', 'max_ir_drop_mv', 'max_temp_c', 'pdn_target_violations']) {{
+  nonexistentCond[k] = inspect.isConditionSensitive(k);
+}}
+
+// Verify runtime sync override still works via AppStore.setMetricCatalog
+store.setMetricCatalog({{
+  metrics: {{
+    format_audit_errors: {{
+      ...catalog.metrics.format_audit_errors,
+      label_zh: '运行时覆盖',
+    }},
+  }},
+  aliases: {{ custom_alias: 'worst_ir_drop_mv' }},
+}});
+const afterOverride = {{
+  overriddenLabel: store.getMetricSpec('format_audit_errors').label_zh,
+  preservedOther: store.getMetricSpec('worst_ir_drop_mv').label_zh,
+  customAlias: inspect.canonicalKey('custom_alias'),
+  legacyStillWorks: store.getMetricSpec('ir_drop_mv').key,
+}};
+
+console.log(JSON.stringify({{
+  labels,
+  specs,
+  polarities,
+  condSensitive,
+  conditionSensitiveKeys: inspect.conditionSensitiveKeys,
+  aliasResolved,
+  aliasSpecs,
+  legacyIrDropSpec,
+  nonexistentCond,
+  afterOverride,
+}}));
+"""
+    proc = subprocess.run(
+        [node, "-"], input=probe, capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc.returncode == 0, f"Node failed:\n{proc.stderr}"
+    res = json.loads(proc.stdout.strip())
+
+    py_catalog = catalog_as_dict()
+    for key, spec in py_catalog["metrics"].items():
+        canonical = METRIC_ALIASES.get(key, key)
+        assert res["labels"].get(key) == spec["label_zh"], f"label mismatch for {key}"
+        assert res["specs"][key] == py_catalog["metrics"][canonical], (
+            f"AppStore.getMetricSpec mismatch for {key}"
+        )
+        assert res["polarities"][key] == spec["polarity"], f"polarity mismatch for {key}"
+        assert res["condSensitive"][key] is spec["condition_sensitive"], f"cond mismatch for {key}"
+
+    # All 17 UI-only labels preserved
+    ui_only_keys = {
+        "assertions_checked",
+        "assertions_skipped",
+        "collision_3d_errors",
+        "collision_3d_warnings",
+        "electrical_warnings",
+        "electrical_erc_errors",
+        "native_drc_warnings",
+        "native_drc_waived_esd_open_links",
+        "collision_3d_coverage_ratio",
+        "dfm_unresolved_pad_records",
+        "padcheck_unresolved_pad_records",
+        "padcheck_skipped",
+        "pads_checked",
+        "default_base_rules_active",
+        "format_audit_ok",
+        "schematic_pins_count",
+        "schematic_sheets_count",
+    }
+    assert len(ui_only_keys) == 17
+    for k in ui_only_keys:
+        assert k not in CATALOG
+        assert k in res["labels"] and res["labels"][k]
+
+    # All 8 aliases + legacy ir_drop_mv
+    assert res["aliasResolved"] == METRIC_ALIASES
+    for alias, target in METRIC_ALIASES.items():
+        assert res["aliasSpecs"][alias]["key"] == target
+    assert res["legacyIrDropSpec"]["key"] == "max_drop_mv"
+
+    # Zero nonexistent keys in CONDITION_SENSITIVE_METRICS
+    assert set(res["conditionSensitiveKeys"]) == {
+        k for k, spec in CATALOG.items() if spec.condition_sensitive
+    }
+    assert all(v is False for v in res["nonexistentCond"].values())
+
+    # Runtime override via setMetricCatalog works without losing built-in entries
+    assert res["afterOverride"] == {
+        "overriddenLabel": "运行时覆盖",
+        "preservedOther": CATALOG["worst_ir_drop_mv"].label_zh,
+        "customAlias": "worst_ir_drop_mv",
+        "legacyStillWorks": "max_drop_mv",
+    }
+
+    # 2. Verify standalone raw partials evaluate without ReferenceError when catalog is absent
+    standalone_probe = f"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const srcJs = {json.dumps(str(src_js))};
+const sandbox = {{
+  console,
+  window: {{}},
+  document: {{}},
+  state: {{ vcs: {{}} }},
+  escapeHtml: (s) => String(s ?? ''),
+  Router: {{ register() {{}} }},
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+for (const f of ['core_state.js', 'store.js', 'ws_analytics.js']) {{
+  vm.runInContext(fs.readFileSync(path.join(srcJs, f), 'utf8'), sandbox);
+}}
+console.log('ok');
+"""
+    proc2 = subprocess.run(
+        [node, "-"], input=standalone_probe, capture_output=True, text=True, encoding="utf-8"
+    )
+    assert proc2.returncode == 0 and proc2.stdout.strip() == "ok", proc2.stderr
+
