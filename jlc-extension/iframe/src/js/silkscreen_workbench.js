@@ -276,7 +276,14 @@
     function closeExtLinkModal() {
       pendingExtLink = null;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof modal.close === 'function' && modal.open) {
+          try { modal.close(); } catch (_e) {}
+        } else if (typeof modal.removeAttribute === 'function') {
+          modal.removeAttribute('open');
+        }
+        modal.hidden = true;
+      }
     }
 
     function openExtLinkModal(url, label) {
@@ -290,7 +297,16 @@
       if ($('silkExtHost')) $('silkExtHost').textContent = check.hostname;
       if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = false;
+      if (modal) {
+        modal.hidden = false;
+        if (typeof modal.showModal === 'function' && !modal.open) {
+          try {
+            modal.showModal();
+          } catch (_e) {
+            modal.setAttribute?.('open', 'open');
+          }
+        }
+      }
     }
 
     function confirmOpenExtLink() {
@@ -1466,56 +1482,27 @@
         if (!handle) return;
         const minW = 180;
         const maxW = 420;
-        try {
-          const saved = Number(window.localStorage.getItem(storageKey));
-          if (Number.isFinite(saved) && saved >= minW && saved <= maxW) {
-            workarea.style.setProperty(cssVar, saved + 'px');
-          }
-        } catch (_e) { /* ignore */ }
+        const paneEl = /** @type {HTMLElement | null} */ (
+          workarea.querySelector(isRight ? '.silk-inspector' : '.silk-library')
+        );
+        const defaultW = isRight ? 268 : 236;
 
         if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {
           EDS.attachSplitter(handle, {
             direction: 'horizontal',
             min: minW,
             max: maxW,
+            defaultSize: defaultW,
             storageKey,
-            reverse: isRight,
+            invert: isRight,
             targetEl: workarea,
+            sizeEl: paneEl || workarea,
             cssVar,
             onResize: () => {
               if (shouldShowBoardPreview()) renderBoardPreview();
             },
           });
-          return;
         }
-
-        handle.addEventListener('pointerdown', (ev) => {
-          ev.preventDefault();
-          handle.classList.add('dragging');
-          if (handle.setPointerCapture) handle.setPointerCapture(ev.pointerId);
-          const startX = ev.clientX;
-          const startW = isRight
-            ? workarea.querySelector('.silk-inspector').getBoundingClientRect().width
-            : workarea.querySelector('.silk-library').getBoundingClientRect().width;
-
-          const onMove = (mev) => {
-            const delta = isRight ? (startX - mev.clientX) : (mev.clientX - startX);
-            const next = Math.max(minW, Math.min(maxW, Math.round(startW + delta)));
-            workarea.style.setProperty(cssVar, next + 'px');
-            if (shouldShowBoardPreview()) renderBoardPreview();
-          };
-          const onUp = () => {
-            handle.classList.remove('dragging');
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-            try {
-              const cur = parseInt(workarea.style.getPropertyValue(cssVar), 10);
-              if (Number.isFinite(cur)) window.localStorage.setItem(storageKey, String(cur));
-            } catch (_e) { /* ignore */ }
-          };
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup', onUp);
-        });
       }
 
       attachColSplitter('silkSplitLeft', '--silk-left-w', 'eprjphys.silk.leftW', false);
@@ -2925,6 +2912,10 @@
       if ($('silkExtLinkModal')) {
         $('silkExtLinkModal').addEventListener('click', (ev) => {
           if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
+        });
+        $('silkExtLinkModal').addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          closeExtLinkModal();
         });
       }
       document.addEventListener('keydown', (ev) => {

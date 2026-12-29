@@ -1,5 +1,5 @@
 <!-- JLC EDA Pro Style Design Rules Configuration Modal -->
-<div id="rulesModalBackdrop" class="jlc-rules-backdrop" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+<dialog id="rulesModalBackdrop" class="eds-dialog jlc-rules-backdrop" aria-labelledby="rulesModalTitle">
   <div class="jlc-rules-dialog" tabindex="-1">
     <div class="jlc-rules-head">
       <span id="rulesModalTitle" class="jlc-rules-title">设计规则</span>
@@ -45,16 +45,17 @@
           <option value="high_speed_strict">严苛高速信号板</option>
         </select>
         <input id="rulesImportFile" class="hidden-file" type="file" accept=".json" />
-        <button id="btnRulesImport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导入配置</button>
-        <button id="btnRulesExport" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">导出配置</button>
+        <button id="btnRulesImport" class="btn" type="button">导入配置</button>
+        <button id="btnRulesExport" class="btn" type="button">导出配置</button>
       </div>
       <div class="jlc-rules-foot-right">
-        <button id="btnRulesResetDefault" class="jlc-rules-btn jlc-rules-btn-primary" type="button">恢复默认</button>
-        <button id="btnRulesApply" class="jlc-rules-btn jlc-rules-btn-primary" type="button">应用</button>
-        <button id="btnRulesConfirm" class="jlc-rules-btn jlc-rules-btn-primary" type="button">确认</button>
-        <button id="btnRulesCancel" class="jlc-rules-btn jlc-rules-btn-secondary" type="button">取消</button>
+        <button id="btnRulesResetDefault" class="btn btn-danger-secondary" type="button">恢复默认</button>
+        <span class="jlc-rules-foot-sep" aria-hidden="true"></span>
+        <button id="btnRulesCancel" class="btn" type="button">取消</button>
+        <button id="btnRulesApply" class="btn" type="button">应用</button>
+        <button id="btnRulesConfirm" class="btn btn-primary" type="button">确认</button>
       </div>
     </div>
     <div id="rulesResizeHandle" class="jlc-rules-resize-handle" title="拖拽缩放窗口" aria-hidden="true"></div>
   </div>
-</div>
+</dialog>

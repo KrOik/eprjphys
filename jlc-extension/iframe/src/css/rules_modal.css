@@ -1,24 +1,34 @@
 /* JLC EDA Pro Style Design Rules Configuration Modal */
-.jlc-rules-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 900;
-  display: none;
+dialog.jlc-rules-backdrop {
+  box-sizing: border-box;
+  margin: auto;
+  padding: 0;
+  width: fit-content;
+  height: fit-content;
+  max-width: calc(100vw - 2 * var(--sp-4));
+  max-height: calc(100vh - 2 * var(--sp-4));
+  border: 0;
+  border-radius: var(--dialog-radius);
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.56);
-  padding: var(--sp-4);
-  opacity: 1;
-  transition: none;
-  isolation: isolate;
+  flex-direction: column;
 }
-[data-theme="dark"] .jlc-rules-backdrop {
-  background: rgba(0, 0, 0, 0.62);
+dialog.jlc-rules-backdrop:not([open]):not(.open) { display: none; }
+dialog.jlc-rules-backdrop[open],
+dialog.jlc-rules-backdrop.open { display: flex; }
+dialog.jlc-rules-backdrop::backdrop {
+  background: var(--dialog-backdrop);
 }
-.jlc-rules-backdrop.open { display: flex; }
-.jlc-rules-backdrop.rules-maximized,
-.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
+dialog.jlc-rules-backdrop.rules-maximized,
+dialog.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
   padding: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: 100vw;
+  max-height: 100vh;
 }
 
 .jlc-rules-dialog {
@@ -35,9 +45,9 @@
   background: var(--bg-dialog);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  border: 1px solid var(--border-control-hi);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--dialog-radius);
+  box-shadow: var(--dialog-shadow);
   overflow: hidden;
   opacity: 1;
   transition: none;
@@ -344,8 +354,10 @@
   font-size: var(--fs-body);
 }
 .jlc-rules-cell-input:focus {
-  outline: 1px solid var(--accent);
-  border-color: var(--accent);
+  outline: 2px solid var(--int-focus);
+  outline-offset: 1px;
+  border-color: var(--int-focus);
+  box-shadow: none;
 }
 .jlc-rules-note {
   margin-top: var(--sp-2);
@@ -392,6 +404,12 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+.jlc-rules-foot-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--sep-color);
+  margin: 0 var(--sp-1);
 }
 .jlc-rules-preset-select {
   height: 28px;
