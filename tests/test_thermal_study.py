@@ -11,7 +11,7 @@ from eprjphys.demo import demo_board_bytes
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.thermal_study import thermal_catalog, thermal_trial
 from eprjphys.solvers.mesh_25d import BoardDiscretization
-from test_bridge_v03 import _post_json, _serve
+from bridge_helpers import _post_json, _serve
 from test_thermal_2r_integration import _make_board_with_ic_footprints
 
 

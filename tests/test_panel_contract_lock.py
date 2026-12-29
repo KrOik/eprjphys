@@ -18,7 +18,7 @@ FILES = {
     "tests/test_panel_collapse_focus_escape.py":
         "a90a40cb1fc4455fba736bdebe278f3579aa244d44c9830c899b9aa6c5eb38bd",
 }
-SHARED = "tests/test_signoff_vcs_ui_fixes.py"
+SHARED = "tests/test_panel_collapse_contract.py"
 CASES = {
     "test_collapsed_panel_inert_focus_and_host_escape_forwarding":
         "ced2fee7c3442f524134ade96cdfe295c45e21ffb23dbbefb4bc440b0c8a866b",

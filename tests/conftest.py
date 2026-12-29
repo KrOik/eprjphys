@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import runpy
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -359,3 +359,13 @@ def connected_mini(tmp_path: Path) -> Path:
     with zipfile.ZipFile(target, "w") as archive:
         archive.writestr("mini_2layer.epru", board + "\n")
     return target
+
+
+@pytest.fixture(scope="module")
+def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Module-scoped local HTTP bridge server shared across isolated per-test workspaces."""
+    from bridge_helpers import running_bridge
+
+    cache_root = tmp_path_factory.mktemp("shared_bridge")
+    with running_bridge(cache_root) as base_url:
+        yield base_url

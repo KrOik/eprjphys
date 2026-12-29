@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.unit
+
 import copy
 import csv
 import io
@@ -1630,9 +1634,12 @@ def test_semantic_diff_pour_keepout_spatial_equivalence_and_raw_normalization() 
                     round(p["bbox_mm"][2] + 0.1, 3),
                     p["bbox_mm"][3],
                 ]
+        import gc
+
         best_ms = float("inf")
         n_mod = 0
         for _ in range(2):
+            gc.collect()
             t0 = time.perf_counter()
             d = compute_semantic_diff(s1, s2)
             elapsed_ms = (time.perf_counter() - t0) * 1000.0

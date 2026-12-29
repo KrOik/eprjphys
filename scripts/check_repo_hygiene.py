@@ -8,6 +8,7 @@ paths, runtime logs, and `.local/` files never enter Git history.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import re
 import subprocess
@@ -91,6 +92,13 @@ ALLOWED_PUBLIC_FIXTURE_PREFIX = "tests/fixtures/public/"
 ALLOWED_PUBLIC_EDA_FILES = {
     "src/eprjphys/demo/eprjphys_demo.epro2",
 }
+FORBIDDEN_PATCH_ERA_TEST_PATTERNS: tuple[str, ...] = (
+    "*_fixes.py",
+    "*_bugfixes.py",
+    "*_chores.py",
+    "*_v0*.py",
+    "test_wave*_*.py",
+)
 
 # Patterns assembled from fragments to avoid self-matching this script.
 SENSITIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -257,6 +265,15 @@ def check_paths(repo_root: Path, rel_paths: list[str]) -> list[str]:
             )
             continue
 
+        if low.startswith("tests/") and any(
+            fnmatch.fnmatch(name_low, pat) for pat in FORBIDDEN_PATCH_ERA_TEST_PATTERNS
+        ):
+            violations.append(
+                f"[PATCH_ERA_TEST_NAME] {norm} uses a chronological/patch-era filename; "
+                "use a cohesive domain-owned module name instead"
+            )
+            continue
+
         if not path.is_file():
             continue
 
@@ -286,7 +303,7 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
     lock = "tests/test_panel_contract_lock.py"
     if repo_root != Path(__file__).resolve().parents[1]:
         return []
-    baseline = "893430f7eb66c1d8e4cd7ce4ed45d9802888958b5e844aba572eca22f7fe6190"
+    baseline = "cac164f8a05ad582ec71af9a7387125c044167eda953f285440b3e405edd7418"
     verifier = repo_root / lock
     if not verifier.is_file() or hashlib.sha256(
         verifier.read_bytes().replace(b"\r\n", b"\n")
@@ -297,7 +314,7 @@ def _panel_contract_errors(repo_root: Path, staged: bool) -> list[str]:
         # Leave unrelated commits alone while the baseline is still uncommitted.
         paths = [
             lock, "tests/test_extension_collapse_expand_chromium.mjs",
-            "tests/test_panel_collapse_focus_escape.py", "tests/test_signoff_vcs_ui_fixes.py",
+            "tests/test_panel_collapse_focus_escape.py", "tests/test_panel_collapse_contract.py",
         ]
         if subprocess.run(
             ["git", "diff", "--cached", "--quiet", "--", *paths], cwd=repo_root, check=False

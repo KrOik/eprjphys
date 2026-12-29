@@ -7,7 +7,7 @@ from eprjphys.core.ir import BoardGeometry, BoardOutline, CopperPolygon, Pad, St
 from eprjphys.core.vault_crypto import vault_key_scope
 from eprjphys.server.bridge.cache import CachedBoardEntry
 from eprjphys.server.http_bridge import create_bridge_server
-from test_bridge_v03 import _post_json, _serve
+from bridge_helpers import _post_json, _serve
 
 
 @pytest.fixture

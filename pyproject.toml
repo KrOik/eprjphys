@@ -97,6 +97,10 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 testpaths = ["tests"]
 addopts = "-q"
 asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: fast pure unit tests (no HTTP bridge, subprocess, or multi-second E2E pipelines)",
+    "e2e: end-to-end transport, HTTP bridge, CLI, MCP, or full CI pipeline tests",
+]
 
 [tool.ruff]
 line-length = 100
