@@ -44,11 +44,7 @@ from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.capacitor_derating import is_non_mlcc_dielectric, resolve_capacitor_derating
 from eprjphys.core.component_catalog import (
     ComponentSpecMatch,
-    lookup_aggressor_spec,
-    lookup_load_spec,
     lookup_passive_spec,
-    lookup_regulator_spec,
-    lookup_victim_spec,
     match_component_spec,
 )
 from eprjphys.core.intent import (
@@ -2729,7 +2725,7 @@ def auto_identify_gnd_noise_setup(
         prev = best_by_phase.get(spec.associated_net)
         if prev is None or rank_key < prev[0]:
             best_by_phase[spec.associated_net] = (rank_key, spec)
-    for rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
+    for _rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
         spec.enabled = sum(1 for a in aggressors if a.enabled) < 3
         aggressors.append(spec)
         used_agg_refs.add(spec.refdes)
@@ -2982,7 +2978,7 @@ def auto_identify_gnd_noise_setup(
     #     through primary_gnd (never teleporting a half-bridge on another ground domain).
     shunt_nets: set[str] = set(primary_shunt_nets)
     driver_fsw_hz: float | None = None
-    for d_ref, d_comp in comp_map.items():
+    for d_ref, _d_comp in comp_map.items():
         d_spec = catalog_spec_by_ref.get(d_ref)
         if d_spec is not None and d_spec.category == "motor_gate_driver":
             parsed_pwm, _ = _parse_fsw_hz(d_spec.params.get("fsw_khz"))
@@ -6544,7 +6540,7 @@ def _prepare_scan(
     # For each (victim j, aggressor m), store driver reference node g_m when victim j IS the
     # signal receiver of balanced loop m (else -1 => zero-mean island gauge).
     vic_ref_mat = np.full((len(active_vics), len(active_aggs)), -1, dtype=np.int32)
-    for m, agg in enumerate(active_aggs):
+    for m, _agg in enumerate(active_aggs):
         r_idx = agg_ret_nodes_l[m]
         if r_idx < 0:
             continue
