@@ -4264,11 +4264,11 @@ def _connector_fork(segs, pads, arc_centers, vertex, min_angle, min_through, par
     if sorted(map(len, arms.values())) != [1, 2]:
         return None
     ref = next(ref for ref, rays in arms.items() if len(rays) == 2)
-    from eprjphys.solvers.gnd_return import _is_connector_component
+    from eprjphys.solvers.gnd_decap_helpers import is_connector_component
 
     if any(parts[name].dnp for name in arms if name in parts):
         return None
-    if not _is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
+    if not is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
         return None
     remote = next(ref2 for ref2 in arms if ref2 != ref)
     tx, ty = arms[remote][0][1]

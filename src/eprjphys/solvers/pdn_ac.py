@@ -23,9 +23,11 @@ from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
 from .dc_contacts import effective_radius_mm
+from .gnd_decap_helpers import (
+    dielectric_between_layers,
+    layer_effective_return_heights_m,
+)
 from .gnd_return import (
-    _dielectric_between_layers,
-    _layer_effective_return_heights_m,
     parse_capacitance_farads,
     sheet_impedance_ohm_per_sq,
     skin_depth_m,
@@ -478,7 +480,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     gap_ers = np.empty(max(0, n_cu - 1), dtype=float)
     gap_tds = np.empty(max(0, n_cu - 1), dtype=float)
     for i in range(n_cu - 1):
-        h_m, eff_er, eff_td = _dielectric_between_layers(
+        h_m, eff_er, eff_td = dielectric_between_layers(
             board, m_first.layer_names[i], m_first.layer_names[i + 1], z_map
         )
         gaps[i] = h_m
@@ -596,7 +598,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
 
     cu_stack = board.copper_layers()
     if len(cu_stack) == n_cu:
-        heights_map = _layer_effective_return_heights_m(board, cu_stack, z_map)
+        heights_map = layer_effective_return_heights_m(board, cu_stack, z_map)
         h_eff = np.array(
             [heights_map.get(name, max(float(gaps.sum()) * 0.5, 1.0e-4)) for name in m.layer_names],
             dtype=float,
