@@ -4,6 +4,7 @@
   let vcsDiffResultKey = null;
   let vcsRunningDiff = null;
   let vcsExportingDiff = null;
+  let vcsRunningCi = null;
   let ciStartSeq = 0;
 
   function vcsDiffScopeKey() {
@@ -62,8 +63,14 @@
     const diffPending = run && (scopeChanged || (run.key &&
       (run.selection !== vcsDiffKey() || run.key !== vcsDiffKey(run.baseRef, run.headRef))));
     if (diffPending) {
+      const prevController = run.controller;
+      run.cancelled = true;
       vcsRunningDiff = null;
       v.diffBusy = false;
+      v.diffStartedAt = null;
+      if (prevController) {
+        try { prevController.abort(); } catch (_e) { /* ignore */ }
+      }
     }
     const exportPending = vcsExportingDiff && vcsExportingDiff.key !== vcsDiffKey();
     if (exportPending) {
@@ -1171,6 +1178,25 @@
     return [minX, minY, maxX, maxY];
   }
 
+  function vcsCancelDiff() {
+    const v = state.vcs;
+    const run = vcsRunningDiff;
+    if (!run && !v?.diffBusy) return false;
+    if (run) run.cancelled = true;
+    const controller = run && run.controller;
+    vcsRunningDiff = null;
+    if (v) {
+      v.diffBusy = false;
+      v.diffStartedAt = null;
+    }
+    if (controller) {
+      try { controller.abort(); } catch (_e) { /* ignore */ }
+    }
+    notifyVcsUpdated('diff-cancelled');
+    showBanner('已取消设计对比。', 'info');
+    return true;
+  }
+
   async function vcsRunDiff(opts) {
     vcsSyncDiffState();
     const v = state.vcs;
@@ -1184,12 +1210,28 @@
     const reqHeadRef = opts?.headRef || selectedHead;
     const live = reqBaseRef === '__WORKDIR__' || reqHeadRef === '__WORKDIR__';
     const scope = vcsDiffScopeKey();
-    const run = { baseRef: reqBaseRef, headRef: reqHeadRef, selection: null, key: null };
-    const current = () => vcsRunningDiff === run && scope === vcsDiffScopeKey() &&
+    if (vcsRunningDiff && vcsRunningDiff.controller) {
+      const prev = vcsRunningDiff;
+      prev.cancelled = true;
+      try { prev.controller.abort(); } catch (_e) { /* ignore */ }
+    }
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const startedAt = Date.now();
+    const run = {
+      baseRef: reqBaseRef,
+      headRef: reqHeadRef,
+      selection: null,
+      key: null,
+      controller,
+      startedAt,
+      cancelled: false,
+    };
+    const current = () => vcsRunningDiff === run && !run.cancelled && scope === vcsDiffScopeKey() &&
       selectedBase === (v.diffBaseRef || 'HEAD') && selectedHead === (v.diffHeadRef || '__WORKDIR__') &&
       (!run.key || (run.selection === vcsDiffKey() && run.key === vcsDiffKey(reqBaseRef, reqHeadRef)));
     vcsRunningDiff = run;
     v.diffBusy = true;
+    v.diffStartedAt = startedAt;
     notifyVcsUpdated('diff-start');
     try {
       if (live && !await ensureFreshBoardSyncedForVcs()) return null;
@@ -1208,7 +1250,8 @@
       }, reqBaseRef, reqHeadRef);
       run.selection = vcsDiffKey();
       run.key = vcsDiffKey(reqBaseRef, reqHeadRef);
-      const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body);
+      const reqOpts = controller ? { signal: controller.signal } : undefined;
+      const data = await bridgeRequest('/api/v1/vcs/diff', 'POST', body, reqOpts);
       if (!current()) return null;
       v.diffBaseRef = reqBaseRef;
       v.diffHeadRef = reqHeadRef;
@@ -1223,12 +1266,18 @@
       vcsLoadReview(data);
       return data;
     } catch (err) {
-      if (current()) vcsShowErrorBanner(err, '执行设计对比失败');
+      const isCancelled = Boolean(
+        run.cancelled ||
+        controller?.signal?.aborted ||
+        (err && (err.cancelled || err.name === 'AbortError'))
+      );
+      if (!isCancelled && current()) vcsShowErrorBanner(err, '执行设计对比失败');
       return null;
     } finally {
       if (vcsRunningDiff === run) {
         vcsRunningDiff = null;
         v.diffBusy = false;
+        v.diffStartedAt = null;
         notifyVcsUpdated('diff-end');
       }
     }
@@ -1469,19 +1518,52 @@
     const vcs = state.vcs;
     if (!vcs) return;
     const keepReport = Boolean(opts && opts.keepReport);
-    const hadReport = Boolean(vcs.ciReport || vcs.ciProgress);
+    const hadReport = Boolean(vcs.ciReport || vcs.ciProgress || vcs.ciBusy);
     vcs.ciGeneration = (vcs.ciGeneration || 0) + 1;
     vcs.ciBusy = false;
     vcs.ciBinding = null;
     if (!keepReport) {
       vcs.ciReport = null;
       vcs.ciEmitters = null;
+      vcs.ciLastJobId = null;
     }
     vcs.ciProgress = null;
     vcs.ciJobId = null;
     if (hadReport && typeof Bus !== 'undefined') {
       Bus.emit('vcs:updated', { reason: keepReport ? 'ci-stale' : 'ci-invalidated', vcs });
     }
+  }
+
+  async function vcsCancelCiPipeline() {
+    const vcs = state.vcs;
+    const active = vcsRunningCi;
+    if (!vcs || (!vcs.ciBusy && !active && !vcs.ciJobId)) return false;
+    const jobId = vcs.ciJobId || (active && active.jobId) || null;
+    ++ciStartSeq;
+    if (active) {
+      active.cancelled = true;
+      if (active.pollTimer != null) {
+        clearTimeout(active.pollTimer);
+        active.pollTimer = null;
+      }
+      if (typeof active.wakePoll === 'function') {
+        active.wakePoll();
+        active.wakePoll = null;
+      }
+      if (active.controller) {
+        try { active.controller.abort(); } catch (_e) { /* ignore */ }
+      }
+    }
+    invalidateSignoff({ keepReport: true });
+    showBanner('已取消硬件签核。', 'info');
+    if (jobId) {
+      try {
+        await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jobId, job_id: jobId }, { timeoutMs: 3000 });
+      } catch (_err) {
+        /* Best-effort backend cancel; local UI is already unlocked. */
+      }
+    }
+    return true;
   }
 
   function captureSignoffBinding() {
@@ -1520,6 +1602,7 @@
 
   async function vcsRunCiPipeline(opts) {
     if (state.vcs.ciBusy) return null;
+    const wasDirty = Boolean(state.boardDirty);
     const attempt = ++ciStartSeq;
     const initialTarget = state.vcs.ciTarget;
     if (!await ensureFreshBoardSyncedForVcs() || attempt !== ciStartSeq ||
@@ -1553,12 +1636,36 @@
     // Keep the last completed report and its binding until a replacement is ready.
     const runId = (state.vcs.ciRunId || 0) + 1;
     state.vcs.ciRunId = runId;
-    const ownsRun = () => state.vcs.ciRunId === runId && state.vcs.ciBusy;
+    const ciController = typeof AbortController === 'function' ? new AbortController() : null;
+    const ciRun = {
+      runId,
+      jobId: null,
+      cancelled: false,
+      controller: ciController,
+      pollTimer: null,
+      wakePoll: null,
+    };
+    vcsRunningCi = ciRun;
+    const ownsRun = () => state.vcs.ciRunId === runId && state.vcs.ciBusy && !ciRun.cancelled;
     const requireCurrent = () => {
+      if (ciRun.cancelled) throw Object.assign(new Error('已取消硬件签核'), { name: 'AbortError', cancelled: true });
       if (!ownsRun() || !signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
     };
     const checkStages = selectedCheckStages();
-    const budgetMs = Math.max(guard.timeoutMs || 0, checkStages.includes('physics') ? 1800000 : 300000);
+    const rawRequestedStages = Array.isArray(o.stages)
+      ? o.stages.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const candidateBaseJobId = !wasDirty
+      ? (o.baseJobId || o.base_job_id || (
+          state.vcs.ciReport &&
+          (!state.vcs.ciReport.target || state.vcs.ciReport.target === targetName)
+            ? state.vcs.ciLastJobId
+            : null
+        ))
+      : null;
+    const usePartialStages = rawRequestedStages.length > 0 && Boolean(candidateBaseJobId);
+    const activeStages = usePartialStages ? rawRequestedStages : checkStages;
+    const budgetMs = Math.max(guard.timeoutMs || 0, activeStages.includes('physics') ? 1800000 : 300000);
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     let clockTimer = null;
     state.vcs.ciBusy = true;
@@ -1566,7 +1673,7 @@
     state.vcs.ciProgress = {
       state: 'running',
       current_stage_index: 0,
-      total_stages: checkStages.length,
+      total_stages: activeStages.length,
       current_stage: '',
       current_stage_id: '',
       completed_stages: 0,
@@ -1635,13 +1742,17 @@
       if (state.intentData && typeof state.intentData === 'object') {
         body.intent = state.intentData;
       }
-      if (checkStages.includes('physics') && typeof applyPhysicsOperatingPoint === 'function') {
+      if (usePartialStages) {
+        body.stages = rawRequestedStages;
+        body.base_job_id = candidateBaseJobId;
+      }
+      if (activeStages.includes('physics') && typeof applyPhysicsOperatingPoint === 'function') {
         applyPhysicsOperatingPoint(body);
       }
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
       if (repoRoot) body.repo_root = repoRoot;
-      if (checkStages.some(id => id === 'semantic_diff' || id === 'physics') && state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
+      if (activeStages.some(id => id === 'semantic_diff' || id === 'physics') && state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
         body.base_ref = state.vcs.diffBaseRef;
       }
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
@@ -1649,7 +1760,7 @@
       }
       requireCurrent();
       const preDrcRevision = state.canvasRevision;
-      const hostDrc = checkStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
+      const hostDrc = activeStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
       const canReuseVerified = Boolean(
         verifiedSync &&
         state.canvasRevision === preDrcRevision &&
@@ -1666,24 +1777,41 @@
         body,
         PerformanceGuard.mergeRequestOptions({ timeoutMs: budgetMs }, guard)
       );
+      if (ciRun.cancelled) {
+        if (initResp && initResp.job_id) {
+          bridgeRequest('/api/v1/jobs/cancel', 'POST', { job_id: initResp.job_id }, { timeoutMs: 3000 }).catch(() => {});
+        }
+        return null;
+      }
       requireCurrent();
       let finalResp = initResp;
       if (initResp && initResp.job_id && initResp.status === 'running' && !initResp.report) {
+        ciRun.jobId = initResp.job_id;
         state.vcs.ciJobId = initResp.job_id;
         applyProgress(initResp.progress);
         const pollDeadline = Date.now() + budgetMs;
         let retryDelay = 350;
         while (Date.now() < pollDeadline) {
-          await new Promise((resolve) => setTimeout(resolve, retryDelay));
+          await new Promise((resolve) => {
+            ciRun.wakePoll = resolve;
+            ciRun.pollTimer = setTimeout(() => {
+              ciRun.pollTimer = null;
+              ciRun.wakePoll = null;
+              resolve();
+            }, retryDelay);
+          });
+          if (ciRun.cancelled) return null;
           requireCurrent();
           let pollResp;
           try {
+            const pollOpts = ciController ? { timeoutMs: 60000, signal: ciController.signal } : { timeoutMs: 60000 };
             pollResp = await bridgeRequest(
               '/api/v1/ci/progress?job_id=' + encodeURIComponent(initResp.job_id),
-              'GET', null, { timeoutMs: 60000 }
+              'GET', null, pollOpts
             );
             retryDelay = 350;
           } catch (err) {
+            if (ciRun.cancelled || (err && (err.cancelled || err.name === 'AbortError'))) return null;
             requireCurrent();
             // A slow progress read must never resubmit the underlying job.
             if (!(err.timedOut || err.name === 'TimeoutError' || err.code === 'TIMEOUT' ||
@@ -1691,10 +1819,21 @@
             retryDelay = Math.min(5000, retryDelay * 2);
             continue;
           }
+          if (ciRun.cancelled) return null;
           requireCurrent();
+          if (pollResp && pollResp.status === 'cancelled') {
+            ciRun.cancelled = true;
+            invalidateSignoff({ keepReport: true });
+            showBanner('已取消硬件签核。', 'info');
+            return null;
+          }
           if (pollResp) applyProgress(pollResp.progress);
           if (!pollResp || (pollResp.status === 'running' && !pollResp.report)) {
             continue;
+          }
+          if (pollResp.status === 'cancelled') {
+            showBanner('已取消本次硬件签核。', 'warn');
+            return null;
           }
           if (pollResp.status === 'error') {
             throw new Error(pollResp.error || '多阶段硬件签核执行失败');
@@ -1707,11 +1846,16 @@
         }
       }
       requireCurrent();
+      if (finalResp && finalResp.status === 'cancelled') {
+        showBanner('已取消本次硬件签核。', 'warn');
+        return null;
+      }
       if (!finalResp?.report) throw new Error(finalResp?.error || '签核未返回完整报告，请重新运行。');
       // The report belongs to this snapshot. confirmSignoffExport independently
       // rechecks the live host before any export, even if the editor misses edits.
       state.vcs.ciBinding = binding;
       state.vcs.ciReport = finalResp.report;
+      state.vcs.ciLastJobId = (finalResp && finalResp.job_id) || (initResp && initResp.job_id) || null;
       state.vcs.ciEmitters = (finalResp && finalResp.emitters) || null;
       if (finalResp && finalResp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {
         state.vcs.ciReport.provenance = finalResp.provenance;
@@ -1726,10 +1870,19 @@
       }
       return finalResp;
     } catch (err) {
-      if (state.vcs.ciRunId === runId) vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
+      const isCancelled = Boolean(
+        ciRun.cancelled ||
+        (err && (err.cancelled || err.name === 'AbortError'))
+      );
+      if (!isCancelled && state.vcs.ciRunId === runId) vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
       return null;
     } finally {
       if (clockTimer !== null) clearInterval(clockTimer);
+      if (ciRun.pollTimer != null) {
+        clearTimeout(ciRun.pollTimer);
+        ciRun.pollTimer = null;
+      }
+      if (vcsRunningCi === ciRun) vcsRunningCi = null;
       const current = ownsRun();
       if (current) {
         state.vcs.ciBusy = false;

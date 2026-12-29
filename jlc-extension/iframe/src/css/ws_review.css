@@ -169,12 +169,178 @@ body.wb-standard .ws-rev-adv-only {
   border-radius: var(--radius);
   display: inline-block;
   border: 1px solid var(--border-control);
+  flex-shrink: 0;
 }
 .ws-rev-swatch.sw-top { background: var(--pcb-layer-top); }
 .ws-rev-swatch.sw-bottom { background: var(--pcb-layer-bottom); }
 .ws-rev-swatch.sw-inner { background: var(--pcb-layer-inner); }
 .ws-rev-swatch.sw-multi { background: var(--pcb-layer-multi); }
 .ws-rev-swatch.sw-outline { background: var(--pcb-layer-outline); }
+
+.ws-rev-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ws-rev-layer-chip:hover {
+  background: var(--int-hover-bg);
+  color: var(--text-primary);
+}
+.ws-rev-layer-chip.active {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--text-primary);
+}
+.ws-rev-layer-chip .ws-rev-layer-cnt {
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.ws-rev-filter-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-seam);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.ws-rev-layers-pop {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: min(300px, 92vw);
+  max-height: min(340px, 60vh);
+  overflow: hidden;
+  display: none;
+  flex-direction: column;
+  padding: 0;
+  color: var(--text-primary);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+}
+.ws-rev-layers-pop:popover-open {
+  display: flex;
+}
+.ws-rev-layers-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-seam);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+.ws-rev-layers-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ws-rev-layers-pop-list {
+  overflow-y: auto;
+  padding: var(--sp-1);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ws-rev-layer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 3px var(--sp-1);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.ws-rev-layer-row:hover {
+  background: var(--int-hover-bg);
+}
+.ws-rev-layer-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-rev-layer-row-left input {
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ws-rev-layer-name {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-rev-layer-delta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ws-rev-layer-delta.has-diff {
+  color: var(--accent-fg);
+}
+
+.ws-rev-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+}
+.ws-rev-step-count {
+  min-width: 40px;
+  padding: 0 4px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ws-rev-isolate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--int-selected);
+  background: var(--int-selected-bg);
+  color: var(--accent-fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+.ws-rev-isolate-pill button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: var(--fs-meta);
+  line-height: 1;
+}
 
 .ws-rev-legend {
   display: inline-flex;
@@ -193,11 +359,44 @@ body.wb-standard .ws-rev-adv-only {
   user-select: none;
 }
 .ws-rev-stage.dragging { cursor: grabbing; }
+.ws-rev-stage.measuring { cursor: crosshair; }
+.ws-rev-stage.measuring.dragging { cursor: grabbing; }
 
 .ws-rev-canvas {
   display: block;
   width: 100%;
   height: 100%;
+}
+.ws-rev-canvas.is-hidden {
+  display: none;
+}
+
+.ws-rev-split {
+  display: none;
+  width: 100%;
+  height: 100%;
+}
+.ws-rev-split.show {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--border-seam);
+}
+.ws-rev-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--pcb-bg);
+  overflow: hidden;
+}
+.ws-rev-pane .ws-rev-pane-tag {
+  position: absolute;
+  top: var(--sp-2);
+  left: var(--sp-2);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .ws-rev-stage-empty {
@@ -209,6 +408,20 @@ body.wb-standard .ws-rev-adv-only {
   padding: var(--sp-4);
   background: var(--bg-dialog);
   cursor: default;
+}
+
+.ws-rev-diff-progress {
+  width: min(460px, 100%);
+}
+
+.ws-rev-diff-progress-overlay {
+  position: absolute;
+  top: var(--sp-3);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - var(--sp-4)));
+  z-index: 8;
+  pointer-events: auto;
 }
 
 .ws-rev-swipe-tags {
@@ -301,6 +514,15 @@ body.wb-standard .ws-rev-adv-only {
   font-size: var(--fs-meta);
   color: var(--text-secondary);
   flex-shrink: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ws-rev-measure {
+  color: var(--accent-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 /* Collapsible Bottom ECN / Physics / BOM Drawer */

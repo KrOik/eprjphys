@@ -219,7 +219,7 @@
       branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
       diffData: null, reviewData: null, reviewBusy: false, reviewPairKey: null,
-      ciReport: null, ciProgress: null, ciJobId: null, ciEmitters: null,
+      ciReport: null, ciProgress: null, ciJobId: null, ciLastJobId: null, ciEmitters: null,
       workspaceManaged: false, conflictAlert: null,
     });
     if (typeof _clearQueuedForcedSchematicHarvest === 'function') {
@@ -2043,7 +2043,7 @@
     // The host URL transport has no AbortSignal. Closing a fetch connection
     // also leaves the server computing until its next cancellation check.
     const cancellableSolve = method === 'POST' && isLoopbackEndpointUrl(baseUrl) &&
-      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify))(?:$|[?])/.test(path);
+      /^\/api\/v1\/(?:analyze|board\/thermal|integrity|gnd-return\/(?:scan|identify)|gate\/collision|vcs\/diff)(?:$|[?])/.test(path);
     const requestId = cancellableSolve
       ? 'solve-' + Date.now().toString(36) + '-' + (++solveRequestSequence).toString(36)
       : null;

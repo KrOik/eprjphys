@@ -847,7 +847,7 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
 
     // Filter checkbox invalidates cache
     resetAllCanvasStats();
-    const topChk = panel.querySelector('[data-rev-filter="top"]');
+    const topChk = panel.querySelector('[data-rev-layer], [data-rev-kind]');
     topChk.checked = false;
     topChk.dispatchEvent(new Event('change'));
     flushAllRafs();
