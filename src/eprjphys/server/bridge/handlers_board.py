@@ -284,13 +284,11 @@ class _BoardHandlersMixin:
             raise BoardTokenNotFoundError(
                 f"Unknown or expired board_token: {board_token}. Call /api/v1/inspect first."
             )
-        scene = entry.pcb_scene()
-        payload: dict[str, Any] = {
-            "ok": True,
-            "board_token": entry.board_token,
-            "scene": scene,
-        }
-        self._send_json(HTTPStatus.OK, payload)
+        body, gzip_encoded = entry.pcb_scene_bytes(
+            enveloped=self._wants_envelope_response(),
+            gzip_encoded=self._accepts_gzip(),
+        )
+        self._send_json_bytes(HTTPStatus.OK, body, gzip_encoded=gzip_encoded)
         return {"ok": True, "board_token_prefix": entry.board_token[:12]}
 
     def _handle_topology_extract(self, body: bytes) -> tuple[dict[str, int], bool]:
