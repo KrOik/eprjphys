@@ -22,6 +22,7 @@ from eprjphys.core.net_classification import (
     are_same_assigned_net,
     board_high_speed_nets,
     is_ground_like_net,
+    is_ground_net,
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
@@ -241,11 +242,7 @@ def _is_reference_net(net_name: str, board: BoardGeometry) -> bool:
 
 
 def _is_ground_net(net_name: str, board: BoardGeometry) -> bool:
-    if is_unassigned_net_name(net_name):
-        return False
-    if net_name in board.nets and board.nets[net_name].is_ground:
-        return True
-    return bool(is_ground_like_net(net_name))
+    return is_ground_net(net_name, board)
 
 
 def adjacent_copper_layers(board: BoardGeometry) -> dict[str, tuple[str, ...]]:
@@ -1282,76 +1279,6 @@ def _as_ref_geoms(
     if isinstance(ref_copper, BaseGeometry):
         return () if ref_copper.is_empty else (ref_copper,)
     return tuple(g for g in ref_copper if g is not None and not g.is_empty)
-
-
-def _suggest_edge_stitching_via(
-    seg: LineString,
-    trace_width_mm: float,
-    ref_copper: BaseGeometry | Sequence[BaseGeometry] | None,
-    obstacle_index: _ForeignObstacleIndex | None,
-    allowed_net: str,
-    layers: Sequence[str],
-) -> Point2D:
-    """Place a stitching-via candidate near the split edge over reference copper."""
-    coords = list(seg.coords)
-    p0 = (float(coords[0][0]), float(coords[0][1]))
-    p1 = (float(coords[-1][0]), float(coords[-1][1]))
-    dx = p1[0] - p0[0]
-    dy = p1[1] - p0[1]
-    length = math.hypot(dx, dy)
-    if length <= 1.0e-9:
-        ux, uy = 1.0, 0.0
-    else:
-        ux, uy = dx / length, dy / length
-    # Unit normal perpendicular to trace direction.
-    nx, ny = -uy, ux
-
-    lateral_base = max(0.55, trace_width_mm / 2.0 + 0.45)
-    # Probe near split edges first (pulled back slightly over adjacent reference copper).
-    candidates: list[Point2D] = []
-    for edge_pt, tangent_sign in ((p0, -1.0), (p1, 1.0)):
-        for pullback in (0.35, 0.65, 0.0):
-            for lat_mult in (1.0, 1.5, 2.0):
-                for side in (1.0, -1.0):
-                    cx = (
-                        edge_pt[0]
-                        + tangent_sign * pullback * ux
-                        + side * lateral_base * lat_mult * nx
-                    )
-                    cy = (
-                        edge_pt[1]
-                        + tangent_sign * pullback * uy
-                        + side * lateral_base * lat_mult * ny
-                    )
-                    candidates.append((cx, cy))
-
-    # Prefer candidate that sits on reference copper AND clears foreign obstacles.
-    coords_xy = np.asarray(candidates, dtype=float)
-    pts_arr = shapely.points(coords_xy)
-    ref_geoms = _as_ref_geoms(ref_copper)
-    if ref_geoms:
-        on_ref = np.zeros(len(candidates), dtype=bool)
-        for rg in ref_geoms:
-            on_ref |= np.asarray(shapely.covers(rg, pts_arr), dtype=bool)
-        ref_hits = np.flatnonzero(on_ref)
-        if len(ref_hits) > 0:
-            if obstacle_index is None:
-                return candidates[int(ref_hits[0])]
-            hit_clear = obstacle_index.first_clear_index(
-                pts_arr, coords_xy, ref_hits, allowed_net, layers
-            )
-            if hit_clear is not None:
-                return candidates[hit_clear]
-            return candidates[int(ref_hits[0])]
-
-    if obstacle_index is None:
-        return candidates[0] if candidates else p0
-    all_idx = np.arange(len(candidates), dtype=np.intp)
-    any_clear = obstacle_index.first_clear_index(pts_arr, coords_xy, all_idx, allowed_net, layers)
-    if any_clear is not None:
-        return candidates[any_clear]
-
-    return candidates[0] if candidates else p0
 
 
 def _suggest_transition_stitching_via(
