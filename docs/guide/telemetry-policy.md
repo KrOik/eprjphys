@@ -7,10 +7,11 @@ outline: [2, 3]
 # 遥测数据规范说明
 
 ::: info 要点速览
+- **适用范围**：本说明适用于 **EprjPhys 扩展插件与本地求解器 CLI** 的工程质量遥测机制；关于官网首页与用户指南静态站点的数据处理及零第三方网页分析说明，请参阅 **[隐私政策](/privacy-policy)**。
 - **默认关闭、显式同意（Opt-in）**：新安装的 Python 求解引擎（`TelemetryConfig.enabled = False`）与浏览器扩展（`EpTelemetry` 默认关闭）在用户显式启用前不记录任何事件、不发起任何远端请求；同时保留 `DO_NOT_TRACK=1` 与 `EPRJPHYS_TELEMETRY=0` 作为强制关闭开关。
 - **源头零 PII 与境内标识符脱敏**：所有遥测事件在采集源头即完成递归脱敏与区间粗分桶处理，并在 Python 端与扩展端同时对 11 位中国大陆手机号码与 18 位居民身份证号执行正则擦除，亦不会在用户导出的任何分析报告中呈现遥测统计内容。
 - **远端中继透明披露与 90 天保留期限**：当用户显式启用远端上报时，中继由 **Cloudflare Workers + Cloudflare D1** 托管于**境外（Cloudflare 全球边缘网络与海外 D1 存储区域）**，远端记录默认保留 **90 天**后自动过期清理；可通过 `eprjphys telemetry privacy` 查看实际中继主机名、运营方、处理区域与保留天数。
-- **本地与远端一键删除（PIPL 第 47 条）**：用户可随时执行 `eprjphys telemetry purge` 清除本地缓冲与统计，或执行 `eprjphys telemetry purge --remote` 发送经 HMAC-SHA256 签名的 `DELETE /ep-telemetry/v1/erase` 请求删除远端匹配记录。
+- **本地与远端一键删除（PIPL 第 47 条）**：用户可随时执行 `eprjphys telemetry purge` 清除本地缓冲与统计，或执行 `eprjphys telemetry purge --remote` 发送 `DELETE /ep-telemetry/v1/erase` 请求删除远端匹配记录。
 - **可选剪贴板水印**：剪贴板零宽 Unicode 水印与复制事件统计（`artifact.copied`）默认关闭，不会修改剪贴板内容，仅在用户显式开启剪贴板水印选项后启用。
 - **离线自动失效**：在断网或隔离内网等离线状态下，远端遥测上报会自动静默失效，不阻塞物理求解，本地缓冲文件受固定容量上限约束自动滚动覆盖。
 - **数据隔离红线**：系统不收集、不存储、不外发任何密钥凭据、原始 PCB 板卡工程、网表、BOM、几何坐标、本地磁盘路径或 IP/MAC 地址。
@@ -19,6 +20,8 @@ outline: [2, 3]
 ---
 
 ## 一、工作机制
+
+本节及以下各节仅描述 **EprjPhys 扩展插件与本地求解器 CLI** 在本地运行时的遥测机制。EprjPhys 官网及用户指南静态站点不加载第三方网页分析脚本、不写入分析类 Cookie，网站侧的数据处理规则以 **[隐私政策](/privacy-policy)** 为准。
 
 ### 1. 默认关闭与显式同意（Opt-in）
 为遵守《中华人民共和国个人信息保护法》（PIPL）第 13、14、17 条要求，Python 引擎（`TelemetryConfig.enabled = False`）与浏览器扩展（`EpTelemetry`）在全新安装时均默认关闭遥测采集，且首次启动不会弹出阻塞式弹窗。仅当用户主动执行 `eprjphys telemetry privacy --enable` 或在本地配置中显式启用后，系统才开始记录零 PII 诊断事件。
@@ -106,4 +109,4 @@ outline: [2, 3]
 
 > 欢迎直接对公开源码进行审阅，如有违背，请直接提交 Issue。
 >
-> 相关说明：[网站与教程授权说明](./disclaimer.md) · [后端计算服务规范说明](./backend-disclaimer.md) · [匿名遥测设置](./rules/telemetry-settings.md)
+> 相关说明：[隐私政策](/privacy-policy) · [网站与教程授权说明](./disclaimer.md) · [后端计算服务规范说明](./backend-disclaimer.md) · [匿名遥测设置](./rules/telemetry-settings.md)
