@@ -205,6 +205,19 @@ const groups = {
     exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
     private: ['probeHostBoardStats'],
   },
+  'panel:standard-hero': {
+    files: [
+      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
+      'engine_version', 'build_trust', 'engine_controller',
+    ],
+    exports: [
+      'state', 'EngineController', 'PhysicsPanel', 'renderPhysicsCanvasGuide',
+      'refreshPhysicsCanvasGuide', 'setConnStatus', 'handleReadCurrentPcb',
+      'engineSetupCommands', 'EDA_PERMISSION_HINT',
+    ],
+    mocks: ['bridgeRequest', 'getValidatedBridgeBase', 'copyTextToClipboard', 'handleOpenBuiltinDemo', 'showBanner'],
+  },
   'panel:canvas-engine': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
     exports: ['PcbCanvasEngine'],

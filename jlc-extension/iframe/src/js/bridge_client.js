@@ -2618,6 +2618,7 @@
     }
     if (!state.analysis) {
       renderRightPane();
+      if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
     }
     AppStore.refresh();
   }

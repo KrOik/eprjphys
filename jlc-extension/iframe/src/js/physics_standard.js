@@ -77,8 +77,189 @@
       else if (['zprofile','crosstalk'].includes(id)) /** @type {HTMLElement} */ (document.querySelector(`[data-integrity-open="${id}"]`)).click();
       else { leaveDetail(); switchRightTab(id); }
     }
+    function readinessSnapshot() {
+      if (typeof EngineController !== 'undefined' && typeof EngineController.getReadinessSnapshot === 'function') {
+        return EngineController.getReadinessSnapshot();
+      }
+      const origin = typeof getValidatedBridgeBase === 'function' ? getValidatedBridgeBase() : DEFAULT_BRIDGE_URL;
+      const epInfo = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(origin) : null;
+      const commands = typeof engineSetupCommands === 'function' ? engineSetupCommands(origin) : null;
+      const ready = Boolean(state.connected);
+      return {
+        phase: ready ? 'READY' : 'UNAVAILABLE',
+        label: ready ? '求解器引擎就绪' : '引擎未连接',
+        ready,
+        reason: String(state.engineBlockReason || '').trim(),
+        origin,
+        isLoopback: Boolean(commands),
+        isRemote: Boolean(epInfo && !epInfo.isLoopback),
+        isHttps: Boolean(epInfo && epInfo.isHttps),
+        commands,
+        hasBootstrapper: false,
+        hasBundledWheel: false,
+        bundledWheelName: '',
+        engineVersion: state.engineDisplayVersion || state.engineVersion || '',
+      };
+    }
     function intro(overlay) {
-      renderPhysicsEmptyState(overlay, { surface: 'canvas', standard: true });
+      const snap = readinessSnapshot();
+      const phase = snap.phase || (state.connected ? 'READY' : 'UNAVAILABLE');
+      const isReady = Boolean(snap.ready || (state.connected && phase === 'PROBING'));
+      const isProbing = !isReady && (phase === 'PROBING' || phase === 'STARTING' || phase === 'UPDATING' || phase === 'RECOVERING');
+      const isPermission = phase === 'PERMISSION_REQUIRED';
+      const isIncompatible = phase === 'INCOMPATIBLE';
+      const isBlocked = !isReady && !isProbing;
+      const hasBoard = Boolean(state.boardToken);
+      const step1Cls = isReady ? 'is-done' : (isProbing ? 'is-probing' : 'is-blocked');
+      const step2Cls = hasBoard ? 'is-done' : (isReady ? 'is-current' : 'is-pending');
+      const step3Cls = (isReady && hasBoard) ? 'is-current' : 'is-pending';
+      const step1Icon = isReady
+        ? '<span class="phy-guide-step-num" aria-hidden="true">✓</span>'
+        : isProbing
+          ? '<span class="phy-guide-step-num" aria-hidden="true"><span class="eds-loader-bars"><i></i><i></i><i></i><i></i></span></span>'
+          : '<span class="phy-guide-step-num" aria-hidden="true">1</span>';
+      const step1Status = isReady
+        ? badge((snap.isRemote ? '远程已连接' : '已连接') + (snap.engineVersion ? ' · v' + snap.engineVersion : ''), 'ok')
+        : isProbing
+          ? badge(snap.label || '正在检测计算环境', 'info')
+          : badge(snap.label || '引擎未连接', isIncompatible ? 'warn' : 'err');
+      let step1Body = '';
+      if (isReady) {
+        step1Body = '<div class="phy-guide-step-desc">' +
+          (snap.isRemote ? '远程计算引擎已就绪，可直接同步或检查 PCB。' : '本地计算引擎已就绪，可直接同步或检查 PCB。') +
+          '</div>';
+      } else if (isProbing) {
+        step1Body = '<div class="phy-guide-step-desc">' +
+          esc(snap.reason || '正在自动连接计算引擎，就绪后即可同步 PCB…') +
+          '</div>';
+      } else {
+        const blockReason = isPermission
+          ? (snap.reason || EDA_PERMISSION_HINT)
+          : isIncompatible
+            ? (snap.reason || '当前引擎版本或协议不兼容，请更新计算引擎后重试。')
+            : (snap.reason || '引擎未连接，请启动服务或在引擎设置中检查地址。');
+        step1Body = '<div class="phy-guide-reason" role="status">' + esc(blockReason) + '</div>';
+        if (!isPermission) {
+          if (snap.commands) {
+            const primaryCmdKey = isIncompatible ? 'install' : 'start';
+            const primaryCmdText = snap.commands[primaryCmdKey];
+            const cmdCaption = isIncompatible
+              ? '运行下方命令更新匹配版本，再启动引擎：'
+              : '已在 PowerShell 安装可直接启动；首次使用请先安装引擎：';
+            const bundleHint = snap.hasBootstrapper
+              ? '<div class="phy-guide-step-hint">扩展已包含引导程序，可点击「引擎设置」安装并启动。</div>'
+              : snap.hasBundledWheel
+                ? '<div class="phy-guide-step-hint">扩展已内置引擎包 (.whl)，可在「引擎设置」中下载。</div>'
+                : '';
+            const copyBtns = isIncompatible
+              ? button('复制安装命令', 'id="btnPhyGuideCopyInstall" data-copy-cmd="install"', 'btn-primary') +
+                button('复制启动命令', 'id="btnPhyGuideCopyStart" data-copy-cmd="start"') +
+                button('复制安装 uv', 'id="btnPhyGuideCopyUv" data-copy-cmd="uv"')
+              : button('复制启动命令', 'id="btnPhyGuideCopyStart" data-copy-cmd="start"') +
+                button('复制安装命令', 'id="btnPhyGuideCopyInstall" data-copy-cmd="install"') +
+                button('复制安装 uv', 'id="btnPhyGuideCopyUv" data-copy-cmd="uv"');
+            step1Body += '<div class="phy-guide-cmd-box">' +
+              '<div class="phy-guide-step-hint">' + esc(cmdCaption) + '</div>' +
+              '<code class="engineCmdCode" id="phyGuidePrimaryCmd">' + esc(primaryCmdText) + '</code>' +
+              '<div class="phy-guide-cmd-actions">' + copyBtns + '</div>' +
+              bundleHint +
+              '<div class="phy-guide-copy-status" id="phyGuideCopyStatus" role="status" aria-live="polite"></div>' +
+              '</div>';
+          } else {
+            step1Body += '<div class="phy-guide-remote-notice" id="phyGuideRemoteNotice">' +
+              '当前地址使用远程引擎或 HTTPS 代理，请在服务端检查连接。本机安装命令仅适用于 HTTP 回环地址。</div>';
+          }
+        }
+      }
+      const step2Desc = hasBoard
+        ? '已加载 ' + esc(state.filename || '当前 PCB') + '。'
+        : isReady
+          ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验示例板。'
+          : '连接引擎后可自动同步当前打开的 PCB，或打开本地文件与示例板。';
+      const step3Desc = '自动检查压降、载流、温升与地平面回流问题，双击热点回到 EDA 定位。';
+      let actionsHtml = '';
+      if (isReady) {
+        actionsHtml = button('同步并检查', 'data-std-click="btnPhysicsPrimary" id="btnPhyGuideSync"', 'btn-primary') +
+          button('打开文件…', 'data-std-click="btnLocalFile"') +
+          button('体验示例板', 'id="btnPhyGuideDemo"') +
+          button('引擎设置', 'id="btnPhyGuideEngineSetup"');
+      } else if (isProbing) {
+        actionsHtml = button('正在连接引擎…', 'id="btnPhyGuideSync" disabled aria-disabled="true"', 'btn-primary') +
+          button('体验示例板', 'id="btnPhyGuideDemo" disabled aria-disabled="true"') +
+          button('引擎设置', 'id="btnPhyGuideEngineSetup"');
+      } else {
+        actionsHtml = button(isPermission ? '已开启，重新检测' : '重新连接', 'id="btnPhyGuideRetry"', 'btn-primary') +
+          button('引擎设置', 'id="btnPhyGuideEngineSetup"') +
+          button('同步并检查', 'id="btnPhyGuideSync" disabled aria-disabled="true" title="请先连接计算引擎"') +
+          button('体验示例板', 'id="btnPhyGuideDemo" disabled aria-disabled="true" title="请先连接计算引擎"');
+      }
+      overlay.innerHTML =
+        '<div class="phy-guide-card" data-engine-phase="' + esc(phase) + '">' +
+          '<h2 class="eds-ws-title">开始 PCB 检查</h2>' +
+          '<ol class="phy-guide-checklist">' +
+            '<li class="phy-guide-step ' + step1Cls + '" data-step="engine">' +
+              '<div class="phy-guide-step-head">' + step1Icon +
+                '<span class="phy-guide-step-title">连接计算引擎</span>' + step1Status + '</div>' +
+              step1Body +
+            '</li>' +
+            '<li class="phy-guide-step ' + step2Cls + '" data-step="pcb">' +
+              '<div class="phy-guide-step-head"><span class="phy-guide-step-num" aria-hidden="true">' + (hasBoard ? '✓' : '2') + '</span>' +
+                '<span class="phy-guide-step-title">加载 PCB 工程</span></div>' +
+              '<div class="phy-guide-step-desc">' + step2Desc + '</div>' +
+            '</li>' +
+            '<li class="phy-guide-step ' + step3Cls + '" data-step="check">' +
+              '<div class="phy-guide-step-head"><span class="phy-guide-step-num" aria-hidden="true">3</span>' +
+                '<span class="phy-guide-step-title">运行电源与回流检查</span></div>' +
+              '<div class="phy-guide-step-desc">' + step3Desc + '</div>' +
+            '</li>' +
+          '</ol>' +
+          '<div class="phy-guide-actions">' + actionsHtml + '</div>' +
+        '</div>';
+      const demoBtn = overlay.querySelector('#btnPhyGuideDemo');
+      if (demoBtn instanceof HTMLButtonElement) {
+        demoBtn.onclick = () => {
+          if (!isReady || !state.connected) return;
+          if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
+        };
+      }
+      const retryBtn = overlay.querySelector('#btnPhyGuideRetry');
+      if (retryBtn instanceof HTMLButtonElement) {
+        retryBtn.onclick = () => {
+          if (typeof EngineController !== 'undefined' && typeof EngineController.retryNow === 'function') {
+            EngineController.retryNow();
+          }
+        };
+      }
+      const setupBtn = overlay.querySelector('#btnPhyGuideEngineSetup');
+      if (setupBtn instanceof HTMLButtonElement) {
+        setupBtn.onclick = () => {
+          if (typeof EngineController !== 'undefined' && typeof EngineController.open === 'function') {
+            EngineController.open({ expandSetup: true });
+          }
+        };
+      }
+      if (snap.commands) {
+        const copyLabels = {
+          start: '已复制启动命令',
+          install: '已复制引擎安装命令',
+          uv: '已复制 uv 安装命令，安装后请重开终端',
+        };
+        const statusEl = overlay.querySelector('#phyGuideCopyStatus');
+        overlay.querySelectorAll('[data-copy-cmd]').forEach((el) => {
+          if (!(el instanceof HTMLButtonElement)) return;
+          el.onclick = async () => {
+            const cmdKey = el.dataset.copyCmd || '';
+            const cmd = snap.commands?.[cmdKey];
+            if (!cmd) return;
+            const ok = typeof copyTextToClipboard === 'function'
+              ? await copyTextToClipboard(cmd, { skipWatermark: true, source: 'setup' })
+              : false;
+            if (statusEl) {
+              statusEl.textContent = ok ? (copyLabels[cmdKey] || '已复制命令') : ('请手动复制：' + cmd);
+            }
+          };
+        });
+      }
     }
     function sync() {
       const on = active();

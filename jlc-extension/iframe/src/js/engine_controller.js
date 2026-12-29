@@ -21,6 +21,7 @@
     const SWITCH_LOCK_TTL_MS = 45000;
     const ROLLOVER_WAIT_MS = 30000;
     let phase = 'PROBING',
+      lastMessage = '',
       current = null,
       probe = null,
       retry = 0,
@@ -881,6 +882,10 @@
         endpointDetails.open = Boolean(o.focusEndpoint || (epInfo && !epInfo.isLoopback));
       }
       if (setupOrigin) syncSetup();
+      if (o.expandSetup === true) {
+        const setupEl = $('engineSetup');
+        if (setupEl && !setupEl.hidden) setupEl.open = true;
+      }
       if (current && !probe) schedule(150);
       if (drawer) {
         if (!drawer.open) {
@@ -894,8 +899,38 @@
       }
       if (current) fetchAndRenderJobs();
     }
+    function getReadinessSnapshot() {
+      const origin = typeof getValidatedBridgeBase === 'function'
+        ? getValidatedBridgeBase()
+        : DEFAULT_BRIDGE_URL;
+      const epInfo = typeof classifyEngineEndpoint === 'function'
+        ? classifyEngineEndpoint(origin)
+        : null;
+      const bundledWheelName = wheelBundle ? wheelBundle.filename : '';
+      const commands = typeof engineSetupCommands === 'function'
+        ? engineSetupCommands(origin, bundledWheelName || undefined)
+        : null;
+      const ready = phase === 'READY' || phase === 'BUSY';
+      const reason = String(state.engineBlockReason || lastMessage || '').trim();
+      return Object.freeze({
+        phase,
+        label: labels[phase] || phase,
+        ready,
+        reason,
+        origin,
+        isLoopback: Boolean(commands),
+        isRemote: Boolean(epInfo && !epInfo.isLoopback),
+        isHttps: Boolean(epInfo && epInfo.isHttps),
+        commands,
+        hasBootstrapper: Boolean(hasBootstrapper),
+        hasBundledWheel: Boolean(wheelBundle),
+        bundledWheelName,
+        engineVersion: state.engineDisplayVersion || state.engineVersion || '',
+      });
+    }
     function render(next, msg = '') {
       phase = next;
+      lastMessage = msg || '';
       const d = current || {},
         j = d.jobs || {},
         c = d.clients || {};
@@ -1036,6 +1071,7 @@
       if ($('engineRestart')) $('engineRestart').hidden = !canStop;
       if ($('engineStop')) $('engineStop').hidden = !canStop;
       renderJobsList(j.items || [], j.recent || []);
+      if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
     }
     function failure(err) {
       const info = typeof normalizeError === 'function' ? normalizeError(err, '引擎操作失败') : null;
@@ -2154,9 +2190,10 @@
             : String((err && err.message) || err).slice(0, 400);
           const permission = info?.code === 'PERMISSION_DENIED' || (!err?.httpStatus && info?.code !== 'ORIGIN_FORBIDDEN' && /permission|权限/i.test(rawReason));
           if (permission || info?.code === 'ORIGIN_FORBIDDEN' || /端口已被/.test(rawReason)) {
+            state.engineBlockReason = permission ? EDA_PERMISSION_HINT : (info && info.message) || rawReason;
             render(
               permission ? 'PERMISSION_REQUIRED' : 'FAILED',
-              permission ? EDA_PERMISSION_HINT : (info && info.message) || rawReason,
+              state.engineBlockReason,
             );
           } else {
             let managed = false;
@@ -2353,7 +2390,9 @@
             const copyAgBtn = $('engineCopyAgent');
             if (copyAgBtn) copyAgBtn.classList.remove('btn-primary');
           }
+          if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
         }).catch(() => {});
+        if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
       });
       window.addEventListener('pagehide', () => {
         closed = true;
@@ -2375,6 +2414,7 @@
       init,
       retryNow,
       open,
+      getReadinessSnapshot,
       observeTask,
       trackRequest,
       syncComputeHud,
