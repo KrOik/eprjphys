@@ -622,7 +622,15 @@ def evaluate_pdn_targets(
                                 )
                                 ic_mount_esl_h = max(0.0, ic_mount_esl_h - l_ic_lower)
 
-            def spread(x, y, pads=pads, height=height):
+            def spread(
+                x,
+                y,
+                pads=pads,
+                height=height,
+                ic_pad_r_mm=ic_pad_r_mm,
+                two_terminal_ic=two_terminal_ic,
+                ic_cavity_pts=ic_cavity_pts,
+            ):
                 r_ref = ic_pad_r_mm if two_terminal_ic else 0.2
                 pts = ic_cavity_pts if two_terminal_ic else [(p.x_mm, p.y_mm) for p in pads]
                 dist = min(math.hypot(x - px, y - py) for px, py in pts)

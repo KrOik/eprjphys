@@ -5513,7 +5513,12 @@ def solve_coupled_electro_thermal_from_board(
             if watts is not None:
                 fragment_w = watts if fragment_w is None else fragment_w + watts
 
-        def _run_th_solve() -> Thermal25DResult:
+        def _run_th_solve(
+            th_model=th_model,
+            combined_joule_map_w=combined_joule_map_w,
+            temp_field=temp_field,
+            fragment_w=fragment_w,
+        ) -> Thermal25DResult:
             nonlocal last_h_min, next_fragment_c
             assert th_model is not None
             solved = th_model.solve_with_joule(

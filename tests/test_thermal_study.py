@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from eprjphys.core.ir import BoardGeometry
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.server.thermal_study import thermal_catalog, thermal_trial
@@ -106,10 +107,9 @@ def test_dc_losses_and_boundary_switches():
     assert cool["peak_temp_c"] < base["peak_temp_c"]
 
 
-def _make_compact_usb_probe_board() -> "BoardGeometry":
+def _make_compact_usb_probe_board() -> BoardGeometry:
     """Synthetic 4-layer 50.5x19.7mm USB debug probe PCB modeling DAPLINK geometry & stackup."""
     from eprjphys.core.ir import (
-        BoardGeometry,
         BoardOutline,
         Component,
         CopperPolygon,
@@ -326,7 +326,7 @@ def test_compact_usb_probe_realistic_temps_mesh_convergence_and_energy_balance()
     assert max(u4_tjs) - min(u4_tjs) < 2.2
     # The diagnostic 1 mm grid is wider than several contacts. Require
     # convergence on both refinements, rather than treating it as a reference.
-    coarse_step, fine_step = (abs(a-b) for a,b in zip(u1_tjs, u1_tjs[1:]))
+    coarse_step, fine_step = (abs(a - b) for a, b in zip(u1_tjs, u1_tjs[1:], strict=False))
     assert coarse_step < 1.0
     assert fine_step < min(1.0, coarse_step)
 

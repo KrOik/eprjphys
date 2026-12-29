@@ -1659,7 +1659,11 @@ def audit_collision_3d(
             )
             ref_holes = list(holes_by_ref.get(ref, ())) + global_holes
 
-            def _solid_seating_clearance(s: Solid3D) -> float:
+            def _solid_seating_clearance(
+                s: Solid3D,
+                ref_holes: list[tuple[float, float, float]] = ref_holes,
+                side: str = side,
+            ) -> float:
                 verts = s.vertices
                 if ref_holes and verts.shape[0] > 0:
                     keep = np.ones(verts.shape[0], dtype=bool)
