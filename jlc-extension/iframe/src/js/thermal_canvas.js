@@ -612,7 +612,23 @@
 
     // Bind the exact same PcbCanvasEngine viewport interactions as the voltage-drop panel
     // (K = fit_view, Escape = clear_selection, mouse pan/zoom/history, ResizeObserver, Bus).
-    bindPcbViewport(canvas, redraw, handleThermalDblClick, handleThermalAction);
+    const disposeViewport = bindPcbViewport(canvas, redraw, handleThermalDblClick, handleThermalAction);
+    let disposed = false;
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (typeof disposeViewport === 'function') disposeViewport();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', dispose);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', dispose);
+    }
 
     function processMouseMove(ev) {
       if (!scene || !isVisible()) return;
@@ -908,5 +924,6 @@
         }
         draw();
       },
+      dispose,
     };
   }

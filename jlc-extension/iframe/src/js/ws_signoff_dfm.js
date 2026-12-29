@@ -138,9 +138,11 @@
         state: typeof state !== 'undefined' ? state : { vcs: {} },
         ui: { gateResultsCollapsed: false, gateSelectedId: null },
         AppStore: typeof AppStore !== 'undefined' ? AppStore : { getRuleSpec: () => null, select() {} },
+        EDS: typeof EDS !== 'undefined' ? EDS : {},
         ProgressiveRunner: typeof ProgressiveRunner !== 'undefined' ? ProgressiveRunner : null,
         WorkspaceLayout: typeof WorkspaceLayout !== 'undefined' ? WorkspaceLayout : null,
         bridgeRequest: typeof bridgeRequest !== 'undefined' ? bridgeRequest : null,
+        normalizeError: typeof normalizeError === 'function' ? normalizeError : null,
         escapeHtml: typeof escapeHtml === 'function' ? escapeHtml : String,
         edsNum: typeof edsNum === 'function' ? edsNum : (v) => (v != null && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null),
         formatLayerDisplay: typeof formatLayerDisplay === 'function' ? formatLayerDisplay : String,
@@ -443,6 +445,21 @@
         '<div data-gate-bar></div><div data-gate-status role="status"></div><div data-gate-list></div></section>';
     }
 
+    function normalizeGateError(err, context, d) {
+      if (typeof d.normalizeError === 'function') {
+        return d.normalizeError(err, context);
+      }
+      const raw = String((err && (err.user_message || err.message)) || err || '').trim();
+      return {
+        title: context || '制板检查失败',
+        message: '操作未能完成，请重试。',
+        hints: [],
+        detail: raw,
+        code: (err && (err.error_code || err.code)) || '',
+        level: 'err',
+      };
+    }
+
     async function expandAllGateRows(run, deps) {
       const d = resolveDeps(deps);
       if (!run || run.busy || !gateCurrent(run, d)) return;
@@ -450,6 +467,7 @@
         run.showAllLocal = true;
         run.rows = run.localRows.slice();
         run.page = 0;
+        run.error = null;
         run.result = Object.assign({}, run.result, { page_size: run.localRows.length || 1 });
         paintGeometryGate(d);
         return;
@@ -459,6 +477,7 @@
       const opGen = ++run.opGen;
       const controller = new AbortController();
       run.busy = run.reading = true;
+      run.error = null;
       run.message = '正在加载全部检查项…';
       run.controller = controller;
       paintGeometryGate(d);
@@ -479,11 +498,27 @@
           findings_slice: { total: allRows.length, offset: 0, limit: allRows.length, returned: allRows.length, truncated: false },
         });
         run.message = '';
+        run.error = null;
       } catch (err) {
-        if (!gateCurrent(run, d) || run.opGen !== opGen || controller.signal.aborted || (err && (err.cancelled || err.name === 'AbortError'))) {
+        if (!gateCurrent(run, d) || run.opGen !== opGen || controller.signal.aborted || (err && (err.cancelled || err.canceled || err.name === 'AbortError'))) {
+          if (gateCurrent(run, d) && run.opGen === opGen) {
+            run.message = '';
+            run.error = null;
+          }
           return;
         }
-        run.message = (err && err.message) || '展开全部检查项失败。';
+        const normErr = normalizeGateError(err, '展开全部检查项失败', d);
+        if (normErr.code === 'CANCELLED') {
+          run.message = '';
+          run.error = null;
+          return;
+        }
+        run.message = '';
+        run.error = {
+          normalized: normErr,
+          retryAction: 'expand_all',
+          retryLabel: '重试展开全部',
+        };
       } finally {
         if (run.opGen === opGen) {
           run.busy = run.reading = false;
@@ -511,7 +546,35 @@
           d.ProgressiveRunner.paint(bar, null);
         }
       }
-      if (status) status.textContent = run.message || '';
+      if (status) {
+        if (run.error && run.error.normalized) {
+          const errState = run.error;
+          const actions = [
+            { label: errState.retryLabel || '重试', primary: true, dataAction: 'gate-retry' },
+          ];
+          if (d.EDS && typeof d.EDS.ErrorState === 'function') {
+            status.innerHTML = d.EDS.ErrorState(errState.normalized, { compact: true, actions });
+          } else {
+            status.innerHTML = '<div class="eds-error-state is-compact" role="alert">' +
+              '<div class="eds-error-title">' + d.escapeHtml(errState.normalized.title || '操作未能完成') + '</div>' +
+              '<div class="eds-error-msg">' + d.escapeHtml(errState.normalized.message || '') + '</div>' +
+              '<div class="eds-error-actions"><button type="button" class="btn btn-xs btn-primary" data-error-action="gate-retry">' +
+                d.escapeHtml(errState.retryLabel || '重试') + '</button></div></div>';
+          }
+          const retryBtn = typeof status.querySelector === 'function'
+            ? status.querySelector('[data-error-action="gate-retry"]')
+            : null;
+          if (retryBtn) {
+            retryBtn.onclick = () => {
+              if (errState.retryAction === 'expand_all') expandAllGateRows(run, d);
+              else if (errState.retryAction === 'load_page') loadGatePage(run, errState.retryPage, d);
+              else runGeometryGate(errState.retryKind || run.kind, d);
+            };
+          }
+        } else {
+          status.textContent = run.message || '';
+        }
+      }
       if (!list) return;
       if (!run.result) {
         list.innerHTML = '';
@@ -708,6 +771,7 @@
       const opGen = ++run.opGen;
       const controller = new AbortController();
       run.busy = run.reading = true;
+      run.error = null;
       run.message = '正在读取结果页…';
       run.controller = controller;
       paintGeometryGate(d);
@@ -722,11 +786,28 @@
         run.rows = reply.items;
         run.page = index;
         run.message = '';
+        run.error = null;
       } catch (err) {
-        if (!gateCurrent(run, d) || run.opGen !== opGen || controller.signal.aborted || (err && (err.cancelled || err.name === 'AbortError'))) {
+        if (!gateCurrent(run, d) || run.opGen !== opGen || controller.signal.aborted || (err && (err.cancelled || err.canceled || err.name === 'AbortError'))) {
+          if (gateCurrent(run, d) && run.opGen === opGen) {
+            run.message = '';
+            run.error = null;
+          }
           return;
         }
-        run.message = (err && err.message) || '未能读取该页。';
+        const normErr = normalizeGateError(err, '读取结果页失败', d);
+        if (normErr.code === 'CANCELLED') {
+          run.message = '';
+          run.error = null;
+          return;
+        }
+        run.message = '';
+        run.error = {
+          normalized: normErr,
+          retryAction: 'load_page',
+          retryPage: index,
+          retryLabel: '重试加载第 ' + (index + 1) + ' 页',
+        };
       } finally {
         if (run.opGen === opGen) {
           run.busy = run.reading = false;
@@ -756,6 +837,8 @@
         busy: true,
         controller,
         page: 0,
+        error: null,
+        message: '',
       };
       gateView = run;
       paintGeometryGate(d);
@@ -785,11 +868,28 @@
           run.result = result;
           run.rows = rows;
         }
+        run.error = null;
+        run.message = '';
       } catch (err) {
         if (!gateCurrent(run, d)) return;
-        run.message = (err && err.cancelled) || controller.signal.aborted
-          ? '已取消' + gateNames[kind] + '。'
-          : ((err && err.message) || '检查失败。');
+        if ((err && (err.cancelled || err.canceled || err.name === 'AbortError')) || controller.signal.aborted) {
+          run.error = null;
+          run.message = '已取消' + gateNames[kind] + '。';
+          return;
+        }
+        const normErr = normalizeGateError(err, gateNames[kind] + '失败', d);
+        if (normErr.code === 'CANCELLED') {
+          run.error = null;
+          run.message = '已取消' + gateNames[kind] + '。';
+          return;
+        }
+        run.message = '';
+        run.error = {
+          normalized: normErr,
+          retryAction: 'run_gate',
+          retryKind: kind,
+          retryLabel: '重试' + gateNames[kind],
+        };
       } finally {
         run.busy = false;
         if (run.controller === controller) run.controller = null;

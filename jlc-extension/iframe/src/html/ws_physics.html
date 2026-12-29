@@ -1,9 +1,9 @@
 <div class="ws-phy-root">
   <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
   <div class="ws-phy-params">
-    <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" />
+    <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" aria-label="选择 PCB 工程文件" />
     <span class="field-group">
-      <span class="field-label">网络</span>
+      <label class="field-label" for="railSelect">网络</label>
       <select id="railSelect" class="rail-select" disabled>
         <option value="">请先同步 PCB</option>
       </select>
@@ -14,7 +14,7 @@
       <span class="unit-label">V</span>
     </span>
     <span class="field-group">
-      <span class="field-label" title="铜路试算值独立于器件实际工作电流">铜路</span>
+      <label class="field-label" for="inputCurrent" title="铜路试算值独立于器件实际工作电流">铜路</label>
       <input id="inputCurrent" class="num-input num-input-current" type="number" step="any" min="0.000001" value="" placeholder="自动反推" title="铜路试算电流 (A)，留空时估算各支路铜路阈值。器件耗散功率在热检中独立设置。" aria-label="铜路试算电流" />
       <span class="unit-label">A</span>
     </span>
@@ -23,6 +23,7 @@
     <button class="btn btn-xs" type="button" data-integrity-open="zprofile">阻抗与阶跃</button>
     <button class="btn btn-xs" type="button" data-integrity-open="crosstalk">开关电源噪声耦合</button>
     <button id="btnIntentToggle" class="btn btn-xs" type="button" aria-controls="intentDrawer" aria-expanded="false" title="设置供电器件、用电器件及其电流">供电与负载</button>
+    <button id="btnReadinessToggle" class="btn btn-xs readiness-toggle-btn" type="button" aria-controls="readinessDrawer" aria-expanded="false" title="查看板卡参数准备度、叠层预设、环境温度与校准入口">准备度 <span id="readinessBadge" class="badge info">待检查</span><span id="readinessHeuristicDot" class="readiness-heuristic-dot" hidden title="当前存在使用启发式默认电流的未确认电源轨"></span></button>
     <div class="phy-view-switch" role="group" aria-label="物理视图">
       <button id="btnVoltageDrop" class="btn btn-xs" type="button" aria-controls="phyDropView" aria-pressed="true">压降</button>
       <button id="btnThermal" class="btn btn-xs" type="button" aria-controls="thermalStudy" aria-pressed="false" disabled>发热</button>
@@ -90,7 +91,7 @@
       <button id="btnAdvCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="advBar" title="收起高级求解选项面板以查看主视图">收起 ▴</button>
     </header>
     <span class="field-group" title="日常排查推荐「标准 (0.5 mm)」">
-      <span class="field-label">检查精度</span>
+      <label class="field-label" for="dxSelect">检查精度</label>
       <select id="dxSelect" class="dx-select">
         <option value="1.0">快速 (1.0 mm)</option>
         <option value="0.5" selected>标准 (0.5 mm 推荐)</option>
@@ -141,13 +142,61 @@
     </details>
   </div>
 
+  <!-- Collapsible Board Readiness & Unified Calibration Drawer -->
+  <div id="readinessDrawer" class="readiness-drawer">
+    <header class="phy-drawer-head">
+      <span class="phy-drawer-title">板卡准备度与校准</span>
+      <button id="btnReadinessCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="readinessDrawer" title="收起板卡准备度面板以查看主视图">收起 ▴</button>
+    </header>
+    <div class="readiness-controls">
+      <label class="field-group" title="按当前板卡铜层数筛选目标板厂叠层预设">
+        <span class="field-label">叠层预设</span>
+        <select id="readinessStackupPreset" class="dx-select">
+          <option value="">自动识别</option>
+        </select>
+        <span id="readinessStackupBadge"></span>
+      </label>
+      <label class="field-group" title="同步更新供电意图、高级求解选项与发热源分析的环境温度">
+        <span class="field-label">环境温度</span>
+        <input id="readinessAmbientTempC" class="num-input" type="number" step="1" min="-40" max="150" placeholder="25" />
+        <span class="unit-label">°C</span>
+      </label>
+      <button id="btnReadinessSave" class="btn btn-xs btn-primary" type="button" disabled title="保存叠层预设、环境温度与校准草稿到电源意图">保存校准</button>
+      <button id="btnReadinessRefresh" class="btn btn-xs" type="button" title="重新评估全板参数准备度">重新评估</button>
+    </div>
+    <div class="readiness-jumps">
+      <span class="field-label">快捷校准</span>
+      <button id="btnReadinessOpenIntent" class="btn btn-xs" type="button" title="打开供电与负载抽屉核对各轨电流与器件角色">供电与负载（电流/角色）</button>
+      <button id="btnReadinessOpenModels" class="btn btn-xs" type="button" data-integrity-open="zprofile" data-integrity-focus="models" title="打开电源完整性窗口导入寄生参数模型或执行器件智能填写">导入器件模型（PDN/电容）</button>
+      <span class="spacer"></span>
+      <label class="field-group">
+        <span class="field-label">类别</span>
+        <select id="readinessCategory" class="dx-select" aria-label="准备度检查类别">
+          <option value="all" selected>全部类别</option>
+          <option value="power">电源与负载</option>
+          <option value="stackup">叠层介质</option>
+          <option value="capacitor">去耦电容</option>
+          <option value="impedance">目标阻抗</option>
+          <option value="channel">高速接口</option>
+        </select>
+      </label>
+    </div>
+    <div id="readinessHeuristicBanner" class="readiness-heuristic-banner" hidden>
+      <span class="badge warn">启发式默认</span>
+      <span>部分未确认电源轨当前使用启发式估算电流，建议在「供电与负载」中结合器件手册核实。</span>
+    </div>
+    <div id="readinessDrawerBody" class="readiness-drawer-body" aria-live="polite">
+      <div class="cell-sub">同步 PCB 后自动盘点缺失的板级参数。</div>
+    </div>
+  </div>
+
   <!-- Collapsible Visual Boundary Condition & Power Intent Editor -->
   <div id="intentDrawer" class="intent-drawer">
     <div class="intent-toolbar">
       <span id="intentSourcePill" class="badge info">自动识别</span>
       <span id="intentDirtyTag" class="badge warn" style="display:none">未保存修改</span>
       <span class="field-group">
-        <span class="field-label">意图配置</span>
+        <label class="field-label" for="intentPathInput">意图配置</label>
         <input id="intentPathInput" class="intent-path-input" type="text" placeholder="留空使用默认项目配置" spellcheck="false" />
       </span>
       <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载电源意图配置及当前网络自动识别角色">加载电源意图</button>

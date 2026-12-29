@@ -1843,7 +1843,7 @@
     }
 
     async function runReviewDiff(opts) {
-      if (!state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
+      if (!opts?.retry && !state.vcs.headCommit && !state.vcs.commits?.length && !state.vcs.statusBusy) {
         Router.navigate('versions');
         return;
       }
@@ -2045,7 +2045,15 @@
       const filterBar =
         '<div class="ws-rev-filter-row">' +
           '<div class="ws-rev-group">' +
-            '<input type="search" id="wsRevEcnSearch" class="ws-rev-search" placeholder="筛选编号、位号、网络、描述…" value="' + escapeHtml(revUi.ecnQuery) + '">' +
+            EDS.FormField({
+              id: 'wsRevEcnSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选 ECN 变更',
+              srOnly: true,
+              placeholder: '筛选编号、位号、网络、描述…',
+              value: revUi.ecnQuery,
+            }) +
             '<button type="button" class="btn btn-xs' + (iso.active && iso.source === 'search' ? ' active' : '') + '" id="wsRevIsolateSearch" title="按当前搜索词隔离画布中的匹配网络或位号">画布隔离</button>' +
           '</div>' +
           '<div class="ws-rev-chip-row">' +
@@ -2493,6 +2501,9 @@
 
       const diff = vcsCurrentDiff();
       if (!diff) invalidateOffscreenCaches(true);
+      const diffError = !diff && !v.diffBusy && typeof vcsCurrentDiffError === 'function'
+        ? vcsCurrentDiffError()
+        : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
@@ -2551,26 +2562,28 @@
         '<label class="ws-rev-chk"><input type="checkbox" data-rev-kind="' + kd.k + '"' + (f.kinds[kd.k] !== false ? ' checked' : '') + '>' + kd.l + '</label>'
       ).join('');
 
-      const drawerBodyHtml = renderDrawerBodyHtml(diff, ctx);
+      const drawerBodyHtml = renderDrawerBodyHtml(diff, ctx, diffError);
 
       const needsSnapshot = ctx.project.connected && !choices.head && !v.commits?.length && !v.statusBusy;
       const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
         ? (v.diffBusy
             ? '<div class="ws-rev-stage-empty"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
-            : '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
-                title: needsSnapshot ? '尚未建立快照' :
-                  unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
-                description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
-                  needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
-                  unchanged ? '' :
-                  v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
-                  '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
-                actionHtml: ctx.project.connected
-                  ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
-                    (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
-                  : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
-              }) + '</div>')
+            : '<div class="ws-rev-stage-empty">' + (diffError
+                ? EDS.ErrorState(diffError, { className: 'ws-rev-error-card', actions: buildDiffErrorActions(diffError, 'Stage') })
+                : EDS.EmptyState({
+                    title: needsSnapshot ? '尚未建立快照' :
+                      unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
+                    description: !ctx.project.connected ? '同步当前 PCB、打开本地工程或体验内置示例板后，面板会自动建立版本库并保存首个快照。' :
+                      needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
+                      unchanged ? '' :
+                      v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
+                      '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
+                    actionHtml: ctx.project.connected
+                      ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
+                        (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
+                      : EDS.BoardLoadActions({ autoAnalyze: false }),
+                  })) + '</div>')
         : (v.diffBusy
             ? '<div class="ws-rev-diff-progress-overlay"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
             : '');
@@ -2581,14 +2594,23 @@
             renderPair(choices) +
             '<div class="ws-rev-group">' +
               '<div class="ws-rev-seg" role="tablist" aria-label="对比视图模式">' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" data-rev-mode="swipe">Swipe</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" data-rev-mode="blink">Blink</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'overlay' ? 'true' : 'false') + '" tabindex="' + (mode === 'overlay' ? '0' : '-1') + '" data-rev-mode="overlay">Overlay</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'swipe' ? 'true' : 'false') + '" tabindex="' + (mode === 'swipe' ? '0' : '-1') + '" data-rev-mode="swipe">Swipe</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'blink' ? 'true' : 'false') + '" tabindex="' + (mode === 'blink' ? '0' : '-1') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
-                '<input type="range" id="wsRevBlinkHz" min="0.5" max="4" step="0.5" value="' + escapeHtml(String(state.vcs.blinkHz || 1.5)) + '">' +
+                EDS.FormField({
+                  id: 'wsRevBlinkHz',
+                  type: 'range',
+                  label: '闪烁频率',
+                  srOnly: true,
+                  min: '0.5',
+                  max: '4',
+                  step: '0.5',
+                  value: String(state.vcs.blinkHz || 1.5),
+                }) +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -2682,11 +2704,11 @@
           '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）" aria-label="调整变更清单高度"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
-              '<div class="ws-rev-tabs" role="tablist">' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
+              '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
                 '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
@@ -2710,6 +2732,38 @@
         }, 0);
       }
       startBlinkLoop();
+    }
+
+    function buildDiffErrorActions(errObj, suffix) {
+      /** @type {Array<{ id?: string, label: string, primary?: boolean, dataAction?: string }>} */
+      const actions = [
+        { id: 'wsRevErrorRetry' + suffix, label: '重试对比', primary: true, dataAction: 'retry' },
+      ];
+      if (errObj && errObj.code === 'NO_OPEN_PROJECT') {
+        actions.push({ id: 'wsRevErrorConnect' + suffix, label: '连接工程', primary: false, dataAction: 'connect' });
+      } else if (errObj && errObj.code === 'CONNECTION_FAILED') {
+        actions.push({ id: 'wsRevErrorEngine' + suffix, label: '检查引擎状态', primary: false, dataAction: 'engine' });
+      }
+      return actions;
+    }
+
+    function bindDiffErrorActions(rootEl) {
+      if (!rootEl) return;
+      rootEl.querySelectorAll('[data-error-action="retry"]').forEach((btn) => {
+        btn.addEventListener('click', () => runReviewDiff({ retry: true }));
+      });
+      rootEl.querySelectorAll('[data-error-action="connect"]').forEach((btn) => {
+        btn.addEventListener('click', () => EDS.openConnectWizard());
+      });
+      rootEl.querySelectorAll('[data-error-action="engine"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open();
+          } else {
+            EDS.openConnectWizard();
+          }
+        });
+      });
     }
 
     function stopDiffProgressTick() {
@@ -2757,15 +2811,20 @@
       }
     }
 
-    function renderDrawerBodyHtml(diff, ctx) {
+    function renderDrawerBodyHtml(diff, ctx, diffErrorOpt) {
       const v = state.vcs;
       if (!diff) {
-        return EDS.EmptyState({
-          title: v.diffBusy ? '对比清单' : '尚无对比清单',
-          description: v.diffBusy ? '' : ctx && ctx.project && ctx.project.connected
-            ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
-            : '读取 PCB 后会自动建立版本库并保存首个快照。',
-        });
+        const diffError = diffErrorOpt !== undefined
+          ? diffErrorOpt
+          : (!v.diffBusy && typeof vcsCurrentDiffError === 'function' ? vcsCurrentDiffError() : null);
+        return diffError
+          ? EDS.ErrorState(diffError, { compact: true, actions: buildDiffErrorActions(diffError, 'Drawer') })
+          : EDS.EmptyState({
+              title: v.diffBusy ? '对比清单' : '尚无对比清单',
+              description: v.diffBusy ? '' : ctx && ctx.project && ctx.project.connected
+                ? '点击「运行对比」查看 ECN 变更、BOM 差异与物理归因。'
+                : '读取 PCB 后会自动建立版本库并保存首个快照。',
+            });
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
@@ -2779,38 +2838,61 @@
 
       const emptyRun = panel.querySelector('#wsRevEmptyRunBtn');
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
-      const emptyConn = panel.querySelector('#wsRevEmptyConnectBtn');
-      if (emptyConn) emptyConn.addEventListener('click', () => EDS.openConnectWizard());
+      EDS.bindBoardLoadActions(panel, { autoAnalyze: false });
 
+      bindDiffErrorActions(panel);
+
+      const modeTablist = panel.querySelector('.ws-rev-seg[role="tablist"]');
+      const modeTabCtrl = modeTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(modeTablist, {
+          tabSelector: '[data-rev-mode]',
+          onSelect: (tab) => {
+            applyDiffMode(tab.getAttribute('data-rev-mode') || 'overlay', tab, true);
+          },
+        })
+        : null;
+      const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
+        const prevMode = state.vcs.diffMode || 'overlay';
+        state.vcs.diffMode = nextMode;
+        if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
+          if (nextMode !== 'blink') stopBlinkLoop();
+          Router.refreshActive();
+          if (preserveFocus) {
+            const nextBtn = revUi.panel && revUi.panel.querySelector('[data-rev-mode="' + nextMode + '"]');
+            if (nextBtn && typeof nextBtn.focus === 'function') nextBtn.focus();
+          }
+          requestAnimationFrame(() => {
+            fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
+            scheduleDraw();
+          });
+          return;
+        }
+        const hasDiff = Boolean(vcsCurrentDiff());
+        if (modeTabCtrl && activeBtn) {
+          modeTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-mode') === nextMode;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        const blinkBar = panel.querySelector('.ws-rev-blink');
+        if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
+        const swipeTags = panel.querySelector('#wsRevSwipeTags');
+        if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
+        if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
+        const modeStatus = panel.querySelector('#wsRevModeStatus');
+        if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
+        if (nextMode === 'blink') startBlinkLoop();
+        else stopBlinkLoop();
+        scheduleDraw();
+      };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const prevMode = state.vcs.diffMode || 'overlay';
-          const nextMode = btn.getAttribute('data-rev-mode') || 'overlay';
-          state.vcs.diffMode = nextMode;
-          if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
-            if (nextMode !== 'blink') stopBlinkLoop();
-            Router.refreshActive();
-            requestAnimationFrame(() => {
-              fitBbox(state.vcs.diffFocusBox || state.vcs.diffBoardBbox, false);
-              scheduleDraw();
-            });
-            return;
-          }
-          const hasDiff = Boolean(vcsCurrentDiff());
-          panel.querySelectorAll('[data-rev-mode]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-mode') === nextMode);
-          });
-          const blinkBar = panel.querySelector('.ws-rev-blink');
-          if (blinkBar) blinkBar.classList.toggle('show', nextMode === 'blink');
-          const swipeTags = panel.querySelector('#wsRevSwipeTags');
-          if (swipeTags) swipeTags.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
-          if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
-          const modeStatus = panel.querySelector('#wsRevModeStatus');
-          if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-          if (nextMode === 'blink') startBlinkLoop();
-          else stopBlinkLoop();
-          scheduleDraw();
+          applyDiffMode(btn.getAttribute('data-rev-mode') || 'overlay', btn, false);
         });
       });
 
@@ -3087,31 +3169,50 @@
       const drawerSplitterEl = panel.querySelector('#wsRevDrawerSplitter');
       const drawerBodyEl = panel.querySelector('#wsRevDrawerBody');
       const toggleDrawer = panel.querySelector('#wsRevToggleDrawer');
+      const drawerTablist = panel.querySelector('.ws-rev-tabs[role="tablist"]');
+      const drawerTabCtrl = drawerTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+        ? EDS.attachTablist(drawerTablist, {
+          tabSelector: '[data-rev-tab]',
+          onSelect: (tab) => {
+            applyDrawerTab(tab.getAttribute('data-rev-tab') || 'ecn', tab);
+          },
+        })
+        : null;
+      const applyDrawerTab = (nextTab, activeBtn) => {
+        const wasCollapsed = revUi.drawerCollapsed;
+        revUi.activeTab = nextTab;
+        revUi.drawerCollapsed = false;
+        if (drawerTabCtrl && activeBtn) {
+          drawerTabCtrl.sync(activeBtn);
+        } else {
+          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
+            const isAct = b.getAttribute('data-rev-tab') === nextTab;
+            b.classList.toggle('active', isAct);
+            b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+            b.setAttribute('tabindex', isAct ? '0' : '-1');
+          });
+        }
+        if (wasCollapsed) {
+          const dr = panel.querySelector('#wsRevDrawer');
+          if (dr) dr.classList.remove('collapsed');
+          if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
+          if (toggleDrawer) {
+            toggleDrawer.setAttribute('aria-expanded', 'true');
+            toggleDrawer.textContent = '收起 ▾';
+          }
+          refitAndDrawCanvas();
+        }
+        if (drawerBodyEl) {
+          const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
+            ? AppStore.get()
+            : ctx;
+          drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
+          bindDiffErrorActions(drawerBodyEl);
+        }
+      };
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const nextTab = btn.getAttribute('data-rev-tab') || 'ecn';
-          const wasCollapsed = revUi.drawerCollapsed;
-          revUi.activeTab = nextTab;
-          revUi.drawerCollapsed = false;
-          panel.querySelectorAll('[data-rev-tab]').forEach((b) => {
-            b.classList.toggle('active', b.getAttribute('data-rev-tab') === nextTab);
-          });
-          if (wasCollapsed) {
-            const dr = panel.querySelector('#wsRevDrawer');
-            if (dr) dr.classList.remove('collapsed');
-            if (drawerSplitterEl) drawerSplitterEl.classList.remove('is-hidden');
-            if (toggleDrawer) {
-              toggleDrawer.setAttribute('aria-expanded', 'true');
-              toggleDrawer.textContent = '收起 ▾';
-            }
-            refitAndDrawCanvas();
-          }
-          if (drawerBodyEl) {
-            const curCtx = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.get === 'function'
-              ? AppStore.get()
-              : ctx;
-            drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
-          }
+          applyDrawerTab(btn.getAttribute('data-rev-tab') || 'ecn', btn);
         });
       });
       if (drawerSplitterEl && drawerBodyEl && typeof EDS !== 'undefined' && EDS && typeof EDS.attachSplitter === 'function') {

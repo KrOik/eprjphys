@@ -294,6 +294,9 @@
 
   function resetBoardAnalysisState() {
     abortRailAnalysis();
+    if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.abortReadinessCheck === 'function') {
+      PhysicsReadiness.abortReadinessCheck();
+    }
     if (state.railScanRun) state.railScanRun.controller.abort();
     clearRailAnalysisState();
     state.railSelectionVersion += 1;
@@ -678,6 +681,9 @@
         if (!o.silent && !state.workspaceError) {
           showBanner('工程解析完成，但未自动识别到电源网络（请确认网络名包含 VCC/VDD/3V3/5V 等电源标识）。', 'warn');
         }
+        if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
+          PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
+        }
         return data;
       }
 
@@ -737,6 +743,10 @@
       }
       AppStore.refresh();
 
+      if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
+        PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
+      }
+
       if (o.autoAnalyze && sel.value) {
         const defaultRailObj = state.rails.find((r) => r.net === sel.value);
         if (!defaultRailObj || defaultRailObj.analyzable !== false) {
@@ -751,6 +761,9 @@
       return data;
     } finally {
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
+        AppStore.refresh();
+      }
     }
   }
 
@@ -1460,12 +1473,32 @@
     }
   }
 
-  async function handleOpenBuiltinDemo() {
-    if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+  async function handleOpenBuiltinDemo(opts) {
+    const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
+    if (state.txRunning || state.activeBusyTasks > 0) return null;
+    if (!state.connected) {
+      if (!o.silent && typeof showBanner === 'function') {
+        showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
+          recovery: 'engine',
+          actionLabel: '打开引擎状态',
+          onAction: () => {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open();
+            }
+          },
+        });
+      }
+      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+        EngineController.open();
+      }
+      return null;
+    }
+    const autoAnalyze = o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true;
     try {
-      await inspectBoardBase64('EprjPhys示例板.epro2', null, { sample: 'builtin', autoAnalyze: true });
+      return await inspectBoardBase64('EprjPhys示例板.epro2', null, { sample: 'builtin', autoAnalyze });
     } catch (err) {
       showErrorBanner(err, '打开示例板失败');
+      return null;
     }
   }
 

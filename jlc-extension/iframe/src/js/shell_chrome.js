@@ -341,7 +341,9 @@
   let confirmModalResolver = null;
   let confirmModalMode = 'confirm';
   let confirmModalHasCheckbox = false;
-  let settingsBridgeCheck = null;
+  /** @type {{ parent: Node, nextSibling: Node | null } | null} */
+  let confirmModalRestoreAnchor = null;
+  const bridgeEndpointChecks = new Map();
   /** @type {Record<string, string | boolean> | null} */
   let connectDrawerInitialValues = null;
   let connectDiscardPromptOpen = false;
@@ -415,6 +417,13 @@
       return Promise.resolve(hasCheckbox ? { accepted: false, checked: false } : false);
     }
     settlePendingConfirmModal();
+    const engineDrawer = $('engineDrawer');
+    if (engineDrawer && engineDrawer.open && bd.parentElement !== engineDrawer) {
+      if (!confirmModalRestoreAnchor && bd.parentNode) {
+        confirmModalRestoreAnchor = { parent: bd.parentNode, nextSibling: bd.nextSibling };
+      }
+      engineDrawer.appendChild(bd);
+    }
     if ($('edsConfirmTitle')) $('edsConfirmTitle').textContent = o.title || '确认操作';
     if ($('edsConfirmBody')) $('edsConfirmBody').textContent = o.message || '';
     if ($('btnConfirmCancel')) $('btnConfirmCancel').textContent = o.cancelLabel || '取消';
@@ -444,7 +453,11 @@
     }
     confirmModalMode = 'confirm';
     confirmModalHasCheckbox = hasCheckbox;
-    showNativeDialog(bd);
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      showNativeDialog(bd);
+    }
     if ($('btnConfirmOk') && typeof $('btnConfirmOk').focus === 'function') {
       try { $('btnConfirmOk').focus(); } catch (_e) {}
     }
@@ -498,7 +511,20 @@
     const cb = $('edsConfirmCheckbox');
     const checked = Boolean(accepted && cb && cb.checked);
     const hasCheckbox = confirmModalHasCheckbox;
-    closeNativeDialog(bd);
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        closeNativeDialog(bd);
+      }
+      if (confirmModalRestoreAnchor) {
+        const { parent, nextSibling } = confirmModalRestoreAnchor;
+        confirmModalRestoreAnchor = null;
+        if (parent && bd.parentNode !== parent) {
+          parent.insertBefore(bd, nextSibling && nextSibling.parentNode === parent ? nextSibling : null);
+        }
+      }
+    }
     confirmModalMode = 'confirm';
     confirmModalHasCheckbox = false;
     if (cb) cb.checked = false;
@@ -666,60 +692,78 @@
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = snapshotConnectDrawerValues();
-    showNativeDialog(bd);
-    if ($('cfgOwner')) $('cfgOwner').focus();
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      showNativeDialog(bd);
+      if ($('cfgOwner')) $('cfgOwner').focus();
+    }
   }
 
-  function setSettingsBridgeCheckStatus(msg, tone) {
-    const el = $('cfgBridgeCheckStatus');
+  function setBridgeEndpointCheckStatus(statusId, msg, tone) {
+    const el = $(statusId);
     if (!el) return;
     if (!msg) {
       el.textContent = '';
-      el.style.display = 'none';
+      if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = true;
+      else el.style.display = 'none';
       el.style.color = '';
       el.removeAttribute('data-tone');
       return;
     }
     el.textContent = msg;
-    el.style.display = 'block';
+    if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = false;
+    else el.style.display = 'block';
     el.setAttribute('data-tone', tone || 'info');
     if (tone === 'ok') el.style.color = 'var(--verdict-pass-fg)';
     else if (tone === 'err') el.style.color = 'var(--verdict-fail-fg)';
     else el.style.color = 'var(--text-secondary)';
   }
 
-  function setSettingsBridgeCheckBusy(busy) {
-    const btn = $('btnCheck');
+  function setBridgeEndpointCheckBusy(buttonId, busy) {
+    const btn = /** @type {HTMLButtonElement | null} */ ($(buttonId));
     if (btn) {
       btn.disabled = busy;
       btn.textContent = busy ? '检测中…' : '检测服务';
     }
   }
 
-  function resetSettingsBridgeCheck() {
-    const check = settingsBridgeCheck;
-    settingsBridgeCheck = null;
+  function resetBridgeEndpointCheck(key = 'settings', opts) {
+    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
+    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+    const check = bridgeEndpointChecks.get(key);
+    bridgeEndpointChecks.delete(key);
     check?.controller.abort();
     if (check?.confirming) closeSettingsConfirmModal(false);
-    setSettingsBridgeCheckBusy(false);
-    setSettingsBridgeCheckStatus('', '');
+    setBridgeEndpointCheckBusy(buttonId, false);
+    setBridgeEndpointCheckStatus(statusId, '', '');
   }
 
-  async function handleSettingsCheckBridge() {
-    if (settingsBridgeCheck) return;
-    const raw = $('bridgeUrl').value;
+  function resetSettingsBridgeCheck() {
+    resetBridgeEndpointCheck('settings', { buttonId: 'btnCheck', statusId: 'cfgBridgeCheckStatus' });
+  }
+
+  async function checkBridgeEndpointDraft(opts) {
+    const key = opts?.key || 'settings';
+    const inputId = opts?.inputId || (key === 'engine' ? 'engineBridgeUrl' : 'bridgeUrl');
+    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
+    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+    if (bridgeEndpointChecks.has(key)) return;
+    const inputEl = /** @type {HTMLInputElement | null} */ ($(inputId));
+    if (!inputEl) return;
+    const raw = inputEl.value;
     const endpoint = classifyEngineEndpoint(raw);
     if (!endpoint) {
-      setSettingsBridgeCheckStatus(makeInvalidBridgeUrlError(raw).message, 'err');
+      setBridgeEndpointCheckStatus(statusId, makeInvalidBridgeUrlError(raw).message, 'err');
       return;
     }
     const check = { controller: new AbortController(), confirming: false };
     const generation = state.bridgeGeneration;
-    const isCurrent = () => settingsBridgeCheck === check &&
-      generation === state.bridgeGeneration && $('bridgeUrl').value === raw;
-    settingsBridgeCheck = check;
-    setSettingsBridgeCheckBusy(true);
-    setSettingsBridgeCheckStatus('正在检测求解器引擎服务…', 'info');
+    const isCurrent = () => bridgeEndpointChecks.get(key) === check &&
+      generation === state.bridgeGeneration && inputEl.value === raw;
+    bridgeEndpointChecks.set(key, check);
+    setBridgeEndpointCheckBusy(buttonId, true);
+    setBridgeEndpointCheckStatus(statusId, '正在检测求解器引擎服务…', 'info');
     try {
       if (needsRemoteBridgeConfirmation(endpoint)) {
         check.confirming = true;
@@ -733,7 +777,7 @@
         check.confirming = false;
         if (!isCurrent()) return;
         if (!accepted) {
-          setSettingsBridgeCheckStatus('已取消检测。', 'info');
+          setBridgeEndpointCheckStatus(statusId, '已取消检测。', 'info');
           return;
         }
       }
@@ -741,17 +785,17 @@
       if (!isCurrent()) return;
       const version = parseEngineSemver(health.version);
       if (health.protocol_version !== 1 || typeof health.instance_id !== 'string' || !health.instance_id.trim()) {
-        setSettingsBridgeCheckStatus('✗ 引擎协议不兼容，请更新计算引擎。', 'err');
+        setBridgeEndpointCheckStatus(statusId, '✗ 引擎协议不兼容，请更新计算引擎。', 'err');
       } else if (!version) {
-        setSettingsBridgeCheckStatus('✗ 未收到有效的引擎版本，请更新计算引擎。', 'err');
+        setBridgeEndpointCheckStatus(statusId, '✗ 未收到有效的引擎版本，请更新计算引擎。', 'err');
       } else if (engineVersionMismatch(health.version)) {
-        setSettingsBridgeCheckStatus('✗ 检测到引擎 v' + version.clean + '，需要 v' + MIN_ENGINE_VERSION + ' 或更高版本。', 'err');
+        setBridgeEndpointCheckStatus(statusId, '✗ 检测到引擎 v' + version.clean + '，需要 v' + MIN_ENGINE_VERSION + ' 或更高版本。', 'err');
       } else if (health.update_state === 'SWITCHING') {
-        setSettingsBridgeCheckStatus('引擎正在更新，请稍后重新检测。', 'info');
+        setBridgeEndpointCheckStatus(statusId, '引擎正在更新，请稍后重新检测。', 'info');
       } else if (health.draining || health.lifecycle_state === 'DRAINING') {
-        setSettingsBridgeCheckStatus('引擎正在等待当前任务结束，请稍后重新检测。', 'info');
+        setBridgeEndpointCheckStatus(statusId, '引擎正在等待当前任务结束，请稍后重新检测。', 'info');
       } else {
-        setSettingsBridgeCheckStatus('✓ 检测通过 · 引擎 v' + version.clean, 'ok');
+        setBridgeEndpointCheckStatus(statusId, '✓ 检测通过 · 引擎 v' + version.clean, 'ok');
       }
     } catch (err) {
       if (!isCurrent()) return;
@@ -765,14 +809,23 @@
         const start = engineSetupCommands(endpoint.origin)?.start;
         message = start ? '请确认本机引擎已启动（可运行 ' + start + '）。' : '请检查服务地址和网络连接。';
       }
-      setSettingsBridgeCheckStatus('✗ 服务检测失败。' + message, 'err');
+      setBridgeEndpointCheckStatus(statusId, '✗ 服务检测失败。' + message, 'err');
     } finally {
-      if (settingsBridgeCheck === check) {
-        if (!isCurrent()) setSettingsBridgeCheckStatus('', '');
-        settingsBridgeCheck = null;
-        setSettingsBridgeCheckBusy(false);
+      if (bridgeEndpointChecks.get(key) === check) {
+        if (!isCurrent()) setBridgeEndpointCheckStatus(statusId, '', '');
+        bridgeEndpointChecks.delete(key);
+        setBridgeEndpointCheckBusy(buttonId, false);
       }
     }
+  }
+
+  async function handleSettingsCheckBridge() {
+    return checkBridgeEndpointDraft({
+      key: 'settings',
+      inputId: 'bridgeUrl',
+      buttonId: 'btnCheck',
+      statusId: 'cfgBridgeCheckStatus',
+    });
   }
 
   function closeConnectDrawer() {
@@ -780,7 +833,13 @@
     setPathEditUnlocked(false);
     connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
-    if (bd) closeNativeDialog(bd);
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        closeNativeDialog(bd);
+      }
+    }
   }
 
   async function requestCloseConnectDrawer() {
@@ -1141,6 +1200,7 @@
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (ev.defaultPrevented) return;
         const confirmBd = $('edsConfirmBackdrop');
         if (confirmBd && confirmBd.classList.contains('open')) {
           ev.preventDefault();
@@ -1229,6 +1289,9 @@
       });
     }
     if ($('edsConfirmBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConfirmBackdrop'), 'btnConfirmCancel', null, () => closeSettingsConfirmModal(false), { visibility: 'class' });
+      }
       $('edsConfirmBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConfirmBackdrop')) closeSettingsConfirmModal(false);
       });
@@ -1332,6 +1395,9 @@
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', () => { void requestCloseConnectDrawer(); });
     if ($('edsConnectBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'btnOpenSettings', closeConnectDrawer, { visibility: 'class' });
+      }
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConnectBackdrop')) void requestCloseConnectDrawer();
       });
