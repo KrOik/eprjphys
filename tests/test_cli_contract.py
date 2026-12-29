@@ -278,6 +278,38 @@ def test_mcp_root_guidance_is_private(tmp_path, monkeypatch):
         assert validate(str(root / "output.json"), **kwargs) == root / "output.json"
 
 
+def test_output_validators_reject_protected_metadata_dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+    meta_dir = tmp_path / ".eprjphys"
+    meta_dir.mkdir()
+    symlink_dir = tmp_path / "meta-link"
+    try:
+        symlink_dir.symlink_to(meta_dir, target_is_directory=True)
+    except OSError:
+        symlink_dir = None
+
+    for validate in (
+        board_service.validate_output_path,
+        intent_service.validate_output_file_path,
+        intent_service.validate_output_dir_path,
+        vcs_service.validate_output_path,
+    ):
+        is_dir = validate == intent_service.validate_output_dir_path
+        kwargs = {} if is_dir else {"allowed_suffixes": (".json", ".jsonl")}
+        blocked_targets = [
+            tmp_path / ".git" / ("out" if is_dir else "out.json"),
+            tmp_path / ".eprjphys" / ("out" if is_dir else "locks.json"),
+            tmp_path / ".EPRJPHYS" / ("out" if is_dir else "locks.jsonl"),
+        ]
+        if is_dir:
+            blocked_targets.append(tmp_path / ".eprjphys")
+        if symlink_dir is not None:
+            blocked_targets.append(symlink_dir / ("out" if is_dir else "locks.jsonl"))
+        for target in blocked_targets:
+            with pytest.raises(ValueError, match=r"\.git|\.eprjphys"):
+                validate(str(target), **kwargs)
+
+
 def test_limit_contract_and_config_precedence(monkeypatch, tmp_path, capsys):
     parser = cli.build_parser()
     for argv in (["--limit", "0"], ["--limit", "201"], ["--top-n", "5"]):
