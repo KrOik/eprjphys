@@ -220,6 +220,7 @@ interface PanelTags {
   "btnSoClearFilter": "button";
   "btnSoCloseTpl": "button";
   "btnSoCollision3d": "button";
+  "btnSoCollision3dRetry": "button";
   "btnSoCopyManifest": "button";
   "btnSoCopyPrMd": "button";
   "btnSoDlJunit": "button";

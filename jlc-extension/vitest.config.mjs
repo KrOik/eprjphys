@@ -104,6 +104,8 @@ const groups = {
     exports: ['engineVersionMismatch', 'parseEngineSemver', 'compareEngineSemver',
       'formatRunningEngineVersion', 'computeSha256Hex', 'verifyBundledArchiveBuffer',
       'evaluateEngineUpgradeNeed', 'bridgeRequest', 'normalizeError', 'setConnStatus',
+      'showBanner', 'showErrorBanner', 'hideBanner', 'buildSanitizedDiagnosticReport',
+      'sanitizeDiagnosticText', 'TRANSIENT_RETRY_ERROR_CODES', 'MAX_DIAGNOSTIC_DETAIL_CHARS',
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
@@ -135,6 +137,30 @@ const groups = {
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
+  },
+  'panel:teardown-viewport': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_canvas'],
+    exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
+      'bindCanvasLegend', 'createThermalCanvas'],
+  },
+  'panel:teardown-topology': {
+    files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
+      'topology_blocks', 'topology_graph', 'topology_workbench'],
+    exports: ['Bus', 'state', 'TopologyGraph', 'TopologyWorkbench'],
+  },
+  'panel:teardown-gnd': {
+    files: ['core_state', 'store', 'components', 'term_help', 'pcb_canvas_palette', 'pcb_canvas_field',
+      'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport', 'gnd_workbench_ports',
+      'gnd_workbench_curves', 'gnd_workbench'],
+    exports: ['Bus', 'state', 'GndWorkbench'],
+  },
+  'panel:teardown-silkscreen': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'canvas_write', 'physics_board', 'silkscreen_catalog',
+      'silkscreen_renderer', 'silkscreen_workbench'],
+    host: ['task_module.js', 'hot_update.js'],
+    exports: ['Bus', 'state', 'SilkscreenWorkbench'],
   },
   'panel:signoff': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],

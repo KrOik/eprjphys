@@ -468,6 +468,8 @@
       diffBaseRef: 'HEAD',
       diffHeadRef: '__WORKDIR__',
       diffData: null,
+      diffError: null,
+      diffErrorKey: null,
       reviewData: null,
       reviewBusy: false,
       reviewPairKey: null,

@@ -65,7 +65,7 @@
       const ctx=canvas.getContext('2d');
       const style=getComputedStyle(canvas);
       const color=k=>style.getPropertyValue(k).trim();
-      const pos=color('--verdict-fail-fg'), neg=color('--info');
+      const pos=color('--verdict-fail-fg'), neg=color('--accent-fg');
       const W=canvas.width,H=canvas.height;
       ctx.clearRect(0,0,W,H);
       if (field) {
@@ -309,23 +309,35 @@
           : (Array.isArray(source?.source?.hot_loops) ? source.source.hot_loops : []);
         if(source) {
           if(hotLoops.length) {
+            const hotLoopCols = locate
+              ? ['支路 / 网络','器件引脚链','物理长度 mm','跨层过孔','分流权重','操作']
+              : ['支路 / 网络','器件引脚链','物理长度 mm','跨层过孔','分流权重'];
             sections.push(panel('开关换流热回路',
               '<div class="pi-hotloops">'+
-              table(['支路 / 网络','器件引脚链','物理长度 mm','跨层过孔','分流权重'],
-                hotLoops.map(leg => {
+              table(hotLoopCols,
+                hotLoops.map((leg, j) => {
                   const branchPart = (leg.branch ? esc(leg.branch)+' · ' : '') + esc(leg.net || '—') +
                     (leg.return_path ? ' <span class="pi-tag-ret">回流</span>' : '');
                   const chain = esc(leg.start || '—') + (leg.start_pin ? '.'+esc(leg.start_pin) : '') +
                     ' → ' + esc(leg.end || '—') + (leg.end_pin ? '.'+esc(leg.end_pin) : '');
                   const wt = leg.weight != null && Number.isFinite(Number(leg.weight))
                     ? (Number(leg.weight) * 100).toFixed(1) + '%' : '—';
-                  return [branchPart, chain, n(leg.length_mm, 2), String(leg.via_count ?? 0), wt];
+                  const cells = [branchPart, chain, n(leg.length_mm, 2), String(leg.via_count ?? 0), wt];
+                  if (locate) cells.push('<button type="button" class="btn btn-xs pi-locate-btn" data-pi-locate-loop="'+j+'">定位</button>');
+                  return cells;
                 })
-              )+'</div><div class="pi-hint">双击任意热回路行可在 PCB 画布中定位并高亮。</div>',staleTag));
+              )+'</div><div class="pi-hint">单击或按回车选中，双击或点击「定位」可在 PCB 画布中定位并高亮。</div>',staleTag));
           }
           if(wave) sections.push('<div class="pi-grid">'+cursorBox('noise')+cursorBox('pulse')+'</div>');
+          const segCols = locate
+            ? ['段号','层','起点 mm','终点 mm','贡献 mV','操作']
+            : ['段号','层','起点 mm','终点 mm','贡献 mV'];
           const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" width="800" height="240"></canvas><div class="pi-segments">'+
-              table(['段号','层','起点 mm','终点 mm','贡献 mV'],victim.segments.map((v,i)=>[i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)]))+'</div>',staleTag):'';
+              table(segCols,victim.segments.map((v,i)=>{
+                const cells = [i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)];
+                if (locate) cells.push('<button type="button" class="btn btn-xs pi-locate-btn" data-pi-locate-seg="'+i+'">定位</button>');
+                return cells;
+              }))+'</div>',staleTag):'';
           const units=ui.field==='e_v_m'?' V/m':' A/m';
           sections.push('<div class="pi-grid">'+details+panel('近场切片 · '+n(source.field.height_mm)+' mm · '+EDS.frequency(source.field_hz),
             '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>',staleTag)+'</div>');
@@ -359,23 +371,37 @@
         if(source) paint(root.querySelector('.pi-field'),null,null,source.field,ui.field);
         if(hotLoops.length) {
           const loopRows = root.querySelectorAll('.pi-hotloops [data-row]');
+          const locateHotLoop = (j) => {
+            loopRows.forEach((r, k) => r.setAttribute('aria-selected', String(k === j)));
+            const leg = hotLoops[j];
+            if (!leg || !locate) return;
+            const pts = Array.isArray(leg.path_mm) ? leg.path_mm : [];
+            const mid = pts.length ? pts[Math.floor(pts.length / 2)] : null;
+            const target = { net: leg.net, refdes: leg.branch || leg.start };
+            if (Array.isArray(mid) && mid.length >= 2) {
+              target.x_mm = Number(mid[0]);
+              target.y_mm = Number(mid[1]);
+            }
+            locate(target);
+          };
           loopRows.forEach((row, j) => {
-            row.onclick = () => {
+            const selectLoop = () => {
               loopRows.forEach((r, k) => r.setAttribute('aria-selected', String(k === j)));
             };
-            row.ondblclick = () => {
-              loopRows.forEach((r, k) => r.setAttribute('aria-selected', String(k === j)));
-              const leg = hotLoops[j];
-              if (!leg || !locate) return;
-              const pts = Array.isArray(leg.path_mm) ? leg.path_mm : [];
-              const mid = pts.length ? pts[Math.floor(pts.length / 2)] : null;
-              const target = { net: leg.net, refdes: leg.branch || leg.start };
-              if (Array.isArray(mid) && mid.length >= 2) {
-                target.x_mm = Number(mid[0]);
-                target.y_mm = Number(mid[1]);
-              }
-              locate(target);
-            };
+            if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+              EDS.bindKeyboardRow(row, selectLoop, { selectGroup: loopRows });
+            } else {
+              row.setAttribute('tabindex', '0');
+              row.onclick = selectLoop;
+            }
+            row.ondblclick = () => locateHotLoop(j);
+            const locBtn = row.querySelector('[data-pi-locate-loop]');
+            if (locBtn) {
+              locBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                locateHotLoop(j);
+              });
+            }
           });
         }
         if(wave) {
@@ -393,8 +419,21 @@
             paint(root.querySelector('.pi-path'),victim,wave,null,null,i,choose);
           };
           rows.forEach((row,j)=>{
-            row.onclick=()=>{choose(j,false); notify('integrity_segment');};
+            const activate = ()=>{choose(j,false); notify('integrity_segment');};
+            if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+              EDS.bindKeyboardRow(row, activate, { selectGroup: rows, selected: j === ui.segment });
+            } else {
+              row.setAttribute('tabindex', '0');
+              row.onclick = activate;
+            }
             row.ondblclick=()=>choose(j,true);
+            const locBtn = row.querySelector('[data-pi-locate-seg]');
+            if (locBtn) {
+              locBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                choose(j, true);
+              });
+            }
           });
           choose(ui.segment,false);
         }

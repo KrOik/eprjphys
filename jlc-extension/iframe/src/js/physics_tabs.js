@@ -648,9 +648,16 @@
           if (!f) return;
           const id = targetIdFor(f);
           bindFindingActions(tr, f, id);
-          tr.addEventListener('click', (event) => {
-            if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
-          });
+          if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+            EDS.bindKeyboardRow(tr, () => selectFinding(f, id, 'finding'), {
+              selectGroup: 'tr.row-clickable',
+              selected: tr.classList.contains('row-active'),
+            });
+          } else {
+            tr.addEventListener('click', (event) => {
+              if (!event.target.closest('details,button')) selectFinding(f, id, 'finding');
+            });
+          }
         });
       }
       return;
@@ -797,10 +804,18 @@
           });
         });
         body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-          tr.addEventListener('click', (event) => {
-            if (event.target.closest('button')) return;
-            previewHotspotAt(Number(tr.getAttribute('data-idx')));
-          });
+          const onActivate = () => previewHotspotAt(Number(tr.getAttribute('data-idx')));
+          if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+            EDS.bindKeyboardRow(tr, onActivate, {
+              selectGroup: 'tr.row-clickable',
+              selected: tr.classList.contains('row-active'),
+            });
+          } else {
+            tr.addEventListener('click', (event) => {
+              if (event.target.closest('button')) return;
+              onActivate();
+            });
+          }
         });
       }
       return;
@@ -910,10 +925,18 @@
           });
         });
         body.querySelectorAll('tr.row-clickable').forEach((tr) => {
-          tr.addEventListener('click', (event) => {
-            if (event.target.closest('button')) return;
-            previewViaAt(Number(tr.getAttribute('data-idx')));
-          });
+          const onActivate = () => previewViaAt(Number(tr.getAttribute('data-idx')));
+          if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+            EDS.bindKeyboardRow(tr, onActivate, {
+              selectGroup: 'tr.row-clickable',
+              selected: tr.classList.contains('row-active'),
+            });
+          } else {
+            tr.addEventListener('click', (event) => {
+              if (event.target.closest('button')) return;
+              onActivate();
+            });
+          }
         });
       }
       return;
@@ -1097,6 +1120,14 @@
           { rowSelector: 'tr.row-clickable' }
         );
       } else if (tbodyEl) {
+        const activateSplitRow = (tr) => {
+          const idx = Number(tr.getAttribute('data-idx'));
+          const s = visibleRows[idx];
+          if (!s) return;
+          tbodyEl.querySelectorAll('tr.row-clickable').forEach((r) => r.setAttribute('aria-selected', String(r === tr)));
+          selectFinding(s, splitTargetId(s), 'split');
+          if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+        };
         tbodyEl.addEventListener('click', (ev) => {
           const locBtn = ev.target.closest('.loc-row');
           if (locBtn) {
@@ -1106,12 +1137,17 @@
             return;
           }
           const tr = ev.target.closest('tr.row-clickable');
-          if (!tr) return;
-          const idx = Number(tr.getAttribute('data-idx'));
-          const s = visibleRows[idx];
-          if (!s) return;
-          selectFinding(s, splitTargetId(s), 'split');
-          if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
+          if (!tr || ev.target.closest('button, a, input, select, details')) return;
+          activateSplitRow(tr);
+        });
+        tbodyEl.addEventListener('keydown', (ev) => {
+          if (ev.key !== 'Enter' && ev.key !== ' ') return;
+          if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+          const tr = ev.target.closest('tr.row-clickable');
+          if (!tr || ev.target.closest('button, a, input, select, details')) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!ev.repeat) activateSplitRow(tr);
         });
       }
       return;
@@ -1442,7 +1478,7 @@
       if (!ds) return '';
       if (ds.rebuild_required || ds.error_code === 'REBUILD_REQUIRED') {
         return (
-          '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--warn)">' +
+          '<div class="compare-card" id="dcViaStudyCard" style="margin-bottom:8px;border-left:3px solid var(--verdict-warn)">' +
           '<div class="compare-card-head">' +
           '<strong>压降预览：需要完整重算</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost btn-clear-dcstudy">清除</button>' +
@@ -2005,10 +2041,18 @@
         });
       });
       body.querySelectorAll('.phy-table-patches tr.row-clickable').forEach((tr) => {
-        tr.addEventListener('click', (event) => {
-          if (event.target.closest('button,input')) return;
-          previewPatchAt(Number(tr.getAttribute('data-idx')));
-        });
+        const onActivate = () => previewPatchAt(Number(tr.getAttribute('data-idx')));
+        if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+          EDS.bindKeyboardRow(tr, onActivate, {
+            selectGroup: 'tr.row-clickable',
+            selected: tr.classList.contains('row-active'),
+          });
+        } else {
+          tr.addEventListener('click', (event) => {
+            if (event.target.closest('button,input')) return;
+            onActivate();
+          });
+        }
       });
     }
     const adviceListEl = body.querySelector('.advice-list');
@@ -2036,6 +2080,7 @@
       targetEl: splitEl,
       sizeEl: heroEl,
       cssVar: '--phy-hero-h',
+      label: '调整热图与列表高度',
       activeClass: 'has-custom-split',
       min: 160,
       max: () => (splitEl.clientHeight || 520) - handle.offsetHeight - 120,

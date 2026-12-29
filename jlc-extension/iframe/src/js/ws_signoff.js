@@ -124,6 +124,7 @@
       lastReportRef: null,
       inspectorView: null,
       inspectorFingerprint: null,
+      exportBusy: false,
       collision3dBusy: false,
       collision3dResult: null,
       collision3dError: null,
@@ -464,6 +465,7 @@
         bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
         showBanner: typeof showBanner === 'function' ? showBanner : () => {},
         showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+        normalizeError: typeof normalizeError === 'function' ? normalizeError : null,
         formatLayerDisplay: typeof formatLayerDisplay === 'function' ? formatLayerDisplay : String,
         stripStandardCitations: typeof stripStandardCitations === 'function' ? stripStandardCitations : null,
         hasEda: typeof hasEda === 'function' ? hasEda : () => false,
@@ -826,23 +828,57 @@
       return Math.round(n) + ' ms';
     }
 
-    async function exportSignoffReport() {
-      if (!await confirmSignoffExport()) return;
-      const rep = completedSignoffReport();
-      if (!rep) {
-        showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
+    const SIGNOFF_EXPORT_GUARD_KEY = 'signoff.export';
+
+    async function runSignoffExport(task, errorPrefix) {
+      if (ui.exportBusy) return;
+      const onBusyChange = (busy) => {
+        ui.exportBusy = busy;
+        Router.updateToolbar();
+      };
+      const onError = (err) => {
+        if (typeof showErrorBanner === 'function') {
+          showErrorBanner(err, errorPrefix || '导出签核产物失败');
+        } else if (typeof showBanner === 'function') {
+          showBanner((errorPrefix || '导出签核产物失败') + '：' + (err && err.message ? err.message : String(err)), 'err');
+        }
+      };
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
+        await EDS.runAsyncAction(SIGNOFF_EXPORT_GUARD_KEY, task, {
+          onBusyChange,
+          onError,
+        });
         return;
       }
-      const em = state.vcs.ciEmitters || {};
-      const boardBase = vcsNormalizeBase(rep.board || state.vcs.boardPath || 'board').replace(/\.[^.]+$/, '') || 'board';
-      const target = rep.target || state.vcs.ciTarget || 'signoff';
-      if (em.pr_comment_md) {
-        downloadTextBlob(em.pr_comment_md, 'eprjphys-signoff-' + boardBase + '-' + target + '.md', 'text/markdown;charset=utf-8');
-        showBanner('已导出签核报告（Markdown 汇总）。', 'ok');
-      } else {
-        downloadTextBlob(JSON.stringify(rep, null, 2), 'eprjphys-signoff-' + boardBase + '-' + target + '.json', 'application/json;charset=utf-8');
-        showBanner('已导出签核报告（JSON）。', 'ok');
+      onBusyChange(true);
+      try {
+        await task();
+      } catch (err) {
+        onError(err);
+      } finally {
+        onBusyChange(false);
       }
+    }
+
+    async function exportSignoffReport() {
+      return runSignoffExport(async () => {
+        if (!await confirmSignoffExport()) return;
+        const rep = completedSignoffReport();
+        if (!rep) {
+          showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
+          return;
+        }
+        const em = state.vcs.ciEmitters || {};
+        const boardBase = vcsNormalizeBase(rep.board || state.vcs.boardPath || 'board').replace(/\.[^.]+$/, '') || 'board';
+        const target = rep.target || state.vcs.ciTarget || 'signoff';
+        if (em.pr_comment_md) {
+          downloadTextBlob(em.pr_comment_md, 'eprjphys-signoff-' + boardBase + '-' + target + '.md', 'text/markdown;charset=utf-8');
+          showBanner('已导出签核报告（Markdown 汇总）。', 'ok');
+        } else {
+          downloadTextBlob(JSON.stringify(rep, null, 2), 'eprjphys-signoff-' + boardBase + '-' + target + '.json', 'application/json;charset=utf-8');
+          showBanner('已导出签核报告（JSON）。', 'ok');
+        }
+      }, '导出签核报告失败');
     }
 
     function focusFirstBlocker(panel) {
@@ -1424,15 +1460,15 @@
         return { ...step, optional: !required.some(id => [name, code, code + ':' + name].includes(id)) };
       }).filter(Boolean);
       const nodesHtml = steps.map((step, idx) =>
-        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '">' +
+        '<div class="so-flow-node' + (step.optional ? ' is-optional' : '') + '" role="listitem">' +
           '<div class="so-flow-node-top">' +
             '<span class="so-flow-code">' + escapeHtml(step.code) + '</span>' +
             '<span class="so-flow-opt">' + (step.optional ? '可选' : '必选') + '</span>' +
           '</div>' +
           '<div class="so-flow-name">' + escapeHtml(step.name) + '</div>' +
           '<div class="so-flow-desc">' + escapeHtml(step.desc) + '</div>' +
-        '</div>' +
-        (idx < steps.length - 1 ? arrowSvg : '')
+          (idx < steps.length - 1 ? arrowSvg : '') +
+        '</div>'
       ).join('');
 
       const cardHtml = '<div class="so-guide-card">' +
@@ -2627,6 +2663,8 @@
         return {
           label: '导出签核报告',
           title: '下载本次签核的 Markdown / JSON 报告',
+          busy: Boolean(ui.exportBusy),
+          busyLabel: '导出中…',
           onClick: exportSignoffReport,
         };
       },
@@ -2652,6 +2690,9 @@
           '<option value="' + escapeHtml(o.value) + '"' + (state.vcs.ciTarget === o.value ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>'
         ).join('');
 
+        const exportDisabledAttr = (!hasEmitters || state.boardDirty || ui.exportBusy) ? ' disabled' : '';
+        const exportAriaBusyAttr = ui.exportBusy ? ' aria-busy="true"' : '';
+
         slotEl.innerHTML =
           '<select id="soTargetSelect" class="so-target-select" aria-label="检查方案"' + (state.vcs.ciBusy ? ' disabled' : '') + '>' +
             targetOptsHtml +
@@ -2665,9 +2706,9 @@
             '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
             '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu">' +
               '<div class="so-menu-heading">签核产物</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + (!hasEmitters || state.boardDirty ? ' disabled' : '') + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
+              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
               '<div class="so-menu-sep"></div>' +
               '<div class="so-menu-heading">流水线模板</div>' +
               '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
@@ -2726,37 +2767,43 @@
         };
         const btnCopyPr = slotEl.querySelector('#btnSoCopyPrMd');
         if (btnCopyPr) {
-          btnCopyPr.addEventListener('click', async () => {
+          btnCopyPr.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
-            if (!md) return;
-            const ok = await copyTextToClipboard(md);
-            showBanner(ok ? '已复制 PR 评审汇总（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const md = state.vcs.ciEmitters && state.vcs.ciEmitters.pr_comment_md;
+              if (!md) return;
+              const ok = await copyTextToClipboard(md);
+              showBanner(ok ? '已复制 PR 评审汇总（Markdown）到剪贴板。' : '复制失败，请检查剪贴板权限。', ok ? 'ok' : 'warn');
+            }, '复制 PR 评审汇总失败');
           });
         }
         const btnSarif = slotEl.querySelector('#btnSoDlSarif');
         if (btnSarif) {
-          btnSarif.addEventListener('click', async () => {
+          btnSarif.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
-            if (s) {
-              downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
-              showBanner('已下载 SARIF 2.1.0 报告（eprjphys-ci.sarif.json）。', 'ok');
-            }
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const s = state.vcs.ciEmitters && state.vcs.ciEmitters.sarif_json;
+              if (s) {
+                downloadTextBlob(s, 'eprjphys-ci.sarif.json', 'application/json;charset=utf-8');
+                showBanner('已下载 SARIF 2.1.0 报告（eprjphys-ci.sarif.json）。', 'ok');
+              }
+            }, '下载 SARIF 报告失败');
           });
         }
         const btnJunit = slotEl.querySelector('#btnSoDlJunit');
         if (btnJunit) {
-          btnJunit.addEventListener('click', async () => {
+          btnJunit.addEventListener('click', () => {
             closeMenu();
-            if (!await confirmSignoffExport()) return;
-            const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
-            if (x) {
-              downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');
-              showBanner('已下载 JUnit XML 测试报告（eprjphys-ci.junit.xml）。', 'ok');
-            }
+            runSignoffExport(async () => {
+              if (!await confirmSignoffExport()) return;
+              const x = state.vcs.ciEmitters && state.vcs.ciEmitters.junit_xml;
+              if (x) {
+                downloadTextBlob(x, 'eprjphys-ci.junit.xml', 'application/xml;charset=utf-8');
+                showBanner('已下载 JUnit XML 测试报告（eprjphys-ci.junit.xml）。', 'ok');
+              }
+            }, '下载 JUnit XML 报告失败');
           });
         }
         const btnGenTpl = slotEl.querySelector('#btnSoGenTpl');
