@@ -443,11 +443,10 @@ def test_gnd_scan_complete_and_cache(server, monkeypatch):
     started = _request(server, "gnd-return/scan", dict(data, force_refresh=True))
     frames, _ = _drain(server, started)
     assert frames[-1]["item_key"] == "gnd_scan_full"
-    if bridge.HAS_PROGRESSIVE_CORE:
-        assert frames[0]["item_key"] == "mesh_ports"
-        batches = [f["patch"] for f in frames if f["item_key"] == "freq_batch"]
-        assert batches and all(p["frequencies_hz"] for p in batches)
-        assert all("field_snapshots" not in p for p in batches)
+    assert frames[0]["item_key"] == "mesh_ports"
+    batches = [f["patch"] for f in frames if f["item_key"] == "freq_batch"]
+    assert batches and all(p["frequencies_hz"] for p in batches)
+    assert all("field_snapshots" not in p for p in batches)
     _progress(server, started["job_id"], key=FOREIGN, expected=404)
     _request(server, CANCEL, {"job_id": started["job_id"]}, key=FOREIGN, expected=404)
     result = frames[-1]["patch"]

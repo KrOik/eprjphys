@@ -421,29 +421,57 @@ def _match_geometry_category(
     }
 
 
+def _index_stackup(
+    stack: list[dict[str, Any]],
+) -> list[tuple[tuple[str, int], int, dict[str, Any]]]:
+    counts: dict[str, int] = {}
+    entries: list[tuple[tuple[str, int], int, dict[str, Any]]] = []
+    for item in stack:
+        name = item.get("name") or ""
+        if not name:
+            continue
+        occ = counts.get(name, 0)
+        counts[name] = occ + 1
+        entries.append(((name, occ), len(entries), item))
+    return entries
+
+
 def _diff_stackup_and_outline(
     base_snapshot: Mapping[str, Any],
     head_snapshot: Mapping[str, Any],
     base_outline: list[list[list[float]]],
     head_outline: list[list[list[float]]],
 ) -> dict[str, Any]:
-    b_stack = _normalize_stackup(base_snapshot)
-    h_stack = _normalize_stackup(head_snapshot)
-    b_map = {item["name"]: item for item in b_stack if item["name"]}
-    h_map = {item["name"]: item for item in h_stack if item["name"]}
+    b_entries = _index_stackup(_normalize_stackup(base_snapshot))
+    h_entries = _index_stackup(_normalize_stackup(head_snapshot))
+    b_map = {key: (idx, item) for key, idx, item in b_entries}
+    h_map = {key: (idx, item) for key, idx, item in h_entries}
 
-    added_layers = [h_map[k] for k in sorted(set(h_map) - set(b_map))]
-    removed_layers = [b_map[k] for k in sorted(set(b_map) - set(h_map))]
+    added_layers = [
+        {**item, "index": idx} for key, idx, item in h_entries if key not in b_map
+    ]
+    removed_layers = [
+        {**item, "index": idx} for key, idx, item in b_entries if key not in h_map
+    ]
+
+    common_base = [key for key, _, _ in b_entries if key in h_map]
+    common_head = [key for key, _, _ in h_entries if key in b_map]
+    rel_b = {key: pos for pos, key in enumerate(common_base)}
+    rel_h = {key: pos for pos, key in enumerate(common_head)}
+
     modified_layers: list[dict[str, Any]] = []
-    for name in sorted(set(b_map) & set(h_map)):
-        bl = b_map[name]
-        hl = h_map[name]
+    for key in common_head:
+        name, _occ = key
+        b_idx, bl = b_map[key]
+        h_idx, hl = h_map[key]
         fields: dict[str, dict[str, Any]] = {}
         for fld in ("kind", "thickness_mm", "copper_oz", "er"):
             if bl.get(fld) != hl.get(fld):
                 fields[fld] = {"base": bl.get(fld), "head": hl.get(fld)}
+        if rel_b[key] != rel_h[key] and b_idx != h_idx:
+            fields["index"] = {"base": b_idx, "head": h_idx}
         if fields:
-            modified_layers.append({"name": name, "fields": fields})
+            modified_layers.append({"name": name, "index": h_idx, "fields": fields})
 
     def _outline_key(
         rings: list[list[list[float]]],
