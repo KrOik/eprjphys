@@ -18,7 +18,7 @@ import numpy as np
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, TraceSegment
-from eprjphys.core.payload import PREC_J, PREC_MM, PREC_MV, PREC_PCT, PREC_TEMP_C
+from eprjphys.core.payload import PREC_J, PREC_MM, PREC_MV, PREC_PCT, PREC_TEMP_C, quantize_float
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.demo import DEMO_PCB_UUID, DEMO_PROJECT_KEY_SEED
 from eprjphys.patching.generator import PatchConstraints, PatchGenerationResult
@@ -50,12 +50,14 @@ from eprjphys.report.summary import (
     layer_display_name,
     make_finding_id,
 )
+from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.return_path import BoardReturnPathCrossing
 from eprjphys.solvers.thermal_25d import CoupledElectroThermal25DResult
 
-from .cache import CachedBoardEntry, _ReturnPathCache
+from .cache import CachedBoardEntry, _LayoutAuditCache, _ReturnPathCache
 from .common import (
     _NATIVE_VIA_PATCH_KINDS,
+    CACHE_ITEM_CAP,
     MM_TO_MIL,
     BridgeValidationError,
     _mm_to_mil,
@@ -696,6 +698,69 @@ def _run_layout_audit_with_overrides(
     return run_layout_audit(board, intent, top_n=top_n)
 
 
+def _lookup_cached_layout_audit(
+    board: BoardGeometry,
+    entry: CachedBoardEntry,
+    *,
+    geometry_hash: str,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
+    layout_audit_cache: _LayoutAuditCache | None = None,
+    force_refresh: bool = False,
+) -> tuple[str, str, dict[str, Any] | None]:
+    layout_hash = _layout_input_hash(board, entry.intent)
+    overrides_fp = canonical_json_fingerprint(dict(layout_limit_overrides or {}))
+    cached = (
+        layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
+        if (layout_audit_cache is not None and not force_refresh)
+        else None
+    )
+    return layout_hash, overrides_fp, cached
+
+
+def _run_or_get_cached_layout_audit(
+    board: BoardGeometry,
+    entry: CachedBoardEntry,
+    *,
+    geometry_hash: str,
+    layout_limit_overrides: Mapping[str, Any] | None = None,
+    layout_audit_cache: _LayoutAuditCache | None = None,
+    force_refresh: bool = False,
+    top_n: int = CACHE_ITEM_CAP,
+    enrich_mil: bool = False,
+    precomputed: dict[str, Any] | None = None,
+    cache_keys: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    if cache_keys is None:
+        layout_hash, overrides_fp, cached = _lookup_cached_layout_audit(
+            board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+        )
+        if cached is not None:
+            return cached
+    else:
+        layout_hash, overrides_fp = cache_keys
+
+    computed_layout = precomputed
+    if computed_layout is None:
+        review = LayoutCache() if force_refresh else entry.layout_review
+        with review.scope(board), entry.mountings.inputs.scope(board):
+            computed_layout = _run_layout_audit_with_overrides(
+                board,
+                entry.intent,
+                top_n=top_n,
+                layout_limit_overrides=layout_limit_overrides,
+            )
+    if enrich_mil:
+        _enrich_layout_findings_mil(computed_layout)
+    if layout_audit_cache is not None:
+        layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, computed_layout)
+    return computed_layout
+
+
 def _get_layout_limits_catalog() -> list[dict[str, Any]]:
     try:
         from eprjphys.core.layout_limits import serialize_layout_limits_catalog
@@ -848,6 +913,56 @@ def _resolve_device_xy_mm(
     return (0.0, 0.0)
 
 
+def _field_get(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _build_device_junctions_summary(
+    raw_dev_results: Sequence[Any] | None,
+) -> tuple[list[dict[str, Any]], float | None, int]:
+    rows = list(raw_dev_results or ())
+    payload: list[dict[str, Any]] = []
+    junc_temps: list[float] = []
+    over_temp_devices = 0
+    for dr in rows:
+        junc = _field_get(dr, "junction_temp_c")
+        tj_max = _field_get(dr, "tj_max_c")
+        margin = _field_get(dr, "margin_c")
+        is_over = bool(_field_get(dr, "over_temp", False))
+        if junc is not None:
+            junc_temps.append(float(junc))
+        if is_over:
+            over_temp_devices += 1
+        payload.append(
+            {
+                "refdes": str(_field_get(dr, "refdes")),
+                "layer": str(_field_get(dr, "layer") or ""),
+                "power_w": _q0(float(_field_get(dr, "power_w")), 4),
+                "board_temp_c": quantize_float(float(_field_get(dr, "board_temp_c")), PREC_TEMP_C),
+                "junction_temp_c": (
+                    quantize_float(float(junc), PREC_TEMP_C) if junc is not None else None
+                ),
+                "tj_max_c": (
+                    quantize_float(float(tj_max), PREC_TEMP_C) if tj_max is not None else None
+                ),
+                "margin_c": (
+                    quantize_float(float(margin), PREC_TEMP_C) if margin is not None else None
+                ),
+                "over_temp": is_over,
+                "heat_to_board_w": _q0(float(_field_get(dr, "heat_to_board_w") or 0.0), 4),
+                "heat_to_top_w": _q0(float(_field_get(dr, "heat_to_top_w") or 0.0), 4),
+                "heat_to_board_ratio": _q0(float(_field_get(dr, "heat_to_board_ratio") or 0.0), 4),
+                "model_kind": str(_field_get(dr, "model_kind") or "2r"),
+            }
+        )
+    max_junction_temp_c = (
+        quantize_float(max(junc_temps), PREC_TEMP_C) if junc_temps else None
+    )
+    return payload, max_junction_temp_c, over_temp_devices
+
+
 def _build_temp_finding(
     *,
     target_net: str,
@@ -949,28 +1064,25 @@ def _build_temp_finding(
 def _build_device_tj_findings(
     *,
     target_net: str,
-    device_results: Sequence[Any],
+    device_results: Sequence[Any] | None,
     default_layer: str = "",
     board: BoardGeometry | None = None,
 ) -> list[dict[str, Any]]:
     """Build ``PHY_DEVICE_TJ`` finding dictionaries for over-temperature devices."""
     out: list[dict[str, Any]] = []
-    for dr in device_results:
-        is_map = isinstance(dr, Mapping)
-        over_temp = dr.get("over_temp", False) if is_map else getattr(dr, "over_temp", False)
-        if not bool(over_temp):
+    for dr in device_results or ():
+        if not bool(_field_get(dr, "over_temp", False)):
             continue
-        ref = str(dr["refdes"] if is_map else dr.refdes)
+        ref = str(_field_get(dr, "refdes", ""))
         dx_x, dx_y = _resolve_device_xy_mm(board, ref)
-        raw_layer = dr.get("layer") if is_map else dr.layer
-        dlayer = str(raw_layer or default_layer)
+        dlayer = str(_field_get(dr, "layer") or default_layer)
         dlayer_cn = layer_display_name(dlayer)
-        junc_temp = dr.get("junction_temp_c") if is_map else dr.junction_temp_c
-        t_board = float(dr["board_temp_c"] if is_map else dr.board_temp_c)
+        junc_temp = _field_get(dr, "junction_temp_c")
+        t_board = float(_field_get(dr, "board_temp_c"))
         t_meas = float(junc_temp if junc_temp is not None else t_board)
-        raw_tj_max = dr.get("tj_max_c") if is_map else dr.tj_max_c
+        raw_tj_max = _field_get(dr, "tj_max_c")
         t_lim = float(raw_tj_max) if raw_tj_max is not None else float(TEMP_ERROR_C)
-        p_w = float(dr["power_w"] if is_map else dr.power_w)
+        p_w = float(_field_get(dr, "power_w"))
         temp_label = "结温" if junc_temp is not None else "表面温度"
         out.append(
             {
@@ -1044,7 +1156,7 @@ def _build_findings_list(
             target_net=target_net,
             peak_temp_c=th.peak_temp_c,
             ambient_temp_c=ambient_temp_c,
-            thermal_runaway_risk=coupled_res.thermal_runaway_risk,
+            thermal_runaway_risk=bool(coupled_res.thermal_runaway_risk),
             hotspot_x_mm=float(top_th.x_mm) if top_th is not None else 0.0,
             hotspot_y_mm=float(top_th.y_mm) if top_th is not None else 0.0,
             hotspot_layer=top_th.layer if top_th is not None else None,
@@ -1056,7 +1168,7 @@ def _build_findings_list(
         findings.extend(
             _build_device_tj_findings(
                 target_net=target_net,
-                device_results=getattr(th, "device_results", None) or (),
+                device_results=getattr(th, "device_results", None),
                 default_layer=default_th_layer,
                 board=board,
             )

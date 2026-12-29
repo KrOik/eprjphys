@@ -61,7 +61,6 @@ from eprjphys.pipeline import (
 )
 from eprjphys.report.summary import build_overall_assessment, describe_hotspot, describe_via
 from eprjphys.server.progressive_jobs import ProgressiveJob
-from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
@@ -105,22 +104,23 @@ from .findings import (
     _append_manual_layout_findings,
     _audit_geometry_key,
     _bridge_constraints,
+    _build_device_junctions_summary,
     _build_findings_list,
     _build_rule_thresholds,
     _call_with_thresholds,
     _dedupe_findings_by_fix,
-    _enrich_layout_findings_mil,
     _extract_layout_limit_overrides,
     _format_patches_payload,
     _generate_bridge_patches,
     _guidance_fields,
     _layout_input_hash,
     _link_findings_to_patches,
+    _lookup_cached_layout_audit,
     _merge_nearby_hotspots,
     _rail_drop_finding,
     _rail_drop_insert_index,
     _return_violations,
-    _run_layout_audit_with_overrides,
+    _run_or_get_cached_layout_audit,
 )
 from .heatmaps import (
     _analysis_primary_layer,
@@ -1063,6 +1063,90 @@ class _AnalysisStream:
         return metadata
 
 
+def _finalize_analysis_summary(
+    *,
+    target_net: str,
+    voltage_v: float,
+    max_drop_mv: float,
+    peak_j_a_per_mm2: float,
+    peak_temp_c: float | None,
+    ambient_temp_c: float,
+    overloaded_vias_count: int,
+    warning_vias_count: int,
+    split_crossings_count: int,
+    proposed_patches_count: int,
+    island_count: int,
+    thermal_runaway_risk: bool,
+    auto_coarsened: bool,
+    actual_dx_mm: float,
+    thresholds: Any | None,
+    layout: Mapping[str, Any],
+    safe_current: Mapping[str, Any] | None,
+    health_basis: str,
+    precheck: Mapping[str, Any],
+    coupled: bool,
+    over_temp_devices: int | None,
+    include_layout_summary_text: bool = True,
+    assess_fn: Any = build_overall_assessment,
+) -> dict[str, Any]:
+    overall = _call_with_thresholds(
+        assess_fn,
+        net=target_net,
+        voltage_v=voltage_v,
+        max_drop_mv=max_drop_mv,
+        peak_j_a_per_mm2=peak_j_a_per_mm2,
+        peak_temp_c=peak_temp_c,
+        ambient_temp_c=ambient_temp_c,
+        overloaded_vias_count=overloaded_vias_count,
+        warning_vias_count=warning_vias_count,
+        split_crossings_count=split_crossings_count,
+        proposed_patches_count=proposed_patches_count,
+        island_count=island_count,
+        thermal_runaway_risk=thermal_runaway_risk,
+        auto_coarsened=auto_coarsened,
+        actual_dx_mm=actual_dx_mm,
+        thresholds=thresholds,
+    )
+    layout_count = int(layout.get("finding_count") or 0)
+    if layout_count:
+        if overall["health_level"] == "ok":
+            overall["health_level"] = "warn"
+            if include_layout_summary_text:
+                overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
+        if include_layout_summary_text:
+            overall["overall_summary"] += f"全板另有 {layout_count} 处布线需要复核。"
+            layout_findings = layout.get("findings") or ()
+            if layout_findings:
+                overall["top_actions"] = (
+                    overall["top_actions"] + [layout_findings[0]["fix_suggestion"]]
+                )[:5]
+
+    health_level = envelope_health(overall["health_level"], dict(safe_current or {}))
+    summary_text = (
+        safe_current["summary_zh"]
+        if safe_current
+        and (
+            health_basis == "unit_current_trial"
+            or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
+        )
+        else overall["overall_summary"]
+    )
+    if label := precheck.get("trial_label_zh"):
+        scope = "，温度仅适用于本次试算" if coupled else ""
+        summary_text = f"{label}{scope}。{summary_text}"
+    if thermal_runaway_risk:
+        health_level = "error"
+    if over_temp_devices:
+        health_level = "error"
+        summary_text = f"{summary_text}另有 {over_temp_devices} 颗器件预测结温超过上限。"
+    return {
+        "health_level": health_level,
+        "overall_summary": summary_text,
+        "top_actions": overall["top_actions"],
+        "voltage_drop_pct": overall["voltage_drop_pct"],
+    }
+
+
 def _compute_full_analysis_payload(
     entry: CachedBoardEntry,
     *,
@@ -1150,10 +1234,14 @@ def _compute_full_analysis_payload(
     overrides_fp = ""
     cached_layout: dict[str, Any] | None = None
     if not skip_board_audits:
-        layout_hash = _layout_input_hash(eff_board, entry.intent)
-        overrides_fp = canonical_json_fingerprint(dict(layout_limit_overrides or {}))
-        if layout_audit_cache is not None and not force_refresh:
-            cached_layout = layout_audit_cache.get(geometry_hash, layout_hash, overrides_fp)
+        layout_hash, overrides_fp, cached_layout = _lookup_cached_layout_audit(
+            eff_board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+        )
 
     thermal_ctx = _canonical_thermal_cache_context(
         entry.intent,
@@ -1283,19 +1371,17 @@ def _compute_full_analysis_payload(
                     computed_layout = res_layout
         # An abandoned helper must not restart the audit locally after cancellation.
         check_solver_cancelled()
-        if computed_layout is None:
-            review = LayoutCache() if force_refresh else entry.layout_review
-            with review.scope(eff_board), entry.mountings.inputs.scope(eff_board):
-                computed_layout = _run_layout_audit_with_overrides(
-                    eff_board,
-                    entry.intent,
-                    top_n=CACHE_ITEM_CAP,
-                    layout_limit_overrides=layout_limit_overrides,
-                )
-        _enrich_layout_findings_mil(computed_layout)
-        if layout_audit_cache is not None:
-            layout_audit_cache.put(geometry_hash, layout_hash, overrides_fp, computed_layout)
-        return computed_layout
+        return _run_or_get_cached_layout_audit(
+            eff_board,
+            entry,
+            geometry_hash=geometry_hash,
+            layout_limit_overrides=layout_limit_overrides,
+            layout_audit_cache=layout_audit_cache,
+            force_refresh=force_refresh,
+            enrich_mil=True,
+            precomputed=computed_layout,
+            cache_keys=(layout_hash, overrides_fp),
+        )
 
     impedance_payload: dict[str, Any] | None = None
     layout = _deferred_layout_audit_stub()
@@ -1598,63 +1684,13 @@ def _compute_full_analysis_payload(
         max_junction_temp_c: float | None = None
         over_temp_devices: int | None = None
         if coupled_res is not None:
-            raw_dev_results = getattr(coupled_res.thermal_result, "device_results", None) or []
-            device_junctions_payload = [
-                {
-                    "refdes": dr.refdes,
-                    "layer": dr.layer,
-                    "power_w": _q0(float(dr.power_w), 4),
-                    "board_temp_c": quantize_float(dr.board_temp_c, PREC_TEMP_C),
-                    "junction_temp_c": (
-                        quantize_float(dr.junction_temp_c, PREC_TEMP_C)
-                        if dr.junction_temp_c is not None
-                        else None
-                    ),
-                    "tj_max_c": (
-                        quantize_float(dr.tj_max_c, PREC_TEMP_C)
-                        if dr.tj_max_c is not None
-                        else None
-                    ),
-                    "margin_c": (
-                        quantize_float(dr.margin_c, PREC_TEMP_C)
-                        if dr.margin_c is not None
-                        else None
-                    ),
-                    "over_temp": bool(dr.over_temp),
-                    "heat_to_board_w": _q0(float(dr.heat_to_board_w), 4),
-                    "heat_to_top_w": _q0(float(dr.heat_to_top_w), 4),
-                    "heat_to_board_ratio": _q0(float(dr.heat_to_board_ratio), 4),
-                    "model_kind": str(dr.model_kind),
-                }
-                for dr in raw_dev_results
-            ]
-            junc_temps = [
-                float(dr.junction_temp_c)
-                for dr in raw_dev_results
-                if dr.junction_temp_c is not None
-            ]
-            if junc_temps:
-                max_junction_temp_c = quantize_float(max(junc_temps), PREC_TEMP_C)
-            over_temp_devices = sum(1 for dr in raw_dev_results if dr.over_temp)
-
-        overall = _call_with_thresholds(
-            build_overall_assessment,
-            net=target_net,
-            voltage_v=voltage_v,
-            max_drop_mv=max_drop_mv,
-            peak_j_a_per_mm2=float(ir_res.peak_current_density_a_per_mm2),
-            peak_temp_c=peak_temp_c,
-            ambient_temp_c=ambient_temp_c,
-            overloaded_vias_count=int(via_rep.overloaded_count),
-            warning_vias_count=int(via_rep.warning_count),
-            split_crossings_count=split_total,
-            proposed_patches_count=len(patches_payload),
-            island_count=int(ir_res.island_count),
-            thermal_runaway_risk=thermal_runaway_risk,
-            auto_coarsened=auto_coarsened,
-            actual_dx_mm=actual_dx_mm,
-            thresholds=thresholds,
-        )
+            (
+                device_junctions_payload,
+                max_junction_temp_c,
+                over_temp_devices,
+            ) = _build_device_junctions_summary(
+                getattr(coupled_res.thermal_result, "device_results", None)
+            )
 
         findings_payload = _build_findings_list(
             target_net=target_net,
@@ -1683,25 +1719,37 @@ def _compute_full_analysis_payload(
         _link_findings_to_patches(findings_payload, patches_payload)
         findings_payload = _dedupe_findings_by_fix(findings_payload)
         if layout["finding_count"]:
-            count = layout["finding_count"]
-            if overall["health_level"] == "ok":
-                overall["health_level"] = "warn"
-                overall["overall_summary"] = f"网络 {target_net} 最大压降 {max_drop_mv:.2f} mV。"
-            overall["overall_summary"] += f"全板另有 {count} 处布线需要复核。"
-            overall["top_actions"] = (
-                overall["top_actions"] + [layout["findings"][0]["fix_suggestion"]]
-            )[:5]
             _append_manual_layout_findings(findings_payload, layout)
         for f in findings_payload:
             n = int(f.get("merged_count", 1))
             if n > 1 and f.get("category") != "return_path" and f.get("measured_text"):
                 f["measured_text"] = f"{f['measured_text']}（沿这段线共有 {n} 处类似热点，已合并）"
 
-        if over_temp_devices:
-            overall["health_level"] = "error"
-            overall["overall_summary"] += f"另有 {over_temp_devices} 颗器件预测结温超过上限。"
-
         basis = bundle.precheck.get("current_purpose", "operating")
+        finalized = _finalize_analysis_summary(
+            target_net=target_net,
+            voltage_v=voltage_v,
+            max_drop_mv=max_drop_mv,
+            peak_j_a_per_mm2=float(ir_res.peak_current_density_a_per_mm2),
+            peak_temp_c=peak_temp_c,
+            ambient_temp_c=ambient_temp_c,
+            overloaded_vias_count=int(via_rep.overloaded_count),
+            warning_vias_count=int(via_rep.warning_count),
+            split_crossings_count=split_total,
+            proposed_patches_count=len(patches_payload),
+            island_count=int(ir_res.island_count),
+            thermal_runaway_risk=thermal_runaway_risk,
+            auto_coarsened=auto_coarsened,
+            actual_dx_mm=actual_dx_mm,
+            thresholds=thresholds,
+            layout=layout,
+            safe_current=safe_current,
+            health_basis=basis,
+            precheck=bundle.precheck,
+            coupled=coupled_res is not None,
+            over_temp_devices=over_temp_devices,
+            include_layout_summary_text=True,
+        )
         loop_ir_payload = _serialize_optional_solver_result(bundle.loop_ir_result)
         roi_payload = _serialize_optional_solver_result(bundle.roi_result)
         summary_dict: dict[str, Any] = {
@@ -1715,7 +1763,7 @@ def _compute_full_analysis_payload(
             "voltage_v": _q0(voltage_v, PREC_V),
             "current_a": _q0(current_a, PREC_A),
             "max_drop_mv": _q0(max_drop_mv, PREC_MV),
-            "voltage_drop_pct": overall["voltage_drop_pct"],
+            "voltage_drop_pct": finalized["voltage_drop_pct"],
             "min_voltage_v": _q0(min_voltage_v, 5),
             "peak_j_a_per_mm2": _q0(ir_res.peak_current_density_a_per_mm2, PREC_J),
             "ambient_temp_c": _q0(ambient_temp_c, PREC_TEMP_C),
@@ -1730,16 +1778,9 @@ def _compute_full_analysis_payload(
             "thermal_runaway_risk": thermal_runaway_risk,
             "coupled_converged": coupled_converged,
             "layout_findings_count": layout["finding_count"],
-            "health_level": envelope_health(overall["health_level"], safe_current or {}),
-            "overall_summary": (
-                safe_current["summary_zh"]
-                if safe_current and (
-                    basis == "unit_current_trial"
-                    or safe_current.get("decision") in {"exceeds", "allocation_sensitive"}
-                )
-                else overall["overall_summary"]
-            ),
-            "top_actions": overall["top_actions"],
+            "health_level": finalized["health_level"],
+            "overall_summary": finalized["overall_summary"],
+            "top_actions": finalized["top_actions"],
             "solver_backend": ir_res.solver_used,
             "overloaded_vias_count": int(via_rep.overloaded_count),
             "warning_vias_count": int(via_rep.warning_count),
@@ -1751,9 +1792,6 @@ def _compute_full_analysis_payload(
             "cache_hit": False,
             "worker_isolated": False,
         }
-        if label := bundle.precheck.get("trial_label_zh"):
-            scope = "，温度仅适用于本次试算" if coupled_res is not None else ""
-            summary_dict["overall_summary"] = f"{label}{scope}。{summary_dict['overall_summary']}"
         if skip_board_audits:
             summary_dict["board_audits_deferred"] = True
         if loop_ir_payload is not None:
