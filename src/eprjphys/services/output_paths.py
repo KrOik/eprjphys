@@ -34,6 +34,16 @@ def staged_output(path: Path) -> Iterator[Path]:
                     os.link(ready, path)  # Atomic create-if-absent (not replace).
 
 
+PROTECTED_METADATA_DIRS: frozenset[str] = frozenset({".git", ".eprjphys"})
+
+
+def reject_protected_metadata_dirs(resolved: Path, safe_raw: str) -> None:
+    if any(part.casefold() in PROTECTED_METADATA_DIRS for part in resolved.parts):
+        raise ValueError(
+            f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}"
+        )
+
+
 def check_output_root(resolved: Path, allowed_roots: tuple[Path, ...] | None) -> Path:
     if allowed_roots is not None:
         roots = tuple(root.resolve() for root in allowed_roots)

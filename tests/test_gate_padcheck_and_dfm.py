@@ -361,7 +361,12 @@ def test_dfm_clean_board_scores_100() -> None:
         TraceSegment("SIG", "Top Layer", (13.0, 15.0), (20.0, 15.0), 0.25),
     ]
     board.polygons = [
-        CopperPolygon("GND", "Top Layer", _rect(5.0, 5.0, 35.0, 25.0)),
+        CopperPolygon(
+            "GND",
+            "Top Layer",
+            _rect(5.0, 5.0, 35.0, 25.0),
+            holes_mm=(_rect(12.0, 14.0, 21.0, 16.0),),
+        ),
     ]
     board.vias = [
         Via(

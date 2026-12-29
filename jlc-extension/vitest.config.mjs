@@ -44,8 +44,17 @@ const groups = {
   'panel:protocol': {
     files: ['bridge_protocol'], exports: ['BridgeProtocol'],
   },
+  'panel:board-worker': {
+    files: ['bridge_protocol', 'board_load_worker'], exports: ['BridgeProtocol', 'BoardLoadWorker'],
+  },
+  'panel:eda': {
+    files: ['core_state', 'physics_eda'], exports: ['state', 'clearEdaHighlights'],
+  },
   'panel:task': {
-    files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'],
+    files: [],
+    host: ['task_module.js'],
+    exports: ['eprjphysTaskModule'],
+    private: ['uint8ToBase64Safe', 'bytesContainSchematicPayload'],
   },
   'panel:task-enabled': {
     files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'], enableWidening: true,
@@ -60,22 +69,22 @@ const groups = {
   },
   'panel:widen': {
     files: ['feature_flags', 'physics_widen'],
-    exports: ['isPatchSelectable', 'applyWidenTracePatchNative'],
+    exports: ['isPatchSelectable', 'resolveWidenGeometry', 'applyPhysicalPatches', 'handleApplySelectedPatches'],
     mocks: ['traceWideningEnabled'],
   },
   'panel:sync-utils': {
-    files: ['core_state', 'bridge_client'],
-    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64'],
+    files: ['core_state', 'board_load_worker', 'bridge_client'],
+    exports: ['state', 'selectedCheckStages', 'arrayBufferToBase64', 'exportedFileBytes', 'fileOrBlobToBase64', 'BoardLoadWorker'],
   },
   'panel:sync': {
-    files: ['canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
+    files: ['board_load_worker', 'task_runtime', 'canvas_write', 'physics_board', 'physics_patching', 'workbench_bridge',
       'vcs_client', 'physics_intent', 'feature_flags', 'physics_widen'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['WorkbenchBridge', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'applyStitchPlan',
+    exports: ['WorkbenchBridge', 'BoardLoadWorker', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'applyStitchPlan',
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
       'vcsRunCiPipeline', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
@@ -98,8 +107,9 @@ const groups = {
       'hasPendingBridgeWork', 'state', 'VaultSecurity', 'initBridgeUrl',
       'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'parseEngineEndpointUrl',
       'classifyEngineEndpoint', 'buildLoopbackFallbackOrigins', 'isLoopbackEndpointUrl',
+      'getBridgeSessionToken', 'setBridgeSessionToken', 'clearBridgeSessionToken',
       'engineSetupCommands', 'detectHostThemeFromEda', 'copyTextToClipboard', 'tryHostUi',
-      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol'],
+      'packJsonEnvelope', 'unpackJsonEnvelope', 'BridgeProtocol', 'readEdaProjectContext'],
   },
   'panel:write': {
     files: ['core_state', 'canvas_write'],
@@ -126,34 +136,15 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
-  'panel:filter': {
-    files: ['core_state', 'filter_esd_calc', 'filter_workbench'],
-    exports: ['state', 'FilterEsdCalc', 'FilterWorkbench'],
-  },
-  'panel:canvas-engine': {
-    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
-    exports: ['PcbCanvasEngine'],
-  },
-  'panel:patching-audit': {
-    files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],
-    exports: ['state', 'resolveActiveElectricalInputs', 'normalizeJointCatalogPayload',
-      'handleWhatIfPrecheck', 'handleDcViaStudyPreview', 'handleJointSynthesisPreview',
-      'runPostPatchAutoRecheck', 'handleExportComparisonHtml', 'applyStitchPlan'],
-    private: ['computeStitchFreqHint'],
-  },
-  'panel:silkscreen-audit': {
-    files: ['core_state', 'canvas_write', 'physics_board', 'silkscreen_catalog', 'silkscreen_renderer', 'silkscreen_workbench'],
-    host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'SilkscreenWorkbench', 'beginCanvasWrite', 'markCanvasDirty', 'sameCanvas'],
-  },
-  'panel:review-audit': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
-  },
   'panel:task-runtime': {
     files: ['core_state', 'bridge_client', 'task_runtime'],
     host: ['task_module.js', 'hot_update.js'],
-    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'syncTaskOta', 'resetTaskOta'],
+    exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'syncTaskOta', 'resetTaskOta'],
+  },
+  'panel:eda-ipc': {
+    files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
+    exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
+    private: ['probeHostBoardStats'],
   },
 };
 
@@ -179,9 +170,11 @@ export default defineConfig({
       const group = groups[id.substring(1)];
       const needsProtocol = ['bridge_client', 'physics_board', 'workbench_bridge']
         .some(name => group.files.includes(name));
-      const wanted = needsProtocol && !group.files.includes('bridge_protocol')
-        ? ['bridge_protocol', ...group.files]
-        : group.files;
+      const needsSha256 = ['vault_security', 'engine_version']
+        .some(name => group.files.includes(name));
+      const wanted = [...group.files];
+      if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
+      if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
       const files = source('iframe/src/index.tpl.html').split(/\r?\n/)
         .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
         .filter(name => wanted.includes(name));

@@ -29,7 +29,6 @@ from eprjphys.adapters.copper_contours import (
     _rings_to_copper_polygons,
     _tessellate_arc_mm,
 )
-from eprjphys.adapters.device_fields import _device_attributes
 from eprjphys.adapters.format_errors import describe_error
 from eprjphys.adapters.jlc_board_state import _ParsedBoardState, _RawRecords
 from eprjphys.adapters.jlc_footprints import (
@@ -50,6 +49,7 @@ from eprjphys.adapters.jlc_layers import (
     _parse_mask_expansion_mm,
 )
 from eprjphys.adapters.jlc_records import record_place
+from eprjphys.core.device_fields import device_attributes
 from eprjphys.core.interface_profiles import parse_net_class
 from eprjphys.core.ir import (
     BoardGeometry,
@@ -770,7 +770,7 @@ class _BoardAssembler:
             )
         merged = {**inline, **attrs}
         component = Component(
-            attributes=_device_attributes(merged),
+            attributes=device_attributes(merged),
             dnp=str(merged.get("DNP", "")).lower() in {"true", "1", "yes"},
             refdes=attrs.get("Designator") or str(inline.get("Designator") or "") or rid,
             component_id=rid,
