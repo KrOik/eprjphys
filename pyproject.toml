@@ -101,6 +101,16 @@ sources = { "skills/eprjphys/layout" = "eprjphys/skills/eprjphys/layout" }
 "jlc-extension/iframe/src/js/integrity.js" = "eprjphys/report/integrity_assets/js/integrity.js"
 "server.json" = "eprjphys/server.json"
 
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "**/node_modules",
+    "docs/guide/.vitepress/cache",
+    "docs/guide/.vitepress/dist",
+    "jlc-extension/iframe/index.html",
+    "scene/Display.html",
+    "scene/dist",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
