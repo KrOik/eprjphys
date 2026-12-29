@@ -94,7 +94,9 @@ body:not(.wb-standard) .wb-only, .wb-standard .wb-inactive { display:none !impor
 .wb-standard .flt-main .flt-sch-card h3 { display:none; }
 .wb-standard .flt-main .flt-card:has(#fltBodeChart) .flt-card-head { justify-content:flex-end; }
 .wb-standard #wbRuleSearch { margin-left:auto; align-self:center; max-width:158px; min-width:95px; }
+.wb-standard .jlc-rules-tabs-bar { flex-wrap:wrap; min-height:var(--toolbar-h); height:auto; }
 .wb-standard .jlc-rules-tabs { flex-wrap:wrap; min-height:var(--toolbar-h); height:auto; }
+.wb-standard .jlc-rules-tabs-bar > .jlc-rules-tabs { min-height:0; }
 .wb-rule-empty { padding:var(--sp-3); color:var(--text-muted); }
 .wb-standard #rulesTreePane button:disabled .jlc-tree-chevron { visibility:hidden; }
 @media (max-width:820px) {

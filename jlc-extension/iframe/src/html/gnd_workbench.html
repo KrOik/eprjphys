@@ -13,7 +13,7 @@
   </div>
 
   <div id="gndProgressiveBar" class="phy-progressive-bar" style="display:none" role="status" aria-live="polite"></div>
-  <div id="gndScanNotice" class="field-label" role="status" style="padding:4px 10px;color:var(--warn)" hidden></div>
+  <div id="gndScanNotice" class="field-label" role="status" style="padding:4px 10px;color:var(--verdict-warn-fg)" hidden></div>
   <!-- Scan Parameter Bar -->
   <div class="gnd-wb-ctrl-row">
     <span class="field-group">
@@ -99,9 +99,9 @@
       <div class="gnd-console-pane" id="gndConsolePane">
         <div class="gnd-pane-head">
           <div class="gnd-subtabs" id="gndConsoleTabs" role="tablist" aria-label="噪声端口分类">
-            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true" title="管理噪声注入源及波形参数">噪声注入源 <span id="gndCntAgg" class="mono">0</span></button>
-            <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false" title="管理敏感端地弹观测探针与预算">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
-            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false" title="管理去耦电容容值与候选地孔试算">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab active" data-gtab="aggressors" role="tab" aria-selected="true" tabindex="0" title="管理噪声注入源及波形参数">噪声注入源 <span id="gndCntAgg" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="victims" role="tab" aria-selected="false" tabindex="-1" title="管理敏感端地弹观测探针与预算">敏感端探针 <span id="gndCntVic" class="mono">0</span></button>
+            <button type="button" class="gnd-subtab" data-gtab="decaps" role="tab" aria-selected="false" tabindex="-1" title="管理去耦电容容值与候选地孔试算">地孔与去耦 <span id="gndCntCap" class="mono">0</span></button>
           </div>
           <button type="button" class="btn btn-xs btn-ghost eds-collapse-btn" id="btnGndTogglePorts" aria-controls="gndPortListHost" aria-expanded="true" title="收起或展开端口与试算列表，让下方回流场预览占满左侧栏">收起</button>
         </div>
@@ -225,12 +225,12 @@
       <div class="gnd-view-bar">
         <button type="button" class="btn btn-xs eds-collapse-btn" id="btnGndToggleConsole" aria-controls="gndWbLeft" aria-expanded="true" title="显示或隐藏左侧端口与试算控制台">收起控制台</button>
         <div class="gnd-subtabs" id="gndViewTabs" role="tablist" aria-label="曲线视图切换">
-          <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true" title="以 2×2 网格同时联动显示四组工程曲线">四组联动 (2×2)</button>
-          <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false" title="组1 · 各铜层/过孔回流分流占比 (%) &amp; R/ωL/(ωC)⁻¹ 交越">1. 铜层分流 &amp; 交越</button>
-          <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false" title="组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱">2. 阻抗与谐振</button>
-          <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false" title="组3 · 敏感端地弹时域波形、感应频谱与上升时间 t_r 扫描">3. 噪声注入 &amp; t_r扫描</button>
-          <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false" title="组4 · 沿回流路径空间电位与电流密度剖面">4. 空间剖面</button>
-          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false" title="噪声注入源 × 敏感端耦合矩阵与自动降噪建议">耦合矩阵与建议</button>
+          <button type="button" class="gnd-subtab active" data-gview="grid" role="tab" aria-selected="true" tabindex="0" title="以 2×2 网格同时联动显示四组工程曲线">四组联动 (2×2)</button>
+          <button type="button" class="gnd-subtab" data-gview="group1" role="tab" aria-selected="false" tabindex="-1" title="组1 · 各铜层/过孔回流分流占比 (%) &amp; R/ωL/(ωC)⁻¹ 交越">1. 铜层分流 &amp; 交越</button>
+          <button type="button" class="gnd-subtab" data-gview="group2" role="tab" aria-selected="false" tabindex="-1" title="组2 · 端口自阻抗 |Z11(f)| 与跨端转移阻抗 |Z21(f)| 谐振谱">2. 阻抗与谐振</button>
+          <button type="button" class="gnd-subtab" data-term="tr_sweep" data-gview="group3" role="tab" aria-selected="false" tabindex="-1" title="组3 · 敏感端地弹时域波形、感应频谱与上升时间 t_r 扫描">3. 噪声注入 &amp; t_r扫描</button>
+          <button type="button" class="gnd-subtab" data-gview="group4" role="tab" aria-selected="false" tabindex="-1" title="组4 · 沿回流路径空间电位与电流密度剖面">4. 空间剖面</button>
+          <button type="button" class="gnd-subtab" data-gview="matrix" role="tab" aria-selected="false" tabindex="-1" title="噪声注入源 × 敏感端耦合矩阵与自动降噪建议">耦合矩阵与建议</button>
         </div>
         <div class="gnd-cursor-bar">
           <span class="gnd-cursor-chip" id="gndCursorBadge" title="当前同步游标频率">游标: --</span>

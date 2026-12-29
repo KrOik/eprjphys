@@ -492,8 +492,29 @@
           '</div>' +
           (v.tagUseWaiver
             ? '<div class="wsv-composer-row">' +
-                '<input type="text" id="wsvTagWaiverBy" style="width:140px;" value="' + escapeHtml(v.tagWaiverBy || '') + '" placeholder="确认人" />' +
-                '<input type="text" id="wsvTagWaiverReason" class="wsv-composer-input" value="' + escapeHtml(v.tagWaiverReason || '') + '" placeholder="跳过检查原因（记入版本记录）" />' +
+                (typeof EDS !== 'undefined' && EDS && typeof EDS.FormField === 'function'
+                  ? EDS.FormField({
+                      id: 'wsvTagWaiverBy',
+                      type: 'text',
+                      label: '豁免确认人',
+                      srOnly: true,
+                      style: 'width:140px;',
+                      value: v.tagWaiverBy || '',
+                      placeholder: '确认人',
+                    }) +
+                    EDS.FormField({
+                      id: 'wsvTagWaiverReason',
+                      type: 'text',
+                      label: '跳过检查原因',
+                      srOnly: true,
+                      className: 'wsv-composer-input',
+                      value: v.tagWaiverReason || '',
+                      placeholder: '跳过检查原因（记入版本记录）',
+                    })
+                  : '<label class="sr-only" for="wsvTagWaiverBy">豁免确认人</label>' +
+                    '<input type="text" id="wsvTagWaiverBy" style="width:140px;" value="' + escapeHtml(v.tagWaiverBy || '') + '" placeholder="确认人" />' +
+                    '<label class="sr-only" for="wsvTagWaiverReason">跳过检查原因</label>' +
+                    '<input type="text" id="wsvTagWaiverReason" class="wsv-composer-input" value="' + escapeHtml(v.tagWaiverReason || '') + '" placeholder="跳过检查原因（记入版本记录）" />') +
               '</div>'
             : '') +
         '</div>';
@@ -524,7 +545,7 @@
             const isCur = Boolean(b.is_current || nm === v.branch);
             const isProt = isBranchProtected(nm);
             const lane = model.branchLaneMap.has(nm) ? model.branchLaneMap.get(nm) : 0;
-            return '<div class="wsv-ref-item' + (isCur ? ' is-current' : '') + '" data-branch-name="' + escapeHtml(nm) + '" data-cid="' + escapeHtml(b.commit_id || '') + '" title="' + escapeHtml(nm + (isProt ? '（受保护分支）' : '') + (b.commit_id ? (' @ ' + shortSha(b.commit_id)) : '')) + '">' +
+            return '<div class="wsv-ref-item' + (isCur ? ' is-current' : '') + '" tabindex="0" data-branch-name="' + escapeHtml(nm) + '" data-cid="' + escapeHtml(b.commit_id || '') + '" title="' + escapeHtml(nm + (isProt ? '（受保护分支）' : '') + (b.commit_id ? (' @ ' + shortSha(b.commit_id)) : '')) + '">' +
               '<span class="wsv-ref-dot lane-' + lane + '"></span>' +
               '<span class="wsv-ref-name">' + escapeHtml(nm) + '</span>' +
               (isProt ? '<span class="badge warn" title="受保护分支（来自项目配置）">保护</span>' : '') +
@@ -542,7 +563,7 @@
             const iconCls = verified ? 'verified' : (waived ? 'waived' : '');
             const iconSym = verified ? '✓' : (waived ? '⚑' : '◆');
             const tip = t.name + (verified ? '（已通过物理与 DRC 检查）' : (waived ? '（跳过检查直接发布）' : ''));
-            return '<div class="wsv-ref-item" data-tag-cid="' + escapeHtml(t.commit_id || '') + '" title="' + escapeHtml(tip) + '">' +
+            return '<div class="wsv-ref-item" tabindex="0" data-tag-cid="' + escapeHtml(t.commit_id || '') + '" title="' + escapeHtml(tip) + '">' +
               '<span class="wsv-ref-tag-icon ' + iconCls + '" aria-hidden="true">' + iconSym + '</span>' +
               '<span class="wsv-ref-name">' + escapeHtml(t.name) + '</span>' +
               '<span class="mono" style="color:var(--text-muted);font-size:var(--fs-meta);">' + escapeHtml(shortSha(t.commit_id)) + '</span>' +
@@ -1372,24 +1393,23 @@
           });
         });
 
-        panel.querySelectorAll('.wsv-ref-item[data-cid]').forEach((el) => {
-          el.addEventListener('click', () => {
-            const cid = el.getAttribute('data-cid');
+        const refItems = panel.querySelectorAll('.wsv-ref-item[data-cid], .wsv-ref-item[data-tag-cid]');
+        refItems.forEach((el) => {
+          const cid = el.getAttribute('data-cid') || el.getAttribute('data-tag-cid');
+          const activate = () => {
             if (cid) {
               selectCommitById(cid);
               Router.refreshActive();
             }
-          });
-        });
-
-        panel.querySelectorAll('.wsv-ref-item[data-tag-cid]').forEach((el) => {
-          el.addEventListener('click', () => {
-            const cid = el.getAttribute('data-tag-cid');
-            if (cid) {
-              selectCommitById(cid);
-              Router.refreshActive();
-            }
-          });
+          };
+          if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
+            EDS.bindKeyboardRow(el, activate, {
+              selectGroup: refItems,
+              selected: el.classList.contains('is-current'),
+            });
+          } else {
+            el.addEventListener('click', activate);
+          }
         });
 
         // Commit graph row selection

@@ -5,20 +5,21 @@
   position: fixed;
   inset: 0 0 0 auto;
   margin: 0;
-  width: min(410px, 96vw);
+  width: var(--drawer-side-w);
   max-width: 100vw;
   height: 100%;
   max-height: 100%;
   box-sizing: border-box;
   border: 0;
-  border-left: 1px solid var(--sep-color);
+  border-left: 1px solid var(--dialog-border);
+  border-radius: 0;
   background: var(--bg-dialog);
   color: var(--text-primary);
   padding: var(--sp-4);
   overflow: auto;
 }
 #engineDrawer::backdrop {
-  background: rgb(0 0 0 / 18%);
+  background: var(--dialog-backdrop);
 }
 #engineDrawer header,
 .engineActions,
@@ -36,15 +37,36 @@
 .engineJob {
   justify-content: space-between;
 }
+.engineJobMeta {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.engineJobHead {
+  overflow-wrap: anywhere;
+}
+.engineJobReason {
+  margin-top: 2px;
+  font-size: var(--fs-meta, 11px);
+  line-height: 1.45;
+  color: var(--verdict-fail-fg, var(--text-secondary));
+  overflow-wrap: anywhere;
+}
+.engineJobActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  flex-shrink: 0;
+}
 #engineDrawer h2 {
-  font-size: 16px;
+  font-size: var(--fs-title);
   margin: 0;
 }
 #engineDrawer p,
 #engineStats,
 .engineJob {
   margin: var(--sp-2) 0;
-  line-height: 1.65;
+  line-height: var(--lh-body);
   overflow-wrap: anywhere;
 }
 #engineDrawer section,
@@ -66,7 +88,7 @@
   margin-top: var(--sp-2);
 }
 #enginePhase {
-  font-size: 14px;
+  font-size: var(--fs-section);
 }
 #engineHint,
 #engineAgentHint {
@@ -83,21 +105,22 @@
 }
 .engineCmdList {
   margin: var(--sp-2) 0 var(--sp-3);
-  padding-left: 18px;
+  padding-left: var(--sp-4);
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
 }
 .engineCmdCode {
   display: block;
-  margin-top: 4px;
-  padding: 6px 8px;
-  border-radius: 4px;
-  background: var(--bg-subtle, rgb(127 127 127 / 12%));
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
+  margin-top: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
   word-break: normal;
   overflow-wrap: anywhere;
   user-select: all;
@@ -120,4 +143,54 @@
 #engineDrawer #engineManualConfig {
   border-bottom: 0;
   padding-bottom: 0;
+}
+.engineTabs {
+  display: flex;
+  gap: var(--sp-1);
+  margin-top: var(--sp-3);
+  border-bottom: 1px solid var(--sep-color);
+}
+.engineTab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium, 500);
+  cursor: pointer;
+}
+.engineTab:hover {
+  color: var(--text-primary);
+}
+.engineTab.active {
+  color: var(--accent-fg, var(--text-primary));
+  border-bottom-color: var(--accent);
+  font-weight: var(--fw-strong);
+}
+.engineEndpointLabel {
+  display: block;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.engineEndpointRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  align-items: center;
+  margin-top: var(--sp-1);
+}
+.engineEndpointRow input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.engineEndpointStatus {
+  margin: var(--sp-1) 0 0;
+  font-size: var(--fs-meta);
+}
+.engineEndpointHint {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
 }

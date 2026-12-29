@@ -510,7 +510,14 @@
       host.appendChild(overlay);
     }
     overlay.hidden = false;
-    if (mode === 'intro' && overlay.querySelector('.phy-guide-card')) {
+    const editionKey = (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) ? 'standard' : 'advanced';
+    if (
+      mode === 'intro' &&
+      overlay.querySelector('.phy-guide-card') &&
+      overlay.dataset.connected === String(Boolean(state.connected)) &&
+      overlay.dataset.hasBoard === String(Boolean(state.boardToken)) &&
+      overlay.dataset.edition === editionKey
+    ) {
       if (typeof EDS !== 'undefined' && EDS && typeof EDS.syncBoardLoadActions === 'function') {
         EDS.syncBoardLoadActions(overlay);
       }
@@ -1203,16 +1210,22 @@
     }
   }
 
+  const legendDisposers = new WeakMap();
+
   function bindCanvasLegend(foot, side) {
-    if (!foot || !side) return;
+    if (!foot || !side) return () => {};
+    const prevDispose = legendDisposers.get(foot);
+    if (typeof prevDispose === 'function') prevDispose();
     const scale = foot.querySelector('.legend-bar') || foot.children[foot.children.length - 1];
     const readouts = Array.from(foot.children).filter((el) => el !== scale);
-    if (!scale || !readouts.length) return;
+    if (!scale || !readouts.length) return () => {};
     const low = scale.firstElementChild, high = scale.lastElementChild;
-    if (!low || !high) return;
+    if (!low || !high) return () => {};
     let pending = 0;
+    let disposed = false;
     function placeScale() {
       pending = 0;
+      if (disposed) return;
       if (!foot.clientWidth || !scale.offsetWidth) return;
       // Measure the horizontal layout even while the scale is docked vertically.
       const bar = getComputedStyle(scale), row = getComputedStyle(foot);
@@ -1229,11 +1242,34 @@
       const host = required > foot.getBoundingClientRect().width ? side : foot;
       if (scale.parentElement !== host) host.appendChild(scale);
     }
-    const observer = new ResizeObserver(() => {
-      // Moving the scale also resizes the PCB viewport. Let its observers finish first.
-      if (!pending) pending = requestAnimationFrame(placeScale);
-    });
-    for (const element of [foot, ...readouts, low, high, scale]) observer.observe(element);
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (disposed) return;
+        // Moving the scale also resizes the PCB viewport. Let its observers finish first.
+        if (!pending) pending = requestAnimationFrame(placeScale);
+      });
+      for (const element of [foot, ...readouts, low, high, scale]) {
+        if (element) observer.observe(element);
+      }
+    }
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (legendDisposers.get(foot) === dispose) {
+        legendDisposers.delete(foot);
+      }
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (pending) {
+        cancelAnimationFrame(pending);
+        pending = 0;
+      }
+    }
+    legendDisposers.set(foot, dispose);
+    return dispose;
   }
 
   function syncPhysicsProbeReadout() {

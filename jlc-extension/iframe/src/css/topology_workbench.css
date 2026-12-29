@@ -123,7 +123,7 @@
   grid-template-columns: minmax(0,1fr) auto var(--topo-inspector-w, var(--inspector-w));
   border-top: 1px solid var(--border-seam);
 }
-.topo-viewport { position: relative; flex: 1; min-height: 0; background: var(--bg-canvas); }
+.topo-viewport { position: relative; flex: 1; min-height: 0; background: var(--bg-recessed); }
 #topoGraphCanvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 #topoGraphCanvas[data-tool="Pan"] { cursor: grab; }
 #topoGraphCanvas[data-tool="Box"] { cursor: crosshair; }
@@ -278,8 +278,16 @@
   color: var(--accent-fg);
   box-shadow: inset 0 -2px var(--accent);
 }
-.topo-layer > input { margin: 0; cursor: pointer; }
-.topo-layer > input:not(:checked) + .topo-key { opacity: .55; text-decoration: line-through; }
+.topo-layer-chk {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  cursor: pointer;
+}
+.topo-layer-chk > input { margin: 0; cursor: pointer; }
+.topo-layer:has(> .topo-layer-chk > input:not(:checked)) > .topo-key { opacity: .55; text-decoration: line-through; }
 .topo-filter {
   top: auto;
   bottom: calc(100% + var(--sp-1));
