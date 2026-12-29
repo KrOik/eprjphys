@@ -9,6 +9,7 @@ from shapely import STRtree
 from shapely import points as make_points
 from shapely.geometry import LineString
 
+from eprjphys.core.passive_fields import resistance as _parse_passive_resistance
 from eprjphys.core.pinout import PinRecord, build_project_pin_netlist
 from eprjphys.core.topology import extract_board_topology
 
@@ -83,48 +84,17 @@ _RESISTOR_ATTR_PRIORITY = (
     ("Supplier Part", True),
 )
 
-_RES_IEC_RE = re.compile(r"(?<![A-Za-z0-9.])(\d+)([RrKkMm])(\d+)(?![A-Za-z0-9%])")
-_RES_UNIT_RE = re.compile(
-    r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:([kKmM]?)\s*(?:Ω|Ω|ohms?|OHMS?|Ohm)|([RrKkMm]))(?![A-Za-z0-9])"
-)
-_RES_BARE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*$")
-_SMD_PKG_ZERO_RE = re.compile(r"^0\d{3}$")
-
-
-def _scale_resistance(unit: str) -> float:
-    if unit == "m":
-        return 1e-3
-    if unit in ("k", "K"):
-        return 1e3
-    if unit == "M":
-        return 1e6
-    return 1.0
-
-
 def _parse_resistance_text(text: str, *, require_unit: bool = False) -> float | None:
     raw = str(text or "").strip()
     if not raw:
         return None
-    m_iec = _RES_IEC_RE.search(raw)
-    if m_iec:
-        whole, unit, frac = m_iec.group(1), m_iec.group(2), m_iec.group(3)
-        ohm = float(f"{whole}.{frac}") * _scale_resistance(unit)
-        if 0.0 <= ohm <= 1e9:
-            return ohm
-    m_unit = _RES_UNIT_RE.search(raw)
-    if m_unit:
-        num = float(m_unit.group(1))
-        unit = m_unit.group(2) or m_unit.group(3) or ""
-        ohm = num * _scale_resistance(unit)
-        if 0.0 <= ohm <= 1e9:
-            return ohm
-    if not require_unit:
-        m_bare = _RES_BARE_RE.match(raw)
-        if m_bare and not _SMD_PKG_ZERO_RE.match(raw):
-            ohm = float(m_bare.group(1))
-            if 0.0 <= ohm <= 1e9:
-                return ohm
-    return None
+    ohm = _parse_passive_resistance(
+        raw,
+        search=True,
+        allow_bare=not require_unit,
+        reject_smd_package_code=True,
+    )
+    return ohm if ohm is not None and 0.0 <= ohm <= 1e9 else None
 
 
 def parse_series_resistance_ohm(

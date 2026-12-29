@@ -320,7 +320,7 @@ describe('PcbCanvasEngine two-point delta probe and ruler', () => {
     });
 
     // Pressing M on document toggles probe mode on
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'm', bubbles: true }));
     expect(engine.isProbeMode()).toBe(true);
     expect(actions).toContain('toggle_probe');
     syncProbeUiState(engine);
@@ -329,20 +329,20 @@ describe('PcbCanvasEngine two-point delta probe and ruler', () => {
 
     // Pressing M while focus is inside <input> must NOT toggle probe mode
     const input = document.getElementById('textInput');
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'm', bubbles: true }));
     expect(engine.isProbeMode()).toBe(true);
 
     // Pressing M while modal is open must NOT toggle probe mode
     document.getElementById('modal').classList.add('open');
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }));
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'm', bubbles: true }));
     expect(engine.isProbeMode()).toBe(true);
 
     // Closing modal allows M and Escape again
     document.getElementById('modal').classList.remove('open');
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(actions).toContain('clear_selection');
 
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'M', bubbles: true }));
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'M', bubbles: true }));
     expect(engine.isProbeMode()).toBe(false);
 
     unbind();
