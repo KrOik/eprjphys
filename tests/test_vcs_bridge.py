@@ -1636,6 +1636,150 @@ def test_vcs_revision_resume_force_editor_sync_and_pending_fence_status(
         assert "pending_fence" not in st_cleared
 
 
+def _post_raw(
+    base_url: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    payload_bytes = json.dumps(body).encode("utf-8") if body is not None else b""
+    req = urllib.request.Request(
+        f"{base_url}{path}",
+        data=payload_bytes,
+        method="POST",
+        headers=req_headers,
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=30.0) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            return resp.status, hdrs, resp.read()
+    except urllib.error.HTTPError as err:
+        hdrs = {k.lower(): v for k, v in err.headers.items()}
+        return err.code, hdrs, err.read()
+
+
+def test_vcs_visual_diff_raw_html_transport_modes(tmp_path: Path) -> None:
+    repo_root = tmp_path / "raw_html_repo"
+    repo_root.mkdir()
+    board_v1 = repo_root / "board.kicad_pcb"
+    board_v1.write_text(KICAD_BASE_BOARD, encoding="utf-8")
+
+    with _running_bridge(tmp_path) as base_url:
+        st, _, _ = _post_json(
+            base_url,
+            "/api/v1/vcs/init",
+            {"repo_root": str(repo_root), "board_path": str(board_v1)},
+        )
+        assert st == 200
+        st, _, c1 = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_v1),
+                "message": "v1",
+            },
+        )
+        assert st == 200
+        c1_id = c1["commit"]["commit_id"]
+
+        board_v1.write_text(KICAD_HEAD_BOARD, encoding="utf-8")
+        st, _, c2 = _post_json(
+            base_url,
+            "/api/v1/vcs/commit",
+            {
+                "repo_root": str(repo_root),
+                "board_path": str(board_v1),
+                "message": "v2",
+            },
+        )
+        assert st == 200
+        c2_id = c2["commit"]["commit_id"]
+
+        req_body = {
+            "repo_root": str(repo_root),
+            "base_ref": c1_id,
+            "head_ref": c2_id,
+            "title": "Raw HTML Transport Test",
+        }
+
+        # 1. Default mode stays JSON with payload["html"] for backwards compatibility.
+        st_json, hdrs_json, raw_json_bytes = _post_raw(
+            base_url, "/api/v1/vcs/visual-diff", req_body
+        )
+        assert st_json == 200
+        assert hdrs_json["content-type"].startswith("application/json")
+        json_obj = json.loads(raw_json_bytes.decode("utf-8"))
+        assert json_obj["ok"] is True
+        assert "html" in json_obj
+        expected_html = json_obj["html"]
+
+        # 2. Accept: text/html returns raw HTML directly without JSON escaping overhead.
+        st_accept, hdrs_accept, raw_accept_bytes = _post_raw(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            req_body,
+            headers={"Accept": "text/html, application/xhtml+xml;q=0.9, */*;q=0.8"},
+        )
+        assert st_accept == 200
+        assert hdrs_accept["content-type"].startswith("text/html")
+        raw_accept_html = raw_accept_bytes.decode("utf-8")
+        assert raw_accept_html.lstrip().startswith("<!DOCTYPE html>")
+        assert "Raw HTML Transport Test" in raw_accept_html
+        assert "http://" not in raw_accept_html.lower()
+        assert "https://" not in raw_accept_html.lower()
+        assert len(raw_accept_bytes) < len(raw_json_bytes)
+        assert len(raw_accept_bytes) == len(expected_html.encode("utf-8"))
+
+        # 3. response_format="html" returns raw HTML even with Accept: */*.
+        st_fmt, hdrs_fmt, raw_fmt_bytes = _post_raw(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {**req_body, "response_format": "html"},
+            headers={"Accept": "*/*"},
+        )
+        assert st_fmt == 200
+        assert hdrs_fmt["content-type"].startswith("text/html")
+        assert raw_fmt_bytes.decode("utf-8").lstrip().startswith("<!DOCTYPE html>")
+        assert len(raw_fmt_bytes) == len(expected_html.encode("utf-8"))
+
+        # 4. Explicit response_format="json" overrides Accept: text/html.
+        st_override, hdrs_override, override_bytes = _post_raw(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {**req_body, "response_format": "json"},
+            headers={"Accept": "text/html"},
+        )
+        assert st_override == 200
+        assert hdrs_override["content-type"].startswith("application/json")
+        assert json.loads(override_bytes.decode("utf-8"))["ok"] is True
+
+        # 5. Accept: text/html;q=0 does not opt in to raw HTML.
+        st_q0, hdrs_q0, _ = _post_raw(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            req_body,
+            headers={"Accept": "text/html;q=0, application/json"},
+        )
+        assert st_q0 == 200
+        assert hdrs_q0["content-type"].startswith("application/json")
+
+        # 6. Invalid response_format is rejected with 400.
+        st_bad, _, bad_err = _post_json(
+            base_url,
+            "/api/v1/vcs/visual-diff",
+            {**req_body, "response_format": "xml"},
+        )
+        assert st_bad == 400
+        assert bad_err["ok"] is False
+
+
+
 
 
 

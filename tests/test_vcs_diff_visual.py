@@ -1058,4 +1058,315 @@ console.log("JS_EDGE_OK");
     assert "JS_EDGE_OK" in proc.stdout
 
 
+def _extract_embedded_viewer_data(html_doc: str) -> dict[str, Any]:
+    match = re.search(
+        r'<script id="eprjphys-diff-data" type="application/json">(.*?)</script>',
+        html_doc,
+        flags=re.DOTALL,
+    )
+    assert match is not None
+    raw_json = match.group(1).replace("<\\/", "</")
+    return json.loads(raw_json)
+
+
+def _reconstruct_geometry(
+    shared: dict[str, Any],
+    only: dict[str, Any],
+) -> dict[str, list[Any]]:
+    keys = ("traces", "vias", "pads", "pours", "keepouts", "components", "outline")
+    out: dict[str, list[Any]] = {}
+    for k in keys:
+        items = list(shared.get(k) or []) + list(only.get(k) or [])
+        if items:
+            out[k] = items
+    return out
+
+
+def _sorted_canonical_items(items: list[Any]) -> list[str]:
+    return sorted(
+        json.dumps(it, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        for it in items
+    )
+
+
+def test_visual_diff_geometry_deduplication_identical_modified_empty_and_multiset() -> None:
+    from eprjphys.vcs.visual_diff import _GEOMETRY_PARTITION_KEYS, _prepare_viewer_data
+
+    # 1. Identical board: all primitives land in shared_geometry; base/head snapshots omitted.
+    base = _make_base_snapshot()
+    head_same = copy.deepcopy(base)
+    diff_same = compute_semantic_diff(base, head_same)
+    html_same = render_visual_diff_html(diff_same, base_label="rev1", head_label="rev1")
+    parsed_same = _extract_embedded_viewer_data(html_same)
+
+    assert "base_geometry" not in parsed_same
+    assert "head_geometry" not in parsed_same
+    assert parsed_same["base_only_geometry"] == {}
+    assert parsed_same["head_only_geometry"] == {}
+    for key in _GEOMETRY_PARTITION_KEYS:
+        expected = list(diff_same["base_geometry"].get(key) or [])
+        assert _sorted_canonical_items(parsed_same["shared_geometry"].get(key, [])) == (
+            _sorted_canonical_items(expected)
+        )
+
+    # 2. Modified board: unchanged primitives stay shared, changed ones go to base_only / head_only.
+    head_mod = copy.deepcopy(base)
+    head_mod["geometry"]["traces"][0]["width_mm"] = 0.35
+    head_mod["geometry"]["vias"] = head_mod["geometry"]["vias"][:1]
+    head_mod["geometry"]["keepouts"].append(
+        {
+            "id": "K00099",
+            "layer": "TopLayer",
+            "points": [[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]],
+        }
+    )
+    diff_mod = compute_semantic_diff(base, head_mod)
+    html_mod = render_visual_diff_html(diff_mod, base_label="rev1", head_label="rev2")
+    parsed_mod = _extract_embedded_viewer_data(html_mod)
+
+    assert "base_geometry" not in parsed_mod
+    assert "head_geometry" not in parsed_mod
+    recon_base = _reconstruct_geometry(
+        parsed_mod["shared_geometry"], parsed_mod["base_only_geometry"]
+    )
+    recon_head = _reconstruct_geometry(
+        parsed_mod["shared_geometry"], parsed_mod["head_only_geometry"]
+    )
+    for key in _GEOMETRY_PARTITION_KEYS:
+        assert _sorted_canonical_items(recon_base.get(key, [])) == _sorted_canonical_items(
+            list(diff_mod["base_geometry"].get(key) or [])
+        )
+        assert _sorted_canonical_items(recon_head.get(key, [])) == _sorted_canonical_items(
+            list(diff_mod["head_geometry"].get(key) or [])
+        )
+    assert len(parsed_mod["shared_geometry"]["traces"]) == 1
+    assert len(parsed_mod["base_only_geometry"]["traces"]) == 1
+    assert len(parsed_mod["head_only_geometry"]["traces"]) == 1
+    assert len(parsed_mod["base_only_geometry"]["vias"]) == 1
+    assert len(parsed_mod["head_only_geometry"]["keepouts"]) == 1
+
+    # 3. Empty diff: clean empty partitions.
+    empty_viewer = _prepare_viewer_data(
+        {"base_geometry": {}, "head_geometry": {}},
+        base_label="emptyA",
+        head_label="emptyB",
+        history_ledger=None,
+    )
+    assert empty_viewer["shared_geometry"] == {}
+    assert empty_viewer["base_only_geometry"] == {}
+    assert empty_viewer["head_only_geometry"] == {}
+
+    # 4. Multiset duplicate identical primitives within one revision must not be dropped.
+    dup_trace = {
+        "id": "T_DUP",
+        "net": "VDD_3V3",
+        "layer": "TopLayer",
+        "points": [[1.0, 2.0], [5.0, 2.0]],
+        "width_mm": 0.25,
+        "bbox_mm": [1.0, 1.875, 5.0, 2.125],
+    }
+    dup_via = {
+        "id": "V_DUP",
+        "net": "GND",
+        "layer": "Multi-Layer",
+        "x_mm": 10.0,
+        "y_mm": 10.0,
+        "drill_mm": 0.3,
+        "outer_mm": 0.6,
+        "layers": ["TopLayer", "BottomLayer"],
+        "bbox_mm": [9.7, 9.7, 10.3, 10.3],
+    }
+    multiset_diff = {
+        "base_geometry": {
+            "traces": [copy.deepcopy(dup_trace), copy.deepcopy(dup_trace)],
+            "vias": [copy.deepcopy(dup_via), copy.deepcopy(dup_via)],
+        },
+        "head_geometry": {
+            "traces": [
+                copy.deepcopy(dup_trace),
+                copy.deepcopy(dup_trace),
+                copy.deepcopy(dup_trace),
+            ],
+            "vias": [copy.deepcopy(dup_via)],
+        },
+    }
+    ms_viewer = _prepare_viewer_data(
+        multiset_diff,
+        base_label="msA",
+        head_label="msB",
+        history_ledger=None,
+    )
+    assert len(ms_viewer["shared_geometry"]["traces"]) == 2
+    assert "traces" not in ms_viewer["base_only_geometry"]
+    assert len(ms_viewer["head_only_geometry"]["traces"]) == 1
+    assert len(ms_viewer["shared_geometry"]["vias"]) == 1
+    assert len(ms_viewer["base_only_geometry"]["vias"]) == 1
+    assert "vias" not in ms_viewer["head_only_geometry"]
+
+
+def test_visual_diff_js_hydrates_partitioned_geometry_in_node() -> None:
+    import os
+    import shutil
+    import subprocess
+
+    from eprjphys.vcs.visual_diff_assets import _WORKBENCH_JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+
+    base = _make_base_snapshot()
+    head = copy.deepcopy(base)
+    head["geometry"]["traces"][0]["width_mm"] = 0.3
+    diff = compute_semantic_diff(base, head)
+    html_doc = render_visual_diff_html(diff, base_label="v1", head_label="v2")
+    viewer_payload = _extract_embedded_viewer_data(html_doc)
+
+    harness = r"""
+const vm = require("vm");
+const workbenchJs = process.env.WORKBENCH_JS;
+const payload = JSON.parse(process.env.VIEWER_PAYLOAD);
+
+const fakeCtx = {
+  save() {}, restore() {}, setLineDash() {}, beginPath() {}, closePath() {},
+  moveTo() {}, lineTo() {}, stroke() {}, fill() {}, fillRect() {}, strokeRect() {},
+  arc() {}, fillText() {}, rect() {}, clip() {}, setTransform() {},
+};
+function makeEl(id) {
+  return {
+    id, textContent: id === "eprjphys-diff-data" ? JSON.stringify(payload) : "",
+    innerHTML: "", style: {}, dataset: {}, width: 800, height: 600,
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute() {}, appendChild() {}, removeChild() {}, click() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    getContext: () => fakeCtx,
+    querySelector: () => makeEl(""),
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+}
+const els = new Map();
+const doc = {
+  documentElement: { dataset: { theme: "light" } },
+  body: makeEl("body"),
+  getElementById(id) {
+    if (!els.has(id)) els.set(id, makeEl(id));
+    return els.get(id);
+  },
+  createElement: (tag) => makeEl(tag),
+  createDocumentFragment: () => makeEl("frag"),
+  querySelectorAll: () => [],
+};
+const rafQueue = [];
+const sandbox = {
+  document: doc,
+  window: { devicePixelRatio: 1, addEventListener() {} },
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+  setInterval: () => 1,
+  setTimeout: (fn) => { fn(); return 1; },
+  performance: { now: () => 0 },
+  Math, Number, Object, Array, Set, Map, JSON, String, Boolean, isFinite, parseFloat,
+};
+// Capture hydrated DATA via JSON export button click
+let exportedJson = null;
+sandbox.Blob = function(parts) { exportedJson = parts.join(""); };
+sandbox.URL = { createObjectURL: () => "blob:mock", revokeObjectURL() {} };
+const origGet = doc.getElementById.bind(doc);
+const clickHandlers = new Map();
+doc.getElementById = (id) => {
+  const el = origGet(id);
+  if (!el._wrapped) {
+    el._wrapped = true;
+    el.addEventListener = (ev, fn) => {
+      if (ev === "click") clickHandlers.set(id, fn);
+    };
+  }
+  return el;
+};
+
+vm.runInNewContext(workbenchJs, sandbox);
+while (rafQueue.length) rafQueue.shift()();
+clickHandlers.get("btn-export-json")();
+const hydrated = JSON.parse(exportedJson);
+if (!hydrated.base_geometry || !hydrated.head_geometry) {
+  throw new Error("Hydration did not populate base_geometry / head_geometry");
+}
+if (hydrated.base_geometry.traces.length !== 2 || hydrated.head_geometry.traces.length !== 2) {
+  throw new Error("Trace count mismatch after hydration");
+}
+if (
+  hydrated.base_geometry.components.length !== 4
+  || hydrated.head_geometry.components.length !== 4
+) {
+  throw new Error("Component count mismatch after hydration");
+}
+if (hydrated.base_geometry.outline.length !== 1 || hydrated.head_geometry.outline.length !== 1) {
+  throw new Error("Outline count mismatch after hydration");
+}
+console.log("HYDRATION_OK");
+"""
+    proc = subprocess.run(
+        [node, "-e", harness],
+        env={
+            **os.environ,
+            "WORKBENCH_JS": _WORKBENCH_JS,
+            "VIEWER_PAYLOAD": json.dumps(viewer_payload),
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node hydration harness failed: {proc.stderr}\n{proc.stdout}"
+    assert "HYDRATION_OK" in proc.stdout
+
+
+def test_visual_diff_zero_change_board_html_size_reduction() -> None:
+    from eprjphys.vcs.visual_diff import _safe_json_for_script
+
+    board = _make_sample_board()
+    board.traces = [
+        TraceSegment(
+            f"NET_{i % 32}",
+            "TopLayer" if i % 2 == 0 else "BottomLayer",
+            (float((i % 50) * 2.0), float((i // 50) * 1.5)),
+            (float((i % 50) * 2.0 + 1.5), float((i // 50) * 1.5)),
+            0.2,
+        )
+        for i in range(3000)
+    ]
+    snap = snapshot_from_board_geometry(board, source_path="large_board.epro2")
+    diff = compute_semantic_diff(snap, copy.deepcopy(snap))
+
+    dedup_html = render_visual_diff_html(diff, base_label="v1", head_label="v1")
+    assert "http://" not in dedup_html.lower()
+    assert "https://" not in dedup_html.lower()
+
+    parsed = _extract_embedded_viewer_data(dedup_html)
+    assert parsed["base_only_geometry"] == {}
+    assert parsed["head_only_geometry"] == {}
+    assert len(parsed["shared_geometry"]["traces"]) == 3000
+
+    # Compare against non-deduplicated payload with full base_geometry + head_geometry.
+    legacy_payload = dict(parsed)
+    legacy_payload.pop("shared_geometry", None)
+    legacy_payload.pop("base_only_geometry", None)
+    legacy_payload.pop("head_only_geometry", None)
+    legacy_payload["base_geometry"] = diff["base_geometry"]
+    legacy_payload["head_geometry"] = diff["head_geometry"]
+
+    dedup_json_bytes = len(_safe_json_for_script(parsed).encode("utf-8"))
+    legacy_json_bytes = len(_safe_json_for_script(legacy_payload).encode("utf-8"))
+    dedup_html_bytes = len(dedup_html.encode("utf-8"))
+    legacy_html_bytes = dedup_html_bytes - dedup_json_bytes + legacy_json_bytes
+
+    reduction = 1.0 - (dedup_html_bytes / legacy_html_bytes)
+    assert reduction >= 0.40, (
+        f"Expected >= 40% HTML size reduction on zero-change board, got {reduction:.1%} "
+        f"(dedup={dedup_html_bytes} B, legacy={legacy_html_bytes} B)"
+    )
+
+
+
 
