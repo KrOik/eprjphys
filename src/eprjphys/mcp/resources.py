@@ -28,6 +28,7 @@ from eprjphys.mcp.artifacts import (
 )
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.server.build_info import get_abi_fingerprint, get_build_info
+from eprjphys.services.runtime_contracts import register_board_resource_cacher
 
 RESOURCE_SCHEME: str = "eprjphys"
 JSON_MIME_TYPE: str = "application/json"
@@ -562,6 +563,8 @@ def read_eprjphys_resource(
         ]
     )
 
+
+register_board_resource_cacher(cache_board_geometry_resources)
 
 __all__ = [
     "ARTIFACT_CHUNK_TEMPLATE",

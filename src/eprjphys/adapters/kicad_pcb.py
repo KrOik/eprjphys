@@ -9,7 +9,7 @@ Footprint pad positions are stored in footprint-local coordinates (already mirro
 bottom-side footprints) and are transformed by the footprint position and rotation.
 Pad `(at ...)` angles in the file are absolute board orientations.
 
-S-expression parsing lives in `kicad_sexpr.py` and `.kicad_pro`/`.kicad_sch` sidecar
+S-expression parsing lives in `eprjphys.formats.kicad_sexpr` and `.kicad_pro`/`.kicad_sch` sidecar
 loading lives in `kicad_project.py`; all historical helpers remain importable here.
 """
 

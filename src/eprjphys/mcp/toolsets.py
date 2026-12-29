@@ -5,6 +5,7 @@ so runtime type annotations on Pydantic discovery models stay concrete classes a
 Cython `.pyd` compilation.
 """
 
+import functools
 import hashlib
 import json
 from collections.abc import AsyncIterator, Iterable, Sequence
@@ -12,17 +13,20 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any, Self
 
+import anyio
 import mcp.types as types
 from mcp.server import InitializationOptions, NotificationOptions, Server, ServerRequestContext
+from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys import __version__
+from eprjphys.mcp.constants import DISPATCH_NAMES
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     McpRuntimeContext,
     McpSessionState,
 )
-from eprjphys.mcp.dispatch import DISPATCH_NAMES, dispatch_name, make_dispatch_tools
+from eprjphys.mcp.dispatch import dispatch_name, make_dispatch_tools
 from eprjphys.mcp.middleware import apply_payload_budget_guardrail, get_correlation_id
 from eprjphys.mcp.resources import (
     list_resource_templates,
@@ -33,6 +37,9 @@ from eprjphys.mcp.router_base import PCB_PROBES_TOOL_NAMES, DomainRouter, Regist
 
 KIT_TOOLS_NAME = "eprjphys_kit_tools"
 KIT_ARTIFACT_NAME = "eprjphys_kit_artifact"
+
+DEFAULT_RESOURCE_MAX_CONCURRENCY: int = 8
+DEFAULT_RESOURCE_READ_TIMEOUT_S: float = 30.0
 
 DYNAMIC_DISCOVERY_TOOL_NAMES: frozenset[str] = frozenset(
     {
@@ -183,6 +190,7 @@ class EprjPhysMcpServer(Server[McpSessionState | None]):
         *,
         runtime: McpRuntimeContext,
         catalog: ToolsetCatalog,
+        resource_limiter: anyio.CapacityLimiter | None = None,
         **kwargs: Any,
     ) -> None:
         # Server.run owns a physical stream. HTTP managers own a shared lifespan
@@ -196,6 +204,7 @@ class EprjPhysMcpServer(Server[McpSessionState | None]):
         super().__init__(lifespan=lifespan, **kwargs)
         self.runtime: McpRuntimeContext = runtime
         self.catalog: ToolsetCatalog = catalog
+        self.resource_limiter: anyio.CapacityLimiter | None = resource_limiter
 
     async def run(
         self,
@@ -283,8 +292,21 @@ class McpAppBuilder:
         self._routers.extend(routers)
         return self
 
-    def build(self, runtime: McpRuntimeContext) -> EprjPhysMcpServer:
+    def build(
+        self,
+        runtime: McpRuntimeContext,
+        *,
+        resource_limiter: anyio.CapacityLimiter | None = None,
+        resource_timeout_s: float = DEFAULT_RESOURCE_READ_TIMEOUT_S,
+    ) -> EprjPhysMcpServer:
         """Assemble a configured official `mcp.server.Server` (`EprjPhysMcpServer`) instance."""
+        if resource_timeout_s <= 0:
+            raise ValueError("resource_timeout_s must be > 0")
+        limiter = (
+            resource_limiter
+            if resource_limiter is not None
+            else anyio.CapacityLimiter(DEFAULT_RESOURCE_MAX_CONCURRENCY)
+        )
         catalog = ToolsetCatalog()
         for router in self._routers:
             catalog.register_router(router)
@@ -441,7 +463,24 @@ class McpAppBuilder:
             _ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListResourcesResult:
-            return types.ListResourcesResult(resources=list_static_and_cached_resources(runtime))
+            try:
+                with anyio.fail_after(resource_timeout_s):
+                    resources = await anyio.to_thread.run_sync(
+                        list_static_and_cached_resources,
+                        runtime,
+                        abandon_on_cancel=True,
+                        limiter=limiter,
+                    )
+            except TimeoutError as exc:
+                raise MCPError(
+                    code=types.REQUEST_TIMEOUT,
+                    message=f"Timed out listing resources after {resource_timeout_s:g}s.",
+                    data={
+                        "error_code": "RESOURCE_LIST_TIMEOUT",
+                        "timeout_s": resource_timeout_s,
+                    },
+                ) from exc
+            return types.ListResourcesResult(resources=resources)
 
         async def _on_list_resource_templates(
             _ctx: ServerRequestContext[McpSessionState | None],
@@ -453,15 +492,37 @@ class McpAppBuilder:
             ctx: ServerRequestContext[McpSessionState | None],
             params: types.ReadResourceRequestParams,
         ) -> types.ReadResourceResult:
-            return read_eprjphys_resource(
-                params.uri,
-                runtime=runtime,
-                tool_catalog_hash=catalog_hash,
-            )
+            try:
+                with anyio.fail_after(resource_timeout_s):
+                    return await anyio.to_thread.run_sync(
+                        functools.partial(
+                            read_eprjphys_resource,
+                            params.uri,
+                            runtime=runtime,
+                            tool_catalog_hash=catalog_hash,
+                        ),
+                        abandon_on_cancel=True,
+                        limiter=limiter,
+                    )
+            except TimeoutError as exc:
+                uri_str = str(params.uri).strip()
+                raise MCPError(
+                    code=types.REQUEST_TIMEOUT,
+                    message=(
+                        f"Timed out reading resource {uri_str!r} after "
+                        f"{resource_timeout_s:g}s."
+                    ),
+                    data={
+                        "uri": uri_str,
+                        "error_code": "RESOURCE_READ_TIMEOUT",
+                        "timeout_s": resource_timeout_s,
+                    },
+                ) from exc
 
         server = EprjPhysMcpServer(
             runtime=runtime,
             catalog=catalog,
+            resource_limiter=limiter,
             name=self.name,
             version=self.version,
             title=self.title,
@@ -482,6 +543,8 @@ class McpAppBuilder:
 
 __all__ = [
     "DEFAULT_MCP_INSTRUCTIONS",
+    "DEFAULT_RESOURCE_MAX_CONCURRENCY",
+    "DEFAULT_RESOURCE_READ_TIMEOUT_S",
     "DYNAMIC_DISCOVERY_TOOL_NAMES",
     "EprjPhysMcpServer",
     "McpAppBuilder",

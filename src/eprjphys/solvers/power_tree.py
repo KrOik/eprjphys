@@ -11,7 +11,8 @@ from eprjphys.core.power_components import is_external_power_entry_ref, supply_c
 from eprjphys.core.spice_passive import DiodeModel, parse_spice
 
 from .dc_ir_core import resolve_board_terminals
-from .mesh_25d import BoardDiscretization, _board_layer_z_positions_mm
+from .mesh_25d import BoardDiscretization
+from .mesh_geometry import board_layer_z_positions_mm
 from .pdn_network import _contact, _CopperBlock
 from .thermal_25d import (
     ThermalLayerSpec,
@@ -524,7 +525,7 @@ def solve_power_tree(board, intent, *, dx_mm=0.5, grid=None, ideal_return=False,
         props["edge_clamps"] = [ThermalEdgeClamp(**c) for c in props.get("edge_clamps", [])]
         materials = ThermalMaterialProps(**props).with_coatings(board)
         layers = board.copper_layers()
-        zmap = _board_layer_z_positions_mm(board)
+        zmap = board_layer_z_positions_mm(board)
         xx, yy = grid.x_coords_mm, grid.y_coords_mm
         fill = grid.board_copper_fill()
         thermal = solve_thermal_25d(

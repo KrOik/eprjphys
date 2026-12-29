@@ -129,29 +129,6 @@ def _banks(
     ]
 
 
-def _across(a, b):
-    """Opposing parallel banks have an interval of equally short cuts.
-
-    Use its centre so the marker lands *inside* the neck, not on a corner.
-    For a taper the extremum is a vertex/segment or vertex/vertex distance.
-    """
-    if a.intersects(b):
-        return None
-    p, q = a.coords
-    x, y = q[0] - p[0], q[1] - p[1]
-    length = math.hypot(x, y)
-    if length < 1e-8 or b.length < 1e-8:
-        return None
-    x, y = x / length, y / length
-    s, t = b.coords
-    if abs(x * (t[1] - s[1]) - y * (t[0] - s[0])) < 1e-8 * b.length:
-        low, high = sorted((u - p[0]) * x + (v - p[1]) * y for u, v in b.coords)
-        low, high = max(0, low), min(length, high)
-        if low <= high:
-            return sh.shortest_line(a.interpolate((low + high) / 2), b)
-    return sh.shortest_line(a, b)
-
-
 def _cuts(
     island,
     fill,
@@ -1288,59 +1265,6 @@ def _measure_relief_collars(
         row = gate.length, len(exits), distance, sorted(round(x.length, 5) for x in exits)
         best = min(row, best) if best else row
     return best
-
-
-def _relief(pad, copper, plane, *, layer_cache=None):
-    """Follow the pad contour at successively larger stand-offs.
-
-    A thermal relief has several narrow, separated and opposed exits. Reject
-    one-sided traces, a complete ring and unrelated islands near a pad.
-    """
-    centre = sh.Point(xy(pad))
-    shape = pad_shape(pad)
-    meta = None
-    if layer_cache is not None:
-        parts, tree, bank_ok, plane_big_pts, prep_done, shell_meta = layer_cache
-        island = None
-        island_idx = -1
-        for idx in tree.query(centre):
-            i_int = int(idx)
-            cand = parts[i_int]
-            if i_int not in prep_done and sh.get_num_coordinates(cand) > 128:
-                sh.prepare(cand)
-                prep_done.add(i_int)
-            if cand.covers(centre):
-                island = cand
-                island_idx = i_int
-                break
-        if island is None:
-            return None
-        ok = bank_ok.get(island_idx)
-        if ok is None:
-            if any(island.covers(pt) for pt in plane_big_pts):
-                ok = True
-            else:
-                ok = island.intersection(plane).area >= _MIN_BANK_MM2
-            bank_ok[island_idx] = ok
-        if not ok:
-            return None
-        if sh.get_num_coordinates(island) > 256:
-            meta = shell_meta.get(island_idx)
-            if meta is None:
-                shell_p = sh.Polygon(island.exterior)
-                sh.prepare(shell_p)
-                shell_bnd = shell_p.boundary
-                sh.prepare(shell_bnd)
-                h_polys = tuple(sh.Polygon(r) for r in island.interiors)
-                h_bounds = sh.bounds(h_polys) if h_polys else None
-                h_tree = sh.STRtree(h_polys) if h_polys else None
-                meta = (shell_p, shell_bnd, h_polys, h_bounds, h_tree)
-                shell_meta[island_idx] = meta
-    else:
-        island = next((g for g in sh.get_parts(copper) if g.covers(centre)), None)
-        if not island or island.intersection(plane).area < _MIN_BANK_MM2:
-            return None
-    return _measure_relief_collars(pad, centre, shape, island, meta)
 
 
 def check_spokes(ctx):

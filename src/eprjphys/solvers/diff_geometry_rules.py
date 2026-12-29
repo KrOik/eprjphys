@@ -71,13 +71,13 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
+from eprjphys.core.pcb_geometry import pad_copper_polygon, valid_polygon
 from eprjphys.solvers.impedance import (
     LayerTransmissionGeometry,
     _resolve_layer_transmission_geometry,
     detect_differential_pairs,
     detect_topology_diff_pairs,
 )
-from eprjphys.solvers.padcheck_2d import pad_copper_polygon
 from eprjphys.solvers.si_crosstalk import scan_crosstalk
 
 SI_DIFF_WIDTH_UNIFORMITY: str = "SI_DIFF_WIDTH_UNIFORMITY"
@@ -649,24 +649,84 @@ def _pad_on_layer(pad: Pad, layer: str) -> bool:
     return _layers_match(pad.layer, layer, wildcard_all=True)
 
 
-def _pad_geom(pad: Pad, layer: str | None = None) -> Any:
+def _pad_has_multilayer_polygons(pad: Pad) -> bool:
+    return bool(pad.copper_polygons) and (
+        len({getattr(p, "layer", pad.layer) for p in pad.copper_polygons}) > 1
+    )
+
+
+class _DiffGeometryContext:
+    """Strictly per-run cache for Shapely geometries within ``evaluate_diff_geometry_rules``."""
+
+    __slots__ = ("_copper_poly_cache", "_pad_geom_cache", "_pad_buf_cache")
+
+    def __init__(self) -> None:
+        self._copper_poly_cache: dict[int, Any | None] = {}
+        self._pad_geom_cache: dict[tuple[int, str | None], Any] = {}
+        self._pad_buf_cache: dict[tuple[int, str | None, float], Any] = {}
+
+    def copper_poly_geom(self, poly: CopperPolygon) -> Any | None:
+        key = id(poly)
+        if key in self._copper_poly_cache:
+            return self._copper_poly_cache[key]
+        geom = _copper_poly_geom(poly)
+        self._copper_poly_cache[key] = geom
+        return geom
+
+    def pad_geom(self, pad: Pad, layer: str | None = None) -> Any:
+        layer_token = (
+            None
+            if layer is None or not _pad_has_multilayer_polygons(pad)
+            else _norm_layer_token(layer)
+        )
+        key = (id(pad), layer_token)
+        if key in self._pad_geom_cache:
+            return self._pad_geom_cache[key]
+        try:
+            geom = _pad_geom(pad, layer, _ctx=self)
+        except TypeError:
+            geom = _pad_geom(pad, layer)
+        self._pad_geom_cache[key] = geom
+        return geom
+
+    def pad_geom_buffered(self, pad: Pad, radius_mm: float, layer: str | None = None) -> Any:
+        layer_token = (
+            None
+            if layer is None or not _pad_has_multilayer_polygons(pad)
+            else _norm_layer_token(layer)
+        )
+        key = (id(pad), layer_token, float(radius_mm))
+        if key in self._pad_buf_cache:
+            return self._pad_buf_cache[key]
+        geom = self.pad_geom(pad, layer).buffer(radius_mm)
+        self._pad_buf_cache[key] = geom
+        return geom
+
+
+def _pad_geom(
+    pad: Pad,
+    layer: str | None = None,
+    *,
+    _ctx: _DiffGeometryContext | None = None,
+) -> Any:
     if pad.copper_polygons:
-        parts: list[Any] = []
         layered = layer is not None and len({
             getattr(p, "layer", pad.layer) for p in pad.copper_polygons
         }) > 1
+        if not layered and all(hasattr(item, "exterior_mm") for item in pad.copper_polygons):
+            geom = pad_copper_polygon(pad, allow_placeholder=True)
+            if geom is not None:
+                return geom
+        parts: list[Any] = []
         for item in pad.copper_polygons:
             if layered and not _layers_match(
                 getattr(item, "layer", pad.layer), layer, wildcard_all=True
             ):
                 continue
             if hasattr(item, "exterior_mm"):
-                g = _copper_poly_geom(item)
+                g = _ctx.copper_poly_geom(item) if _ctx is not None else _copper_poly_geom(item)
             elif isinstance(item, (list, tuple)) and len(item) >= 3:
-                poly = Polygon(item)
-                if not poly.is_valid:
-                    poly = poly.buffer(0)
-                g = None if poly.is_empty else poly
+                g = valid_polygon(item)
             else:
                 g = None
             if g is not None:
@@ -678,20 +738,15 @@ def _pad_geom(pad: Pad, layer: str | None = None) -> Any:
     hw = 0.5 * max(float(pad.width_mm), 0.0)
     hh = 0.5 * max(float(pad.height_mm), 0.0)
     if hw > 1e-4 and hh > 1e-4:
+        geom = pad_copper_polygon(pad, allow_placeholder=True)
+        if geom is not None:
+            return geom
         return box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
     return Point(pad.x_mm, pad.y_mm).buffer(max(0.5 * float(pad.drill_mm), 0.1))
 
 
 def _copper_poly_geom(poly: CopperPolygon) -> Any | None:
-    if len(poly.exterior_mm) < 3:
-        return None
-    holes = [h for h in poly.holes_mm if len(h) >= 3]
-    geom = Polygon(poly.exterior_mm, holes=holes)
-    if not geom.is_valid:
-        geom = geom.buffer(0)
-    if geom.is_empty:
-        return None
-    return geom
+    return valid_polygon(poly.exterior_mm, poly.holes_mm)
 
 
 def _dedup_stroke_facets(segs: Sequence[TraceSegment]) -> list[TraceSegment]:
@@ -1138,41 +1193,6 @@ def _classify_single_sided_phase_bump(
             return False, False
 
     return True, False
-
-
-def _is_clean_single_sided_phase_bump(
-    *,
-    run_pts: Sequence[tuple[float, float]],
-    coupled_before: bool,
-    coupled_after: bool,
-    pos_segs: Sequence[TraceSegment],
-    neg_segs: Sequence[TraceSegment],
-    neg_lines: Sequence[LineString],
-    neg_tree: STRtree,
-    w_nom: float,
-    width_rel_tol: float,
-    width_abs_tol_mm: float,
-    max_phase_bump_span_mm: float,
-    meander_bad_pts: Sequence[tuple[float, float]],
-    arc_max_phase_bump_span_mm: float = 25.0,
-) -> bool:
-    """Return True if a widened-gap run is a valid local single-sided phase bump."""
-    is_clean, _ = _classify_single_sided_phase_bump(
-        run_pts=run_pts,
-        coupled_before=coupled_before,
-        coupled_after=coupled_after,
-        pos_segs=pos_segs,
-        neg_segs=neg_segs,
-        neg_lines=neg_lines,
-        neg_tree=neg_tree,
-        w_nom=w_nom,
-        width_rel_tol=width_rel_tol,
-        width_abs_tol_mm=width_abs_tol_mm,
-        max_phase_bump_span_mm=max_phase_bump_span_mm,
-        meander_bad_pts=meander_bad_pts,
-        arc_max_phase_bump_span_mm=arc_max_phase_bump_span_mm,
-    )
-    return is_clean
 
 
 def _check_diff_gap_uniformity(
@@ -2446,6 +2466,7 @@ def _check_hs_path_xtalk(
     min_hs_overlap_mm: float,
     xtalk_threshold_pct: float,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     fast_nets = _fast_and_paired_nets(board, pairs)
     mates = {a: b for _, p, q in pairs for a, b in ((p, q), (q, p))}
@@ -2660,7 +2681,7 @@ def _check_hs_path_xtalk(
             lpads = pads_by_layer.get(layer, [])
             if not lpads:
                 continue
-            pad_geoms = [_pad_geom(p) for p in lpads]
+            pad_geoms = [ctx.pad_geom(p) if ctx is not None else _pad_geom(p) for p in lpads]
             pad_tree = STRtree(pad_geoms)
             for seg in segs:
                 if net_filter is not None and seg.net not in net_filter:
@@ -2872,12 +2893,17 @@ def _fanout_contacts(positive: list[Pad], negative: list[Pad]) -> list[tuple[Pad
     return pairs
 
 
-def _repeated_pad_exit(pad, chains, contacts):
+def _repeated_pad_exit(pad, chains, contacts, ctx: _DiffGeometryContext | None = None):
     """A pad may lie inside a chain. Follow the side towards the remote component."""
     center = Point(pad.x_mm, pad.y_mm)
-    land = _pad_geom(pad)
+    land = ctx.pad_geom(pad) if ctx is not None else _pad_geom(pad)
     if pad.copper_polygons:
-        land = shapely.union_all([_copper_poly_geom(p) for p in pad.copper_polygons])
+        land = shapely.union_all(
+            [
+                ctx.copper_poly_geom(p) if ctx is not None else _copper_poly_geom(p)
+                for p in pad.copper_polygons
+            ]
+        )
     exits = []
     for chain in chains:
         for path in (chain, [(seg, b, a) for seg, a, b in reversed(chain)]):
@@ -2912,6 +2938,7 @@ def _check_diff_asymmetric_fanout(
     *,
     pad_exempt_mm: float,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Check symmetric differential pad center exit & two-sided gathering into coupling."""
     findings: list[DiffGeometryFinding] = []
@@ -3003,8 +3030,8 @@ def _check_diff_asymmetric_fanout(
                     pos_chains = _chain_segments_into_polylines(pos_segs)
                     neg_chains = _chain_segments_into_polylines(neg_segs)
                     if repeated:
-                        ch_p = _repeated_pad_exit(pad_p, pos_chains, p_pads)
-                        ch_n = _repeated_pad_exit(pad_n, neg_chains, n_pads)
+                        ch_p = _repeated_pad_exit(pad_p, pos_chains, p_pads, ctx=ctx)
+                        ch_n = _repeated_pad_exit(pad_n, neg_chains, n_pads, ctx=ctx)
                         if not ch_p or not ch_n:
                             findings.append(
                                 DiffGeometryFinding(
@@ -3343,12 +3370,80 @@ def _check_xtal_body_keepout(
     board: BoardGeometry,
     *,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Check crystal body projection for internal vias, copper intrusion, and missing keepouts."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     pads_by_ref: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
         if p.refdes and not p.is_placeholder:
             pads_by_ref[p.refdes].append(p)
+
+    # Lazy spatial indexes built only if the board contains at least one crystal component
+    via_index_built = False
+    via_points: list[Point] = []
+    via_tree: STRtree | None = None
+    max_via_radius = 0.0
+
+    polys_by_layer_tok: dict[str, list[CopperPolygon]] | None = None
+    poly_index_by_layer: dict[str, tuple[list[CopperPolygon], list[Any], STRtree] | None] = {}
+
+    traces_by_layer_tok: dict[str, list[TraceSegment]] | None = None
+    trace_index_by_layer: dict[
+        str, tuple[list[TraceSegment], list[LineString], STRtree, float] | None
+    ] = {}
+
+    def _get_poly_index(
+        layer_name: str,
+    ) -> tuple[list[CopperPolygon], list[Any], STRtree] | None:
+        nonlocal polys_by_layer_tok
+        if not layer_name:
+            return None
+        ltok = _norm_layer_token(layer_name)
+        if ltok in poly_index_by_layer:
+            return poly_index_by_layer[ltok]
+        if polys_by_layer_tok is None:
+            grouped: dict[str, list[CopperPolygon]] = defaultdict(list)
+            for poly in board.polygons:
+                if poly.layer:
+                    grouped[_norm_layer_token(poly.layer)].append(poly)
+            polys_by_layer_tok = grouped
+        layer_polys = polys_by_layer_tok.get(ltok, [])
+        valid_polys: list[CopperPolygon] = []
+        valid_geoms: list[Any] = []
+        for poly in layer_polys:
+            pgeom = local_ctx.copper_poly_geom(poly)
+            if pgeom is not None:
+                valid_polys.append(poly)
+                valid_geoms.append(pgeom)
+        entry = (valid_polys, valid_geoms, STRtree(valid_geoms)) if valid_geoms else None
+        poly_index_by_layer[ltok] = entry
+        return entry
+
+    def _get_trace_index(
+        layer_name: str,
+    ) -> tuple[list[TraceSegment], list[LineString], STRtree, float] | None:
+        nonlocal traces_by_layer_tok
+        if not layer_name:
+            return None
+        ltok = _norm_layer_token(layer_name)
+        if ltok in trace_index_by_layer:
+            return trace_index_by_layer[ltok]
+        if traces_by_layer_tok is None:
+            grouped_t: dict[str, list[TraceSegment]] = defaultdict(list)
+            for tr in board.traces:
+                if tr.layer and _seg_len(tr) > 1e-6:
+                    grouped_t[_norm_layer_token(tr.layer)].append(tr)
+            traces_by_layer_tok = grouped_t
+        layer_traces = traces_by_layer_tok.get(ltok, [])
+        if not layer_traces:
+            trace_index_by_layer[ltok] = None
+            return None
+        layer_lines = [LineString([tr.start_mm, tr.end_mm]) for tr in layer_traces]
+        max_hw = max(0.5 * max(float(tr.width_mm), 0.05) for tr in layer_traces)
+        entry = (layer_traces, layer_lines, STRtree(layer_lines), max_hw)
+        trace_index_by_layer[ltok] = entry
+        return entry
 
     findings: list[DiffGeometryFinding] = []
     for comp in board.components:
@@ -3369,45 +3464,78 @@ def _check_xtal_body_keepout(
             interior_core = body_poly
 
         # (a) Internal vias inside crystal body/pad hull projection
+        if not via_index_built:
+            via_index_built = True
+            if board.vias:
+                via_points = [Point(v.x_mm, v.y_mm) for v in board.vias]
+                via_tree = STRtree(via_points)
+                max_via_radius = max(0.5 * max(float(v.drill_mm), 0.1) for v in board.vias)
+
         internal_vias: list[tuple[float, float]] = []
         internal_via_nets: set[str] = set()
-        for v in board.vias:
-            v_geom = Point(v.x_mm, v.y_mm).buffer(0.5 * max(float(v.drill_mm), 0.1))
-            if body_poly.covers(Point(v.x_mm, v.y_mm)) or v_geom.intersects(interior_core):
-                internal_vias.append((float(v.x_mm), float(v.y_mm)))
-                if v.net:
-                    internal_via_nets.add(v.net)
+        if via_tree is not None:
+            for v_idx_raw in sorted(
+                via_tree.query(body_poly, predicate="dwithin", distance=max_via_radius + 1e-9)
+            ):
+                v_idx = int(v_idx_raw)
+                v = board.vias[v_idx]
+                v_pt = via_points[v_idx]
+                if body_poly.covers(v_pt):
+                    internal_vias.append((float(v.x_mm), float(v.y_mm)))
+                    if v.net:
+                        internal_via_nets.add(v.net)
+                    continue
+                v_rad = 0.5 * max(float(v.drill_mm), 0.1)
+                if float(v_pt.distance(interior_core)) > v_rad + 1e-9:
+                    continue
+                if v_pt.buffer(v_rad).intersects(interior_core):
+                    internal_vias.append((float(v.x_mm), float(v.y_mm)))
+                    if v.net:
+                        internal_via_nets.add(v.net)
 
         # (b) Copper pour/polygon or foreign trace intruding on mounted_layer OR under_layer
         intruding_layers: set[str] = set()
         intruding_nets: set[str] = set()
-        for poly in board.polygons:
-            if not any(_layers_match(poly.layer, tl) for tl in target_layers):
+        for tl in target_layers:
+            poly_entry = _get_poly_index(tl)
+            if poly_entry is None:
                 continue
-            pgeom = _copper_poly_geom(poly)
-            if pgeom is not None and pgeom.intersection(body_poly).area > 1e-4:
-                intruding_layers.add(poly.layer)
-                if poly.net:
-                    intruding_nets.add(poly.net)
+            valid_polys, valid_geoms, poly_tree = poly_entry
+            for p_idx_raw in poly_tree.query(body_poly, predicate="intersects"):
+                p_idx = int(p_idx_raw)
+                if valid_geoms[p_idx].intersection(body_poly).area > 1e-4:
+                    poly = valid_polys[p_idx]
+                    intruding_layers.add(poly.layer)
+                    if poly.net:
+                        intruding_nets.add(poly.net)
 
-        for t in board.traces:
-            if _seg_len(t) <= 1e-6:
+        trace_layer_checks: list[tuple[str, bool]] = [(mounted_layer, True)]
+        if not _layers_match(mounted_layer, under_layer):
+            trace_layer_checks.append((under_layer, False))
+        for tl, on_mounted in trace_layer_checks:
+            trace_entry = _get_trace_index(tl)
+            if trace_entry is None:
                 continue
-            on_mounted = _layers_match(t.layer, mounted_layer)
-            on_under = not on_mounted and _layers_match(t.layer, under_layer)
-            if not (on_mounted or on_under):
-                continue
-            # On mounted layer, crystal's own pad nets connect to its pads; foreign nets forbidden.
-            # On underneath layer, NO trace of any net is permitted directly under crystal body!
-            if on_mounted and t.net in own_pad_nets:
-                continue
-            tgeom = LineString([t.start_mm, t.end_mm]).buffer(
-                0.5 * max(float(t.width_mm), 0.05), cap_style="round"
-            )
-            if tgeom.intersects(interior_core):
-                intruding_layers.add(t.layer)
-                if t.net:
-                    intruding_nets.add(t.net)
+            layer_traces, layer_lines, trace_tree, max_hw = trace_entry
+            for t_idx_raw in trace_tree.query(
+                interior_core, predicate="dwithin", distance=max_hw + 1e-9
+            ):
+                t_idx = int(t_idx_raw)
+                t = layer_traces[t_idx]
+                # On mounted layer, crystal's own pad nets connect to its pads;
+                # foreign nets are forbidden. On underneath layer, NO trace of any
+                # net is permitted directly under crystal body.
+                if on_mounted and t.net in own_pad_nets:
+                    continue
+                half_w = 0.5 * max(float(t.width_mm), 0.05)
+                t_line = layer_lines[t_idx]
+                if float(t_line.distance(interior_core)) > half_w + 1e-9:
+                    continue
+                tgeom = t_line.buffer(half_w, cap_style="round")
+                if tgeom.intersects(interior_core):
+                    intruding_layers.add(t.layer)
+                    if t.net:
+                        intruding_nets.add(t.net)
 
         # (c) KeepoutRegion covering crystal body on mounted_layer & under_layer prohibiting pour
         missing_keepout_layers: list[str] = []
@@ -3618,16 +3746,23 @@ def detect_flow_through_esd_pairs(board: BoardGeometry) -> list[EsdPinPair]:
     return pairs
 
 
-def _trace_touches_pad(seg: TraceSegment, seg_line: LineString, pad: Pad) -> bool:
+def _trace_touches_pad(
+    seg: TraceSegment,
+    seg_line: LineString,
+    pad: Pad,
+    ctx: _DiffGeometryContext | None = None,
+) -> bool:
     if not _pad_on_layer(pad, seg.layer):
         return False
-    pgeom = _pad_geom(pad)
+    pgeom = ctx.pad_geom(pad) if ctx is not None else _pad_geom(pad)
     return float(seg_line.distance(pgeom)) <= 0.5 * max(float(seg.width_mm), 0.05) + 0.06
 
 
 def _analyze_esd_pair_copper(
     board: BoardGeometry,
     esd_pair: EsdPinPair,
+    *,
+    ctx: _DiffGeometryContext | None = None,
 ) -> tuple[list[TraceSegment], float, bool, bool, bool]:
     """Analyze PCB copper connectivity for one ``EsdPinPair``.
 
@@ -3672,8 +3807,12 @@ def _analyze_esd_pair_copper(
     seg_lens = [_seg_len(s) for s in net_segs]
     n_segs = len(net_segs)
 
-    touches_a = [i for i in range(n_segs) if _trace_touches_pad(net_segs[i], seg_lines[i], pad_a)]
-    touches_b = [i for i in range(n_segs) if _trace_touches_pad(net_segs[i], seg_lines[i], pad_b)]
+    touches_a = [
+        i for i in range(n_segs) if _trace_touches_pad(net_segs[i], seg_lines[i], pad_a, ctx=ctx)
+    ]
+    touches_b = [
+        i for i in range(n_segs) if _trace_touches_pad(net_segs[i], seg_lines[i], pad_b, ctx=ctx)
+    ]
 
     # Build segment adjacency graph (same-layer copper touch + via layer transitions)
     adj: dict[int, list[int]] = defaultdict(list)
@@ -3760,7 +3899,9 @@ def _analyze_esd_pair_copper(
     ext_pads = [p for p in net_pads if p.refdes not in esd_refs_on_net]
     all_ext_routed = True
     for ep in ext_pads:
-        if not any(_trace_touches_pad(net_segs[i], seg_lines[i], ep) for i in reachable):
+        if not any(
+            _trace_touches_pad(net_segs[i], seg_lines[i], ep, ctx=ctx) for i in reachable
+        ):
             all_ext_routed = False
             break
 
@@ -3772,13 +3913,14 @@ def _check_esd_bypass_trace(
     esd_pairs: Sequence[EsdPinPair],
     *,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Emit blocking ``SI_ESD_BYPASS_TRACE`` when PCB copper bridges flow-through ESD pins."""
     findings: list[DiffGeometryFinding] = []
     for pair in esd_pairs:
         if net_filter is not None and pair.net not in net_filter:
             continue
-        bridge_segs, bridge_len, _, _, _ = _analyze_esd_pair_copper(board, pair)
+        bridge_segs, bridge_len, _, _, _ = _analyze_esd_pair_copper(board, pair, ctx=ctx)
         if not bridge_segs:
             continue
         # Prefer the editable segment closest to the midpoint between pad_a and pad_b as anchor
@@ -4063,8 +4205,10 @@ def _check_pwr_thin_feed(
     max_pwr_neckdown_mm: float = 1.2,
     small_smd_pad_max_width_mm: float = 0.45,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Flag thin (<0.30 mm) power/supply feeds (>1.2 mm), especially squeezing between pads."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     findings: list[DiffGeometryFinding] = []
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
@@ -4082,7 +4226,7 @@ def _check_pwr_thin_feed(
     polys_by_net_layer: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for poly in board.polygons:
         if poly.net:
-            pgeom = _copper_poly_geom(poly)
+            pgeom = local_ctx.copper_poly_geom(poly)
             if pgeom is not None:
                 polys_by_net_layer[(poly.net, poly.layer)].append(pgeom)
 
@@ -4115,7 +4259,7 @@ def _check_pwr_thin_feed(
         foreign_pads = [
             p for p in non_placeholder_pads if p.net != net_name and _pad_on_layer(p, layer)
         ]
-        fpad_geoms = [_pad_geom(p) for p in foreign_pads]
+        fpad_geoms = [local_ctx.pad_geom(p) for p in foreign_pads]
         fpad_tree = STRtree(fpad_geoms) if fpad_geoms else None
 
         # Group connected thin segments into chains, breaking at pad centers so two separate
@@ -4264,11 +4408,11 @@ def _connector_fork(segs, pads, arc_centers, vertex, min_angle, min_through, par
     if sorted(map(len, arms.values())) != [1, 2]:
         return None
     ref = next(ref for ref, rays in arms.items() if len(rays) == 2)
-    from eprjphys.solvers.gnd_return import _is_connector_component
+    from eprjphys.solvers.gnd_decap_helpers import is_connector_component
 
     if any(parts[name].dnp for name in arms if name in parts):
         return None
-    if not _is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
+    if not is_connector_component(ref, parts.get(ref)) or len({pin for pin, _ in arms[ref]}) != 2:
         return None
     remote = next(ref2 for ref2 in arms if ref2 != ref)
     tx, ty = arms[remote][0][1]
@@ -4293,8 +4437,10 @@ def _check_trace_right_or_acute_angle(
     error_max_interior_deg: float = 95.0,
     warn_max_interior_deg: float = 120.0,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Flag 90-degree right-angle (<=95 deg interior) and acute/sharp (<120 deg) trace corners."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     findings: list[DiffGeometryFinding] = []
     parts = {c.refdes: c for c in board.components}
     pads_by_net: dict[str, list[Pad]] = defaultdict(list)
@@ -4305,12 +4451,12 @@ def _check_trace_right_or_acute_angle(
     for v in board.vias:
         if v.net:
             vias_by_net[v.net].append(v)
-    polys_by_net_layer: dict[tuple[str, str], list[Any]] = defaultdict(list)
+    polys_by_net_layer_tok: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for poly in board.polygons:
-        if poly.net:
-            pgeom = _copper_poly_geom(poly)
+        if poly.net and poly.layer:
+            pgeom = local_ctx.copper_poly_geom(poly)
             if pgeom is not None:
-                polys_by_net_layer[(poly.net, poly.layer)].append(pgeom)
+                polys_by_net_layer_tok[(poly.net, _norm_layer_token(poly.layer))].append(pgeom)
 
     traces_by_net_layer: dict[tuple[str, str], list[TraceSegment]] = defaultdict(list)
     for t in board.traces:
@@ -4329,14 +4475,19 @@ def _check_trace_right_or_acute_angle(
             continue
         arc_centers = _build_arc_centers(segs)
         net_pads = [p for p in pads_by_net.get(net_name, []) if _pad_on_layer(p, layer)]
-        pad_geoms = [_pad_geom(p).buffer(0.08) for p in net_pads]
+        pad_geoms = [local_ctx.pad_geom_buffered(p, 0.08) for p in net_pads]
         net_vias = vias_by_net.get(net_name, [])
-        same_pours = [
-            pg
-            for (pn, pl), pgs in polys_by_net_layer.items()
-            if pn == net_name and _layers_match(pl, layer)
-            for pg in pgs
-        ]
+        same_pours = (
+            polys_by_net_layer_tok.get((net_name, _norm_layer_token(layer)), []) if layer else []
+        )
+
+        pad_index = STRtree(pad_geoms) if len(pad_geoms) > 16 else None
+        via_index = None
+        via_radius = 0.0
+        if len(net_vias) > 16:
+            via_index = STRtree([Point(v.x_mm, v.y_mm) for v in net_vias])
+            via_radius = max(0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08 for v in net_vias)
+        pour_index = STRtree(same_pours) if len(same_pours) > 4 else None
 
         def _in_bulk_copper(
             vx: float,
@@ -4344,16 +4495,38 @@ def _check_trace_right_or_acute_angle(
             _pad_geoms: list[Any] = pad_geoms,
             _net_vias: list[Via] = net_vias,
             _same_pours: list[Any] = same_pours,
+            _pad_index: STRtree | None = pad_index,
+            _via_index: STRtree | None = via_index,
+            _via_radius: float = via_radius,
+            _pour_index: STRtree | None = pour_index,
         ) -> bool:
             pt = Point(vx, vy)
-            if any(pg.covers(pt) for pg in _pad_geoms):
-                return True
-            if any(
-                math.hypot(vx - v.x_mm, vy - v.y_mm) <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08
-                for v in _net_vias
-            ):
-                return True
-            return bool(any(pg.covers(pt) for pg in _same_pours))
+            if _pad_geoms:
+                cand_pads = (
+                    _pad_index.query(pt) if _pad_index is not None else range(len(_pad_geoms))
+                )
+                if any(_pad_geoms[int(i)].covers(pt) for i in cand_pads):
+                    return True
+            if _net_vias:
+                cand_vias = (
+                    _via_index.query(pt, predicate="dwithin", distance=_via_radius + 1e-12)
+                    if _via_index is not None
+                    else range(len(_net_vias))
+                )
+                for i in cand_vias:
+                    v = _net_vias[int(i)]
+                    if (
+                        math.hypot(vx - v.x_mm, vy - v.y_mm)
+                        <= 0.5 * max(v.pad_mm, v.drill_mm, 0.3) + 0.08
+                    ):
+                        return True
+            if _same_pours:
+                cand_pours = (
+                    _pour_index.query(pt) if _pour_index is not None else range(len(_same_pours))
+                )
+                if any(_same_pours[int(i)].covers(pt) for i in cand_pours):
+                    return True
+            return False
 
         # Collect outgoing ray unit vectors at every shared endpoint AND mid-segment T-junction
         vertex_rays: dict[tuple[float, float], list[tuple[float, float]]] = defaultdict(list)
@@ -4364,6 +4537,9 @@ def _check_trace_right_or_acute_angle(
         vertex_has_tjunction: dict[tuple[float, float], bool] = defaultdict(bool)
         endpoint_segs: dict[tuple[float, float], set[int]] = defaultdict(set)
         seg_lines = [LineString([s.start_mm, s.end_mm]) for s in segs]
+        seg_tree = STRtree(seg_lines)
+        max_seg_width = max(float(s.width_mm) for s in segs)
+        t_search_dist = 0.5 * max_seg_width + 0.03 + 1e-9
         for idx, seg in enumerate(segs):
             ks = _pt_key(seg.start_mm)
             ke = _pt_key(seg.end_mm)
@@ -4389,9 +4565,13 @@ def _check_trace_right_or_acute_angle(
                 if len(endpoint_segs[ep_key]) != 1:
                     continue
                 pt = Point(ep)
-                for j, other in enumerate(segs):
+                for j_raw in sorted(
+                    seg_tree.query(pt, predicate="dwithin", distance=t_search_dist)
+                ):
+                    j = int(j_raw)
                     if j == idx:
                         continue
+                    other = segs[j]
                     if (
                         seg.is_arc
                         and other.is_arc
@@ -4548,8 +4728,10 @@ def _check_same_net_redundant_loop(
     max_local_loop_perimeter_mm: float = 25.0,
     min_stub_length_mm: float = 0.30,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Detect redundant overlapping/parallel same-net trace paths, self-loops, or open T-stubs."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     findings: list[DiffGeometryFinding] = []
     pads_by_net: dict[str, list[Pad]] = defaultdict(list)
     for p in board.pads:
@@ -4562,7 +4744,7 @@ def _check_same_net_redundant_loop(
     polys_by_net_layer: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for poly in board.polygons:
         if poly.net:
-            pgeom = _copper_poly_geom(poly)
+            pgeom = local_ctx.copper_poly_geom(poly)
             if pgeom is not None:
                 polys_by_net_layer[(poly.net, poly.layer)].append(pgeom)
 
@@ -4602,7 +4784,7 @@ def _check_same_net_redundant_loop(
         blk = is_hs
 
         net_pads = [p for p in pads_by_net.get(net_name, []) if _pad_on_layer(p, layer)]
-        pad_geoms = [_pad_geom(p).buffer(0.08) for p in net_pads]
+        pad_geoms = [local_ctx.pad_geom_buffered(p, 0.08) for p in net_pads]
         net_vias = vias_by_net.get(net_name, [])
 
         # (A) Collinear/parallel overlapping duplicate trace segments on same layer
@@ -4906,8 +5088,10 @@ def _check_pad_bloat_without_taper(
     width_to_pad_ratio: float = 1.25,
     min_bloated_width_mm: float = 0.45,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Flag blindly widened traces overhanging/off-center on smaller SMD pads without taper."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     findings: list[DiffGeometryFinding] = []
     smd_pads = [
         p
@@ -4925,7 +5109,7 @@ def _check_pad_bloat_without_taper(
     polys_by_net_layer: dict[tuple[str, str], list[Any]] = defaultdict(list)
     for poly in board.polygons:
         if poly.net:
-            pgeom = _copper_poly_geom(poly)
+            pgeom = local_ctx.copper_poly_geom(poly)
             if pgeom is not None:
                 polys_by_net_layer[(poly.net, poly.layer)].append(pgeom)
 
@@ -4941,7 +5125,7 @@ def _check_pad_bloat_without_taper(
 
     seen_pad_keys: set[tuple[str, str, str]] = set()
     for pad in smd_pads:
-        p_rect = _pad_geom(pad)
+        p_rect = local_ctx.pad_geom(pad)
         mrr = p_rect.minimum_rotated_rectangle
         if isinstance(mrr, Polygon) and len(mrr.exterior.coords) >= 4:
             mc = list(mrr.exterior.coords)
@@ -5068,8 +5252,10 @@ def _check_return_ground_crowding(
     min_return_ground_mm: float = 0.45,
     return_ground_width_ratio: float = 2.0,
     net_filter: set[str] | None,
+    ctx: _DiffGeometryContext | None = None,
 ) -> list[DiffGeometryFinding]:
     """Flag high-speed/meander traces hugging foreign component pads (< max(2*W, 0.45 mm))."""
+    local_ctx = ctx if ctx is not None else _DiffGeometryContext()
     fast_nets = _fast_and_paired_nets(board, pairs)
     mates = {a: b for _, p, q in pairs for a, b in ((p, q), (q, p))}
     pair_of = {n: pair for pair, p, q in pairs for n in (p, q)}
@@ -5111,7 +5297,7 @@ def _check_return_ground_crowding(
         search_d = req_clear + 0.5 * float(seg.width_mm)
 
         if seg.layer not in trees_by_layer:
-            geoms = [_pad_geom(p, seg.layer) for p in valid_pads]
+            geoms = [local_ctx.pad_geom(p, seg.layer) for p in valid_pads]
             trees_by_layer[seg.layer] = (geoms, STRtree(geoms))
         pad_geoms, pad_tree = trees_by_layer[seg.layer]
         for pidx in pad_tree.query(sline, predicate="dwithin", distance=search_d):
@@ -5210,6 +5396,7 @@ def evaluate_diff_geometry_rules(
     )
     fast_nets = _fast_and_paired_nets(board, resolved_pairs)
     layer_geom: dict[str, LayerTransmissionGeometry] = {}
+    geom_ctx = _DiffGeometryContext()
 
     all_findings: list[DiffGeometryFinding] = []
     xtal_comps: tuple[str, ...] = ()
@@ -5272,6 +5459,7 @@ def evaluate_diff_geometry_rules(
                 resolved_pairs,
                 pad_exempt_mm=pad_exempt_mm,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5293,6 +5481,7 @@ def evaluate_diff_geometry_rules(
             _check_xtal_body_keepout(
                 board,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5302,6 +5491,7 @@ def evaluate_diff_geometry_rules(
                 board,
                 esd_pairs,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5313,6 +5503,7 @@ def evaluate_diff_geometry_rules(
                 max_pwr_neckdown_mm=max_pwr_neckdown_mm,
                 small_smd_pad_max_width_mm=small_smd_pad_max_width_mm,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5321,6 +5512,7 @@ def evaluate_diff_geometry_rules(
             _check_trace_right_or_acute_angle(
                 board,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5330,6 +5522,7 @@ def evaluate_diff_geometry_rules(
                 board,
                 fast_nets,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5338,6 +5531,7 @@ def evaluate_diff_geometry_rules(
             _check_pad_bloat_without_taper(
                 board,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5348,6 +5542,7 @@ def evaluate_diff_geometry_rules(
                 resolved_pairs,
                 min_return_ground_mm=min_return_ground_mm,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
@@ -5360,6 +5555,7 @@ def evaluate_diff_geometry_rules(
                 min_hs_overlap_mm=min_hs_overlap_mm,
                 xtalk_threshold_pct=xtalk_threshold_pct,
                 net_filter=net_filter,
+                ctx=geom_ctx,
             )
         )
 
