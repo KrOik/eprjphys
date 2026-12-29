@@ -19,7 +19,7 @@ test('native widening resolves layer and matches both endpoint orders', async ()
     },
   });
   const MIL_PER_MM = 39.37007874;
-  const hasEda = () => typeof eda !== 'undefined' && eda !== null;
+  const hasEda = () => typeof globalThis.eda !== 'undefined' && globalThis.eda !== null;
   vi.stubGlobal('MIL_PER_MM', MIL_PER_MM);
   vi.stubGlobal('hasEda', hasEda);
   vi.stubGlobal('canLocateBoardInEda', () => true);

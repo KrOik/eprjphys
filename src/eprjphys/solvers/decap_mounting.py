@@ -24,10 +24,12 @@ from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import nearest_points, unary_union
 
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.units import CU_ALPHA_20C, CU_RHO_20C
 
 from .copper_inputs import CopperInputs
 from .frequency_stage import frequency_stage
-from .mesh_25d import ViaClearances, _to_polygon_geom
+from .mesh_25d import ViaClearances
+from .mesh_geometry import to_polygon_geom
 from .peec_25d import mirror_z
 from .progressive_hooks import check_solver_cancelled
 
@@ -275,11 +277,11 @@ def _split_trace_steps(points, tree):
 
 
 def _land(pad):
-    shapes = [_to_polygon_geom(p) for p in pad.copper_polygons if p.layer == pad.layer]
+    shapes = [to_polygon_geom(p) for p in pad.copper_polygons if p.layer == pad.layer]
     return (
         unary_union(shapes)
         if shapes
-        else _to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+        else to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
     )
 
 
@@ -327,7 +329,7 @@ class MountingIndex:
         key = net, layer
         if key not in self._planes:
             pours = [
-                self.inputs.polygon(p, _to_polygon_geom) if self.inputs else _to_polygon_geom(p)
+                self.inputs.polygon(p, to_polygon_geom) if self.inputs else to_polygon_geom(p)
                 for p in self.pours[key]
             ]
             plane = unary_union(pours)

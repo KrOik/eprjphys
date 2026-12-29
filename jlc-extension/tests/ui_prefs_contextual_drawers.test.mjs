@@ -107,7 +107,7 @@ describe('UI preferences split & contextual workspace drawers', () => {
     expect(mod.getCanvasControls().middleClick).toBe('zoom_in');
 
     // Escape closes #edsConnectBackdrop and returns focus to trigger
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
@@ -150,7 +150,7 @@ describe('UI preferences split & contextual workspace drawers', () => {
     expect(byId('rulesModalBackdrop').classList.contains('open')).toBe(false);
     expect(byId('intentFullSheetBody').innerHTML.length).toBeGreaterThan(0);
 
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(byId('intentDrawer').classList.contains('show')).toBe(false);
     expect(document.activeElement).toBe(trigger);
   });
