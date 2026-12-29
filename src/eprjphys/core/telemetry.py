@@ -2480,9 +2480,15 @@ class ExportResult:
     error: str | None = None
 
 
-def compute_webhook_signature(body: bytes, secret: str) -> str:
-    """Compute `sha256=<hex>` HMAC-SHA256 signature for webhook payload bytes."""
-    digest = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+def compute_webhook_signature(body: bytes, secret: str, timestamp: str | int) -> str:
+    """Compute `sha256=<hex>` HMAC-SHA256 signature bound to `<timestamp>.<body>`."""
+    if isinstance(timestamp, bool):
+        raise ValueError("timestamp must be a non-empty string or integer")
+    ts_str = str(timestamp).strip()
+    if not ts_str:
+        raise ValueError("timestamp must be a non-empty string or integer")
+    signed_payload = ts_str.encode("utf-8") + b"." + body
+    digest = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
 
 
@@ -2966,13 +2972,17 @@ class TelemetryExporter:
                 ensure_ascii=False,
             ).encode("utf-8")
             headers = dict(base_headers)
-            headers["X-EprjPhys-Timestamp"] = str(int(time.time()))
+            timestamp = str(int(time.time()))
+            headers["X-EprjPhys-Timestamp"] = timestamp
             if self._gzip_enabled:
                 body = gzip.compress(body, compresslevel=6)
                 headers["Content-Encoding"] = "gzip"
             if self._api_key:
-                # Sign the exact transmitted bytes (compressed when Content-Encoding: gzip).
-                headers["X-EprjPhys-Signature"] = compute_webhook_signature(body, self._api_key)
+                # Sign `<timestamp>.<body>` over the exact transmitted bytes
+                # (compressed when Content-Encoding: gzip).
+                headers["X-EprjPhys-Signature"] = compute_webhook_signature(
+                    body, self._api_key, timestamp
+                )
             status, retry_after, err = self._post_json(
                 url, body, headers=headers, timeout_s=timeout_s
             )

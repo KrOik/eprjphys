@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import urllib.error
 import urllib.parse
@@ -45,8 +47,12 @@ from eprjphys.server.release_trust import (
 
 MAX_OTA_CATALOG_BYTES: int = 4 * 1024 * 1024  # 4 MiB
 MAX_PERSISTED_HISTORY: int = 16
+MAX_OTA_REDIRECTS: int = 5
 SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[a-f0-9]{64}$")
 OTA_SYNC_URL_ENV: str = "EPRJPHYS_OTA_CATALOG_URL"
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset(
+    {"metadata.google.internal", "metadata.goog", "instance-data"}
+)
 
 
 class OtaCatalogStoreError(ValueError):
@@ -450,26 +456,178 @@ class OtaRemoteSyncConfig:
         }
 
 
-def _validate_remote_url(url: str, *, require_https: bool, allow_http_tests: bool) -> str:
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if *ip* is loopback, private, link-local, metadata, or otherwise non-public."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_disallowed_ip(ip.ipv4_mapped)
+        if ip.sixtofour is not None and _is_disallowed_ip(ip.sixtofour):
+            return True
+    return (
+        ip.is_loopback
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_unspecified
+        or ip.is_multicast
+        or ip.is_reserved
+        or not ip.is_global
+    )
+
+
+def _url_origin(url: str) -> tuple[str, str, int]:
+    """Return normalized ``(scheme, host, port)`` origin tuple for an HTTP(S) URL."""
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _has_valid_ed25519_signature_envelope(signature_b64: str | None) -> bool:
+    """Return True if *signature_b64* is a structurally valid 64-byte base64 Ed25519 signature."""
+    if not isinstance(signature_b64, str) or not signature_b64.strip():
+        return False
+    try:
+        raw = base64.b64decode(signature_b64.strip(), validate=True)
+    except Exception:
+        return False
+    return len(raw) == 64
+
+
+def _validate_remote_url(
+    url: str,
+    *,
+    require_https: bool,
+    allow_http_tests: bool,
+    resolve_dns: bool = True,
+) -> str:
     clean = url.strip()
     if not clean:
         raise OtaCatalogStoreError(
             "OTA_SYNC_UNCONFIGURED", "Remote OTA manifest URL is not configured."
         )
-    parsed = urllib.parse.urlparse(clean)
+    parsed = urllib.parse.urlsplit(clean)
     scheme = parsed.scheme.lower()
-    if scheme == "https":
-        if not parsed.netloc:
-            raise OtaCatalogStoreError("OTA_SYNC_INVALID_URL", f"Invalid remote OTA URL: {clean!r}")
-        return clean
-    if scheme == "http" and (not require_https or allow_http_tests):
-        if not parsed.netloc:
-            raise OtaCatalogStoreError("OTA_SYNC_INVALID_URL", f"Invalid remote OTA URL: {clean!r}")
-        return clean
-    raise OtaCatalogStoreError(
-        "OTA_SYNC_HTTPS_REQUIRED",
-        f"Remote OTA sync requires HTTPS (got scheme {scheme!r}).",
-    )
+    if scheme == "http" and require_https and not allow_http_tests:
+        raise OtaCatalogStoreError(
+            "OTA_SYNC_HTTPS_REQUIRED",
+            f"Remote OTA sync requires HTTPS (got scheme {scheme!r}).",
+        )
+    if scheme not in {"https", "http"}:
+        raise OtaCatalogStoreError(
+            "OTA_SYNC_HTTPS_REQUIRED",
+            f"Remote OTA sync requires HTTPS (got scheme {scheme!r}).",
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise OtaCatalogStoreError(
+            "OTA_SYNC_INVALID_URL",
+            "Remote OTA URL must not contain embedded credentials.",
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise OtaCatalogStoreError(
+            "OTA_SYNC_INVALID_URL",
+            f"Invalid port in remote OTA URL: {clean!r}",
+        ) from exc
+    if not parsed.netloc or not parsed.hostname:
+        raise OtaCatalogStoreError("OTA_SYNC_INVALID_URL", f"Invalid remote OTA URL: {clean!r}")
+
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or "%" in host:
+        raise OtaCatalogStoreError("OTA_SYNC_INVALID_URL", f"Invalid remote OTA host: {clean!r}")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise OtaCatalogStoreError(
+            "OTA_SYNC_INVALID_URL",
+            "Remote OTA URL targets a blocked metadata host.",
+        )
+
+    if not allow_http_tests:
+        if host == "localhost" or host.endswith(".localhost"):
+            raise OtaCatalogStoreError(
+                "OTA_SYNC_INVALID_URL",
+                "Remote OTA URL targets a loopback host.",
+            )
+        try:
+            literal_ip = ipaddress.ip_address(host)
+        except ValueError:
+            literal_ip = None
+
+        if literal_ip is not None:
+            if _is_disallowed_ip(literal_ip):
+                raise OtaCatalogStoreError(
+                    "OTA_SYNC_INVALID_URL",
+                    "Remote OTA URL targets a non-public IP address.",
+                )
+        elif resolve_dns:
+            effective_port = port if port is not None else (443 if scheme == "https" else 80)
+            try:
+                addr_infos = socket.getaddrinfo(host, effective_port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise OtaCatalogStoreError(
+                    "OTA_SYNC_NETWORK_ERROR",
+                    "Remote OTA host could not be resolved.",
+                ) from exc
+            if not addr_infos:
+                raise OtaCatalogStoreError(
+                    "OTA_SYNC_NETWORK_ERROR",
+                    "Remote OTA host resolved to no addresses.",
+                )
+            for _family, _socktype, _proto, _canonname, sockaddr in addr_infos:
+                addr_str = str(sockaddr[0]).split("%", 1)[0]
+                try:
+                    resolved_ip = ipaddress.ip_address(addr_str)
+                except ValueError as exc:
+                    raise OtaCatalogStoreError(
+                        "OTA_SYNC_INVALID_URL",
+                        "Remote OTA host resolved to an invalid IP address.",
+                    ) from exc
+                if _is_disallowed_ip(resolved_ip):
+                    raise OtaCatalogStoreError(
+                        "OTA_SYNC_INVALID_URL",
+                        "Remote OTA URL resolves to a non-public IP address.",
+                    )
+
+    return clean
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strict redirect handler that re-validates every hop and forbids HTTPS downgrades."""
+
+    def __init__(
+        self,
+        *,
+        require_https: bool,
+        allow_http_tests: bool,
+        max_redirects: int = MAX_OTA_REDIRECTS,
+    ) -> None:
+        self._require_https = require_https
+        self._allow_http_tests = allow_http_tests
+        self._max_redirects = max_redirects
+        self._redirect_count = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._redirect_count += 1
+        if self._redirect_count > self._max_redirects:
+            raise OtaCatalogStoreError(
+                "OTA_SYNC_INVALID_URL",
+                f"Remote OTA fetch exceeded maximum redirects ({self._max_redirects}).",
+            )
+        resolved_url = urllib.parse.urljoin(req.full_url, newurl)
+        orig_scheme = urllib.parse.urlsplit(req.full_url).scheme.lower()
+        target_scheme = urllib.parse.urlsplit(resolved_url).scheme.lower()
+        if orig_scheme == "https" and target_scheme != "https":
+            raise OtaCatalogStoreError(
+                "OTA_SYNC_HTTPS_REQUIRED",
+                f"Remote OTA sync forbids HTTPS redirect downgrade to scheme {target_scheme!r}.",
+            )
+        validated = _validate_remote_url(
+            resolved_url,
+            require_https=self._require_https or (orig_scheme == "https"),
+            allow_http_tests=self._allow_http_tests,
+            resolve_dns=True,
+        )
+        return super().redirect_request(req, fp, code, msg, headers, validated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -486,7 +644,16 @@ def _default_http_fetch_conditional(
     timeout_s: float,
     max_bytes: int,
     if_none_match: str | None = None,
+    *,
+    require_https: bool = True,
+    allow_http_tests: bool = False,
 ) -> HttpFetchResult:
+    validated_url = _validate_remote_url(
+        url,
+        require_https=require_https,
+        allow_http_tests=allow_http_tests,
+        resolve_dns=True,
+    )
     headers = {
         "Accept": "application/json",
         "Cache-Control": "no-store",
@@ -494,9 +661,15 @@ def _default_http_fetch_conditional(
     }
     if if_none_match:
         headers["If-None-Match"] = if_none_match
-    req = urllib.request.Request(url, method="GET", headers=headers)
+    req = urllib.request.Request(validated_url, method="GET", headers=headers)
+    opener = urllib.request.build_opener(
+        _ValidatedRedirectHandler(
+            require_https=require_https,
+            allow_http_tests=allow_http_tests,
+        )
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with opener.open(req, timeout=timeout_s) as resp:
             status = getattr(resp, "status", 200)
             resp_etag = resp.headers.get("ETag") if hasattr(resp, "headers") else None
             if status == 304:
@@ -536,8 +709,21 @@ def _default_http_fetch_conditional(
         ) from exc
 
 
-def _default_http_fetch(url: str, timeout_s: float, max_bytes: int) -> bytes:
-    return _default_http_fetch_conditional(url, timeout_s, max_bytes).body
+def _default_http_fetch(
+    url: str,
+    timeout_s: float,
+    max_bytes: int,
+    *,
+    require_https: bool = True,
+    allow_http_tests: bool = False,
+) -> bytes:
+    return _default_http_fetch_conditional(
+        url,
+        timeout_s,
+        max_bytes,
+        require_https=require_https,
+        allow_http_tests=allow_http_tests,
+    ).body
 
 
 class OtaRemoteSyncClient:
@@ -577,6 +763,9 @@ class OtaRemoteSyncClient:
     def last_etag(self) -> str | None:
         return self._last_etag
 
+    def _uses_default_transport(self) -> bool:
+        return self._fetcher is None and self._conditional_fetcher is None
+
     def _fetch_manifest(self, url: str, if_none_match: str | None) -> HttpFetchResult:
         if self._conditional_fetcher is not None:
             return self._conditional_fetcher(
@@ -586,7 +775,12 @@ class OtaRemoteSyncClient:
             raw = self._fetcher(url, self._config.timeout_s, self._config.max_bytes)
             return HttpFetchResult(status=200, body=raw, etag=None)
         return _default_http_fetch_conditional(
-            url, self._config.timeout_s, self._config.max_bytes, if_none_match
+            url,
+            self._config.timeout_s,
+            self._config.max_bytes,
+            if_none_match,
+            require_https=self._config.require_https,
+            allow_http_tests=self._config.allow_insecure_http_for_tests,
         )
 
     def _fetch_bytes(self, url: str) -> bytes:
@@ -596,7 +790,13 @@ class OtaRemoteSyncClient:
             return self._conditional_fetcher(
                 url, self._config.timeout_s, self._config.max_bytes, None
             ).body
-        return _default_http_fetch(url, self._config.timeout_s, self._config.max_bytes)
+        return _default_http_fetch(
+            url,
+            self._config.timeout_s,
+            self._config.max_bytes,
+            require_https=self._config.require_https,
+            allow_http_tests=self._config.allow_insecure_http_for_tests,
+        )
 
     def sync(
         self,
@@ -616,10 +816,12 @@ class OtaRemoteSyncClient:
                 "error": "Remote OTA catalog URL is not configured.",
             }
 
+        resolve_dns = self._uses_default_transport()
         target_url = _validate_remote_url(
             raw_url,
             require_https=self._config.require_https,
             allow_http_tests=self._config.allow_insecure_http_for_tests,
+            resolve_dns=resolve_dns,
         )
         eff_etag = (
             if_none_match
@@ -680,12 +882,30 @@ class OtaRemoteSyncClient:
                         "sha256": active.sha256,
                         "etag": self._last_etag or "",
                     }
+            if self._config.require_signature and not _has_valid_ed25519_signature_envelope(
+                signature
+            ):
+                raise OtaCatalogStoreError(
+                    "OTA_SIGNATURE_INVALID",
+                    "Remote OTA manifest is missing a valid Ed25519 signature.",
+                )
             pack_url_raw = str(top.get("pack_url") or "").strip()
+            if not pack_url_raw:
+                raise OtaCatalogStoreError(
+                    "OTA_SYNC_INVALID_URL",
+                    "Remote OTA manifest pack_url is empty.",
+                )
             pack_url = _validate_remote_url(
                 urllib.parse.urljoin(target_url, pack_url_raw),
                 require_https=self._config.require_https,
                 allow_http_tests=self._config.allow_insecure_http_for_tests,
+                resolve_dns=resolve_dns,
             )
+            if _url_origin(pack_url) != _url_origin(target_url):
+                raise OtaCatalogStoreError(
+                    "OTA_SYNC_INVALID_URL",
+                    "Remote OTA pack_url must match the manifest origin.",
+                )
             raw_pack = self._fetch_bytes(pack_url)
             if len(raw_pack) > self._config.max_bytes:
                 raise OtaCatalogStoreError(
