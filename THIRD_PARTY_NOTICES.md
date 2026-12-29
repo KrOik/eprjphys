@@ -674,9 +674,10 @@ Wikimedia Commons (each entry's exact source URL, description page, SHA-256 hash
 license hint are recorded in `jlc-extension/assets/silkscreen_sources/manifest.json`):
 
 - Regulatory, environmental, and safety symbols (CE, CCC, FCC, UKCA, PSE, EAC, WEEE,
-  RoHS, China RoHS EFUP-e/50, ISO 7000-1135 Recycling, IEC 60417-5134/5019/5172/5957,
-  ISO 7010 P010/W001/W004/W012/W017/M002) — retrieved from Wikimedia Commons (public
-  domain / statutory graphic symbols).
+  RoHS, China RoHS EFUP-e/50, ISO 7000-1135 Recycling, ISO 7000-1641 Operator's Manual,
+  IEC 60417-5134/5019/5172/5957, ISO 7010 P010/W001/W004/W012/W017) — retrieved from
+  Wikimedia Commons (Public domain / CC0 statutory graphic symbols; verified by license
+  allowlist in `scripts/fetch_silkscreen_svgs.py`).
 - Certification and organization marks (UL Listed, UL Recognized Component, ISO Globe
   Mark, OSHWA Open Source Hardware logo) — retrieved from Wikimedia Commons.
 

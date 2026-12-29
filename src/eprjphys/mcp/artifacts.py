@@ -500,6 +500,7 @@ class ArtifactResourceStore:
         nets: Mapping[str, Mapping[str, Any]] | None = None,
         merge_nets: bool = True,
         net_loader: Callable[[str], Mapping[str, Any] | None] | None = None,
+        overwrite_summary: bool = True,
     ) -> None:
         """Store or update cached board summary and optional per-net geometry slices."""
         clean_ref = (board_ref or "").strip()
@@ -520,6 +521,14 @@ class ArtifactResourceStore:
             self._evict_expired_locked(now)
             key = (vault_key_fingerprint(), clean_ref)
             existing = self._boards.get(key)
+
+            if existing is not None:
+                existing_is_placeholder = not existing.summary or set(existing.summary.keys()) <= {
+                    "board_ref"
+                }
+                if not summary_copy or (not overwrite_summary and not existing_is_placeholder):
+                    summary_copy = copy.deepcopy(existing.summary)
+                    summary_bytes = existing.summary_bytes
 
             if existing is not None and merge_nets:
                 merged_nets = dict(existing.nets)

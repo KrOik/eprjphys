@@ -1,10 +1,7 @@
 import { setupContours } from './contours.js'
-import { initPostHog } from './posthog.js'
 import { attachViewer } from './viewer.js'
 import { wheelDirection } from './wheel.js'
 import HandWorker from './stage.js?worker'
-
-initPostHog()
 
 const $ = selector => document.querySelector(selector)
 const slides = [...document.querySelectorAll('.slide')]

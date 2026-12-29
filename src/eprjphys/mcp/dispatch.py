@@ -48,7 +48,7 @@ def make_dispatch_tools(targets: Mapping[str, str]) -> dict[str, types.Tool]:
                         "description": "Exact tool name. Search with eprjphys_kit_tools(query).",
                     },
                     "arguments": {
-                        "type": "object",
+                        "type": ["object", "null"],
                         "description": "Target inputs. Use {} to execute without parameters.",
                     },
                 },

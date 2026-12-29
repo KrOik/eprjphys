@@ -2,7 +2,7 @@
 
 EprjPhys 是一款为嘉立创 EDA 专业版开发的开源 PCB 分析插件。打开拓扑图，就能看清电源从哪来、信号接到哪。投板前，还能查压降和温升，检查信号质量，对比两版 PCB 的改动。
 
-[使用教程](https://eprjphys.netlify.app/getting-started/overview.html) · [精度验证](https://eprjphys.netlify.app/getting-started/accuracy-and-ansys-benchmark.html) · [仓库主页](https://github.com/KrOik/eprjphys)
+[使用教程](https://eprjphys.netlify.app/getting-started/overview.html) · [精度验证](https://eprjphys.netlify.app/getting-started/accuracy-and-benchmarks.html) · [仓库主页](https://github.com/KrOik/eprjphys)
 
 **作者的话**　[产品定位](https://eprjphys.netlify.app/notes/product-positioning.html) · [赛道选择](https://eprjphys.netlify.app/notes/direction.html) · [关于模型](https://eprjphys.netlify.app/notes/models.html)
 
@@ -97,3 +97,7 @@ EprjPhys 在 PCB 上显示压降、电流密度和温度，双击热点即可定
 ## 详细使用教程与反馈
 
 [安装图解](https://eprjphys.netlify.app/getting-started/install-and-menu) · [首次检查](https://eprjphys.netlify.app/getting-started/quickstart) · [教程总览](https://eprjphys.netlify.app/guide/) · [项目主页](https://github.com/KrOik/eprjphys) · [问题反馈](https://jlc-ext.com/item/gmikel/eprjphys)
+
+## 商标与非关联声明
+
+本扩展为独立开源项目，与 **嘉立创 EDA（JLCEDA）**、**EasyEDA** 或其所属公司不存在官方隶属、背书或授权代理关系。文中及文档提及的 **嘉立创 EDA**、**立创 EDA**、**JLCEDA**、**EasyEDA**、**立创·DAPLINK** 以及验证章节引用的开源工具名称（**scikit-fem**、**Elmer FEM**、**OpenEMS**、**Ngspice**）均归各自权利人或开源社区所有；详见仓库 `THIRD_PARTY_NOTICES.md` 与 [网站与教程授权说明](https://eprjphys.netlify.app/disclaimer.html)。
