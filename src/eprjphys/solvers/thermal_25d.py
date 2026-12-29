@@ -404,7 +404,6 @@ class HeatSourceSpec:
     epad_region: Any | None = None
     theta_ja_c_per_w: float | None = None
     jesd51_footprint_coupling: bool = False
-    leadframe_kt_w_per_k: float = 0.0  # Legacy metadata only.
     # JSON-safe geometry in board coordinates (mm), separate from the display/body box.
     contact_wkb_hex: str | None = None
     # Trial contacts may already be clipped exactly to board edges/cutouts.

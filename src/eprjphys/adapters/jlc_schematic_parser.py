@@ -13,7 +13,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from eprjphys.adapters.device_fields import _device_attributes
 from eprjphys.adapters.format_errors import describe_error
 from eprjphys.adapters.jlc_eprj3 import (
     _check_zip_archive_metadata,
@@ -44,7 +43,7 @@ from eprjphys.adapters.jlc_schematic_geom import (
     _transform_pin_tip,
     _UnionFind,
 )
-from eprjphys.core.device_fields import display_field
+from eprjphys.core.device_fields import device_attributes, display_field
 from eprjphys.core.pinout import PinRecord, natural_sort_key
 from eprjphys.core.schematic_ir import (
     SchematicLayoutSnapshot,
@@ -238,7 +237,7 @@ def _read_project_index(
     for uid, entry in entries(project, "devices"):
         attrs = entry.get("attributes")
         if isinstance(attrs, Mapping):
-            library.setdefault(uid, {}).update(_device_attributes(attrs))
+            library.setdefault(uid, {}).update(device_attributes(attrs))
             bind(
                 uid,
                 _text_of(attrs, "Symbol") or _text_of(entry, "symbol"),
@@ -1094,7 +1093,7 @@ def _solve_page_connectivity(
         designator, part_id = _strip_multipart_suffix(raw_des)
         dev_lookup_uid = comp.device_uuid or _extract_device_uuid_from_attrs(merged_attrs)
         # Resolve after reading every member. DEVICE documents can follow the page.
-        info = {**library.get(dev_lookup_uid, {}), **_device_attributes(merged_attrs)}
+        info = {**library.get(dev_lookup_uid, {}), **device_attributes(merged_attrs)}
         if info:
             devices[designator] = info
         footprint = merged_attrs.get("Footprint", "").strip() or device_footprints.get(
@@ -1443,7 +1442,7 @@ def _parse_jlc_schematic_documents(
                     )
                     if rtype in {"META", "DEVICE"} and eff_dev_uuid:
                         attrs = body.get("attributes")
-                        info = _device_attributes(attrs) if isinstance(attrs, Mapping) else {}
+                        info = device_attributes(attrs) if isinstance(attrs, Mapping) else {}
                         if flag_net := _text_of(attrs, "Global Net Name"):
                             device_flag_nets[eff_dev_uuid] = flag_net
                         title = str(body.get("title") or "").strip()
