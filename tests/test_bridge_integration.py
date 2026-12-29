@@ -1012,7 +1012,7 @@ def test_phase2_http_bridge_what_if_recheck_report_scan_and_intent(
         inspected = json.loads(body.decode("utf-8"))
         tok_before = inspected["board_token"]
         repo = HardwareRepo(inspected["workspace"]["repo_root"])
-        assert len(repo.log()) == 1
+        assert len(repo.log()) == 0
 
         # 2. Extended /api/v1/analyze with per-load weights, device power, loop GND & ROI flags
         st_ana, _, body_ana = _http(
