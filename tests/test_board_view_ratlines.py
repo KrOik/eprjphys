@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 import pytest
@@ -174,16 +173,16 @@ def test_blind_via_span_and_tht_pad_bridging() -> None:
 
 
 def test_builtin_demo_board_scene_ratlines() -> None:
-    """Official packaged STM32 demo board is 100% routed and builds quickly."""
+    """Official packaged STM32 demo board is 100% routed.
+
+    Scene-build latency is measured in scripts/benchmark_pcb_queries.py (scene subcommand).
+    """
     board = load_board(demo_board_path())
-    t0 = time.perf_counter()
     scene = build_pcb_scene(board)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
     counts = scene["counts"]
     assert counts["pads"] == 175
     assert counts["ratlines_total"] == 123
     assert counts["ratlines_unconnected"] == 0
-    assert elapsed_ms < 250.0
 
 
 @pytest.mark.skipif(
@@ -195,15 +194,12 @@ def test_real_ch32v305_daplink_routed_and_unrouted_fixtures() -> None:
     routed_src = next((d for d in routed_docs if (d.components or 0) > 0), routed_docs[0])
     routed_board = pd.load_document(_DAPLINK_ROUTED, routed_src)
 
-    t0 = time.perf_counter()
     routed_scene = build_pcb_scene(routed_board)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     rc = routed_scene["counts"]
     assert rc["pads"] == 130
     assert rc["ratlines_total"] == 87
     assert rc["ratlines_unconnected"] == 0
-    assert elapsed_ms < 150.0
 
     if _DAPLINK_UNROUTED.exists():
         unrouted_src = next(d for d in pd.pcb_documents(_DAPLINK_UNROUTED) if d.ordinal == 1)

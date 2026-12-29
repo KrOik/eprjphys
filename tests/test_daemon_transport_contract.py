@@ -949,10 +949,24 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
 
     inflight_ev.set = _checked_set  # type: ignore[method-assign]
 
+    waiters_blocked = 0
+    all_waiters_blocked = threading.Event()
+    orig_wait = inflight_ev.wait
+
+    def _tracked_wait(*args, **kwargs):
+        nonlocal waiters_blocked
+        with res_lock:
+            waiters_blocked += 1
+            if waiters_blocked == 3:
+                all_waiters_blocked.set()
+        return orig_wait(*args, **kwargs)
+
+    inflight_ev.wait = _tracked_wait  # type: ignore[method-assign]
+
     waiters = [threading.Thread(target=_call, daemon=True) for _ in range(3)]
     for w in waiters:
         w.start()
-    time.sleep(0.05)
+    assert all_waiters_blocked.wait(timeout=5.0)
     release_first.set()
     leader.join(timeout=5.0)
     for w in waiters:
@@ -989,9 +1003,18 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
                 errors.append(exc)
 
     t1.start()
-    assert first_started.wait(timeout=3.0)
+    assert first_started.wait(timeout=5.0)
+    err_inflight_ev = entry._grid_inflight[err_key]
+    second_waiting = threading.Event()
+    orig_err_wait = err_inflight_ev.wait
+
+    def _tracked_err_wait(*args, **kwargs):
+        second_waiting.set()
+        return orig_err_wait(*args, **kwargs)
+
+    err_inflight_ev.wait = _tracked_err_wait  # type: ignore[method-assign]
     t2.start()
-    time.sleep(0.05)
+    assert second_waiting.wait(timeout=5.0)
     release_first.set()
     t1.join(timeout=5.0)
     t2.join(timeout=5.0)
@@ -1022,6 +1045,7 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
 
     # Verify genuine mutual exclusion across threads calling get_key_lock("cache-key-1").
     entered_first = threading.Event()
+    second_attempting = threading.Event()
     release_first = threading.Event()
     active = 0
     max_active = 0
@@ -1029,24 +1053,24 @@ def test_bridge_server_get_key_lock_weakref_lifetime_and_mutual_exclusion():
 
     def _worker(is_first: bool) -> None:
         nonlocal active, max_active
+        if not is_first:
+            second_attempting.set()
         with srv.get_key_lock("cache-key-1"):
             with state_lock:
                 active += 1
                 max_active = max(max_active, active)
             if is_first:
                 entered_first.set()
-                release_first.wait(timeout=5.0)
-            else:
-                time.sleep(0.02)
+                assert release_first.wait(timeout=5.0)
             with state_lock:
                 active -= 1
 
     t1 = threading.Thread(target=_worker, args=(True,), daemon=True)
     t2 = threading.Thread(target=_worker, args=(False,), daemon=True)
     t1.start()
-    assert entered_first.wait(timeout=3.0)
+    assert entered_first.wait(timeout=5.0)
     t2.start()
-    time.sleep(0.05)
+    assert second_attempting.wait(timeout=5.0)
     assert max_active == 1
     release_first.set()
     t1.join(timeout=5.0)

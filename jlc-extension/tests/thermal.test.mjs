@@ -17,22 +17,22 @@ const edit = async (key, value) => {
   }
 };
 
-test('thermal study separates device loads, verifies limits and shares verdicts with the canvas', async () => {
+async function setupThermalHarness(boardToken) {
   document.body.innerHTML = panel + '<div id="edsApp"></div><input id="railSelect" value="VCC">' +
     '<input id="inputCurrent" value="5"><input id="inputVoltage" value="5">' +
     '<button id="btnVoltageDrop"></button><button id="btnThermal"></button><button id="btnIntentToggle"></button>';
-  Object.assign(state, { boardToken: 'test', boardDirty: false, devicePowers: [{refdes:'U4',dissipation_w:'0.1'}] });
+  Object.assign(state, { boardToken, boardDirty: false, devicePowers: [{refdes:'U4',dissipation_w:'0.1'}] });
   vi.stubGlobal('Bus', {on: vi.fn()});
+  vi.stubGlobal('Router', { current: () => 'physics' });
   vi.stubGlobal('boardSceneKey', v => v);
   const component = {ref:'U4', value:'LDO', role:'ldo', vin_v:5, vout_v:3.3, iq_a:0.001, family:'SOT23'};
   vi.stubGlobal('ensureBoardScene', async () => ({components:[component], layers:[{name:'Top'}], pads:[]}));
-  let hooks, request, device;
-  const calls = [];
+  const ctx = { hooks: null, request: null, device: null, calls: [] };
   vi.stubGlobal('createThermalCanvas', (_, cb) => {
-    hooks = cb;
+    ctx.hooks = cb;
     return {fit:vi.fn(),update:vi.fn()};
   });
-  const base = {ok:true,board_token:'test'};
+  const base = {ok:true,board_token:boardToken};
   const response = {boundary_converged:true,feedback_converged:true,mesh_delta_c:0.2,heat_balance_error_w:0,
     mesh_converged:true,mesh_tolerance_c:0.5,dx_mm:0.5,mesh_reference_mm:0.125,
     mesh_history:[{dx_mm:0.5,peak_temp_c:31,max_junction_temp_c:55,step_delta_c:null},
@@ -43,21 +43,26 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
     pd_max_w:0.6,iout_max_a:0.5,tj_max_c:125};
   vi.stubGlobal('bridgeRequest', async (_, method, data) => {
     if (data.catalog) return {...base, components:[component], packages:[]};
-    request = data;
-    calls.push(data);
-    device = {...limits,...fullResistance,refdes:'U4',junction_temp_c:55,margin_c:70,power_w:data.devices[0].dissipation_w,
+    ctx.request = data;
+    ctx.calls.push(data);
+    ctx.device = {...limits,...fullResistance,refdes:'U4',junction_temp_c:55,margin_c:70,power_w:data.devices[0].dissipation_w,
       thermal_model_source:data.devices[0].thermal_model_source};
-    if (data.devices[0].pad_heat_only) Object.assign(device, {pad_heat_only:true, thermal_source:'pad_flux',
+    if (data.devices[0].pad_heat_only) Object.assign(ctx.device, {pad_heat_only:true, thermal_source:'pad_flux',
       board_temp_c:33, mesh_reference_temp_c:34, junction_temp_c:null, margin_c:null, tj_max_c:null, model_kind:'surface'});
     const mesh = data.mesh_check ? {} : {mesh_converged:null,mesh_reference_mm:null,mesh_delta_c:null,
       mesh_history:response.mesh_history.slice(0,1)};
-    if (!data.mesh_check) delete device.mesh_reference_temp_c;
-    return {...base,...response,...mesh,total_thermal_power_w:device.power_w,devices:[device],fields:[{}]};
+    if (!data.mesh_check) delete ctx.device.mesh_reference_temp_c;
+    return {...base,...response,...mesh,total_thermal_power_w:ctx.device.power_w,devices:[ctx.device],fields:[{}]};
   });
   ThermalStudy.init();
   find('#btnThermal').click();
-  await vi.waitFor(() => expect(calls).toHaveLength(1));
-  expect(request).toMatchObject({mesh_check:false,edge_cooling:true,connector_cooling:false,joule:false,
+  await vi.waitFor(() => expect(ctx.calls).toHaveLength(1));
+  return { ctx, response, limits };
+}
+
+test('thermal study initial load and ambient temperature debounce', async () => {
+  const { ctx } = await setupThermalHarness('test-debounce');
+  expect(ctx.request).toMatchObject({mesh_check:false,edge_cooling:true,connector_cooling:false,joule:false,
     radiation:true,copper:true,vias:true,dx_mm:0.5});
   expect(find('#thMeshReport summary').textContent).toContain('网格未复核');
   expect(find('#thTable .th-good')).toBeNull();
@@ -68,23 +73,27 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
       find('#thAmbient').dispatchEvent(new Event('change', { bubbles: true }));
       await vi.advanceTimersByTimeAsync(80);
     }
-    expect(calls).toHaveLength(1);
+    expect(ctx.calls).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(400);
-    expect(calls).toHaveLength(2);
-    expect(request.ambient_temp_c).toBe(25);
+    expect(ctx.calls).toHaveLength(2);
+    expect(ctx.request.ambient_temp_c).toBe(25);
   } finally {
     vi.useRealTimers();
   }
-  calls.length = 0;
+});
+
+test('thermal study mesh check, rating limits, and review reasons share verdicts with canvas', async () => {
+  const { ctx, response, limits } = await setupThermalHarness('test-limits');
+  ctx.calls.length = 0;
   find('#thMeshCheck').click();
   expect(find('#thAutoSolve').checked).toBe(false);
-  expect(calls).toHaveLength(0);
+  expect(ctx.calls).toHaveLength(0);
   find('#thSolve').click();
   await vi.waitFor(() => expect(find('#thTable .th-good')).toBeTruthy());
-  expect(calls).toHaveLength(1);
+  expect(ctx.calls).toHaveLength(1);
   find('#thAutoSolve').click();
-  expect(request).toMatchObject({mesh_check:true,edge_cooling:true,connector_cooling:false,joule:false});
-  expect(request.devices[0]).not.toHaveProperty('output_current_a');
+  expect(ctx.request).toMatchObject({mesh_check:true,edge_cooling:true,connector_cooling:false,joule:false});
+  expect(ctx.request.devices[0]).not.toHaveProperty('output_current_a');
   expect(find('#thDevice img')).toBeNull();
   expect(find('#thBalance').textContent).toContain('热平衡误差');
   expect(find('#thMeshReport tbody').rows.length).toBe(3);
@@ -102,24 +111,24 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
   expect(find('#thermalStudy .th-good')).toBeNull();
   response.mesh_converged = true;
   await edit('output_current_a', '0.5');
-  expect(request.devices[0]).toMatchObject({output_current_a:0.5,dissipation_w:0.855});
+  expect(ctx.request.devices[0]).toMatchObject({output_current_a:0.5,dissipation_w:0.855});
   expect(find('#thStatus').textContent).toContain('耗散功率超限');
-  expect(hooks.severity(device)).toBe('fail');
+  expect(ctx.hooks.severity(ctx.device)).toBe('fail');
   await edit('dissipation_w', '0.1');
-  expect(request.devices[0]).not.toHaveProperty('output_current_a');
-  expect(hooks.severity(device)).toBe('ok');
-  expect(request.devices[0]).not.toHaveProperty('use_package_model');
+  expect(ctx.request.devices[0]).not.toHaveProperty('output_current_a');
+  expect(ctx.hooks.severity(ctx.device)).toBe('ok');
+  expect(ctx.request.devices[0]).not.toHaveProperty('use_package_model');
   find('[data-spec="use_package_model"]').click();
-  await vi.waitFor(() => expect(request.devices[0].use_package_model).toBe(true));
+  await vi.waitFor(() => expect(ctx.request.devices[0].use_package_model).toBe(true));
   limits.rating_violations = ['超过额定输出电流'];
   await edit('theta_jb_c_per_w', '15');
-  expect(request.devices[0].theta_jb_c_per_w).toBe(15);
+  expect(ctx.request.devices[0].theta_jb_c_per_w).toBe(15);
   expect(find('#thTable .th-error')).toBeTruthy();
   limits.rating_violations = [];
   response.boundary_converged = false;
   await edit('theta_jc_c_per_w', '30');
   expect(find('#thermalStudy .th-good')).toBeNull();
-  expect(hooks.severity(device)).toBe('warn');
+  expect(ctx.hooks.severity(ctx.device)).toBe('warn');
   response.boundary_converged = true;
   limits.thermal_source = 'user';
   const ratingSource = limits.rating_source;
@@ -132,13 +141,30 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
   limits.review_reasons = [];
   expect(find('#thermalStudy .th-good')).toBeNull();
   await edit('thermal_model_source',' Lab 14 ');
-  expect(request.devices[0].thermal_model_source).toBe('Lab 14');
+  expect(ctx.request.devices[0].thermal_model_source).toBe('Lab 14');
   expect(find('#thTable .th-good')).toBeTruthy();
+});
+
+test('thermal study toggles pad-heat-only mode and restores heatsink and model source', async () => {
+  const { ctx, limits } = await setupThermalHarness('test-pad-only');
+  find('#thMeshCheck').click();
+  find('#thSolve').click();
+  await vi.waitFor(() => expect(find('#thTable .th-good')).toBeTruthy());
+  find('#thAutoSolve').click();
+  limits.thermal_source = 'user';
+  find('[data-spec="use_package_model"]').click();
+  await vi.waitFor(() => expect(ctx.request.devices[0].use_package_model).toBe(true));
+  await edit('theta_jb_c_per_w', '15');
+  await edit('theta_jc_c_per_w', '30');
+  await edit('dissipation_w', '0.16');
+  await edit('thermal_model_source', ' Lab 14 ');
   expect(find('[data-spec="pad_heat_only"]').checked).toBe(false);
-  await edit('heatsink_rth_c_per_w','12');
+  await edit('heatsink_rth_c_per_w', '12');
+  const callsBeforeOn = ctx.calls.length;
   find('[data-spec="pad_heat_only"]').click();
+  await vi.waitFor(() => expect(ctx.calls.length).toBeGreaterThan(callsBeforeOn));
   await vi.waitFor(() => expect(find('#thSolve').disabled).toBe(false));
-  expect(request.devices[0]).toEqual({refdes:'U4',dissipation_w:0.16,pad_heat_only:true,
+  expect(ctx.request.devices[0]).toEqual({refdes:'U4',dissipation_w:0.16,pad_heat_only:true,
     power_source:'user_manual',power_basis:'用户填写器件耗散功率'});
   for (const key of ['tj_max_c','theta_jb_c_per_w','theta_jc_c_per_w','thermal_model_source','heatsink_rth_c_per_w']) {
     expect(find('[data-spec="'+key+'"]').disabled).toBe(true);
@@ -149,16 +175,26 @@ test('thermal study separates device loads, verifies limits and shares verdicts 
   expect(find('#thTable').textContent).toContain('34.0 °C');
   expect(find('#thTable').textContent).toContain('仅板温');
   expect(find('#thermalStudy .th-good')).toBeNull();
+  const callsBeforeOff = ctx.calls.length;
   find('[data-spec="pad_heat_only"]').click();
+  await vi.waitFor(() => expect(ctx.calls.length).toBeGreaterThan(callsBeforeOff));
   await vi.waitFor(() => expect(find('#thSolve').disabled).toBe(false));
-  expect(request.devices[0]).toMatchObject({heatsink_rth_c_per_w:12,thermal_model_source:'Lab 14'});
-  expect(request.devices[0]).not.toHaveProperty('pad_heat_only');
-  await edit('theta_jb_c_per_w','16');
-  expect(request.devices[0]).not.toHaveProperty('thermal_model_source');
+  expect(ctx.request.devices[0]).toMatchObject({heatsink_rth_c_per_w:12,thermal_model_source:'Lab 14'});
+  expect(ctx.request.devices[0]).not.toHaveProperty('pad_heat_only');
+  await edit('theta_jb_c_per_w', '16');
+  expect(ctx.request.devices[0]).not.toHaveProperty('thermal_model_source');
+});
+
+test('thermal study surfaces review warnings and outdated engine fallback notice', async () => {
+  const { ctx, limits } = await setupThermalHarness('test-fallback');
+  find('#thMeshCheck').click();
+  find('#thSolve').click();
+  await vi.waitFor(() => expect(find('#thTable .th-good')).toBeTruthy());
+  find('#thAutoSolve').click();
   limits.review_reasons = ['封装待核对'];
   await edit('dissipation_w', '0.15');
   expect(find('#thDevice').textContent).toContain('封装待核对');
-  expect(hooks.severity(device)).toBe('warn');
+  expect(ctx.hooks.severity(ctx.device)).toBe('warn');
   delete limits.review_reasons;
   delete limits.rating_violations;
   await edit('dissipation_w', '0.12');

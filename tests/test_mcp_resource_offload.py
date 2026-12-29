@@ -3,7 +3,6 @@
 import asyncio
 import json
 import threading
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -42,19 +41,27 @@ class _BoardCacheEntry:
 
 
 class _SlowBoardBridge:
-    """Fake bridge whose board cache lookup records thread identity and sleeps."""
+    """Fake bridge whose board cache lookup records thread identity and waits on an event gate."""
 
-    def __init__(self, board_ref: str, board: BoardGeometry, delay_s: float = 0.06) -> None:
+    def __init__(
+        self,
+        board_ref: str,
+        board: BoardGeometry,
+        entered: threading.Event,
+        release: threading.Event,
+    ) -> None:
         self._board_ref = board_ref
         self._board = board
-        self._delay_s = delay_s
+        self._entered = entered
+        self._release = release
         self.worker_threads: list[int] = []
 
     def get_cached_board(self, board_ref: str) -> _BoardCacheEntry | None:
         if board_ref != self._board_ref:
             return None
         self.worker_threads.append(threading.get_ident())
-        time.sleep(self._delay_s)
+        self._entered.set()
+        assert self._release.wait(timeout=5.0), "Timed out waiting for release gate"
         return _BoardCacheEntry(board=self._board)
 
 
@@ -133,7 +140,9 @@ async def test_read_and_list_resources_offload_off_event_loop_with_heartbeat(
     """Resource reads and listings must execute on worker threads without stalling the loop."""
     loop_thread = threading.get_ident()
     board_ref = "tok_uncached_heartbeat"
-    bridge = _SlowBoardBridge(board_ref, _make_small_board(8), delay_s=0.08)
+    read_entered = threading.Event()
+    release_read = threading.Event()
+    bridge = _SlowBoardBridge(board_ref, _make_small_board(8), read_entered, release_read)
     runtime = McpRuntimeContext(bridge_server=bridge)
     server = McpAppBuilder().build(runtime)
     assert server.resource_limiter is not None
@@ -148,29 +157,27 @@ async def test_read_and_list_resources_offload_off_event_loop_with_heartbeat(
 
     monkeypatch.setattr(runtime.artifacts, "list_artifacts", _tracked_list_artifacts)
 
-    stop = asyncio.Event()
-    max_gap_ms = 0.0
-    ticks = 0
-
-    async def _heartbeat() -> None:
-        nonlocal max_gap_ms, ticks
-        last = time.perf_counter()
-        while not stop.is_set():
-            await asyncio.sleep(0.005)
-            now = time.perf_counter()
-            max_gap_ms = max(max_gap_ms, (now - last) * 1000.0)
-            ticks += 1
-            last = now
+    ticks_while_blocked = 0
 
     async with _open_session(server) as session:
-        hb_task = asyncio.create_task(_heartbeat())
+        read_task = asyncio.create_task(
+            session.read_resource(f"eprjphys://boards/{board_ref}/summary")
+        )
         try:
-            await asyncio.sleep(0.015)
-            read_result = await session.read_resource(f"eprjphys://boards/{board_ref}/summary")
-            list_result = await session.list_resources()
+            # Wait for the worker thread to enter the blocking bridge call.
+            entered = await anyio.to_thread.run_sync(lambda: read_entered.wait(timeout=5.0))
+            assert entered, "Resource read never entered bridge.get_cached_board"
+            assert not read_task.done()
+
+            # While the worker thread is blocked, the event loop must continue scheduling ticks.
+            for _ in range(8):
+                await asyncio.sleep(0)
+                ticks_while_blocked += 1
         finally:
-            stop.set()
-            await hb_task
+            release_read.set()
+
+        read_result = await asyncio.wait_for(read_task, timeout=5.0)
+        list_result = await asyncio.wait_for(session.list_resources(), timeout=5.0)
 
     assert bridge.worker_threads, "Expected uncached board read to hit bridge cache"
     assert all(tid != loop_thread for tid in bridge.worker_threads), (
@@ -180,10 +187,7 @@ async def test_read_and_list_resources_offload_off_event_loop_with_heartbeat(
     assert all(tid != loop_thread for tid in list_threads), (
         "_on_list_resources ran synchronously on the event loop thread"
     )
-
-    # An 80ms sleep inside the resource read must not block the 5ms heartbeat timer.
-    assert ticks >= 8, f"Heartbeat stalled during resource read (only {ticks} ticks)"
-    assert max_gap_ms < 45.0, f"Event loop stalled for {max_gap_ms:.1f}ms during 80ms read"
+    assert ticks_while_blocked == 8
 
     assert len(read_result.contents) == 1
     assert read_result.contents[0].mime_type == "application/json"
@@ -311,25 +315,22 @@ async def test_resource_limiter_saturation_does_not_starve_tool_calls(
         ]
         try:
             # Wait until both resource limiter slots are occupied by blocked worker threads.
-            deadline = time.perf_counter() + 5.0
-            while not two_active.is_set() and time.perf_counter() < deadline:
-                await asyncio.sleep(0.005)
-            assert two_active.is_set(), "Resource reads did not occupy both limiter slots"
-            await asyncio.sleep(0.02)
+            occupied = await anyio.to_thread.run_sync(lambda: two_active.wait(timeout=5.0))
+            assert occupied, "Resource reads did not occupy both limiter slots"
+            # Let the 3rd task attempt to acquire the saturated limiter.
+            await asyncio.sleep(0)
             # The 3rd read must still be queued behind the capacity-2 limiter.
             assert entered_count == 2
             assert limiter.borrowed_tokens == 2
 
-            # tools/call must execute immediately on the default AnyIO thread pool.
-            t0 = time.perf_counter()
+            # tools/call must complete on the default AnyIO thread pool while resource reads block.
             tool_result = await asyncio.wait_for(
                 session.call_tool("eprjphys_board_echo", {"label": "unblocked"}),
-                timeout=2.0,
+                timeout=5.0,
             )
-            tool_elapsed_s = time.perf_counter() - t0
             assert not tool_result.is_error
             assert tool_result.structured_content == {"ok": True, "label": "unblocked"}
-            assert tool_elapsed_s < 1.0
+            assert all(not t.done() for t in read_tasks)
             assert tool_threads and tool_threads[0] != loop_thread
         finally:
             release_reads.set()
@@ -349,12 +350,17 @@ async def test_resource_read_and_list_timeout_maps_to_structured_mcp_error(
     art = runtime.artifacts.put({"value": "stuck"}, artifact_id="a_stuck")
     release_stuck = threading.Event()
 
+    read_finished = threading.Event()
+    list_finished = threading.Event()
+
     def _stuck_get_payload(_artifact_id: str) -> Any:
         release_stuck.wait(timeout=5.0)
+        read_finished.set()
         return {"value": "late"}
 
     def _stuck_list_artifacts() -> list[Any]:
         release_stuck.wait(timeout=5.0)
+        list_finished.set()
         return []
 
     monkeypatch.setattr(runtime.artifacts, "get_payload", _stuck_get_payload)
@@ -367,12 +373,12 @@ async def test_resource_read_and_list_timeout_maps_to_structured_mcp_error(
 
     try:
         async with _open_session(server) as session:
-            t0 = time.perf_counter()
             with pytest.raises(MCPError) as read_exc:
-                await session.read_resource(art.resource_uri)
-            read_elapsed = time.perf_counter() - t0
+                await asyncio.wait_for(session.read_resource(art.resource_uri), timeout=5.0)
 
-            assert read_elapsed < 1.0, "abandon_on_cancel did not return promptly on timeout"
+            assert not read_finished.is_set(), (
+                "abandon_on_cancel must return on timeout while worker is still blocked"
+            )
             assert read_exc.value.code == types.REQUEST_TIMEOUT
             assert read_exc.value.data == {
                 "uri": art.resource_uri,
@@ -380,12 +386,12 @@ async def test_resource_read_and_list_timeout_maps_to_structured_mcp_error(
                 "timeout_s": 0.05,
             }
 
-            t1 = time.perf_counter()
             with pytest.raises(MCPError) as list_exc:
-                await session.list_resources()
-            list_elapsed = time.perf_counter() - t1
+                await asyncio.wait_for(session.list_resources(), timeout=5.0)
 
-            assert list_elapsed < 1.0
+            assert not list_finished.is_set(), (
+                "abandon_on_cancel must return on timeout while list worker is still blocked"
+            )
             assert list_exc.value.code == types.REQUEST_TIMEOUT
             assert list_exc.value.data == {
                 "error_code": "RESOURCE_LIST_TIMEOUT",
