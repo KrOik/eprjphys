@@ -984,7 +984,15 @@
       ];
       const filterBar =
         '<div class="ws-rev-filter-row">' +
-          '<input type="search" id="wsRevEcnSearch" class="ws-rev-search" placeholder="筛选编号、位号、网络、描述…" value="' + escapeHtml(revUi.ecnQuery) + '">' +
+          EDS.FormField({
+            id: 'wsRevEcnSearch',
+            type: 'search',
+            className: 'ws-rev-search',
+            label: '筛选 ECN 变更',
+            srOnly: true,
+            placeholder: '筛选编号、位号、网络、描述…',
+            value: revUi.ecnQuery,
+          }) +
           '<div class="ws-rev-chip-row">' +
             sevs.map((s) =>
               '<button type="button" class="ws-rev-chip' + (sevFilter === s.k ? ' active' : '') + '" data-ecn-sev="' + s.k + '">' + s.l + '</button>'
@@ -1349,7 +1357,16 @@
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
-                '<input type="range" id="wsRevBlinkHz" min="0.5" max="4" step="0.5" value="' + escapeHtml(String(state.vcs.blinkHz || 1.5)) + '">' +
+                EDS.FormField({
+                  id: 'wsRevBlinkHz',
+                  type: 'range',
+                  label: '闪烁频率',
+                  srOnly: true,
+                  min: '0.5',
+                  max: '4',
+                  step: '0.5',
+                  value: String(state.vcs.blinkHz || 1.5),
+                }) +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
             '</div>' +

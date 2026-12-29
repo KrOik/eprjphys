@@ -1,9 +1,9 @@
 <div class="ws-phy-root">
   <!-- Compact 1-Row Solver Parameter Bar (keeps canonical IDs for handlers & tests) -->
   <div class="ws-phy-params">
-    <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" />
+    <input id="fileInput" class="hidden-file" type="file" accept=".epro2,.epcb2,.epru,.eprj3" aria-label="选择 PCB 工程文件" />
     <span class="field-group">
-      <span class="field-label">网络</span>
+      <label class="field-label" for="railSelect">网络</label>
       <select id="railSelect" class="rail-select" disabled>
         <option value="">请先同步 PCB</option>
       </select>
@@ -14,7 +14,7 @@
       <span class="unit-label">V</span>
     </span>
     <span class="field-group">
-      <span class="field-label" title="铜路试算值独立于器件实际工作电流">铜路</span>
+      <label class="field-label" for="inputCurrent" title="铜路试算值独立于器件实际工作电流">铜路</label>
       <input id="inputCurrent" class="num-input num-input-current" type="number" step="any" min="0.000001" value="" placeholder="自动反推" title="铜路试算电流 (A)，留空时估算各支路铜路阈值。器件耗散功率在热检中独立设置。" aria-label="铜路试算电流" />
       <span class="unit-label">A</span>
     </span>
@@ -90,7 +90,7 @@
       <button id="btnAdvCollapse" class="btn btn-xs phy-drawer-collapse" type="button" data-phy-collapse="advBar" title="收起高级求解选项面板以查看主视图">收起 ▴</button>
     </header>
     <span class="field-group" title="日常排查推荐「标准 (0.5 mm)」">
-      <span class="field-label">检查精度</span>
+      <label class="field-label" for="dxSelect">检查精度</label>
       <select id="dxSelect" class="dx-select">
         <option value="1.0">快速 (1.0 mm)</option>
         <option value="0.5" selected>标准 (0.5 mm 推荐)</option>
@@ -147,7 +147,7 @@
       <span id="intentSourcePill" class="badge info">自动识别</span>
       <span id="intentDirtyTag" class="badge warn" style="display:none">未保存修改</span>
       <span class="field-group">
-        <span class="field-label">意图配置</span>
+        <label class="field-label" for="intentPathInput">意图配置</label>
         <input id="intentPathInput" class="intent-path-input" type="text" placeholder="留空使用默认项目配置" spellcheck="false" />
       </span>
       <button id="btnLoadIntent" class="btn btn-xs" type="button" disabled title="从服务端加载电源意图配置及当前网络自动识别角色">加载电源意图</button>

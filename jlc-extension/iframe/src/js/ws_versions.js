@@ -492,8 +492,29 @@
           '</div>' +
           (v.tagUseWaiver
             ? '<div class="wsv-composer-row">' +
-                '<input type="text" id="wsvTagWaiverBy" style="width:140px;" value="' + escapeHtml(v.tagWaiverBy || '') + '" placeholder="确认人" />' +
-                '<input type="text" id="wsvTagWaiverReason" class="wsv-composer-input" value="' + escapeHtml(v.tagWaiverReason || '') + '" placeholder="跳过检查原因（记入版本记录）" />' +
+                (typeof EDS !== 'undefined' && EDS && typeof EDS.FormField === 'function'
+                  ? EDS.FormField({
+                      id: 'wsvTagWaiverBy',
+                      type: 'text',
+                      label: '豁免确认人',
+                      srOnly: true,
+                      style: 'width:140px;',
+                      value: v.tagWaiverBy || '',
+                      placeholder: '确认人',
+                    }) +
+                    EDS.FormField({
+                      id: 'wsvTagWaiverReason',
+                      type: 'text',
+                      label: '跳过检查原因',
+                      srOnly: true,
+                      className: 'wsv-composer-input',
+                      value: v.tagWaiverReason || '',
+                      placeholder: '跳过检查原因（记入版本记录）',
+                    })
+                  : '<label class="sr-only" for="wsvTagWaiverBy">豁免确认人</label>' +
+                    '<input type="text" id="wsvTagWaiverBy" style="width:140px;" value="' + escapeHtml(v.tagWaiverBy || '') + '" placeholder="确认人" />' +
+                    '<label class="sr-only" for="wsvTagWaiverReason">跳过检查原因</label>' +
+                    '<input type="text" id="wsvTagWaiverReason" class="wsv-composer-input" value="' + escapeHtml(v.tagWaiverReason || '') + '" placeholder="跳过检查原因（记入版本记录）" />') +
               '</div>'
             : '') +
         '</div>';
