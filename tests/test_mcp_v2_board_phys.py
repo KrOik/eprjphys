@@ -961,3 +961,41 @@ async def test_signal_waveform_defaults_no_spectrum_inline_and_preserves_explici
         assert len(art_lane["eye"]["traces_mv"]) == len(baseline_lane["eye"]["traces_mv"])
         assert len(art_lane["tdr"]["time_ps"]) == len(baseline_lane["tdr"]["time_ps"])
 
+
+@pytest.mark.anyio
+async def test_board_summary_preserved_after_hazards_and_signal_coverage() -> None:
+    async with open_client_session(_build_server()) as session:
+        val = await session.call_tool(
+            "eprjphys_board_validate",
+            {"board_path": str(DEMO_BOARD), "include_image": False},
+        )
+        assert not val.is_error
+        board_ref = val.structured_content["board_ref"]
+
+        summary_uri = f"eprjphys://boards/{board_ref}/summary"
+        initial_res = await session.read_resource(summary_uri)
+        initial_summary = json.loads(initial_res.contents[0].text)  # type: ignore[union-attr]
+        for key in (
+            "board_ref",
+            "name",
+            "source_eda",
+            "stackup_preset",
+            "counts",
+            "copper_layers",
+            "net_names_sample",
+        ):
+            assert key in initial_summary
+        assert initial_summary["counts"]["pads"] > 0
+        assert initial_summary["counts"]["nets"] > 0
+
+        hazards = await session.call_tool("eprjphys_board_hazards", {"board_ref": board_ref})
+        assert not hazards.is_error
+        after_hazards_res = await session.read_resource(summary_uri)
+        after_hazards = json.loads(after_hazards_res.contents[0].text)  # type: ignore[union-attr]
+        assert after_hazards == initial_summary
+
+        coverage = await session.call_tool("eprjphys_signal_coverage", {"board_ref": board_ref})
+        assert not coverage.is_error
+        after_coverage_res = await session.read_resource(summary_uri)
+        after_coverage = json.loads(after_coverage_res.contents[0].text)  # type: ignore[union-attr]
+        assert after_coverage == initial_summary

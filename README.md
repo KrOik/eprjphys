@@ -12,7 +12,7 @@
 在投板前检查供电热点、地回流与地弹噪声、高速信号完整性，直观对比每一次改版差异；<br>
 提供专业服务器部署、企业私有化部署与个人本地部署全套方案。
 
-**[立即下载](https://github.com/KrOik/eprjphys/releases)** | **[使用教程](https://eprjphys.netlify.app/guide/)** | **[求解器对标](https://eprjphys.netlify.app/getting-started/accuracy-and-ansys-benchmark.html)** | **[我们的碎碎念](https://eprjphys.netlify.app/guide/#三十五、我们的碎碎念)**
+**[立即下载](https://github.com/KrOik/eprjphys/releases)** | **[使用教程](https://eprjphys.netlify.app/guide/)** | **[精度验证](https://eprjphys.netlify.app/getting-started/accuracy-and-benchmarks.html)** | **[我们的碎碎念](https://eprjphys.netlify.app/guide/#三十五、我们的碎碎念)**
 
 </div>
 
@@ -148,3 +148,7 @@
 常规发行版默认启用工程遥测（`telemetry`），不采集个人身份信息。设置环境变量 `DO_NOT_TRACK=1` 或 `EPRJPHYS_TELEMETRY=0` 即可关闭，也可以按照[隐私设置指南](docs/guide/rules/telemetry-settings.md)使用命令行关闭。
 
 扩展设置中的隐式水印（`watermark`）默认关闭。按需开启后，`EPWM v1` 水印可用于产物溯源，不包含个人身份信息。
+
+## 商标与非关联声明
+
+本项目为独立开源项目，与 **嘉立创 EDA（JLCEDA）**、**EasyEDA** 或其所属公司不存在官方隶属、背书或授权代理关系。文中及文档提及的 **嘉立创 EDA**、**立创 EDA**、**JLCEDA**、**EasyEDA**、**立创·DAPLINK** 以及验证章节引用的开源工具名称（**scikit-fem**、**Elmer FEM**、**OpenEMS**、**Ngspice**）均归各自权利人或开源社区所有，仅用于说明适配环境、示例板卡与公开验证方法；完整许可与归属说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [网站与教程授权说明](docs/guide/disclaimer.md)。

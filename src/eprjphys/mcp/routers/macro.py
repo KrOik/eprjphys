@@ -20,7 +20,6 @@ router = DomainRouter(domain="plan", default_toolset="plan")
     title="Launch Declarative DAG Design Plan",
     request_model=MacroLaunchRequest,
     response_model=MacroRunResponse,
-    lane="write",
     timeout_s=600.0,
     read_only=False,
     destructive=True,
@@ -34,6 +33,7 @@ def handle_macro_launch(
         req.model_dump(mode="json", exclude_none=True, exclude_unset=True)["plan"],
         log_path=req.log_path,
         run_id=req.run_id,
+        target_client_id=req.target_client_id,
         target_document_uuid=req.target_document_uuid,
         runtime=runtime,
         call_ctx=call_ctx,
@@ -46,7 +46,6 @@ def handle_macro_launch(
     title="Recover & Resume DAG Design Plan",
     request_model=MacroRecoverRequest,
     response_model=MacroRunResponse,
-    lane="write",
     timeout_s=600.0,
     read_only=False,
     destructive=True,
@@ -58,6 +57,7 @@ def handle_macro_recover(
 ) -> dict[str, Any]:
     return run_macro_recover(
         req.log_path,
+        target_client_id=req.target_client_id,
         target_document_uuid=req.target_document_uuid,
         runtime=runtime,
         call_ctx=call_ctx,
