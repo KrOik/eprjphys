@@ -1695,51 +1695,39 @@
 
     function toggle(openFlag) {
       fState.opened = Boolean(openFlag);
-      const body = document.querySelector('.eds-body');
-      if (body) body.classList.toggle('flt-standalone-active', fState.opened);
-      const btn = $('btnRailFilter');
-      if (btn) {
-        btn.classList.toggle('active', fState.opened);
-        btn.setAttribute('aria-pressed', String(fState.opened));
-      }
+    }
+
+    function deactivate() {
+      if (!fState.opened) return;
+      toggle(false);
+    }
+
+    function activate() {
+      if (fState.opened) return;
+      toggle(true);
+      refreshDetectedPorts();
+      if (fState.mode === 'filter') renderFilterView();
+      else renderEsdView();
     }
 
     function close() {
       if (!fState.opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
-      toggle(false);
+      if (typeof Router !== 'undefined' && Router && Router.current() === 'filter') {
+        Router.navigate(Router.lastWorkspace(), { trigger: 'close' });
+        return;
+      }
+      deactivate();
     }
 
-    function open(trigger = 'rail') {
-      if (fState.opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
-      const prev = (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen())
-        ? 'gnd_return'
-        : ((typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
-            ? 'topology'
-            : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
-                ? 'silkscreen'
-                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
-                    ? 'about'
-                    : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics'))));
-      if (typeof GndWorkbench !== 'undefined' && GndWorkbench) GndWorkbench.close();
-      if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench) TopologyWorkbench.close();
-      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
-      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
-      toggle(true);
-      const rail = $('edsRail');
-      if (rail) {
-        rail.querySelectorAll('[data-ws]').forEach((b) => {
-          b.classList.remove('active');
-          b.removeAttribute('aria-current');
-        });
+    function open(trigger = 'tools') {
+      const opts = typeof trigger === 'object' && trigger !== null
+        ? trigger
+        : { trigger: typeof trigger === 'string' && trigger ? trigger : 'tools' };
+      if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+        Router.navigate('filter', opts);
+        return;
       }
-      refreshDetectedPorts();
-      if (fState.mode === 'filter') renderFilterView();
-      else renderEsdView();
-      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
-        EpTelemetry.trackWorkspaceSwitch(prev, 'filter', trigger);
-      }
+      activate();
     }
 
     function redraw() {
@@ -1841,8 +1829,14 @@
       syncLeftCollapsed();
       syncDetectedPortsBarCollapsed();
 
-      if ($('btnRailFilter')) {
-        $('btnRailFilter').addEventListener('click', () => open('rail'));
+      if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
+        Router.registerFullWidth('filter', {
+          title: '滤波与端口防护',
+          bodyClass: 'flt-standalone-active',
+          activate,
+          deactivate,
+          isOpen: () => fState.opened,
+        });
       }
 
       if ($('fltModes')) {
@@ -2084,7 +2078,6 @@
       }
 
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-        Bus.on('navigate', close);
         Bus.on('context', refreshDetectedPorts);
         Bus.on('pcb-scene-ready', () => {
           if (fState.opened && fState.mode === 'esd') refreshDetectedPorts();

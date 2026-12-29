@@ -199,8 +199,8 @@
   if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && typeof FilterWorkbench.bind === 'function') {
     FilterWorkbench.bind();
   }
-  if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && typeof AboutWorkbench.bind === 'function') {
-    AboutWorkbench.bind();
+  if (typeof MechanicalExportWorkbench !== 'undefined' && MechanicalExportWorkbench && typeof MechanicalExportWorkbench.bind === 'function') {
+    MechanicalExportWorkbench.bind();
   }
   if ($('chkHidePassed')) {
     $('chkHidePassed').checked = Boolean(state.hidePassed);
@@ -554,7 +554,8 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
-    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
+    mechanicalExportWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
+    aboutWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
     normalizeError,
     truncateErrorText,
     setTheme: (t) => applyTheme(t, false),
@@ -564,7 +565,8 @@
     gndWorkbench: typeof GndWorkbench !== 'undefined' ? GndWorkbench : null,
     silkscreenWorkbench: typeof SilkscreenWorkbench !== 'undefined' ? SilkscreenWorkbench : null,
     filterWorkbench: typeof FilterWorkbench !== 'undefined' ? FilterWorkbench : null,
-    aboutWorkbench: typeof AboutWorkbench !== 'undefined' ? AboutWorkbench : null,
+    mechanicalExportWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
+    aboutWorkbench: typeof MechanicalExportWorkbench !== 'undefined' ? MechanicalExportWorkbench : null,
   });
 
   // Global uncaught error guard: translate unexpected JS/host class errors into readable guidance

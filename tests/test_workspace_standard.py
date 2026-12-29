@@ -41,6 +41,8 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       });
       window.clearBoard=()=>{state.boardToken=null;state.autoAnalyzeOnLoad=false;};
       window.restoreBoard=()=>{state.boardToken='demo';};
+      window.openIntentLoads=()=>openIntentDrawer({fullSheet:true,subTab:'loads'});
+      window.closeIntentLoads=()=>closeIntentDrawer();
       window.singleRevision=()=>{state.vcs.ledger=ledger.slice(-1);Router.refreshActive();};
       window.refreshPanel=()=>Router.refreshActive();
       window.runComparison=()=>vcsRunDiff({baseRef:commits.at(-2).commit_id,headRef:commits.at(-1).commit_id});
@@ -81,13 +83,18 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
       want,
       s,
     );
-    const railIcons = () => page.locator('.eds-rail-icon svg').evaluateAll(
+    const openTool = async view => {
+      await click('btnRailTools');
+      await page.click('#edsToolsPopover [data-tool-view='+view+']');
+    };
+    const railIcons = () => page.locator('.eds-rail-icon svg, .eds-tools-item-icon svg').evaluateAll(
       icons => Object.fromEntries(icons.map(icon => [icon.dataset.icon, icon.outerHTML]))
     );
     const initialIcons = await railIcons();
-    assert.equal(Object.keys(initialIcons).length, 11);
+    assert.equal(Object.keys(initialIcons).length, 12);
+    assert.ok(initialIcons.tools);
     assert.ok(initialIcons.return);
-    assert.ok(initialIcons.about);
+    assert.ok(initialIcons.export);
     const edition = async mode=>{
       await click('btnOpenSettings');
       await page.selectOption('#cfgPhysicsPanel',mode);
@@ -106,7 +113,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#mfTgtImp',true);
     await page.click('[data-mf-tgt="tapeout-signoff"]');
     assert.ok(await page.isChecked('#mfTgtCoupled'));
-    for (const tab of ['power','signal','via','signoff','intent']) {
+    for (const tab of ['power','signal','via','signoff']) {
       await page.click('[data-ruletab="'+tab+'"]');
       const nodes = await page.locator('[data-rule-node]').evaluateAll(
         els => els.map(e => e.dataset.ruleNode),
@@ -116,12 +123,12 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
         assert.ok(await page.locator('#rulesEditorPane').innerText(),id);
       }
     }
-    await page.click('[data-rule-node="pi_loads"]');
+    await click('btnRulesCloseX');
+    await page.evaluate(()=>openIntentLoads());
     await click('btnPiAddLoad');
     assert.equal(await page.locator('#mfRefs option').first().getAttribute('value'),'U1');
     assert.equal(await page.locator('#mfNets option').first().getAttribute('value'),'VDD');
-    await click('btnRulesCloseX');
-    await click('btnConfirmOk');
+    await page.evaluate(()=>closeIntentLoads());
     assert.deepEqual(errors,[]);
     assert.equal((await page.evaluate(()=>runComparison())).summary.total_changes,1);
     await workspace('review');
@@ -206,14 +213,14 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('#inputCurrent');
     await fits('#inputCurrent');
     await page.evaluate(()=>clearBoard());
-    await click('btnRailTopology');
+    await openTool('topology');
     await page.click('#topoModes [data-mode=query]');
     await fits('#topoSearchInput,#topoHops');
     await visible('#topoInspector',false);
     await click('wbTopoList');
     await visible('#topoInspector');
     await page.evaluate(()=>restoreBoard());
-    await click('btnRailGndReturn');
+    await openTool('gnd_return');
     await visible('#gndDxSelect',false);
     await click('wbGndOptions');
     await visible('#gndDxSelect');
@@ -233,7 +240,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('.gnd-plot-scale');
     await click('btnGndExpand');
     await visible('#gndMapLayerSelect');
-    await click('btnRailSilkscreen');
+    await openTool('silkscreen');
     await visible('#silkVecDetails',false);
     assert.equal(await page.locator('#silkCatTabs [data-cat=custom]').count(),0);
     const imageCard = page.locator('#silkMarkGrid .silk-mark-card[data-custom-image]:last-child');
@@ -264,7 +271,7 @@ const html = require('node:fs').readFileSync('jlc-extension/iframe/index.html','
     await visible('[data-rkey="impedanceTolPct"]');
     await click('btnRulesCloseX');
 
-    await click('btnRailFilter');
+    await openTool('filter');
     await page.selectOption('#fltQuickPreset','notch_60hz');
     const target = async()=>Number(await page.inputValue('#fltTargetFreqVal')) *
       Number(await page.inputValue('#fltTargetFreqUnit'));

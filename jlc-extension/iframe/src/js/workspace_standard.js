@@ -155,9 +155,11 @@
       actions.className = 'wb-only wb-checks';
       const check = button('3D 实体干涉核验','wbCollision');
       check.onclick = ()=>$('btnSoCollision3d')?.click();
+      const mechExport = button('机械导出','wbMechanicalExport');
+      mechExport.onclick = ()=>Router.navigate('mechanical_export', { trigger: 'signoff_link' });
       const margins = button(budget.textContent,'wbMargins');
       margins.onclick = ()=>budget.click();
-      actions.append(margins,check);
+      actions.append(margins,check,mechExport);
       if (gates) gates.querySelector('.so-gate-actions').append(actions);
       else budget.after(actions);
       const collision = root.querySelector('#soCollision3dSection');

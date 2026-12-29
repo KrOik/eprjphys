@@ -1154,10 +1154,10 @@
     const HOLD_MS = 250;
     const MOVE_CANCEL_PX = 6;
 
-    const itemKey = (el) => (el && (el.getAttribute('data-ws') || el.id)) || '';
-    const getItems = () => Array.from(railNav.querySelectorAll(':scope > .eds-rail-item'));
+    const itemKey = (el) => (el && el.getAttribute('data-ws')) || '';
+    const getItems = () => Array.from(railNav.querySelectorAll(':scope > .eds-rail-item[data-ws]'));
 
-    // Restore saved order from localStorage, appending any newly added items at the end.
+    // Restore saved order from localStorage, ignoring stale non-workspace keys and appending any missing core tabs.
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
@@ -1177,18 +1177,8 @@
             const k = itemKey(el);
             if (!seen.has(k)) ordered.push(el);
           }
-          const divider = railNav.querySelector(':scope > .eds-rail-divider');
           for (const el of ordered) {
             railNav.appendChild(el);
-          }
-          if (divider) {
-            // Keep divider after the 5th item when present for visual grouping
-            const afterIdx = Math.min(5, ordered.length);
-            if (afterIdx < ordered.length) {
-              railNav.insertBefore(divider, ordered[afterIdx]);
-            } else {
-              railNav.appendChild(divider);
-            }
           }
         }
       }
@@ -1271,7 +1261,7 @@
     railNav.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || ev.isPrimary === false || pointerId != null) return;
       suppressNextClick = false;
-      const btn = ev.target && ev.target.closest ? ev.target.closest('.eds-rail-item') : null;
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.eds-rail-item[data-ws]') : null;
       if (!btn || btn.parentNode !== railNav) return;
       clearHoldTimer();
       startX = ev.clientX;
@@ -1311,8 +1301,57 @@
     }
   }
 
+  function setToolsPopoverOpen(open, opts) {
+    const popover = $('edsToolsPopover');
+    const btn = $('btnRailTools');
+    if (!popover || !btn) return false;
+    const next = Boolean(open);
+    const wasOpen = !popover.hidden;
+    if (wasOpen === next) return wasOpen;
+    popover.hidden = !next;
+    btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (!next && opts && opts.restoreFocus && popover.contains(document.activeElement)) {
+      btn.focus({ preventScroll: true });
+    }
+    return next;
+  }
+
+  function isToolsPopoverOpen() {
+    const popover = $('edsToolsPopover');
+    return Boolean(popover && !popover.hidden);
+  }
+
+  function bindToolsLauncher() {
+    const btn = $('btnRailTools');
+    const popover = $('edsToolsPopover');
+    if (!btn || !popover) return;
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      setToolsPopoverOpen(!isToolsPopoverOpen());
+    });
+    popover.addEventListener('click', (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest('[data-tool-view]') : null;
+      if (!target) return;
+      const viewId = target.getAttribute('data-tool-view');
+      setToolsPopoverOpen(false);
+      if (viewId) Router.navigate(viewId, { trigger: 'tools' });
+    });
+    document.addEventListener('pointerdown', (ev) => {
+      if (!isToolsPopoverOpen()) return;
+      const target = ev.target;
+      if (target instanceof Node && (popover.contains(target) || btn.contains(target))) return;
+      setToolsPopoverOpen(false);
+    }, true);
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('navigate', () => {
+        if (isToolsPopoverOpen()) setToolsPopoverOpen(false);
+      });
+    }
+  }
+
   function bindShellChrome() {
     bindReturnToPcb();
+    bindToolsLauncher();
     // Rail workspace navigation
     const rail = $('edsRail');
     if (rail) {
@@ -1321,16 +1360,7 @@
       rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const ws = btn.getAttribute('data-ws');
-          if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
-            GndWorkbench.close();
-          }
-          if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen()) {
-            SilkscreenWorkbench.close();
-          }
-          if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) {
-            FilterWorkbench.close();
-          }
-          if (ws) Router.navigate(ws);
+          if (ws) Router.navigate(ws, { trigger: 'rail' });
         });
       });
     }
@@ -1355,8 +1385,9 @@
       if (panelFoldedState) syncPanelCollapsedFocusState(event);
     }, true);
 
-    // Esc closes the connect drawer even while focus is inside one of its inputs;
-    // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
+    // Esc closes modals / drawers / tools popover cleanly without trapping host canvas focus;
+    // Alt+1..5 switches core workspaces, Alt+6..9 opens full-width utilities via Router.
+    const SHORTCUT_TOOL_VIEWS = ['gnd_return', 'topology', 'silkscreen', 'filter'];
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         if (ev.defaultPrevented) return;
@@ -1376,6 +1407,11 @@
         if (settingsBd && settingsBd.classList.contains('open')) {
           ev.preventDefault();
           closeSettingsDrawer();
+          return;
+        }
+        if (isToolsPopoverOpen()) {
+          ev.preventDefault();
+          setToolsPopoverOpen(false, { restoreFocus: true });
         }
         return;
       }
@@ -1387,28 +1423,13 @@
       const idx = Number(m[1]) - 1;
       if (idx < WS_ORDER.length) {
         ev.preventDefault();
-        if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) {
-          GndWorkbench.close();
+        Router.navigate(WS_ORDER[idx], { trigger: 'shortcut' });
+      } else {
+        const toolView = SHORTCUT_TOOL_VIEWS[idx - WS_ORDER.length];
+        if (toolView && Router.isFullWidth(toolView)) {
+          ev.preventDefault();
+          Router.navigate(toolView, { trigger: 'shortcut' });
         }
-        if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen()) {
-          SilkscreenWorkbench.close();
-        }
-        if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) {
-          FilterWorkbench.close();
-        }
-        Router.navigate(WS_ORDER[idx]);
-      } else if (idx === WS_ORDER.length && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
-        ev.preventDefault();
-        GndWorkbench.open();
-      } else if (idx === WS_ORDER.length + 1) {
-        ev.preventDefault();
-        TopologyWorkbench.open('shortcut');
-      } else if (idx === WS_ORDER.length + 2 && typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) {
-        ev.preventDefault();
-        SilkscreenWorkbench.open('shortcut');
-      } else if (idx === WS_ORDER.length + 3 && typeof FilterWorkbench !== 'undefined' && FilterWorkbench) {
-        ev.preventDefault();
-        FilterWorkbench.open('shortcut');
       }
     });
 

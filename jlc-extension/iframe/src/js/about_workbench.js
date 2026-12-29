@@ -1,5 +1,5 @@
-  // ===== Standalone About & Board Utilities Workbench (方案 C) =====
-  const AboutWorkbench = (() => {
+  // ===== Standalone Mechanical Export Workbench (3D Model / Panel Drawing / 1:1 Scale Preview) =====
+  const MechanicalExportWorkbench = (() => {
     const panel = $('aboutWorkbenchPanel');
     const aState = {
       opened: false,
@@ -434,19 +434,11 @@
 
     function toggle(openFlag) {
       aState.opened = Boolean(openFlag);
-      const body = document.querySelector('.eds-body');
-      if (body) body.classList.toggle('about-standalone-active', aState.opened);
       if (panel) panel.hidden = !aState.opened;
-      const btn = $('btnRailAbout');
-      if (btn) {
-        btn.classList.toggle('active', aState.opened);
-        btn.setAttribute('aria-pressed', String(aState.opened));
-      }
     }
 
-    function close() {
+    function deactivate() {
       if (!aState.opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
       const exp3d = getExport3dController();
       if (exp3d && typeof exp3d.isOpen === 'function' && exp3d.isOpen() && typeof exp3d.close === 'function') {
         try { exp3d.close(); } catch (_e) { /* ignore */ }
@@ -462,38 +454,36 @@
       toggle(false);
     }
 
-    function open(trigger = 'rail') {
-      if (aState.opened) {
+    function activate(opts, meta) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const trigger = typeof o.trigger === 'string' && o.trigger ? o.trigger : 'tools';
+      if (aState.opened || (meta && meta.alreadyOpen)) {
+        toggle(true);
         refresh({ trigger: 'reopen' });
         return;
       }
-      if (typeof hideBanner === 'function') hideBanner();
-      const prev = (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen())
-        ? 'gnd_return'
-        : ((typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen())
-            ? 'topology'
-            : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
-                ? 'silkscreen'
-                : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
-                    ? 'filter'
-                    : (typeof Router !== 'undefined' && Router ? Router.current() : 'physics'))));
-      if (typeof GndWorkbench !== 'undefined' && GndWorkbench && GndWorkbench.isOpen()) GndWorkbench.close();
-      if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && TopologyWorkbench.isOpen()) TopologyWorkbench.close();
-      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen()) SilkscreenWorkbench.close();
-      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
-
       toggle(true);
-      const rail = $('edsRail');
-      if (rail) {
-        rail.querySelectorAll('[data-ws]').forEach((b) => {
-          b.classList.remove('active');
-          b.removeAttribute('aria-current');
-        });
-      }
       refresh({ trigger });
-      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
-        EpTelemetry.trackWorkspaceSwitch(prev, 'about', trigger);
+    }
+
+    function close() {
+      if (!aState.opened) return;
+      if (typeof Router !== 'undefined' && Router && Router.current() === 'mechanical_export') {
+        Router.navigate(Router.lastWorkspace(), { trigger: 'close' });
+        return;
       }
+      deactivate();
+    }
+
+    function open(trigger = 'tools') {
+      const opts = typeof trigger === 'object' && trigger !== null
+        ? trigger
+        : { trigger: typeof trigger === 'string' && trigger ? trigger : 'tools' };
+      if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+        Router.navigate('mechanical_export', opts);
+        return;
+      }
+      activate(opts, { alreadyOpen: aState.opened });
     }
 
     function initSubmodules() {
@@ -527,9 +517,15 @@
       renderStats(computeMergedBoardStats(null));
       syncSubmodules();
 
-      const btnAbout = $('btnRailAbout');
-      if (btnAbout) {
-        btnAbout.addEventListener('click', () => open('rail'));
+      if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
+        Router.registerFullWidth('mechanical_export', {
+          title: '机械导出',
+          bodyClass: 'about-standalone-active',
+          activate,
+          deactivate,
+          refresh: (opts) => refresh(opts || {}),
+          isOpen: () => aState.opened,
+        });
       }
 
       const btnRefresh = $('btnAboutRefresh');
@@ -540,7 +536,6 @@
       }
 
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-        Bus.on('navigate', close);
         Bus.on('context', () => {
           refresh({ trigger: 'context' });
         });
@@ -559,3 +554,4 @@
       getLastStats: () => aState.lastStats,
     };
   })();
+  const AboutWorkbench = MechanicalExportWorkbench;

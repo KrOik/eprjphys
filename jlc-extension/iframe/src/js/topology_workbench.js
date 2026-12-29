@@ -319,9 +319,11 @@
       $('btnTopoDirectory').textContent = directory ? '返回通路' : '器件目录';
       $('btnTopoDirectory').setAttribute('aria-pressed',String(directory));
       updateExport();
-      const badge = $('railBadgeTopology');
-      badge.textContent = data ? String(data.nodes.length) : '';
-      badge.className = 'eds-rail-badge' + (data ? ' show info' : '');
+      const badge = $('toolsBadgeTopology');
+      if (badge) {
+        badge.textContent = data ? String(data.nodes.length) : '';
+        badge.className = 'eds-tools-item-badge' + (data ? ' show info' : '');
+      }
       $('topoTech').textContent = data ? [data.source_kind, ...data.parse_warnings].join(' · ') : '';
       let edges = [], nodes = [];
       rows = [];
@@ -704,48 +706,42 @@
       syncLayout();
     }
     function toggle(value) {
-      opened = value;
-      document.querySelector('.eds-body').classList.toggle('topo-standalone-active',value);
-      $('btnRailTopology').classList.toggle('active',value);
-      $('btnRailTopology').setAttribute('aria-pressed',String(value));
+      opened = Boolean(value);
     }
-    function close() {
+    function deactivate() {
       if (!opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
       closeMenus();
       if (graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       toggle(false);
-      EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
-    function open(trigger = 'rail') {
+    function activate() {
       if (opened) return;
-      if (typeof hideBanner === 'function') hideBanner();
-      const prev = GndWorkbench.isOpen()
-        ? 'gnd_return'
-        : ((typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench && SilkscreenWorkbench.isOpen())
-            ? 'silkscreen'
-            : ((typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen())
-                ? 'filter'
-                : ((typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen())
-                    ? 'about'
-                    : Router.current())));
-      GndWorkbench.close();
-      if (typeof SilkscreenWorkbench !== 'undefined' && SilkscreenWorkbench) SilkscreenWorkbench.close();
-      if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
-      if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
       if (graph && typeof graph.connectObservers === 'function') graph.connectObservers();
-      $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
-        b.classList.remove('active');
-        b.removeAttribute('aria-current');
-      });
       if (data && currentToken !== state.boardToken) invalidate();
       else syncEmptyState();
       graph.fit();
       if (state.autoAnalyzeOnLoad && state.boardToken && (!data || currentToken !== state.boardToken) && !$('btnTopoExtract').disabled) {
         extract({ triggerSource: 'auto' });
       }
-      EpTelemetry.trackWorkspaceSwitch(prev,'topology',trigger);
+    }
+    function close() {
+      if (!opened) return;
+      if (typeof Router !== 'undefined' && Router && Router.current() === 'topology') {
+        Router.navigate(Router.lastWorkspace(), { trigger: 'close' });
+        return;
+      }
+      deactivate();
+    }
+    function open(trigger = 'tools') {
+      const opts = typeof trigger === 'object' && trigger !== null
+        ? trigger
+        : { trigger: typeof trigger === 'string' && trigger ? trigger : 'tools' };
+      if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
+        Router.navigate('topology', opts);
+        return;
+      }
+      activate();
     }
     function bind() {
       graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
@@ -919,7 +915,15 @@
       if ($('btnTopoQueryExpand')) {
         $('btnTopoQueryExpand').addEventListener('click', () => setQueryCollapsed(false));
       }
-      $('btnRailTopology').addEventListener('click',() => open());
+      if (typeof Router !== 'undefined' && Router && typeof Router.registerFullWidth === 'function') {
+        Router.registerFullWidth('topology', {
+          title: '板级拓扑',
+          bodyClass: 'topo-standalone-active',
+          activate,
+          deactivate,
+          isOpen: () => opened,
+        });
+      }
       $('btnTopoExtract').addEventListener('click',() => extract({ triggerSource: 'manual' }));
       $('btnTopoLocate').addEventListener('click',locate);
       $('topoDetails').addEventListener('click',ev => {
@@ -1009,7 +1013,6 @@
           extract({ triggerSource: 'auto' });
         }
       });
-      Bus.on('navigate',close);
       if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
         EpConfigBus.registerHandler('topology', {
           domains: ['power_intent', 'topology_query'],

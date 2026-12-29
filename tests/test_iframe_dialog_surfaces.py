@@ -276,12 +276,14 @@ const SURFACES = [
     '#edsSettingsBackdrop .eds-drawer'],
   ['rules', "document.getElementById('btnRailRules').click()",
     "document.getElementById('btnRulesCloseX').click()", '.jlc-rules-dialog'],
-  ['filter-preset', "document.getElementById('btnRailFilter').click();"
+  ['filter-preset', "document.getElementById('btnRailTools').click();"
+    + "document.querySelector('[data-tool-view=\"filter\"]').click();"
     + "document.getElementById('fltCustomModal').hidden = false;"
     + "document.getElementById('fltCustomModal').showModal()",
     "document.getElementById('fltCustomModal').close();"
     + "document.getElementById('fltCustomModal').hidden = true", '.flt-modal-dialog'],
-  ['silk-ext-link', "document.getElementById('btnRailSilkscreen').click();"
+  ['silk-ext-link', "document.getElementById('btnRailTools').click();"
+    + "document.querySelector('[data-tool-view=\"silkscreen\"]').click();"
     + "document.getElementById('silkExtLinkModal').hidden = false;"
     + "document.getElementById('silkExtLinkModal').showModal()",
     "document.getElementById('silkExtLinkModal').close();"

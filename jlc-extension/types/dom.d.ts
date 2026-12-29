@@ -160,12 +160,8 @@ interface PanelTags {
   "btnPinoutDlJson": "button";
   "btnPresetCurrent": "button";
   "btnQuickScanRails": "button";
-  "btnRailAbout": "button";
-  "btnRailFilter": "button";
-  "btnRailGndReturn": "button";
   "btnRailRules": "button";
-  "btnRailSilkscreen": "button";
-  "btnRailTopology": "button";
+  "btnRailTools": "button";
   "btnReadinessCollapse": "button";
   "btnReadinessOpenIntent": "button";
   "btnReadinessOpenModels": "button";
@@ -232,6 +228,7 @@ interface PanelTags {
   "btnSilkStripClear": "button";
   "btnSilkToggleInsp": "button";
   "btnSilkToggleLib": "button";
+  "btnSo3dMechanicalExport": "button";
   "btnSoCancelCi": "button";
   "btnSoClearFilter": "button";
   "btnSoCloseTpl": "button";
@@ -245,6 +242,7 @@ interface PanelTags {
   "btnSoEditRules": "button";
   "btnSoEmptyRun": "button";
   "btnSoGenTpl": "button";
+  "btnSoMechanicalExport": "button";
   "btnSoMoreMenu": "button";
   "btnSoRerun": "button";
   "btnSoToggleCollision3d": "button";
@@ -476,6 +474,10 @@ interface PanelTags {
   "edsStatusBar": "footer";
   "edsStatusDotCanvas": "canvas";
   "edsStatusDotField": "div";
+  "edsToolsGrpAnalysis": "div";
+  "edsToolsGrpDeliverables": "div";
+  "edsToolsGrpUtilities": "div";
+  "edsToolsPopover": "div";
   "edsWsHost": "div";
   "edsWsPrimarySlot": "div";
   "edsWsSecondary": "div";
@@ -841,13 +843,9 @@ interface PanelTags {
   "ppiSlider": "input";
   "previewCanvas": "canvas";
   "railBadgeAnalytics": "span";
-  "railBadgeFilter": "span";
-  "railBadgeGndReturn": "span";
   "railBadgePhysics": "span";
   "railBadgeReview": "span";
   "railBadgeSignoff": "span";
-  "railBadgeSilkscreen": "span";
-  "railBadgeTopology": "span";
   "railBadgeVersions": "span";
   "railHint": "span";
   "railProgressiveBar": "div";
@@ -880,6 +878,8 @@ interface PanelTags {
   "rulesPhysicalNote": "div";
   "rulesPresetSelect": "select";
   "rulesResizeHandle": "div";
+  "rulesStyleNote": "div";
+  "rulesStyleProfile": "select";
   "rulesTopTabs": "div";
   "rulesTreePane": "aside";
   "secDevicePower": "details";
@@ -1096,6 +1096,9 @@ interface PanelTags {
   "thWind": "input";
   "thWindBox": "label";
   "thermalStudy": "section";
+  "toolsBadgeGndReturn": "span";
+  "toolsBadgeSilkscreen": "span";
+  "toolsBadgeTopology": "span";
   "topRulerCanvas": "canvas";
   "topoBlocks": "input";
   "topoCategory": "select";
@@ -1159,7 +1162,6 @@ interface PanelTags {
   "wsRevDiffOnly": "button";
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
-  "wsRevEcnSearch": "input";
   "wsRevEmptyConnectBtn": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
