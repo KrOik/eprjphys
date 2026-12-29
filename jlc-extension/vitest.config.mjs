@@ -108,8 +108,18 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'closeConnectDrawer', 'closeSettingsConfirmModal',
+      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
+  },
+  'panel:rules-modal': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
+    exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
+      'openDesignRulesModal', 'closeDesignRulesModal', 'requestCloseDesignRulesModal',
+      'hasUnsavedDesignRuleChanges', 'bindDesignRulesModal', 'getActiveDesignRules',
+      'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
     files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
