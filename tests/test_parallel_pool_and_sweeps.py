@@ -358,11 +358,13 @@ def test_live_bridge_reuses_operators_across_distinct_requests(tmp_path, budget)
         second = post("analyze", **common, current_a=0.7)
         assert not first["cache"]["hit"] and not second["cache"]["hit"]
         dc_grid = entry.discretizations[1, budget.max_grid_cells]
-        assert (dc_grid.graph_builds, dc_grid.graph_hits) == (1, 1)
+        # Forward DC (1.0 mm, budget cap) + envelope coarse (1.0 mm, 500k cap) and refined (0.5 mm)
+        # are built on the first analyze and reused on the second.
+        assert (dc_grid.graph_builds, dc_grid.graph_hits) == (3, 2)
         post("what-if", **common, candidate_vias=[])
-        assert dc_grid.graph_hits == 2
+        assert dc_grid.graph_hits == 3
         post("scan-rails", dx_mm=1.0)
-        assert dc_grid.graph_hits >= 3
+        assert dc_grid.graph_hits >= 4
 
         cfg = dict(dx_mm=2.0, n_points=7, max_refinement_points=0, force_refresh=True)
         for f_max in (1e6, 1e7):

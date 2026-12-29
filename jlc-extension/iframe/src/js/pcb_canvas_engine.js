@@ -133,6 +133,19 @@
         this._overlayTexCap = 0;
         this._overlayTexVersion = 0;
         this._wideMask = null;
+        /** @type {HTMLCanvasElement | null} */
+        this._hmMaskCanvas = null;
+        this._maskKey = null;
+        this._maskWidth = NaN;
+        this._maskHeight = NaN;
+        this._maskDpr = NaN;
+        this._maskScale = NaN;
+        this._maskOffsetX = NaN;
+        this._maskOffsetY = NaN;
+        this._maskLayer = null;
+        this._maskNet = '';
+        this._maskClearanceVal = NaN;
+        this._maskLodTier = '';
         this._maskSample = null;
         this._maskSampleCache = new Map();
         this._maskReadbackCanvas = null;
@@ -236,6 +249,16 @@
 
       setScene(scene, opts) {
         this._maskKey = null;
+        this._maskWidth = NaN;
+        this._maskHeight = NaN;
+        this._maskDpr = NaN;
+        this._maskScale = NaN;
+        this._maskOffsetX = NaN;
+        this._maskOffsetY = NaN;
+        this._maskLayer = null;
+        this._maskNet = '';
+        this._maskClearanceVal = NaN;
+        this._maskLodTier = '';
         this._maskSample = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
@@ -1226,9 +1249,31 @@
       getCopperMask() {
         if (!this.scene || this.scene.gridOnly) return null;
         const { width, height, dpr } = this.viewport;
-        const key = JSON.stringify([width, height, this.cam.scale, this.cam.offsetX,
-          this.cam.offsetY, this._maskStaticKey()]);
-        if (key === this._maskKey) return this._hmMaskCanvas;
+        const { scale, offsetX, offsetY } = this.cam;
+        const layer = this._effectiveLayer();
+        const net = this.overlay.net == null ? '' : this.overlay.net;
+        const clearance = this._maskClearance();
+        const lod = this._activeLod;
+        const lodTier = lod ? lod.tier : 'detail';
+        if (
+          this._hmMaskCanvas
+          && this._maskKey !== null
+          && (width === this._maskWidth || (Number.isNaN(width) && Number.isNaN(this._maskWidth)))
+          && (height === this._maskHeight || (Number.isNaN(height) && Number.isNaN(this._maskHeight)))
+          && (dpr === this._maskDpr || (Number.isNaN(dpr) && Number.isNaN(this._maskDpr)))
+          && (scale === this._maskScale || (Number.isNaN(scale) && Number.isNaN(this._maskScale)))
+          && (offsetX === this._maskOffsetX || (Number.isNaN(offsetX) && Number.isNaN(this._maskOffsetX)))
+          && (offsetY === this._maskOffsetY || (Number.isNaN(offsetY) && Number.isNaN(this._maskOffsetY)))
+          && layer === this._maskLayer
+          && net === this._maskNet
+          && (clearance === this._maskClearanceVal
+            || (Number.isNaN(clearance) && Number.isNaN(this._maskClearanceVal)))
+          && lodTier === this._maskLodTier
+        ) {
+          return this._hmMaskCanvas;
+        }
+        const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
+        const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
         mask.width = Math.max(1, Math.floor(width * dpr));
         mask.height = Math.max(1, Math.floor(height * dpr));
@@ -1245,6 +1290,16 @@
         this._maskPixels = null;
         this._maskPixelsKey = null;
         this._maskKey = key;
+        this._maskWidth = width;
+        this._maskHeight = height;
+        this._maskDpr = dpr;
+        this._maskScale = scale;
+        this._maskOffsetX = offsetX;
+        this._maskOffsetY = offsetY;
+        this._maskLayer = layer;
+        this._maskNet = net;
+        this._maskClearanceVal = clearance;
+        this._maskLodTier = lodTier;
         return mask;
       }
 
@@ -1253,10 +1308,14 @@
         return !hm || hm.antipad_mm === undefined ? 0.1 : hm.antipad_mm;
       }
 
-      _maskStaticKey() {
-        const lod = this._activeLod;
-        return JSON.stringify([this.viewport.dpr, this._effectiveLayer(), this.overlay.net,
-          this._maskClearance(), lod ? lod.tier : 'detail']);
+      _maskStaticKey(
+        dpr = this.viewport.dpr,
+        layer = this._effectiveLayer(),
+        net = this.overlay.net == null ? '' : this.overlay.net,
+        clearance = this._maskClearance(),
+        lodTier = this._activeLod ? this._activeLod.tier : 'detail',
+      ) {
+        return `${dpr}\x1f${layer == null ? '' : layer}\x1f${net}\x1f${clearance}\x1f${lodTier}`;
       }
 
       _gestureMask() {

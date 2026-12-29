@@ -648,3 +648,75 @@ def test_worker_vs_in_process_coupled_thermal_parity(tmp_path, monkeypatch):
         wk_codes = {f.get("rule_code") for f in res_wk2.get("findings") or ()}
         assert "PHY_TEMP" in in_codes and "PHY_TEMP" in wk_codes
         assert "PHY_DEVICE_TJ" in in_codes and "PHY_DEVICE_TJ" in wk_codes
+
+        # Verify PHY_TEMP parity when custom temperature rule_overrides are active.
+        override_req = {
+            **hot_req,
+            "rule_overrides": {
+                "temp_warn_c": 40.0,
+                "temp_error_c": 50.0,
+                "temp_rise_warn_c": 15.0,
+                "temp_rise_error_c": 25.0,
+            },
+        }
+        st_in3, res_in3 = _post_json(url + "/api/v1/analyze", {**override_req, "use_worker": False})
+        assert st_in3 == 200, res_in3
+        st_wk3, res_wk3 = _post_json(url + "/api/v1/analyze", {**override_req, "use_worker": True})
+        assert st_wk3 == 200, res_wk3
+
+        in_temp = next(
+            f for f in res_in3.get("findings") or () if f.get("rule_code") == "PHY_TEMP"
+        )
+        wk_temp = next(
+            f for f in res_wk3.get("findings") or () if f.get("rule_code") == "PHY_TEMP"
+        )
+        assert in_temp["severity_level"] == wk_temp["severity_level"] == "error"
+        assert in_temp["limit"] == wk_temp["limit"] == 50.0
+        assert in_temp["unit"] == wk_temp["unit"] == "°C"
+        assert in_temp["limit_text"] == wk_temp["limit_text"]
+        assert "50" in wk_temp["limit_text"]
+        assert wk_temp["measured"] == pytest.approx(in_temp["measured"], abs=0.15)
+
+
+def test_shared_thermal_finding_builders_edge_cases():
+    """Shared thermal builders handle None peak_temp_c, layer fallback, and custom thresholds."""
+    from eprjphys.report.rule_catalog import RuleThresholds
+    from eprjphys.server.bridge.findings import _build_temp_finding
+
+    assert (
+        _build_temp_finding(
+            target_net="VDD",
+            peak_temp_c=None,
+            ambient_temp_c=25.0,
+            thermal_runaway_risk=False,
+            default_layer="TopLayer",
+        )
+        is None
+    )
+
+    thresholds = RuleThresholds(
+        temp_warn_c=55.0,
+        temp_error_c=75.0,
+        temp_rise_warn_c=20.0,
+        temp_rise_error_c=40.0,
+    )
+    finding = _build_temp_finding(
+        target_net="VDD",
+        peak_temp_c=50.0,
+        ambient_temp_c=25.0,
+        thermal_runaway_risk=False,
+        hotspot_x_mm=10.0,
+        hotspot_y_mm=12.0,
+        hotspot_layer=None,
+        default_layer="TopLayer",
+        thresholds=thresholds,
+    )
+    assert finding is not None
+    assert finding["layer"] == "TopLayer"
+    assert finding["severity_level"] == "warn"
+    assert finding["unit"] == "K"
+    assert finding["measured"] == 25.0
+    assert finding["limit"] == 20.0
+    assert "55" in finding["limit_text"]
+
+
