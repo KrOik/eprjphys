@@ -1343,9 +1343,9 @@
             renderPair(choices) +
             '<div class="ws-rev-group">' +
               '<div class="ws-rev-seg" role="tablist" aria-label="对比视图模式">' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" data-rev-mode="overlay">Overlay</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" data-rev-mode="swipe">Swipe</button>' +
-                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" data-rev-mode="blink">Blink</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'overlay' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'overlay' ? 'true' : 'false') + '" tabindex="' + (mode === 'overlay' ? '0' : '-1') + '" data-rev-mode="overlay">Overlay</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'swipe' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'swipe' ? 'true' : 'false') + '" tabindex="' + (mode === 'swipe' ? '0' : '-1') + '" data-rev-mode="swipe">Swipe</button>' +
+                '<button type="button" class="ws-rev-mode-btn' + (mode === 'blink' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'blink' ? 'true' : 'false') + '" tabindex="' + (mode === 'blink' ? '0' : '-1') + '" data-rev-mode="blink">Blink</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
                 '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
@@ -1404,10 +1404,10 @@
           '<div id="wsRevDrawerSplitter" class="eds-splitter eds-splitter-v' + (revUi.drawerCollapsed ? ' is-hidden' : '') + '" title="拖动调整变更清单高度（双击恢复默认）"></div>' +
           '<section id="wsRevDrawer" class="ws-rev-drawer' + (revUi.drawerCollapsed ? ' collapsed' : '') + '">' +
             '<div class="ws-rev-drawer-bar">' +
-              '<div class="ws-rev-tabs" role="tablist">' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
+              '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
                 '<button type="button" class="btn btn-xs" id="wsRevToggleDrawer" aria-controls="wsRevDrawerBody" aria-expanded="' + String(!revUi.drawerCollapsed) + '">' + (revUi.drawerCollapsed ? '展开 ▴' : '收起 ▾') + '</button>' +
@@ -1435,6 +1435,19 @@
       const emptyConn = panel.querySelector('#wsRevEmptyConnectBtn');
       if (emptyConn) emptyConn.addEventListener('click', () => EDS.openConnectWizard());
 
+      const modeTablist = panel.querySelector('.ws-rev-seg[role="tablist"]');
+      if (modeTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        EDS.attachTablist(modeTablist, {
+          tabSelector: '[data-rev-mode]',
+          onSelect: (tab) => {
+            const nextMode = tab.getAttribute('data-rev-mode');
+            state.vcs.diffMode = nextMode;
+            if (state.vcs.diffMode !== 'blink') stopBlinkLoop();
+            Router.refreshActive();
+            /** @type {HTMLElement|null} */ (panel.querySelector('[data-rev-mode="' + nextMode + '"]'))?.focus();
+          },
+        });
+      }
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           state.vcs.diffMode = btn.getAttribute('data-rev-mode');
@@ -1535,6 +1548,19 @@
       }
 
       // Drawer tabs, vertical splitter & collapse
+      const drawerTablist = panel.querySelector('.ws-rev-tabs[role="tablist"]');
+      if (drawerTablist && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        EDS.attachTablist(drawerTablist, {
+          tabSelector: '[data-rev-tab]',
+          onSelect: (tab) => {
+            const nextTab = tab.getAttribute('data-rev-tab');
+            revUi.activeTab = nextTab;
+            revUi.drawerCollapsed = false;
+            Router.refreshActive();
+            /** @type {HTMLElement|null} */ (panel.querySelector('[data-rev-tab="' + nextTab + '"]'))?.focus();
+          },
+        });
+      }
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
           revUi.activeTab = btn.getAttribute('data-rev-tab');

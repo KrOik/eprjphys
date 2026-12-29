@@ -91,6 +91,15 @@
   color: var(--text-primary);
 }
 
+.jlc-rules-tabs-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) 0;
+  background: var(--bg-dialog);
+  border-bottom: 1px solid var(--border-seam);
+  flex-shrink: 0;
+}
 .jlc-rules-tabs {
   display: flex;
   align-items: center;
@@ -99,6 +108,13 @@
   background: var(--bg-dialog);
   border-bottom: 1px solid var(--border-seam);
   flex-shrink: 0;
+}
+.jlc-rules-tabs-bar > .jlc-rules-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border-bottom: none;
 }
 .jlc-rules-tab {
   height: 28px;

@@ -33,7 +33,8 @@
         const ws = btn.getAttribute('data-ws');
         const isAct = ws === activeWs;
         btn.classList.toggle('active', isAct);
-        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        if (isAct) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
       });
       for (const ws of WS_ORDER) {
         const panel = getPanelEl(ws);

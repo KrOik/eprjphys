@@ -488,11 +488,11 @@
       '</div>';
 
       const filterPillsHtml = '<div class="so-findings-controls" role="tablist" aria-label="3D 核验分类筛选">' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" data-c3d-filter="all">全部类别（' + stats.normalized.length + '）</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'overlap' ? ' active' : '') + '" data-c3d-filter="overlap">' + esc(stats.labels.overlap) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'contact' ? ' active' : '') + '" data-c3d-filter="contact">' + esc(stats.labels.contact) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'missing_model' ? ' active' : '') + '" data-c3d-filter="missing_model">' + esc(stats.labels.missing_model) + '</button>' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'unmapped' ? ' active' : '') + '" data-c3d-filter="unmapped">' + esc(stats.labels.unmapped) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'all' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'all' ? '0' : '-1') + '" data-c3d-filter="all">全部类别（' + stats.normalized.length + '）</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'overlap' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'overlap' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'overlap' ? '0' : '-1') + '" data-c3d-filter="overlap">' + esc(stats.labels.overlap) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'contact' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'contact' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'contact' ? '0' : '-1') + '" data-c3d-filter="contact">' + esc(stats.labels.contact) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'missing_model' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'missing_model' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'missing_model' ? '0' : '-1') + '" data-c3d-filter="missing_model">' + esc(stats.labels.missing_model) + '</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'unmapped' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'unmapped' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'unmapped' ? '0' : '-1') + '" data-c3d-filter="unmapped">' + esc(stats.labels.unmapped) + '</button>' +
       '</div>';
 
       const categorySections = [

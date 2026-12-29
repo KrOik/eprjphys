@@ -526,15 +526,24 @@
       // Image import is a mode, not a library of marks.
       const cats = (SilkscreenCatalog.CATEGORIES || []).filter(c => c.id !== 'custom');
       const catHtml = [
-        '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '">全部</button>',
+        '<button type="button" class="silk-cat-pill" role="tab" data-cat="all" aria-selected="' + String(sState.category === 'all') + '" tabindex="' + (sState.category === 'all' ? '0' : '-1') + '">全部</button>',
       ].concat(
         cats.map((c) =>
           '<button type="button" class="silk-cat-pill" role="tab" data-cat="' + esc(c.id) +
           '" aria-selected="' + String(sState.category === c.id) +
+          '" tabindex="' + (sState.category === c.id ? '0' : '-1') +
           '" title="' + esc(c.description || c.label) + '">' + esc(c.label) + '</button>'
         )
       ).join('');
-      $('silkCatTabs').innerHTML = catHtml;
+      const catTabsEl = $('silkCatTabs');
+      catTabsEl.innerHTML = catHtml;
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        EDS.attachTablist(catTabsEl, {
+          tabSelector: '[data-cat]',
+          activeClass: '',
+          isSelected: (b) => b.getAttribute('data-cat') === sState.category,
+        });
+      }
 
       const presets = SilkscreenCatalog.PRESETS || [];
       $('silkPresetSelect').innerHTML = '<option value="">选择常用标识组合…</option>' +
@@ -548,7 +557,7 @@
 
     function renderMarkGrid() {
       if (!catalogReady()) {
-        $('silkMarkGrid').innerHTML = '<div class="silk-muted">标识库未加载</div>';
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted" role="listitem">标识库未加载</div>';
         return;
       }
       let list = sState.search.trim()
@@ -562,7 +571,7 @@
       const showCustom = sState.category === 'all' &&
         '自定义图片 图像 导入 png jpg jpeg svg'.includes(sState.search.trim().toLowerCase());
       if (!list.length && !showCustom) {
-        $('silkMarkGrid').innerHTML = '<div class="silk-muted">未找到匹配的丝印标识</div>';
+        $('silkMarkGrid').innerHTML = '<div class="silk-muted" role="listitem">未找到匹配的丝印标识</div>';
         return;
       }
 
@@ -583,7 +592,7 @@
       });
       if (showCustom) {
         const selected = sState.mode === 'custom';
-        cards.push('<button type="button" class="silk-mark-card' + (selected ? ' selected' : '') +
+        cards.push('<div class="silk-mark-item" role="listitem"><button type="button" class="silk-mark-card' + (selected ? ' selected' : '') +
           '" data-custom-image aria-pressed="' + selected + '" title="打开自定义图片模式">' +
           '<span class="silk-mark-add" aria-hidden="true">+</span>' +
           '<span class="silk-mark-thumb" aria-hidden="true">' +
@@ -591,7 +600,7 @@
           '<rect x="2" y="2" width="44" height="32" rx="3"/><circle cx="14" cy="12" r="4"/>' +
           '<path d="M2 29l12-9 7 5 12-13 13 14"/></svg></span>' +
           '<span class="silk-mark-name">自定义图片</span>' +
-          '<span class="silk-mark-std">PNG / JPG / SVG</span></button>');
+          '<span class="silk-mark-std">PNG / JPG / SVG</span></button></div>');
       }
       $('silkMarkGrid').innerHTML = cards.join('');
     }
@@ -2243,7 +2252,7 @@
       if (rail) {
         rail.querySelectorAll('[data-ws]').forEach((b) => {
           b.classList.remove('active');
-          b.setAttribute('aria-selected', 'false');
+          b.removeAttribute('aria-current');
         });
       }
       syncEdaAvailability();
@@ -2347,6 +2356,8 @@
       $('silkCatTabs').addEventListener('click', (ev) => {
         const btn = closestControl(ev, '[data-cat]');
         if (!btn) return;
+        const catTabsEl = $('silkCatTabs');
+        const hadFocus = Boolean(document.activeElement && catTabsEl && catTabsEl.contains(document.activeElement));
         sState.category = btn.dataset.cat;
         if (sState.mode === 'custom') {
           sState.mode = 'single';
@@ -2355,6 +2366,9 @@
         renderCategoriesAndPresets();
         renderMarkGrid();
         renderPreview();
+        if (hadFocus && catTabsEl) {
+          /** @type {HTMLElement|null} */ (catTabsEl.querySelector('[data-cat="' + sState.category + '"]'))?.focus();
+        }
       });
 
       $('silkMarkGrid').addEventListener('click', (ev) => {

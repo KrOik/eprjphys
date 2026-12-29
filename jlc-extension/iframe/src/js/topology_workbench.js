@@ -659,7 +659,7 @@
       toggle(true);
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
-        b.setAttribute('aria-selected','false');
+        b.removeAttribute('aria-current');
       });
       if (data && currentToken !== state.boardToken) invalidate();
       graph.fit();

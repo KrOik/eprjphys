@@ -270,6 +270,15 @@
   gap: var(--sp-2);
 }
 
+.silk-mark-item {
+  display: flex;
+  min-width: 0;
+}
+
+.silk-mark-item > .silk-mark-card {
+  width: 100%;
+}
+
 .silk-mark-card {
   position: relative;
   display: flex;
