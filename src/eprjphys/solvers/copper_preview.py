@@ -10,12 +10,15 @@ import numpy as np
 
 from eprjphys.core.ir import TraceSegment
 from eprjphys.solvers.field_operator import RebuildRequiredError
-from eprjphys.solvers.gnd_return import _build_trace_mutual_stencils, _sheet_admittances
-from eprjphys.solvers.mesh_25d import (
-    _WIDTH_SCALED_TRACE_CELLS,
-    _rasterize_rects_and_disks_and_traces,
-    _sub_cell_copper_fraction,
-    _trace_to_polygon,
+from eprjphys.solvers.gnd_field_assembly import (
+    build_trace_mutual_stencils,
+    sheet_admittances,
+)
+from eprjphys.solvers.mesh_geometry import (
+    WIDTH_SCALED_TRACE_CELLS,
+    rasterize_rects_and_disks_and_traces,
+    sub_cell_copper_fraction,
+    trace_to_polygon,
 )
 from eprjphys.solvers.raster_ops import rasterize_traces_supercover_batch
 from eprjphys.solvers.return_planes import EPS_0, SheetCoupling
@@ -41,7 +44,7 @@ def _trace_cells(mesh, trace: TraceSegment, width: float):
     layer = mesh.layer_names.index(trace.layer)
     x, y = mesh.x_coords_mm, mesh.y_coords_mm
     changed = replace(trace, width_mm=width)
-    outline = _trace_to_polygon(changed)
+    outline = trace_to_polygon(changed)
     left, bottom, right, top = outline.bounds
     if (
         left < x[0] - dx / 2
@@ -57,11 +60,11 @@ def _trace_cells(mesh, trace: TraceSegment, width: float):
     # number of cells sharing the centreline conductance at grid corners.
     segments = np.array([[*trace.start_mm, *trace.end_mm, width]], dtype=float)
     mask = np.zeros((len(ys), len(xs)), dtype=bool)
-    _rasterize_rects_and_disks_and_traces(None, None, segments, mask, xs, ys, dx, dy)
+    rasterize_rects_and_disks_and_traces(None, None, segments, mask, xs, ys, dx, dy)
     rasterize_traces_supercover_batch([changed], mask, xs, ys, dx, dy)
     factors = None
-    if width < _WIDTH_SCALED_TRACE_CELLS * min(dx, dy):
-        factors = _sub_cell_copper_fraction(mask[None], [segments], [[]], xs, ys, dx, dy)
+    if width < WIDTH_SCALED_TRACE_CELLS * min(dx, dy):
+        factors = sub_cell_copper_fraction(mask[None], [segments], [[]], xs, ys, dx, dy)
     result = {}
     for r, c in zip(*np.nonzero(mask), strict=True):
         pos = layer, r0 + r, c0 + c
@@ -232,7 +235,7 @@ class ReturnCopper:
                 h_v=u[ground] + 1,
                 active_coords=coords,
             )
-            stencils = _build_trace_mutual_stencils(
+            stencils = build_trace_mutual_stencils(
                 local, [a for a in setup.aggressors if a.enabled], all_edge_layers=m.h_layer
             )
             for col, (idx, signs, values, _) in enumerate(stencils):
@@ -269,7 +272,7 @@ class ReturnCopper:
             (self.existing, self.old[self.existing], self.before, -1),
             (np.arange(len(self.new)), self.new, self.after, 1),
         ):
-            diag, cross = _sheet_admittances(
+            diag, cross = sheet_admittances(
                 self.mesh, freq, self.cfg, self.layers[idx], geom, coupling
             )
             rows = k + idx

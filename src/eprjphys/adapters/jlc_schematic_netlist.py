@@ -8,7 +8,6 @@ import json
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from eprjphys.adapters.device_fields import _device_attributes
 from eprjphys.adapters.jlc_schematic_geom import (
     _extract_text_scalar,
     _normalize_electrical_type,
@@ -18,6 +17,7 @@ from eprjphys.adapters.jlc_schematic_parser import (
     _iter_archive_record_streams,
     _parse_jlc_schematic_documents,
 )
+from eprjphys.core.device_fields import device_attributes
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_parity import PinNetIndex, pcb_terminals
 from eprjphys.core.pinout import (
@@ -258,7 +258,7 @@ def extract_pinout_from_eda_netlist(
         ):
             continue
         designator, part_id = _strip_multipart_suffix(raw_des)
-        if info := (_device_attributes(props) or _device_attributes(comp)):
+        if info := (device_attributes(props) or device_attributes(comp)):
             devices[designator] = info
         symbol = str(props.get("Symbol") or props.get("Name") or comp.get("symbol") or "").strip()
         footprint = str(
@@ -364,7 +364,7 @@ def extract_pinout_from_eda_netlist(
             if not raw_des or not pin_num:
                 continue
             designator, part_id = _strip_multipart_suffix(raw_des)
-            if designator not in devices and (info := _device_attributes(item)):
+            if designator not in devices and (info := device_attributes(item)):
                 devices[designator] = info
             page_title = str(item.get("page") or "").strip()
             if page_title:

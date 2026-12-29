@@ -80,7 +80,7 @@ function stubCanvas2dContext() {
       },
     },
   );
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+  vi.spyOn(window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
 }
 
 afterEach(() => {

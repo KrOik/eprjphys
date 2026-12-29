@@ -880,7 +880,7 @@ def test_patch_gate_enforces_complete_drc_for_non_routed_patches(kind: PatchKind
     assert out_blocked2.evidence.engineering_verified is False
 
     # 3. Clean baseline + post-patch passed=False with issues=[] -> rolled_back, not verified
-    after_contradictory = _SequenceDrcAdapter([clean_report, contradictory_report])
+    after_contradictory = _SequenceDrcAdapter([clean_report, contradictory_report, clean_report])
     out_rb1 = PatchGate(after_contradictory, target_id="pcb-inc-3").execute(
         patch, geometric_passed=True
     )
@@ -890,7 +890,9 @@ def test_patch_gate_enforces_complete_drc_for_non_routed_patches(kind: PatchKind
     assert out_rb1.evidence.engineering_verified is False
 
     # 4. Complete failing baseline + post-patch incomplete -> rolled_back, not verified
-    after_incomplete = _SequenceDrcAdapter([preexisting_error_report, contradictory_report])
+    after_incomplete = _SequenceDrcAdapter(
+        [preexisting_error_report, contradictory_report, preexisting_error_report]
+    )
     out_rb2 = PatchGate(after_incomplete, target_id="pcb-inc-4").execute(
         patch, geometric_passed=True
     )
