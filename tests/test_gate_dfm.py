@@ -786,3 +786,84 @@ def test_report_is_deterministic() -> None:
     a = json.dumps(run_copper_dfm(board), sort_keys=True)
     b = json.dumps(run_copper_dfm(board), sort_keys=True)
     assert a == b
+
+
+def test_rule_catalog_scope_and_unique_fix_overrides() -> None:
+    clean = run_copper_dfm(_clean_routed_board())
+    assert clean["rule_catalog"] == {}
+
+    # D005 / D006 retain no_locate_reason_zh; localized findings omit it.
+    no_outline = _board(pour=False)
+    no_outline.outline = None
+    no_outline.pads = [_pad("1", 300, 500, 40, 40, net="GND")]
+    no_outline.traces = [_track(300, 500, 400, 500, net="GND")]
+    rep_global = run_copper_dfm(no_outline)
+    assert set(rep_global["rule_catalog"]) == {"D005", "D006"}
+    for f in rep_global["findings"]:
+        assert f["metrics"]["location_scope"] == "board_global"
+        assert f["metrics"].get("no_locate_reason_zh")
+
+    # D001 intra-footprint short keeps unique fix; standard spacing omits repeated fix.
+    board = _board()
+    board.pads = [
+        _pad("1", 200, 500, 40, 40, net="VCC", ref="U1"),
+        _pad("2", 230, 500, 40, 40, net="GND", ref="U1"),
+        _pad("1", 700, 500, 20, 40, net="C", ref="U3"),
+        _pad("1", 725, 500, 20, 40, net="D", ref="U4"),
+    ]
+    rep = run_copper_dfm(board, placed_only=True)
+    d001 = _for(rep, "D001")
+    short = next(f for f in d001 if f["metrics"].get("intra_footprint_short"))
+    spacing = next(f for f in d001 if "gap_mm" in f["metrics"])
+    assert "U1" in short.get("fix", "")
+    assert "fix" not in spacing
+    assert "no_locate_reason_zh" not in spacing["metrics"]
+    assert rep["rule_catalog"]["D001"]["fix"]
+
+
+def test_demo_board_rule_catalog_and_compact_payload_size() -> None:
+    from eprjphys.adapters import load_board
+
+    demo_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "eprjphys"
+        / "demo"
+        / "eprjphys_demo.epro2"
+    )
+    board = load_board(demo_path)
+    rep = run_copper_dfm(board)
+    findings = rep["findings"]
+    assert findings
+
+    triggered = {f["code"] for f in findings}
+    catalog = rep.get("rule_catalog")
+    assert isinstance(catalog, dict)
+    assert set(catalog) == triggered
+    for code, entry in catalog.items():
+        assert isinstance(entry, dict), code
+        for key in ("rule_name_zh", "why_zh", "fix_zh", "fix"):
+            assert isinstance(entry.get(key), str) and entry[key].strip(), (code, key)
+
+    omitted_keys = {
+        "rule_name_zh",
+        "why_zh",
+        "fix_zh",
+        "subject_zh",
+        "coord_text_zh",
+        "message_zh",
+        "measured_text_zh",
+    }
+    for f in findings:
+        metrics = f.get("metrics") or {}
+        assert omitted_keys.isdisjoint(metrics), (f["code"], omitted_keys & set(metrics))
+        if f["code"] not in {"D005", "D006"}:
+            assert "no_locate_reason_zh" not in metrics
+
+    payload_bytes = len(
+        json.dumps(rep, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    bytes_per_finding = payload_bytes / len(findings)
+    assert payload_bytes < 55_000, f"DFM payload too large: {payload_bytes} bytes"
+    assert bytes_per_finding < 650, f"DFM payload per finding too large: {bytes_per_finding:.1f} B"
+
