@@ -30,6 +30,7 @@ from eprjphys.core.net_classification import (
     is_high_speed_net as is_high_speed_net,
 )
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
+from eprjphys.core.pcb_geometry import via_layer_range
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.solvers.geodesic_2d import RasterGrid2D, geodesic_distance_mm
 from eprjphys.solvers.layout_copper import register_clean_board_polygons
@@ -1364,11 +1365,10 @@ def _trace_uncovered_segments(
 
 
 def _via_layer_span(via: Via, layer_order: dict[str, int]) -> set[str]:
-    if via.start_layer not in layer_order or via.end_layer not in layer_order:
+    span = via_layer_range(via, layer_order)
+    if span is None:
         return {via.start_layer, via.end_layer}
-    i0 = layer_order[via.start_layer]
-    i1 = layer_order[via.end_layer]
-    lo, hi = (i0, i1) if i0 <= i1 else (i1, i0)
+    lo, hi = span
     return {name for name, idx in layer_order.items() if lo <= idx <= hi}
 
 
