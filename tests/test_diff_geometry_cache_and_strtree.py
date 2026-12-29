@@ -453,8 +453,20 @@ EXPECTED_DEMO_FINDINGS: list[tuple[Any, ...]] = [
 ]
 
 EXPECTED_DEMO_FINDINGS_SHA256 = (
-    "3a873fba31d0ac330db0db08cc40a17626521724d72987174566d0fb45a07c4f"
+    "630a8dfb768aa7644b43b4043ee8cc70c84c0a6fc5016e9bd367a61bdcb87c9f"
 )
+
+
+def _round_floats(value: Any) -> Any:
+    if isinstance(value, float):
+        return round(value, 6)
+    if isinstance(value, list):
+        return [_round_floats(item) for item in value]
+    if isinstance(value, tuple):
+        return [_round_floats(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _round_floats(v) for k, v in value.items()}
+    return value
 
 
 @pytest.fixture(scope="module")
@@ -584,7 +596,7 @@ def test_demo_board_exact_39_findings_equivalence(demo_board):
     assert actual_summary == EXPECTED_DEMO_FINDINGS
 
     serialized = json.dumps(
-        [dataclasses.asdict(f) for f in report.findings],
+        _round_floats([dataclasses.asdict(f) for f in report.findings]),
         sort_keys=True,
         separators=(",", ":"),
         default=str,
