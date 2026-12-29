@@ -13,23 +13,44 @@ from typing import Any
 
 import yaml
 
-import eprjphys.mcp.project_cache as project_cache
+import eprjphys.orchestration.project_cache as project_cache
 from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
 from eprjphys.adapters.lceda_cli import LcedaCliClient
 from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot
+from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.vault_crypto import MAGIC_EPV1, vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.middleware import McpToolError, ToolCallContext
-from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
-from eprjphys.server.panel import current_bridge
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    ToolCallContextProtocol as ToolCallContext,
+)
+from eprjphys.services.runtime_contracts import (
+    current_bridge,
+)
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,
     resolve_board_selector,
     validate_output_dir_path,
+)
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    ToolCallContextProtocol as ToolCallContext,
+)
+from eprjphys.services.runtime_contracts import (
+    current_bridge,
 )
 from eprjphys.vcs import (
     emit_junit_xml,

@@ -11,7 +11,6 @@ import pytest
 import shapely
 
 from conftest import McpSyncTestClient
-from eprjphys.adapters import load_board
 from eprjphys.core.intent import (
     DevicePowerIntent,
     PowerIntent,

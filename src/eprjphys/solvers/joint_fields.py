@@ -15,10 +15,7 @@ from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.field_operator import RebuildRequiredError
 from eprjphys.solvers.field_whatif import DcPreview, DcViaStudy, ReturnStudy, ReturnSweepPreview
-from eprjphys.solvers.gnd_return import (
-    _board_layer_z_positions_mm,
-    parse_gnd_scan_config,
-)
+from eprjphys.solvers.gnd_return import parse_gnd_scan_config
 from eprjphys.solvers.joint_impedance import (
     PdnSweep,
     bound_capacitors,
@@ -29,9 +26,9 @@ from eprjphys.solvers.joint_impedance import (
 from eprjphys.solvers.mesh_25d import (
     BoardDiscretization,
     CopperMesh,
-    _to_polygon_geom,
     build_board_layer_specs,
 )
+from eprjphys.solvers.mesh_geometry import board_layer_z_positions_mm, to_polygon_geom
 
 
 @dataclass(slots=True)
@@ -159,7 +156,7 @@ class JointFields:
         self.vias = defaultdict(list)
         self.pours = defaultdict(list)
         self.sites = defaultdict(dict)
-        self.z = _board_layer_z_positions_mm(board, 1.6)
+        self.z = board_layer_z_positions_mm(board, 1.6)
         for v in board.vias:
             self.vias[v.net].append(v)
         for p in board.pads:
@@ -168,7 +165,7 @@ class JointFields:
         rails = {c.power_net for c in self.caps.values()} | {self.net, self.ground}
         for p in board.polygons:
             if p.net in rails:
-                self.pours[p.net, p.layer].append(_to_polygon_geom(p))
+                self.pours[p.net, p.layer].append(to_polygon_geom(p))
         self.pdn = None
         if "pdn" in config or "pdn_mask" in self.targets or config["budget"].get("M", 0):
             self.pdn = PdnSweep(

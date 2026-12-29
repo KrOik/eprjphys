@@ -221,8 +221,8 @@ _LIGHT: dict[str, _Group] = {
         ("--text-disabled", "#999999"),
     ),
     "interaction": (
-        ("--accent", "#1890FF"),
-        ("--accent-hover", "#40A9FF"),
+        ("--accent", "#0958D9"),
+        ("--accent-hover", "#0050B3"),
         ("--accent-active", "#096DD9"),
         ("--accent-subtle", "rgba(24, 144, 255, 0.10)"),
         ("--accent-fg", "#0958D9"),
@@ -383,8 +383,8 @@ _DARK: dict[str, _Group] = {
         ("--text-disabled", "#8A8A8A"),
     ),
     "interaction": (
-        ("--accent", "#1890FF"),
-        ("--accent-hover", "#40A9FF"),
+        ("--accent", "#0958D9"),
+        ("--accent-hover", "#0050B3"),
         ("--accent-active", "#096DD9"),
         ("--accent-subtle", "rgba(24, 144, 255, 0.16)"),
         ("--accent-fg", "#8CC8FF"),

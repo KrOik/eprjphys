@@ -94,8 +94,8 @@ select optgroup {
 
 /* Focus visibility (WCAG / EDS section 11) */
 :focus-visible {
-  outline: none;
-  box-shadow: var(--int-focus-ring);
+  outline: 2px solid var(--int-focus);
+  outline-offset: 1px;
 }
 
 /* ===== 5-Zone App Grid ===== */

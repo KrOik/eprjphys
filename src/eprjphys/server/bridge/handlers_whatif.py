@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import inspect
 import tempfile
 from collections.abc import Mapping
 from http import HTTPStatus
@@ -49,7 +48,6 @@ from .analysis import (
     _analyze_cached_board_with_headers,
     _dc_scan_grid_key,
     _extract_phase3_request_options,
-    _scan_rails_compat,
     _screening_limits,
 )
 from .common import (
@@ -864,16 +862,7 @@ class _WhatIfHandlersMixin:
                     grid = entry.power_grid(dx_mm, cap, intent=intent)
                     if job is not None:
                         job.check()
-                    if (
-                        job is None
-                        or "on_rail_done" in inspect.signature(scan_all_rails).parameters
-                    ):
-                        # Newer pipeline builds publish directly to the scoped tracker.
-                        report = scan_all_rails(entry.board, discretization=grid, **options)
-                    else:
-                        report = _scan_rails_compat(
-                            job, entry.board, discretization=grid, **options
-                        )
+                    report = scan_all_rails(entry.board, discretization=grid, **options)
                 result = report.to_dict()
                 payload = _response(result)
                 if job is not None:
