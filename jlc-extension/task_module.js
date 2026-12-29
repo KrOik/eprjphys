@@ -1261,6 +1261,11 @@ var eprjphysTaskModule = (() => {
     return fwd || rev;
   }
 
+  function readPointScaled(raw, scale) {
+    const pt = readPoint(raw);
+    return pt ? { x: pt.x * scale, y: pt.y * scale } : null;
+  }
+
   async function applyWidenTracePatch(p, undoLog) {
     const kind = WIDEN_TRACE_KIND;
     const routed = parseRouteListMil(p);
@@ -1270,15 +1275,50 @@ var eprjphysTaskModule = (() => {
     if (!hasTraceApi()) {
       return { status: 'skipped', kind, reason: 'PRIMITIVE_LINE_API_UNAVAILABLE' };
     }
-    const targetW = toFiniteNum(
+    const params = p && p.params && typeof p.params === 'object' ? p.params : null;
+    let targetW = toFiniteNum(
       p.target_width_mil !== undefined ? p.target_width_mil : p.line_width_mil,
     );
+    if (!isFiniteNum(targetW)) {
+      const targetWMm = toFiniteNum(
+        p.target_width_mm !== undefined
+          ? p.target_width_mm
+          : (params ? params.target_width_mm : undefined),
+      );
+      if (isFiniteNum(targetWMm)) targetW = targetWMm * MM_TO_MIL;
+    }
     if (!isFiniteNum(targetW) || targetW <= 0 || targetW > MAX_TRACE_WIDTH_MIL) {
       return { status: 'skipped', kind, reason: 'INVALID_TARGET_WIDTH' };
     }
-    const hasEndpoints = readPoint(p.start_mil) && readPoint(p.end_mil);
-    const hasMid = readPoint({ x: p.x_mil, y: p.y_mil });
-    if (typeof p.net !== 'string' || !p.net || (!hasEndpoints && !hasMid)) {
+    const segList = [];
+    if (Array.isArray(p.segments_mil) && p.segments_mil.length > 0) {
+      for (let i = 0; i < p.segments_mil.length; i += 1) {
+        const s = p.segments_mil[i];
+        const p0 = Array.isArray(s) ? readPoint(s[0]) : null;
+        const p1 = Array.isArray(s) ? readPoint(s[1]) : null;
+        if (p0 && p1) segList.push({ start_mil: p0, end_mil: p1 });
+      }
+    } else if (Array.isArray(p.segments_mm) && p.segments_mm.length > 0) {
+      for (let i = 0; i < p.segments_mm.length; i += 1) {
+        const s = p.segments_mm[i];
+        const p0 = Array.isArray(s) ? readPointScaled(s[0], MM_TO_MIL) : null;
+        const p1 = Array.isArray(s) ? readPointScaled(s[1], MM_TO_MIL) : null;
+        if (p0 && p1) segList.push({ start_mil: p0, end_mil: p1 });
+      }
+    }
+    const start = readPoint(p.start_mil) || readPointScaled(p.start_mm, MM_TO_MIL);
+    const end = readPoint(p.end_mil) || readPointScaled(p.end_mm, MM_TO_MIL);
+    const mid = readPoint({ x: p.x_mil, y: p.y_mil }) ||
+      readPointScaled({ x: p.x_mm, y: p.y_mm }, MM_TO_MIL);
+    if (segList.length === 0 && ((start && end) || mid)) {
+      segList.push({
+        start_mil: start,
+        end_mil: end,
+        x_mil: mid ? mid.x : undefined,
+        y_mil: mid ? mid.y : undefined,
+      });
+    }
+    if (typeof p.net !== 'string' || !p.net || segList.length === 0) {
       return { status: 'skipped', kind, reason: 'INVALID_WIDEN_TRACE_PATCH' };
     }
     const layerId = resolveLayerId(p);
@@ -1296,41 +1336,70 @@ var eprjphysTaskModule = (() => {
       };
     }
     assertCanExecute();
-    const match = findMatchingLine(Array.isArray(lines) ? lines : [], p, layerId);
-    if (!match) {
+    const lineIndex = indexLines(Array.isArray(lines) ? lines : []);
+    const seenIds = new Set();
+    const matches = [];
+    for (let i = 0; i < segList.length; i += 1) {
+      const seg = segList[i];
+      const q = {
+        net: p.net,
+        match_tol_mil: p.match_tol_mil,
+        start_mil: seg.start_mil,
+        end_mil: seg.end_mil,
+        x_mil: seg.x_mil,
+        y_mil: seg.y_mil,
+      };
+      const m = findMatchingLine(lineIndex, q, layerId);
+      if (m && !seenIds.has(m.id)) {
+        seenIds.add(m.id);
+        matches.push(m);
+      }
+    }
+    if (matches.length === 0) {
       return { status: 'skipped', kind, reason: 'TRACE_SEGMENT_NOT_FOUND' };
     }
-    if (isFiniteNum(match.width) && targetW <= match.width + 1e-6) {
+    const toWiden = matches.filter((m) => !isFiniteNum(m.width) || targetW > m.width + 1e-6);
+    if (toWiden.length === 0) {
       return {
         status: 'skipped',
         kind,
         reason: 'NOT_A_WIDENING',
-        primitiveId: match.id,
-        currentWidthMil: match.width,
+        primitiveId: matches[0].id,
+        currentWidthMil: matches[0].width,
       };
     }
-    await assertWriteAllowed();
-    try {
-      await eda.pcb_PrimitiveLine.modify(match.id, { lineWidth: targetW });
-      if (undoLog && isFiniteNum(match.width)) {
-        undoLog.push({ op: 'restore_line', id: match.id, prev: { lineWidth: match.width } });
+    const widenedIds = [];
+    for (let i = 0; i < toWiden.length; i += 1) {
+      const m = toWiden[i];
+      await assertWriteAllowed();
+      try {
+        const modRes = await eda.pcb_PrimitiveLine.modify(m.id, { lineWidth: targetW });
+        if (modRes === false) {
+          throw new Error('TRACE_MODIFY_UNCONFIRMED');
+        }
+        if (undoLog && isFiniteNum(m.width)) {
+          undoLog.push({ op: 'restore_line', id: m.id, prev: { lineWidth: m.width } });
+        }
+        widenedIds.push(m.id);
+      } catch (err) {
+        if (isGuardFailureError(err)) throw err;
+        return {
+          status: 'error',
+          kind,
+          reason: 'TRACE_MODIFY_FAILED',
+          primitiveId: m.id,
+          detail: err && err.message ? err.message : String(err),
+        };
       }
-    } catch (err) {
-      if (isGuardFailureError(err)) throw err;
-      return {
-        status: 'error',
-        kind,
-        reason: 'TRACE_MODIFY_FAILED',
-        primitiveId: match.id,
-        detail: err && err.message ? err.message : String(err),
-      };
+      assertCanExecute();
     }
-    assertCanExecute();
     return {
       status: 'applied',
       kind,
-      primitiveId: match.id,
-      fromWidthMil: isFiniteNum(match.width) ? match.width : null,
+      primitiveId: widenedIds[0],
+      primitiveIds: widenedIds,
+      segmentCount: widenedIds.length,
+      fromWidthMil: isFiniteNum(toWiden[0].width) ? toWiden[0].width : null,
       toWidthMil: targetW,
     };
   }
@@ -5834,6 +5903,7 @@ var eprjphysTaskModule = (() => {
     extractDrcInfo,
     diffDrcInfo,
     buildDrcFingerprint,
+    resolveLayerId,
     syncDiffRules,
     handlers,
   };
