@@ -480,32 +480,6 @@ def _recover_layer_features(
     )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def build_board_layer_specs(
     board: BoardGeometry,
     net: str,
