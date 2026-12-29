@@ -45,7 +45,10 @@ const groups = {
     files: ['bridge_protocol'], exports: ['BridgeProtocol'],
   },
   'panel:task': {
-    files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'],
+    files: [],
+    host: ['task_module.js'],
+    exports: ['eprjphysTaskModule'],
+    private: ['uint8ToBase64Safe', 'bytesContainSchematicPayload'],
   },
   'panel:task-enabled': {
     files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'], enableWidening: true,
@@ -130,6 +133,11 @@ const groups = {
     files: ['core_state', 'bridge_client', 'task_runtime'],
     host: ['task_module.js', 'hot_update.js'],
     exports: ['state', 'eprjphysTaskModule', 'eprjphysHotUpdate', 'resolveLayerId', 'syncTaskOta', 'resetTaskOta'],
+  },
+  'panel:eda-ipc': {
+    files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
+    exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
+    private: ['probeHostBoardStats'],
   },
 };
 
