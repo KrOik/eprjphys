@@ -286,9 +286,7 @@ function runPrecheck(input) {
 `;
 
 function createCodedError(code, message) {
-  const err = new Error(message || code);
-  err.code = code;
-  return err;
+  return Object.assign(new Error(message || code), { code });
 }
 
 export function validatePrecheckInputs(code, options = {}) {
@@ -411,7 +409,9 @@ export async function precheckTaskModule(code, options = {}) {
     });
 
     child.on('error', (err) => {
-      const codeName = (err && err.code) || 'TASK_MODULE_PRECHECK_ERROR';
+      const codeName =
+        (err && 'code' in err && typeof err.code === 'string' && err.code) ||
+        'TASK_MODULE_PRECHECK_ERROR';
       finish(createCodedError(codeName, err && err.message ? err.message : String(err)));
     });
 

@@ -151,7 +151,7 @@ test('task module widening handles single-segment, multi-segment, mm, and inner 
 test('isPatchSelectable reflects trace API availability and feature flag', async () => {
   vi.resetModules();
   vi.stubGlobal('MIL_PER_MM', MIL_PER_MM);
-  vi.stubGlobal('hasEda', () => typeof eda !== 'undefined' && eda !== null);
+  vi.stubGlobal('hasEda', () => typeof globalThis.eda !== 'undefined' && globalThis.eda !== null);
   vi.stubGlobal('canLocateBoardInEda', () => true);
   vi.stubGlobal('eda', {
     pcb_PrimitiveLine: { getAll: async () => [], modify: async () => true },
