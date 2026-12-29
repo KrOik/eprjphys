@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections import deque
 from collections.abc import Mapping, Sequence
 
 import numpy as np
-from shapely.geometry import LineString, box
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
