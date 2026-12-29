@@ -1877,12 +1877,53 @@
       return true;
     }
 
+    let fieldBound = false;
+    let fieldFit = null;
+    let disposeFieldViewport = null;
+    let fieldVisibilityHandler = null;
+    let frequencyListObserver = null;
+    let fieldCanvasObserver = null;
+    let fieldObserversAttached = false;
+
+    function attachFieldObservers() {
+      if (!fieldBound || fieldObserversAttached) return;
+      fieldObserversAttached = true;
+      const canvas = $('gndFieldCanvas');
+      if (canvas && fieldFit) {
+        disposeFieldViewport = bindPcbViewport(canvas, scheduleField, fieldFit);
+      }
+      if (typeof document !== 'undefined' && fieldVisibilityHandler) {
+        document.addEventListener('visibilitychange', fieldVisibilityHandler);
+      }
+      if (frequencyListObserver) {
+        const list = $('gndFrequencyList');
+        if (list) frequencyListObserver.observe(list);
+      }
+      if (fieldCanvasObserver) {
+        const canvasInner = $('gndFieldCanvas')?.parentElement;
+        if (canvasInner) fieldCanvasObserver.observe(canvasInner);
+      }
+    }
+
+    function detachFieldObservers() {
+      if (!fieldObserversAttached) return;
+      fieldObserversAttached = false;
+      if (typeof disposeFieldViewport === 'function') {
+        disposeFieldViewport();
+        disposeFieldViewport = null;
+      }
+      if (typeof document !== 'undefined' && fieldVisibilityHandler) {
+        document.removeEventListener('visibilitychange', fieldVisibilityHandler);
+      }
+      if (frequencyListObserver) frequencyListObserver.disconnect();
+      if (fieldCanvasObserver) fieldCanvasObserver.disconnect();
+    }
+
     function bindField() {
       engine = getPcbCanvasEngine();
       const canvas = $('gndFieldCanvas');
-      const fit = () => { engine.resetView(); scheduleField(); };
-      bindPcbViewport(canvas, scheduleField, fit);
-      $('btnGndFit').addEventListener('click', fit);
+      fieldFit = () => { engine.resetView(); scheduleField(); };
+      $('btnGndFit').addEventListener('click', fieldFit);
       $('btnGndCompareSweep').addEventListener('click', () => $('btnGndSweep').click());
       $('btnGndNoise').addEventListener('click', () => {
         gndState.group3Sub = 'spectrum';
@@ -2085,10 +2126,10 @@
         scheduleField();
       });
       $('gndFrequency').addEventListener('change', ev => setCursorIndex(Math.round(Number(/** @type {HTMLInputElement} */ (ev.target).value))));
-      document.addEventListener('visibilitychange', () => document.hidden ? stopAnimation() : scheduleField());
+      fieldVisibilityHandler = () => (document.hidden ? stopAnimation() : scheduleField());
       if (typeof ResizeObserver !== 'undefined') {
         const list = $('gndFrequencyList');
-        new ResizeObserver(() => {
+        frequencyListObserver = new ResizeObserver(() => {
           const row = list.options[list.selectedIndex];
           if (!row || !list.clientHeight) return;
           // Do not scroll the outer dock when revealing the current solve point.
@@ -2096,13 +2137,15 @@
           if (offset < 0 || offset + row.offsetHeight > list.clientHeight) {
             list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
           }
-        }).observe(list);
-        const canvasInner = $('gndFieldCanvas')?.parentElement;
-        if (canvasInner) {
-          new ResizeObserver(() => {
-            if (isFieldActive()) scheduleField();
-          }).observe(canvasInner);
-        }
+        });
+        fieldCanvasObserver = new ResizeObserver(() => {
+          if (isFieldActive()) scheduleField();
+        });
+      }
+      fieldBound = true;
+      if (gndState.open) attachFieldObservers();
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', detachFieldObservers);
       }
     }
 
@@ -2644,6 +2687,7 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       gndState.open = true;
+      attachFieldObservers();
       if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
       if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
@@ -2670,6 +2714,7 @@
       if (!gndState.open) return;
       if (typeof hideBanner === 'function') hideBanner();
       gndState.open = false;
+      detachFieldObservers();
       abortAllInFlight();
       leaveField();
       fieldViewport = null;

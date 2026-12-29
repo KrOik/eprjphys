@@ -41,6 +41,22 @@
     ]);
 
     let pendingExtLink = null; // { href, hostname, label }
+    let previewStageObserver = null;
+    let previewStageObserved = false;
+
+    function connectPreviewStageObserver() {
+      if (previewStageObserved || !previewStageObserver) return;
+      const stage = $('silkPreviewStage');
+      if (!stage) return;
+      previewStageObserver.observe(stage);
+      previewStageObserved = true;
+    }
+
+    function disconnectPreviewStageObserver() {
+      if (!previewStageObserved || !previewStageObserver) return;
+      previewStageObserver.disconnect();
+      previewStageObserved = false;
+    }
 
     const sState = {
       opened: false,
@@ -1379,9 +1395,14 @@
       }
 
       if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(() => {
+        if (previewStageObserver) disconnectPreviewStageObserver();
+        previewStageObserver = new ResizeObserver(() => {
           if (sState.opened && shouldShowBoardPreview()) renderBoardPreview();
-        }).observe($('silkPreviewStage'));
+        });
+        if (sState.opened) connectPreviewStageObserver();
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', disconnectPreviewStageObserver);
       }
     }
 
@@ -2219,6 +2240,7 @@
     function close() {
       if (!sState.opened) return;
       if (typeof hideBanner === 'function') hideBanner();
+      disconnectPreviewStageObserver();
       toggle(false);
     }
 
@@ -2239,6 +2261,7 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
+      connectPreviewStageObserver();
       const rail = $('edsRail');
       if (rail) {
         rail.querySelectorAll('[data-ws]').forEach((b) => {
