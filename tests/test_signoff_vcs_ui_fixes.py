@@ -1173,22 +1173,20 @@ sandbox.state.vcs.ciReport = {{
   signoff: {{ level: 'fail', stages_executed: 1, stages_total: 1, blocking_count: 1 }},
 }};
 
-const clickHandlers = [];
+const panelClickHandlers = [];
+const fakeLocateBtn = {{
+  getAttribute: (attr) => (attr === 'data-fid' ? 'blk/S4%3Aconstraints/CONSTRAINT_KEEPOUT_OVERLAP/GND//0' : null),
+  closest: (sel) => (sel === '.so-locate-btn[data-fid]' ? fakeLocateBtn : null),
+}};
 const panel = {{
   innerHTML: '',
+  contains: () => true,
+  addEventListener: (ev, fn) => {{ if (ev === 'click') panelClickHandlers.push(fn); }},
   querySelector: () => null,
-  querySelectorAll: (sel) => {{
-    if (sel === '.so-locate-btn[data-fid]') {{
-      return [{{
-        getAttribute: () => 'blk/S4%3Aconstraints/CONSTRAINT_KEEPOUT_OVERLAP/GND//0',
-        addEventListener: (ev, fn) => {{ if (ev === 'click') clickHandlers.push(fn); }},
-      }}];
-    }}
-    return [];
-  }},
+  querySelectorAll: () => [],
 }};
 registered.signoff.render(panel, ctx);
-clickHandlers.forEach((fn) => fn({{ stopPropagation() {{}} }}));
+panelClickHandlers.forEach((fn) => fn({{ target: fakeLocateBtn, stopPropagation() {{}} }}));
 
 const findingInsHtml = registered.signoff.renderInspector(
   {{ ws: 'signoff', kind: 'finding', id: 'f0', item: keepoutFinding }},
