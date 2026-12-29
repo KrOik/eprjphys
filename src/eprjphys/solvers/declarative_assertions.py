@@ -38,12 +38,12 @@ from typing import Any
 from shapely import affinity
 from shapely.geometry import MultiPoint, Point, box
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
 
 from eprjphys.core.engineering_values import parse_engineering_value
 from eprjphys.core.gate_findings import GateReport, not_runnable_report
 from eprjphys.core.intent import is_ground_net_name
 from eprjphys.core.ir import BoardGeometry, Component, Pad
+from eprjphys.core.pcb_geometry import pad_copper_polygon
 from eprjphys.core.schematic_ir import SchematicLayoutSnapshot
 from eprjphys.core.units import MIL_TO_MM
 
@@ -672,21 +672,15 @@ class _BoardIndex:
         return self._lengths.get(net, 0.0)
 
     def pad_geom(self, pad: Pad) -> BaseGeometry:
-        polys = [
-            g
-            for cp in pad.copper_polygons
-            if len(cp.exterior_mm) >= 3
-            for g in [_safe_polygon(cp.exterior_mm, cp.holes_mm)]
-            if g is not None
-        ]
-        if polys:
-            return unary_union(polys)
+        comp = self.comps.get(pad.refdes)
+        angle = comp.angle_deg if comp is not None else 0.0
+        geom = pad_copper_polygon(pad, fallback_angle_deg=angle, allow_placeholder=True)
+        if geom is not None:
+            return geom
         if pad.width_mm <= 0.0 or pad.height_mm <= 0.0:
             return Point(pad.x_mm, pad.y_mm)
         hw, hh = 0.5 * pad.width_mm, 0.5 * pad.height_mm
         rect = box(pad.x_mm - hw, pad.y_mm - hh, pad.x_mm + hw, pad.y_mm + hh)
-        comp = self.comps.get(pad.refdes)
-        angle = comp.angle_deg if comp is not None else 0.0
         if abs(angle) > 1e-9:
             rect = affinity.rotate(rect, angle, origin=(pad.x_mm, pad.y_mm))
         return rect
@@ -731,16 +725,6 @@ class _BoardIndex:
         if any(p.is_placeholder for p in pads):
             return None, f"'{tok}' has unresolved pad geometry"
         return pads, ""
-
-
-def _safe_polygon(ext: Any, holes: Any) -> BaseGeometry | None:
-    from shapely.geometry import Polygon
-
-    try:
-        poly = Polygon(ext, holes)
-        return poly if poly.is_valid else poly.buffer(0)
-    except (ValueError, TypeError):
-        return None
 
 
 # ---------------------------------------------------------------------------
