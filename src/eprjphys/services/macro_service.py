@@ -25,7 +25,7 @@ from eprjphys.orchestration.design_plan import (
     PlanStepSpec,
 )
 from eprjphys.services.intent_service import validate_output_file_path
-from eprjphys.services.output_paths import check_output_root
+from eprjphys.services.output_paths import check_output_root, require_new_output
 from eprjphys.services.runtime_contracts import (
     MacroExecutionHooks,
     RegisteredToolProtocol,
@@ -284,10 +284,11 @@ def run_macro_launch(
             if isinstance(log_path, Path)
             else validate_output_file_path(
                 str(log_path),
-                allowed_suffixes=(".jsonl", ".log", ".json"),
+                allowed_suffixes=(".jsonl", ".log"),
                 allowed_roots=allowed_output_roots,
             )
         )
+        require_new_output(validated_log)
 
     executor = _build_step_executor(
         runtime=eff_runtime,

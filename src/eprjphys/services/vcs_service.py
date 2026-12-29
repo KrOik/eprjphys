@@ -7,7 +7,6 @@ the caller's lifespan-scoped `McpRuntimeContext`.
 import contextlib
 import json
 import tempfile
-import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -36,9 +35,24 @@ from eprjphys.core.watermark import (
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
+from eprjphys.core.pagination import (
+    decode_offset_cursor,
+    encode_offset_cursor,
+)
 from eprjphys.orchestration.handle_store import HandleRecord, HandleStoreError
+from eprjphys.services.board_selector import (
+    resolve_board_handle_record,
+    resolve_board_source,
+)
+from eprjphys.services.board_service import (
+    compute_board_snapshot_fingerprint as _compute_board_snapshot_fingerprint,
+)
 from eprjphys.services.kit_service import resolve_runtime_handles
-from eprjphys.services.output_paths import check_output_root, require_new_output
+from eprjphys.services.output_paths import (
+    check_output_root,
+    reject_protected_metadata_dirs,
+    require_new_output,
+)
 from eprjphys.services.runtime_contracts import (
     RuntimeContextProtocol as McpRuntimeContext,
 )
@@ -80,15 +94,7 @@ def compute_board_snapshot_fingerprint(
     refresh: bool = False,
 ) -> str | None:
     """Compute a deterministic geometry+BOM revision digest for `board_path`."""
-    if not board_path.exists():
-        return None
-    if board_path.suffix.lower() in {".esch2", ".kicad_sch"}:
-        from eprjphys.vcs.archive import compute_file_sha256
-
-        return compute_file_sha256(board_path)
-    from eprjphys.pipeline import compute_board_revision_fingerprint, load_board_cached
-
-    return compute_board_revision_fingerprint(load_board_cached(board_path, force_refresh=refresh))
+    return _compute_board_snapshot_fingerprint(board_path, refresh=refresh)
 
 
 def mint_runtime_board_ref(
@@ -144,45 +150,7 @@ def resolve_runtime_board_record(
     board_ref: str,
 ) -> HandleRecord:
     """Resolve a `c_*` handle against `runtime.handles`, converting errors to `McpToolError`."""
-    try:
-        if runtime is not None and hasattr(runtime, "resolve_board_ref"):
-            rec: HandleRecord = runtime.resolve_board_ref(board_ref)
-        else:
-            rec = resolve_runtime_handles(runtime).resolve(board_ref, expected_prefix="c")
-    except HandleStoreError as exc:
-        raise McpToolError(
-            exc.message,
-            error_code=exc.code,
-            recovery_hints=[
-                "Re-read or synchronize the board via `eprjphys_workbench_sync` or "
-                "`eprjphys_board_validate` to obtain a fresh `board_ref`.",
-            ],
-            retry_safe=False,
-            details={"handle": exc.handle, **exc.details},
-        ) from exc
-
-    expected_fp = rec.metadata.get("board_fingerprint") or rec.fingerprint
-    raw_path = rec.payload.get("board_path")
-    if expected_fp is not None and isinstance(raw_path, str) and raw_path:
-        try:
-            current_fp = compute_board_snapshot_fingerprint(Path(raw_path), refresh=False)
-        except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            raise McpToolError(
-                "Board snapshot cannot be reloaded.",
-                error_code="HANDLE_CONFLICT",
-                recovery_hints=["Re-synchronize or re-open the board file to mint a new handle."],
-                retry_safe=False,
-                details={"handle": board_ref, "reason": "stale_board_snapshot"},
-            ) from exc
-        if current_fp is not None and current_fp != expected_fp:
-            raise McpToolError(
-                "Board geometry or BOM changed since `board_ref` was minted.",
-                error_code="HANDLE_CONFLICT",
-                recovery_hints=["Refresh the board handle and regenerate any dependent patches."],
-                retry_safe=False,
-                details={"handle": board_ref, "reason": "stale_board_snapshot"},
-            )
-    return rec
+    return resolve_board_handle_record(runtime, board_ref, verify_snapshot=True)
 
 
 def resolve_board_path_from_selectors(
@@ -194,60 +162,17 @@ def resolve_board_path_from_selectors(
     required: bool = True,
 ) -> Path | None:
     """Resolve `board_path`, `board_ref`, or `board_token` into a filesystem `Path`."""
-    resolved_from_ref: Path | None = None
-    if board_ref is not None and board_ref.strip():
-        rec = resolve_runtime_board_record(runtime, board_ref.strip())
-        ref_path_str = rec.payload.get("board_path")
-        if not isinstance(ref_path_str, str) or not ref_path_str.strip():
-            raise McpToolError(
-                f"Handle {board_ref!r} does not carry a valid board_path.",
-                error_code="HANDLE_CONFLICT",
-                retry_safe=False,
-            )
-        resolved_from_ref = Path(ref_path_str).resolve()
-
-    if board_path is not None and board_path.strip():
-        explicit_path = Path(board_path.strip()).resolve()
-        if resolved_from_ref is not None and explicit_path != resolved_from_ref:
-            raise McpToolError(
-                f"Explicit `board_path` conflicts with `board_ref` '{board_ref}'.",
-                error_code="HANDLE_CONFLICT",
-                recovery_hints=["Pass either `board_ref` or `board_path`, or ensure they match."],
-                retry_safe=False,
-                details={
-                    "handle": board_ref,
-                    "handle_board_path": str(resolved_from_ref),
-                    "provided_board_path": str(explicit_path),
-                },
-            )
-        return explicit_path
-
-    if resolved_from_ref is not None:
-        return resolved_from_ref
-
-    if board_token is not None and board_token.strip() and runtime is not None:
-        bridge = runtime.bridge_server
-        board_cache = getattr(bridge, "board_cache", None) if bridge is not None else None
-        if board_cache is not None and hasattr(board_cache, "latest"):
-            entry = board_cache.latest(
-                board_token=board_token.strip(),
-                project_uuid=None,
-                document_uuid=None,
-            )
-            managed = getattr(entry, "managed_board_path", None) if entry is not None else None
-            if isinstance(managed, str) and managed.strip():
-                return Path(managed).resolve()
-
-    if required:
-        raise McpToolError(
-            "Provide `board_path` or `board_ref` to identify the target board.",
-            error_code="INVALID_ARGUMENT",
-            recovery_hints=[
-                "Pass `board_path` to a local PCB project or `board_ref` (`c_*`) from a prior "
-                "query or `eprjphys_workbench_sync`.",
-            ],
-        )
-    return None
+    source = resolve_board_source(
+        runtime,
+        board_path=board_path,
+        board_ref=board_ref,
+        board_token=board_token,
+        allow_live_panel=False,
+        resolve_explicit_path=True,
+        verify_snapshot=True,
+        required=required,
+    )
+    return source.board_path if source is not None else None
 
 
 def resolve_effective_repo_root(
@@ -301,10 +226,7 @@ def validate_output_path(
         raise ValueError(
             f"MCP output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() in {".git", ".eprjphys"} for part in resolved.parts):
-        raise ValueError(
-            f"Writing inside .git or .eprjphys directory is forbidden: {safe_raw!r}"
-        )
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 

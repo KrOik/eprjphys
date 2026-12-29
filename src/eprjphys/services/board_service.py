@@ -1,27 +1,20 @@
 """Transport-agnostic board structure, geometry probe, topology, pinout, and diff services."""
 
 import hashlib
-import inspect
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
-from eprjphys.adapters import load_board
-from eprjphys.adapters.lceda_cli import LcedaCliClient, LcedaCliError
 from eprjphys.adapters.pcb_documents import load_document
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.payload import (
-    PREC_MM,
-    compact_value,
     dumps_canonical,
     normalize_path_str,
-    quantize_float,
     sanitize_error_text,
 )
 from eprjphys.core.query_index import finish_page, search_text, table_page
-from eprjphys.core.stackup_presets import list_stackup_presets
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.core.topology_index import select_topology, topology_response
@@ -29,11 +22,15 @@ from eprjphys.orchestration.board_studies import file_study
 from eprjphys.orchestration.compact_views import compact_probe
 from eprjphys.orchestration.project_cache import Project, read_project
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
-from eprjphys.services.output_paths import check_output_root, require_new_output, staged_output
+from eprjphys.services.output_paths import (
+    check_output_root,
+    reject_protected_metadata_dirs,
+    require_new_output,
+    staged_output,
+)
+from eprjphys.services.pipeline_dispatch import call_supported
 from eprjphys.solvers.board_index import FEATURE_KINDS, VIEWS
-from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
-from eprjphys.solvers.return_path import scan_board_return_paths
 
 PROBE_INDEX_KEYS: frozenset[str] = frozenset(
     {
@@ -88,27 +85,13 @@ PROBE_FIELDS_BY_ACTION: dict[str, frozenset[str]] = {
 }
 
 
-def _call_supported(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Invoke `fn` forwarding only keyword arguments supported by its signature."""
-    sig = inspect.signature(fn)
-    accepts_varkw = any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    if accepts_varkw:
-        filtered = {k: v for k, v in kwargs.items() if v is not None or k in sig.parameters}
-        return fn(*args, **filtered)
-    allowed = set(sig.parameters.keys())
-    filtered = {k: v for k, v in kwargs.items() if k in allowed}
-    return fn(*args, **filtered)
-
-
 def validate_output_path(
     raw_path: Any,
     *,
     allowed_suffixes: tuple[str, ...],
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> Path:
-    """Validate an output file path against path traversal, `.git` writes, and allowed roots."""
+    """Validate an output file path against traversal, metadata writes, and allowed roots."""
     if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
         raise ValueError("Output path must be a non-empty string.")
     raw_str = str(raw_path)
@@ -122,8 +105,7 @@ def validate_output_path(
         raise ValueError(
             f"Output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() == ".git" for part in resolved.parts):
-        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 
@@ -171,15 +153,7 @@ def load_board_for_scope(
 
 def resolve_epcb2_file(board_path: Path) -> Path | None:
     """Locate an `.epcb2` file directly or inside an extracted `.eprj3` project directory."""
-    if hasattr(pipeline, "resolve_epcb2_file"):
-        return pipeline.resolve_epcb2_file(board_path)
-    if board_path.is_file() and board_path.suffix.lower() == ".epcb2":
-        return board_path
-    if board_path.is_dir():
-        matches = sorted(board_path.rglob("*.epcb2"))
-        if matches:
-            return matches[0]
-    return None
+    return pipeline.resolve_epcb2_file(board_path)
 
 
 def run_board_sanity(
@@ -191,89 +165,13 @@ def run_board_sanity(
     layer_count: int | None = None,
 ) -> dict[str, Any]:
     """Validate board geometry and stackup, or list built-in JLCPCB stackup presets."""
-    if hasattr(pipeline, "run_validate"):
-        return _call_supported(
-            pipeline.run_validate,
-            board_path,
-            with_cli=with_cli,
-            stackup_preset=stackup_preset,
-            list_presets=list_presets,
-            layer_count=layer_count,
-        )
-
-    if list_presets:
-        presets = list_stackup_presets(layer_count=layer_count)
-        return {
-            "count": len(presets),
-            "presets": [
-                {
-                    "id": p.id,
-                    "layer_count": p.layer_count,
-                    "board_thickness_mm": p.board_thickness_mm,
-                    "outer_copper_oz": p.outer_copper_oz,
-                    "inner_copper_oz": p.inner_copper_oz,
-                    "prepreg_family": p.prepreg_family,
-                }
-                for p in presets
-            ],
-        }
-
-    if board_path is None:
-        raise ValueError("board_path is required unless list_presets=True.")
-
-    board = load_board(board_path)
-    bbox = board.bounding_box_mm()
-    result: dict[str, Any] = {
-        "board_name": board.name,
-        "valid_parse": True,
-        "copper_layers": len(board.copper_layers()),
-        "total_stackup_layers": len(board.stackup),
-        "nets": len(board.nets),
-        "traces": len(board.traces),
-        "vias": len(board.vias),
-        "polygons": len(board.polygons),
-        "pads": len(board.pads),
-        "components": len(board.components),
-        "keepouts": len(board.keepouts),
-        "bounding_box_mm": (
-            [quantize_float(v, PREC_MM) for v in bbox] if bbox is not None else None
-        ),
-    }
-    if board.parse_warnings:
-        result["parse_warnings"] = list(board.parse_warnings)
-    epcb2 = resolve_epcb2_file(board_path)
-    if with_cli and epcb2 is not None:
-        client = LcedaCliClient()
-        try:
-            fmt = client.validate_format(epcb2, max_problems=10)
-            result["cli_format_validation"] = fmt.to_compact_dict(top_n=10)
-        except LcedaCliError as exc:
-            result["cli_format_validation"] = {
-                "ok": False,
-                "error": sanitize_error_text(str(exc)),
-            }
-    return compact_value(
-        result,
-        omit_defaults={
-            "traces": 0,
-            "vias": 0,
-            "polygons": 0,
-            "pads": 0,
-            "components": 0,
-            "keepouts": 0,
-        },
-        keep_keys=frozenset(
-            {
-                "board_name",
-                "valid_parse",
-                "copper_layers",
-                "total_stackup_layers",
-                "nets",
-                "cli_format_validation",
-                "ok",
-            }
-        ),
-        float_decimals=PREC_MM,
+    return call_supported(
+        pipeline.run_validate,
+        board_path,
+        with_cli=with_cli,
+        stackup_preset=stackup_preset,
+        list_presets=list_presets,
+        layer_count=layer_count,
     )
 
 
@@ -354,92 +252,27 @@ def run_board_diff(
     if top_n < 1:
         raise ValueError(f"top_n must be >= 1, got {top_n!r}.")
 
-    if hasattr(pipeline, "run_board_diff"):
-        res = _call_supported(
-            pipeline.run_board_diff,
-            before_board_path,
-            after_board_path,
-            expected_prediction=expected_prediction,
-            intent_path=intent_path,
-            dx_mm=dx_mm,
-            coupled=coupled,
-            ambient_temp_c=ambient_temp_c,
-            include_loop_gnd=include_loop_gnd,
-            include_return_path=include_return_path,
-            include_impedance=include_impedance,
-            max_rails=max_rails,
-            drop_regression_tol_mv=drop_regression_tol_mv,
-            temp_regression_tol_c=temp_regression_tol_c,
-            top_n=top_n,
-            out_markdown=out_markdown,
-            out_json=out_json,
-            pretty=pretty,
-        )
-        return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
-
-    before_board = load_board(before_board_path)
-    after_board = load_board(after_board_path)
-    before_rep = pipeline.scan_all_rails(
+    res = call_supported(
+        pipeline.run_board_diff,
         before_board_path,
-        intent_path=intent_path,
-        dx_mm=dx_mm,
-        coupled=coupled,
-        ambient_temp_c=ambient_temp_c if ambient_temp_c is not None else 25.0,
-        include_loop_gnd=include_loop_gnd,
-        max_rails=max_rails,
-    )
-    after_rep = pipeline.scan_all_rails(
         after_board_path,
+        expected_prediction=expected_prediction,
         intent_path=intent_path,
         dx_mm=dx_mm,
         coupled=coupled,
-        ambient_temp_c=ambient_temp_c if ambient_temp_c is not None else 25.0,
+        ambient_temp_c=ambient_temp_c,
         include_loop_gnd=include_loop_gnd,
+        include_return_path=include_return_path,
+        include_impedance=include_impedance,
         max_rails=max_rails,
-    )
-    before_scan = (
-        before_rep.to_dict(surface="mcp") if hasattr(before_rep, "to_dict") else dict(before_rep)
-    )
-    after_scan = (
-        after_rep.to_dict(surface="mcp") if hasattr(after_rep, "to_dict") else dict(after_rep)
-    )
-
-    before_rp = (
-        len(scan_board_return_paths(before_board).crossings) if include_return_path else None
-    )
-    after_rp = len(scan_board_return_paths(after_board).crossings) if include_return_path else None
-    before_imp = scan_board_impedance(before_board).violations_count if include_impedance else None
-    after_imp = scan_board_impedance(after_board).violations_count if include_impedance else None
-
-    diff_report = compute_board_diff(
-        before_scan,
-        after_scan,
-        before_board_name=before_board.name,
-        after_board_name=after_board.name,
-        before_return_crossings=before_rp,
-        after_return_crossings=after_rp,
-        before_impedance_violations=before_imp,
-        after_impedance_violations=after_imp,
-        before_parse_warnings=len(before_board.parse_warnings),
-        after_parse_warnings=len(after_board.parse_warnings),
         drop_regression_tol_mv=drop_regression_tol_mv,
         temp_regression_tol_c=temp_regression_tol_c,
+        top_n=top_n,
+        out_markdown=out_markdown,
+        out_json=out_json,
+        pretty=pretty,
     )
-    result = diff_report.to_compact_dict(top_n=top_n)
-    if out_markdown is not None:
-        md_text = render_board_diff_markdown(diff_report, max_rows=top_n)
-        out_markdown.parent.mkdir(parents=True, exist_ok=True)
-        out_markdown.write_text(md_text, encoding="utf-8", newline="\n")
-        result["out_markdown"] = normalize_path_str(out_markdown)
-    if out_json is not None:
-        out_json.parent.mkdir(parents=True, exist_ok=True)
-        out_json.write_text(
-            dumps_canonical(result, pretty=pretty) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        result["out_json"] = normalize_path_str(out_json)
-    return result
+    return res.to_compact_dict(top_n=top_n) if hasattr(res, "to_compact_dict") else dict(res)
 
 
 def run_board_contrast(

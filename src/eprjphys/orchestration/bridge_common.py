@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import importlib.util
 import json
 import math
@@ -501,6 +502,60 @@ def _fast_dumps_canonical(payload: Any) -> str:
     except (TypeError, ValueError):
         pass
     return dumps_canonical(payload)
+
+
+_GZIP_MIN_BYTES: int = 1024
+_GZIP_COMPRESS_LEVEL: int = 6
+
+
+def _gzip_compress(data: bytes) -> bytes:
+    """Compress UTF-8 response bytes deterministically with stdlib gzip."""
+    return gzip.compress(data, compresslevel=_GZIP_COMPRESS_LEVEL, mtime=0)
+
+
+def _accepts_gzip(headers: Any) -> bool:
+    """Return True if the request's Accept-Encoding header(s) allow gzip."""
+    if headers is None:
+        return False
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        raw_values = get_all("Accept-Encoding") or []
+    else:
+        single = headers.get("Accept-Encoding")
+        raw_values = [single] if single else []
+    if not raw_values:
+        return False
+
+    gzip_q: float | None = None
+    wildcard_q: float | None = None
+    for header_val in raw_values:
+        if not isinstance(header_val, str):
+            continue
+        for item in header_val.split(","):
+            parts = item.split(";")
+            coding = parts[0].strip().lower()
+            if not coding:
+                continue
+            q = 1.0
+            for param in parts[1:]:
+                key, sep, val = param.partition("=")
+                if sep and key.strip().lower() == "q":
+                    try:
+                        parsed = float(val.strip())
+                        q = parsed if (math.isfinite(parsed) and parsed >= 0.0) else 0.0
+                    except ValueError:
+                        q = 0.0
+                    break
+            if coding in ("gzip", "x-gzip"):
+                gzip_q = q if gzip_q is None else max(gzip_q, q)
+            elif coding == "*":
+                wildcard_q = q if wildcard_q is None else max(wildcard_q, q)
+
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    if wildcard_q is not None:
+        return wildcard_q > 0.0
+    return False
 
 
 def _ttl_seconds(name: str) -> float:

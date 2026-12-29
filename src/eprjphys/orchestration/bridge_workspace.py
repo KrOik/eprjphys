@@ -43,6 +43,7 @@ from eprjphys.vcs.lifecycle import (
     stable_pcb_headers,
     verified_reexport,
     workspace_lock,
+    workspace_lock_for,
 )
 from eprjphys.vcs.store import HardwareRepo, VcsError, _atomic_write_bytes, _atomic_write_json
 
@@ -153,16 +154,16 @@ def _remove_managed_workspace(path: Path) -> None:
 
 def _prune_expired_managed_workspaces(ttl_seconds: float, active: set[str] | None = None) -> int:
     removed = 0
-    with _MANAGED_WORKSPACE_LOCK:
-        for path, _ in _managed_dirs():
-            with contextlib.suppress(OSError):
-                if (
-                    str(path) not in (active or ())
-                    and time.time() - path.stat().st_mtime >= ttl_seconds
-                    and not _has_managed_history(path)
-                ):
-                    _remove_managed_workspace(path)
-                    removed += 1
+    for path, _ in _managed_dirs():
+        with workspace_lock_for(path), contextlib.suppress(OSError):
+            if (
+                path.is_dir()
+                and str(path) not in (active or ())
+                and time.time() - path.stat().st_mtime >= ttl_seconds
+                and not _has_managed_history(path)
+            ):
+                _remove_managed_workspace(path)
+                removed += 1
     return removed
 
 
@@ -215,10 +216,10 @@ def _sync_managed_workspace(
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
     display_name = (project_name or "").strip() or Path(safe_name).stem or "project"
     project_key = _managed_project_key(seed, display_name, document_uuid)
-    with _MANAGED_WORKSPACE_LOCK:
+    ws_dir = _managed_workspaces_root() / project_key
+    with workspace_lock_for(ws_dir):
         history = []
         try:
-            ws_dir = _managed_workspaces_root() / project_key
             ws_dir.mkdir(parents=True, exist_ok=True)
             if ws_dir.resolve() != ws_dir:
                 raise ValueError("Invalid workspace directory")
@@ -384,12 +385,14 @@ def _ensure_managed_baseline(
     """Lazily materialize a deferred initial baseline commit when VCS/CI accesses the repo."""
     if not repo_root:
         return
-    with contextlib.suppress(OSError, ValueError):
+    try:
         ws_dir = Path(repo_root).resolve()
         marker_file = ws_dir / ".eprjphys" / _DEFERRED_BASELINE_MARKER
         if not marker_file.is_file():
             return
-    with _MANAGED_WORKSPACE_LOCK:
+    except (OSError, ValueError):
+        return
+    with workspace_lock_for(ws_dir):
         if not marker_file.is_file():
             return
         board_filename: str | None = None
@@ -443,7 +446,7 @@ def _snapshot_managed_repair(
         for p in applied_patches
     )
     message = f"一键修复：+{via_count} 过孔" if via_count else "一键修复：加宽走线"
-    with _MANAGED_WORKSPACE_LOCK:
+    with workspace_lock_for(repo.root_dir):
         if read_board_bytes(board_file) != entry.raw_bytes:
             raise ValueError("托管板文件已更新，请重新读取 PCB。")
         history = repo.log(limit=2)

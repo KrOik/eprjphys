@@ -119,7 +119,7 @@ def field_evidence(
 
 def return_inputs(board, intent, intent_source, config, cfg):
     """Ground-only AC previews have no DC rail current or source/load terminals."""
-    from eprjphys.solvers.gnd_return import _auto_detect_decaps
+    from eprjphys.solvers.gnd_decap_helpers import auto_detect_decaps
 
     supplied = intent is not None and intent_source != "auto_draft"
     origins = {"intent": intent_source if supplied else "board_draft"}
@@ -140,7 +140,7 @@ def return_inputs(board, intent, intent_source, config, cfg):
         if cfg.decaps is not None:
             origins["models"] = "explicit"
         elif supplied:
-            cfg.decaps = _auto_detect_decaps(
+            cfg.decaps = auto_detect_decaps(
                 board,
                 cfg.gnd_net or "GND",
                 [layer.name for layer in board.copper_layers()],

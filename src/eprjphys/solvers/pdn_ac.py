@@ -23,15 +23,21 @@ from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
 
 from .dc_contacts import effective_radius_mm
+from .gnd_decap_helpers import (
+    dielectric_between_layers,
+    layer_effective_return_heights_m,
+)
 from .gnd_return import (
-    _dielectric_between_layers,
-    _layer_effective_return_heights_m,
     parse_capacitance_farads,
     sheet_impedance_ohm_per_sq,
     skin_depth_m,
     via_partial_inductance_h,
 )
-from .mesh_25d import BoardDiscretization, NodeSet, _terminal_geometry
+from .mesh_25d import (
+    BoardDiscretization,
+    NodeSet,
+)
+from .mesh_geometry import terminal_geometry
 from .parallel_pool import ParallelSweepExecutor, sweep_threads
 from .pdn_network import _contact
 from .pdn_transient import step_response
@@ -169,7 +175,7 @@ def _via_skin_multiplier(plating_arr: np.ndarray, f: float, temp: float) -> np.n
 def _target_pad_self_radius_mm(region) -> float | None:
     if isinstance(region, NodeSet):
         return None
-    geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
+    geom = None if isinstance(region, np.ndarray) else terminal_geometry(region)
     if geom is not None and not geom.is_empty and geom.area > 1.0e-9:
         # Uniform-current self-radius of a filled 2D pad of area A (exact to <0.5% for squares/disks).
         return max(0.02, math.sqrt(float(geom.area) / math.pi) * math.exp(-0.25) * 1.0210)
@@ -233,7 +239,7 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
 
 def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
     """Distribute a point/sub-cell contact over an intact disk of radius >= r_target so r_eff >= r_target."""
-    geom = None if isinstance(region, np.ndarray) else _terminal_geometry(region)
+    geom = None if isinstance(region, np.ndarray) else terminal_geometry(region)
     if geom is not None and not geom.is_empty:
         c_pt = geom.centroid
         cx, cy = float(c_pt.x), float(c_pt.y)
@@ -474,7 +480,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
     gap_ers = np.empty(max(0, n_cu - 1), dtype=float)
     gap_tds = np.empty(max(0, n_cu - 1), dtype=float)
     for i in range(n_cu - 1):
-        h_m, eff_er, eff_td = _dielectric_between_layers(
+        h_m, eff_er, eff_td = dielectric_between_layers(
             board, m_first.layer_names[i], m_first.layer_names[i + 1], z_map
         )
         gaps[i] = h_m
@@ -592,7 +598,7 @@ def _copper(grid, board, nets, ground, ports, anchors, base, near_rail, temp, *,
 
     cu_stack = board.copper_layers()
     if len(cu_stack) == n_cu:
-        heights_map = _layer_effective_return_heights_m(board, cu_stack, z_map)
+        heights_map = layer_effective_return_heights_m(board, cu_stack, z_map)
         h_eff = np.array(
             [heights_map.get(name, max(float(gaps.sum()) * 0.5, 1.0e-4)) for name in m.layer_names],
             dtype=float,

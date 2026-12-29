@@ -161,6 +161,59 @@ def test_plan_rejects_conflicting_document(tmp_path, registry, location):
     assert not calls
 
 
+def test_plan_run_rejects_metadata_dirs_json_suffix_and_existing_files(
+    tmp_path, monkeypatch, registry
+):
+    catalog, calls = registry
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+    steps = [{"id": "r", "tool": "eprjphys_board_read"}]
+
+    meta_dir = tmp_path / ".eprjphys"
+    meta_dir.mkdir()
+    locks_json = meta_dir / "locks.json"
+    locks_json.write_text('{"canary":"locks"}\n', encoding="utf-8")
+    locks_jsonl = meta_dir / "locks.jsonl"
+    locks_jsonl.write_text('{"canary":"locks-jsonl"}\n', encoding="utf-8")
+    canary_json = tmp_path / "existing-canary.json"
+    canary_json.write_text('{"canary":"json"}\n', encoding="utf-8")
+    existing_jsonl = tmp_path / "existing-run.jsonl"
+    existing_jsonl.write_text('{"canary":"jsonl"}\n', encoding="utf-8")
+
+    # String paths: .json suffix, .eprjphys metadata dir, and existing .jsonl are all rejected.
+    with pytest.raises(ValueError, match="extensions"):
+        run_macro_launch(steps, log_path=str(locks_json), catalog=catalog)
+    with pytest.raises(ValueError, match=r"\.git|\.eprjphys"):
+        run_macro_launch(steps, log_path=str(locks_jsonl), catalog=catalog)
+    with pytest.raises(ValueError, match="extensions"):
+        run_macro_launch(steps, log_path=str(canary_json), catalog=catalog)
+    with pytest.raises(ValueError, match="already exists"):
+        run_macro_launch(steps, log_path=str(existing_jsonl), catalog=catalog)
+
+    # Path objects pointing to existing files are also rejected by run_macro_launch and runner.run.
+    with pytest.raises(ValueError, match="already exists"):
+        run_macro_launch(steps, log_path=existing_jsonl, catalog=catalog)
+    with pytest.raises(DesignPlanError) as exists_err:
+        DesignPlanRunner().run(
+            [PlanStepSpec("r", "eprjphys_board_read", {}, read_only=True)],
+            lambda *_: {"ok": True},
+            log_path=existing_jsonl,
+        )
+    assert exists_err.value.error_code == "PLAN_LOG_EXISTS"
+
+    assert locks_json.read_text(encoding="utf-8") == '{"canary":"locks"}\n'
+    assert locks_jsonl.read_text(encoding="utf-8") == '{"canary":"locks-jsonl"}\n'
+    assert canary_json.read_text(encoding="utf-8") == '{"canary":"json"}\n'
+    assert existing_jsonl.read_text(encoding="utf-8") == '{"canary":"jsonl"}\n'
+    assert calls == []
+
+    # Fresh .jsonl path still succeeds.
+    fresh = tmp_path / "fresh-run.jsonl"
+    result = run_macro_launch(steps, log_path=str(fresh), catalog=catalog)
+    assert result["ok"] is True
+    assert fresh.is_file()
+    assert calls == ["read"]
+
+
 def _write_interrupted_read_journal(log_path: Path, *, tool: str = "eprjphys_board_read") -> int:
     """Create a valid v1 journal interrupted mid-read so resume_run would execute and append."""
     runner = DesignPlanRunner(read_only_tools=frozenset({tool}))

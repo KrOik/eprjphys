@@ -51,6 +51,7 @@ from eprjphys.core.payload import (
     truncate_top_n,
     via_sort_key,
 )
+from eprjphys.core.pcb_geometry import via_layer_range
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.copper_routes import strap_patch, widen_patch
@@ -362,14 +363,6 @@ def _copper_layer_span(
     return ordered_layers
 
 
-def _via_layer_range(via: Via, layer_idx: dict[str, int]) -> tuple[int, int] | None:
-    i0 = layer_idx.get(via.start_layer)
-    i1 = layer_idx.get(via.end_layer)
-    if i0 is None or i1 is None:
-        return None
-    return (i0, i1) if i0 <= i1 else (i1, i0)
-
-
 class _BoardSpatialIndex:
     """Per-layer `shapely.STRtree` index built once for O(log N) clearance checks."""
 
@@ -387,7 +380,7 @@ class _BoardSpatialIndex:
         # Global via spatial index (point tree + exact Euclidean radius lookup).
         self._vias: list[Via] = list(board.vias)
         self._via_ranges: list[tuple[int, int] | None] = [
-            _via_layer_range(v, self.layer_idx) for v in self._vias
+            via_layer_range(v, self.layer_idx) for v in self._vias
         ]
         self._max_via_half_pad: float = max(
             (max(v.pad_mm / 2.0, 1.0e-4) for v in self._vias),
