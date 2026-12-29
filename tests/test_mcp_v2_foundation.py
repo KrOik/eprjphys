@@ -714,6 +714,12 @@ async def test_pcb_probes_profile_and_enable_unsafe_gate() -> None:
         blocked = await session.call_tool("eprjphys_power_solve", {"kind": "ok"})
         assert blocked.is_error is True
         assert blocked.structured_content["error_code"] == "TOOL_DISABLED_IN_PROFILE"  # type: ignore[index]
+        assert blocked.structured_content["retry_safe"] is False  # type: ignore[index]
+
+        restricted = await session.call_tool("eprjphys_board_pinout", {"out_path": "out.json"})
+        assert restricted.is_error is True
+        assert restricted.structured_content["error_code"] == "PROFILE_RESTRICTED"  # type: ignore[index]
+        assert restricted.structured_content["retry_safe"] is False  # type: ignore[index]
 
         # Resource reading still works under --profile pcb-probes.
         status_read = await session.read_resource(SYSTEM_STATUS_URI)
@@ -757,6 +763,7 @@ async def test_fixed_catalog_never_grows_across_sessions() -> None:
         for session in (a, b):
             direct = await session.call_tool("eprjphys_power_solve", {"kind": "ok"})
             assert direct.structured_content["error_code"] == "TOOL_NOT_LISTED"
+            assert direct.structured_content["retry_safe"] is False
             result = await session.call_tool(
                 "eprjphys_kit_read", {"name": "eprjphys_power_solve", "arguments": {"kind": "ok"}}
             )
@@ -785,14 +792,26 @@ async def test_cached_discovery_dispatch_preserves_permissions_and_target_schedu
         assert not initial[write].annotations.read_only_hint
         assert initial[write].annotations.destructive_hint
         assert initial[write].input_schema["properties"]["name"]["enum"] == [target]
+        assert initial[read].input_schema["properties"]["arguments"]["type"] == ["object", "null"]
+        assert initial[write].input_schema["properties"]["arguments"]["type"] == ["object", "null"]
         assert target not in initial[read].input_schema["properties"]["name"]["enum"]
         assert target not in initial
         schema = await session.read_resource(f"eprjphys://schemas/{read}/input")
         assert json.loads(schema.contents[0].text) == initial[read].input_schema
 
-        # Name only inspects even a write target. No scheduler or handler runs.
-        inspected = await session.call_tool(write, {"name": target})
-        assert inspected.structured_content["input_schema"] == app.catalog.get(target).input_schema
+        # Omitted or null arguments inspects even a write target; no handler runs.
+        for via, args, target_name in (
+            (write, {"name": target}, target),
+            (write, {**commit, "arguments": None}, target),
+            (read, {"name": "eprjphys_power_solve", "arguments": None}, "eprjphys_power_solve"),
+        ):
+            inspected = await session.call_tool(via, args)
+            assert not inspected.is_error
+            assert (
+                inspected.structured_content["input_schema"]
+                == app.catalog.get(target_name).input_schema
+            )
+        assert not bridge.scheduler.recent
         for via, args, code in (
             (read, commit, "INVALID_DISPATCH_TARGET"),
             (write, {"name": "eprjphys_power_solve"}, "INVALID_DISPATCH_TARGET"),
@@ -800,12 +819,13 @@ async def test_cached_discovery_dispatch_preserves_permissions_and_target_schedu
             (write, {"name": "eprjphys_unsafe_invoke"}, "UNSAFE_TOOLSET_DISABLED"),
             (read, {"name": read}, "UNKNOWN_TOOL"),
             (write, {"name": "vcs commit"}, "UNKNOWN_TOOL"),
-            (write, {**commit, "arguments": None}, "INVALID_ARGUMENT"),
             (write, {**commit, "arguments": []}, "INVALID_ARGUMENT"),
             (write, {**commit, "extra": True}, "INVALID_ARGUMENT"),
         ):
             rejected = await session.call_tool(via, args)
-            assert rejected.is_error and rejected.structured_content["error_code"] == code
+            assert rejected.is_error
+            assert rejected.structured_content["error_code"] == code
+            assert rejected.structured_content["retry_safe"] is False
         assert not bridge.scheduler.recent
         bad = await session.call_tool(write, {"name": target, "arguments": {}})
         assert bad.is_error and bad.structured_content["error_code"] == "INVALID_ARGUMENT"
@@ -962,3 +982,130 @@ async def test_large_schema_keeps_the_route_available_without_resources() -> Non
             },
         )
         assert json.loads(page.structured_content["text"]) == "object"
+
+
+def test_put_board_snapshot_overwrite_summary_and_middleware_protection() -> None:
+    from eprjphys.mcp.middleware import _maybe_cache_board_metadata
+
+    store = ArtifactResourceStore()
+
+    # 1. Empty cache entry: overwrite_summary=False populates the summary.
+    store.put_board_snapshot(
+        "c_empty",
+        {"board_ref": "c_empty", "name": "empty_first", "counts": {"pads": 2}},
+        overwrite_summary=False,
+    )
+    assert store.get_board_summary("c_empty") == {
+        "board_ref": "c_empty",
+        "name": "empty_first",
+        "counts": {"pads": 2},
+    }
+
+    # 2. Existing empty summary `{}` (e.g. from nets-only snapshot):
+    #    overwrite_summary=False populates it.
+    store.put_board_snapshot("c_blank", {}, nets={"GND": {"vias": 1}})
+    store.put_board_snapshot(
+        "c_blank",
+        {"board_ref": "c_blank", "name": "filled_blank"},
+        overwrite_summary=False,
+    )
+    blank_summary = store.get_board_summary("c_blank")
+    assert blank_summary is not None
+    assert blank_summary["name"] == "filled_blank"
+    assert blank_summary["cached_nets"] == ["GND"]
+
+    # 3. Placeholder summary created by put_board_net (`{"board_ref": ...}`):
+    #    overwrite_summary=False populates it while keeping cached nets.
+    store.put_board_net("c_placeholder", "VCC", {"pads": 3})
+    store.put_board_snapshot(
+        "c_placeholder",
+        {"board_ref": "c_placeholder", "name": "from_placeholder", "counts": {"nets": 1}},
+        overwrite_summary=False,
+    )
+    ph_summary = store.get_board_summary("c_placeholder")
+    assert ph_summary is not None
+    assert ph_summary["name"] == "from_placeholder"
+    assert ph_summary["counts"] == {"nets": 1}
+    assert ph_summary["cached_nets"] == ["VCC"]
+
+    # 4. Populated summary: overwrite_summary=False preserves existing summary while merging nets.
+    canonical = {
+        "board_ref": "c_populated",
+        "name": "canonical_board",
+        "source_eda": "easyeda_pro",
+        "counts": {"pads": 10, "vias": 4},
+    }
+    store.put_board_snapshot("c_populated", canonical, nets={"GND": {"pads": 4}})
+    store.put_board_snapshot(
+        "c_populated",
+        {"board_ref": "c_populated", "name": "lossy_overwrite", "counts": {"hazards": 2}},
+        nets={"3V3": {"pads": 2}},
+        overwrite_summary=False,
+    )
+    pop_summary = store.get_board_summary("c_populated")
+    assert pop_summary is not None
+    assert pop_summary["name"] == "canonical_board"
+    assert pop_summary["source_eda"] == "easyeda_pro"
+    assert pop_summary["counts"] == {"pads": 10, "vias": 4}
+    assert pop_summary["cached_nets"] == ["3V3", "GND"]
+
+    # Empty incoming summary preserves existing populated summary even with overwrite_summary=True.
+    store.put_board_snapshot("c_populated", {}, nets={"5V": {"pads": 1}})
+    pop_after_empty = store.get_board_summary("c_populated")
+    assert pop_after_empty is not None
+    assert pop_after_empty["name"] == "canonical_board"
+    assert pop_after_empty["cached_nets"] == ["3V3", "5V", "GND"]
+
+    # Default overwrite_summary=True still replaces a populated summary when non-empty.
+    refreshed = {**canonical, "name": "reloaded_board"}
+    store.put_board_snapshot("c_populated", refreshed)
+    assert store.get_board_summary("c_populated")["name"] == "reloaded_board"  # type: ignore[index]
+
+    # 5. Middleware `_maybe_cache_board_metadata` ignores `counts`/`stackup`/`layers` payloads
+    #    and never overwrites a populated summary, while still caching explicit `board_summary`
+    #    for missing entries and merging `nets_by_name`.
+    runtime = McpRuntimeContext(artifacts=store, log_stream=io.StringIO())
+    _maybe_cache_board_metadata(
+        runtime,
+        {
+            "board_ref": "c_populated",
+            "counts": {"hazards": 7},
+            "stackup": [{"name": "F.Cu"}],
+            "layers": ["F.Cu", "B.Cu"],
+            "nets_by_name": {"USB_DP": {"traces": 2}},
+        },
+    )
+    after_mw = store.get_board_summary("c_populated")
+    assert after_mw is not None
+    assert after_mw["name"] == "reloaded_board"
+    assert after_mw["counts"] == {"pads": 10, "vias": 4}
+    assert "USB_DP" in after_mw["cached_nets"]
+
+    # Explicit board_summary does not overwrite populated entry, but populates a missing one.
+    _maybe_cache_board_metadata(
+        runtime,
+        {
+            "board_ref": "c_populated",
+            "board_summary": {"board_ref": "c_populated", "name": "bridge_summary"},
+        },
+    )
+    assert store.get_board_summary("c_populated")["name"] == "reloaded_board"  # type: ignore[index]
+
+    _maybe_cache_board_metadata(
+        runtime,
+        {
+            "board_ref": "c_new_from_bridge",
+            "board_summary": {"board_ref": "c_new_from_bridge", "name": "bridge_only"},
+        },
+    )
+    assert store.get_board_summary("c_new_from_bridge") == {
+        "board_ref": "c_new_from_bridge",
+        "name": "bridge_only",
+    }
+
+    # Payload with only counts/stackup/layers on an uncached board does not create a lossy summary.
+    _maybe_cache_board_metadata(
+        runtime,
+        {"board_ref": "c_lossy_only", "counts": {"hazards": 3}, "layers": ["F.Cu"]},
+    )
+    assert store.get_board_summary("c_lossy_only") is None

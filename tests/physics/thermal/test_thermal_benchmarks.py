@@ -74,6 +74,9 @@ from eprjphys.solvers.benchmark_reference import (
     load_reference_cases_json,
     run_2r_junction_calibration,
     run_jlc_impedance_calibration,
+    run_skfem_busbar_calibration,
+    run_thermal_1d_conduction_calibration,
+    run_via_barrel_analytical_calibration,
 )
 from eprjphys.solvers.dc_ir_25d import (
     LayerCopperSpec,
@@ -388,6 +391,39 @@ def test_load_reference_json_layouts_and_validation(tmp_path: Path) -> None:
     empty_report = evaluate_calibration_suite([], {})
     assert empty_report.passed is False
     assert empty_report.total_cases == 0
+
+
+def test_run_via_barrel_analytical_calibration_passes() -> None:
+    res = run_via_barrel_analytical_calibration()
+    assert res.case_id == "via_barrel_analytical_calibration"
+    assert res.domain == "dc_ir"
+    assert res.passed is True
+    assert res.max_rel_err_pct is not None
+    assert res.max_rel_err_pct <= 0.1
+    assert len(res.metrics) == 4
+
+
+def test_run_thermal_1d_conduction_calibration_passes() -> None:
+    res = run_thermal_1d_conduction_calibration()
+    assert res.case_id == "thermal_1d_conduction_calibration"
+    assert res.domain == "thermal_2r_analytical"
+    assert res.passed is True
+    assert res.max_rel_err_pct is not None
+    assert res.max_rel_err_pct <= 0.5
+    metric_names = {m.name for m in res.metrics}
+    assert metric_names == {"top_layer_temp_c", "bottom_layer_temp_c"}
+
+
+def test_run_skfem_busbar_calibration_passes() -> None:
+    pytest.importorskip("skfem")
+    res = run_skfem_busbar_calibration()
+    assert res.case_id == "skfem_lshape_busbar_calibration"
+    assert res.domain == "dc_ir"
+    assert res.passed is True
+    assert res.max_rel_err_pct is not None
+    assert res.max_rel_err_pct <= 2.0
+    metric_names = {m.name for m in res.metrics}
+    assert metric_names == {"effective_resistance_mohm", "ir_drop_mv"}
 
 
 # ===========================================================================
