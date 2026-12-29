@@ -405,11 +405,48 @@ def _normalize_via(via: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_pad_polygons(raw_polys: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_polys, (list, tuple)):
+        return []
+    polys: list[dict[str, Any]] = []
+    for raw_poly in raw_polys:
+        if not isinstance(raw_poly, Mapping):
+            continue
+        raw_pts = raw_poly.get("points") or raw_poly.get("exterior_mm") or []
+        if not isinstance(raw_pts, (list, tuple)):
+            continue
+        pts = [_q_pt(p) for p in raw_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if not pts:
+            continue
+        raw_holes = raw_poly.get("holes") or raw_poly.get("holes_mm") or []
+        holes: list[list[list[float]]] = []
+        if isinstance(raw_holes, (list, tuple)):
+            for raw_hole in raw_holes:
+                if not isinstance(raw_hole, (list, tuple)):
+                    continue
+                h_pts = [
+                    _q_pt(p) for p in raw_hole if isinstance(p, (list, tuple)) and len(p) >= 2
+                ]
+                if h_pts:
+                    holes.append(h_pts)
+        holes.sort()
+        entry: dict[str, Any] = {"points": pts}
+        if holes:
+            entry["holes"] = holes
+        polys.append(entry)
+    polys.sort(key=lambda item: (item["points"], item.get("holes", [])))
+    return polys
+
+
 def _normalize_pad(pad: Mapping[str, Any]) -> dict[str, Any]:
     x = _q(pad.get("x_mm", 0.0))
     y = _q(pad.get("y_mm", 0.0))
     w = _q(pad.get("w_mm", pad.get("width_mm", 0.2)))
     h = _q(pad.get("h_mm", pad.get("height_mm", 0.2)))
+    drill = _q(pad.get("drill_mm", 0.0))
+    plated_raw = pad.get("plated", True)
+    plated = True if plated_raw is None else bool(plated_raw)
+    copper_polygons = _normalize_pad_polygons(pad.get("copper_polygons"))
     hw = max(w * 0.5, 0.05)
     hh = max(h * 0.5, 0.05)
     return {
@@ -422,6 +459,9 @@ def _normalize_pad(pad: Mapping[str, Any]) -> dict[str, Any]:
         "y_mm": y,
         "w_mm": w,
         "h_mm": h,
+        "drill_mm": drill,
+        "plated": plated,
+        "copper_polygons": copper_polygons,
         "bbox_mm": [_q(x - hw), _q(y - hh), _q(x + hw), _q(y + hh)],
     }
 
