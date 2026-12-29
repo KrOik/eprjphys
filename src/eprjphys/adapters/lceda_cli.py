@@ -661,6 +661,16 @@ class LcedaCliAdapter:
 
             sid = self._ensure_session()
             baseline = self._client.run_detailed_drc(sid)
+            if not complete_drc(baseline):
+                return TransactionalPatchResult(
+                    patch_id=patch.patch_id,
+                    status="cli_error",
+                    validation_ok=False,
+                    baseline_drc_errors=baseline.error_count,
+                    after_drc_errors=baseline.error_count,
+                    rollback_verified=False,
+                    message="Incomplete baseline DRC.",
+                )
 
             if patch_writer is not None:
                 if self._epcb2_path is None:
@@ -699,9 +709,14 @@ class LcedaCliAdapter:
             new_issues = diff_drc_reports(baseline, after)
             new_errors = [item for item in new_issues if item.severity.lower() == "error"]
 
-            if new_errors or (baseline.passed and not after.passed):
+            if not complete_drc(after) or new_errors or (baseline.passed and not after.passed):
                 _best_effort_undo_or_abort()
                 restored, restore_err = _restore_disk()
+                base_msg = (
+                    patch.fallback_advice
+                    if complete_drc(after)
+                    else f"Incomplete post-patch DRC. {patch.fallback_advice}".strip()
+                )
                 return TransactionalPatchResult(
                     patch_id=patch.patch_id,
                     status="rolled_back",
@@ -711,7 +726,7 @@ class LcedaCliAdapter:
                     after_drc_errors=after.error_count,
                     new_drc_issues=new_errors or new_issues,
                     rollback_verified=restored,
-                    message=_with_restore_note(patch.fallback_advice, restore_err),
+                    message=_with_restore_note(base_msg, restore_err),
                 )
 
             self._client.save_document(sid)

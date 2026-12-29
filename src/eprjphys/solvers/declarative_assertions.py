@@ -42,8 +42,8 @@ from shapely.ops import unary_union
 
 from eprjphys.core.engineering_values import parse_engineering_value
 from eprjphys.core.gate_findings import GateReport, not_runnable_report
-from eprjphys.core.intent import is_ground_net_name
 from eprjphys.core.ir import BoardGeometry, Component, Pad
+from eprjphys.core.net_classification import is_ground_net
 from eprjphys.core.schematic_ir import SchematicLayoutSnapshot
 from eprjphys.core.units import MIL_TO_MM
 
@@ -1191,9 +1191,9 @@ def _ground_nets(
         return down, "declared"
     inferred: set[str] = set()
     if board is not None:
-        inferred.update(n for n, info in board.nets.items() if info.is_ground)
+        inferred.update(n for n in board.nets if is_ground_net(n, board))
     for ref_pins in circuit.pins.values():
-        inferred.update(n for n in ref_pins.values() if is_ground_net_name(n))
+        inferred.update(n for n in ref_pins.values() if is_ground_net(n, board))
     return inferred, "inferred"
 
 
