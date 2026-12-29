@@ -276,7 +276,13 @@
     function closeExtLinkModal() {
       pendingExtLink = null;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.close(modal);
+        } else {
+          modal.hidden = true;
+        }
+      }
     }
 
     function openExtLinkModal(url, label) {
@@ -290,7 +296,13 @@
       if ($('silkExtHost')) $('silkExtHost').textContent = check.hostname;
       if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = false;
+      if (modal) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.open(modal);
+        } else {
+          modal.hidden = false;
+        }
+      }
     }
 
     function confirmOpenExtLink() {
@@ -2808,12 +2820,15 @@
       if ($('btnSilkExtCopy')) $('btnSilkExtCopy').addEventListener('click', copyPendingExtLink);
       if ($('btnSilkExtConfirm')) $('btnSilkExtConfirm').addEventListener('click', confirmOpenExtLink);
       if ($('silkExtLinkModal')) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.configure($('silkExtLinkModal'), 'btnSilkExtCancel', 'btnSilkSourceLink', closeExtLinkModal, { visibility: 'hidden' });
+        }
         $('silkExtLinkModal').addEventListener('click', (ev) => {
           if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
         });
       }
       document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
+        if (ev.key === 'Escape' && !ev.defaultPrevented && $('silkExtLinkModal') && !$('silkExtLinkModal').hidden) {
           ev.preventDefault();
           closeExtLinkModal();
           return;

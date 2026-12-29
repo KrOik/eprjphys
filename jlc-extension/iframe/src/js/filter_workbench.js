@@ -988,15 +988,25 @@
         fillCustomModalParams(fState.filterCfg);
       }
       showCustomError('');
-      modal.hidden = false;
-      if ($('fltCustomName') && typeof $('fltCustomName').focus === 'function') {
-        $('fltCustomName').focus();
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.open(modal);
+      } else {
+        modal.hidden = false;
+        if ($('fltCustomName') && typeof $('fltCustomName').focus === 'function') {
+          $('fltCustomName').focus();
+        }
       }
     }
 
     function closeCustomModal() {
       const modal = $('fltCustomModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.close(modal);
+        } else {
+          modal.hidden = true;
+        }
+      }
       fState.editingCustomPresetId = null;
       showCustomError('');
     }
@@ -1886,13 +1896,16 @@
         $('fltCustomForm').addEventListener('submit', handleSaveCustomPreset);
       }
       if ($('fltCustomModal')) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.configure($('fltCustomModal'), 'fltCustomName', null, closeCustomModal, { visibility: 'hidden' });
+        }
         $('fltCustomModal').addEventListener('click', (ev) => {
           if (closestControl(ev, '[data-custom-close]')) {
             closeCustomModal();
           }
         });
         $('fltCustomModal').addEventListener('keydown', (ev) => {
-          if (ev.key === 'Escape') {
+          if (ev.key === 'Escape' && !ev.defaultPrevented) {
             closeCustomModal();
           }
         });

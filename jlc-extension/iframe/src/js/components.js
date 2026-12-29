@@ -858,9 +858,63 @@
       root.addEventListener('keydown', hide);
     }
 
+    const INTERACTIVE_DESCENDANT_SELECTOR = 'button, a, input, select, textarea, summary, details, [contenteditable]';
+
+    function bindKeyboardRow(el, onActivate, opts) {
+      if (!el || typeof el.addEventListener !== 'function' || typeof onActivate !== 'function') return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const ignoreSelector = o.ignoreSelector || INTERACTIVE_DESCENDANT_SELECTOR;
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+      }
+      if (o.selected != null) {
+        el.setAttribute('aria-selected', String(Boolean(o.selected)));
+      }
+      const isIgnoredTarget = (target) => {
+        if (!target || target === el || typeof target.closest !== 'function') return false;
+        const hit = target.closest(ignoreSelector);
+        return Boolean(hit && hit !== el && el.contains(hit));
+      };
+      const updateSelection = () => {
+        if (o.selectGroup) {
+          const peers = typeof o.selectGroup === 'function'
+            ? o.selectGroup(el)
+            : (typeof o.selectGroup === 'string' && el.parentElement
+                ? el.parentElement.querySelectorAll(o.selectGroup)
+                : o.selectGroup);
+          if (peers && typeof peers.forEach === 'function') {
+            peers.forEach((peer) => peer.setAttribute('aria-selected', String(peer === el)));
+            return;
+          }
+        }
+        if (o.updateAriaSelected !== false) {
+          el.setAttribute('aria-selected', 'true');
+        }
+      };
+      const trigger = (ev) => {
+        updateSelection();
+        onActivate(ev, el);
+      };
+      if (o.bindClick !== false) {
+        el.addEventListener('click', (ev) => {
+          if (isIgnoredTarget(ev.target)) return;
+          trigger(ev);
+        });
+      }
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+        if (isIgnoredTarget(ev.target)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) trigger(ev);
+      });
+    }
+
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      bindKeyboardRow,
       MetricAtom,
       VerdictBadge,
       StageCard,

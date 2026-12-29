@@ -369,7 +369,11 @@
         cbRow.style.display = 'none';
       }
     }
-    bd.classList.add('open');
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      bd.classList.add('open');
+    }
     confirmModalHasCheckbox = hasCheckbox;
     return new Promise((resolve) => {
       confirmModalResolver = resolve;
@@ -378,7 +382,13 @@
 
   function closeSettingsConfirmModal(accepted) {
     const bd = $('edsConfirmBackdrop');
-    if (bd) bd.classList.remove('open');
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        bd.classList.remove('open');
+      }
+    }
     const cb = $('edsConfirmCheckbox');
     const checked = Boolean(accepted && cb && cb.checked);
     const hasCheckbox = confirmModalHasCheckbox;
@@ -532,8 +542,12 @@
     }
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
-    bd.classList.add('open');
-    if ($('cfgOwner')) $('cfgOwner').focus();
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(bd);
+    } else {
+      bd.classList.add('open');
+      if ($('cfgOwner')) $('cfgOwner').focus();
+    }
   }
 
   function setSettingsBridgeCheckStatus(msg, tone) {
@@ -645,7 +659,13 @@
     resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     const bd = $('edsConnectBackdrop');
-    if (bd) bd.classList.remove('open');
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        bd.classList.remove('open');
+      }
+    }
   }
 
   async function saveConnectDrawerAndRefresh() {
@@ -983,6 +1003,7 @@
     // Alt+1..5 switches workspaces, Alt+6 opens the independent GND return workbench.
     document.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (ev.defaultPrevented) return;
         const confirmBd = $('edsConfirmBackdrop');
         if (confirmBd && confirmBd.classList.contains('open')) {
           ev.preventDefault();
@@ -1055,6 +1076,9 @@
     if ($('btnConfirmCancel')) $('btnConfirmCancel').addEventListener('click', () => closeSettingsConfirmModal(false));
     if ($('btnConfirmOk')) $('btnConfirmOk').addEventListener('click', () => closeSettingsConfirmModal(true));
     if ($('edsConfirmBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConfirmBackdrop'), 'btnConfirmCancel', null, () => closeSettingsConfirmModal(false), { visibility: 'class' });
+      }
       $('edsConfirmBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConfirmBackdrop')) closeSettingsConfirmModal(false);
       });
@@ -1154,6 +1178,9 @@
     if ($('btnCloseConnectDrawer')) $('btnCloseConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('btnCancelConnectDrawer')) $('btnCancelConnectDrawer').addEventListener('click', closeConnectDrawer);
     if ($('edsConnectBackdrop')) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure($('edsConnectBackdrop'), 'cfgOwner', 'btnOpenSettings', closeConnectDrawer, { visibility: 'class' });
+      }
       $('edsConnectBackdrop').addEventListener('click', (ev) => {
         if (ev.target === $('edsConnectBackdrop')) closeConnectDrawer();
       });
