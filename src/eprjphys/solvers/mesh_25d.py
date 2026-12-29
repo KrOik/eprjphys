@@ -69,6 +69,12 @@ from eprjphys.solvers.mesh_geometry import (
     to_polygon_geom,
     trace_to_polygon,
 )
+from eprjphys.solvers.mesh_geometry import (
+    _foil_graph as _foil_graph,
+)
+from eprjphys.solvers.mesh_geometry import (
+    _union_and_cut_drills as _union_and_cut_drills,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.raster_ops import (
     LayerSpatialIndex,
@@ -78,13 +84,6 @@ from eprjphys.solvers.raster_ops import (
     rasterize_small_parts,
     rasterize_traces_supercover_batch,
     small_parts,
-)
-
-from eprjphys.solvers.mesh_geometry import (
-    _foil_graph as _foil_graph,
-)
-from eprjphys.solvers.mesh_geometry import (
-    _union_and_cut_drills as _union_and_cut_drills,
 )
 
 # Compatibility shims for legacy private imports from mesh_25d.
