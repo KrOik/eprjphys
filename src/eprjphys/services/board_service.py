@@ -29,7 +29,12 @@ from eprjphys.mcp.compact_views import compact_probe
 from eprjphys.mcp.project_cache import Project, read_project
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.server.board_studies import file_study
-from eprjphys.services.output_paths import check_output_root, require_new_output, staged_output
+from eprjphys.services.output_paths import (
+    check_output_root,
+    reject_protected_metadata_dirs,
+    require_new_output,
+    staged_output,
+)
 from eprjphys.solvers.board_index import FEATURE_KINDS, VIEWS
 from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
@@ -108,7 +113,7 @@ def validate_output_path(
     allowed_suffixes: tuple[str, ...],
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> Path:
-    """Validate an output file path against path traversal, `.git` writes, and allowed roots."""
+    """Validate an output file path against traversal, metadata writes, and allowed roots."""
     if not isinstance(raw_path, (str, Path)) or not str(raw_path).strip():
         raise ValueError("Output path must be a non-empty string.")
     raw_str = str(raw_path)
@@ -122,8 +127,7 @@ def validate_output_path(
         raise ValueError(
             f"Output path {safe_raw!r} must have one of extensions {allowed_suffixes}."
         )
-    if any(part.casefold() == ".git" for part in resolved.parts):
-        raise ValueError(f"Writing inside .git directory is forbidden: {safe_raw!r}")
+    reject_protected_metadata_dirs(resolved, safe_raw)
 
     return check_output_root(resolved, allowed_roots)
 
