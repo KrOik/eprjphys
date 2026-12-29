@@ -45,7 +45,10 @@ const groups = {
     files: ['bridge_protocol'], exports: ['BridgeProtocol'],
   },
   'panel:task': {
-    files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'],
+    files: [],
+    host: ['task_module.js'],
+    exports: ['eprjphysTaskModule'],
+    private: ['uint8ToBase64Safe', 'bytesContainSchematicPayload'],
   },
   'panel:task-enabled': {
     files: [], host: ['task_module.js'], exports: ['eprjphysTaskModule'], enableWidening: true,
