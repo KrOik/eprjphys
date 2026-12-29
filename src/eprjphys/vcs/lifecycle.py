@@ -6,13 +6,15 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import tempfile
+import weakref
 import zipfile
 from collections import Counter
 from pathlib import Path
-from threading import RLock
-from typing import Literal
+from threading import Lock, RLock
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, StrictBool
@@ -25,6 +27,42 @@ from eprjphys.vcs.store import TRACKED, _atomic_write_bytes, _atomic_write_json
 
 POLICY_FILE = "eprjphys-transaction.yaml"
 workspace_lock = RLock()
+
+
+class _WorkspaceLock:
+    """Weak-referenceable reentrant lock wrapper for per-workspace serialization."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self._lock.acquire()
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        self._lock.release()
+
+
+_WORKSPACE_LOCKS_GUARD = Lock()
+_WORKSPACE_LOCKS: weakref.WeakValueDictionary[str, _WorkspaceLock] = weakref.WeakValueDictionary()
+
+
+def workspace_lock_for(repo_root: str | Path) -> _WorkspaceLock:
+    """Return a reentrant lock keyed by the canonical resolved workspace root."""
+    key = os.path.normcase(str(Path(repo_root).resolve()))
+    with _WORKSPACE_LOCKS_GUARD:
+        lock = _WORKSPACE_LOCKS.get(key)
+        if lock is None:
+            lock = _WorkspaceLock()
+            _WORKSPACE_LOCKS[key] = lock
+        return lock
 
 
 class TransactionPolicy(BaseModel):

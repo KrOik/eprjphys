@@ -37,9 +37,11 @@
   // A lexical block keeps the module interfaces private to this panel.
 @@include js/bridge_protocol.js
 @@include js/about_export_3d_catalog.js
+@@metric-catalog
 
   function createFoundationModule() {
 @@include js/core_state.js
+@@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
     return {
@@ -55,7 +57,7 @@
       EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
       state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
       translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-      stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
     };
   }
   const {
@@ -71,7 +73,7 @@
     EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
     state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
     translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-    stripStandardCitations, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
   } = createFoundationModule();
 @@include js/core_theme.js
 
@@ -103,6 +105,7 @@
       normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
       invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
       exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+      getBridgeSessionToken,
       updateServerCacheInfo, setConnStatus,
       updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
       setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -117,6 +120,7 @@
     normalizeError, showErrorBanner, packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext,
     invokeHostLocate, harvestHostProjectSchematicForSignoff, arrayBufferToBase64,
     exportedFileBytes, fileOrBlobToBase64, bridgeRequest, hasPendingBridgeWork,
+    getBridgeSessionToken,
     updateServerCacheInfo, setConnStatus,
     updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
     setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
@@ -285,7 +289,7 @@
       updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
       invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-      fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+      fmtSignedPct, mountBoardStudies, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
       evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
     };
@@ -301,7 +305,7 @@
     updateRailsTabBadge, switchRightTab, toggleStitchDrawer, syncStitchActions,
     invalidateStitchPreview, markStitchStale, bindStitchDrawer, setParseWarnings,
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge,
-    fmtSignedPct, mountBoardStudies, blockedWidening, wtState,
+    fmtSignedPct, mountBoardStudies, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
     evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
   } = createRenderingModule();

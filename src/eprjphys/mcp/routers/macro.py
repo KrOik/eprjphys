@@ -7,7 +7,7 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 from typing import Any
 
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.middleware import ToolCallContext
+from eprjphys.mcp.middleware import ToolCallContext, build_mcp_macro_execution_hooks
 from eprjphys.mcp.router_base import DomainRouter
 from eprjphys.mcp.schemas.macro import MacroLaunchRequest, MacroRecoverRequest, MacroRunResponse
 from eprjphys.services.macro_service import run_macro_launch, run_macro_recover
@@ -37,6 +37,7 @@ def handle_macro_launch(
         target_document_uuid=req.target_document_uuid,
         runtime=runtime,
         call_ctx=call_ctx,
+        hooks=build_mcp_macro_execution_hooks(),
     )
 
 
@@ -60,6 +61,7 @@ def handle_macro_recover(
         target_document_uuid=req.target_document_uuid,
         runtime=runtime,
         call_ctx=call_ctx,
+        hooks=build_mcp_macro_execution_hooks(),
     )
 
 

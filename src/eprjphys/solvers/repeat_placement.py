@@ -12,10 +12,10 @@ from eprjphys.core.net_classification import (
     is_power_or_supply_net,
     is_unassigned_net_name,
 )
+from eprjphys.core.pcb_geometry import canonical_layer, pad_drill_polygon
 
 from .board_neighborhood import board_neighborhood
 from .pad_probes import MAX_PARTS, fields, items, label, number
-from .padcheck_2d import canonical_layer, pad_drill_polygon
 from .placement_geometry import Motion
 from .placement_scene import NeighborhoodIndex
 
