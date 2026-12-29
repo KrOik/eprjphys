@@ -131,8 +131,8 @@ const groups = {
     exports: ['state', 'FilterEsdCalc', 'FilterWorkbench'],
   },
   'panel:canvas-engine': {
-    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine'],
-    exports: ['PcbCanvasEngine'],
+    files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_field_worker', 'pcb_canvas_render', 'pcb_canvas_engine'],
+    exports: ['PcbCanvasEngine', 'PcbCanvasField', 'PcbCanvasFieldWorker'],
   },
   'panel:patching-audit': {
     files: ['core_state', 'components', 'feature_flags', 'physics_patching', 'physics_widen'],

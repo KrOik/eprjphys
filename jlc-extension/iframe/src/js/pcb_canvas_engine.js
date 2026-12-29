@@ -128,6 +128,14 @@
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
         this._overlayTexVersion = 0;
+        this._fieldWorker = null;
+        this._overlayPendingKey = null;
+        this._overlayLatestRequestId = 0;
+        this._overlayPendingJob = null;
+        this._overlayRepaintRaf = 0;
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
+        this._syncOverlayOnly = false;
         this._wideMask = null;
         this._maskSample = null;
         this._maskSampleCache = new Map();
@@ -577,6 +585,8 @@
 
       setHeatmapOverlay(overlayOpts) {
         if (!overlayOpts || !overlayOpts.hm) {
+          this._disposeFieldWorker();
+          this._overlayTexCap = 0;
           this.overlay.hm = null;
           this.overlay.net = '';
           this.overlay.maskMode = 'copper';
@@ -603,6 +613,10 @@
         ].join('|');
         if (key !== this.overlay.cacheKey || hm !== this.overlay.hm || fieldArr !== this.overlay.fieldArr
             || overlayOpts.colorRamp !== this.overlay.colorRamp) {
+          if (this._fieldWorker) this._fieldWorker.cancel();
+          this._overlayPendingKey = null;
+          this._overlayPendingJob = null;
+          this._overlayLatestRequestId += 1;
           this.overlay.offscreen = null;
           this.overlay.cacheKey = key;
         }
@@ -637,6 +651,13 @@
 
       setOverlayOpacity(opacity) {
         this.overlay.opacity = Math.max(0.05, Math.min(1.0, finiteOr(opacity, 0.58)));
+        return this;
+      }
+
+      dispose() {
+        this._disposeFieldWorker();
+        this._lastRenderTarget = null;
+        this._lastRenderOpts = null;
         return this;
       }
 
@@ -1412,6 +1433,8 @@
 
       render(canvasOrTarget, opts) {
         const o = opts || {};
+        this._lastRenderTarget = canvasOrTarget || null;
+        this._lastRenderOpts = opts || null;
         if (this._motion && (!this.overlay.hm || this._motion.previousElementSibling !== canvasOrTarget)) {
           this._motion.remove();
         }
@@ -1850,6 +1873,7 @@
     // active-layer rules, reference labels and net highlighting.
     Engine.snapshot = function snapshot({ scene, layer, refs = [], nets = [], bbox }) {
       const engine = Engine.create();
+      engine._syncOverlayOnly = true;
       engine.setScene(scene);
       const focus = scene.components.filter(c => refs.includes(c.ref));
       const layers = scene.layers.map(l => l.name);
@@ -1898,8 +1922,10 @@
         && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
       visible.sort((a, b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
         || b.w * b.h - a.w * a.h);
+      const png = canvas.toDataURL('image/png').split(',')[1];
+      engine.dispose();
       return {
-        png: canvas.toDataURL('image/png').split(',')[1],
+        png,
         layer: active, size_px: [canvas.width, canvas.height],
         bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
         visible_parts: visible.length,

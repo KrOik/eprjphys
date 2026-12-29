@@ -329,7 +329,7 @@
       const observer = new ResizeObserver(()=>{ if (host.offsetWidth) focus(current); });
       observer.observe(host);
       unbind.push(Bus.on('pcb-ruler-unit', draw));
-      dispose = ()=>{ observer.disconnect(); unbind.forEach(off=>off()); };
+      dispose = ()=>{ observer.disconnect(); unbind.forEach(off=>off()); views.forEach(v=>v.engine.dispose()); };
       focus(current);
       syncHistoricalState();
     }
