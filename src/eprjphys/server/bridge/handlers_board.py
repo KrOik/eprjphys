@@ -71,6 +71,7 @@ from eprjphys.solvers.gnd_return import (
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import validate_worker_timeout_ms
+from eprjphys.vcs.lifecycle import workspace_lock_for
 
 from .analysis import (
     _analysis_cache_record,
@@ -110,7 +111,6 @@ from .inspect import _inspect_board_bytes, _resolve_cached_rail_inputs
 from .studies import _study_board
 from .worker_analysis import _analyze_cached_board_via_worker
 from .workspace import (
-    _MANAGED_WORKSPACE_LOCK,
     _export_demo_board_copy,
     _has_managed_history,
     _managed_dirs,
@@ -1123,11 +1123,13 @@ class _BoardHandlersMixin:
         cleared_workspaces = 0
         preserved_workspaces = 0
         if data.get("clear_workspaces") is True:
-            with _MANAGED_WORKSPACE_LOCK:
-                for path, owner in _managed_dirs():
-                    if owner == vault_key_fingerprint() and (
-                        not tok_clean or (entry and str(path) == entry.managed_workspace_root)
-                    ):
+            for path, owner in _managed_dirs():
+                if owner == vault_key_fingerprint() and (
+                    not tok_clean or (entry and str(path) == entry.managed_workspace_root)
+                ):
+                    with workspace_lock_for(path):
+                        if not path.is_dir():
+                            continue
                         if _has_managed_history(path):
                             preserved_workspaces += 1
                             continue
