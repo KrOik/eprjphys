@@ -103,7 +103,7 @@ def isolate(tmp_path, monkeypatch):
 @pytest.fixture
 def counts(monkeypatch):
     module = importlib.import_module("eprjphys.solvers.pad_resistance")
-    calls = dict.fromkeys(("_BoardGeometryIndex", "_mesh_for_pitch", "_solve"), 0)
+    calls = dict.fromkeys(("BoardGeometryIndex", "_mesh_for_pitch", "_solve"), 0)
 
     def wrap(name, original):
         def counted(*args, **kwargs):

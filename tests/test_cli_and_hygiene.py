@@ -276,7 +276,7 @@ def test_cli_end_to_end_validate_analyze_patch_report_and_mcp(
     html_text = out_html.read_text(encoding="utf-8")
     assert "http://" not in html_text
     assert "https://" not in html_text
-    assert "No patch comparison run attached to this report." in html_text
+    assert "本报告未附带优化对比数据。" in html_text
 
     # 6. MCP v2 tool dispatch + security/error envelopes
     client = McpSyncTestClient()

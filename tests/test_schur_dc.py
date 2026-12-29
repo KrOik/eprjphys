@@ -526,7 +526,7 @@ def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
     assert report["roi_refinement"]["balance_passed"]
     assert verify_structured_dict(report).surface == "cli"
     doc = html.read_text(encoding="utf8")
-    assert 'id="adaptive-dc"' in doc and "Mean load drop" in doc and "data-ep-seal" in doc
+    assert 'id="adaptive-dc"' in doc and "平均负载压降" in doc and "data-ep-seal" in doc
 
 
 def test_large_contact_radius_projects_onto_intact_rim_when_fine_grid_resolves_interior():

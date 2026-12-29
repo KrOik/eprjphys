@@ -1434,7 +1434,11 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         req_blocked = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/v1/telemetry/config",
             data=json.dumps({"provider": "webhook", "endpoint": "https://evil.invalid/x"}).encode(),
-            headers={"Content-Type": "application/json", "Origin": "null"},
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "null",
+                "X-EprjPhys-Bridge-Token": server.bridge_session_token,
+            },
             method="POST",
         )
         with pytest.raises(urllib.error.HTTPError) as exc_info:
@@ -1444,7 +1448,11 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         req_toggle = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/v1/telemetry/config",
             data=json.dumps({"enabled": False}).encode(),
-            headers={"Content-Type": "application/json", "Origin": "null"},
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "null",
+                "X-EprjPhys-Bridge-Token": server.bridge_session_token,
+            },
             method="POST",
         )
         with opener.open(req_toggle, timeout=3) as resp:

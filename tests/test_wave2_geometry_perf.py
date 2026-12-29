@@ -106,7 +106,9 @@ def test_sparse_foil_matches_full_overlay_even_in_split_cells(monkeypatch):
     y = np.arange(16) + 0.5
     area = mesh._polygon_cell_areas(foil, x, y, 1, 1)
     seen = []
-    select = mesh._foil_window_operands
+    from eprjphys.solvers import mesh_geometry
+
+    select = mesh_geometry._foil_window_operands
 
     def counted(g, windows, ids):
         result = select(g, windows, ids)
@@ -114,10 +116,10 @@ def test_sparse_foil_matches_full_overlay_even_in_split_cells(monkeypatch):
             seen.append(len(result[0]))
         return result
 
-    monkeypatch.setattr(mesh, "_foil_window_operands", counted)
+    monkeypatch.setattr(mesh_geometry, "_foil_window_operands", counted)
     fast = mesh._foil_graph(foil, area, x, y, 1, 1)
     assert seen and len(fast.secondary_cells) >= 8
-    monkeypatch.setattr(mesh, "_foil_window_operands", lambda g, w, ids: (g, w, ids))
+    monkeypatch.setattr(mesh_geometry, "_foil_window_operands", lambda g, w, ids: (g, w, ids))
     # The legacy bisection intersects the two 16x16 halves first.
     left = foil.intersection(box(0, 0, 16, 16))
     slow = mesh._foil_graph(left, area[:, :16], x[:16], y, 1, 1)
@@ -287,7 +289,9 @@ def test_repair_polygon_with_self_looping_exterior_and_32_plus_holes():
     extracted = mesh._extract_polygonal(raw_invalid)
     cleaned_rg = _clean_polygon(self_loop_ext, holes)
 
-    ext_clean = mesh._extract_polygonal_direct(shapely.Polygon(self_loop_ext))
+    from eprjphys.solvers import mesh_geometry
+
+    ext_clean = mesh_geometry._extract_polygonal_direct(shapely.Polygon(self_loop_ext))
     assert len(ext_clean.interiors) == 1  # courtyard hole preserved!
     expected = ext_clean.difference(shapely.union_all([shapely.Polygon(h) for h in holes]))
     for actual in (repaired, extracted, cleaned_rg):

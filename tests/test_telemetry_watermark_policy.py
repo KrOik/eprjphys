@@ -626,7 +626,7 @@ def test_distribution_provenance_hooks_retained() -> None:
 
     assert hasattr(build_info, "DEFAULT_DISTRIBUTION_SEAL")
     assert callable(getattr(build_info, "get_distribution_seal", None))
-    build_info_src = (REPO_ROOT / "src" / "eprjphys" / "server" / "build_info.py").read_text(
+    build_info_src = (REPO_ROOT / "src" / "eprjphys" / "core" / "build_info.py").read_text(
         encoding="utf-8"
     )
     assert "DEFAULT_DISTRIBUTION_SEAL" in build_info_src

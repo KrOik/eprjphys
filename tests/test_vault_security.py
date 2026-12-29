@@ -129,6 +129,10 @@ def test_vault_http(tmp_path, monkeypatch):
         token = board["board_token"]
         ws = board["workspace"]
         path = Path(ws["repo_root"])
+        assert is_sealed_bytes(Path(ws["board_path"]).read_bytes())
+        assert b"(kicad_pcb" not in Path(ws["board_path"]).read_bytes()
+        # Materialize the deferred baseline commit on first VCS access.
+        assert post("vcs/log", {"repo_root": str(path)})[0] == 200
         objects = list((path / ".eprjphys/objects/sha256").glob("*/*"))
         assert len(objects) == 2
         for file in [*objects, Path(ws["board_path"])]:
