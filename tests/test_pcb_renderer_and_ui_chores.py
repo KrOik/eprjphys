@@ -639,16 +639,17 @@ assert.equal(show('stream',140,0,0),0);
 
 // Measure the actual painted paths, including the warm frame and subsequent motion.
 const count = show('stream',140);
-let heads, length, last;
+let heads, length, last, arrowSegs;
 const ctx = {
   clearRect(){}, save(){}, restore(){}, stroke(){},
-  beginPath(){ last=null; length=0; },
+  beginPath(){ last=null; length=0; arrowSegs=0; },
   moveTo(x,y) {
-    if (!last) { heads.push([x,y]); last=[x,y]; }
-    else { assert(length <= 40.001); last=null; } // Start of the arrowhead.
+    if (!last && !arrowSegs) { heads.push([x,y]); last=[x,y]; length=0; }
+    else { assert(length <= 40.001); last=null; arrowSegs=1; } // Start of the arrowhead.
   },
   lineTo(x,y) {
     if (last) { length += Math.hypot(x-last[0],y-last[1]); last=[x,y]; }
+    else if (arrowSegs > 0 && ++arrowSegs >= 3) { arrowSegs=0; length=0; }
   },
 };
 for (let frame=0; frame<120; frame++) {

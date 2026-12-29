@@ -58,6 +58,12 @@
     const isoSegments = _fld.isoSegments;
     const drawContours = _fld.drawContours;
 
+    function releaseCanvas(canvas) {
+      if (!canvas) return;
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
     class Engine extends _rnd.RenderBase {
       constructor(opts) {
         super();
@@ -121,8 +127,14 @@
         this._fieldSurface = null;
         /** @type {HTMLCanvasElement | null} */
         this._traceLayerCanvas = null;
+        /** @type {HTMLCanvasElement | null} */
+        this._motion = null;
         /** @type {ReturnType<typeof fieldTexture> | null} */
         this._texture = null;
+        this._texture = null;
+        this._boardBase = null;
+        this._boardBaseKey = null;
+        this._boardBaseMeta = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
@@ -143,9 +155,14 @@
         this._maskLodTier = '';
         this._maskSample = null;
         this._maskSampleCache = new Map();
+        /** @type {HTMLCanvasElement | null} */
         this._maskReadbackCanvas = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
+        this._tagWidthCache = null;
+        this._tagWidthCacheFont = '';
+        /** @type {Set<() => void>} */
+        this._interactionUnbinds = new Set();
         this._activeLod = {
           tier: 'overview',
           zoomRatio: 1,
@@ -190,14 +207,18 @@
       }
 
       _clearBoardBaseCache() {
-        if (!this._boardBaseCache) return;
-        for (const entry of this._boardBaseCache.values()) {
-          if (entry && entry.canvas) {
-            entry.canvas.width = 0;
-            entry.canvas.height = 0;
+        if (this._boardBaseCache) {
+          for (const entry of this._boardBaseCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
           }
+          this._boardBaseCache.clear();
         }
-        this._boardBaseCache.clear();
+        this._boardBase = null;
+        this._boardBaseKey = null;
+        this._boardBaseMeta = null;
       }
 
       getLayerSwatchColor(layerName) {
@@ -254,7 +275,7 @@
         return pal;
       }
 
-      setScene(scene, opts) {
+      _resetMaskCacheFields() {
         this._maskKey = null;
         this._maskWidth = NaN;
         this._maskHeight = NaN;
@@ -266,13 +287,101 @@
         this._maskNet = '';
         this._maskClearanceVal = NaN;
         this._maskLodTier = '';
+      }
+
+      _releaseOverlayBuffers() {
+        releaseCanvas(this._texture);
+        this._texture = null;
+        if (this.overlay) {
+          releaseCanvas(this.overlay.offscreen);
+          this.overlay.offscreen = null;
+        }
+        releaseCanvas(this._fieldSurface);
+        this._fieldSurface = null;
+        releaseCanvas(this._hmMaskCanvas);
+        this._hmMaskCanvas = null;
+        if (this._wideMask) {
+          releaseCanvas(this._wideMask.canvas);
+          this._wideMask = null;
+        }
+        releaseCanvas(this._maskReadbackCanvas);
+        this._maskReadbackCanvas = null;
+        if (this._motion) {
+          if (this._motion.isConnected && typeof this._motion.remove === 'function') {
+            this._motion.remove();
+          }
+          releaseCanvas(this._motion);
+          this._motion = null;
+        }
+        if (this._maskSampleCache) this._maskSampleCache.clear();
+        this._resetMaskCacheFields();
         this._maskSample = null;
         this._maskPixels = null;
         this._maskPixelsKey = null;
-        if (this._maskSampleCache) this._maskSampleCache.clear();
-        this.overlay.offscreen = null;
+        this._fieldSurfaceKey = null;
+        this._fieldSurfaceMeta = null;
         this._overlayTexCap = 0;
-        this.scene = scene && typeof scene === 'object' ? scene : null;
+      }
+
+      releaseBuffers() {
+        this._releaseOverlayBuffers();
+        this._clearBoardBaseCache();
+        releaseCanvas(this._traceLayerCanvas);
+        this._traceLayerCanvas = null;
+        return this;
+      }
+
+      destroy() {
+        this.releaseBuffers();
+        if (this._interactionUnbinds && this._interactionUnbinds.size > 0) {
+          for (const unbind of Array.from(this._interactionUnbinds)) {
+            unbind();
+          }
+          this._interactionUnbinds.clear();
+        }
+        this.scene = null;
+        this._copperLayerOrder = [];
+        if (this._layerPaletteCache) this._layerPaletteCache.clear();
+        this._layerBuckets = null;
+        this._layerBucketOrder = [];
+        this._bucketStamp = null;
+        if (this._compByRef) this._compByRef.clear();
+        this.patchHitboxes = [];
+        this.componentHitboxes = [];
+        this._bboxCache = null;
+        this._visualBboxScene = null;
+        this._visualBbox = null;
+        if (this.overlay) {
+          this.overlay.hm = null;
+          this.overlay.net = '';
+          this.overlay.maskMode = 'copper';
+          this.overlay.fieldArr = null;
+          this.overlay.colorRamp = null;
+          this.overlay.cacheKey = '';
+          this.overlay.offscreen = null;
+        }
+        return this;
+      }
+
+      setScene(scene, opts) {
+        const nextScene = scene && typeof scene === 'object' ? scene : null;
+        if (!nextScene || nextScene !== this.scene) {
+          this.releaseBuffers();
+        } else {
+          this._resetMaskCacheFields();
+          this._maskSample = null;
+          this._maskPixels = null;
+          this._maskPixelsKey = null;
+          if (this._maskSampleCache) this._maskSampleCache.clear();
+          this.overlay.offscreen = null;
+          this._overlayTexCap = 0;
+          this._boardBaseKey = null;
+          this._boardBaseMeta = null;
+          this._fieldSurfaceMeta = null;
+          this._fieldSurfaceKey = null;
+          this._wideMask = null;
+        }
+        this.scene = nextScene;
         this._copperLayerOrder = (this.scene && Array.isArray(this.scene.layers))
           ? this.scene.layers.map((layer) => layer && layer.name).filter(Boolean)
           : [];
@@ -636,6 +745,7 @@
 
       setHeatmapOverlay(overlayOpts) {
         if (!overlayOpts || !overlayOpts.hm) {
+          this._releaseOverlayBuffers();
           this.overlay.hm = null;
           this.overlay.net = '';
           this.overlay.maskMode = 'copper';
@@ -1299,9 +1409,14 @@
         const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
         const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
-        mask.width = Math.max(1, Math.floor(width * dpr));
-        mask.height = Math.max(1, Math.floor(height * dpr));
+        const mw = Math.max(1, Math.floor(width * dpr));
+        const mh = Math.max(1, Math.floor(height * dpr));
+        if (mask.width !== mw) mask.width = mw;
+        if (mask.height !== mh) mask.height = mh;
         const ctx = mask.getContext('2d');
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, mw, mh);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         if (this._interacting) {
           const wide = this._gestureMask();
@@ -1352,9 +1467,14 @@
         const pad = this._gesturePadding();
         return this._withPaddedView(pad, () => {
           const { width, height } = this.viewport;
-          canvas.width = Math.max(1, Math.floor(width * dpr));
-          canvas.height = Math.max(1, Math.floor(height * dpr));
+          const cw = Math.max(1, Math.floor(width * dpr));
+          const ch = Math.max(1, Math.floor(height * dpr));
+          if (canvas.width !== cw) canvas.width = cw;
+          if (canvas.height !== ch) canvas.height = ch;
           const ctx = canvas.getContext('2d');
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, cw, ch);
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           this._paintCopperMask(ctx);
           this._wideMask = { canvas, meta: this._viewMeta(staticKey) };
@@ -1365,6 +1485,9 @@
       copperMaskSample() {
         const mask = this.getCopperMask();
         if (!mask) return null;
+        if (this._maskSample && this._maskKey !== null && this._maskSample.key === this._maskKey) {
+          return this._maskSample;
+        }
         const cacheKey = this._maskKey || (mask.width + 'x' + mask.height);
         if (this._maskSample && this._maskSample.key === cacheKey) {
           return this._maskSample;
@@ -1485,7 +1608,14 @@
 
       paintMotion(paint, canvas) {
         if (!paint) {
-          if (this._motion && this._motion.previousElementSibling === canvas) this._motion.remove();
+          if (this._motion) {
+            if ((!canvas || this._motion.previousElementSibling === canvas || this._motion.isConnected)
+                && typeof this._motion.remove === 'function') {
+              this._motion.remove();
+            }
+            releaseCanvas(this._motion);
+            this._motion = null;
+          }
           return;
         }
         if (canvas) {
@@ -1927,7 +2057,11 @@
         window.addEventListener('keydown', onKeyDown);
         canvas.addEventListener('dblclick', onDblClick);
 
-        return () => {
+        let unbound = false;
+        const unbind = () => {
+          if (unbound) return;
+          unbound = true;
+          if (this._interactionUnbinds) this._interactionUnbinds.delete(unbind);
           clearSettleTimer();
           cancelCamRaf();
           this._interacting = false;
@@ -1940,6 +2074,8 @@
           window.removeEventListener('keydown', onKeyDown);
           canvas.removeEventListener('dblclick', onDblClick);
         };
+        if (this._interactionUnbinds) this._interactionUnbinds.add(unbind);
+        return unbind;
       }
     }
 
@@ -1947,64 +2083,71 @@
     // active-layer rules, reference labels and net highlighting.
     Engine.snapshot = function snapshot({ scene, layer, refs = [], nets = [], bbox }) {
       const engine = Engine.create();
-      engine.setScene(scene);
-      const focus = scene.components.filter(c => refs.includes(c.ref));
-      const layers = scene.layers.map(l => l.name);
-      const requested = layer || focus[0]?.layer || engine.activeLayer;
-      const active = layers.find(l => l === requested)
-        || layers.find(l => layerMatches(l, requested, null)) || (!layers.length && requested);
-      if (!active) throw new Error('Unknown layer. Available: ' + layers.join(', '));
-      engine.setActiveLayer(active);
-      if (focus.some(c => !engine._matchLayer(c.layer, active))) {
-        throw new Error('Select components on one layer per image.');
+      /** @type {HTMLCanvasElement | null} */
+      let canvas = null;
+      try {
+        engine.setScene(scene);
+        const focus = scene.components.filter(c => refs.includes(c.ref));
+        const layers = scene.layers.map(l => l.name);
+        const requested = layer || focus[0]?.layer || engine.activeLayer;
+        const active = layers.find(l => l === requested)
+          || layers.find(l => layerMatches(l, requested, null)) || (!layers.length && requested);
+        if (!active) throw new Error('Unknown layer. Available: ' + layers.join(', '));
+        engine.setActiveLayer(active);
+        if (focus.some(c => !engine._matchLayer(c.layer, active))) {
+          throw new Error('Select components on one layer per image.');
+        }
+        engine.setHighlights({ components: refs, copperNets: nets });
+        if (!bbox && focus.length) {
+          const halfExtents = focus.map((c) => {
+            const rad = ((Number(c.angle) || 0) * Math.PI) / 180;
+            const ac = Math.abs(Math.cos(rad));
+            const as = Math.abs(Math.sin(rad));
+            return {
+              x: c.x,
+              y: c.y,
+              hx: 0.5 * (c.w * ac + c.h * as),
+              hy: 0.5 * (c.w * as + c.h * ac),
+            };
+          });
+          bbox = [
+            Math.min(...halfExtents.map(e => e.x - e.hx)) - 2.5,
+            Math.min(...halfExtents.map(e => e.y - e.hy)) - 2.5,
+            Math.max(...halfExtents.map(e => e.x + e.hx)) + 2.5,
+            Math.max(...halfExtents.map(e => e.y + e.hy)) + 2.5,
+          ];
+        }
+        const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();
+        if (focus.some(c => c.x < x0 || c.x > x1 || c.y < y0 || c.y > y1)) {
+          throw new Error('Selected reference outside bbox_mm.');
+        }
+        const fit = Math.min(1136 / (x1 - x0), 800 / (y1 - y0));
+        const width = Math.max(480, Math.round((x1 - x0) * fit) + 64);
+        const height = Math.max(360, Math.round((y1 - y0) * fit) + 64);
+        engine.fitToBoard(width, height);
+        if (bbox) engine.focusPoint((x0 + x1) / 2, (y0 + y1) / 2, Math.min(width, height) / fit);
+        canvas = document.createElement('canvas');
+        engine.render(canvas, { width, height });
+        const [left, upper] = engine.screenToWorld(0, 0);
+        const [right, lower] = engine.screenToWorld(width, height);
+        const visible = scene.components.filter(c => engine._matchLayer(c.layer, active)
+          && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
+        visible.sort((a, b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
+          || b.w * b.h - a.w * a.h);
+        return {
+          png: canvas.toDataURL('image/png').split(',')[1],
+          layer: active, size_px: [canvas.width, canvas.height],
+          bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
+          visible_parts: visible.length,
+          components: visible.slice(0, 40).map(c => {
+            const [x, y] = engine.worldToScreen(c.x, c.y);
+            return [c.ref, Math.round(x * canvas.width / width), Math.round(y * canvas.height / height)];
+          }),
+        };
+      } finally {
+        engine.destroy();
+        releaseCanvas(canvas);
       }
-      engine.setHighlights({ components: refs, copperNets: nets });
-      if (!bbox && focus.length) {
-        const halfExtents = focus.map((c) => {
-          const rad = ((Number(c.angle) || 0) * Math.PI) / 180;
-          const ac = Math.abs(Math.cos(rad));
-          const as = Math.abs(Math.sin(rad));
-          return {
-            x: c.x,
-            y: c.y,
-            hx: 0.5 * (c.w * ac + c.h * as),
-            hy: 0.5 * (c.w * as + c.h * ac),
-          };
-        });
-        bbox = [
-          Math.min(...halfExtents.map(e => e.x - e.hx)) - 2.5,
-          Math.min(...halfExtents.map(e => e.y - e.hy)) - 2.5,
-          Math.max(...halfExtents.map(e => e.x + e.hx)) + 2.5,
-          Math.max(...halfExtents.map(e => e.y + e.hy)) + 2.5,
-        ];
-      }
-      const [x0, y0, x1, y1] = bbox || engine.getBoardBbox();
-      if (focus.some(c => c.x < x0 || c.x > x1 || c.y < y0 || c.y > y1)) {
-        throw new Error('Selected reference outside bbox_mm.');
-      }
-      const fit = Math.min(1136 / (x1 - x0), 800 / (y1 - y0));
-      const width = Math.max(480, Math.round((x1 - x0) * fit) + 64);
-      const height = Math.max(360, Math.round((y1 - y0) * fit) + 64);
-      engine.fitToBoard(width, height);
-      if (bbox) engine.focusPoint((x0 + x1) / 2, (y0 + y1) / 2, Math.min(width, height) / fit);
-      const canvas = document.createElement('canvas');
-      engine.render(canvas, { width, height });
-      const [left, upper] = engine.screenToWorld(0, 0);
-      const [right, lower] = engine.screenToWorld(width, height);
-      const visible = scene.components.filter(c => engine._matchLayer(c.layer, active)
-        && c.x >= left && c.x <= right && c.y >= lower && c.y <= upper);
-      visible.sort((a, b) => Number(refs.includes(b.ref)) - Number(refs.includes(a.ref))
-        || b.w * b.h - a.w * a.h);
-      return {
-        png: canvas.toDataURL('image/png').split(',')[1],
-        layer: active, size_px: [canvas.width, canvas.height],
-        bbox_mm: [left, lower, right, upper].map(n => Number(n.toFixed(5))),
-        visible_parts: visible.length,
-        components: visible.slice(0, 40).map(c => {
-          const [x, y] = engine.worldToScreen(c.x, c.y);
-          return [c.ref, Math.round(x * canvas.width / width), Math.round(y * canvas.height / height)];
-        }),
-      };
     };
 
     Engine.sampleScalar = sampleScalar;
