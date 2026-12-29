@@ -902,7 +902,7 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
 
     try:
         if action in {"padcheck", "dfm"}:
-            from eprjphys.mcp.compact_views import compact_gate
+            from eprjphys.orchestration.compact_views import compact_gate
 
             min_score = getattr(args, "min_score", None)
             result = resolve("gate_service").run_pcb_gate(

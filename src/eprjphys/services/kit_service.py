@@ -21,7 +21,7 @@ from typing import Any
 
 import numpy as np
 
-import eprjphys.mcp.project_cache as project_cache
+import eprjphys.orchestration.project_cache as project_cache
 from eprjphys import __version__
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
 from eprjphys.core.payload import (
@@ -34,7 +34,7 @@ from eprjphys.core.payload import (
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStore
+from eprjphys.orchestration.handle_store import HandleStore
 from eprjphys.naming import CANONICAL_TOOLSETS, match_commands
 from eprjphys.report.browser_runtime import inspect_browser_runtime
 from eprjphys.server.build_info import get_abi_fingerprint, get_build_info

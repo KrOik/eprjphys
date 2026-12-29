@@ -15,10 +15,10 @@ from typing import Any
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStoreError
+from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.mcp.middleware import McpToolError, get_current_tool_context
 from eprjphys.mcp.resources import cache_board_geometry_resources
-from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
+from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
 from eprjphys.services.board_snapshot import (
     _cached_board_entry,
     _require_bridge,

@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-import eprjphys.mcp.project_cache as project_cache
+import eprjphys.orchestration.project_cache as project_cache
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
 from eprjphys.adapters.lceda_cli import LcedaCliClient
@@ -24,7 +24,7 @@ from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.mcp.context import McpRuntimeContext
 from eprjphys.mcp.middleware import McpToolError, ToolCallContext
-from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
+from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
 from eprjphys.server.panel import current_bridge
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,

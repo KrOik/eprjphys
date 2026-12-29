@@ -33,9 +33,9 @@ from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleRecord, HandleStoreError
+from eprjphys.orchestration.handle_store import HandleRecord, HandleStoreError
 from eprjphys.mcp.middleware import McpToolError
-from eprjphys.mcp.schemas.common import (
+from eprjphys.core.pagination import (
     decode_offset_cursor,
     encode_offset_cursor,
 )

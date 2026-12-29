@@ -12,7 +12,7 @@ from eprjphys.core.intent import draft_power_intent_from_board, load_power_inten
 from eprjphys.core.telemetry import get_telemetry_tracker
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.mcp.project_cache import Project
+from eprjphys.orchestration.project_cache import Project
 from eprjphys.server import build_info as build_info_mod
 from eprjphys.server.board_studies import file_study
 from eprjphys.services.board_service import run_probe, validate_output_path

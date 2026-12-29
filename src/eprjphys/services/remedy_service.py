@@ -18,7 +18,7 @@ from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStoreError
+from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.mcp.middleware import McpToolError, ToolCallContext
 from eprjphys.report.html_report import PatchStatusEntry
 from eprjphys.services.intent_service import (

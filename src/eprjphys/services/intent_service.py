@@ -31,7 +31,7 @@ from eprjphys.core.intent import (
 )
 from eprjphys.core.payload import compact_value, normalize_path_str, sanitize_error_text
 from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
+from eprjphys.orchestration.handle_store import HandleRecord, HandleStore, HandleStoreError
 from eprjphys.mcp.middleware import McpToolError
 from eprjphys.mcp.resources import cache_board_geometry_resources
 from eprjphys.server.panel import current_bridge
