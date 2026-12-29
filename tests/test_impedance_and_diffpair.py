@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
-from eprjphys.core.ir import BoardGeometry, NetInfo, StackupLayer, TraceSegment
+from eprjphys.core.ir import (
+    BoardGeometry,
+    CopperPolygon,
+    NetInfo,
+    StackupLayer,
+    TraceSegment,
+)
 from eprjphys.core.payload import dumps_canonical
 from eprjphys.solvers import (
     BoardImpedanceReport,
@@ -375,10 +381,40 @@ def test_compact_dict_canonical_and_deterministic() -> None:
 
 def test_scan_empty_board() -> None:
     report = _scan(BoardGeometry(name="empty", stackup=_stackup_4layer()))
-    assert report.passed and report.violations_count == 0
+    assert report.passed is False and report.violations_count == 0
     assert report.scanned_nets == []
+    assert "没有找到已布线的高速网络" in report.note
     payload = report.to_compact_dict()
+    assert payload["passed"] is False
     assert payload["single_ended"] == [] and payload["diff_pairs"] == []
+
+
+def test_scan_explicit_unrouted_or_partial_missing_nets_fails_closed() -> None:
+    board = BoardGeometry(
+        name="compliant_clk_only",
+        stackup=_stackup_4layer(4.2),
+        traces=[_seg("SYS_CLK", (0.0, 0.0), (30.0, 0.0), 0.36)],
+    )
+
+    # Compliant routed high-speed net still passes.
+    good = _scan(board)
+    assert good.scanned_nets == ["SYS_CLK"]
+    assert good.violations_count == 0
+    assert good.passed is True
+
+    # Explicitly requesting unrouted high-speed nets must fail closed.
+    missing_all = _scan(board, nets=["USB_DP", "USB_DM"])
+    assert missing_all.scanned_nets == []
+    assert missing_all.violations_count == 0
+    assert missing_all.passed is False
+    assert "USB_DM" in missing_all.note and "USB_DP" in missing_all.note
+
+    # Partially missing explicit nets must also fail closed even if routed nets pass.
+    missing_some = _scan(board, nets=["SYS_CLK", "USB_DP"])
+    assert missing_some.scanned_nets == ["SYS_CLK"]
+    assert missing_some.violations_count == 0
+    assert missing_some.passed is False
+    assert "USB_DP" in missing_some.note
 
 
 # ---------------------------------------------------------------------------
@@ -635,3 +671,103 @@ def test_crossing_and_endpoints_do_not_inflate_parallel_coverage():
     check = _scan(board).diff_pair_checks[0]
     assert check.coupled_ratio == pytest.approx(0.5)
     assert check.gap_mm == pytest.approx(0.15)
+
+
+def test_asymmetric_stripline_in2_reference_layer_order_and_field2d_consistency() -> None:
+    """In2 (h_above=1.06mm > h_below=0.20mm) must pair reference_layers with (h1, h2)."""
+    copper_only_stackup = [
+        StackupLayer("TopLayer", 1, "copper", 35e-6),
+        StackupLayer("In1", 2, "copper", 35e-6),
+        StackupLayer("In2", 3, "copper", 35e-6),
+        StackupLayer("BottomLayer", 4, "copper", 35e-6),
+    ]
+    explicit_stackup = [
+        StackupLayer("TopLayer", 1, "copper", 35e-6),
+        StackupLayer("PP1", 2, "dielectric", 0.20e-3, "PP", permittivity=4.2),
+        StackupLayer("In1", 3, "copper", 35e-6),
+        StackupLayer("Core", 4, "dielectric", 1.06e-3, "FR4", permittivity=4.2),
+        StackupLayer("In2", 5, "copper", 35e-6),
+        StackupLayer("PP2", 6, "dielectric", 0.20e-3, "PP", permittivity=4.2),
+        StackupLayer("BottomLayer", 7, "copper", 35e-6),
+    ]
+
+    for stackup in (explicit_stackup, copper_only_stackup):
+        board = BoardGeometry(name="b4_in2", stackup=stackup)
+        g_in1 = _resolve_layer_transmission_geometry(board, "In1", default_er=4.2)
+        g_in2 = _resolve_layer_transmission_geometry(board, "In2", default_er=4.2)
+
+        assert g_in1.topology == "asymmetric_stripline"
+        assert g_in1.h1_mm == pytest.approx(0.20, abs=1e-6)
+        assert g_in1.h2_mm == pytest.approx(1.06, abs=1e-6)
+        assert g_in1.reference_layers == ("TopLayer", "In2")
+
+        assert g_in2.topology == "asymmetric_stripline"
+        assert g_in2.h1_mm == pytest.approx(0.20, abs=1e-6)
+        assert g_in2.h2_mm == pytest.approx(1.06, abs=1e-6)
+        assert g_in2.reference_layers == ("BottomLayer", "In1")
+
+    # Equal spacing preserves stackup order without swapping.
+    sym_board = BoardGeometry(
+        name="b3_sym",
+        stackup=[
+            StackupLayer("TopLayer", 1, "copper", 35e-6),
+            StackupLayer("D1", 2, "dielectric", 0.20e-3, "FR4", permittivity=4.2),
+            StackupLayer("Mid", 3, "copper", 35e-6),
+            StackupLayer("D2", 4, "dielectric", 0.20e-3, "FR4", permittivity=4.2),
+            StackupLayer("BottomLayer", 5, "copper", 35e-6),
+        ],
+    )
+    g_sym = _resolve_layer_transmission_geometry(sym_board, "Mid", default_er=4.2)
+    assert g_sym.topology == "stripline"
+    assert g_sym.reference_layers == ("TopLayer", "BottomLayer")
+
+    def _plane(layer: str) -> CopperPolygon:
+        return CopperPolygon(
+            net="GND",
+            layer=layer,
+            exterior_mm=((-5.0, -5.0), (35.0, -5.0), (35.0, 15.0), (-5.0, 15.0)),
+        )
+
+    def _run_case(stackup: list[StackupLayer], sig_layer: str, ref_layer: str):
+        board = BoardGeometry(
+            name="in2_ref_order",
+            stackup=stackup,
+            nets={"SYS_CLK": NetInfo("SYS_CLK"), "GND": NetInfo("GND", is_ground=True)},
+            traces=[_seg("SYS_CLK", (0.0, 5.0), (30.0, 5.0), 0.25, layer=sig_layer)],
+            polygons=[_plane(ref_layer)],
+        )
+        report = scan_board_impedance(
+            board,
+            default_er=4.2,
+            solver="field_2d",
+            auto_detect_stackup=False,
+        )
+        assert len(report.single_ended_checks) == 1
+        return report.single_ended_checks[0]
+
+    # Near-side-only ground pour on In2 (BottomLayer at 0.20 mm): ~51 ohm, PASS.
+    in2_near_explicit = _run_case(explicit_stackup, "In2", "BottomLayer")
+    in2_near_copper = _run_case(copper_only_stackup, "In2", "BottomLayer")
+    assert 45.0 <= in2_near_explicit.z0_ohm <= 55.0
+    assert in2_near_copper.z0_ohm == pytest.approx(in2_near_explicit.z0_ohm, rel=1e-3)
+    assert in2_near_explicit.passed is True
+    assert in2_near_copper.passed is True
+
+    # Far-side-only ground pour on In2 (In1 at 1.06 mm): ~125 ohm, FAIL.
+    in2_far_explicit = _run_case(explicit_stackup, "In2", "In1")
+    in2_far_copper = _run_case(copper_only_stackup, "In2", "In1")
+    assert in2_far_explicit.z0_ohm > 100.0
+    assert in2_far_copper.z0_ohm == pytest.approx(in2_far_explicit.z0_ohm, rel=1e-3)
+    assert in2_far_explicit.passed is False
+    assert in2_far_copper.passed is False
+
+    # Mirror invariance: In1 with TopLayer (near) / In2 (far) matches In2 mirrored.
+    in1_near_explicit = _run_case(explicit_stackup, "In1", "TopLayer")
+    in1_near_copper = _run_case(copper_only_stackup, "In1", "TopLayer")
+    in1_far_explicit = _run_case(explicit_stackup, "In1", "In2")
+    in1_far_copper = _run_case(copper_only_stackup, "In1", "In2")
+
+    assert in2_near_explicit.z0_ohm == pytest.approx(in1_near_explicit.z0_ohm, rel=1e-3)
+    assert in2_near_copper.z0_ohm == pytest.approx(in1_near_copper.z0_ohm, rel=1e-3)
+    assert in2_far_explicit.z0_ohm == pytest.approx(in1_far_explicit.z0_ohm, rel=1e-3)
+    assert in2_far_copper.z0_ohm == pytest.approx(in1_far_copper.z0_ohm, rel=1e-3)

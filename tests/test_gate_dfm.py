@@ -353,6 +353,64 @@ def test_d001_ignores_different_layers() -> None:
     assert "D001" in _codes(run_copper_dfm(board, placed_only=True))
 
 
+def test_d001_rectangular_gnd_polygon_vertex_invariance_and_d004_consistency() -> None:
+    x0, y0, x1, y1 = _m(100), _m(100), _m(900), _m(900)
+    variants = (
+        ((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
+        ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+        ((x0, y0), ((x0 + x1) / 2.0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+    )
+    scores: list[float] = []
+    d001_counts: list[int] = []
+    for exterior in variants:
+        board = _board(pour=False)
+        board.pads = [
+            _pad("1", 250, 250, 40, 40, net="GND", ref="U1"),
+            _pad("1", 750, 250, 40, 40, net="GND", ref="U2"),
+            _pad("1", 300, 600, 40, 40, net="VCC", ref="R1"),
+            _pad("1", 700, 600, 40, 40, net="VCC", ref="R2"),
+        ]
+        board.traces = [_track(300, 600, 700, 600, net="VCC", width=10)]
+        board.polygons = [CopperPolygon("GND", "Top Layer", exterior)]
+
+        rep = run_copper_dfm(board)
+        d001 = _for(rep, "D001")
+        assert rep["ok"] is False
+        assert rep["verdict"] == "fail"
+        assert "D004" not in _codes(rep)
+        assert rep["summary"]["pour_joined_pads"] == 2
+        assert len(d001) == 3
+        for finding in d001:
+            assert finding["severity"] == "error"
+            assert finding["nets"] == ["GND", "VCC"]
+            assert finding["metrics"]["gap_mm"] == pytest.approx(0.0, abs=1e-9)
+            assert "0.0000 mm" in finding["message"]
+        scores.append(rep["summary"]["score"])
+        d001_counts.append(len(d001))
+
+    assert d001_counts == [3, 3, 3]
+    assert len(set(scores)) == 1
+
+
+def test_d001_rectangular_gnd_polygon_respects_safe_clearance() -> None:
+    board = _board(pour=False)
+    board.pads = [
+        _pad("1", 250, 250, 40, 40, net="GND", ref="U1"),
+        _pad("1", 750, 250, 40, 40, net="GND", ref="U2"),
+        _pad("1", 300, 600, 40, 40, net="VCC", ref="R1"),
+        _pad("1", 700, 600, 40, 40, net="VCC", ref="R2"),
+    ]
+    board.traces = [_track(300, 600, 700, 600, net="VCC", width=10)]
+    board.polygons = [CopperPolygon("GND", "Top Layer", _rect(_m(100), _m(100), _m(900), _m(400)))]
+
+    rep = run_copper_dfm(board)
+    assert rep["ok"] is True
+    assert "D001" not in _codes(rep)
+    assert "D004" not in _codes(rep)
+    assert rep["summary"]["pour_joined_pads"] == 2
+    assert rep["summary"]["score"] == 100
+
+
 def test_d002_board_and_per_net_floor() -> None:
     board = _board()
     board.traces = [
@@ -786,3 +844,84 @@ def test_report_is_deterministic() -> None:
     a = json.dumps(run_copper_dfm(board), sort_keys=True)
     b = json.dumps(run_copper_dfm(board), sort_keys=True)
     assert a == b
+
+
+def test_rule_catalog_scope_and_unique_fix_overrides() -> None:
+    clean = run_copper_dfm(_clean_routed_board())
+    assert clean["rule_catalog"] == {}
+
+    # D005 / D006 retain no_locate_reason_zh; localized findings omit it.
+    no_outline = _board(pour=False)
+    no_outline.outline = None
+    no_outline.pads = [_pad("1", 300, 500, 40, 40, net="GND")]
+    no_outline.traces = [_track(300, 500, 400, 500, net="GND")]
+    rep_global = run_copper_dfm(no_outline)
+    assert set(rep_global["rule_catalog"]) == {"D005", "D006"}
+    for f in rep_global["findings"]:
+        assert f["metrics"]["location_scope"] == "board_global"
+        assert f["metrics"].get("no_locate_reason_zh")
+
+    # D001 intra-footprint short keeps unique fix; standard spacing omits repeated fix.
+    board = _board()
+    board.pads = [
+        _pad("1", 200, 500, 40, 40, net="VCC", ref="U1"),
+        _pad("2", 230, 500, 40, 40, net="GND", ref="U1"),
+        _pad("1", 700, 500, 20, 40, net="C", ref="U3"),
+        _pad("1", 725, 500, 20, 40, net="D", ref="U4"),
+    ]
+    rep = run_copper_dfm(board, placed_only=True)
+    d001 = _for(rep, "D001")
+    short = next(f for f in d001 if f["metrics"].get("intra_footprint_short"))
+    spacing = next(f for f in d001 if "gap_mm" in f["metrics"])
+    assert "U1" in short.get("fix", "")
+    assert "fix" not in spacing
+    assert "no_locate_reason_zh" not in spacing["metrics"]
+    assert rep["rule_catalog"]["D001"]["fix"]
+
+
+def test_demo_board_rule_catalog_and_compact_payload_size() -> None:
+    from eprjphys.adapters import load_board
+
+    demo_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "eprjphys"
+        / "demo"
+        / "eprjphys_demo.epro2"
+    )
+    board = load_board(demo_path)
+    rep = run_copper_dfm(board)
+    findings = rep["findings"]
+    assert findings
+
+    triggered = {f["code"] for f in findings}
+    catalog = rep.get("rule_catalog")
+    assert isinstance(catalog, dict)
+    assert set(catalog) == triggered
+    for code, entry in catalog.items():
+        assert isinstance(entry, dict), code
+        for key in ("rule_name_zh", "why_zh", "fix_zh", "fix"):
+            assert isinstance(entry.get(key), str) and entry[key].strip(), (code, key)
+
+    omitted_keys = {
+        "rule_name_zh",
+        "why_zh",
+        "fix_zh",
+        "subject_zh",
+        "coord_text_zh",
+        "message_zh",
+        "measured_text_zh",
+    }
+    for f in findings:
+        metrics = f.get("metrics") or {}
+        assert omitted_keys.isdisjoint(metrics), (f["code"], omitted_keys & set(metrics))
+        if f["code"] not in {"D005", "D006"}:
+            assert "no_locate_reason_zh" not in metrics
+
+    payload_bytes = len(
+        json.dumps(rep, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    bytes_per_finding = payload_bytes / len(findings)
+    assert payload_bytes < 55_000, f"DFM payload too large: {payload_bytes} bytes"
+    assert bytes_per_finding < 650, f"DFM payload per finding too large: {bytes_per_finding:.1f} B"
+

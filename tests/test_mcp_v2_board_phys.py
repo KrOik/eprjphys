@@ -853,3 +853,111 @@ async def test_board_ampacity_and_layout_audit_mcp_cli_parity(
         )
         assert not gated.is_error
         assert gated.structured_content["gate"]["schema"] == "eprjphys.layout-gate.v1"
+
+
+@pytest.mark.anyio
+async def test_signal_waveform_defaults_no_spectrum_inline_and_preserves_explicit_spectrum() -> (
+    None
+):
+    from eprjphys.mcp.middleware import MAX_INLINE_CHARS
+    from eprjphys.services.signal_service import run_signal_waveform
+
+    expected_mixed_s = {
+        f"s{out}{stim}{1 + i // 2}{1 + j // 2}"
+        for i, out in enumerate("dcdc")
+        for j, stim in enumerate("dcdc")
+    }
+    expected_spectrum_keys = {"frequency_hz", "h", *expected_mixed_s}
+    assert len(expected_spectrum_keys) == 18
+
+    baseline = run_signal_waveform(DEMO_BOARD, config={"spectrum": True}, surface="mcp")
+    baseline_lane = baseline["lanes"][0]
+
+    async with open_client_session(_build_server()) as session:
+        # 1. Default call (no config): omits spectrum, stays inline under MAX_INLINE_CHARS.
+        default_res = await session.call_tool(
+            "eprjphys_signal_waveform",
+            {"board_path": str(DEMO_BOARD)},
+        )
+        assert default_res.is_error is False
+        default_sc = default_res.structured_content
+        assert isinstance(default_sc, dict)
+        assert default_sc.get("truncated") is not True
+        inline_text = default_res.content[0].text  # type: ignore[union-attr]
+        assert len(inline_text) <= MAX_INLINE_CHARS
+        assert len(default_sc["lanes"]) == 1
+        lane = default_sc["lanes"][0]
+        assert "spectrum" not in lane
+
+        # Dense plot arrays are stripped in compact mode.
+        for key in ("traces_mv", "high_mv", "low_mv"):
+            assert key not in lane["eye"]
+        for key in ("time_ps", "rho", "z_ohm", "step"):
+            assert key not in lane["tdr"]
+        for stage in ("before", "after"):
+            for sub in ("pda", "statistical_eye"):
+                assert "high_mv" not in lane["equalization"][stage][sub]
+                assert "low_mv" not in lane["equalization"][stage][sub]
+
+        # Scalar metrics, verdict, tests, warnings, mixed_mode, equalization summary,
+        # and top-level aggregates are preserved.
+        assert lane["verdict"] == baseline_lane["verdict"]
+        assert lane["tests"] == baseline_lane["tests"]
+        assert lane["warnings"] == baseline_lane["warnings"]
+        assert lane["insertion_loss_db"] == pytest.approx(baseline_lane["insertion_loss_db"])
+        assert lane["return_loss_db"] == pytest.approx(baseline_lane["return_loss_db"])
+        assert lane["skew_ps"] == pytest.approx(baseline_lane["skew_ps"])
+        assert lane["eye"]["height_mv"] == pytest.approx(baseline_lane["eye"]["height_mv"])
+        assert lane["eye"]["width_ui"] == pytest.approx(baseline_lane["eye"]["width_ui"])
+        assert lane["eye"]["width_ps"] == pytest.approx(baseline_lane["eye"]["width_ps"])
+        assert lane["tdr"]["flight_ps"] == pytest.approx(baseline_lane["tdr"]["flight_ps"])
+        assert lane["tdr"]["launch_ps"] == pytest.approx(baseline_lane["tdr"]["launch_ps"])
+        assert lane["tdr"]["precursor_ratio"] == pytest.approx(
+            baseline_lane["tdr"]["precursor_ratio"]
+        )
+        assert lane["mixed_mode"] == baseline_lane["mixed_mode"]
+        assert lane["equalization"]["mode"] == baseline_lane["equalization"]["mode"]
+        assert lane["equalization"]["after"]["height_mv"] == pytest.approx(
+            baseline_lane["equalization"]["after"]["height_mv"]
+        )
+        for agg in (
+            "max_lane_scd21_db",
+            "max_lane_sdc21_db",
+            "min_lane_sdd21_db",
+            "max_lane_sdd11_db",
+            "min_lane_pda_height_mv",
+            "min_lane_pda_width_ui",
+            "worst_lane_insertion_loss_db",
+            "min_lane_eye_height_mv",
+        ):
+            assert default_sc[agg] == pytest.approx(baseline[agg])
+
+        # 2. Explicit config={"spectrum": None} still defaults to spectrum=False and inline.
+        none_res = await session.call_tool(
+            "eprjphys_signal_waveform",
+            {"board_path": str(DEMO_BOARD), "config": {"spectrum": None}},
+        )
+        assert none_res.is_error is False
+        none_sc = none_res.structured_content
+        assert isinstance(none_sc, dict)
+        assert none_sc.get("truncated") is not True
+        assert "spectrum" not in none_sc["lanes"][0]
+
+        # 3. Explicit config={"spectrum": True} emits all 18 spectral arrays and matches baseline.
+        spec_res = await session.call_tool(
+            "eprjphys_signal_waveform",
+            {"board_path": str(DEMO_BOARD), "config": {"spectrum": True}},
+        )
+        assert spec_res.is_error is False
+        spec_sc = spec_res.structured_content
+        assert isinstance(spec_sc, dict)
+        assert spec_sc.get("truncated") is True
+        art_read = await session.read_resource(spec_sc["resource_uri"])
+        art_doc = json.loads(art_read.contents[0].text)  # type: ignore[union-attr]
+        art_lane = art_doc["lanes"][0]
+        assert set(art_lane["spectrum"].keys()) == expected_spectrum_keys
+        assert art_lane["spectrum"] == baseline_lane["spectrum"]
+        # Spilled artifact preserves uncompacted eye/tdr plot arrays.
+        assert len(art_lane["eye"]["traces_mv"]) == len(baseline_lane["eye"]["traces_mv"])
+        assert len(art_lane["tdr"]["time_ps"]) == len(baseline_lane["tdr"]["time_ps"])
+

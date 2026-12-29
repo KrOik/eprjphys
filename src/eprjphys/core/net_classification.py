@@ -12,6 +12,13 @@ from .ota_registry import get_active_ota_snapshot, get_ota_compiled
 
 _UNASSIGNED = re.compile(r"no[ _]*net|unconnected-.*", re.I)
 _GROUND = re.compile(r"^(?:[ADPS]?GND\w*|VSS\w*|COM)$", re.I)
+_GROUND_ALIAS_RE = re.compile(
+    r"(?:(?:^|[_.\-])(?:[ADPSCEFHI]?GND|GND[A-Z]?|VSS[A-Z]?|RTN|RETURN|0V|EARTH|CHASSIS)"
+    r"(?:\d+|_[A-Z0-9]+)*$)|^(?:COM\d*|PE)$",
+    re.I,
+)
+# Battery / pack negative terminals act as the return domain of BMS and charger boards.
+_PACK_NEGATIVE_RE = re.compile(r"^(?:P|B|PB|BAT|BATT|PACK|CELL)\d*-$", re.I)
 _SUPPLY = re.compile(
     r"(?:^|[_/.-])(?:[+-]?\d+(?:[._V]\d*)?V\d*(?:_|\b|$)"
     r"|(?:A|D|P|IO|SYS|CORE)?V(?:CC|DD|BUS|BAT|IN|OUT|SYS|CORE|REF|PP|TT|MEM|IO|REG)"
@@ -331,13 +338,57 @@ def active_ota_revision() -> str:
 
 
 @lru_cache(maxsize=8192)
-def _is_ground_like_cached(name: str, revision: str, ota_gnd: tuple[re.Pattern[str], ...]) -> bool:
+def _is_ground_name_cached(
+    name: str,
+    revision: str,
+    ota_gnd: tuple[re.Pattern[str], ...],
+    include_aliases: bool,
+    include_pack_negative: bool,
+) -> bool:
+    if is_unassigned_net_name(name):
+        return False
     segs = split_compound_net_segments(name)
-    return bool(segs) and all(_GROUND.match(seg) or _match_any(ota_gnd, seg) for seg in segs)
+    if not segs:
+        return False
+    for seg in segs:
+        if include_pack_negative and _PACK_NEGATIVE_RE.match(seg):
+            continue
+        # Exclude explicitly voltage-tagged negative supplies such as `AVSS-12.0V` or `VSS_N5V`.
+        if guess_voltage_from_net_name(seg) is not None:
+            return False
+        matched = bool(_GROUND.match(seg) or _match_any(ota_gnd, seg))
+        if not matched and include_aliases:
+            matched = bool(_GROUND_ALIAS_RE.search(seg))
+        if not matched:
+            return False
+    return True
+
+
+def is_ground_net(
+    name: str | None,
+    board: BoardGeometry | None = None,
+    *,
+    include_aliases: bool = False,
+    include_pack_negative: bool = False,
+) -> bool:
+    """Canonical ground-net classifier shared by core intent and all solvers."""
+    if not name or is_unassigned_net_name(name):
+        return False
+    if board is not None:
+        info = board.nets.get(name)
+        if info is not None and info.is_ground:
+            return True
+    return _is_ground_name_cached(
+        name,
+        active_ota_revision(),
+        _ota_net_patterns("ground"),
+        include_aliases,
+        include_pack_negative,
+    )
 
 
 def is_ground_like_net(name: str) -> bool:
-    return _is_ground_like_cached(name, active_ota_revision(), _ota_net_patterns("ground"))
+    return is_ground_net(name)
 
 
 @lru_cache(maxsize=8192)
