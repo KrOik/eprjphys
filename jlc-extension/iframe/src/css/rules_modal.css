@@ -328,8 +328,10 @@
   font-size: var(--fs-body);
 }
 .jlc-rules-cell-input:focus {
-  outline: 1px solid var(--accent);
-  border-color: var(--accent);
+  outline: 2px solid var(--int-focus);
+  outline-offset: 1px;
+  border-color: var(--int-focus);
+  box-shadow: none;
 }
 .jlc-rules-note {
   margin-top: var(--sp-2);

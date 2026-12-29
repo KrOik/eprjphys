@@ -66,9 +66,9 @@
   box-shadow:var(--shadow-pop);
 }
 .rev-list button { width:100%; padding-block:var(--sp-2); }
-.rev-list button > span:first-child { width:14px; color:var(--accent); }
+.rev-list button > span:first-child { width:14px; color:var(--accent-fg); }
 .rev-section { padding:var(--sp-1) var(--sp-2); color:var(--text-secondary); font-size:var(--fs-meta); background:var(--bg-toolbar); }
-.rev-status { color:var(--accent); }
+.rev-status { color:var(--accent-fg); }
 .rev-list button[aria-pressed=true], .rev-list button:hover, .ws-rev-select:hover,
 .rev-presets button[aria-pressed=false]:enabled:hover { background:var(--int-hover-bg); }
 .rev-comparison button:focus-visible { outline:2px solid var(--int-focus); outline-offset:-2px; }
