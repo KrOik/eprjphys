@@ -1140,41 +1140,6 @@ def _classify_single_sided_phase_bump(
     return True, False
 
 
-def _is_clean_single_sided_phase_bump(
-    *,
-    run_pts: Sequence[tuple[float, float]],
-    coupled_before: bool,
-    coupled_after: bool,
-    pos_segs: Sequence[TraceSegment],
-    neg_segs: Sequence[TraceSegment],
-    neg_lines: Sequence[LineString],
-    neg_tree: STRtree,
-    w_nom: float,
-    width_rel_tol: float,
-    width_abs_tol_mm: float,
-    max_phase_bump_span_mm: float,
-    meander_bad_pts: Sequence[tuple[float, float]],
-    arc_max_phase_bump_span_mm: float = 25.0,
-) -> bool:
-    """Return True if a widened-gap run is a valid local single-sided phase bump."""
-    is_clean, _ = _classify_single_sided_phase_bump(
-        run_pts=run_pts,
-        coupled_before=coupled_before,
-        coupled_after=coupled_after,
-        pos_segs=pos_segs,
-        neg_segs=neg_segs,
-        neg_lines=neg_lines,
-        neg_tree=neg_tree,
-        w_nom=w_nom,
-        width_rel_tol=width_rel_tol,
-        width_abs_tol_mm=width_abs_tol_mm,
-        max_phase_bump_span_mm=max_phase_bump_span_mm,
-        meander_bad_pts=meander_bad_pts,
-        arc_max_phase_bump_span_mm=arc_max_phase_bump_span_mm,
-    )
-    return is_clean
-
-
 def _check_diff_gap_uniformity(
     board: BoardGeometry,
     pairs: Sequence[tuple[str, str, str]],

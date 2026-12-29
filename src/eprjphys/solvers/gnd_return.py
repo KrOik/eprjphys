@@ -200,7 +200,6 @@ _POWER_INDUCTOR_REF_RE = re.compile(r"^L(?:\d+|\?|$)", re.I)
 _FERRITE_BEAD_REF_RE = re.compile(r"^(?:FB|BL|BEAD)(?:\d+|\?|$)", re.I)
 _TACTILE_SWITCH_REF_RE = re.compile(r"^(?:SW|KEY|BTN|K|S|RLY|RELAY)(?:\d+|\?|$)", re.I)
 _LED_REF_RE = re.compile(r"^(?:LED|DS)(?:\d+|\?|$)", re.I)
-_INDUCTOR_REF_RE = re.compile(r"^(?:L|FB|BL)(?:\d+|\?)", re.I)
 _MOSFET_REF_RE = re.compile(r"^(?:Q|M)(?:\d+|\?)", re.I)
 _LETTERED_MOSFET_REF_RE = re.compile(r"^Q[A-Z]{1,4}\d*$", re.I)
 _MOSFET_FP_RE = re.compile(
