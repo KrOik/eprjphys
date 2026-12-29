@@ -113,7 +113,7 @@ outline: [2, 3]
 1. **Schema 无损瘦身（`_compact_schema`）**：递归移除冗余 `title`、`default: null`、默认 `additionalProperties: true`。将可空联合 `anyOf: [{type: T}, {type: "null"}]` 折叠为 `type: [T, "null"]`。请求基类 `McpRequestModel` 开启 `extra="forbid"`、`allow_inf_nan=False`。输出 Schema 使用轻量级 `if: {required: ["truncated"]} / then / else`，避免在 `92` 个工具定义中重复展开完整溢出信封。
 2. **标准信封**：
    - 超限转存返回 `truncated: true`、`artifact_id`、`resource_uri`、`first_chunk_uri`、`full_char_count`、`budget_char_limit`、`top_level_keys`、`summary`、`read_instructions`。
-   - 错误响应返回 `ok: false`、`error_code`、`message`、`recovery_hints`、`correlation_id`、`retry_safe`、`details`。`compact_error` 强制实施 **`3,840` 字节**上限保护。
+   - 错误响应由 MCP v2 第 6 层异常映射（`src/eprjphys/mcp/middleware.py` 中的 `map_exception_to_error_result`）统一生成，经 `redact_pii` 对错误消息脱敏后返回 `CallToolResult(isError=True)`，包含 `ok: false`、`error_code`、`message`、`recovery_hints`、`correlation_id`、`retry_safe` 及可选 `details`。
 
 ---
 

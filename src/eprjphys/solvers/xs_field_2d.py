@@ -236,6 +236,10 @@ def extract_cross_section(
             return copper_index.has_layer(layer)
         return any(_is_reference_polygon(board, p) for p in board.polygons_on_layer(layer))
 
+    # Invariant: geom.reference_layers must be ordered to match (geom.h_mm, geom.h2_mm),
+    # with refs[0] (i == 0) bound to h1 and refs[1] (i == 1) bound to h2. When explicit
+    # dielectrics exist (thick > 0), h1/h2 and their dielectric sheets are rebuilt in
+    # refs order; when absent (thick == 0), the pre-sorted (h1, h2) stay paired with refs.
     refs = geom.reference_layers
     h1 = geom.h_mm
     h2 = geom.h2_mm
