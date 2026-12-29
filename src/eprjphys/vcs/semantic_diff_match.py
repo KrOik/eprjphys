@@ -69,8 +69,51 @@ def _via_exact_key(v: dict[str, Any]) -> tuple[Any, ...]:
     return (v["net"], v["x_mm"], v["y_mm"], v["drill_mm"], v["outer_mm"], tuple(v["layers"]))
 
 
+def _pad_copper_polygons_key(
+    p: Mapping[str, Any],
+) -> tuple[
+    tuple[tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]],
+    ...,
+]:
+    raw_polys = p.get("copper_polygons") or ()
+    if not raw_polys:
+        return ()
+    poly_keys: list[
+        tuple[tuple[tuple[float, float], ...], tuple[tuple[tuple[float, float], ...], ...]]
+    ] = []
+    for poly in raw_polys:
+        if not isinstance(poly, Mapping):
+            continue
+        ext_key = _canonical_ring_key(poly.get("points") or ())
+        if not ext_key:
+            continue
+        hole_keys = tuple(
+            sorted(
+                hk
+                for hk in (_canonical_ring_key(h) for h in (poly.get("holes") or ()))
+                if hk
+            )
+        )
+        poly_keys.append((ext_key, hole_keys))
+    poly_keys.sort()
+    return tuple(poly_keys)
+
+
 def _pad_exact_key(p: dict[str, Any]) -> tuple[Any, ...]:
-    return (p["refdes"], p["pin"], p["net"], p["x_mm"], p["y_mm"], p["w_mm"], p["h_mm"])
+    plated_raw = p.get("plated", True)
+    plated = True if plated_raw is None else bool(plated_raw)
+    return (
+        p["refdes"],
+        p["pin"],
+        p["net"],
+        p["x_mm"],
+        p["y_mm"],
+        p["w_mm"],
+        p["h_mm"],
+        _q(p.get("drill_mm", 0.0)),
+        plated,
+        _pad_copper_polygons_key(p),
+    )
 
 
 def _pour_exact_key(p: dict[str, Any]) -> tuple[Any, ...]:
@@ -148,6 +191,18 @@ def _pair_similarity(
                 changes.append(f"net:{b['net']}->{h['net']}")
             if b["w_mm"] != h["w_mm"] or b["h_mm"] != h["h_mm"]:
                 changes.append(f"size:{b['w_mm']}x{b['h_mm']}->{h['w_mm']}x{h['h_mm']}mm")
+            b_drill = _q(b.get("drill_mm", 0.0))
+            h_drill = _q(h.get("drill_mm", 0.0))
+            if b_drill != h_drill:
+                changes.append(f"drill:{b_drill}->{h_drill}mm")
+            b_plated_raw = b.get("plated", True)
+            h_plated_raw = h.get("plated", True)
+            b_plated = True if b_plated_raw is None else bool(b_plated_raw)
+            h_plated = True if h_plated_raw is None else bool(h_plated_raw)
+            if b_plated != h_plated:
+                changes.append(f"plated:{b_plated}->{h_plated}")
+            if _pad_copper_polygons_key(b) != _pad_copper_polygons_key(h):
+                changes.append("shape_modified")
             # Keep same-(refdes, pin) strictly below 1.0 so it always outranks positional matches
             # while breaking ties among multi-pad pins (e.g. split EP/shield pads) by distance.
             return ((dist / (1.0 + dist)) if same_ref_pin else 1.0 + dist), changes
@@ -305,43 +360,101 @@ def _candidate_pairs_spatial(
                     candidate_pairs.append((score, bi, hi, changes))
         return candidate_pairs
 
-    # Pours and keepouts: partition pours by net; filter non-overlapping bboxes unless same_id.
+    # Pours and keepouts: 2D bbox spatial grid + wide fallback + ID index
+    # (partitioned by net for pours).
+    bbox_cell = 4.0
     tol_bb = 1.0e-6
+    max_cells = 64
     if kind == "pours":
-        head_by_net: dict[str, list[int]] = {}
+        head_bbox_by_net: dict[str, dict[tuple[int, int], list[int]]] = {}
+        head_grid_items_by_net: dict[str, list[int]] = {}
+        head_wide_by_net: dict[str, list[int]] = {}
+        head_by_id: dict[tuple[str, str], list[int]] = {}
+
         for hi, h in enumerate(unmatched_head):
-            head_by_net.setdefault(h["net"], []).append(hi)
+            net = h["net"]
+            hid = h["id"]
+            if hid:
+                head_by_id.setdefault((net, hid), []).append(hi)
+            gx0, gy0, gx1, gy1 = _bbox_cells(h["bbox_mm"], bbox_cell, pad=tol_bb)
+            gx_span = gx1 - gx0 + 1
+            gy_span = gy1 - gy0 + 1
+            if gx_span > max_cells or gy_span > max_cells or gx_span * gy_span > max_cells:
+                head_wide_by_net.setdefault(net, []).append(hi)
+            else:
+                head_grid_items_by_net.setdefault(net, []).append(hi)
+                bg = head_bbox_by_net.setdefault(net, {})
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        bg.setdefault((gx, gy), []).append(hi)
+
         for bi, b in enumerate(unmatched_base):
-            b_bb = b["bbox_mm"]
+            net = b["net"]
             b_id = b["id"]
-            for hi in head_by_net.get(b["net"], ()):
-                h = unmatched_head[hi]
-                h_bb = h["bbox_mm"]
-                if not (b_id and b_id == h["id"]) and (
-                    b_bb[2] + tol_bb < h_bb[0]
-                    or h_bb[2] + tol_bb < b_bb[0]
-                    or b_bb[3] + tol_bb < h_bb[1]
-                    or h_bb[3] + tol_bb < b_bb[1]
-                ):
-                    continue
-                score, changes = _pair_similarity(kind, b, h)
+            cand_his_pour: set[int] = set(head_by_id.get((net, b_id), ())) if b_id else set()
+            bg = head_bbox_by_net.get(net)
+            if bg:
+                gx0, gy0, gx1, gy1 = _bbox_cells(b["bbox_mm"], bbox_cell, pad=tol_bb)
+                gx_span = gx1 - gx0 + 1
+                gy_span = gy1 - gy0 + 1
+                if gx_span > max_cells or gy_span > max_cells or gx_span * gy_span > max_cells:
+                    cand_his_pour.update(head_grid_items_by_net.get(net, ()))
+                else:
+                    for gx in range(gx0, gx1 + 1):
+                        for gy in range(gy0, gy1 + 1):
+                            hits = bg.get((gx, gy))
+                            if hits:
+                                cand_his_pour.update(hits)
+            wide = head_wide_by_net.get(net)
+            if wide:
+                cand_his_pour.update(wide)
+
+            for hi in cand_his_pour:
+                score, changes = _pair_similarity(kind, b, unmatched_head[hi])
                 if score is not None:
                     candidate_pairs.append((score, bi, hi, changes))
         return candidate_pairs
 
+    head_bbox_ko: dict[tuple[int, int], list[int]] = {}
+    head_grid_items_ko: list[int] = []
+    head_wide_ko: list[int] = []
+    head_by_id_ko: dict[str, list[int]] = {}
+
+    for hi, h in enumerate(unmatched_head):
+        hid = h["id"]
+        if hid:
+            head_by_id_ko.setdefault(hid, []).append(hi)
+        gx0, gy0, gx1, gy1 = _bbox_cells(h["bbox_mm"], bbox_cell, pad=tol_bb)
+        gx_span = gx1 - gx0 + 1
+        gy_span = gy1 - gy0 + 1
+        if gx_span > max_cells or gy_span > max_cells or gx_span * gy_span > max_cells:
+            head_wide_ko.append(hi)
+        else:
+            head_grid_items_ko.append(hi)
+            for gx in range(gx0, gx1 + 1):
+                for gy in range(gy0, gy1 + 1):
+                    head_bbox_ko.setdefault((gx, gy), []).append(hi)
+
     for bi, b in enumerate(unmatched_base):
-        b_bb = b["bbox_mm"]
         b_id = b["id"]
-        for hi, h in enumerate(unmatched_head):
-            h_bb = h["bbox_mm"]
-            if not (b_id and b_id == h["id"]) and (
-                b_bb[2] + tol_bb < h_bb[0]
-                or h_bb[2] + tol_bb < b_bb[0]
-                or b_bb[3] + tol_bb < h_bb[1]
-                or h_bb[3] + tol_bb < b_bb[1]
-            ):
-                continue
-            score, changes = _pair_similarity(kind, b, h)
+        cand_his_ko: set[int] = set(head_by_id_ko.get(b_id, ())) if b_id else set()
+        if head_bbox_ko:
+            gx0, gy0, gx1, gy1 = _bbox_cells(b["bbox_mm"], bbox_cell, pad=tol_bb)
+            gx_span = gx1 - gx0 + 1
+            gy_span = gy1 - gy0 + 1
+            if gx_span > max_cells or gy_span > max_cells or gx_span * gy_span > max_cells:
+                cand_his_ko.update(head_grid_items_ko)
+            else:
+                for gx in range(gx0, gx1 + 1):
+                    for gy in range(gy0, gy1 + 1):
+                        hits = head_bbox_ko.get((gx, gy))
+                        if hits:
+                            cand_his_ko.update(hits)
+        if head_wide_ko:
+            cand_his_ko.update(head_wide_ko)
+
+        for hi in cand_his_ko:
+            score, changes = _pair_similarity(kind, b, unmatched_head[hi])
             if score is not None:
                 candidate_pairs.append((score, bi, hi, changes))
     return candidate_pairs

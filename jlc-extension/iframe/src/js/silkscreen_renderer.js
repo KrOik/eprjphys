@@ -345,6 +345,8 @@
       });
     }
 
+    const customGrayCache = new WeakMap();
+
     function processCustomImage(imgEl, opts) {
       const o = opts || {};
       const mode = (o.mode === 'floyd' || o.mode === 'atkinson') ? o.mode : 'threshold';
@@ -366,16 +368,40 @@
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = 'white';
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(imgEl, 0, 0, width, height);
 
-      const imgData = ctx.getImageData(0, 0, width, height);
-      const data = imgData.data;
-      const gray = new Float32Array(width * height);
-      for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
-        gray[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+      const srcKey = (imgEl && typeof imgEl.src === 'string') ? imgEl.src : '';
+      let byWidth = (imgEl && typeof imgEl === 'object') ? customGrayCache.get(imgEl) : null;
+      const cached = byWidth ? byWidth.get(maxWidth) : null;
+      let imgData;
+      let baseGray;
+      if (cached && cached.srcW === srcW && cached.srcH === srcH &&
+          cached.src === srcKey && cached.width === width && cached.height === height) {
+        baseGray = cached.gray;
+        imgData = typeof ctx.createImageData === 'function'
+          ? ctx.createImageData(width, height)
+          : /** @type {ImageData} */ ({ data: new Uint8ClampedArray(width * height * 4), width, height });
+      } else {
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(imgEl, 0, 0, width, height);
+
+        imgData = ctx.getImageData(0, 0, width, height);
+        const srcData = imgData.data;
+        baseGray = new Float32Array(width * height);
+        for (let i = 0, p = 0; i < baseGray.length; i++, p += 4) {
+          baseGray[i] = 0.299 * srcData[p] + 0.587 * srcData[p + 1] + 0.114 * srcData[p + 2];
+        }
+        if (imgEl && typeof imgEl === 'object') {
+          if (!byWidth) {
+            byWidth = new Map();
+            customGrayCache.set(imgEl, byWidth);
+          }
+          byWidth.set(maxWidth, { srcW, srcH, src: srcKey, width, height, gray: baseGray });
+        }
       }
+
+      const data = imgData.data;
+      const gray = mode === 'threshold' ? baseGray : new Float32Array(baseGray);
 
       const out = new Uint8Array(width * height);
       for (let y = 0; y < height; y++) {
@@ -418,10 +444,30 @@
       }
 
       ctx.putImageData(imgData, 0, 0);
-      const dataUrl = canvas.toDataURL('image/png');
-      const base64 = dataUrl.split(',')[1] || '';
 
-      return { canvas, dataUrl, base64, width, height };
+      /** @type {string | null} */
+      let cachedDataUrl = null;
+      let cachedBase64 = '';
+      function ensurePngEncoded() {
+        if (cachedDataUrl === null) {
+          cachedDataUrl = canvas.toDataURL('image/png');
+          cachedBase64 = cachedDataUrl.split(',')[1] || '';
+        }
+      }
+
+      return {
+        canvas,
+        width,
+        height,
+        get dataUrl() {
+          ensurePngEncoded();
+          return cachedDataUrl || '';
+        },
+        get base64() {
+          ensurePngEncoded();
+          return cachedBase64;
+        },
+      };
     }
 
     return {

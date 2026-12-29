@@ -588,7 +588,7 @@
   inset: auto; /* popover UA default is inset:0 + margin:auto (would centre it) */
   margin: 0;
   z-index: 100000;
-  pointer-events: none;
+  pointer-events: auto;
   box-sizing: border-box;
   width: max-content;
   max-width: min(300px, calc(100vw - 16px));

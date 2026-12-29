@@ -14,11 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleStoreError
-from eprjphys.mcp.middleware import McpToolError, get_current_tool_context
-from eprjphys.mcp.resources import cache_board_geometry_resources
-from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
+from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
+from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.services.board_snapshot import (
     _cached_board_entry,
     _require_bridge,
@@ -27,6 +24,18 @@ from eprjphys.services.board_snapshot import (
 )
 from eprjphys.services.kit_service import resolve_runtime_handles
 from eprjphys.services.route_dispatch import layer_name_to_id as _layer_name_to_id
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
+)
+from eprjphys.services.runtime_contracts import (
+    cache_board_geometry_resources,
+)
+from eprjphys.services.runtime_contracts import (
+    get_current_call_context as get_current_tool_context,
+)
 from eprjphys.services.vcs_service import (
     mint_runtime_board_ref,
     resolve_board_path_from_selectors,
@@ -71,7 +80,7 @@ def _resolve_directory_payload(
     runtime: McpRuntimeContext | None,
     entry: Any,
 ) -> dict[str, Any]:
-    from eprjphys.server.http_bridge import _matches_managed_upload
+    from eprjphys.orchestration.bridge_workspace import matches_managed_upload
 
     if not entry.managed_workspace_root or not entry.managed_board_path:
         raise McpToolError(
@@ -79,7 +88,7 @@ def _resolve_directory_payload(
             error_code="WORKSPACE_UNAVAILABLE",
         )
     path = Path(entry.managed_board_path)
-    if not _matches_managed_upload(entry, read_board_bytes(path)):
+    if not matches_managed_upload(entry, read_board_bytes(path)):
         raise McpToolError(
             "The workspace has a newer PCB. Synchronize again.",
             error_code="STALE_BOARD",
@@ -366,7 +375,7 @@ def run_workbench_mirror(
     """Synchronize a live PCB or local `.epro2` gateway export into its private workspace."""
     bridge = _require_bridge(runtime, action="mirror")
     if gateway_export is not None and gateway_export.strip():
-        from eprjphys.server.http_bridge import _inspect_board_bytes
+        from eprjphys.orchestration.bridge_inspect import inspect_board_bytes
 
         if not getattr(bridge, "is_loopback_bound", True) or not project_uuid or not document_uuid:
             raise McpToolError(
@@ -391,7 +400,7 @@ def run_workbench_mirror(
                 "Export exceeds the bridge maximum upload size limit.",
                 error_code="PAYLOAD_TOO_LARGE",
             )
-        inspected = _inspect_board_bytes(
+        inspected = inspect_board_bytes(
             bridge.board_cache,
             path.read_bytes(),
             path.name,
@@ -439,14 +448,14 @@ def run_workbench_mirror(
         with workspace_lock_for(entry.managed_workspace_root):
             result = {"ok": True, **_resolve_directory_payload(runtime, entry)}
             if reply.get("document_source"):
-                from eprjphys.server.http_bridge import _canonical_upload_digest
+                from eprjphys.orchestration.bridge_workspace import canonical_upload_digest
 
                 board_p = Path(result["board_path"])
                 capture_source(
                     HardwareRepo(result["repo_root"]),
                     board_p,
                     reply["document_source"],
-                    canonical_digest=_canonical_upload_digest(read_board_bytes(board_p)),
+                    canonical_digest=canonical_upload_digest(read_board_bytes(board_p)),
                 )
         return result
 

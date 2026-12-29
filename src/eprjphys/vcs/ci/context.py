@@ -84,6 +84,7 @@ class CiRunContext:
     intent_override: Any | None = None
     intent_override_path: Path | None = None
     inspected_board: tuple[str, BoardGeometry] | None = None
+    pcb_index: int | None = None
 
     board: BoardGeometry | None = None
     bom_rows: list[dict[str, Any]] | None = None
@@ -116,7 +117,11 @@ class CiRunContext:
             board = (
                 inspected[1]
                 if inspected and inspected[0] == self.source_sha256
-                else self.deps.load_board(self.board_path)
+                else (
+                    self.deps.load_board(self.board_path, pcb_index=self.pcb_index)
+                    if self.pcb_index is not None
+                    else self.deps.load_board(self.board_path)
+                )
             )
             self.board = board
             self.bom_rows = _extract_bom(self.board_path, board)

@@ -5,13 +5,22 @@ from __future__ import annotations
 import contextlib
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from eprjphys.adapters import load_board
 from eprjphys.core.intent import PowerIntent
-from eprjphys.pipeline import run_board_diff, save_intent
-from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path
+from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.pipeline import compute_geometry_hash, run_board_diff, save_intent
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.vcs.archive import (
+    compute_file_sha256,
+    extract_board_snapshot,
+    materialized_board_path,
+)
 from eprjphys.vcs.manifest import load_manifest
 from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
 from eprjphys.vcs.store import HardwareRepo
@@ -25,6 +34,120 @@ from .common import (
     _vcs_opt_str,
     _vcs_resolve_path,
 )
+from .workspace import _ensure_managed_baseline
+
+if TYPE_CHECKING:
+    from .cache import BoardCache
+
+_VCS_SNAPSHOT_CACHE_MAX: int = 32
+_VCS_PARSED_BOARD_CACHE_MAX: int = 16
+_VCS_CACHE_LOCK = threading.Lock()
+_VCS_SNAPSHOT_CACHE: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
+_VCS_PARSED_BOARD_CACHE: OrderedDict[tuple[str, str], tuple[str, BoardGeometry]] = OrderedDict()
+
+
+def _clear_vcs_diff_caches() -> None:
+    """Clear bounded in-memory VCS snapshot and parsed-board caches."""
+    with _VCS_CACHE_LOCK:
+        _VCS_SNAPSHOT_CACHE.clear()
+        _VCS_PARSED_BOARD_CACHE.clear()
+
+
+def _lookup_cached_board(
+    source_sha256: str,
+    *,
+    board_cache: BoardCache | None = None,
+) -> tuple[str, BoardGeometry] | None:
+    """Look up an already-parsed `(geometry_hash, BoardGeometry)` by exact `source_sha256`."""
+    if not source_sha256:
+        return None
+    if board_cache is not None:
+        entry = board_cache.get_by_source_sha256(source_sha256)
+        if entry is not None:
+            geom_hash = entry.geometry_hash or compute_geometry_hash(entry.board)
+            return geom_hash, entry.board
+    vault_fp = vault_key_fingerprint()
+    key = (vault_fp, source_sha256)
+    with _VCS_CACHE_LOCK:
+        cached = _VCS_PARSED_BOARD_CACHE.get(key)
+        if cached is not None:
+            _VCS_PARSED_BOARD_CACHE.move_to_end(key)
+            return cached
+    return None
+
+
+def _store_cached_board(
+    source_sha256: str,
+    geometry_hash: str,
+    board: BoardGeometry,
+) -> None:
+    if not source_sha256 or not geometry_hash:
+        return
+    key = (vault_key_fingerprint(), source_sha256)
+    with _VCS_CACHE_LOCK:
+        _VCS_PARSED_BOARD_CACHE[key] = (geometry_hash, board)
+        _VCS_PARSED_BOARD_CACHE.move_to_end(key)
+        while len(_VCS_PARSED_BOARD_CACHE) > _VCS_PARSED_BOARD_CACHE_MAX:
+            _VCS_PARSED_BOARD_CACHE.popitem(last=False)
+
+
+def _lookup_cached_snapshot(
+    source_sha256: str,
+    geometry_hash: str,
+) -> dict[str, Any] | None:
+    if not source_sha256 or not geometry_hash:
+        return None
+    key = (vault_key_fingerprint(), source_sha256, geometry_hash)
+    with _VCS_CACHE_LOCK:
+        snap = _VCS_SNAPSHOT_CACHE.get(key)
+        if snap is not None:
+            _VCS_SNAPSHOT_CACHE.move_to_end(key)
+            return snap
+    return None
+
+
+def _store_cached_snapshot(
+    source_sha256: str,
+    geometry_hash: str,
+    snapshot: dict[str, Any],
+) -> None:
+    if not source_sha256 or not geometry_hash:
+        return
+    key = (vault_key_fingerprint(), source_sha256, geometry_hash)
+    with _VCS_CACHE_LOCK:
+        _VCS_SNAPSHOT_CACHE[key] = snapshot
+        _VCS_SNAPSHOT_CACHE.move_to_end(key)
+        while len(_VCS_SNAPSHOT_CACHE) > _VCS_SNAPSHOT_CACHE_MAX:
+            _VCS_SNAPSHOT_CACHE.popitem(last=False)
+
+
+def _load_or_cache_snapshot_and_board(
+    board_path: Path,
+    *,
+    board_cache: BoardCache | None = None,
+) -> tuple[dict[str, Any], BoardGeometry]:
+    """Resolve a VCS snapshot and parsed `BoardGeometry` for *board_path*, caching by hashes."""
+    source_sha256 = compute_file_sha256(board_path)
+    cached_board = _lookup_cached_board(source_sha256, board_cache=board_cache)
+    if cached_board is not None:
+        geom_hash, board = cached_board
+        cached_snap = _lookup_cached_snapshot(source_sha256, geom_hash)
+        if cached_snap is not None:
+            return cached_snap, board
+        snapshot = extract_board_snapshot(board_path, board=board, source_digest=source_sha256)
+        _store_cached_snapshot(source_sha256, geom_hash, snapshot)
+        return snapshot, board
+
+    with materialized_board_path(board_path) as mat_path:
+        board = load_board(mat_path)
+        geom_hash = compute_geometry_hash(board)
+        _store_cached_board(source_sha256, geom_hash, board)
+        cached_snap = _lookup_cached_snapshot(source_sha256, geom_hash)
+        if cached_snap is not None:
+            return cached_snap, board
+        snapshot = extract_board_snapshot(mat_path, board=board, source_digest=source_sha256)
+        _store_cached_snapshot(source_sha256, geom_hash, snapshot)
+        return snapshot, board
 
 
 def _vcs_discover_manifest_path(
@@ -85,6 +208,7 @@ def _vcs_compute_diff_bundle(
     solve_semaphore: threading.Semaphore | None = None,
     conditions_out: dict[str, Any] | None = None,
     intent_override: PowerIntent | None = None,
+    board_cache: BoardCache | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     repo_root = _vcs_opt_str(data, "repo_root")
     base_ref = _vcs_opt_str(data, "base_ref")
@@ -109,8 +233,15 @@ def _vcs_compute_diff_bundle(
             "Parameter 'repo_root' is required when comparing repository refs."
         )
 
+    if repo_root is not None:
+        _ensure_managed_baseline(repo_root)
+
     repo = HardwareRepo(repo_root) if repo_root is not None else None
     repo_base = repo.root_dir if repo is not None else None
+
+    check_solver_cancelled()
+    base_board: BoardGeometry | None = None
+    head_board: BoardGeometry | None = None
 
     if base_ref is not None:
         assert repo is not None
@@ -120,8 +251,11 @@ def _vcs_compute_diff_bundle(
         base_p = _vcs_resolve_path(base_path_raw, repo_base)
         if not base_p.exists():
             raise FileNotFoundError(f"Base board path does not exist: {base_path_raw}")
-        base_snapshot = extract_board_snapshot(base_p)
+        base_snapshot, base_board = _load_or_cache_snapshot_and_board(
+            base_p, board_cache=board_cache
+        )
 
+    check_solver_cancelled()
     if head_ref is not None:
         assert repo is not None
         head_snapshot = repo.load_snapshot(head_ref)
@@ -130,12 +264,16 @@ def _vcs_compute_diff_bundle(
         head_p = _vcs_resolve_path(head_path_raw, repo_base)
         if not head_p.exists():
             raise FileNotFoundError(f"Head board path does not exist: {head_path_raw}")
-        head_snapshot = extract_board_snapshot(head_p)
+        head_snapshot, head_board = _load_or_cache_snapshot_and_board(
+            head_p, board_cache=board_cache
+        )
 
+    check_solver_cancelled()
     diff_result = compute_semantic_diff(
         base_snapshot, head_snapshot, move_tolerance_mm=move_tolerance_mm
     )
 
+    check_solver_cancelled()
     if include_physics:
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         raw_intent_field = data.get("intent")
@@ -244,7 +382,21 @@ def _vcs_compute_diff_bundle(
                     fallback="base.epro2",
                 )
                 phys_base = tmp_root / "base" / base_fname
-                repo.checkout(base_ref, phys_base)
+                base_sha = str(
+                    base_commit.get("source_sha256") or base_snapshot.get("source_sha256") or ""
+                )
+                cached = _lookup_cached_board(base_sha, board_cache=board_cache)
+                if cached is not None:
+                    _, base_board = cached
+                else:
+                    repo.checkout(base_ref, phys_base)
+                    mat_base = stack.enter_context(materialized_board_path(phys_base))
+                    base_board = load_board(mat_base)
+                    if base_sha:
+                        _store_cached_board(
+                            base_sha, compute_geometry_hash(base_board), base_board
+                        )
+                    phys_base = mat_base
             elif base_path_raw is not None:
                 phys_base = _vcs_resolve_path(base_path_raw, repo_base)
 
@@ -255,39 +407,47 @@ def _vcs_compute_diff_bundle(
                     fallback="head.epro2",
                 )
                 phys_head = tmp_root / "head" / head_fname
-                repo.checkout(head_ref, phys_head)
+                head_sha = str(
+                    head_commit.get("source_sha256") or head_snapshot.get("source_sha256") or ""
+                )
+                cached = _lookup_cached_board(head_sha, board_cache=board_cache)
+                if cached is not None:
+                    _, head_board = cached
+                else:
+                    repo.checkout(head_ref, phys_head)
+                    mat_head = stack.enter_context(materialized_board_path(phys_head))
+                    head_board = load_board(mat_head)
+                    if head_sha:
+                        _store_cached_board(
+                            head_sha, compute_geometry_hash(head_board), head_board
+                        )
+                    phys_head = mat_head
             elif head_path_raw is not None:
                 phys_head = _vcs_resolve_path(head_path_raw, repo_base)
 
-            if (
-                phys_base is not None
-                and phys_head is not None
-                and phys_base.exists()
-                and phys_head.exists()
-            ):
-                phys_base = stack.enter_context(materialized_board_path(phys_base))
-                phys_head = stack.enter_context(materialized_board_path(phys_head))
+            base_ready = base_board is not None or (phys_base is not None and phys_base.exists())
+            head_ready = head_board is not None or (phys_head is not None and phys_head.exists())
+            if phys_base is not None and phys_head is not None and base_ready and head_ready:
+                if base_board is None:
+                    phys_base = stack.enter_context(materialized_board_path(phys_base))
+                if head_board is None:
+                    phys_head = stack.enter_context(materialized_board_path(phys_head))
+                diff_kwargs: dict[str, Any] = {
+                    "intent_path": effective_intent_p,
+                    "dx_mm": dx_mm,
+                    "coupled": coupled,
+                    "include_return_path": include_return_path,
+                    "include_impedance": include_impedance,
+                }
+                if base_board is not None:
+                    diff_kwargs["base_board"] = base_board
+                if head_board is not None:
+                    diff_kwargs["head_board"] = head_board
                 if solve_semaphore is not None:
                     with solve_semaphore:
-                        physics_diff = run_board_diff(
-                            phys_base,
-                            phys_head,
-                            intent_path=effective_intent_p,
-                            dx_mm=dx_mm,
-                            coupled=coupled,
-                            include_return_path=include_return_path,
-                            include_impedance=include_impedance,
-                        )
+                        physics_diff = run_board_diff(phys_base, phys_head, **diff_kwargs)
                 else:
-                    physics_diff = run_board_diff(
-                        phys_base,
-                        phys_head,
-                        intent_path=effective_intent_p,
-                        dx_mm=dx_mm,
-                        coupled=coupled,
-                        include_return_path=include_return_path,
-                        include_impedance=include_impedance,
-                    )
+                    physics_diff = run_board_diff(phys_base, phys_head, **diff_kwargs)
                 diff_result = attach_physics_diff(diff_result, physics_diff)
 
     history_ledger: list[dict[str, Any]] | None = None
