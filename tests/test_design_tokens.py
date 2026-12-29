@@ -133,6 +133,7 @@ def test_type_scale_spacing_radius_rows() -> None:
     assert inv["--radius"] == "2px"
     assert (inv["--row-h-compact"], inv["--row-h"]) == ("24px", "28px")
     assert (inv["--rail-w"], inv["--inspector-w"]) == ("48px", "320px")
+    assert (inv["--target-min"], inv["--status-h"]) == ("24px", "26px")
     sizes = [float(s) for s in re.findall(r"(\d+(?:\.\d+)?)px", " ".join(
         v for k, v in inv.items() if k.startswith("--fs-")
     ))]
