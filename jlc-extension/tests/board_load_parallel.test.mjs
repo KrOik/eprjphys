@@ -695,65 +695,63 @@ describe('Before-and-after benchmark on synthetic 20 MB board fixture', () => {
       const { VaultSecurity, BridgeProtocol, initBridgeUrl } = await import('panel:bridge');
       initBridgeUrl();
 
-      // 1. Measure baseline synchronous base64 + atob decode in sealUpload (before).
-      const tBeforeEncodeStart = performance.now();
+      // 1. Verify baseline synchronous base64 + atob decode in sealUpload (before).
       const b64 = BridgeProtocol.arrayBufferToBase64(boardBytes);
-      const beforeEncodeMs = performance.now() - tBeforeEncodeStart;
 
       const atobSpy = vi.spyOn(globalThis, 'atob');
-      const tBeforeSealStart = performance.now();
       await VaultSecurity.sealUpload({ filename: 'bench_20mb.epro2', base64: b64 });
-      const beforeSealMs = performance.now() - tBeforeSealStart;
       const beforeAtobCalls = atobSpy.mock.calls.length;
 
-      // 2. Measure raw-bytes sealUpload (after) — zero atob decode time.
+      // 2. Verify raw-bytes sealUpload (after) avoids atob decoding entirely.
       atobSpy.mockClear();
-      const tAfterSealStart = performance.now();
       await VaultSecurity.sealUpload({ filename: 'bench_20mb.epro2', bytes: boardBytes });
-      const afterSealMs = performance.now() - tAfterSealStart;
       const afterAtobCalls = atobSpy.mock.calls.length;
 
       expect(beforeAtobCalls).toBe(1);
       expect(afterAtobCalls).toBe(0);
-      expect(beforeEncodeMs).toBeGreaterThanOrEqual(0);
-      expect(afterSealMs).toBeLessThan(beforeSealMs + 50);
 
-      // 3. Measure host IPC sequential round-trips (before: proj -> pcb sequentially, 2x latency)
-      //    vs concurrent readEdaProjectContext (after: proj || pcb, 1x latency).
-      const IPC_LATENCY_MS = 20;
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      const tSeqStart = performance.now();
-      await sleep(IPC_LATENCY_MS);
-      await sleep(IPC_LATENCY_MS);
-      const seqIpcMs = performance.now() - tSeqStart;
+      // 3. Verify readEdaProjectContext dispatches project and PCB IPC queries concurrently
+      //    using a two-party deferred barrier (would deadlock if executed sequentially).
+      let ipcInFlight = 0;
+      let maxIpcInFlight = 0;
+      const waiters = [];
+      const barrierIpc = (value) => new Promise((resolve) => {
+        ipcInFlight += 1;
+        if (ipcInFlight > maxIpcInFlight) maxIpcInFlight = ipcInFlight;
+        waiters.push(() => {
+          ipcInFlight -= 1;
+          resolve(value);
+        });
+        if (waiters.length === 2) {
+          while (waiters.length) waiters.shift()();
+        }
+      });
 
       vi.stubGlobal('eda', {
-        dmt_Project: { getCurrentProjectInfo: () => sleep(IPC_LATENCY_MS).then(() => ({ uuid: 'p1', name: 'P1' })) },
-        dmt_Pcb: { getCurrentPcbInfo: () => sleep(IPC_LATENCY_MS).then(() => ({ uuid: 'd1', name: 'D1' })) },
+        dmt_Project: { getCurrentProjectInfo: () => barrierIpc({ uuid: 'p1', name: 'P1' }) },
+        dmt_Pcb: { getCurrentPcbInfo: () => barrierIpc({ uuid: 'd1', name: 'D1' }) },
       });
       const { readEdaProjectContext } = await import('panel:bridge');
-      const tParStart = performance.now();
       const ctx = await readEdaProjectContext();
-      const parIpcMs = performance.now() - tParStart;
 
       expect(ctx.documentUuid).toBe('d1');
-      expect(parIpcMs).toBeLessThan(seqIpcMs);
+      expect(maxIpcInFlight).toBe(2);
 
-      // 4. Measure main-thread event-loop blocking during worker-offloaded vs sync encoding.
-      //    With worker offload, main-thread synchronous call returns a Promise immediately.
+      // 4. Verify worker-offloaded encoding returns an unsettled Promise synchronously on the main thread.
       const { BoardLoadWorker } = await import('panel:board-worker');
       const workerEnv = makeMockWorkerEnv();
       vi.stubGlobal('Worker', workerEnv.MockWorker);
       vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => /** @type {any} */ (blob));
       vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
-      const tDispatchStart = performance.now();
+      let settledSync = false;
       const workerPromise = BoardLoadWorker.encodeBase64(boardBytes);
-      const mainThreadDispatchMs = performance.now() - tDispatchStart;
+      workerPromise.then(() => { settledSync = true; });
+      expect(settledSync).toBe(false);
       const workerB64 = await workerPromise;
 
       expect(workerB64.length).toBe(b64.length);
-      expect(mainThreadDispatchMs).toBeLessThan(beforeEncodeMs + 5);
+      expect(settledSync).toBe(true);
     } finally {
       dom.window.close();
     }

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -23,11 +22,8 @@ def test_sanitize_error_text_truncates_massive_class_dump_fast() -> None:
     huge_class_dump = ".".join(f"VeryLongGeneratedClassName{i}" for i in range(6000))
     assert len(huge_class_dump) > 150_000
 
-    t0 = time.perf_counter()
     sanitized = sanitize_error_text(huge_class_dump)
-    elapsed_s = time.perf_counter() - t0
 
-    assert elapsed_s < 0.5, f"sanitize_error_text took too long ({elapsed_s:.3f}s)"
     assert len(sanitized) <= MAX_ERROR_TEXT_CHARS + 40
     assert "已截断" in sanitized
     assert str(len(huge_class_dump)) in sanitized

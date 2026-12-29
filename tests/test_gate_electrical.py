@@ -26,12 +26,13 @@ from eprjphys.solvers.electrical_audit import (
     run_layout_lint,
     run_netcheck,
 )
+from helpers.gate_assertions import finding_codes
 
 PAGE = "P1"
 
 
 def _codes(findings) -> list[str]:
-    return sorted(f.code for f in findings)
+    return sorted(finding_codes(findings))
 
 
 def _pad(ref: str, pin: str, net: str) -> Pad:

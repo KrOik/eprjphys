@@ -49,6 +49,9 @@ var edaEsbuildExportName = (() => {
       const portNum = Number(parsed.port);
       if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
     }
+    const host = String(parsed.hostname || '').toLowerCase();
+    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+    if (parsed.protocol === 'http:' && !isLoopback) return null;
     return parsed.origin;
   }
 

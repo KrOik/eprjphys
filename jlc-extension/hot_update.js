@@ -41,6 +41,7 @@ var eprjphysHotUpdate = (() => {
     return trimmed.replace(/\/+$/, '');
   }
 
+  /* @@BEGIN_DEV_JS_OTA */
   function bytesToHex(buffer) {
     const bytes = new Uint8Array(buffer);
     let hex = '';
@@ -217,6 +218,46 @@ var eprjphysHotUpdate = (() => {
     }
 
     const origin = validateLoopbackOtaOrigin(opts.origin || DEFAULT_OTA_ORIGIN);
+    if (opts.storeBuild === true || opts.disableJsHotSwap === true) {
+      const disabledReason = 'Executable JS hot-swapping is disabled in store builds.';
+      const current = opts.bundledModule;
+      const getStatus = () => ({
+        state: 'disabled',
+        activeState: 'bundled',
+        supported: false,
+        origin,
+        revision: opts.bundledRevision || null,
+        version: opts.bundledVersion || null,
+        canRollback: false,
+        checking: false,
+        confirmedTasks: 0,
+        rejectedCount: 0,
+        rejected: [],
+        lastError: disabledReason,
+        lastCheckedAt: null,
+      });
+      return {
+        getStatus,
+        getModule: () => current,
+        getHandlers: () => Object.assign({}, current.handlers),
+        getOrigin: () => origin,
+        isRejected: () => false,
+        isPinned: () => !current.isIdle(),
+        check: async () => ({
+          ok: false,
+          state: 'disabled',
+          code: 'OTA_DISABLED_IN_STORE_BUILD',
+          error: disabledReason,
+          status: getStatus(),
+        }),
+        taskModule: current,
+        rollback: () => {
+          throw createOtaError('NO_PREVIOUS_MODULE', 'No previous task module available to rollback to.');
+        },
+        startPolling: () => false,
+        stopPolling: () => {},
+      };
+    }
     const budgetMs =
       typeof opts.budgetMs === 'number' && Number.isFinite(opts.budgetMs) && opts.budgetMs > 0
         ? Math.min(DEFAULT_BUDGET_MS, Math.floor(opts.budgetMs))
@@ -643,6 +684,7 @@ var eprjphysHotUpdate = (() => {
       stopPolling,
     };
   }
+  /* @@END_DEV_JS_OTA */
 
   return {
     EXPECTED_ABI,

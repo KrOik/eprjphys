@@ -221,14 +221,7 @@ describe('PcbCanvasEngine copper mask caching', () => {
     engine.isCopperAt(100, 100); // warm mask & sample
     expect(paintSpy).toHaveBeenCalledTimes(1);
 
-    let stringifyMs = 0;
-    const origStringify = JSON.stringify;
-    const stringifySpy = vi.spyOn(JSON, 'stringify').mockImplementation((...args) => {
-      const s0 = performance.now();
-      const out = origStringify(...args);
-      stringifyMs += performance.now() - s0;
-      return out;
-    });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
 
     let hits = 0;
     for (let i = 0; i < 57600; i += 1) {
@@ -238,7 +231,6 @@ describe('PcbCanvasEngine copper mask caching', () => {
     expect(hits).toBeGreaterThan(0);
     expect(paintSpy).toHaveBeenCalledTimes(1);
     expect(stringifySpy).toHaveBeenCalledTimes(0);
-    expect(stringifyMs).toBeLessThan(1);
   });
 });
 

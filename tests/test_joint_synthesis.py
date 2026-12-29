@@ -425,7 +425,8 @@ def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
     from eprjphys.pipeline import load_board
     from eprjphys.solvers.dc_ir_core import CachedDCIRModel
     from eprjphys.solvers.mesh_25d import BoardDiscretization
-    from test_gnd_return_bridge_and_cli import DEMO_BOARD, _http_json, _running_bridge
+    from helpers.board_builders import DEMO_BOARD
+    from helpers.bridge_http import _http_json, _running_bridge
 
     ac = {
         "frequencies_hz": [1e6, 1e7, 3e7],

@@ -5,23 +5,16 @@ from __future__ import annotations
 import json
 import re
 import secrets
-import threading
-import urllib.error
-import urllib.request
-from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
+from bridge_helpers import post_bridge_json
 from eprjphys.core.vault_crypto import is_sealed_bytes
-from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.semantic_diff import compute_semantic_diff_from_files
 from eprjphys.vcs.store import HardwareRepo, VcsError
 from eprjphys.vcs.visual_diff import render_visual_diff_html
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 BASE_SHA = "a" * 64
 HEAD_SHA = "b" * 64
@@ -71,39 +64,12 @@ KICAD_REV2 = """(kicad_pcb (version 20240108) (generator "review_test")
 """.strip()
 
 
-@contextmanager
-def _running_bridge(tmp_path: Path) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        quiet=True,
-        cache_dir=tmp_path / "_bridge_cache",
-    )
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 def _post_json(base_url: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    req = urllib.request.Request(
-        f"{base_url}{path}",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
+    status, _hdrs, payload = post_bridge_json(base_url, path, body)
+    return status, payload
 
 
+@pytest.mark.unit
 def test_review_store_atomic_persistence_and_lifecycle(tmp_path: Path) -> None:
     repo = HardwareRepo(tmp_path)
     repo.init()
@@ -172,6 +138,7 @@ def test_review_store_atomic_persistence_and_lifecycle(tmp_path: Path) -> None:
     assert reloaded["signoffs"][0]["signoff_id"] == sig["signoff_id"]
 
 
+@pytest.mark.unit
 def test_review_store_vault_encryption_policy(tmp_path: Path) -> None:
     key = secrets.token_bytes(32)
     wrong_key = secrets.token_bytes(32)
@@ -198,6 +165,7 @@ def test_review_store_vault_encryption_policy(tmp_path: Path) -> None:
     assert unlocked["pins"][0]["body"] == "Top secret routing comment"
 
 
+@pytest.mark.unit
 def test_review_bundle_deterministic_merge_no_duplicates_and_preserves_newer(
     tmp_path: Path,
 ) -> None:
@@ -303,8 +271,10 @@ def test_review_bundle_deterministic_merge_no_duplicates_and_preserves_newer(
     assert exc_info.value.error_code == "VCS_REVIEW_PAIR_MISMATCH"
 
 
-@pytest.mark.integration
-def test_bridge_reviews_endpoint_and_visual_diff_embedding(tmp_path: Path) -> None:
+@pytest.mark.e2e
+def test_bridge_reviews_endpoint_and_visual_diff_embedding(
+    tmp_path: Path, shared_bridge_url: str
+) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
     board = repo_dir / "board.kicad_pcb"
@@ -319,172 +289,173 @@ def test_bridge_reviews_endpoint_and_visual_diff_embedding(tmp_path: Path) -> No
     base_sha = c1["canonical_sha256"]
     head_sha = c2["canonical_sha256"]
 
-    with _running_bridge(tmp_path) as base_url:
-        # 1. get
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "get",
+    base_url = shared_bridge_url
+    # 1. get
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "get",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+        },
+    )
+    assert st == 200 and body["ok"] is True
+    assert body["review"]["pins"] == []
+
+    # 2. upsert_pin
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "upsert_pin",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "x_mm": 11.5,
+            "y_mm": 7.5,
+            "body": "Trace narrowed too much",
+            "author": "alice",
+            "ecn_id": "ECN-001",
+        },
+    )
+    assert st == 200 and body["ok"] is True
+    pin_id = body["pin"]["pin_id"]
+
+    # 3. reply_pin
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "reply_pin",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "pin_id": pin_id,
+            "body": "Will widen back to 0.6mm",
+            "author": "bob",
+        },
+    )
+    assert st == 200 and len(body["review"]["pins"][0]["replies"]) == 1
+
+    # 4. set_pin_status
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "set_pin_status",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "pin_id": pin_id,
+            "status": "resolved",
+        },
+    )
+    assert st == 200 and body["pin"]["status"] == "resolved"
+
+    # 5. set_ecn_status
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "set_ecn_status",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "ecn_id": "ECN-001",
+            "status": "needs_fix",
+            "author": "alice",
+        },
+    )
+    assert st == 200 and body["ecn_status"]["status"] == "needs_fix"
+
+    # 6. update_checklist
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "update_checklist",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "items": [{"item_id": "chk_drc_clearance", "checked": True}],
+            "author": "alice",
+        },
+    )
+    assert st == 200
+    assert any(
+        i["item_id"] == "chk_drc_clearance" and i["checked"]
+        for i in body["review"]["checklist"]
+    )
+
+    # 7. record_signoff
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "record_signoff",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "decision": "request_changes",
+            "author": "alice",
+            "note": "Widen VDD_3V3",
+        },
+    )
+    assert st == 200 and body["signoff"]["decision"] == "request_changes"
+
+    # 8. import_bundle
+    st, body = _post_json(
+        base_url,
+        "/api/v1/vcs/reviews",
+        {
+            "repo_root": str(repo_dir),
+            "action": "import_bundle",
+            "base_canonical_sha256": base_sha,
+            "head_canonical_sha256": head_sha,
+            "bundle": {
+                "schema_version": "eprjphys/vcs-review-bundle/v1",
                 "base_canonical_sha256": base_sha,
                 "head_canonical_sha256": head_sha,
+                "pins": [
+                    {
+                        "pin_id": "pin_offline_99",
+                        "x_mm": 4.0,
+                        "y_mm": 4.0,
+                        "body": "Offline QA pin",
+                        "author": "qa",
+                        "status": "open",
+                        "created_at_utc": "2026-01-02T00:00:00Z",
+                        "updated_at_utc": "2026-01-02T00:00:00Z",
+                        "replies": [],
+                    }
+                ],
             },
-        )
-        assert st == 200 and body["ok"] is True
-        assert body["review"]["pins"] == []
+        },
+    )
+    assert st == 200 and body["merge_stats"]["added_pins"] == 1
+    assert len(body["review"]["pins"]) == 2
 
-        # 2. upsert_pin
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "upsert_pin",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "x_mm": 11.5,
-                "y_mm": 7.5,
-                "body": "Trace narrowed too much",
-                "author": "alice",
-                "ecn_id": "ECN-001",
-            },
-        )
-        assert st == 200 and body["ok"] is True
-        pin_id = body["pin"]["pin_id"]
-
-        # 3. reply_pin
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "reply_pin",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "pin_id": pin_id,
-                "body": "Will widen back to 0.6mm",
-                "author": "bob",
-            },
-        )
-        assert st == 200 and len(body["review"]["pins"][0]["replies"]) == 1
-
-        # 4. set_pin_status
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "set_pin_status",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "pin_id": pin_id,
-                "status": "resolved",
-            },
-        )
-        assert st == 200 and body["pin"]["status"] == "resolved"
-
-        # 5. set_ecn_status
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "set_ecn_status",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "ecn_id": "ECN-001",
-                "status": "needs_fix",
-                "author": "alice",
-            },
-        )
-        assert st == 200 and body["ecn_status"]["status"] == "needs_fix"
-
-        # 6. update_checklist
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "update_checklist",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "items": [{"item_id": "chk_drc_clearance", "checked": True}],
-                "author": "alice",
-            },
-        )
-        assert st == 200
-        assert any(
-            i["item_id"] == "chk_drc_clearance" and i["checked"]
-            for i in body["review"]["checklist"]
-        )
-
-        # 7. record_signoff
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "record_signoff",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "decision": "request_changes",
-                "author": "alice",
-                "note": "Widen VDD_3V3",
-            },
-        )
-        assert st == 200 and body["signoff"]["decision"] == "request_changes"
-
-        # 8. import_bundle
-        st, body = _post_json(
-            base_url,
-            "/api/v1/vcs/reviews",
-            {
-                "repo_root": str(repo_dir),
-                "action": "import_bundle",
-                "base_canonical_sha256": base_sha,
-                "head_canonical_sha256": head_sha,
-                "bundle": {
-                    "schema_version": "eprjphys/vcs-review-bundle/v1",
-                    "base_canonical_sha256": base_sha,
-                    "head_canonical_sha256": head_sha,
-                    "pins": [
-                        {
-                            "pin_id": "pin_offline_99",
-                            "x_mm": 4.0,
-                            "y_mm": 4.0,
-                            "body": "Offline QA pin",
-                            "author": "qa",
-                            "status": "open",
-                            "created_at_utc": "2026-01-02T00:00:00Z",
-                            "updated_at_utc": "2026-01-02T00:00:00Z",
-                            "replies": [],
-                        }
-                    ],
-                },
-            },
-        )
-        assert st == 200 and body["merge_stats"]["added_pins"] == 1
-        assert len(body["review"]["pins"]) == 2
-
-        # 9. /api/v1/vcs/visual-diff embeds the current review_state into the offline HTML
-        st, vbody = _post_json(
-            base_url,
-            "/api/v1/vcs/visual-diff",
-            {
-                "repo_root": str(repo_dir),
-                "base_ref": c1["commit_id"],
-                "head_ref": c2["commit_id"],
-                "return_html": True,
-            },
-        )
-        assert st == 200 and vbody["ok"] is True
-        html_out = vbody["html"]
-        assert "pin_offline_99" in html_out
-        assert "Trace narrowed too much" in html_out
-        assert not re.search(r"https?://", html_out)
+    # 9. /api/v1/vcs/visual-diff embeds the current review_state into the offline HTML
+    st, vbody = _post_json(
+        base_url,
+        "/api/v1/vcs/visual-diff",
+        {
+            "repo_root": str(repo_dir),
+            "base_ref": c1["commit_id"],
+            "head_ref": c2["commit_id"],
+            "return_html": True,
+        },
+    )
+    assert st == 200 and vbody["ok"] is True
+    html_out = vbody["html"]
+    assert "pin_offline_99" in html_out
+    assert "Trace narrowed too much" in html_out
+    assert not re.search(r"https?://", html_out)
 
 
+@pytest.mark.unit
 def test_offline_html_escapes_xss_in_review_comments(tmp_path: Path) -> None:
     p1 = tmp_path / "r1.kicad_pcb"
     p2 = tmp_path / "r2.kicad_pcb"

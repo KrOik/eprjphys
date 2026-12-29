@@ -89,12 +89,172 @@ BUILD_CHANNEL_PLACEHOLDER = "__EPRJPHYS_BUILD_CHANNEL__"
 ATTESTATION_FP_PLACEHOLDER = "__EPRJPHYS_ATTESTATION_FP__"
 WATERMARK_CHANNEL_ENV = "EPRJPHYS_WATERMARK_CHANNEL"
 DEFAULT_WATERMARK_CHANNEL = "community"
+STORE_BUILD_CHANNELS = frozenset(
+    {
+        "store",
+        "marketplace",
+        "jlc-store",
+        "jlc-marketplace",
+        "jlc_store",
+        "jlc_marketplace",
+        "release",
+    }
+)
 MAX_EEXT_SIZE_BYTES = 5 * 1024 * 1024  # 5.00 MiB hard budget
 REQUIRED_ARCHIVE_LICENSE_FILES: tuple[str, ...] = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "LICENSES/GPL-3.0-only.txt",
 )
+
+_DEV_JS_OTA_BLOCK_RE = re.compile(
+    r"/\*\s*@@BEGIN_DEV_JS_OTA\s*\*/.*?/\*\s*@@END_DEV_JS_OTA\s*\*/",
+    re.DOTALL,
+)
+_DEV_JS_OTA_SYNC_RE = re.compile(
+    r"/\*\s*@@BEGIN_DEV_JS_OTA_SYNC\s*\*/.*?/\*\s*@@END_DEV_JS_OTA_SYNC\s*\*/",
+    re.DOTALL,
+)
+_DEV_JS_OTA_SYNC_BODY_RE = re.compile(
+    r"/\*\s*@@BEGIN_DEV_JS_OTA_SYNC_BODY\s*\*/.*?/\*\s*@@END_DEV_JS_OTA_SYNC_BODY\s*\*/",
+    re.DOTALL,
+)
+
+_STORE_HOT_UPDATE_STUB = """function isConfirmedPatchResult(result, patches = undefined) {
+    const kind = item => typeof item?.kind === 'string' ? item.kind.trim().toLowerCase() : '';
+    const routed = item => ['route_anchor_span', 'meander_trace'].includes(kind(item));
+    const items = result?.results;
+    const managed = (Array.isArray(patches) && patches.some(routed)) ||
+      (Array.isArray(items) && items.some(routed));
+    if (managed) {
+      if (result?.drcComplete !== true || result.skippedCount !== 0 || result.prunedCount ||
+          result.errorCode || result.error_code || result.tx_error || result.rollbackCompensation ||
+          !Array.isArray(items) || items.length !== result.appliedCount ||
+          (Array.isArray(patches) && patches.length !== items.length)) return false;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const patch = patches?.[i];
+        if (item?.status !== 'applied' || item.index !== i || item.error ||
+            (patch && kind(item) !== (kind(patch) || 'add_current_via')) ||
+            (patch?.patch_id && patch.patch_id !== item.patchId)) return false;
+      }
+    } else if (result?.skippedCount && !Array.isArray(patches) &&
+        (!Array.isArray(items) || !items.every(item => kind(item)))) {
+      return false;
+    }
+    return result?.ok === true && result.committed === true &&
+      Number.isInteger(result.appliedCount) && result.appliedCount > 0 &&
+      !result.rolledBack && !result.error && !result.cancelled && !result.uncertain &&
+      !result.drcIncomplete && result.drcComplete !== false && result.newErrors === 0 &&
+      (result.results === undefined || (Array.isArray(result.results) &&
+        result.results.filter(item => item?.status === 'applied').length === result.appliedCount));
+  }
+  function createOtaManager(options) {
+    const opts = options && typeof options === 'object' ? options : {};
+    if (!opts.bundledModule || typeof opts.bundledModule !== 'object') {
+      throw createOtaError('OTA_INVALID_CONFIG', 'bundledModule is required.');
+    }
+    const origin = validateLoopbackOtaOrigin(opts.origin || DEFAULT_OTA_ORIGIN);
+    const disabledReason = 'Executable JS hot-swapping is disabled in store builds.';
+    const current = opts.bundledModule;
+    const getStatus = () => ({
+      state: 'disabled',
+      activeState: 'bundled',
+      supported: false,
+      origin,
+      revision: opts.bundledRevision || null,
+      version: opts.bundledVersion || null,
+      canRollback: false,
+      checking: false,
+      confirmedTasks: 0,
+      rejectedCount: 0,
+      rejected: [],
+      lastError: disabledReason,
+      lastCheckedAt: null,
+    });
+    return {
+      getStatus,
+      getModule: () => current,
+      getHandlers: () => Object.assign({}, current.handlers),
+      getOrigin: () => origin,
+      isRejected: () => false,
+      isPinned: () => !current.isIdle(),
+      check: async () => ({
+        ok: false,
+        state: 'disabled',
+        code: 'OTA_DISABLED_IN_STORE_BUILD',
+        error: disabledReason,
+        status: getStatus(),
+      }),
+      taskModule: current,
+      rollback: () => {
+        throw createOtaError(
+          'NO_PREVIOUS_MODULE',
+          'No previous task module available to rollback to.'
+        );
+      },
+      startPolling: () => false,
+      stopPolling: () => {},
+    };
+  }"""
+
+_STORE_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dynamic Function constructor", re.compile(r"\bnew\s+Function\b|\bnew\s+functionCtor\b")),
+    ("executable JS OTA manifest fetch", re.compile(r"['\"`]/ota/manifest['\"`]")),
+    ("executable JS OTA bundle fetch", re.compile(r"['\"`]/ota/bundles/")),
+)
+
+
+def is_store_build_channel(
+    channel: str,
+    *,
+    signed_release: bool = False,
+    store_build: bool | None = None,
+) -> bool:
+    """Return True when packaging a marketplace/store-distributed `.eext` build."""
+    if store_build is not None:
+        return bool(store_build)
+    if signed_release:
+        return True
+    return channel.strip().lower() in STORE_BUILD_CHANNELS
+
+
+def strip_dev_js_ota_blocks(html_text: str) -> str:
+    """Strip dev-only executable JS hot-swap blocks from iframe HTML for store builds."""
+    stripped = _DEV_JS_OTA_BLOCK_RE.sub(_STORE_HOT_UPDATE_STUB, html_text)
+    stripped = _DEV_JS_OTA_SYNC_RE.sub("", stripped)
+    stripped = _DEV_JS_OTA_SYNC_BODY_RE.sub("return;", stripped)
+    return stripped
+
+
+def validate_store_bundle_contents(
+    rendered_files: dict[str, str],
+    extra_byte_members: dict[str, tuple[bytes, int]],
+    raw_files: list[tuple[Path, str]],
+) -> list[str]:
+    """Audit all packaged JS/HTML members in a store-channel build for forbidden JS OTA paths."""
+    errors: list[str] = []
+    candidates: list[tuple[str, str]] = []
+    for arcname, text in rendered_files.items():
+        if arcname.endswith((".html", ".js", ".mjs")):
+            candidates.append((arcname, text))
+    for arcname, (member_bytes, _cmp) in extra_byte_members.items():
+        if arcname.endswith((".html", ".js", ".mjs")):
+            candidates.append((arcname, member_bytes.decode("utf-8", errors="replace")))
+    for src_path, arcname in raw_files:
+        if arcname.endswith((".html", ".js", ".mjs")):
+            candidates.append((arcname, src_path.read_text(encoding="utf-8", errors="replace")))
+
+    for arcname, content in candidates:
+        # Strip single-line // comments so documentation comments (e.g. "zero new Function")
+        # do not trigger false positives, while preserving all executable code and strings.
+        code_no_line_comments = re.sub(r"(^|[^\S\r\n])//[^\n]*", r"\1", content, flags=re.MULTILINE)
+        for label, pattern in _STORE_FORBIDDEN_PATTERNS:
+            if pattern.search(code_no_line_comments):
+                errors.append(
+                    f"Store-channel build audit FAILED: {arcname} contains forbidden {label}."
+                )
+    return errors
 
 
 def _load_minify_module(ext_dir: Path) -> ModuleType:
@@ -503,6 +663,7 @@ def build_eext(
     embed_skills_mcp: bool = True,
     max_size_bytes: int | None = MAX_EEXT_SIZE_BYTES,
     include_ota_sources: bool = True,
+    store_build: bool | None = None,
 ) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive.
 
@@ -524,6 +685,12 @@ def build_eext(
         raise ValueError("extension.json must declare a valid version")
     stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
     channel = resolve_watermark_channel(watermark_channel)
+    has_sign_key = private_key_path is not None and Path(private_key_path).is_file()
+    is_store_build = is_store_build_channel(
+        channel,
+        signed_release=has_sign_key,
+        store_build=store_build,
+    )
 
     wm = _load_watermark_module(repo_root)
     wm_payload = None
@@ -551,8 +718,10 @@ def build_eext(
     # The offline panel already embeds the complete task and OTA scripts.
     # Library users can still request separate modules for standalone OTA tooling.
     extras = ["README.md", "CHANGELOG.md"]
-    if include_ota_sources:
+    if include_ota_sources and not is_store_build:
         extras.extend(("task_module.js", "hot_update.js"))
+    elif include_ota_sources and is_store_build:
+        extras.append("task_module.js")
     for opt_name in extras:
         opt_path = ext_dir / opt_name
         if not opt_path.is_file():
@@ -658,6 +827,8 @@ def build_eext(
     pre_rendered: dict[str, str] = {}
     for arcname, src_path in stamped_files.items():
         text = src_path.read_text(encoding="utf-8").replace("__EPRJPHYS_VERSION__", version)
+        if is_store_build and arcname == "iframe/index.html":
+            text = strip_dev_js_ota_blocks(text)
         if minify_mod is not None:
             if arcname.endswith(".html"):
                 text = minify_mod.minify_html(text)
@@ -667,13 +838,14 @@ def build_eext(
             DIST_SEAL_PLACEHOLDER, dist_seal
         )
 
-    # Strict fail-closed default: every build is 'dev' unless Ed25519 attestation verifies
-    # over the EXACT final packaged bytes (with release channel & deterministic fp already
-    # injected into dist/index.js and iframe/index.html so build_attestation.json hashes
-    # match the final files inside the .eext archive byte-for-byte).
+    # Strict fail-closed default: every build is 'dev' (or 'store' for unsigned store channel)
+    # unless Ed25519 attestation verifies over the EXACT final packaged bytes (with release
+    # channel & deterministic fp already injected into dist/index.js and iframe/index.html so
+    # build_attestation.json hashes match the final files inside the .eext archive byte-for-byte).
+    default_channel_token = "store" if is_store_build else "dev"
     attestation_doc: dict[str, object] | None = None
     final_rendered: dict[str, str] = {
-        arcname: pre_text.replace(BUILD_CHANNEL_PLACEHOLDER, "dev").replace(
+        arcname: pre_text.replace(BUILD_CHANNEL_PLACEHOLDER, default_channel_token).replace(
             ATTESTATION_FP_PLACEHOLDER, ""
         )
         for arcname, pre_text in pre_rendered.items()
@@ -742,6 +914,12 @@ def build_eext(
 
     if errors := iframe_validation_errors(final_rendered["iframe/index.html"]):
         raise ValueError("\n".join(errors))
+    if is_store_build and (
+        store_errors := validate_store_bundle_contents(
+            final_rendered, extra_byte_members, raw_files
+        )
+    ):
+        raise ValueError("\n".join(store_errors))
 
     output_path = output_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -851,6 +1029,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip automatic wheel embedding when building .local/runs/eprjphys.eext.",
     )
     parser.add_argument(
+        "--store",
+        action="store_true",
+        help=(
+            "Build a marketplace/store-channel .eext "
+            "(strips and audits against executable JS OTA)."
+        ),
+    )
+    parser.add_argument(
         "--no-embed-skills",
         action="store_true",
         help="Do not embed the EprjPhys Agent Skills & MCP ZIP inside bundle/.",
@@ -902,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
             embed_wheel=wheel_to_embed,
             include_ota_sources=False,
             embed_skills_mcp=not args.no_embed_skills,
+            store_build=True if args.store else None,
         )
         if out.resolve() == default_out.resolve():
             digest = hashlib.sha256(out.read_bytes()).hexdigest()

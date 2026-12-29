@@ -507,6 +507,22 @@ class _SystemHandlersMixin:
             "sha256": snap.sha256,
             "catalogs": exported["catalogs"],
         }
+        store = self.server.ota_catalog_store
+        if snap.is_active and store is not None:
+            ptr = store._read_active_pointer()
+            if (
+                isinstance(ptr, dict)
+                and isinstance(ptr.get("signature"), str)
+                and ptr["signature"].strip()
+            ):
+                verified = store._read_verified_pack(str(ptr.get("sha256") or "").strip().lower())
+                if verified is not None:
+                    pack_data, _ = verified
+                    payload["signature_alg"] = "Ed25519"
+                    payload["signature"] = ptr["signature"].strip()
+                    if isinstance(ptr.get("key_id"), str) and ptr["key_id"].strip():
+                        payload["key_id"] = ptr["key_id"].strip()
+                    payload["signed_pack"] = pack_data
         self._send_json(HTTPStatus.OK, payload, extra_headers=OTA_RESPONSE_HEADERS)
         return {"ok": True, "revision": snap.manifest.revision}
 

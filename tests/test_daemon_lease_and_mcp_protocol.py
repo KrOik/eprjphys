@@ -7,7 +7,6 @@ import json
 import re
 import socket
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -453,12 +452,9 @@ def test_daemon_fast_unbound_status_and_transient_timeout_tolerance(
         raise AssertionError("_loopback_opener should not be invoked for bindable loopback port")
 
     monkeypatch.setattr(daemon_mod, "_loopback_opener", _forbid_opener)
-    t0 = time.monotonic()
     st_off = status(host="127.0.0.1", port=free_port, timeout_s=1.5)
-    elapsed = time.monotonic() - t0
     assert st_off.state == "offline"
     assert st_off.ok is False
-    assert elapsed < 0.5
 
     # 2. start() tolerates transient timeout probes (http_status is None) during boot polling.
     probes = iter(

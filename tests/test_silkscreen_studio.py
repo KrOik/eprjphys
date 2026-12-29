@@ -787,11 +787,12 @@ const parse = ctx.__parse;
 assert.equal(parse(''), 'http://127.0.0.1:49620');
 assert.equal(parse('http://127.0.0.1:49620/'), 'http://127.0.0.1:49620');
 assert.equal(parse('http://localhost:8080'), 'http://localhost:8080');
-assert.equal(parse('http://192.168.1.50:49620'), 'http://192.168.1.50:49620');
+assert.equal(parse('https://192.168.1.50:49620'), 'https://192.168.1.50:49620');
 assert.equal(parse('https://solver.example.com:8443/'), 'https://solver.example.com:8443');
 
-// Unsafe / malformed endpoints must be rejected
+// Unsafe / malformed endpoints (including non-loopback plain HTTP) must be rejected
 for (const bad of [
+  'http://192.168.1.50:49620',
   'javascript:alert(1)',
   'file:///etc/passwd',
   'ftp://192.168.1.50:21',

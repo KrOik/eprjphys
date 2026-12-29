@@ -442,79 +442,26 @@ def test_repo_hygiene_scans_mjs_files(tmp_path: Path) -> None:
     assert all("precheck_clean.mjs" not in v for v in violations)
 
 
-# ---------------------------------------------------------------------------
-# 4. check_test_tiers.py
-# ---------------------------------------------------------------------------
+def test_repo_hygiene_rejects_patch_era_test_filenames(tmp_path: Path) -> None:
+    hygiene_mod = _load_script("check_repo_hygiene.py")
+    bad_files = [
+        "tests/test_ui_fixes.py",
+        "tests/test_extension_bugfixes.py",
+        "tests/test_renderer_chores.py",
+        "tests/test_solver_v02.py",
+        "tests/test_v040_backend.py",
+        "tests/test_wave2_geometry.py",
+    ]
+    good_files = [
+        "tests/test_panel_collapse_contract.py",
+        "tests/test_vcs_bridge.py",
+        "tests/bridge_helpers.py",
+    ]
+    _write_files(tmp_path, {rel: "def test_ok(): pass\n" for rel in bad_files + good_files})
 
-
-def test_tier_guard_detects_unmarked_playwright_node_private_and_mcp(
-    tmp_path: Path, capsys: Any
-) -> None:
-    tier_mod = _load_script("check_test_tiers.py")
-    _write_files(
-        tmp_path,
-        {
-            "tests/test_unmarked_browser.py": (
-                "import pytest\n"
-                "def test_ui():\n"
-                '    pw = pytest.importorskip("playwright.sync_api")\n'  # tier-guard: ignore
-                "    assert pw\n"
-            ),
-            "tests/test_unmarked_node.py": (
-                "import subprocess\n"
-                "def test_js():\n"
-                '    subprocess.run(["node", "-e", "1"], check=True)\n'
-            ),
-            "tests/test_unmarked_private.py": (
-                "from pathlib import Path\n"
-                "def test_board():\n"
-                '    p = Path(".local/private_boards/public_eval")\n'  # tier-guard: ignore
-                "    assert p\n"
-            ),
-            "tests/test_unmarked_mcp.py": (
-                "from conftest import McpSyncTestClient\n"
-                "def test_mcp():\n"
-                "    client = McpSyncTestClient()\n"
-                "    assert client\n"
-            ),
-            "tests/test_clean_unit.py": (
-                '"""Docstring mentioning playwright.sync_api '  # tier-guard: ignore
-                'and private_boards is ignored."""\n'  # tier-guard: ignore
-                "def test_math():\n"
-                "    assert 2 + 2 == 4\n"
-            ),
-            "tests/test_marked_ok.py": (
-                "import pytest\n"
-                "import shutil\n"
-                "@pytest.mark.node\n"
-                "def test_node_marked():\n"
-                '    assert shutil.which("node") is not None\n'
-                "@pytest.mark.browser\n"
-                "def test_browser_marked():\n"
-                '    pw = pytest.importorskip("playwright.sync_api")\n'  # tier-guard: ignore
-                "    assert pw\n"
-            ),
-        },
-    )
-
-    rc = tier_mod.main(["--root", str(tmp_path)])
-    assert rc == 1
-    report = json.loads(capsys.readouterr().out)
-    assert report["ok"] is False
-    flagged = {(v["path"], v["item"], v["required_tier"]) for v in report["violations"]}
-    assert ("tests/test_unmarked_browser.py", "test_ui", "browser") in flagged
-    assert ("tests/test_unmarked_node.py", "test_js", "node") in flagged
-    assert ("tests/test_unmarked_private.py", "test_board", "private_corpus") in flagged
-    assert ("tests/test_unmarked_mcp.py", "test_mcp", "integration") in flagged
-    assert not any(v["path"] == "tests/test_clean_unit.py" for v in report["violations"])
-    assert not any(v["path"] == "tests/test_marked_ok.py" for v in report["violations"])
-
-
-def test_tier_guard_live_repo_passes(capsys: Any) -> None:
-    tier_mod = _load_script("check_test_tiers.py")
-    rc = tier_mod.main(["--root", str(REPO_ROOT)])
-    report = json.loads(capsys.readouterr().out)
-    assert rc == 0, report
-    assert report["ok"] is True
-    assert report["violations"] == []
-
+    violations = hygiene_mod.check_paths(tmp_path, bad_files + good_files)
+    assert len(violations) == len(bad_files)
+    for bad in bad_files:
+        assert any("[PATCH_ERA_TEST_NAME]" in v and bad in v for v in violations)
+    for good in good_files:
+        assert all(good not in v for v in violations)

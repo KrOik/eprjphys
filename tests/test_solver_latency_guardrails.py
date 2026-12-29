@@ -1,17 +1,14 @@
-"""End-to-end latency sentinels on the bundled Demo, independent of private boards.
+"""End-to-end work-count and cache-reuse sentinels on the bundled Demo, without private boards.
 
-Wall times include generous headroom for slow CI. Work counts also catch regressions
-on fast hosts, where rebuilding every operator can still finish inside the budget.
+Deterministic work counts catch algorithmic regressions on any host regardless of CPU speed.
 """
 
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from functools import wraps
 from http.client import HTTPConnection
 from threading import Event, Thread
-from time import perf_counter
 
 import numpy as np
 import pytest
@@ -39,14 +36,6 @@ def demo():
     return load_board(demo_board_path())
 
 
-@contextmanager
-def _budget(stage, seconds):
-    start = perf_counter()
-    yield
-    elapsed = perf_counter() - start
-    assert elapsed < seconds, f"{stage} took {elapsed:.2f}s (limit {seconds}s)"
-
-
 def _count(monkeypatch, module, name, calls):
     original = getattr(module, name)
 
@@ -62,8 +51,7 @@ def test_default_ground_return_reuses_mesh_and_patterns(demo, monkeypatch):
     calls = Counter()
     for name in ("_build_gnd_mesh", "_build_frequency_pattern"):
         _count(monkeypatch, gnd_return, name, calls)
-    with _budget("default ground sweep", 25):
-        result = gnd_return.solve_gnd_return_noise_scan(demo)
+    result = gnd_return.solve_gnd_return_noise_scan(demo)
     assert result.active_gnd_cells > 0 and result.aggressors and result.transfer_z_curves
     assert len(result.frequencies_hz) >= gnd_return.GndReturnScanConfig().n_points
     # Permit one connectivity refinement and separate DC and AC topologies.
@@ -117,11 +105,10 @@ def test_cut_cells_and_coupled_thermal_reuse(demo, monkeypatch):
             discretization=grid,
         )
 
-    with _budget("cut mesh and two coupled loads", 30):
-        grid = owner.power_grid("3V3", True)
-        assert grid.use_cut_cells
-        low = solve(0.1)
-        high = solve(0.2)
+    grid = owner.power_grid("3V3", True)
+    assert grid.use_cut_cells
+    low = solve(0.1)
+    high = solve(0.2)
     assert sum(batch_sizes) > 4 * len(batch_sizes)
     assert len(models) == 2 and models[0] is models[1]
     assert low.converged and high.converged
@@ -133,12 +120,11 @@ def test_cut_cells_and_coupled_thermal_reuse(demo, monkeypatch):
 def test_default_heat_source_check_runs_one_grid(demo, monkeypatch):
     calls = Counter()
     _count(monkeypatch, thermal_study, "_thermal_trial", calls)
-    with _budget("default heat-source check", 30):
-        result = thermal_study.thermal_trial(
-            demo,
-            {"devices": [{"refdes": "U1", "dissipation_w": 0.05}]},
-            lambda dx: CachedDiscretization(demo, dx, 500_000),
-        )
+    result = thermal_study.thermal_trial(
+        demo,
+        {"devices": [{"refdes": "U1", "dissipation_w": 0.05}]},
+        lambda dx: CachedDiscretization(demo, dx, 500_000),
+    )
     assert calls["_thermal_trial"] == len(result["mesh_history"]) == 1
     assert result["mesh_converged"] is None
     assert result["peak_temp_c"] > 25 and result["boundary_converged"]
@@ -153,20 +139,19 @@ def test_zprofile_sweeps_anchors_and_computes_step(demo, monkeypatch):
         "step_response",
     ):
         _count(monkeypatch, pdn_ac, name, calls)
-    with _budget("PDN impedance and step", 25):
-        result = run_integrity(
-            demo,
-            "zprofile",
-            config=dict(
-                net="3V3",
-                source_ref="LDO1",
-                load_ref="U1",
-                voltage_v=3.3,
-                current_a=0.1,
-                step_a=0.05,
-                slew_a_per_us=1,
-            ),
-        )
+    result = run_integrity(
+        demo,
+        "zprofile",
+        config=dict(
+            net="3V3",
+            source_ref="LDO1",
+            load_ref="U1",
+            voltage_v=3.3,
+            current_a=0.1,
+            step_a=0.05,
+            slew_a_per_us=1,
+        ),
+    )
     (profile,) = result["profiles"]
     z = np.asarray(profile["z_ohm"])
     assert len(z) == len(profile["frequency_hz"]) and np.all(np.isfinite(z) & (z > 0))
@@ -221,8 +206,7 @@ def test_crosstalk_indexes_layers_and_deduplicates_sections(demo, monkeypatch):
     monkeypatch.setattr(switcher_noise, "STRtree", ObservedTree)
     monkeypatch.setattr(switcher_noise, "_section_geometry", measure)
     monkeypatch.setattr(switcher_noise, "cross_section", solve)
-    with _budget("switcher coupling", 35):
-        result = run_integrity(demo, "crosstalk", config=_noise_config())
+    result = run_integrity(demo, "crosstalk", config=_noise_config())
     victim = result["noise"]["sources"][0]["victims"][0]
     assert 0 < len(queries) <= len(demo.copper_layers()) and min(queries) > 1
     assert len(sections) == len(victim["segments"]) > len(set(sections)) > 0

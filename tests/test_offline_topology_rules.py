@@ -8,56 +8,18 @@ from pathlib import Path
 
 import pytest
 
-from eprjphys.core.pinout import PinRecord
 from eprjphys.core.topology_parts import (
-    Part,
-    _role,
     designator_prefix,
     device_category,
     is_mechanical_part,
 )
 from eprjphys.solvers.layout_pitfalls import _ESD_PART_RE, _POWER_PROTECT_RE
+from helpers.board_builders import make_topology_part, make_topology_pins
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
-def _pins(ref: str, count: int, names: tuple[str, ...] = ()) -> tuple[PinRecord, ...]:
-    return tuple(
-        PinRecord(
-            ref,
-            str(i + 1),
-            net=f"N{i + 1}",
-            pin_name=names[i] if i < len(names) else f"P{i + 1}",
-        )
-        for i in range(count)
-    )
-
-
-def _part(
-    ref: str,
-    pin_count: int,
-    model: str = "",
-    footprint: str = "",
-    *,
-    symbol: str = "",
-    value: str = "",
-    pin_names: tuple[str, ...] = (),
-    device: dict[str, str] | None = None,
-) -> Part:
-    pins = _pins(ref, pin_count, pin_names)
-    desc = f"{symbol} {value} {model} {footprint}".upper()
-    kind = _role(ref, pins, desc)
-    return Part(
-        ref=ref,
-        kind=kind,
-        pins=pins,
-        symbol=symbol or model,
-        value=value or model,
-        footprint=footprint,
-        placement=None,
-        model=model,
-        device=device or {},
-    )
+_pins = make_topology_pins
+_part = make_topology_part
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,6 @@ Fixtures mirror the reference ``test/dfm.js`` of easyeda/easyeda-eprj3-skill: a
 
 from __future__ import annotations
 
-import ast
 import json
 import math
 from pathlib import Path
@@ -20,11 +19,9 @@ from eprjphys.core.ir import (
     BoardOutline,
     Component,
     CopperPolygon,
-    FootprintGraphic,
     Pad,
     PourRegion,
     SilkscreenText,
-    StackupLayer,
     TraceSegment,
     Via,
 )
@@ -37,6 +34,8 @@ from eprjphys.solvers.copper_dfm import (
     run_copper_dfm,
     silkscreen_text_box,
 )
+from helpers.board_builders import make_board, make_component_body, rect
+from helpers.gate_assertions import assert_no_forbidden_imports, finding_codes, findings_for_code
 
 MIL = 0.0254
 
@@ -46,21 +45,13 @@ def _m(v: float) -> float:
 
 
 def _rect(x0: float, y0: float, x1: float, y1: float) -> tuple[tuple[float, float], ...]:
-    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    return rect(x0, y0, x1, y1, closed=False)
 
 
 def _board(*, pour: bool = True, size_mil: float = 1000.0) -> BoardGeometry:
     """Reference fixture: square board plus a GND pour so D005/D006 stay quiet."""
     s = _m(size_mil)
-    board = BoardGeometry(
-        name="dfm_fixture",
-        stackup=[
-            StackupLayer("Top Layer", 0, "copper", 35e-6),
-            StackupLayer("Core", 1, "dielectric", 1.5e-3, material="FR4"),
-            StackupLayer("Bottom Layer", 2, "copper", 35e-6),
-        ],
-        outline=BoardOutline(exterior_mm=_rect(0.0, 0.0, s, s)),
-    )
+    board = make_board(name="dfm_fixture", width=s, height=s, closed_outline=False)
     if pour:
         board.pours = [PourRegion("po1", "GND", "Top Layer", _rect(0.0, 0.0, s, s))]
     return board
@@ -131,12 +122,8 @@ def _text(
     return SilkscreenText(layer, text, _m(x), _m(y), _m(size), angle, origin)
 
 
-def _codes(report: dict, severity: str | None = None) -> list[str]:
-    return [f["code"] for f in report["findings"] if severity in (None, f["severity"])]
-
-
-def _for(report: dict, code: str) -> list[dict]:
-    return [f for f in report["findings"] if f["code"] == code]
+_codes = finding_codes
+_for = findings_for_code
 
 
 # ---------------------------------------------------------------------------
@@ -171,16 +158,7 @@ def test_rule_table_matches_reference() -> None:
 
 
 def test_solver_does_not_import_adapters_or_heavy_deps() -> None:
-    src = Path(__file__).resolve().parents[1] / "src" / "eprjphys" / "solvers" / "copper_dfm.py"
-    forbidden = {"adapters", "trimesh", "FreeCAD", "PIL", "cv2"}
-    for node in ast.walk(ast.parse(src.read_text(encoding="utf-8"))):
-        names: list[str] = []
-        if isinstance(node, ast.Import):
-            names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names = [node.module]
-        for name in names:
-            assert not set(name.split(".")) & forbidden, name
+    assert_no_forbidden_imports(("padcheck_2d.py", "copper_dfm.py"))
 
 
 def test_default_rules_and_six_pcb_rule_keys_in_mil() -> None:
@@ -256,6 +234,16 @@ def test_board_design_rules_feed_defaults_but_not_drill_floor() -> None:
     assert r.min_ring_mm == pytest.approx(0.12)
     assert r.min_angle_deg == 50.0
     assert r.min_drill_mm == pytest.approx(0.30)
+
+    # Combined merge: board.design_rules + design.pcb.rules + explicit rules override.
+    design = {"pcb": {"rules": {"clearance": 8, "minDrill": 12, "minRing": 5, "minAngle": 60}}}
+    merged = resolve_dfm_rules(board, design=design, rules={"edge_clearance_mm": 0.40})
+    assert merged.clearance_mm == pytest.approx(_m(8), rel=1e-4)
+    assert merged.track_width_mm == pytest.approx(0.2, rel=1e-4)
+    assert merged.edge_clearance_mm == pytest.approx(0.40, rel=1e-4)
+    assert merged.min_drill_mm == pytest.approx(_m(12), rel=1e-4)
+    assert merged.min_ring_mm == pytest.approx(_m(5), rel=1e-4)
+    assert merged.min_angle_deg == 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +409,12 @@ def test_d002_board_and_per_net_floor() -> None:
     design = {"nets": {"VCC": {"width": 20}}}
     rep = run_copper_dfm(board, design=design, placed_only=True)
     assert sorted(f["nets"][0] for f in _for(rep, "D002")) == ["SIG", "VCC"]
+
+    # Dict-shaped pcb.rules.trackWidth (default + per-net override)
+    dict_design = {"pcb": {"rules": {"trackWidth": {"default": 8, "VCC": 20}}}}
+    rep_dict = run_copper_dfm(board, design=dict_design, placed_only=True)
+    assert sorted(f["nets"][0] for f in _for(rep_dict, "D002")) == ["SIG", "VCC"]
+
     assert "D002" not in _codes(
         run_copper_dfm(
             board,
@@ -772,20 +766,7 @@ def test_d012_reference_cases() -> None:
 def _part(
     ref: str, x: float, y: float, w: float, h: float, angle: float = 0.0, layer: str = "Top Layer"
 ) -> Component:
-    cx, cy = _m(x), _m(y)
-    hw, hh = _m(w) / 2, _m(h) / 2
-    ca, sa = math.cos(math.radians(angle)), math.sin(math.radians(angle))
-    corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh)]
-    path = tuple((cx + px * ca - py * sa, cy + px * sa + py * ca) for px, py in corners)
-    return Component(
-        ref,
-        ref.lower(),
-        layer,
-        cx,
-        cy,
-        angle,
-        footprint_graphics=(FootprintGraphic(layer, (path,), 0.0),),
-    )
+    return make_component_body(ref, _m(x), _m(y), _m(w), _m(h), angle_deg=angle, layer=layer)
 
 
 def test_component_body_box_is_rotated_part_frame_box() -> None:

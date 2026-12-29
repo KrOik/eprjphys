@@ -12,7 +12,7 @@ from eprjphys.server import board_studies, http_bridge
 from eprjphys.server.result_pages import ResultPages
 from eprjphys.solvers.decap_mounting import extract_mountings
 from eprjphys.solvers.progressive_hooks import study_progress
-from test_decap_mounting import coupon
+from helpers.board_builders import coupon
 from test_progressive_bridge_jobs import CANCEL, _drain, _progress, _request
 from test_progressive_bridge_jobs import server as live_server
 

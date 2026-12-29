@@ -8,11 +8,17 @@ import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import anyio
 import pytest
 import yaml
 
 import eprjphys.vcs as vcs_pkg
-from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dict
+from conftest import (
+    STANDARD_TOOL_NAMES,
+    McpSyncTestClient,
+    open_mcp_session,
+    parse_call_tool_dict,
+)
 from eprjphys.cli.main import main as cli_main
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +96,7 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.unit
 def test_vcs_package_root_exports() -> None:
     expected = {
         "HardwareRepo",
@@ -119,6 +126,7 @@ def test_vcs_package_root_exports() -> None:
         assert hasattr(vcs_pkg, name)
 
 
+@pytest.mark.unit
 def test_docs_ci_templates_match_generators() -> None:
     expected_manifest = vcs_pkg.generate_starter_manifest()
     expected_workflows = vcs_pkg.generate_ci_workflow_templates("all")
@@ -174,6 +182,7 @@ def test_docs_ci_templates_match_generators() -> None:
     assert gitea_setup_python["with"]["cache"] == "pip"
 
 
+@pytest.mark.unit
 def test_github_template_propagates_gate_failure() -> None:
     """A failing `ci run` must turn the GitHub job red.
 
@@ -219,199 +228,223 @@ def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.e2e
 def test_mcp_vcs_end_to_end_locks_commits_diff_and_ci(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
-    client = McpSyncTestClient()
     repo_dir = tmp_path / "hw_repo"
     repo_dir.mkdir()
     board = _write_board(repo_dir / "board.kicad_pcb", _KICAD_BASE)
 
-    # 1. Status before init
-    st0 = client.call_dict("eprjphys_vcs_status", {"repo_root": str(repo_dir)})
-    assert st0["ok"] is True
-    assert st0["initialized"] is False
-    assert st0["state"] == "uninitialized"
+    async def _run() -> None:
+        async with open_mcp_session() as (session, _app):
+            async def call_dict(name: str, args: dict[str, object]) -> dict[str, object]:
+                res = await session.call_tool(name, args)
+                payload = parse_call_tool_dict(res)
+                spill_uri = payload.get("artifact_uri") or payload.get("resource_uri")
+                if (
+                    not res.is_error
+                    and (payload.get("truncated") is True or payload.get("spilled") is True)
+                    and isinstance(spill_uri, str)
+                ):
+                    art = await session.read_resource(spill_uri)
+                    if art.contents:
+                        txt = getattr(art.contents[0], "text", "")
+                        if txt:
+                            full_doc = json.loads(txt)
+                            if isinstance(full_doc, dict):
+                                return full_doc
+                return payload
 
-    # 2. First commit with auto_init=True
-    c1 = client.call_dict(
-        "eprjphys_vcs_commit",
-        {
-            "repo_root": str(repo_dir),
-            "board_path": str(board),
-            "message": "rev1: baseline buck stage",
-            "author": "alice",
-            "auto_init": True,
-        },
-    )
-    assert c1["ok"] is True
-    assert c1["branch"] == "main"
-    assert c1["board_ref"].startswith("c_")
-    assert "raw_blob" not in c1
+            # 1. Status before init
+            st0 = await call_dict("eprjphys_vcs_status", {"repo_root": str(repo_dir)})
+            assert st0["ok"] is True
+            assert st0["initialized"] is False
+            assert st0["state"] == "uninitialized"
 
-    # 3. Acquire SVN-style lock as agent-a
-    lk = client.call_dict(
-        "eprjphys_vcs_lock",
-        {
-            "repo_root": str(repo_dir),
-            "target": "board.kicad_pcb",
-            "owner": "agent-a",
-            "reason": "optimize 3V3 trace",
-            "ttl_seconds": 1800,
-        },
-    )
-    assert lk["ok"] is True
-    lock_id = lk["lock"]["lock_id"]
-
-    # Another owner is blocked on acquire & commit
-    lk_conflict_raw = client.call_tool(
-        "eprjphys_vcs_lock",
-        {
-            "repo_root": str(repo_dir),
-            "target": "board.kicad_pcb",
-            "owner": "agent-b",
-        },
-    )
-    assert lk_conflict_raw.is_error is True
-    lk_conflict = parse_call_tool_dict(lk_conflict_raw)
-    assert lk_conflict["ok"] is False
-    assert lk_conflict["error_code"] == "VCS_LOCK_CONFLICT"
-
-    # Modify board and commit with lock_token
-    _write_board(board, _KICAD_HEAD)
-    st_mod = client.call_dict(
-        "eprjphys_vcs_status",
-        {"repo_root": str(repo_dir), "board_path": str(board)},
-    )
-    assert st_mod["ok"] is True
-    assert st_mod["state"] == "modified"
-    assert len(st_mod["active_locks"]) == 1
-
-    c2_blocked_raw = client.call_tool(
-        "eprjphys_vcs_commit",
-        {
-            "repo_root": str(repo_dir),
-            "board_path": str(board),
-            "message": "unauthorized edit",
-            "owner": "agent-b",
-        },
-    )
-    assert c2_blocked_raw.is_error is True
-    c2_blocked = parse_call_tool_dict(c2_blocked_raw)
-    assert c2_blocked["ok"] is False
-    assert c2_blocked["error_code"] == "VCS_LOCK_CONFLICT"
-
-    c2 = client.call_dict(
-        "eprjphys_vcs_commit",
-        {
-            "repo_root": str(repo_dir),
-            "board_path": str(board),
-            "message": "rev2: reroute R1 and adjust 3V3 trace",
-            "author": "agent-a",
-            "owner": "agent-a",
-            "lock_token": lock_id,
-            "require_lock": True,
-        },
-    )
-    assert c2["ok"] is True
-    assert c2["parent_ids"] == [c1["commit_id"]]
-
-    # Release lock
-    rel = client.call_dict(
-        "eprjphys_vcs_unlock",
-        {
-            "repo_root": str(repo_dir),
-            "target": "board.kicad_pcb",
-            "owner": "agent-a",
-            "lock_id": lock_id,
-        },
-    )
-    assert rel["ok"] is True
-    assert rel["released"] is True
-
-    # 4. Semantic diff + physics attribution + offline 2D visual diff HTML
-    out_html = tmp_path / "vdiff.html"
-    out_md = tmp_path / "ecn.md"
-    out_csv = tmp_path / "ecn.csv"
-    diff_res = client.call_dict(
-        "eprjphys_vcs_diff",
-        {
-            "base": "HEAD~1",
-            "head": "HEAD",
-            "repo_root": str(repo_dir),
-            "include_physics": True,
-            "out_html": str(out_html),
-            "out_md": str(out_md),
-            "out_csv": str(out_csv),
-            "limit": 10,
-        },
-    )
-    assert diff_res["ok"] is True
-    assert diff_res["summary"]["total_changes"] > 0
-    assert "physics_summary" in diff_res
-    assert out_html.is_file()
-    html_text = out_html.read_text(encoding="utf-8")
-    assert "http://" not in html_text
-    assert "https://" not in html_text
-    assert out_md.is_file()
-    assert out_csv.is_file()
-
-    # 5. Declarative CI signoff via MCP v2 tools/call
-    ci_out = tmp_path / "ci_artifacts"
-    strict_manifest = repo_dir / "eprjphys.yaml"
-    strict_manifest.write_text(
-        yaml.safe_dump(
-            {
-                "schema_version": "eprjphys/manifest/v1",
-                "project": {"name": "demo-board", "board": "board.kicad_pcb"},
-                "gates": {"max_critical_ecn": 5, "max_ir_drop_regression_mv": 500.0},
-                "constraints": {
-                    "min_trace_width_mm": {"default": 0.15, "by_net": {"VDD_3V3": 0.5}},
+            # 2. First commit with auto_init=True
+            c1 = await call_dict(
+                "eprjphys_vcs_commit",
+                {
+                    "repo_root": str(repo_dir),
+                    "board_path": str(board),
+                    "message": "rev1: baseline buck stage",
+                    "author": "alice",
+                    "auto_init": True,
                 },
-            }
-        ),
-        encoding="utf-8",
-    )
-    rpc_ci = client.call_tool(
-        "eprjphys_ci_run",
-        {
-            "manifest_path": str(strict_manifest),
-            "target": "physics-full",
-            "repo_root": str(repo_dir),
-            "base_ref": "HEAD~1",
-            "commit_id": c2["commit_id"],
-            "out_dir": str(ci_out),
-            "write_visual_diff": True,
-        },
-    )
-    assert rpc_ci.is_error is False
-    ci_payload = parse_call_tool_dict(rpc_ci)
-    assert ci_payload["ok"] is True
-    assert ci_payload["exit_code"] == 1  # VDD_3V3 trace width 0.2 mm < 0.5 mm constraint
-    assert ci_payload["passed"] is False
-    assert any(
-        f["rule_id"] == "CONSTRAINT_MIN_TRACE_WIDTH" and f.get("x_mm") is not None
-        for f in ci_payload["top_findings"]
-    )
-    assert (ci_out / "ci-report.json").is_file()
-    assert (ci_out / "ci-report.sarif.json").is_file()
-    assert (ci_out / "ci-report.junit.xml").is_file()
-    assert (ci_out / "pr-comment.md").is_file()
-    assert (ci_out / "visual-diff.html").is_file()
+            )
+            assert c1["ok"] is True
+            assert c1["branch"] == "main"
+            assert str(c1["board_ref"]).startswith("c_")
+            assert "raw_blob" not in c1
 
-    # 6. Log with CI badges and ledger tail
-    log_res = client.call_dict(
-        "eprjphys_vcs_log",
-        {"repo_root": str(repo_dir), "include_ledger": True, "limit": 10},
-    )
-    assert log_res["ok"] is True
-    assert log_res["total_returned"] == 2
-    assert log_res["commits"][0]["checks"].get("ci/physics-full") == "fail"
-    assert len(log_res["ledger"]) >= 1
+            # 3. Acquire SVN-style lock as agent-a
+            lk = await call_dict(
+                "eprjphys_vcs_lock",
+                {
+                    "repo_root": str(repo_dir),
+                    "target": "board.kicad_pcb",
+                    "owner": "agent-a",
+                    "reason": "optimize 3V3 trace",
+                    "ttl_seconds": 1800,
+                },
+            )
+            assert lk["ok"] is True
+            lock_id = lk["lock"]["lock_id"]
+
+            # Another owner is blocked on acquire & commit
+            lk_conflict_raw = await session.call_tool(
+                "eprjphys_vcs_lock",
+                {
+                    "repo_root": str(repo_dir),
+                    "target": "board.kicad_pcb",
+                    "owner": "agent-b",
+                },
+            )
+            assert lk_conflict_raw.is_error is True
+            lk_conflict = parse_call_tool_dict(lk_conflict_raw)
+            assert lk_conflict["ok"] is False
+            assert lk_conflict["error_code"] == "VCS_LOCK_CONFLICT"
+
+            # Modify board and commit with lock_token
+            _write_board(board, _KICAD_HEAD)
+            st_mod = await call_dict(
+                "eprjphys_vcs_status",
+                {"repo_root": str(repo_dir), "board_path": str(board)},
+            )
+            assert st_mod["ok"] is True
+            assert st_mod["state"] == "modified"
+            assert len(st_mod["active_locks"]) == 1
+
+            c2_blocked_raw = await session.call_tool(
+                "eprjphys_vcs_commit",
+                {
+                    "repo_root": str(repo_dir),
+                    "board_path": str(board),
+                    "message": "unauthorized edit",
+                    "owner": "agent-b",
+                },
+            )
+            assert c2_blocked_raw.is_error is True
+            c2_blocked = parse_call_tool_dict(c2_blocked_raw)
+            assert c2_blocked["ok"] is False
+            assert c2_blocked["error_code"] == "VCS_LOCK_CONFLICT"
+
+            c2 = await call_dict(
+                "eprjphys_vcs_commit",
+                {
+                    "repo_root": str(repo_dir),
+                    "board_path": str(board),
+                    "message": "rev2: reroute R1 and adjust 3V3 trace",
+                    "author": "agent-a",
+                    "owner": "agent-a",
+                    "lock_token": lock_id,
+                    "require_lock": True,
+                },
+            )
+            assert c2["ok"] is True
+            assert c2["parent_ids"] == [c1["commit_id"]]
+
+            # Release lock
+            rel = await call_dict(
+                "eprjphys_vcs_unlock",
+                {
+                    "repo_root": str(repo_dir),
+                    "target": "board.kicad_pcb",
+                    "owner": "agent-a",
+                    "lock_id": lock_id,
+                },
+            )
+            assert rel["ok"] is True
+            assert rel["released"] is True
+
+            # 4. Semantic diff + physics attribution + offline 2D visual diff HTML
+            out_html = tmp_path / "vdiff.html"
+            out_md = tmp_path / "ecn.md"
+            out_csv = tmp_path / "ecn.csv"
+            diff_res = await call_dict(
+                "eprjphys_vcs_diff",
+                {
+                    "base": "HEAD~1",
+                    "head": "HEAD",
+                    "repo_root": str(repo_dir),
+                    "include_physics": True,
+                    "out_html": str(out_html),
+                    "out_md": str(out_md),
+                    "out_csv": str(out_csv),
+                    "limit": 10,
+                },
+            )
+            assert diff_res["ok"] is True
+            assert diff_res["summary"]["total_changes"] > 0
+            assert "physics_summary" in diff_res
+            assert out_html.is_file()
+            html_text = out_html.read_text(encoding="utf-8")
+            assert "http://" not in html_text
+            assert "https://" not in html_text
+            assert out_md.is_file()
+            assert out_csv.is_file()
+
+            # 5. Declarative CI signoff via MCP v2 tools/call
+            ci_out = tmp_path / "ci_artifacts"
+            strict_manifest = repo_dir / "eprjphys.yaml"
+            strict_manifest.write_text(
+                yaml.safe_dump(
+                    {
+                        "schema_version": "eprjphys/manifest/v1",
+                        "project": {"name": "demo-board", "board": "board.kicad_pcb"},
+                        "targets": {"physics-full": {"dx_mm": 1.0}},
+                        "gates": {"max_critical_ecn": 5, "max_ir_drop_regression_mv": 500.0},
+                        "constraints": {
+                            "min_trace_width_mm": {"default": 0.15, "by_net": {"VDD_3V3": 0.5}},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rpc_ci = await session.call_tool(
+                "eprjphys_ci_run",
+                {
+                    "manifest_path": str(strict_manifest),
+                    "target": "physics-full",
+                    "repo_root": str(repo_dir),
+                    "base_ref": "HEAD~1",
+                    "commit_id": c2["commit_id"],
+                    "out_dir": str(ci_out),
+                    "write_visual_diff": True,
+                },
+            )
+            assert rpc_ci.is_error is False
+            ci_payload = parse_call_tool_dict(rpc_ci)
+            assert ci_payload["ok"] is True
+            assert ci_payload["exit_code"] == 1  # VDD_3V3 trace width 0.2 mm < 0.5 mm constraint
+            assert ci_payload["passed"] is False
+            assert any(
+                f["rule_id"] == "CONSTRAINT_MIN_TRACE_WIDTH" and f.get("x_mm") is not None
+                for f in ci_payload["top_findings"]
+            )
+            assert (ci_out / "ci-report.json").is_file()
+            assert (ci_out / "ci-report.sarif.json").is_file()
+            assert (ci_out / "ci-report.junit.xml").is_file()
+            assert (ci_out / "pr-comment.md").is_file()
+            assert (ci_out / "visual-diff.html").is_file()
+
+            # 6. Log with CI badges and ledger tail
+            log_res = await call_dict(
+                "eprjphys_vcs_log",
+                {"repo_root": str(repo_dir), "include_ledger": True, "limit": 10},
+            )
+            assert log_res["ok"] is True
+            assert log_res["total_returned"] == 2
+            assert log_res["commits"][0]["checks"].get("ci/physics-full") == "fail"
+            assert len(log_res["ledger"]) >= 1
+
+    anyio.run(_run)
 
 
+@pytest.mark.e2e
 def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo_dir = tmp_path / "cli_repo"
     repo_dir.mkdir()
@@ -628,6 +661,7 @@ def test_cli_vcs_full_workflow(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert ledger_data["count"] == 0
 
 
+@pytest.mark.e2e
 def test_cli_ci_init_and_run_exit_codes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -694,6 +728,7 @@ def test_cli_ci_init_and_run_exit_codes(
             {
                 "schema_version": "eprjphys/manifest/v1",
                 "project": {"name": "power-ctrl", "board": "board.kicad_pcb"},
+                "targets": {"physics-full": {"dx_mm": 1.0}},
                 "gates": {"max_critical_ecn": 10},
                 "constraints": {"min_trace_width_mm": {"default": 0.1}},
             }
@@ -751,6 +786,7 @@ def test_cli_ci_init_and_run_exit_codes(
             {
                 "schema_version": "eprjphys/manifest/v1",
                 "project": {"name": "power-ctrl", "board": "board.kicad_pcb"},
+                "targets": {"physics-full": {"dx_mm": 1.0}},
                 "constraints": {"min_trace_width_mm": {"default": 0.5}},
             }
         ),
@@ -792,6 +828,7 @@ def test_cli_ci_init_and_run_exit_codes(
     assert err_data["status"] == "error"
 
 
+@pytest.mark.unit
 def test_vcs_service_and_cli_security_and_ref_edge_cases(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

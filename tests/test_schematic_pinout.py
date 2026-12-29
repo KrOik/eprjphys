@@ -6,14 +6,10 @@ import base64
 import csv
 import io
 import json
-import threading
 import time
-import urllib.error
-import urllib.request
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -32,11 +28,8 @@ from eprjphys.core.pinout import (
     slice_pinout,
 )
 from eprjphys.demo import demo_board_bytes
-from eprjphys.server.http_bridge import create_bridge_server
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
+from helpers.bridge_harness import http_json as _http_json
+from helpers.bridge_harness import running_bridge as _running_bridge
 
 # ---------------------------------------------------------------------------
 # Synthetic fixtures
@@ -378,57 +371,6 @@ def _sample_eda_netlist() -> dict[str, Any]:
             },
         }
     }
-
-
-@contextmanager
-def _running_bridge(tmp_path: Path) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        quiet=True,
-        cache_dir=tmp_path / "_bridge_cache",
-    )
-    host, port = server.server_address[:2]
-
-    def _run() -> None:
-        try:
-            server.serve_forever(poll_interval=0.05)
-        finally:
-            server.server_close()
-
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5.0)
-
-
-def _http_json(
-    url: str,
-    *,
-    method: str = "GET",
-    body: dict[str, Any] | bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    req_headers: dict[str, str] = {}
-    payload: bytes | None = None
-    if isinstance(body, dict):
-        req_headers["Content-Type"] = "application/json"
-        payload = json.dumps(body).encode("utf-8")
-    elif isinstance(body, bytes):
-        req_headers["Content-Type"] = "application/octet-stream"
-        payload = body
-    if headers:
-        req_headers.update(headers)
-    req = urllib.request.Request(url, data=payload, method=method, headers=req_headers)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=30.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read().decode("utf-8"))
 
 
 # ---------------------------------------------------------------------------

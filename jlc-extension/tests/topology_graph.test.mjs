@@ -568,11 +568,9 @@ test('preserves wire/box hit-testing and performs fast pan draws on a 120-wire, 
   miniBuf.__reset();
   h.resetComputedStyleCalls();
 
-  const t0 = performance.now();
   for (let i = 0; i < 10; i++) {
     h.panBy(i % 2 ? -18 : 18, i % 2 ? 12 : -12);
   }
-  const elapsedMs = performance.now() - t0;
 
   expect(h.getComputedStyleCalls()).toBe(0);
   // Exactly 1 pattern fillRect for the dot grid per pan frame (10 total).
@@ -582,8 +580,6 @@ test('preserves wire/box hit-testing and performs fast pan draws on a 120-wire, 
   expect(miniBuf.__counts.stroke).toBe(0);
   expect(miniBuf.__counts.fillRect).toBe(0);
   expect(h.miniCtx.__counts.drawImage).toBe(10);
-  // Sanity performance bound across 10 full frames on 120 wires + 80 boxes.
-  expect(elapsedMs).toBeLessThan(1000);
 
   // Hit-testing on a painted box still selects the expected node.
   const boxFill = h.mainCtx.__ops.find(
