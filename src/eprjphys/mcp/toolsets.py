@@ -25,6 +25,7 @@ from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     McpRuntimeContext,
     McpSessionState,
+    session_scope,
 )
 from eprjphys.mcp.dispatch import dispatch_name, make_dispatch_tools
 from eprjphys.mcp.middleware import apply_payload_budget_guardrail, get_correlation_id
@@ -427,15 +428,17 @@ class McpAppBuilder:
                         ],
                     )
                 if params.arguments is None:
-                    schema_result, _ = apply_payload_budget_guardrail(
-                        runtime,
-                        via,
-                        {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "input_schema": tool.public_input_schema(runtime.profile),
-                        },
-                    )
+                    session_id = runtime.get_session_state(ctx).session_id
+                    with session_scope(session_id):
+                        schema_result, _ = apply_payload_budget_guardrail(
+                            runtime,
+                            via,
+                            {
+                                "name": tool.name,
+                                "description": tool.description,
+                                "input_schema": tool.public_input_schema(runtime.profile),
+                            },
+                        )
                     return schema_result
             elif runtime.dynamic_toolsets and (adapter := catalog.call_via(tool)):
                 return _make_unavailable_tool_error(
@@ -460,11 +463,12 @@ class McpAppBuilder:
             return await tool.invoke(runtime, ctx, params.arguments)
 
         async def _on_list_resources(
-            _ctx: ServerRequestContext[McpSessionState | None],
+            ctx: ServerRequestContext[McpSessionState | None],
             _params: types.PaginatedRequestParams | None,
         ) -> types.ListResourcesResult:
+            session_id = runtime.get_session_state(ctx).session_id
             try:
-                with anyio.fail_after(resource_timeout_s):
+                with session_scope(session_id), anyio.fail_after(resource_timeout_s):
                     resources = await anyio.to_thread.run_sync(
                         list_static_and_cached_resources,
                         runtime,
@@ -492,8 +496,9 @@ class McpAppBuilder:
             ctx: ServerRequestContext[McpSessionState | None],
             params: types.ReadResourceRequestParams,
         ) -> types.ReadResourceResult:
+            session_id = runtime.get_session_state(ctx).session_id
             try:
-                with anyio.fail_after(resource_timeout_s):
+                with session_scope(session_id), anyio.fail_after(resource_timeout_s):
                     return await anyio.to_thread.run_sync(
                         functools.partial(
                             read_eprjphys_resource,

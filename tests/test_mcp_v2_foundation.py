@@ -31,6 +31,7 @@ from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     STANDARD_PROFILE,
     McpRuntimeContext,
+    session_scope,
 )
 from eprjphys.mcp.design_plan import DesignPlanError
 from eprjphys.mcp.middleware import ToolCallContext, get_correlation_id
@@ -566,8 +567,6 @@ async def test_artifact_spill_over_24kb_and_mcp_resources_read() -> None:
             )
         ],
     )
-    cache_board_geometry_resources(runtime.artifacts, "c_demo01", sample_board)
-
     app = McpAppBuilder().include_routers(_build_sample_routers()).build(runtime)
 
     async with open_test_session(app) as session:
@@ -577,6 +576,9 @@ async def test_artifact_spill_over_24kb_and_mcp_resources_read() -> None:
             {"rail": "VDD_3V3", "item_count": 600},
         )
         assert res.is_error is False
+        session_id = json.loads(log_buf.getvalue().splitlines()[-1])["session_id"]
+        with session_scope(session_id):
+            cache_board_geometry_resources(runtime.artifacts, "c_demo01", sample_board)
         text_block = res.content[0]
         assert isinstance(text_block, types.TextContent)
         assert len(text_block.text) < 24_000

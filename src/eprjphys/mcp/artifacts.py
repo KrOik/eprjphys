@@ -17,6 +17,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.orchestration.session_scope import current_session_id
+
+_OwnerKey = tuple[str, str]
+
+
+def _current_owner() -> _OwnerKey:
+    return (vault_key_fingerprint(), current_session_id())
 
 DEFAULT_MAX_ARTIFACTS: int = 256
 DEFAULT_MAX_TOTAL_BYTES: int = 64 * 1024 * 1024
@@ -233,13 +240,13 @@ class ArtifactResourceStore:
         self._clock = clock
 
         self._lock = threading.RLock()
-        self._entries: OrderedDict[tuple[str, str], ArtifactRecord] = OrderedDict()
-        self._boards: OrderedDict[tuple[str, str], BoardSnapshotRecord] = OrderedDict()
+        self._entries: OrderedDict[tuple[_OwnerKey, str], ArtifactRecord] = OrderedDict()
+        self._boards: OrderedDict[tuple[_OwnerKey, str], BoardSnapshotRecord] = OrderedDict()
         self._total_bytes: int = 0
-        # Keep a single memory/entry budget even when clients rotate vaults.
-        self._metrics: OrderedDict[str, Counter[str]] = OrderedDict()
+        # Keep a single memory/entry budget even when clients rotate vaults or open sessions.
+        self._metrics: OrderedDict[_OwnerKey, Counter[str]] = OrderedDict()
 
-    def _metrics_locked(self, owner: str) -> Counter[str]:
+    def _metrics_locked(self, owner: _OwnerKey) -> Counter[str]:
         counters = self._metrics.setdefault(owner, Counter())
         self._metrics.move_to_end(owner)
         if len(self._metrics) > self._max_entries:
@@ -287,7 +294,7 @@ class ArtifactResourceStore:
             self._evict_expired_locked(now)
 
             aid = (artifact_id or "").strip() or f"a_{secrets.token_hex(8)}"
-            key = (vault_key_fingerprint(), aid)
+            key = (_current_owner(), aid)
             if key in self._entries:
                 old = self._entries.pop(key)
                 self._total_bytes = max(0, self._total_bytes - old.size_bytes)
@@ -324,7 +331,7 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_id)
+            key = (_current_owner(), clean_id)
             rec = self._entries.get(key)
             if rec is None:
                 self._metrics_locked(key[0])["misses"] += 1
@@ -442,7 +449,7 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             existing = self._boards.pop(key, None)
             if existing is not None and merge_nets:
                 merged_nets = dict(existing.nets)
@@ -473,7 +480,7 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
                 while len(self._boards) >= self._max_boards:
@@ -499,7 +506,7 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
                 return None
@@ -520,7 +527,7 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            key = (vault_key_fingerprint(), clean_ref)
+            key = (_current_owner(), clean_ref)
             rec = self._boards.get(key)
             if rec is None:
                 return None
@@ -539,11 +546,11 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
+            owner = _current_owner()
             return [
                 rec.to_meta_dict()
-                for (vault, _), rec in reversed(self._entries.items())
-                if vault == owner
+                for (entry_owner, _), rec in reversed(self._entries.items())
+                if entry_owner == owner
             ]
 
     def list_board_refs(self) -> list[str]:
@@ -551,16 +558,20 @@ class ArtifactResourceStore:
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
-            return [ref for vault, ref in reversed(self._boards) if vault == owner]
+            owner = _current_owner()
+            return [ref for entry_owner, ref in reversed(self._boards) if entry_owner == owner]
 
     def stats(self) -> dict[str, Any]:
         """Return current capacity and hit/miss metrics."""
         with self._lock:
             now = self._clock()
             self._evict_expired_locked(now)
-            owner = vault_key_fingerprint()
-            sizes = [rec.size_bytes for (vault, _), rec in self._entries.items() if vault == owner]
+            owner = _current_owner()
+            sizes = [
+                rec.size_bytes
+                for (entry_owner, _), rec in self._entries.items()
+                if entry_owner == owner
+            ]
             metrics = self._metrics.get(owner, Counter())
             return {
                 "artifact_count": len(sizes),
@@ -568,7 +579,7 @@ class ArtifactResourceStore:
                 "total_bytes": sum(sizes),
                 "max_total_bytes": self._max_total_bytes,
                 "ttl_seconds": self._ttl_seconds,
-                "board_count": sum(vault == owner for vault, _ in self._boards),
+                "board_count": sum(entry_owner == owner for entry_owner, _ in self._boards),
                 "max_boards": self._max_boards,
                 "hits": metrics["hits"],
                 "misses": metrics["misses"],

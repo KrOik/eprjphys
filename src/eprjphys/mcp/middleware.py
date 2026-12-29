@@ -48,6 +48,7 @@ from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     McpRuntimeContext,
     ToolExecutionMeta,
+    session_scope,
 )
 from eprjphys.mcp.design_plan import DesignPlanError
 from eprjphys.mcp.handle_store import HandleStoreError, handle_recovery_hint
@@ -744,86 +745,88 @@ async def execute_tool_pipeline(
     cancelled_exc_cls = anyio.get_cancelled_exc_class()
 
     try:
-        # Layer 6 wraps Layers 3 -> 4 -> 5 so any validation, routing, scheduler, or solver error
-        # becomes an actionable `CallToolResult(isError=True)` instead of a JSON-RPC -32603 crash.
-        bound_fn, is_async = validate_and_prepare(args_dict, call_ctx)
+        with session_scope(session_state.session_id):
+            # Layer 6 wraps Layers 3 -> 4 -> 5 so any validation, routing, scheduler, or solver
+            # error becomes an actionable `CallToolResult(isError=True)` instead of a JSON-RPC
+            # -32603 crash.
+            bound_fn, is_async = validate_and_prepare(args_dict, call_ctx)
 
-        if tool_name == "eprjphys_workbench_peers" or meta.needs_live_eda(args_dict):
-            await _await_review_peer(bridge, args_dict)
-        with _bind_routing_and_bridge_scope(runtime, meta, args_dict, tool_name):
-            # Layer 4: timeout scope + scheduler lane dispatch + worker thread offload.
-            try:
-                with anyio.fail_after(meta.timeout_s):
-                    if is_async:
-                        if scheduler is not None and loop_token is not None:
+            if tool_name == "eprjphys_workbench_peers" or meta.needs_live_eda(args_dict):
+                await _await_review_peer(bridge, args_dict)
+            with _bind_routing_and_bridge_scope(runtime, meta, args_dict, tool_name):
+                # Layer 4: timeout scope + scheduler lane dispatch + worker thread offload.
+                try:
+                    with anyio.fail_after(meta.timeout_s):
+                        if is_async:
+                            if scheduler is not None and loop_token is not None:
 
-                            def _run_async_in_scheduler() -> Any:
-                                return scheduler.run(
-                                    owner,
-                                    tool_name,
-                                    lambda: anyio.from_thread.run(bound_fn, token=loop_token),
-                                    meta.lane,
-                                    job_id=job_id,
-                                    cancel_event=cancel_event,
-                                )
-
-                            raw_output = await anyio.to_thread.run_sync(
-                                _run_async_in_scheduler,
-                                abandon_on_cancel=True,
-                            )
-                        else:
-                            raw_output = await bound_fn()
-                    else:
-
-                        def _run_sync_in_scheduler() -> Any:
-                            if scheduler is not None:
-                                def dispatch(fn: Callable[[], Any]) -> Any:
+                                def _run_async_in_scheduler() -> Any:
                                     return scheduler.run(
                                         owner,
                                         tool_name,
-                                        fn,
+                                        lambda: anyio.from_thread.run(bound_fn, token=loop_token),
                                         meta.lane,
                                         job_id=job_id,
                                         cancel_event=cancel_event,
                                     )
 
-                                # A live mirror waits for the host's /inspect parse job.
-                                # Holding the write barrier here would block that very job.
-                                if (
-                                    tool_name == "eprjphys_workbench_sync"
-                                    and meta.needs_live_eda(args_dict)
-                                ):
-                                    call_ctx.schedule_mirror_commit = dispatch
-                                else:
-                                    return dispatch(bound_fn)
-                            return bound_fn()
+                                raw_output = await anyio.to_thread.run_sync(
+                                    _run_async_in_scheduler,
+                                    abandon_on_cancel=True,
+                                )
+                            else:
+                                raw_output = await bound_fn()
+                        else:
 
-                        raw_output = await anyio.to_thread.run_sync(
-                            _run_sync_in_scheduler,
-                            abandon_on_cancel=True,
-                        )
-            except (TimeoutError, cancelled_exc_cls):
-                cancel_event.set()
-                if scheduler is not None:
-                    with contextlib.suppress(Exception):
-                        scheduler.cancel(owner, job_id=job_id, force=True, check_vault=False)
-                raise
+                            def _run_sync_in_scheduler() -> Any:
+                                if scheduler is not None:
+                                    def dispatch(fn: Callable[[], Any]) -> Any:
+                                        return scheduler.run(
+                                            owner,
+                                            tool_name,
+                                            fn,
+                                            meta.lane,
+                                            job_id=job_id,
+                                            cancel_event=cancel_event,
+                                        )
 
-        # Layer 5: payload budget guardrail (>24,000 characters -> ArtifactResourceStore spill).
-        tool_result, spilled_artifact_id = apply_payload_budget_guardrail(
-            runtime,
-            tool_name,
-            raw_output,
-            response_detail=args_dict.get("response_detail", "compact"),
-        )
-        if tool_result.is_error:
-            status = "error"
-            if isinstance(tool_result.structured_content, Mapping):
-                raw_code = tool_result.structured_content.get("error_code")
-                error_code = str(raw_code) if raw_code else "TOOL_ERROR"
-            else:
-                error_code = "TOOL_ERROR"
-        return tool_result
+                                    # A live mirror waits for the host's /inspect parse job.
+                                    # Holding the write barrier here would block that very job.
+                                    if (
+                                        tool_name == "eprjphys_workbench_sync"
+                                        and meta.needs_live_eda(args_dict)
+                                    ):
+                                        call_ctx.schedule_mirror_commit = dispatch
+                                    else:
+                                        return dispatch(bound_fn)
+                                return bound_fn()
+
+                            raw_output = await anyio.to_thread.run_sync(
+                                _run_sync_in_scheduler,
+                                abandon_on_cancel=True,
+                            )
+                except (TimeoutError, cancelled_exc_cls):
+                    cancel_event.set()
+                    if scheduler is not None:
+                        with contextlib.suppress(Exception):
+                            scheduler.cancel(owner, job_id=job_id, force=True, check_vault=False)
+                    raise
+
+            # Layer 5: payload budget guardrail (>24,000 characters -> ArtifactResourceStore spill).
+            tool_result, spilled_artifact_id = apply_payload_budget_guardrail(
+                runtime,
+                tool_name,
+                raw_output,
+                response_detail=args_dict.get("response_detail", "compact"),
+            )
+            if tool_result.is_error:
+                status = "error"
+                if isinstance(tool_result.structured_content, Mapping):
+                    raw_code = tool_result.structured_content.get("error_code")
+                    error_code = str(raw_code) if raw_code else "TOOL_ERROR"
+                else:
+                    error_code = "TOOL_ERROR"
+            return tool_result
 
     except cancelled_exc_cls:
         status = "cancelled"

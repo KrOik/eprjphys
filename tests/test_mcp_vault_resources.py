@@ -1,6 +1,5 @@
 """A shared MCP runtime keeps board, patch and artifact lookups vault-local."""
 
-import json
 import threading
 
 import httpx2
@@ -118,9 +117,10 @@ async def test_bridge_resources_follow_request_vault_across_connections(tmp_path
             (host.dynamic_server, host.dynamic_path),
             (host.probes_server, host.probes_path),
         ):
+            # An artifact stored outside any MCP session ("default") must not leak to HTTP sessions.
             with vault_key_scope(bridge.ephemeral_vault_key):
-                record = app.runtime.artifacts.put({"label": "local"})
-            ref = None
+                unbound_record = app.runtime.artifacts.put({"label": "local"})
+            ref_from_first_session = None
             for headers in ({}, {"X-EprjPhys-Vault-Key": B.hex()}, {}):
                 async with (
                     httpx2.AsyncClient(headers=headers, trust_env=False) as http,
@@ -129,40 +129,51 @@ async def test_bridge_resources_follow_request_vault_across_connections(tmp_path
                     ) as streams,
                     ClientSession(*streams) as session,
                 ):
-                    if app is host.dynamic_server:
+                    if path == host.dynamic_path:
                         await session.discover()
                     else:
                         await session.initialize()
-                    if app is host.server:
-                        # Exercise the worker thread as well as resource handlers.
-                        args = {"board_ref": ref} if ref else {"board_path": str(demo_board_path())}
-                        # This exercises vault propagation, independent of optional image rendering.
-                        args["include_image"] = False
-                        result = await session.call_tool("eprjphys_board_validate", args)
-                        assert result.structured_content
-                        if headers:
-                            assert result.is_error
-                            assert result.structured_content["error_code"] == "HANDLE_NOT_FOUND"
+                    if path == host.mcp_path:
+                        if ref_from_first_session is None:
+                            # Session 1 mints a board_ref and can reuse it within the same session.
+                            first = await session.call_tool(
+                                "eprjphys_board_validate",
+                                {"board_path": str(demo_board_path()), "include_image": False},
+                            )
+                            assert not first.is_error and first.structured_content
+                            ref_from_first_session = first.structured_content["board_ref"]
+                            again = await session.call_tool(
+                                "eprjphys_board_validate",
+                                {"board_ref": ref_from_first_session, "include_image": False},
+                            )
+                            assert not again.is_error and again.structured_content
+                            assert again.structured_content["board_ref"] == ref_from_first_session
+                            listed = (await session.list_resources()).resources
+                            listed_uris = {str(r.uri) for r in listed}
+                            assert (
+                                f"eprjphys://boards/{ref_from_first_session}/summary" in listed_uris
+                            )
                         else:
-                            assert not result.is_error
-                            if ref is None:
-                                ref = result.structured_content["board_ref"]
-                            assert ref == result.structured_content["board_ref"]
+                            # Both a different vault and a distinct HTTP session on the same vault
+                            # must reject Session 1's handle with HANDLE_NOT_FOUND.
+                            foreign = await session.call_tool(
+                                "eprjphys_board_validate",
+                                {"board_ref": ref_from_first_session, "include_image": False},
+                            )
+                            assert foreign.is_error and foreign.structured_content
+                            assert foreign.structured_content["error_code"] == "HANDLE_NOT_FOUND"
+                            listed = (await session.list_resources()).resources
+                            listed_uris = {str(r.uri) for r in listed}
+                            assert (
+                                f"eprjphys://boards/{ref_from_first_session}/summary"
+                                not in listed_uris
+                            )
                     resources = (await session.list_resources()).resources
-                    assert (record.resource_uri in {str(r.uri) for r in resources}) == (not headers)
-                    chunk_uri = record.resource_uri + "/chunk/0/10"
-                    if headers:
-                        for uri in (record.resource_uri, chunk_uri):
-                            with pytest.raises(MCPError):
-                                await session.read_resource(uri)
-                    else:
-                        result = await session.read_resource(record.resource_uri)
-                        assert json.loads(result.contents[0].text) == {"label": "local"}
-                        chunk = await session.read_resource(chunk_uri)
-                        assert (
-                            json.loads(chunk.contents[0].text)["text"]
-                            == result.contents[0].text[:10]
-                        )
+                    assert unbound_record.resource_uri not in {str(r.uri) for r in resources}
+                    chunk_uri = unbound_record.resource_uri + "/chunk/0/10"
+                    for uri in (unbound_record.resource_uri, chunk_uri):
+                        with pytest.raises(MCPError):
+                            await session.read_resource(uri)
     finally:
         bridge.shutdown()
         bridge.server_close()
