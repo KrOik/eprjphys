@@ -124,6 +124,8 @@
         /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
         this._boardBaseCache = new Map();
         /** @type {HTMLCanvasElement | null} */
+        this._boardDetail = null;
+        /** @type {HTMLCanvasElement | null} */
         this._fieldSurface = null;
         /** @type {HTMLCanvasElement | null} */
         this._traceLayerCanvas = null;
@@ -135,6 +137,8 @@
         this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
+        this._boardDetailMeta = null;
+        this._boardDetailKey = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._overlayTexCap = 0;
@@ -326,6 +330,10 @@
       releaseBuffers() {
         this._releaseOverlayBuffers();
         this._clearBoardBaseCache();
+        releaseCanvas(this._boardDetail);
+        this._boardDetail = null;
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
         releaseCanvas(this._traceLayerCanvas);
         this._traceLayerCanvas = null;
         return this;
@@ -387,6 +395,8 @@
           : [];
         this._layerPaletteCache.clear();
         this._clearBoardBaseCache();
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -426,6 +436,8 @@
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
           this.viewOptions = next;
           this._clearBoardBaseCache();
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
         }
         return this;
       }
@@ -719,6 +731,10 @@
         this.activeLayer = nextLayer;
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
+        if (prevEff !== nextEff) {
+          this._boardDetailKey = null;
+          this._boardDetailMeta = null;
+        }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
         }
@@ -1719,18 +1735,12 @@
         if (this.highlightEnabled.components) {
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
-        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
         const compRefSet = new Set(components.keys());
         this._drawBoardBase(ctx, theme, copper, compRefSet);
         this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
         this._drawHeatmapOverlay(ctx);
-        if (!hideCopper) {
-          this._drawPadDrills(ctx);
-          this._drawVias(ctx, copper, copper.size > 0);
-        }
-        if (!hideCopper || components.size > 0) {
-          this._drawComponents(ctx, components);
-        }
+        this._drawBoardDetail(ctx, copper, components);
+        this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
         this._drawModifiedPoints(ctx, theme);
