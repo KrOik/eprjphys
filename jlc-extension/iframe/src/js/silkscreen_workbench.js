@@ -276,7 +276,14 @@
     function closeExtLinkModal() {
       pendingExtLink = null;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = true;
+      if (modal) {
+        if (typeof modal.close === 'function' && modal.open) {
+          try { modal.close(); } catch (_e) {}
+        } else if (typeof modal.removeAttribute === 'function') {
+          modal.removeAttribute('open');
+        }
+        modal.hidden = true;
+      }
     }
 
     function openExtLinkModal(url, label) {
@@ -290,7 +297,16 @@
       if ($('silkExtHost')) $('silkExtHost').textContent = check.hostname;
       if ($('silkExtUrl')) $('silkExtUrl').textContent = check.href;
       const modal = $('silkExtLinkModal');
-      if (modal) modal.hidden = false;
+      if (modal) {
+        modal.hidden = false;
+        if (typeof modal.showModal === 'function' && !modal.open) {
+          try {
+            modal.showModal();
+          } catch (_e) {
+            modal.setAttribute?.('open', 'open');
+          }
+        }
+      }
     }
 
     function confirmOpenExtLink() {
@@ -2810,6 +2826,10 @@
       if ($('silkExtLinkModal')) {
         $('silkExtLinkModal').addEventListener('click', (ev) => {
           if (ev.target === $('silkExtLinkModal')) closeExtLinkModal();
+        });
+        $('silkExtLinkModal').addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          closeExtLinkModal();
         });
       }
       document.addEventListener('keydown', (ev) => {

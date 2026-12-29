@@ -344,3 +344,39 @@ def test_lint_python_fstring_preserves_data_eds_tech(tmp_path: Path) -> None:
 
 def test_lint_runs_on_real_repo_in_report_only_mode() -> None:
     assert lint.main(["--root", str(REPO_ROOT), "--report-only", "--max-lines", "0"]) == 0
+
+
+def test_dialog_tokens_and_html_assets_share_eds_tokens() -> None:
+    from eprjphys.report.html_assets import HTML_REPORT_CSS
+
+    for token in ("--dialog-radius", "--drawer-w", "--drawer-side-w"):
+        assert token in dt.EDS_TOKENS_INVARIANT
+    for theme in THEMES.values():
+        for token in ("--dialog-backdrop", "--dialog-border", "--dialog-shadow"):
+            assert token in theme
+    assert HTML_REPORT_CSS.startswith(dt.EDS_TOKENS_CSS)
+    assert "url(" not in HTML_REPORT_CSS and "http" not in HTML_REPORT_CSS
+
+
+def test_lint_flags_native_browser_dialogs_and_missing_html_assets_tokens(tmp_path: Path) -> None:
+    _clean_repo(tmp_path)
+    _write(
+        tmp_path,
+        "jlc-extension/iframe/src/js/bad_dialog.js",
+        "// window.confirm('comment is ignored')\n"
+        "const label = 'window.prompt(string is ignored)';\n"
+        "const a = window.prompt('Name?');\n"
+        "const b = window.confirm('Sure?');\n",
+    )
+    _write(
+        tmp_path,
+        "src/eprjphys/report/html_assets.py",
+        "HTML_REPORT_CSS = ':root { --bg: #000; }'\n",
+    )
+    report = lint.check_ui_spec(tmp_path)
+    assert _rules(report) == [
+        "NATIVE_BROWSER_DIALOG",
+        "NATIVE_BROWSER_DIALOG",
+        "TOKEN_BLOCK_MISSING",
+    ]
+

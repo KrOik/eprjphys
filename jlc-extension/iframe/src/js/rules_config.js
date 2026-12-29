@@ -1264,6 +1264,13 @@
     renderRulesTree();
     renderRulesEditor();
     bd.classList.add('open');
+    if (typeof bd.showModal === 'function' && !bd.open) {
+      try {
+        bd.showModal();
+      } catch (_e) {
+        bd.setAttribute?.('open', 'open');
+      }
+    }
     const dialog = /** @type {HTMLElement|null} */ (bd.querySelector?.('.jlc-rules-dialog'));
     const focusables = getRulesModalFocusables(dialog || bd);
     const firstFocus = focusables[0] || dialog;
@@ -1294,7 +1301,14 @@
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     closeTopologyColorPicker(false);
-    if (bd) bd.classList.remove('open');
+    if (bd) {
+      bd.classList.remove('open');
+      if (typeof bd.close === 'function' && bd.open) {
+        try { bd.close(); } catch (_e) {}
+      } else if (typeof bd.removeAttribute === 'function') {
+        bd.removeAttribute('open');
+      }
+    }
     TopologyStyles.preview(activeDesignRules.topologyStyle);
     const prev = rulesModalPrevFocus;
     rulesModalPrevFocus = null;
@@ -1361,6 +1375,12 @@
     },true);
     bd.addEventListener('click', (ev) => {
       if (ev.target === bd) closeDesignRulesModal();
+    });
+    bd.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      const picker = $('topoColorPicker');
+      if (picker && !picker.hidden) closeTopologyColorPicker();
+      else closeDesignRulesModal();
     });
     if (applyBtn) applyBtn.addEventListener('click', () => applyDraftDesignRules(false));
     if (confirmBtn) confirmBtn.addEventListener('click', () => applyDraftDesignRules(true));

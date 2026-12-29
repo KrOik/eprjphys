@@ -358,10 +358,24 @@ select optgroup {
 }
 
 .eds-ctx-chip.stale {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
   background: var(--verdict-warn-bg);
   color: var(--verdict-warn-fg);
   border-color: var(--verdict-warn-border);
   font-weight: var(--fw-strong);
+  padding-right: 4px;
+}
+.eds-ctx-chip.stale[hidden] {
+  display: none;
+}
+.btn.btn-xs.eds-ctx-resync-btn {
+  height: 18px;
+  min-height: 0;
+  padding: 0 6px;
+  font-size: var(--fs-meta);
+  line-height: 1;
 }
 
 .eds-ctx-chip.lock-mine {
@@ -937,6 +951,24 @@ select:disabled {
   color: var(--verdict-warn-on);
 }
 
+.btn-danger-secondary {
+  background: var(--bg-control);
+  color: var(--verdict-fail-fg);
+  border-color: var(--verdict-fail-border);
+}
+
+.btn-danger-secondary:hover:not(:disabled) {
+  background: var(--verdict-fail-bg);
+  border-color: var(--verdict-fail-fg);
+  color: var(--verdict-fail-fg);
+}
+
+.btn-danger-secondary:active:not(:disabled) {
+  background: var(--verdict-fail);
+  border-color: var(--verdict-fail);
+  color: var(--verdict-fail-on);
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;
@@ -1143,30 +1175,103 @@ table.eds-table tr.row-active,
 .cell-sub { font-size: var(--fs-meta); color: var(--text-secondary); margin-top: 2px; }
 .cell-fix { font-size: var(--fs-meta); color: var(--accent-fg); margin-top: 2px; }
 
-/* ===== Connect Project / Settings Drawer ===== */
-.eds-drawer-backdrop {
-  display: none;
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.35);
-  z-index: 60;
-  align-items: center;
-  justify-content: center;
+/* ===== Connect Project / Settings Drawer & Shared Native <dialog> Primitives ===== */
+dialog {
+  background: var(--bg-dialog);
+  color: var(--text-primary);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--dialog-radius);
+  box-shadow: var(--dialog-shadow);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
 }
 
-.eds-drawer-backdrop.open {
+dialog::backdrop {
+  background: var(--dialog-backdrop);
+}
+
+dialog.eds-dialog {
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+}
+
+dialog.eds-dialog:not([open]):not(.open) {
+  display: none;
+}
+
+dialog.eds-dialog[open],
+dialog.eds-dialog.open {
   display: flex;
+  flex-direction: column;
+}
+
+dialog.eds-drawer-dialog {
+  width: var(--drawer-w);
+}
+
+dialog.eds-confirm-dialog {
+  width: min(420px, 92vw);
+  max-height: 80vh;
+}
+
+.eds-confirm-body-text {
+  margin: 0;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+  white-space: pre-line;
+}
+
+.eds-confirm-input-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.eds-confirm-input-row[hidden] {
+  display: none;
+}
+
+.eds-confirm-input-error {
+  font-size: var(--fs-meta);
+  color: var(--verdict-fail-fg);
+}
+
+.eds-confirm-input-error[hidden] {
+  display: none;
+}
+
+.eds-confirm-checkbox-row {
+  display: flex;
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+  gap: var(--sp-1);
+  align-items: flex-start;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.eds-confirm-checkbox-row[hidden] {
+  display: none;
+}
+
+.eds-confirm-checkbox-row input[type="checkbox"] {
+  margin-top: 3px;
+  flex: 0 0 auto;
 }
 
 .eds-drawer {
-  width: min(520px, calc(100vw - 32px));
+  width: 100%;
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
   background: var(--bg-dialog);
-  border: 1px solid var(--border-control-hi);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-pop);
   overflow: hidden;
 }
 
@@ -1246,19 +1351,7 @@ table.eds-table tr.row-active,
   border-top: 1px solid var(--border-seam);
 }
 
-/* ===== Global Native <dialog> & Pinout Preview Modal Surface Guard ===== */
-dialog {
-  background: var(--bg-dialog);
-  color: var(--text-primary);
-  border: 1px solid var(--border-control-hi);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-pop);
-}
-
-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.52);
-}
-
+/* ===== Pinout Preview Modal Surface Guard ===== */
 #pinoutPreviewDialog,
 .pinout-preview-dialog {
   max-width: 780px;
@@ -1268,11 +1361,10 @@ dialog::backdrop {
   padding: var(--sp-4);
   background: var(--bg-dialog);
   color: var(--text-primary);
-  border: 1px solid var(--border-control-hi);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--dialog-radius);
+  box-shadow: var(--dialog-shadow);
   font-size: var(--fs-body);
-  z-index: 1000;
 }
 
 #pinoutPreviewDialog[open] {
@@ -1288,7 +1380,7 @@ dialog::backdrop {
 
 #pinoutPreviewDialog::backdrop,
 .pinout-preview-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.56);
+  background: var(--dialog-backdrop);
 }
 
 .pinout-preview-head {
@@ -1406,9 +1498,9 @@ dialog > .eds-dialog-banner.info {
   padding: 0;
   background: var(--bg-dialog);
   color: var(--text-primary);
-  border: 1px solid var(--border-control-hi);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--dialog-border);
+  border-radius: var(--dialog-radius);
+  box-shadow: var(--dialog-shadow);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   overflow: hidden;
@@ -1422,7 +1514,7 @@ dialog > .eds-dialog-banner.info {
 
 #edsPerfConfirmDialog::backdrop,
 .eds-perf-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.56);
+  background: var(--dialog-backdrop);
 }
 
 .eds-perf-dialog-head {
