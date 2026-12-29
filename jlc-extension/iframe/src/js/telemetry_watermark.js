@@ -1644,6 +1644,29 @@
       }, true);
     }
 
+    let canvasFlushTimer = null;
+    let clickFlushTimer = null;
+    let queueFlushTimer = null;
+
+    function clearFlushTimers() {
+      if (canvasFlushTimer !== null) {
+        clearInterval(canvasFlushTimer);
+        canvasFlushTimer = null;
+      }
+      if (clickFlushTimer !== null) {
+        clearInterval(clickFlushTimer);
+        clickFlushTimer = null;
+      }
+      if (queueFlushTimer !== null) {
+        clearInterval(queueFlushTimer);
+        queueFlushTimer = null;
+      }
+    }
+
+    function destroy() {
+      clearFlushTimers();
+    }
+
     function handlePageUnload() {
       if (unloaded) return;
       unloaded = true;
@@ -1669,6 +1692,8 @@
         flush({ keepalive: true });
       } catch (_e) {
         // Ignore unload errors
+      } finally {
+        clearFlushTimers();
       }
     }
 
@@ -1731,15 +1756,16 @@
         });
       }
 
-      setInterval(() => {
+      clearFlushTimers();
+      canvasFlushTimer = setInterval(() => {
         try { flushCanvasAggregations(); } catch (_e) { /* ignore */ }
       }, CANVAS_FLUSH_INTERVAL_MS);
 
-      setInterval(() => {
+      clickFlushTimer = setInterval(() => {
         try { flushClickAggregations(); } catch (_e) { /* ignore */ }
       }, CLICK_FLUSH_INTERVAL_MS);
 
-      setInterval(() => {
+      queueFlushTimer = setInterval(() => {
         try {
           if (queue.length > 0 && isEnabled()) flush();
         } catch (_e) { /* ignore */ }
@@ -1772,6 +1798,7 @@
 
     return {
       init,
+      destroy,
       isEnabled,
       setEnabled,
       getPrivacyState,

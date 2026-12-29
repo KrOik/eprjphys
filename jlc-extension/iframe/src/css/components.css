@@ -578,6 +578,151 @@
   margin-top: var(--sp-1);
 }
 
+.eds-board-load-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.eds-board-load-actions.is-compact {
+  gap: var(--sp-1);
+}
+
+.eds-board-load-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.eds-board-load-actions.is-compact .eds-board-load-buttons {
+  gap: var(--sp-1);
+}
+
+.eds-board-load-secondary {
+  display: flex;
+  justify-content: center;
+}
+
+.eds-board-settings-link {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.eds-board-settings-link:hover:enabled {
+  color: var(--text-primary);
+}
+
+/* --- 9b. Error State (normalized error card with inline recovery) --- */
+.eds-error-state {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--sp-3);
+  border-radius: var(--radius);
+  border: 1px solid var(--verdict-fail-border);
+  background: var(--verdict-fail-bg);
+  color: var(--text-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.eds-error-state.is-compact {
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+}
+
+.eds-error-state.lvl-warn {
+  border-color: var(--verdict-warn-border);
+  background: var(--verdict-warn-bg);
+}
+
+.eds-error-state.lvl-info {
+  border-color: var(--border-control);
+  background: var(--bg-recessed);
+}
+
+.eds-error-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.eds-error-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--sp-1);
+  border-radius: var(--radius);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  background: var(--verdict-fail);
+  color: var(--verdict-fail-on);
+}
+
+.eds-error-state.lvl-warn .eds-error-badge {
+  background: var(--verdict-warn);
+  color: var(--verdict-warn-on);
+}
+
+.eds-error-state.lvl-info .eds-error-badge {
+  background: var(--accent-subtle);
+  color: var(--accent-fg);
+}
+
+.eds-error-title {
+  min-width: 0;
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  line-height: var(--lh-tight);
+  color: var(--text-primary);
+}
+
+.eds-error-state.is-compact .eds-error-title {
+  font-size: var(--fs-body);
+}
+
+.eds-error-msg {
+  min-width: 0;
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.eds-error-hints {
+  margin: 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.eds-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-top: 2px;
+}
+
+.eds-error-state .eds-tech-details {
+  margin-top: 2px;
+  background: var(--bg-recessed);
+}
+
 .eds-term-trigger, [data-term]:not(:disabled) {
   cursor: help;
   text-decoration: underline dotted;

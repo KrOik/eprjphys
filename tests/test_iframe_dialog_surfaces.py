@@ -428,6 +428,7 @@ def test_copper_tree_only_previews_presets() -> None:
         assert preset.input_value() == "high_current_2oz"
         assert width.input_value() == "5.000"
         page.click("#btnRulesCancel")
+        page.click("#btnConfirmOk")
         page.evaluate("document.getElementById('btnRailRules').click()")
         assert width.input_value() == "4.200"
         page.click('[data-ruletab="signal"]')

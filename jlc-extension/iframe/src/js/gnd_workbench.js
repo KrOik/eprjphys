@@ -293,7 +293,7 @@
         if (gndState.open) {
           rail.querySelectorAll('.eds-rail-item[data-ws]').forEach((b) => {
             b.classList.remove('active');
-            b.setAttribute('aria-selected', 'false');
+            b.removeAttribute('aria-current');
           });
         }
       }
@@ -388,6 +388,26 @@
       scheduleField();
     }
 
+    function syncEmptyState() {
+      const panel = $('gndWorkbenchPanel');
+      const host = $('gndEmptyState');
+      const empty = !state.boardToken;
+      if (panel) panel.classList.toggle('is-board-empty', empty);
+      if (!host) return;
+      host.hidden = !empty;
+      if (!empty) return;
+      if (!host.querySelector('[data-eds-board-actions]')) {
+        host.innerHTML = EDS.EmptyState({
+          title: '尚未加载 PCB 工程',
+          description: '同步当前 PCB、打开本地工程或体验内置示例板后，即可识别噪声注入源并运行 2.5D 铜层 GND 回流与噪声扫描。',
+          actionHtml: EDS.BoardLoadActions({ autoAnalyze: false }),
+        });
+        EDS.bindBoardLoadActions(host, { autoAnalyze: false });
+      } else {
+        EDS.syncBoardLoadActions(host);
+      }
+    }
+
     function setBusy(isBusy, label) {
       gndState.busy = Boolean(isBusy);
       gndState.busyLabel = isBusy ? (label || gndState.busyLabel) : '';
@@ -404,6 +424,7 @@
       if (btnReset) btnReset.disabled = gndState.busy || !state.boardToken;
       syncViaButton();
       if ($('gndNetSelect')) $('gndNetSelect').disabled = gndState.busy || !state.boardToken;
+      syncEmptyState();
       scheduleField();
     }
 
@@ -675,7 +696,7 @@
             detail: [err.error_code, err.message || err.technical_detail].filter(Boolean).join(': '),
           });
         } else {
-          showErrorBanner(err, context.title);
+          showErrorBanner(err, context.title, { onRetry: () => runReturnStudyPreview(opts) });
         }
         return null;
       } finally {
@@ -1877,12 +1898,53 @@
       return true;
     }
 
+    let fieldBound = false;
+    let fieldFit = null;
+    let disposeFieldViewport = null;
+    let fieldVisibilityHandler = null;
+    let frequencyListObserver = null;
+    let fieldCanvasObserver = null;
+    let fieldObserversAttached = false;
+
+    function attachFieldObservers() {
+      if (!fieldBound || fieldObserversAttached) return;
+      fieldObserversAttached = true;
+      const canvas = $('gndFieldCanvas');
+      if (canvas && fieldFit) {
+        disposeFieldViewport = bindPcbViewport(canvas, scheduleField, fieldFit);
+      }
+      if (typeof document !== 'undefined' && fieldVisibilityHandler) {
+        document.addEventListener('visibilitychange', fieldVisibilityHandler);
+      }
+      if (frequencyListObserver) {
+        const list = $('gndFrequencyList');
+        if (list) frequencyListObserver.observe(list);
+      }
+      if (fieldCanvasObserver) {
+        const canvasInner = $('gndFieldCanvas')?.parentElement;
+        if (canvasInner) fieldCanvasObserver.observe(canvasInner);
+      }
+    }
+
+    function detachFieldObservers() {
+      if (!fieldObserversAttached) return;
+      fieldObserversAttached = false;
+      if (typeof disposeFieldViewport === 'function') {
+        disposeFieldViewport();
+        disposeFieldViewport = null;
+      }
+      if (typeof document !== 'undefined' && fieldVisibilityHandler) {
+        document.removeEventListener('visibilitychange', fieldVisibilityHandler);
+      }
+      if (frequencyListObserver) frequencyListObserver.disconnect();
+      if (fieldCanvasObserver) fieldCanvasObserver.disconnect();
+    }
+
     function bindField() {
       engine = getPcbCanvasEngine();
       const canvas = $('gndFieldCanvas');
-      const fit = () => { engine.resetView(); scheduleField(); };
-      bindPcbViewport(canvas, scheduleField, fit);
-      $('btnGndFit').addEventListener('click', fit);
+      fieldFit = () => { engine.resetView(); scheduleField(); };
+      $('btnGndFit').addEventListener('click', fieldFit);
       $('btnGndCompareSweep').addEventListener('click', () => $('btnGndSweep').click());
       $('btnGndNoise').addEventListener('click', () => {
         gndState.group3Sub = 'spectrum';
@@ -2085,10 +2147,10 @@
         scheduleField();
       });
       $('gndFrequency').addEventListener('change', ev => setCursorIndex(Math.round(Number(/** @type {HTMLInputElement} */ (ev.target).value))));
-      document.addEventListener('visibilitychange', () => document.hidden ? stopAnimation() : scheduleField());
+      fieldVisibilityHandler = () => (document.hidden ? stopAnimation() : scheduleField());
       if (typeof ResizeObserver !== 'undefined') {
         const list = $('gndFrequencyList');
-        new ResizeObserver(() => {
+        frequencyListObserver = new ResizeObserver(() => {
           const row = list.options[list.selectedIndex];
           if (!row || !list.clientHeight) return;
           // Do not scroll the outer dock when revealing the current solve point.
@@ -2096,13 +2158,15 @@
           if (offset < 0 || offset + row.offsetHeight > list.clientHeight) {
             list.scrollTop += offset - (list.clientHeight - row.offsetHeight) / 2;
           }
-        }).observe(list);
-        const canvasInner = $('gndFieldCanvas')?.parentElement;
-        if (canvasInner) {
-          new ResizeObserver(() => {
-            if (isFieldActive()) scheduleField();
-          }).observe(canvasInner);
-        }
+        });
+        fieldCanvasObserver = new ResizeObserver(() => {
+          if (isFieldActive()) scheduleField();
+        });
+      }
+      fieldBound = true;
+      if (gndState.open) attachFieldObservers();
+      if (typeof window !== 'undefined') {
+        window.addEventListener('pagehide', detachFieldObservers);
       }
     }
 
@@ -2142,15 +2206,38 @@
       scheduleField();
     }
 
+    let gndConsoleTablist = null;
+    let gndViewTablist = null;
+
+    function syncGndConsoleTabs() {
+      const cTabs = $('gndConsoleTabs');
+      if (!cTabs) return;
+      if (gndConsoleTablist) {
+        gndConsoleTablist.sync((x) => x.getAttribute('data-gtab') === gndState.consoleTab);
+        return;
+      }
+      cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
+        const act = x.getAttribute('data-gtab') === gndState.consoleTab;
+        x.classList.toggle('active', act);
+        x.setAttribute('aria-selected', act ? 'true' : 'false');
+        x.setAttribute('tabindex', act ? '0' : '-1');
+      });
+    }
+
     function setViewMode(mode) {
       gndState.viewMode = mode || 'grid';
       const tabs = $('gndViewTabs');
       if (tabs) {
-        tabs.querySelectorAll('[data-gview]').forEach((b) => {
-          const act = b.getAttribute('data-gview') === gndState.viewMode;
-          b.classList.toggle('active', act);
-          b.setAttribute('aria-selected', act ? 'true' : 'false');
-        });
+        if (gndViewTablist) {
+          gndViewTablist.sync((b) => b.getAttribute('data-gview') === gndState.viewMode);
+        } else {
+          tabs.querySelectorAll('[data-gview]').forEach((b) => {
+            const act = b.getAttribute('data-gview') === gndState.viewMode;
+            b.classList.toggle('active', act);
+            b.setAttribute('aria-selected', act ? 'true' : 'false');
+            b.setAttribute('tabindex', act ? '0' : '-1');
+          });
+        }
       }
       renderCurveCards();
     }
@@ -2270,7 +2357,7 @@
         if (!current()) return null;
         if ($('gndMeshInfo')) $('gndMeshInfo').textContent = run.controller.signal.aborted ? '已取消端口识别' : '端口识别失败，请重试';
         if (run.controller.signal.aborted) return null;
-        showErrorBanner(err, '自动识别地回流噪声端口失败');
+        showErrorBanner(err, '自动识别地回流噪声端口失败', { onRetry: () => runAutoIdentify(opts) });
         return null;
       } finally {
         clearInterval(timer);
@@ -2447,14 +2534,7 @@
         expandField(false);
         setConsoleCollapsed(false);
         gndState.consoleTab = 'aggressors';
-        const cTabs = $('gndConsoleTabs');
-        if (cTabs) {
-          cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
-            const act = x.getAttribute('data-gtab') === 'aggressors';
-            x.classList.toggle('active', act);
-            x.setAttribute('aria-selected', act ? 'true' : 'false');
-          });
-        }
+        syncGndConsoleTabs();
         renderPortList();
         if (o.triggerSource !== 'auto') {
           showBanner('请至少启用一个噪声注入源。', 'warn', {
@@ -2546,7 +2626,9 @@
           showBanner(run.points.size ? '已停止扫描，已完成频点的曲线仍可查看。' : '已停止频域扫描。', 'info');
         } else {
           if ($('gndMeshInfo')) $('gndMeshInfo').textContent = '扫描失败 · 请查看错误信息';
-          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败');
+          showErrorBanner(err, '铜层 GND 频域与噪声扫描失败', {
+            onRetry: () => runScan(Object.assign({}, opts || {}, { triggerSource: 'manual' })),
+          });
         }
         return null;
       } finally {
@@ -2644,9 +2726,11 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       gndState.open = true;
+      attachFieldObservers();
       if (!wasOpen || o.expandField != null || o.focusSplitNet) expandField(Boolean(o.expandField && !o.focusSplitNet));
       if (state.boardToken) ensureBoardScene(state.boardToken);
       updateRailState();
+      syncEmptyState();
       renderAll();
       if (!wasOpen && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.trackWorkspaceSwitch === 'function') {
         EpTelemetry.trackWorkspaceSwitch(prevWs, 'gnd_return', o.focusSplitNet ? 'split_link' : 'rail');
@@ -2670,6 +2754,7 @@
       if (!gndState.open) return;
       if (typeof hideBanner === 'function') hideBanner();
       gndState.open = false;
+      detachFieldObservers();
       abortAllInFlight();
       leaveField();
       fieldViewport = null;
@@ -2805,17 +2890,20 @@
       }
       const cTabs = $('gndConsoleTabs');
       if (cTabs) {
+        gndConsoleTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+          ? EDS.attachTablist(cTabs, {
+            tabSelector: '[data-gtab]',
+            isSelected: (x) => x.getAttribute('data-gtab') === gndState.consoleTab,
+          })
+          : null;
         cTabs.querySelectorAll('[data-gtab]').forEach((b) => {
           b.addEventListener('click', () => {
             gndState.consoleTab = b.getAttribute('data-gtab') || 'aggressors';
-            cTabs.querySelectorAll('[data-gtab]').forEach((x) => {
-              const act = x === b;
-              x.classList.toggle('active', act);
-              x.setAttribute('aria-selected', act ? 'true' : 'false');
-            });
+            syncGndConsoleTabs();
             renderPortList();
           });
         });
+        syncGndConsoleTabs();
       }
       /** @type {NodeListOf<HTMLButtonElement>} */ ($('gndPortSummary')?.querySelectorAll('[data-port-tab]'))?.forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2829,6 +2917,12 @@
       });
       const vTabs = $('gndViewTabs');
       if (vTabs) {
+        gndViewTablist = typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function'
+          ? EDS.attachTablist(vTabs, {
+            tabSelector: '[data-gview]',
+            isSelected: (b) => b.getAttribute('data-gview') === gndState.viewMode,
+          })
+          : null;
         vTabs.querySelectorAll('[data-gview]').forEach((b) => {
           b.addEventListener('click', () => setViewMode(b.getAttribute('data-gview') || 'grid'));
         });
@@ -2911,13 +3005,18 @@
           stopAnimation();
         }
         if (gndState.open && state.boardToken && gndState.identifiedToken !== state.boardToken && !gndState.busy) {
+          syncEmptyState();
+          setBusy(gndState.busy);
           ensureBoardScene(state.boardToken);
           syncMapLayerSelect();
           scheduleField();
           runAutoIdentify({ resetNet: true, autoScan: Boolean(state.autoAnalyzeOnLoad) });
         } else if (gndState.open) {
+          syncEmptyState();
           syncMapLayerSelect();
           setBusy(gndState.busy);
+        } else {
+          syncEmptyState();
         }
       });
 

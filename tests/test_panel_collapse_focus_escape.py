@@ -1407,8 +1407,8 @@ async function verifyWorkbench(page) {
   await page.keyboard.type('abc');
   await page.keyboard.press('Alt+2');
   assert.equal(
-    await frame.locator('.eds-rail-item[data-ws="physics"]').getAttribute('aria-selected'),
-    'true',
+    await frame.locator('.eds-rail-item[data-ws="physics"]').getAttribute('aria-current'),
+    'page',
   );
   assert.equal(await frame.inputValue('#testField'), 'abc');
   assert.equal(await frame.evaluate(() => window.EprjPhysShell.isPanelCollapsed()), false);
@@ -1452,7 +1452,7 @@ async function verifyWorkbench(page) {
   await page.mouse.move(1300, 820);
   await page.mouse.up();
   await nav.click();
-  assert.equal(await nav.getAttribute('aria-selected'), 'true');
+  assert.equal(await nav.getAttribute('aria-current'), 'page');
   // A completed long press reorders without navigating on the synthetic click.
   const signoff = frame.locator('.eds-rail-item[data-ws="signoff"]');
   const first = await frame.locator('.eds-rail-item[data-ws="physics"]').boundingBox();
@@ -1465,9 +1465,9 @@ async function verifyWorkbench(page) {
     await frame.locator('.eds-rail-nav .eds-rail-item').first().getAttribute('data-ws'),
     'signoff',
   );
-  assert.equal(await nav.getAttribute('aria-selected'), 'true');
+  assert.equal(await nav.getAttribute('aria-current'), 'page');
   await signoff.click();
-  assert.equal(await signoff.getAttribute('aria-selected'), 'true');
+  assert.equal(await signoff.getAttribute('aria-current'), 'page');
 }
 
 (async () => {

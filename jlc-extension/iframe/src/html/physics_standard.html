@@ -1,5 +1,6 @@
 <!-- The standard view shares all solver controls and transactions with the original view. -->
 <div id="stdActions" class="std-only eds-ws-actions">
+  <button id="btnStdReadinessToggle" type="button" class="btn btn-xs readiness-toggle-btn" data-std-click="btnReadinessToggle" aria-controls="readinessDrawer" aria-expanded="false" title="查看板卡参数准备度、叠层预设、环境温度与校准入口">准备度 <span id="stdReadinessBadge" class="badge info">待检查</span><span id="stdReadinessHeuristicDot" class="readiness-heuristic-dot" hidden title="当前存在使用启发式默认电流的未确认电源轨"></span></button>
   <button type="button" class="btn btn-xs" data-std-menu="studies" aria-expanded="false">专项分析 ▾</button>
   <button type="button" class="btn btn-xs" data-std-click="btnQuickScanRails">电源检查</button>
   <button type="button" class="btn btn-xs" data-std-menu="more" aria-expanded="false">更多 ▾</button>

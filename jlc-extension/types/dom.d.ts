@@ -132,7 +132,6 @@ interface PanelTags {
   "btnMfYamlCopy": "button";
   "btnMfYamlReload": "button";
   "btnMfYamlReset": "button";
-  "btnOpenBuiltinDemo": "button";
   "btnOpenCal": "button";
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
@@ -144,9 +143,7 @@ interface PanelTags {
   "btnPerfConfirm95": "button";
   "btnPerfDeferSolve": "button";
   "btnPerfDialogClose": "button";
-  "btnPhyGuideDemo": "button";
   "btnPhyGuideReturn": "button";
-  "btnPhyGuideSync": "button";
   "btnPhyIssuesFold": "button";
   "btnPhyKpiExpand": "button";
   "btnPhyKpiFold": "button";
@@ -166,6 +163,12 @@ interface PanelTags {
   "btnRailRules": "button";
   "btnRailSilkscreen": "button";
   "btnRailTopology": "button";
+  "btnReadinessCollapse": "button";
+  "btnReadinessOpenIntent": "button";
+  "btnReadinessOpenModels": "button";
+  "btnReadinessRefresh": "button";
+  "btnReadinessSave": "button";
+  "btnReadinessToggle": "button";
   "btnRecheckExport3d": "button";
   "btnRescanImpedance": "button";
   "btnRescanRails": "button";
@@ -228,13 +231,13 @@ interface PanelTags {
   "btnSoClearFilter": "button";
   "btnSoCloseTpl": "button";
   "btnSoCollision3d": "button";
+  "btnSoCollision3dRetry": "button";
   "btnSoCopyManifest": "button";
   "btnSoCopyPrMd": "button";
   "btnSoDlJunit": "button";
   "btnSoDlManifest": "button";
   "btnSoDlSarif": "button";
   "btnSoEditRules": "button";
-  "btnSoEmptyConnect": "button";
   "btnSoEmptyRun": "button";
   "btnSoGenTpl": "button";
   "btnSoMoreMenu": "button";
@@ -243,6 +246,7 @@ interface PanelTags {
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
   "btnStdCanvasProbe": "button";
+  "btnStdReadinessToggle": "button";
   "btnStitchAll": "button";
   "btnStitchApply": "button";
   "btnStitchApplyHint": "button";
@@ -295,7 +299,6 @@ interface PanelTags {
   "btnVoltageDrop": "button";
   "btnWhatIf": "button";
   "btnWriteJointMlccIntent": "button";
-  "btnWsaConnect": "button";
   "btnWsaGoSignoff": "button";
   "btnWsaOpenReview": "button";
   "btnWsaRefreshEmpty": "button";
@@ -306,7 +309,6 @@ interface PanelTags {
   "btnWsvCompareReview": "button";
   "btnWsvConfirmForceUnlock": "button";
   "btnWsvDismissAlert": "button";
-  "btnWsvEmptyConnect": "button";
   "btnWsvEmptyInit": "button";
   "btnWsvEmptyRefresh": "button";
   "btnWsvFirstCommit": "button";
@@ -469,6 +471,10 @@ interface PanelTags {
   "engineAgentHint": "p";
   "engineAgentSetup": "details";
   "engineApply": "button";
+  "engineBridgeCheckStatus": "p";
+  "engineBridgeUrl": "input";
+  "engineBtnApplyUrl": "button";
+  "engineBtnCheck": "button";
   "engineCheck": "button";
   "engineClose": "button";
   "engineCodexText": "code";
@@ -481,10 +487,11 @@ interface PanelTags {
   "engineCopyPip": "button";
   "engineCopyUv": "button";
   "engineCopyWheel": "button";
+  "engineDiagnosticsDetails": "details";
   "engineDownloadSkills": "button";
   "engineDownloadWheel": "button";
   "engineDrawer": "dialog";
-  "engineGuide": "button";
+  "engineEndpointDetails": "details";
   "engineHint": "p";
   "engineInstall": "button";
   "engineInstallGuide": "p";
@@ -497,6 +504,8 @@ interface PanelTags {
   "engineMessage": "p";
   "engineOffline": "button";
   "enginePackage": "p";
+  "enginePanelAdvanced": "div";
+  "enginePanelSetup": "div";
   "enginePhase": "strong";
   "engineRepair": "button";
   "engineRestart": "button";
@@ -505,6 +514,8 @@ interface PanelTags {
   "engineSetupNotice": "p";
   "engineStats": "div";
   "engineStop": "button";
+  "engineTabAdvanced": "button";
+  "engineTabSetup": "button";
   "engineTechnical": "p";
   "engineTitle": "h2";
   "engineUpdates": "details";
@@ -656,6 +667,7 @@ interface PanelTags {
   "gndConsoleTabs": "div";
   "gndCursorBadge": "span";
   "gndDxSelect": "select";
+  "gndEmptyState": "div";
   "gndFieldCanvas": "canvas";
   "gndFmaxSelect": "select";
   "gndFrequency": "input";
@@ -836,6 +848,15 @@ interface PanelTags {
   "railQuickPath": "span";
   "railSelect": "select";
   "railsTabHeader": "div";
+  "readinessAmbientTempC": "input";
+  "readinessBadge": "span";
+  "readinessCategory": "select";
+  "readinessDrawer": "div";
+  "readinessDrawerBody": "div";
+  "readinessHeuristicBanner": "div";
+  "readinessHeuristicDot": "span";
+  "readinessStackupBadge": "span";
+  "readinessStackupPreset": "select";
   "rightBody": "div";
   "rightTabs": "div";
   "roleEditorBadge": "span";
@@ -961,6 +982,8 @@ interface PanelTags {
   "stdExpand": "button";
   "stdExportTrial": "button";
   "stdMenu": "div";
+  "stdReadinessBadge": "span";
+  "stdReadinessHeuristicDot": "span";
   "stdSide": "div";
   "stdStitchList": "div";
   "stdVerdict": "div";
@@ -1068,6 +1091,7 @@ interface PanelTags {
   "topoDecapRadiusMm": "input";
   "topoDetails": "div";
   "topoDisplayMenu": "div";
+  "topoEmptyState": "div";
   "topoExportMenu": "div";
   "topoFromSelect": "input";
   "topoGraphCanvas": "canvas";
@@ -1122,7 +1146,6 @@ interface PanelTags {
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
   "wsRevEcnSearch": "input";
-  "wsRevEmptyConnectBtn": "button";
   "wsRevEmptyRunBtn": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";
