@@ -6,7 +6,7 @@ import mcp.types as types
 
 from eprjphys.mcp.router_base import RegisteredTool
 
-from eprjphys.mcp.constants import DISPATCH_NAMES, KIT_READ_NAME, KIT_WRITE_NAME
+from eprjphys.mcp.constants import KIT_READ_NAME, KIT_WRITE_NAME
 
 
 def dispatch_name(tool: RegisteredTool) -> str:

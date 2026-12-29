@@ -29,6 +29,8 @@ from eprjphys.pipeline import intent_from_dict
 from eprjphys.server.build_info import detect_git_revision
 from eprjphys.server.jobs import JobRejectedError
 from eprjphys.server.ota import is_loopback_host
+from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
     emit_junit_xml,
@@ -40,7 +42,7 @@ from eprjphys.vcs.lifecycle import (
     editor_source,
     read_fence,
     rebuilt_copper_summary,
-    workspace_lock,
+    workspace_lock_for,
 )
 from eprjphys.vcs.manifest import (
     default_manifest,
@@ -99,6 +101,32 @@ from .workspace import (
 
 if TYPE_CHECKING:
     from .server import BridgeServer
+
+
+def _accepts_text_html(accept_header: str | None) -> bool:
+    """Return True when the HTTP Accept header explicitly opts in to ``text/html``."""
+    if not accept_header:
+        return False
+    for raw_part in accept_header.split(","):
+        segments = [seg.strip() for seg in raw_part.split(";") if seg.strip()]
+        if not segments:
+            continue
+        if segments[0].lower() != "text/html":
+            continue
+        rejected = False
+        for param in segments[1:]:
+            if "=" not in param:
+                continue
+            k, v = param.split("=", 1)
+            if k.strip().lower() == "q":
+                try:
+                    if float(v.strip()) <= 0.0:
+                        rejected = True
+                except ValueError:
+                    rejected = True
+        if not rejected:
+            return True
+    return False
 
 
 class _VcsHandlersMixin:
@@ -348,6 +376,8 @@ class _VcsHandlersMixin:
                 message=str(exc),
             )
             return "failed", None, exc, "bad_request"
+        except SolverWorkerError:
+            raise
         except Exception as exc:
             self._send_vcs_error(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -590,7 +620,7 @@ class _VcsHandlersMixin:
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
         expected = _vcs_opt_str(data, "expected_source")
-        with workspace_lock:
+        with workspace_lock_for(repo.root_dir):
             if read_fence(repo):
                 raise VcsError(
                     "工作区已恢复，请先完成画布同步再提交。",
@@ -999,6 +1029,7 @@ class _VcsHandlersMixin:
         return {"ok": True, "action": action, "lock_count": len(locks)}
 
     def _handle_vcs_diff(self, body: bytes) -> dict[str, Any]:
+        check_solver_cancelled()
         data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         include_geometry = bool(data.get("include_geometry", False))
         top_k: int | None = None
@@ -1021,6 +1052,7 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=diff_conditions,
             intent_override=active_intent_obj,
+            board_cache=self.server.board_cache,
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -1047,6 +1079,7 @@ class _VcsHandlersMixin:
         if include_geometry:
             payload["base_geometry"] = diff_result["base_geometry"]
             payload["head_geometry"] = diff_result["head_geometry"]
+        check_solver_cancelled()
         payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
 
         self._send_json(HTTPStatus.OK, payload)
@@ -1072,6 +1105,7 @@ class _VcsHandlersMixin:
             intent_override=(
                 intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
             ),
+            board_cache=self.server.board_cache,
         )
 
         base_label = (
@@ -1131,6 +1165,39 @@ class _VcsHandlersMixin:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(html_text, encoding="utf-8", newline="\n")
             written_out_path = str(out_p)
+
+        response_format_raw = _vcs_opt_str(data, "response_format")
+        if response_format_raw is not None:
+            response_format = response_format_raw.lower()
+            if response_format not in {"json", "html"}:
+                raise BridgeValidationError(
+                    "Visual-diff 'response_format' must be 'json' or 'html'."
+                )
+        else:
+            response_format = None
+
+        accept_header = (
+            self.headers.get("Accept") if getattr(self, "headers", None) is not None else None
+        )
+        want_raw_html = (
+            response_format == "html"
+            if response_format is not None
+            else _accepts_text_html(accept_header)
+        )
+
+        if want_raw_html:
+            filename = (
+                Path(written_out_path).name
+                if written_out_path is not None
+                else "eprjphys_visual_diff.html"
+            )
+            self._send_html(HTTPStatus.OK, html_text, filename=filename)
+            return {
+                "ok": True,
+                "html_bytes": html_bytes,
+                "wrote_file": written_out_path is not None,
+                "response_format": "html",
+            }
 
         if data.get("return_html") is not None:
             return_html = bool(data["return_html"])
@@ -1319,6 +1386,7 @@ class _VcsHandlersMixin:
 
         if async_job:
             job_id = f"ci_{uuid.uuid4().hex[:12]}"
+            cancel_event = threading.Event()
             initial_progress: dict[str, Any] = {
                 "state": "queued",
                 "current_stage_index": 0,
@@ -1333,6 +1401,7 @@ class _VcsHandlersMixin:
                 "vault": vault_key_fingerprint(),
                 "job_id": job_id,
                 "status": "running",
+                "cancel_event": cancel_event,
                 "progress": dict(initial_progress),
                 "report": None,
                 "provenance": None,
@@ -1346,14 +1415,34 @@ class _VcsHandlersMixin:
                 while len(server_ref.ci_jobs) > 64:
                     server_ref.ci_jobs.popitem(last=False)
 
+            def _mark_cancelled() -> None:
+                with server_ref._ci_jobs_lock:
+                    job_entry["status"] = "cancelled"
+                    job_entry["error"] = None
+                    if isinstance(job_entry["progress"], dict):
+                        job_entry["progress"] = {
+                            **job_entry["progress"],
+                            "state": "cancelled",
+                        }
+
             def _on_progress(prog: dict[str, Any]) -> None:
+                if cancel_event.is_set():
+                    return
                 cloned_prog = copy.deepcopy(prog)
                 with server_ref._ci_jobs_lock:
+                    if job_entry.get("status") != "running":
+                        return
                     job_entry["progress"] = cloned_prog
 
             def _run_async_ci() -> None:
+                if cancel_event.is_set():
+                    _mark_cancelled()
+                    return
                 try:
                     with server_ref.solve_semaphore:
+                        if cancel_event.is_set():
+                            _mark_cancelled()
+                            return
                         report_async = run_ci_pipeline(
                             board_p,
                             _inspected_board=inspected_board,
@@ -1372,7 +1461,11 @@ class _VcsHandlersMixin:
                             intent_override=intent_override,
                             rule_overrides=rule_overrides,
                             layout_limit_overrides=layout_limit_overrides,
+                            cancel_event=cancel_event,
                         )
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     if commit_id is not None:
                         ci_rev_async: dict[str, Any] = {
                             "kind": "commit",
@@ -1401,6 +1494,15 @@ class _VcsHandlersMixin:
                         else None
                     )
                     with server_ref._ci_jobs_lock:
+                        if cancel_event.is_set() or job_entry.get("status") == "cancelled":
+                            job_entry["status"] = "cancelled"
+                            job_entry["error"] = None
+                            if isinstance(job_entry["progress"], dict):
+                                job_entry["progress"] = {
+                                    **job_entry["progress"],
+                                    "state": "cancelled",
+                                }
+                            return
                         job_entry["status"] = "done"
                         job_entry["report"] = report_async
                         job_entry["provenance"] = prov_async
@@ -1411,8 +1513,25 @@ class _VcsHandlersMixin:
                                 "state": "done",
                                 "percent": 100,
                             }
-                except Exception as exc:
+                except SolverWorkerError as exc:
+                    if exc.error_code == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref._ci_jobs_lock:
+                        job_entry["status"] = "error"
+                        job_entry["error"] = sanitize_error_text(str(exc))
+                        if isinstance(job_entry["progress"], dict):
+                            job_entry["progress"] = {
+                                **job_entry["progress"],
+                                "state": "error",
+                            }
+                except Exception as exc:
+                    if cancel_event.is_set():
+                        _mark_cancelled()
+                        return
+                    with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry["status"] = "error"
                         job_entry["error"] = sanitize_error_text(str(exc))
                         if isinstance(job_entry["progress"], dict):
@@ -1426,9 +1545,21 @@ class _VcsHandlersMixin:
             def _queued_ci() -> None:
                 try:
                     lane = "write" if out_p or write_visual_diff else "background"
-                    server_ref.scheduler.run(async_owner, "签核", _run_async_ci, lane)
+                    server_ref.scheduler.run(
+                        async_owner,
+                        "签核",
+                        _run_async_ci,
+                        lane,
+                        job_id=job_id,
+                        cancel_event=cancel_event,
+                    )
                 except JobRejectedError as exc:
+                    if str(exc) == "CANCELLED" or cancel_event.is_set():
+                        _mark_cancelled()
+                        return
                     with server_ref._ci_jobs_lock:
+                        if job_entry.get("status") == "cancelled":
+                            return
                         job_entry.update(status="error", error=str(exc))
                         if isinstance(job_entry["progress"], dict):
                             job_entry["progress"] = {
@@ -1515,59 +1646,105 @@ class _VcsHandlersMixin:
             "exit_code": report.get("exit_code"),
         }
 
+    @staticmethod
+    def _validate_manifest_target(
+        resolved: Path,
+        base_root: Path,
+        *,
+        raw_path: Path | None = None,
+    ) -> None:
+        if (
+            resolved.suffix.lower() not in {".yaml", ".yml"}
+            or (raw_path is not None and raw_path.suffix.lower() not in {".yaml", ".yml"})
+        ):
+            raise BridgeValidationError(
+                "Manifest path must end with .yaml or .yml.",
+                error_code="MANIFEST_INVALID",
+            )
+        if resolved == base_root or not resolved.is_relative_to(base_root):
+            raise BridgeValidationError(
+                "Manifest path must not escape repo_root.",
+                error_code="MANIFEST_INVALID",
+            )
+        rel_parts = resolved.relative_to(base_root).parts
+        if any(part.casefold() in {".git", ".eprjphys"} for part in rel_parts):
+            raise BridgeValidationError(
+                "Manifest path cannot target .git or .eprjphys metadata directories.",
+                error_code="MANIFEST_INVALID",
+            )
+
+    def _send_manifest_invalid(self, errors: list[str] | str) -> dict[str, Any]:
+        err_list = [errors] if isinstance(errors, str) else list(errors)
+        safe_errors = [sanitize_error_text(e) for e in err_list if e]
+        err_msg = "; ".join(safe_errors) or "Invalid manifest."
+        if not safe_errors:
+            safe_errors = [err_msg]
+        self._send_json(
+            HTTPStatus.BAD_REQUEST,
+            {
+                "ok": False,
+                "error": {
+                    "code": "MANIFEST_INVALID",
+                    "message": err_msg,
+                    "details": {"validation_errors": safe_errors},
+                },
+                "error_code": "MANIFEST_INVALID",
+                "message": err_msg,
+                "validation_errors": safe_errors,
+            },
+        )
+        return {"ok": False, "error_code": "MANIFEST_INVALID"}
+
     def _resolve_manifest_io_path(
         self,
         data: Mapping[str, Any],
         *,
         for_save: bool,
     ) -> tuple[Path | None, Path | None, str]:
+        _ = for_save
         fb_root, fb_board = self._resolve_board_token_fallback(data)
         repo_root_raw = _vcs_opt_str(data, "repo_root") or fb_root
         board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
-        base_root = Path(repo_root_raw).resolve() if repo_root_raw else None
+        if repo_root_raw:
+            base_root: Path | None = Path(repo_root_raw).resolve()
+        elif board_path_raw:
+            base_root = Path(board_path_raw).resolve().parent
+        else:
+            base_root = None
         board_name = Path(board_path_raw).name if board_path_raw else "board.epro2"
 
         if manifest_path_raw is not None:
+            if base_root is None:
+                raise BridgeValidationError(
+                    "Manifest path requires 'repo_root', 'board_token', or 'board_path'.",
+                    error_code="MANIFEST_INVALID",
+                )
             raw_p = Path(manifest_path_raw)
-            resolved = (
-                (base_root / raw_p).resolve()
-                if (not raw_p.is_absolute() and base_root is not None)
-                else raw_p.resolve()
-            )
-            if for_save:
-                if resolved.suffix.lower() not in {".yaml", ".yml"}:
-                    raise BridgeValidationError(
-                        "Manifest path must end with .yaml or .yml.",
-                        error_code="MANIFEST_INVALID",
-                    )
-                if base_root is not None and not resolved.is_relative_to(base_root):
-                    raise BridgeValidationError(
-                        "Manifest path must not escape repo_root.",
-                        error_code="MANIFEST_INVALID",
-                    )
+            resolved = (base_root / raw_p).resolve() if not raw_p.is_absolute() else raw_p.resolve()
+            self._validate_manifest_target(resolved, base_root, raw_path=raw_p)
             return resolved, base_root, board_name
 
         if base_root is not None:
             for fname in ("eprjphys.yaml", "eprjphys.yml"):
                 cand = base_root / fname
-                if cand.is_file():
-                    return cand, base_root, board_name
-            return base_root / "eprjphys.yaml", base_root, board_name
-
-        if board_path_raw:
-            bp_parent = Path(board_path_raw).resolve().parent
-            for fname in ("eprjphys.yaml", "eprjphys.yml"):
-                cand = bp_parent / fname
-                if cand.is_file():
-                    return cand, base_root, board_name
-            return bp_parent / "eprjphys.yaml", base_root, board_name
+                if cand.is_file() or cand.is_symlink():
+                    resolved_cand = cand.resolve()
+                    self._validate_manifest_target(resolved_cand, base_root, raw_path=cand)
+                    if resolved_cand.is_file():
+                        return resolved_cand, base_root, board_name
+            default_cand = (base_root / "eprjphys.yaml").resolve()
+            self._validate_manifest_target(default_cand, base_root)
+            return default_cand, base_root, board_name
 
         return None, base_root, board_name
 
     def _handle_ci_manifest_read(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body, allow_empty=True)
-        target_path, _, board_name = self._resolve_manifest_io_path(data, for_save=False)
+        try:
+            target_path, _, board_name = self._resolve_manifest_io_path(data, for_save=False)
+        except BridgeValidationError as exc:
+            return self._send_manifest_invalid(str(exc))
         catalog = _get_layout_limits_catalog()
 
         if target_path is not None and target_path.is_file():
@@ -1618,39 +1795,10 @@ class _VcsHandlersMixin:
         try:
             target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
         except BridgeValidationError as exc:
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {
-                    "ok": False,
-                    "error": {
-                        "code": "MANIFEST_INVALID",
-                        "message": sanitize_error_text(str(exc)),
-                        "details": {"validation_errors": [sanitize_error_text(str(exc))]},
-                    },
-                    "error_code": "MANIFEST_INVALID",
-                    "message": sanitize_error_text(str(exc)),
-                    "validation_errors": [sanitize_error_text(str(exc))],
-                },
-            )
-            return {"ok": False, "error_code": "MANIFEST_INVALID"}
+            return self._send_manifest_invalid(str(exc))
 
         if target_path is None:
-            msg = "Unable to resolve target path for eprjphys.yaml."
-            self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {
-                    "ok": False,
-                    "error": {
-                        "code": "MANIFEST_INVALID",
-                        "message": msg,
-                        "details": {"validation_errors": [msg]},
-                    },
-                    "error_code": "MANIFEST_INVALID",
-                    "message": msg,
-                    "validation_errors": [msg],
-                },
-            )
-            return {"ok": False, "error_code": "MANIFEST_INVALID"}
+            return self._send_manifest_invalid("Unable to resolve target path for eprjphys.yaml.")
 
         mode = str(
             data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")

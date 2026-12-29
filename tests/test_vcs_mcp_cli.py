@@ -141,9 +141,37 @@ def test_docs_ci_templates_match_generators() -> None:
 
     parsed_manifest = vcs_pkg.load_manifest(manifest_file)
     assert vcs_pkg.validate_manifest(parsed_manifest) == []
+    parsed_workflows: dict[Path, dict] = {}
     for wf in (github_file, woodpecker_file, gitea_file):
         loaded = yaml.safe_load(wf.read_text(encoding="utf-8"))
         assert isinstance(loaded, dict)
+        parsed_workflows[wf] = loaded
+
+    gh_doc = parsed_workflows[github_file]
+    assert gh_doc["permissions"] == {"contents": "read"}
+    assert gh_doc["concurrency"] == {
+        "group": "${{ github.workflow }}-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+    gh_job = gh_doc["jobs"]["hardware-signoff"]
+    assert gh_job["permissions"] == {
+        "contents": "read",
+        "security-events": "write",
+        "pull-requests": "write",
+    }
+    gh_setup_python = next(
+        s for s in gh_job["steps"] if s.get("uses") == "actions/setup-python@v5"
+    )
+    assert gh_setup_python["with"]["cache"] == "pip"
+
+    gitea_text = gitea_file.read_text(encoding="utf-8")
+    assert "actions/upload-artifact@v4" in gitea_text
+    assert "actions/upload-artifact@v3" not in gitea_text
+    gitea_steps = parsed_workflows[gitea_file]["jobs"]["hardware-signoff"]["steps"]
+    gitea_setup_python = next(
+        s for s in gitea_steps if s.get("uses") == "actions/setup-python@v5"
+    )
+    assert gitea_setup_python["with"]["cache"] == "pip"
 
 
 def test_github_template_propagates_gate_failure() -> None:
@@ -165,7 +193,9 @@ def test_github_template_propagates_gate_failure() -> None:
     assert capture_idx > verdict_idx
     assert lines[capture_idx - 1].endswith("--visual-diff")
     enforce = next(s for s in steps if s.get("name") == "Enforce Hardware CI Gate Exit Code")
-    assert "|| 1" in enforce["run"]
+    assert enforce["env"] == {"CI_EXIT_CODE": "${{ steps.eprjphys_ci.outputs.exit_code }}"}
+    assert "${{" not in enforce["run"]
+    assert 'exit "${CI_EXIT_CODE:-1}"' in enforce["run"]
 
 
 def test_mcp_tools_registered_and_legacy_manifest_preserved() -> None:
