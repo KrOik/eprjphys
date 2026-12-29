@@ -40,7 +40,7 @@ from eprjphys.vcs.lifecycle import (
     editor_source,
     read_fence,
     rebuilt_copper_summary,
-    workspace_lock,
+    workspace_lock_for,
 )
 from eprjphys.vcs.manifest import (
     default_manifest,
@@ -590,7 +590,7 @@ class _VcsHandlersMixin:
             board_p = Path(fb_board)
         token = _vcs_opt_str(data, "board_token")
         expected = _vcs_opt_str(data, "expected_source")
-        with workspace_lock:
+        with workspace_lock_for(repo.root_dir):
             if read_fence(repo):
                 raise VcsError(
                     "工作区已恢复，请先完成画布同步再提交。",
@@ -1021,6 +1021,7 @@ class _VcsHandlersMixin:
             solve_semaphore=self.server.solve_semaphore,
             conditions_out=diff_conditions,
             intent_override=active_intent_obj,
+            board_cache=self.server.board_cache,
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -1072,6 +1073,7 @@ class _VcsHandlersMixin:
             intent_override=(
                 intent_from_dict(data["intent"])[0] if isinstance(data.get("intent"), Mapping) else None
             ),
+            board_cache=self.server.board_cache,
         )
 
         base_label = (
