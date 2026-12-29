@@ -850,15 +850,20 @@ def _solve_page_connectivity(
         buckets[(bx, by)] = nid
         return nid
 
-    def _attach_net(nid: int, net_name: str) -> None:
+    def _attach_net(nid: int, net_name: str, *, is_global: bool = False) -> None:
         clean = net_name.strip()
         if bindings is not None and clean:
-            clean = bindings.get(clean.casefold(), f"{title}/{clean}")
+            default_net = clean if is_global else f"{title}/{clean}"
+            clean = bindings.get(clean.casefold(), default_net)
         if not clean:
             return
         root = uf.find(nid)
         prev = node_to_net.get(root)
-        if not prev or (prev.startswith("$") and not clean.startswith("$")):
+        if (
+            not prev
+            or (prev.startswith("$") and not clean.startswith("$"))
+            or (is_global and prev.casefold() == f"{title}/{clean}".casefold())
+        ):
             node_to_net[root] = clean
 
     # 1. Wire segments (stored per wire_id for O(1) tombstone removal during ingest)
@@ -954,13 +959,13 @@ def _solve_page_connectivity(
                 or raw_des
                 or sym.title
             )
+            is_port = sym_type_u in {"NET_PORT", "PORT"}
+            is_power = not is_port
             for pdef in sym.pins.values():
                 px, py = _transform_pin_tip(pdef, comp)
-                _attach_net(_point_node(px, py), flag_net)
+                _attach_net(_point_node(px, py), flag_net, is_global=is_power)
             if layout_out is not None:
                 bbox = _compute_symbol_bbox(sym, comp)
-                is_port = sym_type_u in {"NET_PORT", "PORT"}
-                is_power = not is_port
                 layout_out.symbols.append(
                     SheetSymbolBox(
                         refdes=raw_des or flag_net or comp.comp_id,
@@ -1077,21 +1082,34 @@ def _solve_page_connectivity(
 
     nc_roots = {uf.find(n) for n in nc_nodes}
 
-    # Group unnamed connected islands that link >= 2 pins into deterministic auto-nets
+    # Group unnamed connected islands that link >= 2 endpoints into deterministic auto-nets
     island_pins: dict[int, list[PinRecord]] = {}
     for pnode, _px, _py, prec in page_pin_entries:
         root = uf.find(pnode)
         if root not in final_root_net:
             island_pins.setdefault(root, []).append(prec)
 
-    port_roots = {uf.find(node) for node in port_nodes.values()}
+    island_ports: dict[int, list[tuple[str, str]]] = {}
+    for (cid, port), node in port_nodes.items():
+        root = uf.find(node)
+        if root not in final_root_net:
+            island_ports.setdefault(root, []).append((cid, port))
+
     for root, members in island_pins.items():
-        if len(members) >= 2 or root in port_roots:
+        if len(members) >= 2 or root in island_ports:
             anchor = min(
                 members,
                 key=lambda m: (natural_sort_key(m.designator), natural_sort_key(m.pin_number)),
             )
             final_root_net[root] = f"NET_AUTO_{anchor.designator}_{anchor.pin_number}"
+
+    for root, ports in island_ports.items():
+        if root not in final_root_net and len(ports) >= 2:
+            anchor_cid, anchor_port = min(
+                ports,
+                key=lambda item: (natural_sort_key(item[0]), natural_sort_key(item[1])),
+            )
+            final_root_net[root] = f"NET_AUTO_{anchor_cid}_{anchor_port}"
 
     if module_ports is not None:
         for (cid, port), node in port_nodes.items():
