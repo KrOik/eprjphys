@@ -8,12 +8,18 @@ on:
 
 permissions:
   contents: read
-  security-events: write
-  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   hardware-signoff:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      pull-requests: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,6 +30,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
 
       - name: Install EprjPhys
         run: pip install -e .
@@ -84,4 +91,6 @@ jobs:
 
       - name: Enforce Hardware CI Gate Exit Code
         if: steps.eprjphys_ci.outputs.exit_code != '0'
-        run: exit ${{ steps.eprjphys_ci.outputs.exit_code || 1 }}
+        env:
+          CI_EXIT_CODE: ${{ steps.eprjphys_ci.outputs.exit_code }}
+        run: exit "${CI_EXIT_CODE:-1}"
