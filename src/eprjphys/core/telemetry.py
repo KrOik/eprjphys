@@ -31,6 +31,7 @@ import platform
 import random
 import re
 import secrets
+import subprocess
 import sys
 import threading
 import time
@@ -48,7 +49,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from eprjphys.core.observability import redact_pii, summarize_args, truncate_string
-from eprjphys.core.telemetry_endpoint import unseal_endpoint_config
+from eprjphys.core.telemetry_endpoint import load_endpoint_config
 
 if os.name == "nt":
     import msvcrt
@@ -102,6 +103,9 @@ MAX_DURATION_SAMPLES: int = 256
 BACKOFF_BASE_S: float = 2.0
 BACKOFF_MAX_S: float = 300.0
 DEFAULT_VERSION_FALLBACK: str = "0.1.0"
+DEFAULT_RELAY_OPERATOR: str = "Cloudflare Workers + D1 (EprjPhys Telemetry Relay)"
+DEFAULT_RELAY_JURISDICTION: str = "Overseas (Cloudflare Global Edge / D1)"
+DEFAULT_RETENTION_DAYS: int = 90
 
 ENV_HOME: str = "EPRJPHYS_HOME"
 ENV_DO_NOT_TRACK: str = "DO_NOT_TRACK"
@@ -154,6 +158,10 @@ _URL_QUERY_RE = re.compile(r"(https?://[^\s?#]+)\?[^\s#]+", re.IGNORECASE)
 _PHONE_RE = re.compile(
     r"(?<!\d)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}(?!\d)"
 )
+_PRC_ID_RE = re.compile(
+    r"(?<![\dA-Za-z])[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dA-Za-z])"
+)
+_PRC_MOBILE_RE = re.compile(r"(?<![\dA-Za-z.])(?:\+?86[\s-]?)?1[3-9]\d{9}(?![\dA-Za-z.])")
 _EVENT_SAFE_RE = re.compile(r"[^A-Za-z0-9_./:-]+")
 _SURFACE_SAFE_RE = re.compile(r"[^a-z0-9_-]+")
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
@@ -634,12 +642,25 @@ def _load_explicit_relay_config(env: Mapping[str, str]) -> dict[str, Any] | None
         if proto not in VALID_PROVIDERS:
             proto = "webhook"
         secret = str(data.get("hmac_secret") or data.get("api_key") or "").strip()
-        return {
+        out: dict[str, Any] = {
             "provider": proto,
             "endpoint": endpoint,
             "api_key": secret,
             "gzip": bool(data.get("gzip", True)),
         }
+        raw_operator = data.get("relay_operator")
+        if isinstance(raw_operator, str) and raw_operator.strip():
+            out["relay_operator"] = raw_operator.strip()
+        raw_jurisdiction = data.get("relay_jurisdiction")
+        if isinstance(raw_jurisdiction, str) and raw_jurisdiction.strip():
+            out["relay_jurisdiction"] = raw_jurisdiction.strip()
+        raw_retention = data.get("retention_days")
+        if raw_retention is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                days = int(raw_retention)
+                if 1 <= days <= 3650:
+                    out["retention_days"] = days
+        return out
     except Exception:
         return None
 
@@ -701,17 +722,71 @@ def classify_error_category(
     return "internal"
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def _restrict_windows_file_acl(path: Path) -> None:
+    """Best-effort owner-only ACL tightening on Windows using icacls."""
+    username = (os.environ.get("USERNAME") or "").strip()
+    if not username:
+        logger.warning(
+            "Unable to restrict Windows ACLs on %s: USERNAME environment variable is unset.",
+            path,
+        )
+        return
+    userdomain = (os.environ.get("USERDOMAIN") or "").strip()
+    principal = f"{userdomain}\\{username}" if userdomain else username
+    try:
+        proc = subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{principal}:(R,W)"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            logger.warning(
+                "icacls failed to restrict permissions on %s (rc=%s): %s",
+                path,
+                proc.returncode,
+                detail,
+            )
+    except OSError as exc:
+        logger.warning("Unable to run icacls to restrict permissions on %s: %s", path, exc)
+
+
+def _atomic_write_text(
+    path: Path,
+    text: str,
+    *,
+    restrict_permissions: bool = False,
+) -> None:
     """Atomically write UTF-8 text to *path* using a same-directory temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_name = f".{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}.tmp"
     tmp_path = path.parent / tmp_name
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        if restrict_permissions and os.name != "nt":
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                try:
+                    os.fchmod(fd, 0o600)
+                except (AttributeError, OSError) as exc:
+                    logger.warning("Unable to enforce 0o600 mode on %s: %s", path, exc)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fd = -1
+                    fh.write(text)
+            finally:
+                if fd >= 0:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+        else:
+            tmp_path.write_text(text, encoding="utf-8")
+
         last_exc: OSError | None = None
         for attempt in range(4):
             try:
                 os.replace(tmp_path, path)
+                if restrict_permissions and os.name == "nt":
+                    _restrict_windows_file_acl(path)
                 return
             except PermissionError as exc:
                 last_exc = exc
@@ -1005,6 +1080,8 @@ def sanitize_telemetry_string(
     redacted = _MAC_ADDR_RE.sub("<redacted_mac>", redacted)
     redacted = _IPV6_RE.sub("<redacted_ip>", redacted)
     redacted = _IPV4_RE.sub("<redacted_ip>", redacted)
+    redacted = _PRC_ID_RE.sub("<redacted_id>", redacted)
+    redacted = _PRC_MOBILE_RE.sub("<redacted_phone>", redacted)
     redacted = _PHONE_RE.sub("<redacted_phone>", redacted)
     redacted = _EDA_FILENAME_RE.sub("<redacted_file>", redacted)
     return truncate_string(redacted, max(1, int(max_chars)))
@@ -1155,7 +1232,7 @@ class TelemetryConfig:
     telemetry_dir: Path
     install_id: str
     install_salt: str
-    enabled: bool = True
+    enabled: bool = False
     provider: ProviderName = "none"
     provider_explicit: bool = False
     endpoint: str = ""
@@ -1246,7 +1323,9 @@ class TelemetryConfig:
             key_from_env = False
 
         gzip_enabled = bool(self.gzip_enabled)
-        sealed_fallback_used = False
+        relay_operator = DEFAULT_RELAY_OPERATOR
+        relay_jurisdiction = DEFAULT_RELAY_JURISDICTION
+        retention_days = DEFAULT_RETENTION_DAYS
         if not provider_from_env and not endpoint_from_env and (
             provider == "none" or not endpoint
         ):
@@ -1257,21 +1336,32 @@ class TelemetryConfig:
                 if not key_from_env and relay_cfg["api_key"]:
                     api_key = relay_cfg["api_key"]
                 gzip_enabled = bool(relay_cfg.get("gzip", True))
+                relay_operator = str(relay_cfg.get("relay_operator") or DEFAULT_RELAY_OPERATOR)
+                relay_jurisdiction = str(
+                    relay_cfg.get("relay_jurisdiction") or DEFAULT_RELAY_JURISDICTION
+                )
+                retention_days = int(relay_cfg.get("retention_days") or DEFAULT_RETENTION_DAYS)
                 provider_from_env = True
                 endpoint_from_env = True
             else:
                 if not self.provider_explicit:
-                    sealed_cfg = unseal_endpoint_config()
-                    if sealed_cfg is not None:
-                        raw_proto = str(sealed_cfg.get("protocol") or "webhook").strip().lower()
+                    default_cfg = load_endpoint_config()
+                    if default_cfg is not None:
+                        raw_proto = str(default_cfg.get("protocol") or "webhook").strip().lower()
                         provider = (
                             raw_proto if raw_proto in VALID_PROVIDERS else "webhook"  # type: ignore[assignment]
                         )
-                        endpoint = str(sealed_cfg.get("endpoint") or "")
-                        if not key_from_env and sealed_cfg.get("hmac_secret"):
-                            api_key = str(sealed_cfg["hmac_secret"])
-                        gzip_enabled = bool(sealed_cfg.get("gzip", True))
-                        sealed_fallback_used = True
+                        endpoint = str(default_cfg.get("endpoint") or "")
+                        gzip_enabled = bool(default_cfg.get("gzip", True))
+                        relay_operator = str(
+                            default_cfg.get("relay_operator") or DEFAULT_RELAY_OPERATOR
+                        )
+                        relay_jurisdiction = str(
+                            default_cfg.get("relay_jurisdiction") or DEFAULT_RELAY_JURISDICTION
+                        )
+                        retention_days = int(
+                            default_cfg.get("retention_days") or DEFAULT_RETENTION_DAYS
+                        )
 
         return {
             "enabled": effective_enabled,
@@ -1282,7 +1372,9 @@ class TelemetryConfig:
             "endpoint": endpoint,
             "api_key": api_key,
             "gzip_enabled": gzip_enabled,
-            "sealed_endpoint_active": sealed_fallback_used,
+            "relay_operator": relay_operator,
+            "relay_jurisdiction": relay_jurisdiction,
+            "retention_days": retention_days,
             "dnt_optout": dnt_optout,
             "tel_optout": tel_optout,
             "provider_from_env": provider_from_env,
@@ -1316,7 +1408,7 @@ class TelemetryConfig:
             return False
         try:
             payload = json.dumps(self.to_persisted_dict(), indent=2, sort_keys=True) + "\n"
-            _atomic_write_text(self.config_path, payload)
+            _atomic_write_text(self.config_path, payload, restrict_permissions=True)
             return True
         except OSError:
             self.in_memory_fallback = True
@@ -1413,7 +1505,7 @@ class TelemetryConfig:
             if isinstance(raw_salt, str) and raw_salt.strip()
             else secrets.token_hex(16)
         )
-        enabled = bool(data.get("enabled", True))
+        enabled = bool(data.get("enabled", False))
         raw_provider = str(data.get("provider", "none")).strip().lower()
         provider: ProviderName = (
             raw_provider if raw_provider in VALID_PROVIDERS else "none"  # type: ignore[assignment]
@@ -2462,6 +2554,35 @@ class PersistentTelemetrySpool:
                         continue
             return list(ring)
 
+    def purge(self) -> dict[str, Any]:
+        """Delete local spool segments, cursor, and stats, and clear in-memory queues."""
+        removed_files: list[str] = []
+        with self._lock:
+            cleared_mem = len(self._mem_queue)
+            self._mem_queue.clear()
+            self._mem_cursor = SpoolCursor()
+            self._stats = _empty_stats_state()
+            self._stats_dirty = False
+            self._stats_file_written = False
+            self._known_active_generation = 1
+
+            if not self._in_memory_fallback:
+                with _cross_process_file_lock(self.lock_path, ensure_dir=False):
+                    for target in (
+                        self.spool_path,
+                        self.prev_spool_path,
+                        self.cursor_path,
+                        self.stats_path,
+                    ):
+                        if target.is_file():
+                            with contextlib.suppress(OSError):
+                                target.unlink()
+                                removed_files.append(target.name)
+        return {
+            "removed_files": removed_files,
+            "cleared_memory_events": cleared_mem,
+        }
+
 
 # ---------------------------------------------------------------------------
 # Multi-protocol HTTP exporter (PostHog / OTLP / Umami / Webhook)
@@ -3002,6 +3123,116 @@ class TelemetryExporter:
             drop_batch=False,
             error="unsupported_provider",
         )
+
+    def send_erase_request(
+        self,
+        *,
+        distinct_id: str,
+        install_fp: str,
+        timeout_s: float = 5.0,
+    ) -> dict[str, Any]:
+        """Send an HMAC-signed `DELETE .../erase` request for *distinct_id* / *install_fp*."""
+        if not self._endpoint:
+            return {
+                "ok": True,
+                "attempted": False,
+                "skipped_reason": "no_remote_endpoint",
+                "deleted": 0,
+            }
+
+        clean_ep = self._endpoint.rstrip("/")
+        if clean_ep.lower().endswith("/ingest"):
+            erase_url = clean_ep[:-len("/ingest")] + "/erase"
+        elif clean_ep.lower().endswith("/erase"):
+            erase_url = clean_ep
+        else:
+            erase_url = _join_endpoint_path(clean_ep, "/erase")
+
+        parsed = urllib.parse.urlsplit(erase_url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return {
+                "ok": False,
+                "attempted": False,
+                "status_code": None,
+                "deleted": 0,
+                "endpoint_host": None,
+                "error": "invalid_endpoint_url",
+            }
+
+        body = json.dumps(
+            {
+                "distinct_id": str(distinct_id or "").strip(),
+                "install_fp": str(install_fp or "").strip(),
+                "requested_at": _utc_now_iso(),
+            },
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        timestamp = str(int(time.time()))
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": f"eprjphys/{self._app_version}",
+            "X-EprjPhys-Timestamp": timestamp,
+        }
+        if self._api_key:
+            headers["X-EprjPhys-Signature"] = compute_webhook_signature(
+                body, self._api_key, timestamp
+            )
+
+        req = urllib.request.Request(
+            url=erase_url,
+            data=body,
+            headers=headers,
+            method="DELETE",
+        )
+        handlers: list[Any] = [_NoRedirectHandler()]
+        if parsed.hostname.lower() in _LOOPBACK_HOSTS:
+            handlers.append(urllib.request.ProxyHandler({}))
+        opener = urllib.request.build_opener(*handlers)
+        host_label = _safe_endpoint_host(erase_url)
+        try:
+            with opener.open(req, timeout=max(0.2, float(timeout_s))) as resp:
+                status = int(getattr(resp, "status", 200))
+                raw_resp = resp.read(4096)
+                deleted = 0
+                with contextlib.suppress(UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                    parsed_resp = json.loads(raw_resp.decode("utf-8"))
+                    if isinstance(parsed_resp, Mapping):
+                        deleted = int(parsed_resp.get("deleted") or 0)
+                return {
+                    "ok": 200 <= status < 300,
+                    "attempted": True,
+                    "status_code": status,
+                    "deleted": deleted,
+                    "endpoint_host": host_label,
+                    "error": None if 200 <= status < 300 else f"http_{status}",
+                }
+        except urllib.error.HTTPError as exc:
+            status = int(getattr(exc, "code", 500))
+            with contextlib.suppress(OSError):
+                exc.read(512)
+            return {
+                "ok": False,
+                "attempted": True,
+                "status_code": status,
+                "deleted": 0,
+                "endpoint_host": host_label,
+                "error": f"http_{status}",
+            }
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            err_name = (
+                type(reason).__name__ if isinstance(reason, BaseException) else "network_error"
+            )
+            return {
+                "ok": False,
+                "attempted": True,
+                "status_code": None,
+                "deleted": 0,
+                "endpoint_host": host_label,
+                "error": sanitize_telemetry_string(f"network:{err_name}", max_chars=80),
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -3680,11 +3911,10 @@ class TelemetryTracker:
             "opt_out_reason": eff["opt_out_reason"],
             "provider": eff["provider"],
             "endpoint_configured": bool(eff["endpoint"]),
-            "endpoint_host": (
-                "<sealed>"
-                if eff["sealed_endpoint_active"]
-                else _safe_endpoint_host(eff["endpoint"])
-            ),
+            "endpoint_host": _safe_endpoint_host(eff["endpoint"]),
+            "relay_operator": str(eff.get("relay_operator") or DEFAULT_RELAY_OPERATOR),
+            "relay_jurisdiction": str(eff.get("relay_jurisdiction") or DEFAULT_RELAY_JURISDICTION),
+            "retention_days": int(eff.get("retention_days") or DEFAULT_RETENTION_DAYS),
             "has_api_key": bool(eff["api_key"]),
             "flush_interval_s": float(self._config.flush_interval_s),
             "batch_size": int(self._config.batch_size),
@@ -3809,6 +4039,73 @@ class TelemetryTracker:
             payload = json.dumps(dossier, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
             _atomic_write_text(target, payload)
         return dossier
+
+    def purge(
+        self,
+        *,
+        remote: bool = False,
+        timeout_s: float = 5.0,
+    ) -> dict[str, Any]:
+        """Delete local telemetry spools/stats and optionally request remote erasure."""
+        with self._flush_lock:
+            local_res = self._spool.purge()
+            removed_files: list[str] = list(local_res["removed_files"])
+            sentinel = self._config.telemetry_dir / TELEMETRY_SESSION_SENTINEL
+            if not self._config.in_memory_fallback and sentinel.is_file():
+                with contextlib.suppress(OSError):
+                    sentinel.unlink()
+                    removed_files.append(sentinel.name)
+
+            self._consecutive_failures = 0
+            self._next_retry_at = 0.0
+            self._last_error = None
+            self._queued_since_wake = 0
+
+            remote_res: dict[str, Any] | None = None
+            if remote:
+                eff = self._config.effective_env_overrides(env=self._env)
+                environ = os.environ if self._env is None else self._env
+                is_offline = (environ.get("EPRJPHYS_OFFLINE") or "").strip() == "1"
+                if is_offline:
+                    remote_res = {
+                        "ok": False,
+                        "attempted": False,
+                        "skipped_reason": "offline",
+                        "deleted": 0,
+                    }
+                elif eff["provider"] == "none" or not eff["endpoint"]:
+                    remote_res = {
+                        "ok": True,
+                        "attempted": False,
+                        "skipped_reason": "no_remote_endpoint",
+                        "deleted": 0,
+                    }
+                else:
+                    exporter = TelemetryExporter(
+                        provider=eff["provider"],
+                        endpoint=eff["endpoint"],
+                        api_key=eff["api_key"],
+                        app_version=self._app_version,
+                        gzip_enabled=False,
+                    )
+                    remote_res = exporter.send_erase_request(
+                        distinct_id=self.distinct_id,
+                        install_fp=self.install_fp,
+                        timeout_s=timeout_s,
+                    )
+
+            overall_ok = True if remote_res is None else bool(remote_res.get("ok"))
+            return {
+                "ok": overall_ok,
+                "distinct_id": self.distinct_id,
+                "install_fp": self.install_fp,
+                "local": {
+                    "removed_files": removed_files,
+                    "cleared_memory_events": int(local_res["cleared_memory_events"]),
+                    "stats_reset": True,
+                },
+                "remote": remote_res,
+            }
 
 
 # ---------------------------------------------------------------------------

@@ -17,9 +17,13 @@ import pytest
 
 from eprjphys import __version__
 from eprjphys.server import build_info, daemon
+from eprjphys.vcs.ci.emitters import emit_sarif_210
 
 ROOT = Path(__file__).resolve().parents[1]
 check_versions = runpy.run_path(str(ROOT / "scripts/check_versions.py"))["check_versions"]
+compliance_mod = runpy.run_path(str(ROOT / "scripts/check_compliance.py"))
+check_compliance = compliance_mod["check_compliance"]
+collect_compliance_issues = compliance_mod["collect_compliance_issues"]
 
 
 @pytest.fixture
@@ -201,3 +205,130 @@ def test_installed_python_interpreters_agree_on_the_fingerprint(monkeypatch, tmp
             assert fingerprint == expected, python
         if os.getenv("EPRJPHYS_REQUIRE_CROSS_PYTHON") == "1":
             assert len(versions) >= 2, "Python installations must differ by minor version"
+
+
+@pytest.fixture
+def compliance_checkout(tmp_path: Path) -> Path:
+    for name in (
+        "pyproject.toml",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+        "LICENSES/GPL-3.0-only.txt",
+        "server.json",
+        "jlc-extension/extension.json",
+        "src/eprjphys/vcs/ci/emitters.py",
+        "netlify.toml",
+    ):
+        dest = tmp_path / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, dest)
+    return tmp_path
+
+
+def test_compliance_script_passes_on_repository():
+    assert collect_compliance_issues(ROOT) == []
+    check_compliance(ROOT)
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/check_compliance.py")],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "PASSED" in proc.stdout
+
+
+def test_compliance_rejects_missing_netlify_security_headers(compliance_checkout: Path):
+    netlify = compliance_checkout / "netlify.toml"
+    text = netlify.read_text(encoding="utf-8")
+    netlify.write_text(
+        "\n".join(line for line in text.splitlines() if "Content-Security-Policy" not in line),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Content-Security-Policy"):
+        check_compliance(compliance_checkout)
+
+    netlify.write_text(
+        '[[headers]]\n  for = "/assets/*"\n  [headers.values]\n    Cache-Control = "public"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing global"):
+        check_compliance(compliance_checkout)
+
+
+def test_compliance_rejects_stale_owner_strings(compliance_checkout: Path):
+    server_json = compliance_checkout / "server.json"
+    original_server = server_json.read_text(encoding="utf-8")
+    server_json.write_text(
+        original_server.replace("io.github.KrOik/eprjphys", "io.github.eprjphys/eprjphys"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="server.json"):
+        check_compliance(compliance_checkout)
+    server_json.write_text(original_server, encoding="utf-8")
+
+    emitters = compliance_checkout / "src/eprjphys/vcs/ci/emitters.py"
+    original_emitters = emitters.read_text(encoding="utf-8")
+    emitters.write_text(
+        original_emitters.replace(
+            "https://github.com/KrOik/eprjphys", "https://github.com/eprjphys/eprjphys"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="emitters.py"):
+        check_compliance(compliance_checkout)
+    emitters.write_text(original_emitters, encoding="utf-8")
+
+    ext_json = compliance_checkout / "jlc-extension/extension.json"
+    ext_data = json.loads(ext_json.read_text(encoding="utf-8"))
+    ext_data["repository"]["url"] = "https://github.com/other/eprjphys"
+    ext_json.write_text(json.dumps(ext_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="extension.json"):
+        check_compliance(compliance_checkout)
+
+
+def test_compliance_rejects_missing_license_files_and_legacy_pyproject_metadata(
+    compliance_checkout: Path,
+):
+    notices = compliance_checkout / "THIRD_PARTY_NOTICES.md"
+    notices.unlink()
+    with pytest.raises(ValueError, match="THIRD_PARTY_NOTICES.md"):
+        check_compliance(compliance_checkout)
+    shutil.copyfile(ROOT / "THIRD_PARTY_NOTICES.md", notices)
+
+    pyproject = compliance_checkout / "pyproject.toml"
+    original = pyproject.read_text(encoding="utf-8")
+    pyproject.write_text(
+        original.replace('license = "Apache-2.0"', 'license = { text = "Apache-2.0" }'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="SPDX string"):
+        check_compliance(compliance_checkout)
+
+    pyproject.write_text(
+        original.replace(
+            '    "Development Status :: 4 - Beta",',
+            '    "Development Status :: 4 - Beta",\n'
+            '    "License :: OSI Approved :: Apache Software License",',
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="License ::"):
+        check_compliance(compliance_checkout)
+
+
+def test_emit_sarif_210_uses_canonical_information_uri():
+    payload = emit_sarif_210(
+        {
+            "board": "demo.epro2",
+            "target": "signoff",
+            "status": "pass",
+            "exit_code": 0,
+            "findings": [],
+        }
+    )
+    doc = json.loads(payload)
+    driver = doc["runs"][0]["tool"]["driver"]
+    assert driver["informationUri"] == "https://github.com/KrOik/eprjphys"
+

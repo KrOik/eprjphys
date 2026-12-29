@@ -67,6 +67,7 @@ class ToolCallContextProtocol(Protocol):
     request_context: Any
     _loop_token: Any
     schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None
+    deadline_monotonic: float | None
 
     @property
     def is_cancelled(self) -> bool: ...
@@ -139,6 +140,7 @@ class DefaultToolCallContext:
     request_context: Any = None
     _loop_token: Any = None
     schedule_mirror_commit: Callable[[Callable[[], Any]], Any] | None = None
+    deadline_monotonic: float | None = None
 
     @property
     def is_cancelled(self) -> bool:
@@ -169,8 +171,34 @@ def _default_bind_scope(
     _runtime: Any,
     _meta: Any,
     _step_args: Mapping[str, Any],
+    tool_name: str = "",
 ) -> AbstractContextManager[None]:
+    del tool_name
     return contextlib.nullcontext()
+
+
+def _default_execute_step(
+    *,
+    runtime: Any,
+    tool_name: str,
+    meta: Any,
+    step_args: Mapping[str, Any],
+    inner_ctx: Any,
+    outer_call_ctx: Any,
+    bound_fn: Callable[[], Any],
+    is_async: bool,
+) -> Any:
+    del runtime, tool_name, meta, step_args, outer_call_ctx
+    if inner_ctx.cancel_event.is_set():
+        raise RuntimeError("CANCELLED")
+    if is_async:
+        import anyio
+        import anyio.from_thread
+
+        if inner_ctx._loop_token is not None:
+            return anyio.from_thread.run(bound_fn, token=inner_ctx._loop_token)
+        return anyio.run(bound_fn)
+    return bound_fn()
 
 
 def _default_cache_board_metadata(_runtime: Any, _payload: dict[str, Any]) -> None:
@@ -185,40 +213,72 @@ def _default_map_exception(
     exc: Exception,
     _tool_name: str,
     _correlation_id: str | None,
+    *,
+    meta: Any = None,
+    execution_started: bool | None = None,
 ) -> dict[str, Any]:
+    annotations = getattr(meta, "annotations", None) if meta is not None else None
+    is_non_idempotent_write = (
+        meta is not None
+        and not bool(getattr(annotations, "read_only_hint", False))
+        and not bool(getattr(annotations, "idempotent_hint", False))
+    )
     if isinstance(exc, ServiceError):
-        return {
+        retry_safe = exc.retry_safe
+        if is_non_idempotent_write and execution_started is not False:
+            retry_safe = False
+        payload: dict[str, Any] = {
             "ok": False,
             "error_code": exc.error_code,
             "message": exc.message,
             "recovery_hints": list(exc.recovery_hints),
-            "retry_safe": exc.retry_safe,
+            "retry_safe": retry_safe,
             **({"details": exc.details} if exc.details is not None else {}),
         }
-    return {
+        if is_non_idempotent_write and execution_started is False:
+            payload["executed"] = False
+        elif is_non_idempotent_write and exc.error_code == "EXECUTION_UNCERTAIN":
+            payload["execution_state"] = "uncertain"
+        return payload
+    if isinstance(exc, TimeoutError):
+        payload = {
+            "ok": False,
+            "error_code": "TOOL_TIMEOUT",
+            "message": str(exc) or "TimeoutError",
+            "error": str(exc) or "TimeoutError",
+            "timeout": True,
+            "retry_safe": not (is_non_idempotent_write and execution_started is not False),
+        }
+        if is_non_idempotent_write and execution_started is not False:
+            payload["execution_state"] = "uncertain"
+        return payload
+    payload = {
         "ok": False,
-        "error_code": "TOOL_EXECUTION_ERROR",
-        "message": str(exc),
-        "error": str(exc),
+        "error_code": "INTERNAL_TOOL_ERROR",
+        "message": str(exc) or type(exc).__name__,
+        "error": str(exc) or type(exc).__name__,
     }
+    if is_non_idempotent_write and execution_started is not False:
+        payload["retry_safe"] = False
+        payload["execution_state"] = "uncertain"
+    elif is_non_idempotent_write and execution_started is False:
+        payload["executed"] = False
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
 class MacroExecutionHooks:
     """Injectable transport callbacks for `macro_service` step execution."""
 
-    bind_routing_and_bridge_scope: Callable[
-        [Any, Any, Mapping[str, Any]], AbstractContextManager[Any]
-    ] = _default_bind_scope
+    bind_routing_and_bridge_scope: Callable[..., AbstractContextManager[Any]] = _default_bind_scope
     maybe_cache_board_metadata: Callable[[Any, dict[str, Any]], None] = (
         _default_cache_board_metadata
     )
     get_correlation_id: Callable[[], str | None] = _default_get_correlation_id
-    map_exception_to_error_payload: Callable[[Exception, str, str | None], dict[str, Any]] = (
-        _default_map_exception
-    )
+    map_exception_to_error_payload: Callable[..., dict[str, Any]] = _default_map_exception
     create_call_context: Callable[..., Any] = DefaultToolCallContext
     create_default_runtime: Callable[[], Any] = DefaultRuntimeContext
+    execute_step: Callable[..., Any] = _default_execute_step
 
 
 def _default_get_current_call_context() -> Any:

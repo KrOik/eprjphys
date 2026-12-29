@@ -93,6 +93,53 @@ SHAPE_TAGS: frozenset[str] = frozenset(
     {"path", "polygon", "polyline", "circle", "ellipse", "rect", "line", "text", "use"}
 )
 
+# Apache-2.0 compatible PD/CC0 license allowlist (normalized: lowercase, single spaces).
+ALLOWED_LICENSES: frozenset[str] = frozenset(
+    {
+        "public domain",
+        "pd",
+        "cc0",
+        "cc0 1.0",
+        "cc0 1.0 universal",
+        "cc zero",
+        "no restrictions",
+    }
+)
+
+DISALLOWED_LICENSE_RE = re.compile(
+    r"\b(?:cc\s+by\s+sa|by\s+sa|a?gpl[a-z0-9.]*|l?gpl[a-z0-9.]*|nc|non\s*commercial)\b",
+    re.I,
+)
+
+
+def _normalize_license_hint(license_hint: str | None) -> str:
+    """Normalize license hint case, punctuation separators, and whitespace."""
+    return re.sub(r"[\s_-]+", " ", (license_hint or "").strip()).lower()
+
+
+def validate_license_hint(license_hint: str | None, mark_id: str) -> str:
+    """Validate that a Wikimedia Commons license hint is Apache-2.0 compatible (PD or CC0).
+
+    Raises ValueError on copyleft/non-commercial markers (CC BY-SA, GPL, LGPL, NC)
+    or any license outside the public-domain / CC0 allowlist.
+    """
+    raw = (license_hint or "").strip()
+    normalized = _normalize_license_hint(raw)
+    if not normalized:
+        raise ValueError(f"{mark_id}: missing license_hint; only Public domain / CC0 are allowed")
+    match = DISALLOWED_LICENSE_RE.search(normalized)
+    if match:
+        raise ValueError(
+            f"{mark_id}: disallowed copyleft/non-commercial license '{raw}' "
+            f"(matched '{match.group(0)}'); only Public domain / CC0 are allowed"
+        )
+    if normalized not in ALLOWED_LICENSES:
+        raise ValueError(
+            f"{mark_id}: license '{raw}' is not in the Apache-2.0 compatible "
+            f"Public domain / CC0 allowlist"
+        )
+    return raw
+
 
 @dataclass(frozen=True)
 class MarkSpec:
@@ -270,11 +317,11 @@ CATALOG_SOURCES: tuple[MarkSpec, ...] = (
     ),
     MarkSpec(
         "read_manual",
-        "ISO_7010_M002.svg",
+        "ISO_7000_-_Ref-No_1641.svg",
         "safety",
-        "Wikimedia Commons / ISO 7010 M002",
-        "https://www.iso.org/standard/72424.html",
-        "ISO 7010:2019 M002 — Refer to Instruction Manual",
+        "Wikimedia Commons / ISO 7000-1641",
+        "https://www.iso.org/obp/ui/#iso:grs:7000:1641",
+        "ISO 7000-1641 — Operator's Manual / Operating Instructions",
     ),
     MarkSpec(
         "pe_ground",
@@ -428,7 +475,10 @@ def fetch_commons_metadata(specs: tuple[MarkSpec, ...]) -> dict[str, dict[str, s
                     f"Expected image/svg+xml for {spec.mark_id} ({spec.commons_file}), "
                     f"got {ii.get('mime')}"
                 )
-            lic = (ii.get("extmetadata") or {}).get("LicenseShortName", {}).get("value", "Unknown")
+            lic = validate_license_hint(
+                (ii.get("extmetadata") or {}).get("LicenseShortName", {}).get("value", "Unknown"),
+                spec.mark_id,
+            )
             clean_url = ii["url"].split("?", 1)[0]
             meta[spec.mark_id] = {
                 "title": t,
@@ -456,11 +506,12 @@ def _load_cached_metadata(specs: tuple[MarkSpec, ...]) -> dict[str, dict[str, st
         raw_path = RAW_DIR / f"{spec.mark_id}.svg"
         if not entry or entry.get("filename") != spec.commons_file or not raw_path.exists():
             return None
+        lic = validate_license_hint(entry.get("license_hint", "Unknown"), spec.mark_id)
         meta[spec.mark_id] = {
             "title": f"File:{spec.commons_file}",
             "url": entry["source_url"],
             "description_url": entry.get("description_url", ""),
-            "license_hint": entry.get("license_hint", "Unknown"),
+            "license_hint": lic,
         }
     return meta
 
@@ -920,11 +971,24 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"Reprocessing {len(CATALOG_SOURCES)} cached official marks with SVG <mask>...")
 
+    prev_filenames: dict[str, str] = {}
+    if MANIFEST_PATH.exists():
+        try:
+            prev_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            prev_filenames = {
+                mid: str(entry.get("filename", ""))
+                for mid, entry in prev_manifest.get("marks", {}).items()
+            }
+        except (OSError, json.JSONDecodeError):
+            prev_filenames = {}
+
     manifest_marks: dict[str, dict] = {}
     for idx, spec in enumerate(CATALOG_SOURCES, start=1):
         meta = commons_meta[spec.mark_id]
+        validate_license_hint(meta.get("license_hint"), spec.mark_id)
         raw_path = RAW_DIR / f"{spec.mark_id}.svg"
-        if args.force or not raw_path.exists():
+        filename_changed = prev_filenames.get(spec.mark_id) != spec.commons_file
+        if args.force or filename_changed or not raw_path.exists():
             svg_bytes = _http_get_bytes(meta["url"])
             raw_path.write_bytes(svg_bytes)
             time.sleep(0.35)

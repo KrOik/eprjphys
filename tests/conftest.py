@@ -3,34 +3,76 @@
 from __future__ import annotations
 
 import json
-import runpy
 import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import anyio
 import pytest
 import pytest_asyncio
-from mcp import ClientSession
-from mcp.shared.memory import create_client_server_memory_streams
-from mcp.types import CallToolResult, Resource, ResourceTemplate, TextContent, Tool
 
-from eprjphys.mcp import project_cache
-from eprjphys.mcp.context import STANDARD_PROFILE, McpRuntimeContext
-from eprjphys.mcp.server import create_mcp_server
-from eprjphys.mcp.toolsets import EprjPhysMcpServer
-from eprjphys.naming import MCP_COMMANDS
-from eprjphys.services.unsafe_service import ApiInvokePolicy
+if TYPE_CHECKING:
+    from mcp import ClientSession
+    from mcp.types import CallToolResult, Resource, ResourceTemplate, Tool
 
-STANDARD_TOOL_NAMES = frozenset(n for n in MCP_COMMANDS if not n.startswith("eprjphys_unsafe_"))
+    from eprjphys.mcp.context import McpRuntimeContext, McpSessionState
+    from eprjphys.mcp.toolsets import EprjPhysMcpServer
+
+_IFRAME_BUILT = False
 
 
-def pytest_sessionstart(session: pytest.Session) -> None:
-    """Generate the local development page before tests read it at collection time."""
-    builder = Path(__file__).resolve().parents[1] / "jlc-extension/build_iframe.py"
+def __getattr__(name: str) -> Any:
+    if name == "STANDARD_TOOL_NAMES":
+        from eprjphys.naming import MCP_COMMANDS
+
+        value = frozenset(n for n in MCP_COMMANDS if not n.startswith("eprjphys_unsafe_"))
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _ensure_iframe_built() -> Path:
+    """Assemble ``jlc-extension/iframe/index.html`` at most once per pytest session."""
+    global _IFRAME_BUILT
+    repo_root = Path(__file__).resolve().parents[1]
+    output_path = repo_root / "jlc-extension" / "iframe" / "index.html"
+    if _IFRAME_BUILT and output_path.is_file():
+        return output_path
+    import runpy
+
+    builder = repo_root / "jlc-extension" / "build_iframe.py"
     runpy.run_path(str(builder))["write"]()
+    _IFRAME_BUILT = True
+    return output_path
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Build ``jlc-extension/iframe/index.html`` only when collected tests need it."""
+    seen_paths: set[Path] = set()
+    for item in items:
+        if "built_iframe" in getattr(item, "fixturenames", ()):
+            _ensure_iframe_built()
+            return
+        path = getattr(item, "path", None)
+        if not isinstance(path, Path) or path in seen_paths:
+            continue
+        seen_paths.add(path)
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            continue
+        if "iframe" in text or "build_iframe" in text:
+            _ensure_iframe_built()
+            return
+
+
+@pytest.fixture(scope="session")
+def built_iframe() -> Path:
+    """Ensure ``jlc-extension/iframe/index.html`` is assembled on demand."""
+    return _ensure_iframe_built()
 
 
 @pytest.fixture
@@ -49,11 +91,16 @@ def engine_wheel(tmp_path: Path) -> Path:
         archive.writestr(
             f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
         )
+        repo_root = Path(__file__).resolve().parents[1]
+        for rel in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSES/GPL-3.0-only.txt"):
+            archive.writestr(f"{info}/licenses/{rel}", (repo_root / rel).read_bytes())
     return wheel
 
 
 def parse_call_tool_dict(result: CallToolResult) -> dict[str, Any]:
     """Extract the dictionary payload from an MCP ``CallToolResult``."""
+    from mcp.types import TextContent
+
     if not result.is_error and isinstance(result.structured_content, dict):
         return dict(result.structured_content)
     for block in result.content:
@@ -67,7 +114,7 @@ def parse_call_tool_dict(result: CallToolResult) -> dict[str, Any]:
 
 def _build_server_for_tests(
     *,
-    profile: str = STANDARD_PROFILE,
+    profile: str | None = None,
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = False,
     bridge_server: Any | None = None,
@@ -76,10 +123,15 @@ def _build_server_for_tests(
     api_policy: Any | None = None,
     telemetry_tracker: Any | None = None,
 ) -> EprjPhysMcpServer:
+    from eprjphys.mcp.context import STANDARD_PROFILE
+    from eprjphys.mcp.server import create_mcp_server
+    from eprjphys.services.unsafe_service import ApiInvokePolicy
+
+    resolved_profile = STANDARD_PROFILE if profile is None else profile
     ctx = runtime if runtime is not None else runtime_context
     app = create_mcp_server(
         runtime=ctx,
-        profile=profile,
+        profile=resolved_profile,
         enable_unsafe=enable_unsafe,
         dynamic_toolsets=dynamic_toolsets,
         bridge_server=bridge_server,
@@ -96,7 +148,7 @@ def _build_server_for_tests(
 @asynccontextmanager
 async def open_mcp_session(
     *,
-    profile: str = STANDARD_PROFILE,
+    profile: str | None = None,
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = False,
     bridge_server: Any | None = None,
@@ -107,6 +159,10 @@ async def open_mcp_session(
     validate_tool_results: bool = True,
 ) -> AsyncIterator[tuple[ClientSession, EprjPhysMcpServer]]:
     """Open an initialized in-memory ``ClientSession`` paired with ``EprjPhysMcpServer``."""
+    import anyio
+    from mcp import ClientSession
+    from mcp.shared.memory import create_client_server_memory_streams
+
     app = _build_server_for_tests(
         profile=profile,
         enable_unsafe=enable_unsafe,
@@ -147,7 +203,7 @@ class McpSyncTestClient:
     def __init__(
         self,
         *,
-        profile: str = STANDARD_PROFILE,
+        profile: str | None = None,
         enable_unsafe: bool = False,
         dynamic_toolsets: bool = False,
         bridge_server: Any | None = None,
@@ -157,6 +213,14 @@ class McpSyncTestClient:
         telemetry_tracker: Any | None = None,
         validate_tool_results: bool = True,
     ) -> None:
+        from eprjphys.mcp.context import (
+            DEFAULT_SESSION_ID,
+            STANDARD_PROFILE,
+            McpSessionState,
+        )
+
+        if profile is None:
+            profile = STANDARD_PROFILE
         self._profile = profile
         self._enable_unsafe = enable_unsafe
         self._dynamic_toolsets = dynamic_toolsets
@@ -164,6 +228,7 @@ class McpSyncTestClient:
         self._api_policy = api_policy
         self._telemetry_tracker = telemetry_tracker
         self._validate_tool_results = validate_tool_results
+        self._session_state = McpSessionState(session_id=DEFAULT_SESSION_ID)
         self.app: EprjPhysMcpServer = _build_server_for_tests(
             profile=profile,
             enable_unsafe=enable_unsafe,
@@ -185,6 +250,8 @@ class McpSyncTestClient:
 
     def reset(self) -> None:
         """Clear ``project_cache`` and rebuild a fresh isolated ``EprjPhysMcpServer``."""
+        from eprjphys.mcp import project_cache
+
         project_cache.clear_projects()
         self.app = _build_server_for_tests(
             profile=self._profile,
@@ -196,8 +263,26 @@ class McpSyncTestClient:
         )
 
     def _run_with_session(self, coro_fn: Any) -> Any:
+        import unittest.mock
+
+        import anyio
+        from mcp import ClientSession
+        from mcp.shared.memory import create_client_server_memory_streams
+
+        from eprjphys.mcp.context import McpRuntimeContext
+
         app = self.app
         validate = self._validate_tool_results
+        target_runtime = app.runtime
+        fixed_state = self._session_state
+        orig_get_session_state = McpRuntimeContext.get_session_state
+
+        def _client_session_state(
+            rt: McpRuntimeContext, request_ctx: Any = None
+        ) -> McpSessionState:
+            if rt is target_runtime:
+                return fixed_state
+            return orig_get_session_state(rt, request_ctx)
 
         async def _runner() -> Any:
             async with create_client_server_memory_streams() as (c_streams, s_streams):
@@ -218,7 +303,10 @@ class McpSyncTestClient:
                         await c_write.aclose()
                         await s_write.aclose()
 
-        return anyio.run(_runner)
+        with unittest.mock.patch.object(
+            McpRuntimeContext, "get_session_state", _client_session_state
+        ):
+            return anyio.run(_runner)
 
     def list_tools(self) -> list[Tool]:
         return self._run_with_session(lambda s: _await_tools(s))
@@ -313,6 +401,8 @@ async def mcp_client_session() -> AsyncIterator[tuple[ClientSession, EprjPhysMcp
 @pytest.fixture
 def mcp_test_client() -> McpSyncTestClient:
     """Synchronous in-memory MCP v2 client fixture (standard profile)."""
+    from eprjphys.mcp import project_cache
+
     project_cache.clear_projects()
     return McpSyncTestClient()
 
@@ -320,6 +410,8 @@ def mcp_test_client() -> McpSyncTestClient:
 @pytest.fixture
 def mcp_unsafe_test_client() -> McpSyncTestClient:
     """Synchronous in-memory MCP v2 client fixture with ``enable_unsafe=True``."""
+    from eprjphys.mcp import project_cache
+
     project_cache.clear_projects()
     return McpSyncTestClient(enable_unsafe=True)
 
