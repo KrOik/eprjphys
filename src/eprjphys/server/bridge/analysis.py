@@ -16,7 +16,6 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, replace
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import eprjphys.pipeline as _pipeline
@@ -31,8 +30,7 @@ from eprjphys.core.dc_precheck import (
     screening_options,
 )
 from eprjphys.core.envelope import canonical_json_fingerprint
-from eprjphys.core.intent import DEFAULT_MAX_IR_DROP_MV, PowerIntent, is_ground_net_name
-from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import (
     PREC_A,
     PREC_J,
@@ -51,8 +49,6 @@ from eprjphys.patching.generator import PatchConstraints
 from eprjphys.patching.models import PatchKind, widening_disabled
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
-    RailScanItem,
-    RailScanReport,
     _extract_loop_drop_mv,
     _serialize_optional_solver_result,
     compute_geometry_hash,
@@ -62,10 +58,9 @@ from eprjphys.pipeline import (
 from eprjphys.report.summary import build_overall_assessment, describe_hotspot, describe_via
 from eprjphys.server.progressive_jobs import ProgressiveJob
 from eprjphys.solvers.layout_review import LayoutCache
-from eprjphys.solvers.operator_cache import CachedDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.return_path import BoardReturnPathReport, scan_board_return_paths
-from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
+from eprjphys.solvers.safe_current_envelope import envelope_health
 from eprjphys.solvers.thermal_25d import solve_coupled_electro_thermal_from_board
 from eprjphys.solvers.via_check import check_via_currents
 from eprjphys.vcs.metric_catalog import conditions_hash
@@ -668,292 +663,6 @@ def _cached_gnd_scan(entry, cfg, budget, *, cache_options=None):
     if board.parse_warnings:
         payload["parse_warnings"] = list(board.parse_warnings)
     return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
-
-
-def _scan_rails_compat(
-    job: ProgressiveJob,
-    board: BoardGeometry,
-    *,
-    discretization: CachedDiscretization,
-    intent: PowerIntent,
-    intent_path: Path | None = None,
-    dx_mm: float = 0.5,
-    coupled: bool = False,
-    ambient_temp_c: float = 25.0,
-    max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
-    include_loop_gnd: bool = False,
-    max_rails: int | None = None,
-    max_ir_drop_mv: float | None = None,
-    drop_pct: float | None = None,
-    max_trace_rise_c: float | None = None,
-    max_via_rise_c: float | None = None,
-    max_density_a_mm2: float | None = None,
-) -> RailScanReport:
-    """Compatibility with the pre-callback pipeline: same scoring and skip policy."""
-    _perf_budget = current_performance_budget()
-    if _perf_budget is not None:
-        if max_grid_cells == DEFAULT_POWER_GRID_CELLS:
-            max_grid_cells = max(max_grid_cells, _perf_budget.max_grid_cells)
-        if max_rails == 20 and _perf_budget.max_rails is None:
-            max_rails = None
-    copper_nets = {p.net for p in board.polygons if p.net} | {t.net for t in board.traces if t.net}
-    copper_nets.update(v.net for v in board.vias if v.net)
-    candidate_nets: list[str] = []
-    seen: set[str] = set()
-
-    for rail in sorted(intent.rails, key=lambda item: item.net):
-        if rail.net in copper_nets and rail.net not in seen:
-            pad_refs = sorted(
-                dict.fromkeys(p.refdes for p in board.pads_on_net(rail.net) if p.refdes)
-            )
-            if len(pad_refs) >= 2:
-                candidate_nets.append(rail.net)
-                seen.add(rail.net)
-
-    # Fallback if no power-named nets were analyzable: include non-ground copper nets with >=2 refs.
-    if not candidate_nets:
-        for net_name in sorted(copper_nets):
-            if net_name in seen or is_ground_net_name(net_name):
-                continue
-            pad_refs = sorted(
-                dict.fromkeys(p.refdes for p in board.pads_on_net(net_name) if p.refdes)
-            )
-            if len(pad_refs) >= 2:
-                candidate_nets.append(net_name)
-                seen.add(net_name)
-
-    options = screening_options(
-        {
-            "max_ir_drop_mv": max_ir_drop_mv,
-            "drop_pct": drop_pct,
-            "max_trace_rise_c": max_trace_rise_c,
-            "max_via_rise_c": max_via_rise_c,
-            "max_density_a_mm2": max_density_a_mm2,
-        }
-    )
-    items: list[RailScanItem] = []
-    skipped: list[str] = []
-    skipped_envelopes = []
-
-    scan_count = len(candidate_nets) if max_rails is None else max(1, int(max_rails))
-    for rail in intent.rails:
-        if rail.net not in seen:
-            skipped_envelopes.append(
-                {
-                    "net": rail.net,
-                    "status": "unrated",
-                    "reason": "missing_copper"
-                    if rail.net not in copper_nets
-                    else "missing_terminals",
-                }
-            )
-    for net_name in candidate_nets[scan_count:]:
-        skipped_envelopes.append({"net": net_name, "status": "omitted", "reason": "max_rails"})
-
-    def _scan_one_rail(net_name: str) -> tuple[str, Any]:
-        job.check()
-        matching = next((r for r in intent.rails if r.net == net_name), None)
-        limit_mv = (
-            float(matching.max_ir_drop_mv)
-            if (matching is not None and matching.max_ir_drop_mv > 0.0)
-            else DEFAULT_MAX_IR_DROP_MV
-        )
-        try:
-            bundle = run_board_analysis(
-                board,
-                discretization=discretization,
-                net=net_name,
-                intent=intent,
-                intent_path=intent_path,
-                dx_mm=dx_mm,
-                coupled=coupled,
-                ambient_temp_c=ambient_temp_c,
-                skip_return_path=True,
-                top_n=5,
-                max_grid_cells=max_grid_cells,
-                include_loop_gnd=include_loop_gnd,
-                **options,
-            )
-        except Exception:
-            job.check()
-            # A disconnected legacy aggregate must not hide a valid independent
-            # connector. Preserve every unrated terminal and the legacy skipped list.
-            if matching and matching.source_refs:
-                fallback = resolve_precheck(
-                    matching,
-                    voltage_v=matching.nominal_voltage_v or 3.3,
-                    current_a=None,
-                    sink_currents=matching.sink_currents,
-                    sink_weights=matching.sink_weights,
-                    temp_c=ambient_temp_c,
-                    source_refs=matching.source_refs,
-                    sink_refs=matching.load_refs,
-                    budget_mv=max_ir_drop_mv,
-                    warn_pct=drop_pct,
-                )
-                physical = (
-                    apply_stackup_preset(board, intent.stackup_preset)
-                    if intent.stackup_preset
-                    else board
-                )
-                req = envelope_spec(
-                    physical,
-                    matching,
-                    fallback,
-                    net=net_name,
-                    source_refs=matching.source_refs,
-                    sink_refs=matching.load_refs,
-                    sink_currents=matching.sink_currents,
-                    sink_weights=matching.sink_weights,
-                    nominal_currents=nominal_loads(intent.analysis, net_name),
-                    policy=EnvelopePolicy.from_options(
-                        intent.analysis.get("safe_current_envelope") or {}, options
-                    ),
-                    dx_mm=dx_mm,
-                    max_grid_cells=max_grid_cells,
-                    include_loop_gnd=include_loop_gnd,
-                )
-                return ("skip", (net_name, solve_safe_current_envelope(physical, req)))
-            return (
-                "skip",
-                (net_name, {"net": net_name, "status": "unrated", "reason": "missing_roles"}),
-            )
-
-        limit_mv = float(bundle.precheck.get("budget_mv", limit_mv))
-        max_drop_mv = float(bundle.ir_result.max_ir_drop_v) * 1.0e3
-        ir_ratio = max_drop_mv / max(limit_mv, 1e-6)
-        v_drop_pct = (max_drop_mv / max(abs(bundle.voltage_v) * 1e3, 1e-6)) * 100.0
-        peak_t = (
-            float(bundle.coupled_result.peak_temp_c) if bundle.coupled_result is not None else None
-        )
-        peak_tr = (
-            float(bundle.coupled_result.peak_temp_rise_c)
-            if bundle.coupled_result is not None
-            else None
-        )
-        via_util = float(bundle.via_report.max_utilization)
-        ov_count = int(bundle.via_report.overloaded_count)
-        loop_mv = _extract_loop_drop_mv(bundle.loop_ir_result)
-
-        # Severity scoring: IR-drop violation ratio + temp rise + via overload/utilization.
-        temp_term = max(0.0, (peak_tr or 0.0) / 30.0)
-        via_term = via_util + 0.5 * ov_count
-        severity = ir_ratio * 2.0 + temp_term * 1.5 + via_term
-
-        if ir_ratio >= 1.0 or ov_count > 0 or (peak_tr is not None and peak_tr >= 40.0):
-            health = "error"
-        elif ir_ratio >= 0.6 or via_util >= 0.8 or (peak_tr is not None and peak_tr >= 20.0):
-            health = "warn"
-        else:
-            health = "ok"
-
-        return (
-            "ok",
-            RailScanItem(
-                rank=0,
-                net=net_name,
-                health_level=envelope_health(health, bundle.safe_current_envelope),
-                severity_score=severity,
-                nominal_voltage_v=bundle.voltage_v,
-                current_a=bundle.current_a,
-                max_drop_mv=max_drop_mv,
-                max_drop_limit_mv=limit_mv,
-                ir_drop_ratio=ir_ratio,
-                voltage_drop_pct=v_drop_pct,
-                peak_temp_c=peak_t,
-                peak_temp_rise_c=peak_tr,
-                via_max_utilization=via_util,
-                overloaded_vias_count=ov_count,
-                source_refs=sorted(bundle.source_refs),
-                sink_refs=sorted(bundle.sink_refs),
-                loop_drop_mv=loop_mv,
-                precheck=bundle.precheck,
-                safe_current_envelope=bundle.safe_current_envelope,
-            ),
-        )
-
-    targets = candidate_nets[:scan_count]
-    total = len(targets)
-    job.publish(
-        "rails_init",
-        {
-            "board_name": board.name,
-            "nets": targets,
-            "total_rails": total,
-            "skipped_envelopes": list(skipped_envelopes),
-        },
-        immutable=True,
-    )
-    job.start("rail_scan")
-    completed = {}
-
-    def _deliver(index, result):
-        job.check()
-        completed[index] = result
-        kind, payload = result
-        counts = {"done_rails": len(completed), "total_rails": total}
-        if kind == "ok":
-            job.emit("rail_item", {"rail": payload.to_dict(), **counts}, immutable=True)
-        else:
-            job.emit("rail_skipped", {"skipped_envelope": payload[1], **counts}, immutable=True)
-        job.tracker.update_subprogress(
-            "rail_scan",
-            len(completed) / total,
-            f"已扫描 {len(completed)}/{total} 路电源",
-            done_units=len(completed),
-            total_units=total,
-        )
-
-    rail_workers = min(
-        total,
-        _perf_budget.cpu_threads if _perf_budget is not None else 1,
-        _outer_pool_max_workers(),
-    )
-    if _perf_budget is not None and total > 1 and rail_workers > 1:
-        with ThreadPoolExecutor(max_workers=rail_workers) as pool:
-            futures = {
-                pool.submit(contextvars.copy_context().run, _scan_one_rail, net): i
-                for i, net in enumerate(targets)
-            }
-            try:
-                for future in as_completed(futures):
-                    _deliver(futures[future], future.result())
-            except BaseException:
-                for future in futures:
-                    future.cancel()
-                raise
-    else:
-        for i, net in enumerate(targets):
-            _deliver(i, _scan_one_rail(net))
-    job.tracker.finish_stage("rail_scan")
-    # Restore candidate order for skipped rows, independent of completion order.
-    rail_results = [completed[i] for i in range(total)]
-    for kind, payload in rail_results:
-        if kind == "ok":
-            items.append(payload)
-        else:
-            net_name, env_entry = payload
-            skipped.append(net_name)
-            skipped_envelopes.append(env_entry)
-
-    health_rank = {"error": 0, "warn": 1, "ok": 2}
-    items.sort(
-        key=lambda r: (
-            health_rank.get(r.health_level, 2),
-            -round(r.severity_score, 4),
-            -round(r.max_drop_mv, 4),
-            r.net,
-        )
-    )
-    for idx, item in enumerate(items, start=1):
-        item.rank = idx
-
-    return RailScanReport(
-        board_name=board.name,
-        rails=items,
-        skipped_rails=skipped,
-        skipped_envelopes=skipped_envelopes,
-    )
 
 
 class _AnalysisStream:
