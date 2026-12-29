@@ -36,6 +36,11 @@
     return state.vcs.diffData;
   }
 
+  function vcsCurrentDiffError() {
+    if (!state.vcs.diffError || state.vcs.diffErrorKey !== vcsDiffKey()) return null;
+    return state.vcs.diffError;
+  }
+
   function vcsSyncDiffState() {
     const v = state.vcs;
     const scope = vcsDiffScopeKey();
@@ -51,10 +56,17 @@
     if (invalidated) {
       vcsDiffResultKey = null;
       v.diffData = null;
+      v.reviewData = null;
+      v.reviewPairKey = null;
       v.diffFocusBox = null;
       v.diffFocusUntil = 0;
       v.diffTargetCam = null;
       if (AppStore.selection?.ws === 'review') AppStore.selection = null;
+    }
+    const errorInvalidated = !!v.diffError && (scopeChanged || !vcsCurrentDiffError());
+    if (errorInvalidated) {
+      v.diffError = null;
+      v.diffErrorKey = null;
     }
     const run = vcsRunningDiff;
     // A live comparison can synchronize an edit before sending its request.
@@ -75,7 +87,7 @@
       vcsExportingDiff = null;
       v.diffExportBusy = false;
     }
-    return scopeChanged || invalidated || Boolean(diffPending) || Boolean(exportPending);
+    return scopeChanged || invalidated || errorInvalidated || Boolean(diffPending) || Boolean(exportPending);
   }
 
   function vcsBoardDiffChanged() {
@@ -129,6 +141,7 @@
       projectName: '', projectKey: '', initialized: false, headCommit: null,
       commits: [], ledger: [], status: null, syncedSource: '', editorPending: false, historyOnly: false,
       statusBusy: false, branch: null, boardStatus: null, branches: [], tags: [], locks: [],
+      reviewData: null, reviewBusy: false, reviewPairKey: null,
     });
     vcsBoardDiffChanged();
     AppStore.refresh();
@@ -1227,6 +1240,8 @@
       selectedBase === (v.diffBaseRef || 'HEAD') && selectedHead === (v.diffHeadRef || '__WORKDIR__') &&
       (!run.key || (run.selection === vcsDiffKey() && run.key === vcsDiffKey(reqBaseRef, reqHeadRef)));
     vcsRunningDiff = run;
+    v.diffError = null;
+    v.diffErrorKey = null;
     v.diffBusy = true;
     v.diffStartedAt = startedAt;
     notifyVcsUpdated('diff-start');
@@ -1254,20 +1269,40 @@
       v.diffHeadRef = reqHeadRef;
       vcsDiffResultKey = run.key;
       v.diffData = data;
+      v.diffError = null;
+      v.diffErrorKey = null;
       if (!opts?.swap) v.ecnSevFilter = 'all';
       v.diffBoardBbox = vcsComputeDiffBoardBbox(data);
       v.diffFocusBox = null;
       const sum = data.summary || {};
       const rc = sum.risk_counts || {};
       showBanner('设计对比完成：共 ' + (sum.total_changes || 0) + ' 项变更。', (rc.critical || 0) > 0 ? 'warn' : 'ok');
+      vcsLoadReview(data);
       return data;
     } catch (err) {
       const isCancelled = Boolean(
         run.cancelled ||
         controller?.signal?.aborted ||
-        (err && (err.cancelled || err.name === 'AbortError'))
+        (err && (err.cancelled || err.canceled || err.name === 'AbortError'))
       );
-      if (!isCancelled && current()) vcsShowErrorBanner(err, '执行设计对比失败');
+      if (!isCancelled && current()) {
+        const cleanErr = vcsSanitizeError(err);
+        const normErr = typeof normalizeError === 'function'
+          ? normalizeError(cleanErr, '执行设计对比失败')
+          : {
+              title: '执行设计对比失败',
+              message: '设计对比未能完成，请重试。',
+              hints: [],
+              detail: String((cleanErr && cleanErr.message) || cleanErr || ''),
+              code: '',
+              level: 'err',
+            };
+        if (normErr.code !== 'CANCELLED') {
+          v.diffError = normErr;
+          v.diffErrorKey = vcsDiffKey();
+        }
+        vcsShowErrorBanner(err, '执行设计对比失败');
+      }
       return null;
     } finally {
       if (vcsRunningDiff === run) {
@@ -1277,6 +1312,135 @@
         notifyVcsUpdated('diff-end');
       }
     }
+  }
+
+  function vcsGetReviewHashes(diffOverride) {
+    const diff = diffOverride || vcsCurrentDiff();
+    if (!diff) return null;
+    const baseSha = String(diff.base_meta?.canonical_sha256 || '').trim().toLowerCase();
+    const headSha = String(diff.head_meta?.canonical_sha256 || '').trim().toLowerCase();
+    if (!baseSha || !headSha) return null;
+    return { baseSha, headSha, pairKey: baseSha + ':' + headSha };
+  }
+
+  async function vcsCallReviews(action, extraParams, opts) {
+    const o = opts || {};
+    const repoRoot = String(state.vcs.repoRoot || '').trim();
+    if (!repoRoot) {
+      if (!o.silent) showBanner('请先连接工程后再保存审查记录。', 'warn');
+      return null;
+    }
+    const hashes = vcsGetReviewHashes(o.diffOverride);
+    if (!hashes && action !== 'import_bundle') return null;
+    const body = Object.assign({
+      repo_root: repoRoot,
+      action,
+    }, hashes ? {
+      base_canonical_sha256: hashes.baseSha,
+      head_canonical_sha256: hashes.headSha,
+    } : {}, extraParams || {});
+    state.vcs.reviewBusy = true;
+    try {
+      const resp = await bridgeRequest('/api/v1/vcs/reviews', 'POST', body);
+      if (resp && resp.review) {
+        const activeHashes = vcsGetReviewHashes();
+        const respKey = String(resp.review.base_canonical_sha256 || '').toLowerCase() + ':' +
+          String(resp.review.head_canonical_sha256 || '').toLowerCase();
+        if (!activeHashes || activeHashes.pairKey === respKey) {
+          state.vcs.reviewData = resp.review;
+          state.vcs.reviewPairKey = respKey;
+          notifyVcsUpdated('review-updated');
+        }
+      }
+      return resp;
+    } catch (err) {
+      if (!o.silent) vcsShowErrorBanner(err, '同步审查记录失败');
+      return null;
+    } finally {
+      state.vcs.reviewBusy = false;
+    }
+  }
+
+  async function vcsLoadReview(diffOverride) {
+    return vcsCallReviews('get', {}, { silent: true, diffOverride });
+  }
+
+  async function vcsUpsertReviewPin(pinParams) {
+    const p = Object.assign({
+      author: String(state.vcs.owner || 'human:engineer').trim() || 'human:engineer',
+    }, pinParams || {});
+    const resp = await vcsCallReviews('upsert_pin', p);
+    if (resp && resp.ok) showBanner('已保存空间图钉批注。', 'ok');
+    return resp;
+  }
+
+  async function vcsReplyReviewPin(pinId, body, author) {
+    const resp = await vcsCallReviews('reply_pin', {
+      pin_id: pinId,
+      body,
+      author: String(author || state.vcs.owner || 'human:engineer').trim() || 'human:engineer',
+    });
+    if (resp && resp.ok) showBanner('已添加批注回复。', 'ok');
+    return resp;
+  }
+
+  async function vcsSetReviewPinStatus(pinId, status) {
+    const resp = await vcsCallReviews('set_pin_status', { pin_id: pinId, status });
+    if (resp && resp.ok) {
+      showBanner(status === 'resolved' ? '图钉批注已标记为已解决。' : '图钉批注已重新打开。', 'ok');
+    }
+    return resp;
+  }
+
+  async function vcsSetEcnReviewStatus(ecnId, status, note, author) {
+    const resp = await vcsCallReviews('set_ecn_status', {
+      ecn_id: ecnId,
+      status,
+      note: note || '',
+      author: String(author || state.vcs.owner || 'human:engineer').trim() || 'human:engineer',
+    });
+    return resp;
+  }
+
+  async function vcsUpdateReviewChecklist(items, author) {
+    return vcsCallReviews('update_checklist', {
+      items,
+      author: String(author || state.vcs.owner || 'human:engineer').trim() || 'human:engineer',
+    });
+  }
+
+  async function vcsRecordReviewSignoff(decision, note, author) {
+    const cleanAuthor = String(author || state.vcs.owner || '').trim();
+    if (!cleanAuthor) {
+      showBanner('请先填写签核人姓名。', 'warn');
+      return null;
+    }
+    const resp = await vcsCallReviews('record_signoff', {
+      decision,
+      note: note || '',
+      author: cleanAuthor,
+    });
+    if (resp && resp.ok) {
+      showBanner(decision === 'approve' ? '已记录「批准」签核结论。' : '已记录「退回修改」签核结论。', 'ok');
+    }
+    return resp;
+  }
+
+  async function vcsImportReviewBundle(bundleObj) {
+    const resp = await vcsCallReviews('import_bundle', { bundle: bundleObj });
+    if (resp && resp.ok) {
+      const st = resp.merge_stats || {};
+      const total = (st.added_pins || 0) + (st.updated_pins || 0) + (st.added_replies || 0) +
+        (st.updated_ecn_statuses || 0) + (st.updated_checklist || 0) + (st.added_signoffs || 0);
+      showBanner(
+        total > 0
+          ? ('离线审查包已合并：新增图钉 ' + (st.added_pins || 0) + '，回复 ' + (st.added_replies || 0) +
+             '，ECN 状态 ' + (st.updated_ecn_statuses || 0) + '，签核 ' + (st.added_signoffs || 0) + '。')
+          : '离线审查包已检查，无新增或更新条目（已自动去重）。',
+        'ok'
+      );
+    }
+    return resp;
   }
 
   async function vcsExportVisualDiffHtml() {

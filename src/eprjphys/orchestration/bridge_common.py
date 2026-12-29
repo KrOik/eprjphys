@@ -298,6 +298,7 @@ _VCS_CI_ROUTES: frozenset[str] = frozenset(
         "/api/v1/vcs/diff",
         "/api/v1/vcs/visual-diff",
         "/api/v1/vcs/ledger",
+        "/api/v1/vcs/reviews",
         "/api/v1/ci/run",
         "/api/v1/ci/templates",
         "/api/v1/ci/manifest/read",
@@ -332,6 +333,8 @@ def _project_readonly(path: str, data: Mapping[str, Any]) -> bool:
         return data.get("action", "list") == "list"
     if path == "/api/v1/vcs/ledger":
         return data.get("action", "ledger") in ("ledger", "experiments")
+    if path == "/api/v1/vcs/reviews":
+        return data.get("action", "get") == "get"
     return path in {
         "/api/v1/vcs/status", "/api/v1/vcs/log", "/api/v1/vcs/diff", "/api/v1/ci/manifest/read"
     }

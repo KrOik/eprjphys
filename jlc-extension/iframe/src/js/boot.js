@@ -215,8 +215,8 @@
   });
 
   const canvas = $('heatmapCanvas');
-  bindCanvasLegend($('dropFoot'), $('dropScaleSide'));
-  bindCanvasLegend($('thFoot'), $('thScaleSide'));
+  const disposeDropLegend = bindCanvasLegend($('dropFoot'), $('dropScaleSide'));
+  const disposeThermalLegend = bindCanvasLegend($('thFoot'), $('thScaleSide'));
   const coordMm = document.createElement('span');
   const coordMil = document.createElement('span');
   const fieldValue = document.createElement('span');
@@ -268,7 +268,12 @@
       }
     }
   }
-  bindPcbViewport(canvas, scheduleHeatmapRender, null, handlePhysicsCanvasAction);
+  const disposePhysicsViewport = bindPcbViewport(canvas, scheduleHeatmapRender, null, handlePhysicsCanvasAction);
+  window.addEventListener('pagehide', () => {
+    disposeDropLegend();
+    disposeThermalLegend();
+    disposePhysicsViewport();
+  });
   bindHeatmapTelemetryOnce(canvas);
   Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
   canvas.addEventListener('mousemove', (ev) => {

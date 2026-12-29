@@ -60,7 +60,8 @@
           const ws = btn.getAttribute('data-ws');
           const isAct = !fullWidthActive && ws === activeView;
           btn.classList.toggle('active', isAct);
-          btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+          if (isAct) btn.setAttribute('aria-current', 'page');
+          else btn.removeAttribute('aria-current');
         });
       }
       const toolsBtn = $('btnRailTools');
