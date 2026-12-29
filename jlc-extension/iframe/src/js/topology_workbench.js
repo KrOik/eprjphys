@@ -694,6 +694,7 @@
       if (!opened) return;
       if (typeof hideBanner === 'function') hideBanner();
       closeMenus();
+      if (graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       toggle(false);
       EpTelemetry.trackWorkspaceSwitch('topology',Router.current(),'rail');
     }
@@ -714,6 +715,7 @@
       if (typeof FilterWorkbench !== 'undefined' && FilterWorkbench && FilterWorkbench.isOpen()) FilterWorkbench.close();
       if (typeof AboutWorkbench !== 'undefined' && AboutWorkbench && AboutWorkbench.isOpen()) AboutWorkbench.close();
       toggle(true);
+      if (graph && typeof graph.connectObservers === 'function') graph.connectObservers();
       $('edsRail').querySelectorAll('[data-ws]').forEach(b => {
         b.classList.remove('active');
         b.removeAttribute('aria-current');
@@ -727,6 +729,7 @@
     }
     function bind() {
       graph = TopologyGraph($('topoGraphCanvas'),pick,expand);
+      if (!opened && graph && typeof graph.disconnectObservers === 'function') graph.disconnectObservers();
       layers = TopologyFilters((action,item) => {
         EpTelemetry.recordCanvasInteraction('topology',action==='mark' ? 'highlight' : 'layer');
         if (action==='mark') {
