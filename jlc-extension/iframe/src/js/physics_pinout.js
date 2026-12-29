@@ -71,7 +71,7 @@
       ) {
         const comps = await eda.sch_PrimitiveComponent.getAll(undefined, true);
         if (Array.isArray(comps) && comps.length > 0) {
-          const primitivePins = [];
+          const validComps = [];
           for (let i = 0; i < comps.length; i += 1) {
             const c = comps[i];
             const primId = c && (typeof c.getState_PrimitiveId === 'function'
@@ -85,32 +85,45 @@
             const value = String(
               (typeof c.getState_Name === 'function' ? c.getState_Name() : (c.value || '')) || ''
             ).trim();
-            const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(primId);
-            if (!Array.isArray(pins)) continue;
-            for (let j = 0; j < pins.length; j += 1) {
-              const p = pins[j];
-              if (!p) continue;
-              const pinNum = String(
-                (typeof p.getState_PinNumber === 'function' ? p.getState_PinNumber() : (p.pinNumber || p.number || p.pin)) || ''
-              ).trim();
-              if (!pinNum) continue;
-              const pinName = String(
-                (typeof p.getState_PinName === 'function' ? p.getState_PinName() : (p.pinName || p.name)) || ''
-              ).trim();
-              const net = String(
-                (typeof p.getState_Net === 'function' ? p.getState_Net() : (p.net || '')) || ''
-              ).trim();
-              const elec = typeof p.getState_ElectricalType === 'function'
-                ? p.getState_ElectricalType()
-                : (p.electricalType || p.electric || '');
-              primitivePins.push({
-                designator,
-                pin: pinNum,
-                pin_name: pinName,
-                net,
-                electrical_type: elec,
-                value,
-              });
+            validComps.push({ primId, designator, value });
+          }
+
+          const primitivePins = [];
+          const PIN_BATCH_SIZE = 4;
+          for (let i = 0; i < validComps.length; i += PIN_BATCH_SIZE) {
+            const batch = validComps.slice(i, i + PIN_BATCH_SIZE);
+            const batchPinLists = await Promise.all(
+              batch.map((item) => eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(item.primId))
+            );
+            for (let b = 0; b < batch.length; b += 1) {
+              const { designator, value } = batch[b];
+              const pins = batchPinLists[b];
+              if (!Array.isArray(pins)) continue;
+              for (let j = 0; j < pins.length; j += 1) {
+                const p = pins[j];
+                if (!p) continue;
+                const pinNum = String(
+                  (typeof p.getState_PinNumber === 'function' ? p.getState_PinNumber() : (p.pinNumber || p.number || p.pin)) || ''
+                ).trim();
+                if (!pinNum) continue;
+                const pinName = String(
+                  (typeof p.getState_PinName === 'function' ? p.getState_PinName() : (p.pinName || p.name)) || ''
+                ).trim();
+                const net = String(
+                  (typeof p.getState_Net === 'function' ? p.getState_Net() : (p.net || '')) || ''
+                ).trim();
+                const elec = typeof p.getState_ElectricalType === 'function'
+                  ? p.getState_ElectricalType()
+                  : (p.electricalType || p.electric || '');
+                primitivePins.push({
+                  designator,
+                  pin: pinNum,
+                  pin_name: pinName,
+                  net,
+                  electrical_type: elec,
+                  value,
+                });
+              }
             }
           }
           if (primitivePins.length > 0) {
