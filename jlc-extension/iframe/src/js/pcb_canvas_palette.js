@@ -131,20 +131,101 @@
       [250, 168, 48],
       [254, 244, 152],
     ];
+    const VIRIDIS_STOPS = [
+      [68, 1, 84],
+      [72, 40, 120],
+      [62, 74, 137],
+      [49, 104, 142],
+      [38, 130, 142],
+      [31, 158, 137],
+      [53, 183, 121],
+      [109, 205, 89],
+      [180, 222, 44],
+      [253, 231, 37],
+    ];
+    const TURBO_STOPS = [
+      [48, 18, 59],
+      [65, 69, 171],
+      [38, 140, 238],
+      [27, 208, 213],
+      [111, 241, 136],
+      [206, 240, 56],
+      [251, 185, 56],
+      [238, 86, 17],
+      [122, 4, 3],
+    ];
+    const GRAYSCALE_STOPS = [
+      [44, 48, 56],
+      [96, 102, 112],
+      [148, 154, 164],
+      [202, 208, 216],
+      [248, 250, 252],
+    ];
     const PHYSICS_SCALAR_MODES = new Set(['drop_mv', 'j_a_mm2', 'temp_c']);
 
-    function samplePhysicsHeatRamp(norm) {
+    function sampleStopsRamp(stops, norm) {
       const t = Math.max(0, Math.min(1, Number.isFinite(norm) ? norm : 0));
-      const scaled = t * (PHYSICS_HEAT_STOPS.length - 1);
-      const idx = Math.min(PHYSICS_HEAT_STOPS.length - 2, Math.floor(scaled));
+      const scaled = t * (stops.length - 1);
+      const idx = Math.min(stops.length - 2, Math.floor(scaled));
       const u = scaled - idx;
-      const c0 = PHYSICS_HEAT_STOPS[idx];
-      const c1 = PHYSICS_HEAT_STOPS[idx + 1];
+      const c0 = stops[idx];
+      const c1 = stops[idx + 1];
       return [
         Math.round(c0[0] + (c1[0] - c0[0]) * u),
         Math.round(c0[1] + (c1[1] - c0[1]) * u),
         Math.round(c0[2] + (c1[2] - c0[2]) * u),
       ];
+    }
+
+    function samplePhysicsHeatRamp(norm) {
+      return sampleStopsRamp(PHYSICS_HEAT_STOPS, norm);
+    }
+
+    function buildCssGradient(stops, angleExpr) {
+      const angle = angleExpr || 'var(--legend-angle, 90deg)';
+      const parts = stops.map((c) => 'rgb(' + c[0] + ', ' + c[1] + ', ' + c[2] + ')');
+      return 'linear-gradient(' + angle + ', ' + parts.join(', ') + ')';
+    }
+
+    function createScalarPaletteEntry(id, label, stops, sampler) {
+      const sample = typeof sampler === 'function'
+        ? sampler
+        : (norm) => sampleStopsRamp(stops, norm);
+      return Object.freeze({
+        id,
+        label,
+        stops,
+        sample,
+        cssGradient(angleExpr) {
+          return buildCssGradient(stops, angleExpr);
+        },
+      });
+    }
+
+    const SCALAR_PALETTE_LIST = Object.freeze([
+      createScalarPaletteEntry('physics_heat', '热力 (默认)', PHYSICS_HEAT_STOPS, samplePhysicsHeatRamp),
+      createScalarPaletteEntry('viridis', 'Viridis', VIRIDIS_STOPS),
+      createScalarPaletteEntry('turbo', 'Turbo', TURBO_STOPS),
+      createScalarPaletteEntry('grayscale', '灰度', GRAYSCALE_STOPS),
+    ]);
+
+    const SCALAR_PALETTES = Object.freeze(
+      Object.fromEntries(SCALAR_PALETTE_LIST.map((p) => [p.id, p])),
+    );
+
+    function getScalarPalette(id) {
+      if (id && Object.prototype.hasOwnProperty.call(SCALAR_PALETTES, id)) {
+        return SCALAR_PALETTES[id];
+      }
+      return SCALAR_PALETTES.physics_heat;
+    }
+
+    function listScalarPalettes() {
+      return SCALAR_PALETTE_LIST;
+    }
+
+    function paletteCssGradient(id, angleExpr) {
+      return getScalarPalette(id).cssGradient(angleExpr);
     }
 
     function resolveCanvasBackdrop(themeBg) {
@@ -315,10 +396,15 @@
       SUBSTRATE_STYLE,
       PHYSICS_HEAT_STOPS,
       PHYSICS_SCALAR_MODES,
+      SCALAR_PALETTES,
       parseAnyRgb,
       mixRgb,
       buildDynamicLayerPalette,
+      sampleStopsRamp,
       samplePhysicsHeatRamp,
+      getScalarPalette,
+      listScalarPalettes,
+      paletteCssGradient,
       resolveCanvasBackdrop,
       resolveCanvasGrid,
       classifyLayerKind,
