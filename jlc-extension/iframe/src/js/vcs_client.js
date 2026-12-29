@@ -1392,6 +1392,7 @@
     if (!keepReport) {
       vcs.ciReport = null;
       vcs.ciEmitters = null;
+      vcs.ciLastJobId = null;
     }
     vcs.ciProgress = null;
     vcs.ciJobId = null;
@@ -1403,7 +1404,7 @@
   async function vcsCancelCiPipeline() {
     const vcs = state.vcs;
     const active = vcsRunningCi;
-    if (!vcs || (!vcs.ciBusy && !active)) return false;
+    if (!vcs || (!vcs.ciBusy && !active && !vcs.ciJobId)) return false;
     const jobId = vcs.ciJobId || (active && active.jobId) || null;
     ++ciStartSeq;
     if (active) {
@@ -1424,7 +1425,7 @@
     showBanner('已取消硬件签核。', 'info');
     if (jobId) {
       try {
-        await bridgeRequest('/api/v1/jobs/cancel', 'POST', { job_id: jobId }, { timeoutMs: 3000 });
+        await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jobId, job_id: jobId }, { timeoutMs: 3000 });
       } catch (_err) {
         /* Best-effort backend cancel; local UI is already unlocked. */
       }
@@ -1468,6 +1469,7 @@
 
   async function vcsRunCiPipeline(opts) {
     if (state.vcs.ciBusy) return null;
+    const wasDirty = Boolean(state.boardDirty);
     const attempt = ++ciStartSeq;
     const initialTarget = state.vcs.ciTarget;
     if (!await ensureFreshBoardSyncedForVcs() || attempt !== ciStartSeq ||
@@ -1517,7 +1519,20 @@
       if (!ownsRun() || !signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
     };
     const checkStages = selectedCheckStages();
-    const budgetMs = Math.max(guard.timeoutMs || 0, checkStages.includes('physics') ? 1800000 : 300000);
+    const rawRequestedStages = Array.isArray(o.stages)
+      ? o.stages.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+    const candidateBaseJobId = !wasDirty
+      ? (o.baseJobId || o.base_job_id || (
+          state.vcs.ciReport &&
+          (!state.vcs.ciReport.target || state.vcs.ciReport.target === targetName)
+            ? state.vcs.ciLastJobId
+            : null
+        ))
+      : null;
+    const usePartialStages = rawRequestedStages.length > 0 && Boolean(candidateBaseJobId);
+    const activeStages = usePartialStages ? rawRequestedStages : checkStages;
+    const budgetMs = Math.max(guard.timeoutMs || 0, activeStages.includes('physics') ? 1800000 : 300000);
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     let clockTimer = null;
     state.vcs.ciBusy = true;
@@ -1525,7 +1540,7 @@
     state.vcs.ciProgress = {
       state: 'running',
       current_stage_index: 0,
-      total_stages: checkStages.length,
+      total_stages: activeStages.length,
       current_stage: '',
       current_stage_id: '',
       completed_stages: 0,
@@ -1594,13 +1609,17 @@
       if (state.intentData && typeof state.intentData === 'object') {
         body.intent = state.intentData;
       }
-      if (checkStages.includes('physics') && typeof applyPhysicsOperatingPoint === 'function') {
+      if (usePartialStages) {
+        body.stages = rawRequestedStages;
+        body.base_job_id = candidateBaseJobId;
+      }
+      if (activeStages.includes('physics') && typeof applyPhysicsOperatingPoint === 'function') {
         applyPhysicsOperatingPoint(body);
       }
       if (boardPath) body.board_path = boardPath;
       if (state.boardToken) body.board_token = state.boardToken;
       if (repoRoot) body.repo_root = repoRoot;
-      if (checkStages.some(id => id === 'semantic_diff' || id === 'physics') && state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
+      if (activeStages.some(id => id === 'semantic_diff' || id === 'physics') && state.vcs.diffBaseRef && state.vcs.diffBaseRef !== '__WORKDIR__') {
         body.base_ref = state.vcs.diffBaseRef;
       }
       if (state.vcs.headCommit && state.vcs.headCommit.commit_id) {
@@ -1608,7 +1627,7 @@
       }
       requireCurrent();
       const preDrcRevision = state.canvasRevision;
-      const hostDrc = checkStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
+      const hostDrc = activeStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
       const canReuseVerified = Boolean(
         verifiedSync &&
         state.canvasRevision === preDrcRevision &&
@@ -1679,6 +1698,10 @@
           if (!pollResp || (pollResp.status === 'running' && !pollResp.report)) {
             continue;
           }
+          if (pollResp.status === 'cancelled') {
+            showBanner('已取消本次硬件签核。', 'warn');
+            return null;
+          }
           if (pollResp.status === 'error') {
             throw new Error(pollResp.error || '多阶段硬件签核执行失败');
           }
@@ -1690,11 +1713,16 @@
         }
       }
       requireCurrent();
+      if (finalResp && finalResp.status === 'cancelled') {
+        showBanner('已取消本次硬件签核。', 'warn');
+        return null;
+      }
       if (!finalResp?.report) throw new Error(finalResp?.error || '签核未返回完整报告，请重新运行。');
       // The report belongs to this snapshot. confirmSignoffExport independently
       // rechecks the live host before any export, even if the editor misses edits.
       state.vcs.ciBinding = binding;
       state.vcs.ciReport = finalResp.report;
+      state.vcs.ciLastJobId = (finalResp && finalResp.job_id) || (initResp && initResp.job_id) || null;
       state.vcs.ciEmitters = (finalResp && finalResp.emitters) || null;
       if (finalResp && finalResp.provenance && state.vcs.ciReport && !state.vcs.ciReport.provenance) {
         state.vcs.ciReport.provenance = finalResp.provenance;
