@@ -2266,20 +2266,24 @@
       const needsSnapshot = ctx.project.connected && !choices.head && !v.commits?.length && !v.statusBusy;
       const unchanged = choices.clean && choices.head && choices.resolve(v.diffBaseRef) === choices.head && v.diffHeadRef === WORK;
       const stageEmptyHtml = !diff
-        ? '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
-            title: v.diffBusy ? '正在对比设计…' : needsSnapshot ? '尚未建立快照' :
-              unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
-            description: v.diffBusy ? '' : !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
-              needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
-              unchanged ? '' :
-              v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
-              '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
-            actionHtml: v.diffBusy ? '' : ctx.project.connected
-              ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
-                (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
-              : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
-          }) + '</div>'
-        : '';
+        ? (v.diffBusy
+            ? '<div class="ws-rev-stage-empty"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
+            : '<div class="ws-rev-stage-empty">' + EDS.EmptyState({
+                title: needsSnapshot ? '尚未建立快照' :
+                  unchanged ? '当前设计与最近快照一致' : '尚未运行设计对比',
+                description: !ctx.project.connected ? '打开 PCB，面板读取后会自动保存首个版本。' :
+                  needsSnapshot ? '前往版本管理，提交当前设计作为首个快照。' :
+                  unchanged ? '' :
+                  v.commits?.length === 1 ? '已建立初始快照，可与当前设计进行对比。' :
+                  '选择基准版本和对比版本，查看铜皮、过孔、元件与物理归因变化。',
+                actionHtml: ctx.project.connected
+                  ? '<button type="button" class="btn btn-primary" id="wsRevEmptyRunBtn">' +
+                    (needsSnapshot ? '前往版本管理' : unchanged ? '重新检查' : '运行对比') + '</button>'
+                  : '<button type="button" class="btn btn-primary" id="wsRevEmptyConnectBtn">连接工程</button>',
+              }) + '</div>')
+        : (v.diffBusy
+            ? '<div class="ws-rev-diff-progress-overlay"><div class="ws-rev-diff-progress prog-bar" id="wsRevDiffProgress" data-rev-diff-progress></div></div>'
+            : '');
 
       panel.innerHTML =
         '<div class="ws-rev-root">' +
@@ -2408,6 +2412,51 @@
       startBlinkLoop();
     }
 
+    function stopDiffProgressTick() {
+      if (revUi.diffTickTimer != null) {
+        clearInterval(revUi.diffTickTimer);
+        revUi.diffTickTimer = null;
+      }
+    }
+
+    function paintDiffProgress(panel) {
+      const host = panel ? panel.querySelector('[data-rev-diff-progress]') : null;
+      if (!state.vcs.diffBusy || !host || host.isConnected === false) {
+        stopDiffProgressTick();
+        if (host && typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+          ProgressiveRunner.paint(host, null);
+        }
+        return;
+      }
+      const startedAt = Number(state.vcs.diffStartedAt) || Date.now();
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      const pct = Math.min(95, Math.max(8, Math.round(10 + 85 * (1 - Math.exp(-elapsedMs / 15000)))));
+      const detail = 'A ' + shortRef(state.vcs.diffBaseRef) + ' → B ' + shortRef(state.vcs.diffHeadRef);
+      if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
+        ProgressiveRunner.paint(host, {
+          state: 'running',
+          current_label_zh: '正在对比设计',
+          current_detail_zh: detail,
+          percent: pct,
+          elapsed_ms: elapsedMs,
+          eta_ms: null,
+        }, {
+          onCancel: () => {
+            if (typeof vcsCancelDiff === 'function') vcsCancelDiff();
+          },
+        });
+      }
+      if (revUi.diffTickTimer == null) {
+        revUi.diffTickTimer = setInterval(() => {
+          if (!state.vcs.diffBusy || !revUi.panel || Router.current() !== 'review') {
+            stopDiffProgressTick();
+            return;
+          }
+          paintDiffProgress(revUi.panel);
+        }, 1000);
+      }
+    }
+
     function renderDrawerBodyHtml(diff, ctx) {
       const v = state.vcs;
       if (!diff) {
@@ -2425,6 +2474,7 @@
 
     function bindReviewEvents(panel, ctx, choices) {
       bindPair(panel, choices);
+      paintDiffProgress(panel);
 
       const emptyRun = panel.querySelector('#wsRevEmptyRunBtn');
       if (emptyRun) emptyRun.addEventListener('click', () => runReviewDiff());
@@ -3130,7 +3180,8 @@
       }
       if (Router.current() !== 'review') return;
       if (invalidated) revUi.selectedEcnId = null;
-      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start') {
+      if (invalidated || reason === 'refresh-end' || reason === 'diff-end' || reason === 'diff-start' || reason === 'diff-cancelled') {
+        if (reason === 'diff-end' || reason === 'diff-cancelled') stopDiffProgressTick();
         Router.refreshActive();
       } else {
         Router.updateToolbar();
@@ -3239,6 +3290,7 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        stopDiffProgressTick();
         revUi.drawerSplitter?.destroy?.();
         revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();

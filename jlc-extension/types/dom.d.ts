@@ -218,6 +218,7 @@ interface PanelTags {
   "btnSilkStripClear": "button";
   "btnSilkToggleInsp": "button";
   "btnSilkToggleLib": "button";
+  "btnSoCancelCi": "button";
   "btnSoClearFilter": "button";
   "btnSoCloseTpl": "button";
   "btnSoCollision3d": "button";

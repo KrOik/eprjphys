@@ -86,7 +86,7 @@ const groups = {
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
       'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
-      'vcsRunCiPipeline', 'verifyCanvasBeforeWrite'],
+      'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
       'notifyVcsUpdated', 'vcsShowErrorBanner', 'ensureFreshBoardSyncedForVcs', 'applyIntentResponseToState',
       'nativeStitchPatch', 'getSelectedCandidatePatches', 'formatLinePatchSpec', 'runPostPatchAutoRecheck',

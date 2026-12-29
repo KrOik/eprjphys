@@ -469,6 +469,7 @@
       diffHeadRef: '__WORKDIR__',
       diffData: null,
       diffBusy: false,
+      diffStartedAt: null,
       diffExportBusy: false,
       diffMode: 'overlay', // 'overlay' | 'swipe' | 'blink' | 'side-by-side'
       swipeFrac: 0.5,

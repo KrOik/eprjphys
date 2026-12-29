@@ -1340,7 +1340,10 @@
             '<span class="so-progress-dot" aria-hidden="true"></span>' +
             '<span id="soProgressStageLabel">正在执行签核（' + escapeHtml(checkTargetLabel(state.vcs.ciTarget)) + '）· 当前阶段：' + escapeHtml(curLabel) + '</span>' +
           '</div>' +
-          '<span class="so-progress-pct mono" id="soProgressPct">' + done + '/' + total + ' · ' + pct + '%</span>' +
+          '<div class="so-progress-actions">' +
+            '<span class="so-progress-pct mono" id="soProgressPct">' + done + '/' + total + ' · ' + pct + '%</span>' +
+            '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci>取消</button>' +
+          '</div>' +
         '</div>' +
         '<div class="so-progress-track" id="soProgressTrack" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '">' +
           '<div class="so-progress-fill" id="soProgressFill" style="width:' + Math.max(pct, 4) + '%"></div>' +
@@ -2699,6 +2702,18 @@
       render(panel, ctx) {
         ensurePanelDelegation(panel);
         lastSignoffBoardToken = state.boardToken || null;
+        const prevCancelBtn = panel.querySelector('[data-so-cancel-ci]');
+        const refocusCancel = Boolean(prevCancelBtn && prevCancelBtn === document.activeElement);
+        const bindLiveCancel = () => {
+          const btn = panel.querySelector('[data-so-cancel-ci]');
+          if (!btn) return;
+          btn.addEventListener('click', () => {
+            if (typeof vcsCancelCiPipeline === 'function') vcsCancelCiPipeline();
+          });
+          if (refocusCancel && typeof btn.focus === 'function') {
+            btn.focus({ preventScroll: true });
+          }
+        };
         const rep = currentSignoffReport();
         if (state.vcs.ciBusy && !rep) {
           resetLivePatchState();
@@ -2708,6 +2723,7 @@
           liveState.target = state.vcs.ciTarget || 'pr-fast';
           liveState.stageFilter = ui.stageFilter || null;
           panel.innerHTML = renderLoadingState();
+          bindLiveCancel();
           return;
         }
         if (!rep) {
@@ -2791,6 +2807,7 @@
           if (root) root.scrollTop = rootTop;
           panel.scrollTop = panelTop;
         }
+        if (rep._live) bindLiveCancel();
 
         const stageById = new Map();
         for (const stage of stages) {

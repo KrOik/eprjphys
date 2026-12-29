@@ -410,6 +410,20 @@ body.wb-standard .ws-rev-adv-only {
   cursor: default;
 }
 
+.ws-rev-diff-progress {
+  width: min(460px, 100%);
+}
+
+.ws-rev-diff-progress-overlay {
+  position: absolute;
+  top: var(--sp-3);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - var(--sp-4)));
+  z-index: 8;
+  pointer-events: auto;
+}
+
 .ws-rev-swipe-tags {
   display: none;
   position: absolute;
