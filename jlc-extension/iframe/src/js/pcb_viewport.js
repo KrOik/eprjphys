@@ -21,11 +21,38 @@
     return pcbEngineInstance;
   }
 
+  const viewportDisposers = new WeakMap();
+
   function bindPcbViewport(canvas, redraw, onDblClick, onAction) {
-    pcbEngineInstance.bindInteractions(canvas, { onCameraChange: redraw, onDblClick, onAction });
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(redraw).observe(canvas.parentElement);
-    Bus.on('pcb-scene-ready', redraw);
-    Bus.on('pcb-ruler-unit', redraw);
+    if (canvas) {
+      const prevDispose = viewportDisposers.get(canvas);
+      if (typeof prevDispose === 'function') prevDispose();
+    }
+    const unbindInteractions = pcbEngineInstance.bindInteractions(canvas, { onCameraChange: redraw, onDblClick, onAction });
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined' && canvas && canvas.parentElement) {
+      resizeObserver = new ResizeObserver(redraw);
+      resizeObserver.observe(canvas.parentElement);
+    }
+    const offSceneReady = Bus.on('pcb-scene-ready', redraw);
+    const offRulerUnit = Bus.on('pcb-ruler-unit', redraw);
+    let disposed = false;
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (canvas && viewportDisposers.get(canvas) === dispose) {
+        viewportDisposers.delete(canvas);
+      }
+      if (typeof unbindInteractions === 'function') unbindInteractions();
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      if (typeof offSceneReady === 'function') offSceneReady();
+      if (typeof offRulerUnit === 'function') offRulerUnit();
+    }
+    if (canvas) viewportDisposers.set(canvas, dispose);
+    return dispose;
   }
 
   async function syncEdaLayerColors() {

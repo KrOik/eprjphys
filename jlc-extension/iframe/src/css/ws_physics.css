@@ -172,9 +172,96 @@
   max-width: 100%;
 }
 .phy-guide-card {
-  padding: var(--sp-2) var(--sp-3);
+  padding: var(--sp-3);
   line-height: var(--lh-body);
   text-align: center;
+  width: min(460px, 100%);
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+.phy-empty-state.is-pane {
+  margin: var(--sp-3) auto;
+  box-shadow: none;
+  border-color: var(--border-control);
+}
+.phy-empty-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-section);
+}
+.phy-engine-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--border-control);
+  text-align: left;
+}
+.phy-engine-banner.is-disconnected {
+  background: var(--verdict-warn-bg);
+  border-color: var(--verdict-warn-border);
+}
+.phy-engine-banner.is-ready {
+  background: var(--verdict-pass-bg);
+  border-color: var(--verdict-pass-border);
+}
+.phy-engine-banner-info,
+.phy-engine-banner-text {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.phy-engine-banner-text {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+.phy-engine-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  margin-top: 5px;
+}
+.phy-engine-banner.is-ready .phy-engine-banner-dot {
+  margin-top: 0;
+  background: var(--verdict-pass-fg);
+}
+.phy-engine-banner.is-disconnected .phy-engine-banner-dot {
+  background: var(--verdict-warn-fg);
+}
+.phy-engine-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.phy-engine-banner-copy strong {
+  color: var(--verdict-warn-fg);
+  font-size: var(--fs-body);
+}
+.phy-engine-banner.is-ready .phy-engine-banner-text strong {
+  color: var(--verdict-pass-fg);
+}
+.phy-engine-banner-copy span {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.phy-engine-banner-ver {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+.phy-engine-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
 }
 .phy-guide-steps, .phy-guide-actions {
   display: flex;
@@ -182,6 +269,10 @@
   align-items: center;
   justify-content: center;
   gap: var(--sp-1) var(--sp-2);
+}
+.phy-guide-steps {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
 }
 .phy-guide-actions { margin-top: var(--sp-2); }
 
@@ -208,7 +299,6 @@
 .ws-phy-kpis.is-collapsed > :is(.dirty-tag, #phyKpiWaiting),
 .ws-phy-kpis.is-param-stale .chip-stale,
 .param-stale-tag[hidden] { display:none; }
-body:not(:has(.thermal-open)):has(#wsPanelPhysics.active #dirtyTag.show) #ctxStaleChip { display:none !important; }
 .ws-phy-kpis.is-param-stale .eds-metric-atom {
   background: var(--verdict-warn-bg);
 }

@@ -477,7 +477,7 @@
             const bw = Math.max(2, Math.min(w - padR, gx1) - bx);
             const lblX = Math.min(w - padR - 4, Math.max(padL + 4, bx + bw * 0.5));
             const anchor = lblX > w - padR - 42 ? 'end' : (lblX < padL + 42 ? 'start' : 'middle');
-            return '<rect class="eds-mc-gap-band" x="' + bx.toFixed(1) + '" y="' + padT + '" width="' + bw.toFixed(1) + '" height="' + plotH + '" fill="var(--warn-bg)" opacity="0.45"/>' +
+            return '<rect class="eds-mc-gap-band" x="' + bx.toFixed(1) + '" y="' + padT + '" width="' + bw.toFixed(1) + '" height="' + plotH + '" fill="var(--verdict-warn-bg)" opacity="0.45"/>' +
               '<line class="eds-mc-marker" x1="' + bx.toFixed(1) + '" y1="' + padT + '" x2="' + bx.toFixed(1) + '" y2="' + (padT + plotH) + '"/>' +
               (bw >= 4 ? '<line class="eds-mc-marker" x1="' + (bx + bw).toFixed(1) + '" y1="' + padT + '" x2="' + (bx + bw).toFixed(1) + '" y2="' + (padT + plotH) + '"/>' : '') +
               (gIdx === 0 ? '<text class="eds-mc-marker-lbl" x="' + lblX.toFixed(1) + '" y="' + (padT + 12) + '" text-anchor="' + anchor + '">参考层跨缝</text>' : '');

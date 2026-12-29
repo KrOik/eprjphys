@@ -761,6 +761,9 @@
       return data;
     } finally {
       state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
+        AppStore.refresh();
+      }
     }
   }
 
@@ -1470,12 +1473,32 @@
     }
   }
 
-  async function handleOpenBuiltinDemo() {
-    if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+  async function handleOpenBuiltinDemo(opts) {
+    const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
+    if (state.txRunning || state.activeBusyTasks > 0) return null;
+    if (!state.connected) {
+      if (!o.silent && typeof showBanner === 'function') {
+        showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
+          recovery: 'engine',
+          actionLabel: '打开引擎状态',
+          onAction: () => {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open();
+            }
+          },
+        });
+      }
+      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+        EngineController.open();
+      }
+      return null;
+    }
+    const autoAnalyze = o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true;
     try {
-      await inspectBoardBase64('EprjPhys示例板.epro2', null, { sample: 'builtin', autoAnalyze: true });
+      return await inspectBoardBase64('EprjPhys示例板.epro2', null, { sample: 'builtin', autoAnalyze });
     } catch (err) {
       showErrorBanner(err, '打开示例板失败');
+      return null;
     }
   }
 

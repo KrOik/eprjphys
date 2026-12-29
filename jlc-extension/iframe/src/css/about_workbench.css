@@ -230,24 +230,8 @@
 }
 
 /* ===== About Sub-Modals & 1:1 Scale Preview (.sp-*) Styles ===== */
-dialog.jlc-rules-backdrop {
-  box-sizing: border-box;
-  width: 100%;
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  overflow: hidden;
-  flex-direction: column;
-}
-dialog.jlc-rules-backdrop:not([open]) { display: none; }
-dialog.jlc-rules-backdrop::backdrop { background: transparent; }
 dialog.jlc-rules-backdrop > .eds-dialog-banner { width: min(760px, 100%); }
 
-#export3dModal { z-index: 940; }
 #export3dModal .jlc-rules-dialog {
   width: min(700px, 94vw);
   min-width: 0;

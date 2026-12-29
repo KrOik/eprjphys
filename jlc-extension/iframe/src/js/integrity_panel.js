@@ -1815,6 +1815,34 @@
         };
         const picker=/** @type {HTMLInputElement} */ (form.querySelector('[data-model-files]'));
         /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-import]')).onclick=()=>picker.click();
+        const renderStatusError = (err, context, actionCfg) => {
+          if (err && (err.cancelled || err.canceled || err.name === 'AbortError')) {
+            status.textContent = '';
+            return;
+          }
+          const norm = typeof normalizeError === 'function'
+            ? normalizeError(err, context)
+            : {
+                title: context || '操作未能完成',
+                message: '请稍后重试。',
+                hints: [],
+                detail: String((err && err.message) || err || ''),
+                code: '',
+                level: 'err',
+              };
+          if (norm && norm.code === 'CANCELLED') {
+            status.textContent = '';
+            return;
+          }
+          const actions = actionCfg && actionCfg.label
+            ? [{ label: actionCfg.label, primary: true, dataAction: 'pi-recover' }]
+            : [];
+          status.innerHTML = EDS.ErrorState(norm, { compact: true, actions });
+          if (actionCfg && typeof actionCfg.onClick === 'function') {
+            const btn = status.querySelector('[data-error-action="pi-recover"]');
+            if (btn) btn.addEventListener('click', actionCfg.onClick);
+          }
+        };
         const smartFillBtn = /** @type {HTMLButtonElement} */ (dialog.querySelector('[data-pi-smart-fill]'));
         if (smartFillBtn) {
           smartFillBtn.onclick = async () => {
@@ -1915,7 +1943,13 @@
               status.textContent = '已完成智能识别与自动填写（已保留所有手动编辑及已核对参数）。';
               goTo(form);
             } catch (err) {
-              if (id===serial && dialog.open) status.textContent=err.message;
+              if (id===serial && dialog.open) {
+                if (controller.signal.aborted) { status.textContent = ''; return; }
+                renderStatusError(err, '智能识别与自动填写失败', {
+                  label: '重试智能识别',
+                  onClick: () => smartFillBtn.click(),
+                });
+              }
             } finally {
               if (requestController===controller) requestController=null;
               smartFillBtn.disabled = false;
@@ -1955,7 +1989,15 @@
             status.textContent='已导入 '+files.length+' 个文件。请核对电源树器件表，保存后写入工程。';
             tblDrawer.scrollIntoView({block:'start'});
             EpTelemetry.trackPrimaryAction('physics','integrity_import');
-          } catch(err) { if(id===serial) status.textContent=err.message; }
+          } catch(err) {
+            if (id===serial) {
+              if (controller.signal.aborted) { status.textContent = ''; return; }
+              renderStatusError(err, '导入电源树文件失败', {
+                label: '重新选择文件',
+                onClick: () => picker.click(),
+              });
+            }
+          }
           finally {
             if (requestController===controller) requestController=null;
             picker.value='';
@@ -2068,7 +2110,14 @@
             if (id===serial && dialog.open && active) {
               form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
             }
-          } catch(e) { if (id===serial) status.textContent=e.message; }
+          } catch(e) {
+            if (id===serial) {
+              renderStatusError(e, '保存电源配置失败', {
+                label: '重试保存',
+                onClick: () => saveBtn?.click(),
+              });
+            }
+          }
           finally { if (saveBtn) saveBtn.disabled = false; }
         };
         download.onclick=()=>{
@@ -2098,8 +2147,19 @@
           try {
             cfg=config({ forSave: false });
           } catch(err) {
-            status.textContent=err.message;
-            if (err instanceof SyntaxError) {
+            const isSyntax = err instanceof SyntaxError;
+            renderStatusError(err, '参数校验未通过', {
+              label: isSyntax ? '定位高级配置' : '检查表单参数',
+              onClick: () => {
+                if (isSyntax) {
+                  form.elements.advanced.closest('details').open = true;
+                  form.elements.advanced.focus();
+                } else {
+                  goTo(form);
+                }
+              },
+            });
+            if (isSyntax) {
               form.elements.advanced.closest('details').open=true;
               form.elements.advanced.focus();
             } else goTo(form);
@@ -2119,7 +2179,16 @@
               },
             });
           } catch (err) {
-            if (beforeGuard===serial) status.textContent=err.message;
+            if (beforeGuard===serial) {
+              renderStatusError(err, '启动电源完整性求解失败', {
+                label: '重试求解',
+                onClick: () => {
+                  if (dialog.open) {
+                    form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
+                  }
+                },
+              });
+            }
             return;
           } finally {
             if (checkingSerial===beforeGuard) checkingSerial=null;
@@ -2188,7 +2257,22 @@
           } catch(err) {
             if (id===serial) {
               clearResult();
-              status.textContent=solveError(err);
+              if (controller.signal.aborted || err?.cancelled || err?.canceled || err?.name === 'AbortError') {
+                status.textContent = '';
+                return;
+              }
+              const mappedMsg = solveError(err);
+              const solveErrInput = mappedMsg && mappedMsg !== (err && err.message)
+                ? Object.assign({}, err, { user_message: mappedMsg })
+                : err;
+              renderStatusError(solveErrInput, '电源完整性求解失败', {
+                label: '重试求解',
+                onClick: () => {
+                  if (dialog.open) {
+                    form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
+                  }
+                },
+              });
             }
           }
           finally {

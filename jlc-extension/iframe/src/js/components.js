@@ -543,6 +543,179 @@
       '</span>';
     }
 
+    function hasEdaDocumentExport() {
+      return Boolean(
+        typeof hasEda === 'function' && hasEda() &&
+        typeof eda !== 'undefined' && eda &&
+        eda.sys_FileManager &&
+        typeof eda.sys_FileManager.getDocumentFile === 'function'
+      );
+    }
+
+    function isBoardLoadBusy() {
+      return Boolean(typeof state !== 'undefined' && state && (state.txRunning || state.activeBusyTasks > 0));
+    }
+
+    function isEngineConnected() {
+      return Boolean(typeof state !== 'undefined' && state && state.connected);
+    }
+
+    function BoardLoadActions(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const edaReady = hasEdaDocumentExport();
+      const busy = isBoardLoadBusy();
+      const connected = isEngineConnected();
+      const sizeCls = o.compact ? ' btn-xs' : '';
+      const syncLabel = o.syncLabel ? String(o.syncLabel) : '同步当前 PCB';
+      const fileLabel = o.fileLabel ? String(o.fileLabel) : '打开本地文件…';
+      const demoLabel = o.demoLabel ? String(o.demoLabel) : '体验示例板';
+      const settingsLabel = o.settingsLabel ? String(o.settingsLabel) : '引擎与路径设置…';
+      const syncCls = 'btn' + sizeCls + (edaReady ? ' btn-primary' : '');
+      const fileCls = 'btn' + sizeCls + (edaReady ? '' : ' btn-primary');
+      const demoCls = 'btn' + sizeCls;
+      const syncTitle = edaReady
+        ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
+        : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+      const demoTitle = connected
+        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
+        : '引擎未连接，点击打开引擎状态并连接求解器';
+      const disabledAttr = busy ? ' disabled' : '';
+      const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
+      const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
+      const demoIdAttr = o.demoId ? ' id="' + escapeHtml(o.demoId) + '"' : '';
+      const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
+      const showSettings = o.showSettingsLink !== false;
+      const settingsHtml = showSettings
+        ? '<div class="eds-board-load-secondary">' +
+            '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
+              escapeHtml(settingsLabel) +
+            '</button>' +
+          '</div>'
+        : '';
+      return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
+        '<div class="eds-board-load-buttons">' +
+          '<button type="button" class="' + syncCls + '"' + syncIdAttr + ' data-board-action="sync" title="' + escapeHtml(syncTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(syncLabel) +
+          '</button>' +
+          '<button type="button" class="' + fileCls + '"' + fileIdAttr + ' data-board-action="file" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(fileLabel) +
+          '</button>' +
+          '<button type="button" class="' + demoCls + '"' + demoIdAttr + ' data-board-action="demo" title="' + escapeHtml(demoTitle) + '"' + disabledAttr + '>' +
+            escapeHtml(demoLabel) +
+          '</button>' +
+        '</div>' +
+        settingsHtml +
+      '</div>';
+    }
+
+    function syncBoardLoadActions(root) {
+      const host = root || (typeof document !== 'undefined' ? document : null);
+      if (!host || typeof host.querySelectorAll !== 'function') return;
+      const busy = isBoardLoadBusy();
+      const connected = isEngineConnected();
+      const edaReady = hasEdaDocumentExport();
+      const syncTitle = edaReady
+        ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
+        : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
+      const demoTitle = connected
+        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
+        : '引擎未连接，点击打开引擎状态并连接求解器';
+      const blocks = host.matches && host.matches('[data-eds-board-actions]')
+        ? [host]
+        : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
+      for (const block of blocks) {
+        const syncBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="sync"]'));
+        const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
+        const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
+        if (syncBtn) {
+          syncBtn.disabled = busy;
+          syncBtn.title = syncTitle;
+          syncBtn.classList.toggle('btn-primary', edaReady);
+        }
+        if (fileBtn) {
+          fileBtn.disabled = busy;
+          fileBtn.classList.toggle('btn-primary', !edaReady);
+        }
+        if (demoBtn) {
+          demoBtn.disabled = busy;
+          demoBtn.title = demoTitle;
+        }
+      }
+    }
+
+    function bindBoardLoadActions(root, opts) {
+      if (!root) return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const blocks = root.matches && root.matches('[data-eds-board-actions]')
+        ? [root]
+        : (typeof root.querySelectorAll === 'function' ? Array.from(root.querySelectorAll('[data-eds-board-actions]')) : []);
+      for (const block of blocks) {
+        if (block.dataset && block.dataset.edsBoardBound === '1') {
+          syncBoardLoadActions(block);
+          continue;
+        }
+        if (block.dataset) block.dataset.edsBoardBound = '1';
+        const autoAnalyze = o.autoAnalyze !== undefined
+          ? Boolean(o.autoAnalyze)
+          : block.getAttribute('data-board-auto-analyze') === '1';
+        block.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-board-action]') : null;
+          if (!target) return;
+          const action = target.getAttribute('data-board-action');
+          if (action === 'settings') {
+            if (typeof openConnectDrawer === 'function') openConnectDrawer();
+            return;
+          }
+          if (isBoardLoadBusy()) return;
+          if (action === 'sync') {
+            if (typeof o.onSync === 'function') {
+              o.onSync();
+            } else if (typeof handleReadCurrentPcb === 'function') {
+              handleReadCurrentPcb({ autoAnalyze });
+            }
+          } else if (action === 'file') {
+            if (typeof o.onFile === 'function') {
+              o.onFile();
+            } else {
+              const input = typeof $ === 'function' ? $('fileInput') : (typeof document !== 'undefined' ? document.getElementById('fileInput') : null);
+              if (input && typeof input.click === 'function') input.click();
+            }
+          } else if (action === 'demo') {
+            if (!isEngineConnected()) {
+              if (typeof showBanner === 'function') {
+                showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
+                  recovery: 'engine',
+                  actionLabel: '打开引擎状态',
+                  onAction: () => {
+                    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+                      EngineController.open();
+                    }
+                  },
+                });
+              }
+              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+                EngineController.open();
+              }
+              return;
+            }
+            if (typeof o.onDemo === 'function') {
+              o.onDemo();
+            } else if (typeof handleOpenBuiltinDemo === 'function') {
+              handleOpenBuiltinDemo({ autoAnalyze });
+            }
+          }
+        });
+        syncBoardLoadActions(block);
+      }
+    }
+
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('context', () => {
+        if (typeof document !== 'undefined') syncBoardLoadActions(document);
+      });
+    }
+
     function EmptyState(opts) {
       const o = opts && typeof opts === 'object' ? opts : {};
       const actionHtml = o.actionHtml ? '<div class="eds-empty-actions">' + o.actionHtml + '</div>' : '';
@@ -563,6 +736,80 @@
         '</div></details>';
     }
 
+    /**
+     * Render a normalized error card with optional hints, inline recovery buttons,
+     * and collapsible technical details.
+     * @param {any} errorOrOpts
+     * @param {any} [opts]
+     */
+    function ErrorState(errorOrOpts, opts) {
+      let errObj = null;
+      let cfg = {};
+      if (opts && typeof opts === 'object') {
+        errObj = errorOrOpts && typeof errorOrOpts === 'object' ? errorOrOpts : null;
+        cfg = opts;
+      } else if (errorOrOpts && typeof errorOrOpts === 'object') {
+        if (errorOrOpts.error && typeof errorOrOpts.error === 'object') {
+          errObj = errorOrOpts.error;
+          cfg = errorOrOpts;
+        } else {
+          errObj = errorOrOpts;
+          cfg = errorOrOpts;
+        }
+      }
+      const title = String(cfg.title ?? errObj?.title ?? '操作未能完成').trim() || '操作未能完成';
+      const message = String(cfg.message ?? errObj?.message ?? '').trim();
+      const rawHints = Array.isArray(cfg.hints) ? cfg.hints : (Array.isArray(errObj?.hints) ? errObj.hints : []);
+      const hints = rawHints.map((h) => String(h || '').trim()).filter(Boolean);
+      const detail = String(cfg.detail ?? errObj?.detail ?? '').trim();
+      const code = String(cfg.code ?? errObj?.code ?? '').trim();
+      const levelRaw = String(cfg.level ?? errObj?.level ?? 'err').toLowerCase();
+      const level = levelRaw === 'warn' ? 'warn' : (levelRaw === 'info' ? 'info' : 'err');
+      const compact = Boolean(cfg.compact);
+      const extraClass = cfg.className ? ' ' + escapeHtml(String(cfg.className).trim()) : '';
+      const roleAttr = level === 'info' ? 'status' : 'alert';
+      const badgeLabel = level === 'warn' ? '提示' : (level === 'info' ? '说明' : '错误');
+
+      const hintsHtml = hints.length > 0
+        ? '<ul class="eds-error-hints">' + hints.map((h) => '<li>' + escapeHtml(h) + '</li>').join('') + '</ul>'
+        : '';
+
+      const buttons = [];
+      if (Array.isArray(cfg.actions)) {
+        for (const a of cfg.actions) {
+          if (!a || !a.label) continue;
+          const btnClass = 'btn btn-xs' + (a.primary ? ' btn-primary' : '') +
+            (a.className ? ' ' + escapeHtml(String(a.className).trim()) : '');
+          let attrs = ' type="button" class="' + btnClass + '"';
+          if (a.id) attrs += ' id="' + escapeHtml(String(a.id)) + '"';
+          if (a.dataAction) attrs += ' data-error-action="' + escapeHtml(String(a.dataAction)) + '"';
+          if (a.title) attrs += ' title="' + escapeHtml(String(a.title)) + '"';
+          if (a.disabled) attrs += ' disabled';
+          buttons.push('<button' + attrs + '>' + escapeHtml(String(a.label)) + '</button>');
+        }
+      }
+      if (cfg.actionHtml) buttons.push(String(cfg.actionHtml));
+      const actionsHtml = buttons.length > 0
+        ? '<div class="eds-error-actions">' + buttons.join('') + '</div>'
+        : '';
+
+      const techEntries = [];
+      if (code) techEntries.push({ label: '错误码', value: code });
+      if (detail) techEntries.push({ label: '诊断信息', value: detail });
+      const techHtml = TechDetails(cfg.detailTitle || '查看技术详情', techEntries);
+
+      return '<div class="eds-error-state lvl-' + level + (compact ? ' is-compact' : '') + extraClass + '" role="' + roleAttr + '">' +
+        '<div class="eds-error-head">' +
+          '<span class="eds-error-badge">' + escapeHtml(badgeLabel) + '</span>' +
+          '<div class="eds-error-title">' + escapeHtml(title) + '</div>' +
+        '</div>' +
+        (message ? '<div class="eds-error-msg">' + escapeHtml(message) + '</div>' : '') +
+        hintsHtml +
+        actionsHtml +
+        techHtml +
+      '</div>';
+    }
+
     function InspectorSection(title, bodyHtml) {
       return '<section class="eds-ins-section">' +
         (title ? '<h3 class="eds-ins-section-title">' + escapeHtml(title) + '</h3>' : '') +
@@ -580,6 +827,11 @@
       btn.id = cfg.id || 'edsPrimaryActionBtn';
       btn.textContent = cfg.busy && cfg.busyLabel ? cfg.busyLabel : cfg.label;
       btn.disabled = Boolean(cfg.disabled || cfg.busy);
+      if (cfg.busy) {
+        btn.setAttribute('aria-busy', 'true');
+      } else {
+        btn.removeAttribute('aria-busy');
+      }
       if (cfg.disabledReason && btn.disabled) {
         btn.title = cfg.disabledReason;
       } else if (cfg.title) {
@@ -611,10 +863,16 @@
         const n = typeof val === 'function' ? Number(val()) : Number(val);
         return Number.isFinite(n) ? n : fallback;
       };
+      const getBounds = () => {
+        const lo = Math.round(readBound(cfg.min, 120));
+        const hi = Math.round(Math.max(lo, readBound(cfg.max, 960)));
+        return { lo, hi };
+      };
       const clampSize = (px) => {
-        const lo = readBound(cfg.min, 120);
-        const hi = Math.max(lo, readBound(cfg.max, 960));
-        return Math.round(Math.max(lo, Math.min(hi, px)));
+        const { lo, hi } = getBounds();
+        const num = Number(px);
+        const safe = Number.isFinite(num) ? num : lo;
+        return Math.round(Math.max(lo, Math.min(hi, safe)));
       };
 
       handleEl.classList.add('eds-splitter', dir === 'horizontal' ? 'eds-splitter-h' : 'eds-splitter-v');
@@ -622,7 +880,20 @@
       handleEl.setAttribute('aria-orientation', dir === 'horizontal' ? 'vertical' : 'horizontal');
       if (!handleEl.hasAttribute('tabindex')) handleEl.setAttribute('tabindex', '0');
 
+      const existingLabel = (handleEl.getAttribute('aria-label') || '').trim();
+      if (!existingLabel) {
+        const optLabel = cfg.label != null ? String(cfg.label).trim() : '';
+        const rawTitle = (handleEl.getAttribute('title') || '').trim();
+        const cleanedTitle = rawTitle
+          .replace(/[（(][^）)]*[）)]/g, '')
+          .replace(/^拖动/, '')
+          .trim();
+        const resolvedLabel = optLabel || cleanedTitle || (dir === 'horizontal' ? '调整面板宽度' : '调整面板高度');
+        handleEl.setAttribute('aria-label', resolvedLabel);
+      }
+
       let rafId = 0;
+      let lastAppliedSize = null;
       const notifyResize = (sz) => {
         if (!onResize) return;
         if (rafId) cancelAnimationFrame(rafId);
@@ -630,6 +901,41 @@
           rafId = 0;
           onResize(sz);
         });
+      };
+
+      const getVisualSize = () => {
+        const rect = sizeEl.getBoundingClientRect();
+        return dir === 'horizontal' ? rect.width : rect.height;
+      };
+      // Layout CSS sizes are unscaled. Pointer coordinates and bounding boxes
+      // include the workbench's UI scale (and any enclosing transforms).
+      const getCurrentSize = () => (dir === 'horizontal' ? sizeEl.offsetWidth : sizeEl.offsetHeight) || getVisualSize();
+
+      const getFallbackSize = () => {
+        const { lo } = getBounds();
+        if (cfg.defaultSize != null && Number.isFinite(Number(cfg.defaultSize))) {
+          return clampSize(cfg.defaultSize);
+        }
+        return clampSize(lo);
+      };
+
+      const getEffectiveSize = () => {
+        const cur = getCurrentSize();
+        if (Number.isFinite(cur) && cur > 0) return clampSize(cur);
+        if (lastAppliedSize != null) return clampSize(lastAppliedSize);
+        return getFallbackSize();
+      };
+
+      const syncAria = (explicitSize) => {
+        const { lo, hi } = getBounds();
+        const raw = explicitSize != null && Number.isFinite(Number(explicitSize))
+          ? Number(explicitSize)
+          : getEffectiveSize();
+        const now = Math.round(Math.max(lo, Math.min(hi, raw)));
+        handleEl.setAttribute('aria-valuemin', String(lo));
+        handleEl.setAttribute('aria-valuemax', String(hi));
+        handleEl.setAttribute('aria-valuenow', String(now));
+        return now;
       };
 
       const applySize = (px, persist) => {
@@ -640,7 +946,8 @@
           targetEl.style[styleProp] = clamped + 'px';
         }
         if (cfg.activeClass) targetEl.classList.add(cfg.activeClass);
-        handleEl.setAttribute('aria-valuenow', String(clamped));
+        lastAppliedSize = clamped;
+        syncAria(clamped);
         if (persist && storageKey) {
           try { localStorage.setItem(storageKey, String(clamped)); } catch (_) {}
         }
@@ -658,26 +965,25 @@
         if (storageKey) {
           try { localStorage.removeItem(storageKey); } catch (_) {}
         }
+        lastAppliedSize = null;
+        syncAria();
         if (onReset) onReset();
         notifyResize(null);
       };
 
-      const getVisualSize = () => {
-        const rect = sizeEl.getBoundingClientRect();
-        return dir === 'horizontal' ? rect.width : rect.height;
-      };
-      // Layout CSS sizes are unscaled. Pointer coordinates and bounding boxes
-      // include the workbench's UI scale (and any enclosing transforms).
-      const getCurrentSize = () => (dir === 'horizontal' ? sizeEl.offsetWidth : sizeEl.offsetHeight) || getVisualSize();
-
       // Restore persisted size on attach
+      let restored = false;
       if (storageKey) {
         try {
           const saved = Number(localStorage.getItem(storageKey));
           if (Number.isFinite(saved) && saved > 0) {
             applySize(saved, false);
+            restored = true;
           }
         } catch (_) {}
+      }
+      if (!restored) {
+        syncAria();
       }
 
       let dragPointer = null;
@@ -734,6 +1040,21 @@
       };
 
       const onKeyDown = (ev) => {
+        if (ev.key === 'Home') {
+          ev.preventDefault();
+          applySize(getBounds().lo, true);
+          return;
+        }
+        if (ev.key === 'End') {
+          ev.preventDefault();
+          applySize(getBounds().hi, true);
+          return;
+        }
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          onDblClick();
+          return;
+        }
         const step = ev.shiftKey ? 40 : 16;
         let delta = 0;
         if (dir === 'horizontal') {
@@ -745,7 +1066,7 @@
         }
         if (!delta) return;
         ev.preventDefault();
-        applySize(getCurrentSize() + delta, true);
+        applySize(getEffectiveSize() + delta, true);
       };
 
       handleEl.addEventListener('pointerdown', onPointerDown);
@@ -778,11 +1099,13 @@
       handle.id = 'edsInspectorSplitter';
       handle.className = 'eds-splitter eds-splitter-h eds-inspector-splitter';
       handle.title = '拖动调整检查器宽度（双击恢复默认）';
+      handle.setAttribute('aria-label', '调整检查器宽度');
       inspector.parentElement.insertBefore(handle, inspector);
       attachSplitter(handle, {
         direction: 'horizontal',
         targetEl: inspector,
         cssVar: '--inspector-w-custom',
+        label: '调整检查器宽度',
         invert: true,
         min: 220,
         max: () => Math.max(320, Math.floor(window.innerWidth * 0.55)),
@@ -858,9 +1181,403 @@
       root.addEventListener('keydown', hide);
     }
 
+    const activeAsyncActions = new Set();
+
+    function isAsyncActionBusy(key) {
+      return activeAsyncActions.has(String(key || ''));
+    }
+
+    /**
+     * Run an async UI action guarded by a string key to prevent overlapping executions.
+     * Automatically manages disabled state, aria-busy, optional busyLabel, and status text.
+     * @param {string} key
+     * @param {() => Promise<any>} task
+     * @param {{
+     *   button?: HTMLButtonElement | HTMLElement | null,
+     *   buttons?: Array<HTMLButtonElement | HTMLElement | null>,
+     *   busyLabel?: string,
+     *   statusEl?: HTMLElement | null,
+     *   setStatus?: (text: string, tone?: string) => void,
+     *   busyStatus?: string,
+     *   busyStatusTone?: string,
+     *   onBusyChange?: (busy: boolean) => void,
+     *   onError?: (err: unknown) => void,
+     * }} [opts]
+     */
+    async function runAsyncAction(key, task, opts) {
+      const k = String(key || '');
+      if (!k || typeof task !== 'function' || activeAsyncActions.has(k)) {
+        return undefined;
+      }
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const primaryBtn = cfg.button || null;
+      const btnSet = new Set();
+      if (primaryBtn) btnSet.add(primaryBtn);
+      if (Array.isArray(cfg.buttons)) {
+        for (const el of cfg.buttons) {
+          if (el) btnSet.add(el);
+        }
+      }
+      const snapshots = [];
+      for (const el of btnSet) {
+        const isDisabledProp = 'disabled' in el;
+        snapshots.push({
+          el,
+          isDisabledProp,
+          wasDisabled: isDisabledProp ? Boolean(/** @type {HTMLButtonElement} */ (el).disabled) : false,
+          prevText: el.textContent,
+        });
+      }
+
+      activeAsyncActions.add(k);
+      try {
+        for (const snap of snapshots) {
+          if (snap.isDisabledProp) {
+            /** @type {HTMLButtonElement} */ (snap.el).disabled = true;
+          }
+          if (typeof snap.el.setAttribute === 'function') {
+            snap.el.setAttribute('aria-busy', 'true');
+          }
+        }
+        if (primaryBtn && cfg.busyLabel != null && String(cfg.busyLabel)) {
+          primaryBtn.textContent = String(cfg.busyLabel);
+        }
+        if (cfg.busyStatus) {
+          if (typeof cfg.setStatus === 'function') {
+            cfg.setStatus(String(cfg.busyStatus), cfg.busyStatusTone || '');
+          } else if (cfg.statusEl) {
+            cfg.statusEl.hidden = false;
+            cfg.statusEl.textContent = String(cfg.busyStatus);
+          }
+        }
+        if (typeof cfg.onBusyChange === 'function') {
+          cfg.onBusyChange(true);
+        }
+        return await task();
+      } catch (err) {
+        if (typeof cfg.onError === 'function') {
+          cfg.onError(err);
+          return undefined;
+        }
+        throw err;
+      } finally {
+        activeAsyncActions.delete(k);
+        for (const snap of snapshots) {
+          if (snap.isDisabledProp) {
+            /** @type {HTMLButtonElement} */ (snap.el).disabled = snap.wasDisabled;
+          }
+          if (typeof snap.el.removeAttribute === 'function') {
+            snap.el.removeAttribute('aria-busy');
+          }
+          if (primaryBtn && snap.el === primaryBtn && cfg.busyLabel != null && String(cfg.busyLabel)) {
+            snap.el.textContent = snap.prevText;
+          }
+        }
+        if (typeof cfg.onBusyChange === 'function') {
+          cfg.onBusyChange(false);
+        }
+      }
+    }
+
+    const TABLIST_CONTROLLERS = new WeakMap();
+
+    /**
+     * Attach accessible tablist keyboard navigation (Arrow, Home, End),
+     * aria-selected state, and roving tabindex to a role="tablist" container.
+     * Safe to call multiple times on the same element.
+     *
+     * @param {Element|null|undefined} tablistEl
+     * @param {{
+     *   tabSelector?: string,
+     *   orientation?: 'horizontal' | 'vertical',
+     *   activeClass?: string,
+     *   isSelected?: (tab: HTMLElement) => boolean,
+     *   onSelect?: (tab: HTMLElement, ev: Event) => void,
+     *   activateOnFocus?: boolean,
+     * }} [opts]
+     */
+    function attachTablist(tablistEl, opts) {
+      if (!tablistEl || typeof tablistEl.querySelectorAll !== 'function') {
+        return { sync() {}, activate() {}, destroy() {} };
+      }
+      const prev = TABLIST_CONTROLLERS.get(tablistEl);
+      if (prev) prev.destroy();
+
+      const cfg = opts && typeof opts === 'object' ? opts : {};
+      const tabSelector = cfg.tabSelector || '[role="tab"]';
+      const activeClass = cfg.activeClass === undefined ? 'active' : String(cfg.activeClass || '');
+      const activateOnFocus = cfg.activateOnFocus !== false;
+
+      const getOrientation = () => {
+        if (cfg.orientation === 'vertical' || cfg.orientation === 'horizontal') return cfg.orientation;
+        return tablistEl.getAttribute('aria-orientation') === 'vertical' ? 'vertical' : 'horizontal';
+      };
+
+      const getAllTabs = () => /** @type {HTMLElement[]} */ (
+        Array.from(tablistEl.querySelectorAll(tabSelector))
+      );
+
+      const isEnabledTab = (tab) => {
+        if (!tab || tab.hidden) return false;
+        if ('disabled' in tab && /** @type {HTMLButtonElement} */ (tab).disabled) return false;
+        if (tab.getAttribute('aria-disabled') === 'true') return false;
+        return true;
+      };
+
+      const defaultIsSelected = (tab) => (
+        tab.getAttribute('aria-selected') === 'true'
+        || (Boolean(activeClass) && tab.classList.contains(activeClass))
+      );
+
+      const sync = (activeTarget) => {
+        const tabs = getAllTabs();
+        if (!tabs.length) return null;
+        let selected = null;
+        if (activeTarget && typeof activeTarget === 'object' && 'nodeType' in activeTarget) {
+          selected = tabs.find((t) => t === activeTarget) || null;
+        } else if (typeof activeTarget === 'function') {
+          selected = tabs.find((t) => Boolean(activeTarget(t))) || null;
+        } else {
+          const check = typeof cfg.isSelected === 'function' ? cfg.isSelected : defaultIsSelected;
+          selected = tabs.find((t) => check(t)) || null;
+        }
+        if (!selected || !isEnabledTab(selected)) {
+          selected = tabs.find(isEnabledTab) || tabs[0];
+        }
+        tabs.forEach((tab) => {
+          const isAct = tab === selected;
+          if (tab.getAttribute('role') !== 'tab') tab.setAttribute('role', 'tab');
+          tab.setAttribute('aria-selected', isAct ? 'true' : 'false');
+          tab.setAttribute('tabindex', isAct ? '0' : '-1');
+          if (activeClass) tab.classList.toggle(activeClass, isAct);
+        });
+        return selected;
+      };
+
+      const activate = (tab, ev) => {
+        if (!tab || !isEnabledTab(tab)) return;
+        sync(tab);
+        if (typeof tab.focus === 'function') tab.focus();
+        if (activateOnFocus) {
+          if (typeof cfg.onSelect === 'function') {
+            cfg.onSelect(tab, ev);
+          } else if (typeof tab.click === 'function') {
+            tab.click();
+          }
+        }
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        const target = ev.target && typeof ev.target.closest === 'function'
+          ? /** @type {HTMLElement|null} */ (ev.target.closest(tabSelector))
+          : null;
+        if (!target || !tablistEl.contains(target)) return;
+
+        const enabledTabs = getAllTabs().filter(isEnabledTab);
+        if (enabledTabs.length < 2) return;
+        const idx = enabledTabs.indexOf(target);
+        if (idx < 0) return;
+
+        const vertical = getOrientation() === 'vertical';
+        let nextIdx = -1;
+        if (ev.key === 'Home') {
+          nextIdx = 0;
+        } else if (ev.key === 'End') {
+          nextIdx = enabledTabs.length - 1;
+        } else if ((!vertical && ev.key === 'ArrowRight') || (vertical && ev.key === 'ArrowDown')) {
+          nextIdx = (idx + 1) % enabledTabs.length;
+        } else if ((!vertical && ev.key === 'ArrowLeft') || (vertical && ev.key === 'ArrowUp')) {
+          nextIdx = (idx - 1 + enabledTabs.length) % enabledTabs.length;
+        }
+        if (nextIdx < 0) return;
+
+        ev.preventDefault();
+        activate(enabledTabs[nextIdx], ev);
+      };
+
+      tablistEl.addEventListener('keydown', onKeyDown);
+      sync();
+
+      const controller = {
+        sync,
+        activate,
+        destroy() {
+          tablistEl.removeEventListener('keydown', onKeyDown);
+          if (TABLIST_CONTROLLERS.get(tablistEl) === controller) {
+            TABLIST_CONTROLLERS.delete(tablistEl);
+          }
+        },
+      };
+      TABLIST_CONTROLLERS.set(tablistEl, controller);
+      return controller;
+    }
+
+    let formFieldUid = 0;
+
+    function renderHtmlAttrs(attrs) {
+      if (!attrs || typeof attrs !== 'object') return '';
+      let out = '';
+      for (const [key, val] of Object.entries(attrs)) {
+        if (val === undefined || val === null || val === false) continue;
+        if (val === true) {
+          out += ' ' + key;
+        } else {
+          out += ' ' + key + '="' + escapeHtml(String(val)) + '"';
+        }
+      }
+      return out;
+    }
+
+    function renderFormControlElement(opts, extraAttrs) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const tag = o.tag === 'select' || o.tag === 'textarea' ? o.tag : 'input';
+      const attrs = Object.assign({}, o.attrs || {}, extraAttrs || {});
+      if (o.id != null && String(o.id).trim() !== '') attrs.id = String(o.id).trim();
+      if (tag === 'input' && attrs.type == null) attrs.type = o.type || 'text';
+      if (o.className) attrs.class = o.className;
+      if (o.placeholder != null && o.placeholder !== '') attrs.placeholder = o.placeholder;
+      if (o.step != null && o.step !== '') attrs.step = o.step;
+      if (o.min != null && o.min !== '') attrs.min = o.min;
+      if (o.max != null && o.max !== '') attrs.max = o.max;
+      if (o.list != null && o.list !== '') attrs.list = o.list;
+      if (o.style != null && o.style !== '') attrs.style = o.style;
+      if (o.title != null && o.title !== '') attrs.title = o.title;
+      if (o.disabled) attrs.disabled = true;
+      if (o.required) attrs.required = true;
+      if (o.spellcheck != null) attrs.spellcheck = String(o.spellcheck);
+      if (tag === 'input' && o.value !== undefined && o.value !== null) {
+        attrs.value = String(o.value);
+      }
+      const attrStr = renderHtmlAttrs(attrs);
+      if (tag === 'select') {
+        return '<select' + attrStr + '>' + (o.optionsHtml || '') + '</select>';
+      }
+      if (tag === 'textarea') {
+        const body = o.content != null ? escapeHtml(String(o.content)) : (o.value != null ? escapeHtml(String(o.value)) : '');
+        return '<textarea' + attrStr + '>' + body + '</textarea>';
+      }
+      return '<input' + attrStr + ' />';
+    }
+
+    // FormField: enforces explicit accessible labeling via <label for> (H44), aria-label (ARIA14), or aria-labelledby (ARIA16).
+    function FormField(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const label = typeof o.label === 'string' ? o.label.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      if (!label && !labelledBy) {
+        throw new Error('EDS.FormField requires a non-empty label or labelledBy');
+      }
+      const mode = o.mode || (labelledBy ? 'labelledby' : 'label');
+      const suffixHtml = o.suffixHtml || '';
+      if (mode === 'aria') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-label': label });
+        return ctrl + suffixHtml;
+      }
+      if (mode === 'labelledby') {
+        const ctrl = o.controlHtml != null
+          ? o.controlHtml
+          : renderFormControlElement(o, { 'aria-labelledby': labelledBy });
+        return ctrl + suffixHtml;
+      }
+      const fieldId = (o.id != null && String(o.id).trim() !== '')
+        ? String(o.id).trim()
+        : ('eds-field-' + (++formFieldUid));
+      const labelClasses = [];
+      if (o.srOnly) labelClasses.push('sr-only');
+      if (o.labelClass) labelClasses.push(String(o.labelClass).trim());
+      const clsAttr = labelClasses.length ? ' class="' + escapeHtml(labelClasses.join(' ')) + '"' : '';
+      const titleAttr = o.labelTitle ? ' title="' + escapeHtml(String(o.labelTitle)) + '"' : '';
+      const labelHtml = '<label' + clsAttr + ' for="' + escapeHtml(fieldId) + '"' + titleAttr + '>' + escapeHtml(label) + '</label>';
+      const ctrl = o.controlHtml != null
+        ? o.controlHtml
+        : renderFormControlElement(Object.assign({}, o, { id: fieldId }));
+      const inner = labelHtml + ctrl + suffixHtml;
+      if (o.wrapperClass) {
+        const wTag = o.wrapperTag || 'span';
+        return '<' + wTag + ' class="' + escapeHtml(o.wrapperClass) + '">' + inner + '</' + wTag + '>';
+      }
+      return inner;
+    }
+
+    // TableControl: accessible form control for table cells using row/column context (ARIA14) or aria-labelledby (ARIA16).
+    function TableControl(opts) {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const explicitLabel = typeof o.label === 'string' ? o.label.trim() : '';
+      const rowLabel = typeof o.rowLabel === 'string' ? o.rowLabel.trim() : '';
+      const colLabel = typeof o.colLabel === 'string' ? o.colLabel.trim() : '';
+      const labelledBy = typeof o.labelledBy === 'string' ? o.labelledBy.trim() : '';
+      const computedLabel = explicitLabel || [rowLabel, colLabel].filter(Boolean).join(' - ');
+      if (!computedLabel && !labelledBy) {
+        throw new Error('EDS.TableControl requires a non-empty label, rowLabel/colLabel, or labelledBy');
+      }
+      const ariaAttrs = labelledBy
+        ? { 'aria-labelledby': labelledBy }
+        : { 'aria-label': computedLabel };
+      return renderFormControlElement(o, ariaAttrs) + (o.suffixHtml || '');
+    }
+
+    const INTERACTIVE_DESCENDANT_SELECTOR = 'button, a, input, select, textarea, summary, details, [contenteditable]';
+
+    function bindKeyboardRow(el, onActivate, opts) {
+      if (!el || typeof el.addEventListener !== 'function' || typeof onActivate !== 'function') return;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const ignoreSelector = o.ignoreSelector || INTERACTIVE_DESCENDANT_SELECTOR;
+      if (!el.hasAttribute('tabindex')) {
+        el.setAttribute('tabindex', '0');
+      }
+      if (o.selected != null) {
+        el.setAttribute('aria-selected', String(Boolean(o.selected)));
+      }
+      const isIgnoredTarget = (target) => {
+        if (!target || target === el || typeof target.closest !== 'function') return false;
+        const hit = target.closest(ignoreSelector);
+        return Boolean(hit && hit !== el && el.contains(hit));
+      };
+      const updateSelection = () => {
+        if (o.selectGroup) {
+          const peers = typeof o.selectGroup === 'function'
+            ? o.selectGroup(el)
+            : (typeof o.selectGroup === 'string' && el.parentElement
+                ? el.parentElement.querySelectorAll(o.selectGroup)
+                : o.selectGroup);
+          if (peers && typeof peers.forEach === 'function') {
+            peers.forEach((peer) => peer.setAttribute('aria-selected', String(peer === el)));
+            return;
+          }
+        }
+        if (o.updateAriaSelected !== false) {
+          el.setAttribute('aria-selected', 'true');
+        }
+      };
+      const trigger = (ev) => {
+        updateSelection();
+        onActivate(ev, el);
+      };
+      if (o.bindClick !== false) {
+        el.addEventListener('click', (ev) => {
+          if (isIgnoredTarget(ev.target)) return;
+          trigger(ev);
+        });
+      }
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.defaultPrevented) return;
+        if (isIgnoredTarget(ev.target)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.repeat) trigger(ev);
+      });
+    }
+
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      FormField,
+      TableControl,
+      bindKeyboardRow,
       MetricAtom,
       VerdictBadge,
       StageCard,
@@ -869,11 +1586,18 @@
       RoleBadge,
       QualityDelta,
       EmptyState,
+      BoardLoadActions,
+      bindBoardLoadActions,
+      syncBoardLoadActions,
+      ErrorState,
       ComputeLoader,
       TechDetails,
       InspectorSection,
       mountPrimaryAction,
       attachSplitter,
+      isAsyncActionBusy,
+      runAsyncAction,
+      attachTablist,
       formatDuration,
       formatRelativeTime,
       formatOwnerShort,

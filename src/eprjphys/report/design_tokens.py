@@ -76,6 +76,7 @@ _INVARIANT: dict[str, _Group] = {
         ("--sp-4", "16px"),
         ("--sp-6", "24px"),
         ("--radius", "2px"),
+        ("--dialog-radius", "var(--radius)"),
         ("--row-h-compact", "24px"),
         ("--row-h", "28px"),
         ("--dur-fast", "120ms"),
@@ -88,6 +89,8 @@ _INVARIANT: dict[str, _Group] = {
         ("--target-min", "24px"),
         ("--inspector-w", "320px"),
         ("--inspector-w-wide", "360px"),
+        ("--drawer-w", "min(520px, calc(100vw - 32px))"),
+        ("--drawer-side-w", "min(410px, 96vw)"),
     ),
     "heat": (
         # Perceptually uniform sequential scale (inferno), 9 evenly spaced stops.
@@ -213,6 +216,9 @@ _LIGHT: dict[str, _Group] = {
         ("--scroll-thumb", "#BFBFBF"),
         ("--scroll-thumb-hover", "#999999"),
         ("--shadow-pop", "0 2px 8px rgba(0, 0, 0, 0.15)"),
+        ("--dialog-backdrop", "rgba(0, 0, 0, 0.52)"),
+        ("--dialog-border", "var(--border-control-hi)"),
+        ("--dialog-shadow", "var(--shadow-pop)"),
     ),
     "text": (
         ("--text-primary", "#262626"),
@@ -280,37 +286,6 @@ _LIGHT: dict[str, _Group] = {
         ("--series-6", "#237804"),
         ("--chart-cursor", "#CF1322"),
     ),
-    "legacy": (
-        # Deprecated aliases kept so the pre-EDS stylesheet keeps rendering while it is
-        # migrated. New code MUST use the verdict / interaction / pcb channels instead.
-        ("--bg-canvas", "#FAFAFA"),
-        ("--canvas-empty-cell", "#E8E8E8"),
-        ("--canvas-frame", "#BDBDBD"),
-        ("--canvas-grid", "#EFEFEF"),
-        ("--canvas-text", "#8C8C8C"),
-        ("--bg-btn-primary-disabled", "#E6E6E6"),
-        ("--border-btn-primary-disabled", "#D9D9D9"),
-        ("--text-btn-primary-disabled", "#A8A8A8"),
-        ("--bg-row-hover", "#F2F6FC"),
-        ("--bg-row-selected", "#E6F7FF"),
-        ("--focus-ring", "0 0 0 1px #1890FF"),
-        ("--warn-btn", "#C47B11"),
-        ("--warn-btn-hover", "#D98E1A"),
-        ("--warn-btn-active", "#A6650B"),
-        ("--warn-btn-border", "#A6650B"),
-        ("--ok", "#389E0D"),
-        ("--ok-bg", "rgba(82, 196, 26, 0.10)"),
-        ("--ok-border", "#B7EB8F"),
-        ("--warn", "#D48806"),
-        ("--warn-bg", "rgba(250, 173, 20, 0.12)"),
-        ("--warn-border", "#FFE58F"),
-        ("--err", "#CF1322"),
-        ("--err-bg", "rgba(255, 77, 79, 0.10)"),
-        ("--err-border", "#FFA39E"),
-        ("--info", "#096DD9"),
-        ("--info-bg", "rgba(24, 144, 255, 0.10)"),
-        ("--info-border", "#91D5FF"),
-    ),
 }
 
 _DARK: dict[str, _Group] = {
@@ -375,6 +350,9 @@ _DARK: dict[str, _Group] = {
         ("--scroll-thumb", "#6A6A6A"),
         ("--scroll-thumb-hover", "#868686"),
         ("--shadow-pop", "0 2px 8px rgba(0, 0, 0, 0.45)"),
+        ("--dialog-backdrop", "rgba(0, 0, 0, 0.62)"),
+        ("--dialog-border", "var(--border-control-hi)"),
+        ("--dialog-shadow", "var(--shadow-pop)"),
     ),
     "text": (
         ("--text-primary", "#E6E6E6"),
@@ -439,35 +417,6 @@ _DARK: dict[str, _Group] = {
         ("--series-5", "#B37FEB"),
         ("--series-6", "#95DE64"),
         ("--chart-cursor", "#FF7875"),
-    ),
-    "legacy": (
-        ("--bg-canvas", "#1E1E1E"),
-        ("--canvas-empty-cell", "#282828"),
-        ("--canvas-frame", "#4D4D4D"),
-        ("--canvas-grid", "#252525"),
-        ("--canvas-text", "#858585"),
-        ("--bg-btn-primary-disabled", "#4A4A4A"),
-        ("--border-btn-primary-disabled", "#555555"),
-        ("--text-btn-primary-disabled", "#808080"),
-        ("--bg-row-hover", "#353535"),
-        ("--bg-row-selected", "#434950"),
-        ("--focus-ring", "0 0 0 1px #1890FF"),
-        ("--warn-btn", "#C47B11"),
-        ("--warn-btn-hover", "#D98E1A"),
-        ("--warn-btn-active", "#A6650B"),
-        ("--warn-btn-border", "#A6650B"),
-        ("--ok", "#52C41A"),
-        ("--ok-bg", "rgba(82, 196, 26, 0.12)"),
-        ("--ok-border", "#3B6E22"),
-        ("--warn", "#FAAD14"),
-        ("--warn-bg", "rgba(250, 173, 20, 0.12)"),
-        ("--warn-border", "#876214"),
-        ("--err", "#FF4D4F"),
-        ("--err-bg", "rgba(255, 77, 79, 0.13)"),
-        ("--err-border", "#8C2D2E"),
-        ("--info", "#40A9FF"),
-        ("--info-bg", "rgba(24, 144, 255, 0.12)"),
-        ("--info-border", "#1D5A99"),
     ),
 }
 
@@ -535,7 +484,6 @@ _GROUP_ORDER: tuple[tuple[str, Mapping[str, _Group], str], ...] = (
     ("series", _LIGHT, "series"),
     ("heat", _INVARIANT, "heat"),
     ("pcb", _INVARIANT, "pcb"),
-    ("legacy", _LIGHT, "legacy"),
 )
 
 
