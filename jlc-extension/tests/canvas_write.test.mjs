@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 
 const board = { projectUuid: 'p1', documentUuid: 'board-1' };
-let api, task;
+let api, task, readEdaProjectContext, verifyCanvasBeforeWrite;
 beforeEach(async () => {
   vi.resetModules();
   api = await import('panel:write');
@@ -10,10 +10,12 @@ beforeEach(async () => {
     setExecutionGuard: vi.fn(), setOwnershipGuard: vi.fn(),
     unpackEnvelope: raw => raw.inner ?? raw,
   };
+  readEdaProjectContext = vi.fn().mockResolvedValue(board);
+  verifyCanvasBeforeWrite = vi.fn();
   vi.stubGlobal('eprjphysTaskModule', task);
-  vi.stubGlobal('readEdaProjectContext', vi.fn().mockResolvedValue(board));
+  vi.stubGlobal('readEdaProjectContext', readEdaProjectContext);
   vi.stubGlobal('sameCanvas', (a, b) => a.projectUuid === b.projectUuid && a.documentUuid === b.documentUuid);
-  vi.stubGlobal('verifyCanvasBeforeWrite', vi.fn());
+  vi.stubGlobal('verifyCanvasBeforeWrite', verifyCanvasBeforeWrite);
   vi.stubGlobal('isConfirmedPatchResult', result => result.committed === true && result.ok === true);
 });
 

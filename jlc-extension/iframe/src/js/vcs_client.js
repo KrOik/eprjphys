@@ -197,7 +197,15 @@
       }
       return false;
     }
-    if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) return true;
+    if (data?.board_token && data.board_token === state.boardToken && !state.boardDirty) {
+      state.lastVerifiedCanvasExport = {
+        boardToken: state.boardToken,
+        canvasSignature: state.canvasSignature,
+        canvasRevision: state.canvasRevision,
+        boardReadVersion: state.boardReadVersion,
+      };
+      return true;
+    }
     if (state.lastBoardSyncError) {
       vcsShowErrorBanner(state.lastBoardSyncError, '同步当前 PCB 失败', { recovery: 'board-sync' });
     } else {
@@ -552,19 +560,21 @@
       }
 
       if (state.vcs.initialized) {
-        try {
-          const lg = await bridgeRequest('/api/v1/vcs/log', 'POST', { repo_root: repoRoot, limit: 30 });
-          if (stale()) return;
-          state.vcs.commits = Array.isArray(lg.commits) ? lg.commits : [];
-        } catch (_eLog) {
+        const [logRes, ledgerRes] = await Promise.allSettled([
+          bridgeRequest('/api/v1/vcs/log', 'POST', { repo_root: repoRoot, limit: 30 }),
+          bridgeRequest('/api/v1/vcs/ledger', 'POST', { repo_root: repoRoot, action: 'ledger', limit: 30 }),
+        ]);
+        if (stale()) return;
+        if (logRes.status === 'fulfilled') {
+          const lg = logRes.value;
+          state.vcs.commits = lg && Array.isArray(lg.commits) ? lg.commits : [];
+        } else {
           state.vcs.commits = [];
         }
-        if (stale()) return;
-        try {
-          const ld = await bridgeRequest('/api/v1/vcs/ledger', 'POST', { repo_root: repoRoot, action: 'ledger', limit: 30 });
-          if (stale()) return;
-          state.vcs.ledger = Array.isArray(ld.ledger) ? ld.ledger : (Array.isArray(ld.entries) ? ld.entries : []);
-        } catch (_eLed) {
+        if (ledgerRes.status === 'fulfilled') {
+          const ld = ledgerRes.value;
+          state.vcs.ledger = ld && Array.isArray(ld.ledger) ? ld.ledger : (ld && Array.isArray(ld.entries) ? ld.entries : []);
+        } else {
           state.vcs.ledger = [];
         }
         if (!state.vcs.reviewOwnsPair && state.vcs.commits.length >= 2 && (state.vcs.diffBaseRef === 'HEAD' || !state.vcs.diffBaseRef)) {
@@ -1381,6 +1391,13 @@
     const initialTarget = state.vcs.ciTarget;
     if (!await ensureFreshBoardSyncedForVcs() || attempt !== ciStartSeq ||
         state.vcs.ciTarget !== initialTarget || state.vcs.ciBusy) return null;
+    const verifiedSync = state.lastVerifiedCanvasExport &&
+      state.lastVerifiedCanvasExport.boardToken === state.boardToken &&
+      state.lastVerifiedCanvasExport.canvasSignature === state.canvasSignature &&
+      state.lastVerifiedCanvasExport.canvasRevision === state.canvasRevision &&
+      state.lastVerifiedCanvasExport.boardReadVersion === state.boardReadVersion
+      ? { ...state.lastVerifiedCanvasExport }
+      : null;
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
       showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
@@ -1498,8 +1515,14 @@
         body.commit_id = state.vcs.headCommit.commit_id;
       }
       requireCurrent();
+      const preDrcRevision = state.canvasRevision;
       const hostDrc = checkStages.includes('native_drc') ? await collectHostDrcForSignoff() : null;
-      if (hasEda()) await verifyCanvasBeforeWrite();
+      const canReuseVerified = Boolean(
+        verifiedSync &&
+        state.canvasRevision === preDrcRevision &&
+        state.canvasRevision === verifiedSync.canvasRevision
+      );
+      if (hasEda()) await verifyCanvasBeforeWrite(canReuseVerified ? { verifiedSync } : undefined);
       if (hostDrc) {
         body.host_drc = hostDrc;
       }

@@ -23,11 +23,6 @@ def _node(x, y, layer):
     return (round(x, 7), round(y, 7), layer)
 
 
-def _crossing(p, q, a, b):
-    """Parameter on p-q where two segments meet. Ignore collinear overlap."""
-    return _crossing_xy(p[0], p[1], q[0], q[1], a[0], a[1], b[0], b[1])
-
-
 def _at(p, q, t):
     return _node(p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2])
 
