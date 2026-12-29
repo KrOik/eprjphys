@@ -150,9 +150,11 @@ export default defineConfig({
       const group = groups[id.substring(1)];
       const needsProtocol = ['bridge_client', 'physics_board', 'workbench_bridge']
         .some(name => group.files.includes(name));
-      const wanted = needsProtocol && !group.files.includes('bridge_protocol')
-        ? ['bridge_protocol', ...group.files]
-        : group.files;
+      const needsSha256 = ['vault_security', 'engine_version']
+        .some(name => group.files.includes(name));
+      const wanted = [...group.files];
+      if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
+      if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
       const files = source('iframe/src/index.tpl.html').split(/\r?\n/)
         .map(line => /^@@include js\/(\w+)\.js$/.exec(line)?.[1])
         .filter(name => wanted.includes(name));
