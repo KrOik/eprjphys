@@ -18,15 +18,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 from eprjphys import pipeline
-from eprjphys.mcp.context import McpRuntimeContext
-from eprjphys.mcp.handle_store import HandleRecord, HandleStore, HandleStoreError
-from eprjphys.mcp.middleware import McpToolError
-from eprjphys.mcp.project_cache import Project, read_project
+from eprjphys.orchestration.handle_store import HandleRecord, HandleStore, HandleStoreError
+from eprjphys.orchestration.project_cache import Project, read_project
 from eprjphys.services.board_service import compute_board_snapshot_fingerprint
 from eprjphys.services.board_snapshot import (
     _cached_board_entry,
     _require_bridge,
     bound_live_snapshot,
+)
+from eprjphys.services.runtime_contracts import (
+    RuntimeContextProtocol as McpRuntimeContext,
+)
+from eprjphys.services.runtime_contracts import (
+    ServiceError as McpToolError,
 )
 
 _FALLBACK_HANDLES_ATTR: str = "_eprjphys_fallback_handle_store"
