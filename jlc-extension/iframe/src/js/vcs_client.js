@@ -1586,7 +1586,7 @@
       }
     }
     invalidateSignoff({ keepReport: true });
-    showBanner('已取消硬件签核。', 'info');
+    showBanner('已取消硬件预检。', 'info');
     if (jobId) {
       try {
         await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jobId, job_id: jobId }, { timeoutMs: 3000 });
@@ -1659,7 +1659,7 @@
     const targetName = state.vcs.ciTarget || 'pr-fast';
     const binding = captureSignoffBinding();
     const guard = await PerformanceGuard.confirmBeforeSolve({
-      taskLabel: '硬件签核（' + checkTargetLabel(targetName) + '）',
+      taskLabel: '硬件预检（' + checkTargetLabel(targetName) + '）',
       triggerSource: o.triggerSource || 'manual',
       onResume: () => vcsRunCiPipeline(Object.assign({}, o, { triggerSource: 'manual' })),
     });
@@ -1679,7 +1679,7 @@
     vcsRunningCi = ciRun;
     const ownsRun = () => state.vcs.ciRunId === runId && state.vcs.ciBusy && !ciRun.cancelled;
     const requireCurrent = () => {
-      if (ciRun.cancelled) throw Object.assign(new Error('已取消硬件签核'), { name: 'AbortError', cancelled: true });
+      if (ciRun.cancelled) throw Object.assign(new Error('已取消硬件预检'), { name: 'AbortError', cancelled: true });
       if (!ownsRun() || !signoffBindingCurrent(binding)) throw new Error('PCB 内容已变化，请重新同步并签核。');
     };
     const checkStages = selectedCheckStages();
@@ -1855,7 +1855,7 @@
           if (pollResp && pollResp.status === 'cancelled') {
             ciRun.cancelled = true;
             invalidateSignoff({ keepReport: true });
-            showBanner('已取消硬件签核。', 'info');
+            showBanner('已取消硬件预检。', 'info');
             return null;
           }
           if (pollResp) applyProgress(pollResp.progress);
@@ -1863,11 +1863,11 @@
             continue;
           }
           if (pollResp.status === 'cancelled') {
-            showBanner('已取消本次硬件签核。', 'warn');
+            showBanner('已取消本次硬件预检。', 'warn');
             return null;
           }
           if (pollResp.status === 'error') {
-            throw new Error(pollResp.error || '多阶段硬件签核执行失败');
+            throw new Error(pollResp.error || '多阶段硬件预检执行失败');
           }
           finalResp = pollResp;
           break;
@@ -1878,7 +1878,7 @@
       }
       requireCurrent();
       if (finalResp && finalResp.status === 'cancelled') {
-        showBanner('已取消本次硬件签核。', 'warn');
+        showBanner('已取消本次硬件预检。', 'warn');
         return null;
       }
       if (!finalResp?.report) throw new Error(finalResp?.error || '签核未返回完整报告，请重新运行。');
@@ -1905,7 +1905,7 @@
         ciRun.cancelled ||
         (err && (err.cancelled || err.name === 'AbortError'))
       );
-      if (!isCancelled && state.vcs.ciRunId === runId) vcsShowErrorBanner(err, '运行多阶段硬件签核失败');
+      if (!isCancelled && state.vcs.ciRunId === runId) vcsShowErrorBanner(err, '运行多阶段硬件预检失败');
       return null;
     } finally {
       if (clockTimer !== null) clearInterval(clockTimer);

@@ -10,6 +10,7 @@ from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.topology import BoardTopology
 from eprjphys.core.topology_parts import ordered
 from eprjphys.core.watermark import build_payload, seal_structured_dict, weave_text_watermark
+from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
 
 
 def _payload(surface):
@@ -122,6 +123,7 @@ def render_topology_markdown(
             lines.append("")
     if topo.parse_warnings:
         lines.extend(["", "## 解析提示", "", *("- " + _md(w) for w in topo.parse_warnings)])
+    lines.extend(["", f"> {NON_CERTIFICATION_DISCLAIMER_ZH}"])
     return "\n".join(lines) + "\n"
 
 

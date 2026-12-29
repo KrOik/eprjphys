@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#e9e6df">
-  <meta name="description" content="EprjPhys 是嘉立创 EDA 专业版的 PCB 物理预检工具。在本机分析压降与温升、地回流和信号完整性，对照改版差异，完成投板前的硬件签核。">
+  <meta name="description" content="EprjPhys 是嘉立创 EDA 专业版的 PCB 物理预检工具。在本机分析压降与温升、地回流和信号完整性，对照改版差异，完成投板前的硬件预检。">
   <title>EprjPhys — PCB 物理预检与设计审查</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./media/icon-64.png">
   <link rel="preload" as="image" href="./media/boards/thermal.webp" fetchpriority="high">
@@ -105,18 +105,18 @@
         </article>
         <article id="signoff" class="slide" aria-labelledby="signoff-name" hidden>
           <div class="copy">
-            <div class="eyebrow"><span id="signoff-name">硬件签核</span><small lang="en">Hardware sign-off</small></div>
+            <div class="eyebrow"><span id="signoff-name">硬件预检</span><small lang="en">Hardware pre-check</small></div>
             <h2>投板之前，<br>把好最后一关。</h2>
             <p>逐项核对网表、物理指标和项目规则，<br>定位阻断项，导出报告供团队复核。</p>
           </div>
           <figure class="art">
-            <img src="./media/boards/signoff.webp" alt="硬件签核示意图，绿色盾牌位于电路板中央" width="1240" height="1042" loading="lazy" draggable="false">
-            <figcaption><span>签核阶段</span><b>S0–S5</b></figcaption>
+            <img src="./media/boards/signoff.webp" alt="硬件预检示意图，绿色盾牌位于电路板中央" width="1240" height="1042" loading="lazy" draggable="false">
+            <figcaption><span>预检阶段</span><b>S0–S5</b></figcaption>
           </figure>
           <template data-focus="0.36 0.43">
-            <img src="./media/screens/signoff.webp" width="1024" height="800" alt="六阶段硬件签核已运行，S4 项目规则校验发现 81 项阻断违例">
+            <img src="./media/screens/signoff.webp" width="1024" height="800" alt="六阶段硬件预检已运行，S4 项目规则校验发现 81 项阻断违例">
             <h3>S4 项目规则校验</h3>
-            <p>六个签核阶段均已执行，项目规则校验发现 81 项阻断违例。右侧检查器列出首个问题所在的网络、铜层和坐标。</p>
+            <p>六个预检阶段均已执行，项目规则校验发现 81 项阻断违例。右侧检查器列出首个问题所在的网络、铜层和坐标。</p>
           </template>
         </article>
       </div>
@@ -125,7 +125,7 @@
         <img data-feature="return" src="./media/previews/return.webp" alt="放大地回流分析软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
         <img data-feature="signal" src="./media/previews/usb-diff.png" alt="放大信号完整性软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
         <img data-feature="review" src="./media/previews/review.webp" alt="放大版本对比软件界面" width="396" height="254" draggable="false" loading="lazy" hidden>
-        <img data-feature="signoff" src="./media/previews/signoff.webp" alt="放大硬件签核软件界面" width="396" height="309" draggable="false" loading="lazy" hidden>
+        <img data-feature="signoff" src="./media/previews/signoff.webp" alt="放大硬件预检软件界面" width="396" height="309" draggable="false" loading="lazy" hidden>
         <svg aria-hidden="true"><use href="#expand"/></svg>
       </button>
       <div class="transport">
@@ -142,9 +142,10 @@
       <button data-slide="return" aria-pressed="false"><svg data-icon="return" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M3 9h12M5 12h8M7 15h4M15 4a8 8 0 0 1-1 16H5m3-3-3 3 3 3"/></svg>地回流</button>
       <button data-slide="signal" aria-pressed="false"><svg data-icon="signal" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h4l3-9 5 18 3-9h5"/></svg>信号完整性</button>
       <button data-slide="review" aria-pressed="false"><svg data-icon="review" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M12 2v20M7 9v5m10-4v5"/></svg>版本对比</button>
-      <button data-slide="signoff" aria-pressed="false"><svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg>硬件签核</button>
+      <button data-slide="signoff" aria-pressed="false"><svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg>硬件预检</button>
     </nav>
     <span class="hint" aria-hidden="true"><i></i>滚动切换</span>
+    <p class="disclaimer">注：分析结果为确定性模型预检估算，不代替实测或投板签核。</p>
   </footer>
   <div class="glove" aria-hidden="true"><canvas id="hand"></canvas></div>
 

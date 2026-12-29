@@ -74,6 +74,18 @@ FORBIDDEN_COPY_PHRASES: tuple[str, ...] = (
     "门禁",
     "高危",
     "约束即代码",
+    "实测",
+    "投板签核",
+    "硬件签核",
+)
+PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
+    "实测",
+    "投板签核",
+    "硬件签核",
+)
+ALLOWED_DISCLAIMER_PHRASES: tuple[str, ...] = (
+    "不代替实测或投板签核",
+    "不能替代专业仿真与实测",
 )
 TECH_ATTR = "data-eds-tech"
 VISIBLE_ATTRS: frozenset[str] = frozenset({"title", "placeholder", "aria-label", "alt"})
@@ -111,6 +123,11 @@ TERM_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 COPY_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (phrase, re.compile(re.escape(phrase))) for phrase in FORBIDDEN_COPY_PHRASES
 )
+PROVENANCE_COPY_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (phrase, re.compile(re.escape(phrase))) for phrase in PROVENANCE_COPY_PHRASES
+)
+_META_DESC_RE = re.compile(r'<meta\b[^>]*\bname\s*=\s*["\']description["\'][^>]*>', re.I)
+_CONTENT_ATTR_RE = re.compile(r'\bcontent\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.I)
 _MARKUP_RE = re.compile(r"<[A-Za-z/!]")
 _CJK_RE = re.compile(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]")
 _JS_TOKEN_RE = re.compile(
@@ -557,6 +574,84 @@ def lint_python_ui(path: str, source: str, expected_tokens: str) -> list[Violati
     return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
 
 
+def _strip_allowed_disclaimers(text: str) -> str:
+    cleaned = text
+    for phrase in ALLOWED_DISCLAIMER_PHRASES:
+        if phrase in cleaned:
+            cleaned = cleaned.replace(phrase, " " * len(phrase))
+    return cleaned
+
+
+def _provenance_copy_hits(text: str) -> Iterator[tuple[int, str]]:
+    cleaned = _strip_allowed_disclaimers(text)
+    for phrase, pattern in PROVENANCE_COPY_RES:
+        for m in pattern.finditer(cleaned):
+            yield cleaned.count("\n", 0, m.start()), phrase
+
+
+def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
+    """Lint provenance & sign-off copy in Python, HTML, JSON, or Markdown files."""
+    text = text.replace("\r\n", "\n")
+    lines = text.split("\n")
+    out: list[Violation] = []
+    if suffix == ".py":
+        for lineno, value in _python_string_constants(text):
+            for offset, phrase in _provenance_copy_hits(value):
+                out.append(_visible_violation(path, lineno + offset, "FORBIDDEN_COPY", phrase))
+    elif suffix == ".html":
+        parser = _VisibleTextParser(collect_scripts=True)
+        parser.feed(text)
+        parser.close()
+        for lineno, chunk in parser.chunks:
+            for offset, phrase in _provenance_copy_hits(chunk):
+                out.append(_visible_violation(path, lineno + offset, "FORBIDDEN_COPY", phrase))
+        for lineno, line in _iter_lines(text):
+            m_meta = _META_DESC_RE.search(line)
+            if m_meta:
+                m_content = _CONTENT_ATTR_RE.search(m_meta.group(0))
+                content = (m_content.group(1) or m_content.group(2) or "") if m_content else ""
+                for _, phrase in _provenance_copy_hits(content):
+                    out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
+    elif suffix in (".json", ".md"):
+        for lineno, line in _iter_lines(text):
+            for _, phrase in _provenance_copy_hits(line):
+                out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
+    return _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
+
+
+def collect_repo_copy_targets(repo_root: Path) -> list[Path]:
+    targets: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(p: Path) -> None:
+        if p.is_file() and p not in seen:
+            seen.add(p)
+            targets.append(p)
+
+    for rel in (
+        "README.md",
+        "jlc-extension/README.md",
+        "jlc-extension/extension.json",
+        "docs/feature-catalog.md",
+        "scene/index.html",
+    ):
+        _add(repo_root / rel)
+
+    skip_rel = {VISUAL_DIFF, HTML_ASSETS}
+    for rel_dir in (
+        "src/eprjphys/report",
+        "src/eprjphys/vcs/ci",
+        "src/eprjphys/mcp",
+    ):
+        d = repo_root / rel_dir
+        if d.is_dir():
+            for p in sorted(d.rglob("*.py")):
+                rel = p.relative_to(repo_root).as_posix()
+                if rel not in skip_rel:
+                    _add(p)
+    return targets
+
+
 def collect_targets(repo_root: Path) -> list[Path]:
     targets: list[Path] = []
     src_dir = repo_root / IFRAME_SRC_DIR
@@ -576,6 +671,7 @@ def check_ui_spec(repo_root: Path) -> dict[str, object]:
     expected = _load_tokens_css(repo_root)
     violations: list[Violation] = []
     targets = collect_targets(repo_root)
+    repo_copy_targets = collect_repo_copy_targets(repo_root)
     for path in targets:
         rel = path.relative_to(repo_root).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -615,12 +711,17 @@ def check_ui_spec(repo_root: Path) -> dict[str, object]:
                     "assembled iframe must embed EDS_TOKENS_CSS (see build_iframe.py)",
                 )
             )
+    for path in repo_copy_targets:
+        rel = path.relative_to(repo_root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        violations += lint_repo_copy(rel, text, path.suffix.lower())
+    all_scanned = [*targets, *repo_copy_targets]
     by_rule: dict[str, int] = {}
     for v in violations:
         by_rule[v.rule] = by_rule.get(v.rule, 0) + 1
     return {
         "ok": not violations,
-        "filesScanned": [p.relative_to(repo_root).as_posix() for p in targets],
+        "filesScanned": [p.relative_to(repo_root).as_posix() for p in all_scanned],
         "countsByRule": dict(sorted(by_rule.items())),
         "violations": [asdict(v) for v in violations],
     }
