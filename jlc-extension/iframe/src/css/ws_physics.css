@@ -685,7 +685,7 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
 .tabs-seg {
   display: inline-flex;
   align-items: center;
-  height: 22px;
+  min-height: 26px;
   border: 1px solid var(--border-control);
   border-radius: var(--radius);
   background: var(--bg-control);
@@ -693,7 +693,11 @@ body:not(.wb-standard) .ws-phy-hero .pane-head-actions { flex-shrink:0; }
   flex-shrink: 0;
 }
 .tabs-seg .tab {
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-2);
   background: transparent;
   color: var(--text-secondary);
