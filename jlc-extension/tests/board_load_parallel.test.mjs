@@ -31,14 +31,14 @@ function makeMockWorkerEnv({ blocked = false, errorOnStart = false } = {}) {
       this.terminate = terminate;
       this.port = {
         postMessage: (data) => {
-          queueMicrotask(() => {
+          globalThis.queueMicrotask(() => {
             this.onmessage?.({ data: structuredClone(data) });
           });
         },
       };
       spawned.push(this);
       if (errorOnStart) {
-        queueMicrotask(() => {
+        globalThis.queueMicrotask(() => {
           this.onerror?.({ preventDefault: vi.fn() });
         });
         return;
@@ -48,7 +48,7 @@ function makeMockWorkerEnv({ blocked = false, errorOnStart = false } = {}) {
       });
     }
     postMessage(data) {
-      queueMicrotask(() => {
+      globalThis.queueMicrotask(() => {
         this.port.onmessage?.({ data: structuredClone(data) });
       });
     }

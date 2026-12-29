@@ -22,8 +22,7 @@ export function attachViewer(currentSlide) {
     zoom = scale
     control.setAttribute('aria-label', zoom > 1 ? '缩小截图' : '放大截图')
     control.setAttribute('aria-pressed', String(zoom > 1))
-    photo.setAttribute('aria-pressed', String(zoom > 1))
-    photo.setAttribute('aria-label', zoom > 1 ? '还原截图大小，可拖动查看' : '放大查看截图')
+    photo.dataset.zoomed = String(zoom > 1)
     const bounds = photo.getBoundingClientRect()
     const image = photo.querySelector('img')
     if (!image) return
@@ -76,11 +75,11 @@ export function attachViewer(currentSlide) {
     image.draggable = false
     viewer.style.setProperty('--ratio', image.width / image.height)
     photo.setAttribute('aria-busy', 'true')
-    control.disabled = photo.disabled = true
+    control.disabled = true
     image.addEventListener('load', () => {
       if (!photo.contains(image)) return
       photo.removeAttribute('aria-busy')
-      control.disabled = photo.disabled = false
+      control.disabled = false
     }, { once: true })
     image.addEventListener('error', () => {
       if (!photo.contains(image)) return

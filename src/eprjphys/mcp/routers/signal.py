@@ -134,13 +134,17 @@ def handle_signal_waveform(
         board_ref=req.board_ref,
         board_token=req.board_token,
     )
+    config = (
+        req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if req.config
+        else {}
+    )
+    config.setdefault("spectrum", False)
     out = run_signal_waveform(
         source.board_path,
         intent_path=req.intent_path,
         nets=req.nets,
-        config=req.config.model_dump(mode="json", by_alias=True, exclude_none=True)
-        if req.config
-        else None,
+        config=config,
         surface="mcp",
     )
     board_ref = mint_and_cache_board_ref(
