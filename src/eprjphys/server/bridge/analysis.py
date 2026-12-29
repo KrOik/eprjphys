@@ -1326,7 +1326,8 @@ def _compute_full_analysis_payload(
     def _run_rp_only() -> BoardReturnPathReport:
         if rp_cached is not None:
             return rp_cached
-        computed_rp = scan_board_return_paths(eff_board, merge_radius_mm=rp_merge_radius_mm)
+        with entry.mountings.scope(eff_board):
+            computed_rp = scan_board_return_paths(eff_board, merge_radius_mm=rp_merge_radius_mm)
         if return_path_cache is not None:
             return_path_cache.put(rp_cache_key, computed_rp)
         return computed_rp
