@@ -1849,7 +1849,7 @@
       input.setAttribute('aria-invalid', String(!validHeight));
       const hasContent = Boolean(sState.mode === 'custom' ? sState.customResult : sState.lastComposed?.svg);
       $('btnSilkExportSvg').disabled = !validHeight || !hasContent;
-      $('btnSilkExportPng').disabled = !validHeight || !hasContent;
+      $('btnSilkExportPng').disabled = !validHeight || !hasContent || sState.busy;
       $('btnSilkPlace').disabled = !validHeight || !hasContent || sState.busy;
     }
 
@@ -1997,22 +1997,28 @@
     }
 
     async function handleExportPng() {
-      if (!hasValidSilkHeight()) return;
+      if (sState.busy || !hasValidSilkHeight()) return;
       const fname = currentExportBaseName() + '.png';
-      try {
-        if (sState.mode === 'custom') {
+      if (sState.mode === 'custom') {
+        try {
           if (!sState.customResult || !sState.customResult.dataUrl) {
             setStatus('请先选择并转换自定义图片。', 'warn');
             return;
           }
           downloadBinaryBlob(null, sState.customResult.dataUrl, fname);
           setStatus('已导出单色 PNG 文件 ' + fname, 'ok');
-          return;
+        } catch (err) {
+          setStatus('导出 PNG 失败：' + (err && err.message ? err.message : String(err)), 'err');
         }
-        if (!sState.lastComposed || !sState.lastComposed.svg || !rendererReady()) {
-          setStatus('当前没有可导出的丝印图形。', 'warn');
-          return;
-        }
+        return;
+      }
+      if (!sState.lastComposed || !sState.lastComposed.svg || !rendererReady()) {
+        setStatus('当前没有可导出的丝印图形。', 'warn');
+        return;
+      }
+      const btnPng = $('btnSilkExportPng');
+      const btnPlace = $('btnSilkPlace');
+      const run = async () => {
         const png = await SilkscreenRenderer.rasterizeSvgToPng(
           sState.lastComposed.svg,
           sState.lastComposed.widthMm,
@@ -2021,8 +2027,46 @@
         );
         downloadBinaryBlob(png.blob, png.dataUrl, fname);
         setStatus('已导出高分辨率 PNG 文件 ' + fname + ' (' + png.pixelWidth + '×' + png.pixelHeight + ' px)', 'ok');
-      } catch (err) {
+      };
+      const onBusyChange = (busy) => {
+        sState.busy = busy;
+        syncSilkOutputControls();
+      };
+      const onError = (err) => {
         setStatus('导出 PNG 失败：' + (err && err.message ? err.message : String(err)), 'err');
+      };
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.runAsyncAction === 'function') {
+        await EDS.runAsyncAction('silkscreen.exportPng', run, {
+          button: btnPng,
+          buttons: [btnPng, btnPlace],
+          busyLabel: '导出中…',
+          setStatus,
+          busyStatus: '正在光栅化并导出高分辨率 PNG…',
+          busyStatusTone: '',
+          onBusyChange,
+          onError,
+        });
+        return;
+      }
+      const prevText = btnPng ? btnPng.textContent : '';
+      onBusyChange(true);
+      if (btnPng) {
+        btnPng.textContent = '导出中…';
+        btnPng.setAttribute('aria-busy', 'true');
+      }
+      if (btnPlace) btnPlace.setAttribute('aria-busy', 'true');
+      setStatus('正在光栅化并导出高分辨率 PNG…', '');
+      try {
+        await run();
+      } catch (err) {
+        onError(err);
+      } finally {
+        if (btnPng) {
+          btnPng.textContent = prevText;
+          btnPng.removeAttribute('aria-busy');
+        }
+        if (btnPlace) btnPlace.removeAttribute('aria-busy');
+        onBusyChange(false);
       }
     }
 
@@ -2080,7 +2124,7 @@
       }
 
       sState.busy = true;
-      $('btnSilkPlace').disabled = true;
+      syncSilkOutputControls();
       setStatus('正在光栅化并放置到 PCB…', '');
       try {
         const isCustom = sState.mode === 'custom';
