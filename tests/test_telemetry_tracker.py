@@ -13,11 +13,14 @@ Covers:
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import gzip
 import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
@@ -841,8 +844,17 @@ def test_exporter_webhook_hmac_signature_and_unsigned_mode() -> None:
 
         req = srv.requests[0]
         assert req.path == "/hooks/telemetry"
-        expected_sig = compute_webhook_signature(req.raw_body, secret)
+        ts = req.headers.get("x-eprjphys-timestamp", "")
+        assert ts.isdigit()
+        expected_sig = compute_webhook_signature(req.raw_body, secret, ts)
         assert req.headers.get("x-eprjphys-signature") == expected_sig
+        assert compute_webhook_signature(req.raw_body, secret, str(int(ts) + 1)) != expected_sig
+        with pytest.raises(ValueError):
+            compute_webhook_signature(req.raw_body, secret, "")
+        with pytest.raises(ValueError):
+            compute_webhook_signature(req.raw_body, secret, "   ")
+        with pytest.raises(ValueError):
+            compute_webhook_signature(req.raw_body, secret, True)
         assert req.json_body["install_fp"] == tracker.install_fp
         assert len(req.json_body["events"]) == 1
 
@@ -1201,8 +1213,14 @@ def test_sealed_endpoint_roundtrip_tamper_and_auto_fallback(
         assert len(srv.requests) == 1
         req = srv.requests[0]
         assert req.headers.get("content-encoding") == "gzip"
-        expected_sig = compute_webhook_signature(req.raw_body, "live-sealed-secret")
+        ts = req.headers.get("x-eprjphys-timestamp", "")
+        assert ts.isdigit()
+        expected_sig = compute_webhook_signature(req.raw_body, "live-sealed-secret", ts)
         assert req.headers.get("x-eprjphys-signature") == expected_sig
+        assert (
+            compute_webhook_signature(req.raw_body, "live-sealed-secret", str(int(ts) + 15))
+            != expected_sig
+        )
         decompressed = json.loads(gzip.decompress(req.raw_body).decode("utf-8"))
         assert decompressed["events"][0]["event"] == "engine.startup"
 
@@ -1437,6 +1455,211 @@ def test_security_hardening_ssrf_redirects_401_offline_sealed_optout_and_origin_
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
+def test_edge_worker_requires_and_binds_hmac_timestamp() -> None:
+    worker_path = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "telemetry_relay"
+        / "edge_worker"
+        / "worker.js"
+    )
+    secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    now_ts = str(int(time.time()))
+    substituted_ts = str(int(now_ts) + 15)
+    expired_ts = str(int(now_ts) - 1200)
+
+    plain_body = json.dumps(
+        {
+            "source": "eprjphys",
+            "app_version": "0.4.3",
+            "distinct_id": "test-distinct",
+            "install_fp": "test-fp",
+            "events": [{"event": "engine.startup"}],
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    gzip_body = gzip.compress(plain_body, compresslevel=6)
+
+    py_plain_sig = compute_webhook_signature(plain_body, secret, now_ts)
+    py_gzip_sig = compute_webhook_signature(gzip_body, secret, now_ts)
+    py_expired_sig = compute_webhook_signature(plain_body, secret, expired_ts)
+
+    test_data = {
+        "workerUrl": worker_path.as_uri(),
+        "secret": secret,
+        "nowTs": now_ts,
+        "substitutedTs": substituted_ts,
+        "expiredTs": expired_ts,
+        "plainBody": plain_body.decode("utf-8"),
+        "gzipBodyB64": base64.b64encode(gzip_body).decode("ascii"),
+        "pyPlainSig": py_plain_sig,
+        "pyGzipSig": py_gzip_sig,
+        "pyExpiredSig": py_expired_sig,
+    }
+
+    script = r"""
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+
+const data = JSON.parse(process.env.WORKER_TEST_DATA);
+const { default: worker } = await import(data.workerUrl);
+
+const inserts = [];
+const env = {
+  TELEMETRY_HMAC_SECRET: data.secret,
+  TELEMETRY_DB: {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              inserts.push({ sql, args });
+              return { success: true };
+            },
+          };
+        },
+      };
+    },
+  },
+};
+
+const endpoint = "https://telemetry.example.invalid/ep-telemetry/v1/ingest";
+const healthEndpoint = "https://telemetry.example.invalid/ep-telemetry/v1/health";
+
+// 0. Health check remains unaffected.
+const healthRes = await worker.fetch(new Request(healthEndpoint, { method: "GET" }), env);
+assert.equal(healthRes.status, 200);
+assert.equal((await healthRes.json()).ok, true);
+
+// 1. Legacy body-only HMAC signature with omitted timestamp -> 401 missing_timestamp.
+const legacySig =
+  "sha256=" + createHmac("sha256", data.secret).update(data.plainBody, "utf8").digest("hex");
+const omittedTsRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Signature": legacySig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(omittedTsRes.status, 401);
+assert.equal((await omittedTsRes.json()).error, "missing_timestamp");
+
+// 2. Whitespace-only timestamp -> 401 missing_timestamp.
+const blankTsRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Timestamp": "   ",
+      "X-EprjPhys-Signature": data.pyPlainSig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(blankTsRes.status, 401);
+assert.equal((await blankTsRes.json()).error, "missing_timestamp");
+
+// 3. Legacy body-only signature with valid timestamp -> 401 unauthorized.
+const legacyWithTsRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Timestamp": data.substitutedTs,
+      "X-EprjPhys-Signature": legacySig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(legacyWithTsRes.status, 401);
+assert.equal((await legacyWithTsRes.json()).error, "unauthorized");
+
+// 4. Valid timestamp-bound signature replayed with substituted timestamp -> 401 unauthorized.
+const substitutedTsRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Timestamp": data.substitutedTs,
+      "X-EprjPhys-Signature": data.pyPlainSig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(substitutedTsRes.status, 401);
+assert.equal((await substitutedTsRes.json()).error, "unauthorized");
+
+// 5. Out-of-window timestamp -> 401 timestamp_out_of_range.
+const expiredTsRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Timestamp": data.expiredTs,
+      "X-EprjPhys-Signature": data.pyExpiredSig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(expiredTsRes.status, 401);
+assert.equal((await expiredTsRes.json()).error, "timestamp_out_of_range");
+assert.equal(inserts.length, 0);
+
+// 6. Valid Python-signed plain JSON request -> 202 and 1 D1 insert.
+const validPlainRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Signature": data.pyPlainSig,
+    },
+    body: data.plainBody,
+  }),
+  env,
+);
+assert.equal(validPlainRes.status, 202);
+assert.equal(inserts.length, 1);
+
+// 7. Valid Python-signed gzip request -> 202 and 2 D1 inserts total.
+const gzipBytes = Buffer.from(data.gzipBodyB64, "base64");
+const validGzipRes = await worker.fetch(
+  new Request(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Encoding": "gzip",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Signature": data.pyGzipSig,
+    },
+    body: gzipBytes,
+  }),
+  env,
+);
+assert.equal(validGzipRes.status, 202);
+assert.equal(inserts.length, 2);
+"""
+
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        env={**os.environ, "WORKER_TEST_DATA": json.dumps(test_data)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
 
 
 

@@ -617,3 +617,229 @@ def test_power_summary_uses_only_the_operating_split():
     assert device["power_budget"]["capacity_a"] == pytest.approx(0.15)
     assert "U1 支路限值" in device["summary_zh"]
     assert _solve(board, current=0.1, **args)["power_budget"]["margin_a"] is None
+
+
+def _six_layer_coupon(*, dense_holes: bool = False) -> BoardGeometry:
+    board = BoardGeometry(
+        "six_layer_coupon",
+        stackup=[
+            StackupLayer("L1", 0, "copper", 35e-6),
+            StackupLayer("D1", 1, "dielectric", 0.2e-3, material="FR4"),
+            StackupLayer("L2", 2, "copper", 35e-6),
+            StackupLayer("D2", 3, "dielectric", 0.2e-3, material="FR4"),
+            StackupLayer("L3", 4, "copper", 35e-6),
+            StackupLayer("D3", 5, "dielectric", 0.2e-3, material="FR4"),
+            StackupLayer("L4", 6, "copper", 35e-6),
+            StackupLayer("D4", 7, "dielectric", 0.2e-3, material="FR4"),
+            StackupLayer("L5", 8, "copper", 35e-6),
+            StackupLayer("D5", 9, "dielectric", 0.2e-3, material="FR4"),
+            StackupLayer("L6", 10, "copper", 35e-6),
+        ],
+    )
+    board.pads.extend(
+        [
+            Pad("J1", "1", "VDD", "L1", 0.0, 0.0, 1.0, 1.0),
+            Pad("U1", "1", "VDD", "L1", 10.0, 0.0, 1.0, 1.0),
+            Pad("J1", "2", "GND", "L6", 0.0, -3.0, 1.0, 1.0),
+            Pad("U1", "2", "GND", "L6", 10.0, -3.0, 1.0, 1.0),
+        ]
+    )
+    board.traces.extend(
+        [
+            TraceSegment("VDD", "L1", (0.0, 0.0), (5.0, 0.0), 1.0),
+            TraceSegment("VDD", "L1", (5.0, 0.0), (10.0, 0.0), 0.2),
+            TraceSegment("GND", "L6", (0.0, -3.0), (10.0, -3.0), 1.0),
+        ]
+    )
+    if dense_holes:
+        # 36 antipad holes + large perimeter/pitch ratio on a 6-layer board forces
+        # the non-forced DC heuristic to pick use_cut_cells=False at coarse/fine pitch.
+        holes = tuple(
+            (
+                (1.0 + 0.5 * c, 2.0 + 0.5 * r),
+                (1.2 + 0.5 * c, 2.0 + 0.5 * r),
+                (1.2 + 0.5 * c, 2.2 + 0.5 * r),
+                (1.0 + 0.5 * c, 2.2 + 0.5 * r),
+                (1.0 + 0.5 * c, 2.0 + 0.5 * r),
+            )
+            for r in range(6)
+            for c in range(6)
+        )
+        board.polygons.append(
+            CopperPolygon(
+                "VDD",
+                "L2",
+                ((0.0, 1.5), (8.0, 1.5), (8.0, 6.0), (0.0, 6.0), (0.0, 1.5)),
+                holes_mm=holes,
+            )
+        )
+        # Push primitive count past 2048 so the 6-layer auto heuristic selects use_cut=False.
+        board.traces.extend(
+            TraceSegment("VDD", "L3", (0.0, 1.5 + 0.001 * i), (0.5, 1.5 + 0.001 * i), 0.1)
+            for i in range(2050)
+        )
+    return board
+
+
+def test_cached_discretization_matches_uncached_on_demo_rails():
+    import yaml
+
+    from eprjphys.adapters import load_board
+    from eprjphys.core.intent import power_intent_from_dict
+    from eprjphys.demo import demo_intent_text
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    board = load_board(demo_board_path())
+    intent = power_intent_from_dict(yaml.safe_load(demo_intent_text()))
+    rails = {r.net: r for r in intent.rails}
+    rails["VBAT"] = PowerRailIntent(
+        "VBAT", nominal_voltage_v=3.0, source_refs=["H2"], load_refs=["U1"]
+    )
+    grid = CachedDiscretization(board, dx_mm=0.5, max_grid_cells=200_000)
+
+    for net in ("+5V", "3V3", "VBAT"):
+        rail = rails[net]
+        plan = resolve_precheck(
+            rail,
+            voltage_v=rail.nominal_voltage_v,
+            current_a=rail.max_current_a,
+            sink_currents=None,
+            sink_weights=None,
+            temp_c=25.0,
+            source_refs=rail.source_refs,
+            sink_refs=rail.load_refs,
+        )
+        spec = envelope_spec(
+            board,
+            rail,
+            plan,
+            net=net,
+            source_refs=rail.source_refs,
+            sink_refs=rail.load_refs,
+        )
+        uncached = solve_safe_current_envelope(board, spec)
+        first = solve_safe_current_envelope(board, spec, discretization=grid)
+        builds_after_first = grid.graph_builds
+        hits_after_first = grid.graph_hits
+        second = solve_safe_current_envelope(board, spec, discretization=grid)
+
+        assert first == uncached
+        assert second == uncached
+        assert grid.graph_builds == builds_after_first
+        expected_hits = len(first["mesh_check"]["levels"])
+        assert grid.graph_hits == hits_after_first + expected_hits
+        if net in ("+5V", "3V3"):
+            assert expected_hits >= 2
+
+
+def test_cached_discretization_six_layer_board_reuses_index_and_forces_cut_cells(monkeypatch):
+    from eprjphys.solvers import operator_cache
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    board = _six_layer_coupon(dense_holes=True)
+    spec = _request(board, current=0.25, dx_mm=0.5, max_grid_cells=200_000)
+    grid = CachedDiscretization(board, dx_mm=0.5, max_grid_cells=200_000)
+
+    seen_indices: list[object] = []
+    orig_build = operator_cache.build_board_layer_specs
+
+    def spy_build(*args, **kwargs):
+        seen_indices.append(kwargs.get("_index"))
+        return orig_build(*args, **kwargs)
+
+    monkeypatch.setattr(operator_cache, "build_board_layer_specs", spy_build)
+
+    uncached = solve_safe_current_envelope(board, spec)
+    first = solve_safe_current_envelope(board, spec, discretization=grid)
+    builds_after_first = grid.graph_builds
+    hits_after_first = grid.graph_hits
+    calls_after_first = len(seen_indices)
+    second = solve_safe_current_envelope(board, spec, discretization=grid)
+
+    assert first == uncached
+    assert second == uncached
+    assert seen_indices and all(idx is grid._geometry_index() for idx in seen_indices)
+    assert len(seen_indices) == calls_after_first
+    assert grid.graph_builds == builds_after_first
+    assert grid.graph_hits == hits_after_first + len(first["mesh_check"]["levels"])
+
+
+def test_power_grid_cache_keys_isolate_pitch_cut_cells_and_budget():
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    board = _six_layer_coupon(dense_holes=True)
+    grid = CachedDiscretization(board, dx_mm=0.5, max_grid_cells=200_000)
+
+    # Non-forced DC on dense 6-layer board selects use_cut_cells=False.
+    no_cut = grid.power_grid("VDD", False, dx_mm=0.5, max_grid_cells=200_000).copper("VDD")
+    assert no_cut.dc_u is None
+    assert grid.graph_builds == 1
+
+    # Forced cut-cells must never return the cached non-cut-cell mesh.
+    cut_05 = grid.power_grid(
+        "VDD", False, dx_mm=0.5, max_grid_cells=200_000, force_cut_cells=True
+    ).copper("VDD")
+    assert cut_05 is not no_cut
+    assert cut_05.dc_u is not None and cut_05.open_x_lo_mm is not None
+    assert grid.graph_builds == 2
+
+    # Different pitch gets its own cache entry.
+    cut_025 = grid.power_grid(
+        "VDD", False, dx_mm=0.25, max_grid_cells=200_000, force_cut_cells=True
+    ).copper("VDD")
+    assert cut_025 is not cut_05
+    assert cut_025.dx_mm == pytest.approx(0.25)
+    assert grid.graph_builds == 3
+
+    # Different max_grid_cells gets its own cache entry.
+    cut_budget = grid.power_grid(
+        "VDD", False, dx_mm=0.5, max_grid_cells=100_000, force_cut_cells=True
+    ).copper("VDD")
+    assert cut_budget is not cut_05
+    assert grid.graph_builds == 4
+
+    # Different net gets its own cache entry.
+    gnd_cut = grid.power_grid(
+        "GND", False, dx_mm=0.5, max_grid_cells=200_000, force_cut_cells=True
+    ).copper("GND")
+    assert gnd_cut is not cut_05
+    assert grid.graph_builds == 5
+
+    # Thermal coupled mode on 6-layer board uses use_cut_cells=False and does not collide with dc.
+    thermal_no_cut = grid.power_grid("VDD", True, dx_mm=0.5, max_grid_cells=200_000).copper("VDD")
+    assert thermal_no_cut.dc_u is None and thermal_no_cut is not no_cut
+    assert grid.graph_builds == 6
+
+    # Re-requesting forced cut-cells hits the cache and still returns the cut-cell mesh.
+    hits_before = grid.graph_hits
+    again = grid.power_grid(
+        "VDD", False, dx_mm=0.5, max_grid_cells=200_000, force_cut_cells=True
+    ).copper("VDD")
+    assert again is cut_05
+    assert grid.graph_hits == hits_before + 1
+
+
+def test_cached_discretization_rejects_mutated_or_distinct_board():
+    from eprjphys.solvers.operator_cache import CachedDiscretization
+
+    board = _coupon(branch=True)
+    spec = _request(board, current=0.4, optional=["H5"])
+    grid = CachedDiscretization(board, dx_mm=0.5, max_grid_cells=200_000)
+
+    # Warm cache on original board.
+    solve_safe_current_envelope(board, spec, discretization=grid)
+
+    # Distinct board must raise board-mismatch error rather than serving stale meshes.
+    other = _coupon(narrow=0.25, branch=True)
+    with pytest.raises(ValueError, match="Board changed"):
+        solve_safe_current_envelope(other, spec, discretization=grid)
+    with pytest.raises(ValueError, match="Board changed"):
+        unit_response(other, spec, "VDD", 0.5, discretization=grid)
+
+    # Mutated board in-place must also raise board-mismatch error.
+    board.traces.append(TraceSegment("VDD", "Top", (0, 0), (1, 0), 0.3))
+    with pytest.raises(ValueError, match="Board changed"):
+        solve_safe_current_envelope(board, spec, discretization=grid)
+    with pytest.raises(ValueError, match="Board changed"):
+        unit_response(board, spec, "VDD", 0.5, discretization=grid)
+

@@ -2,7 +2,7 @@
 /**
  * Isolated Node 22 sandbox precheck for EprjPhys OTA task modules.
  *
- * Uses only Node 22 stdlib (`node:worker_threads`, `node:vm`, `node:fs`,
+ * Uses only Node 22 stdlib (`node:child_process`, `node:vm`, `node:fs`,
  * `node:crypto`, `node:url`) with zero npm dependencies.
  *
  * Usage:
@@ -11,11 +11,11 @@
  *   node jlc-extension/precheck_task_module.mjs --stdin [--timeout 5000] [--json]
  */
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Worker } from 'node:worker_threads';
 
 export const MAX_TASK_MODULE_BYTES = 8_000_000;
 export const MIN_PRECHECK_TIMEOUT_MS = 100;
@@ -26,31 +26,24 @@ export const HANDLER_PREFIX = '/bridge/eprjphys/';
 export const MIN_HANDLERS = 1;
 export const MAX_HANDLERS = 256;
 
-const WORKER_RESOURCE_LIMITS = Object.freeze({
-  maxOldGenerationSizeMb: 64,
-  maxYoungGenerationSizeMb: 16,
-  stackSizeMb: 4,
-});
+const CHILD_MAX_OLD_SPACE_MB = 64;
+const MAX_CHILD_OUTPUT_BYTES = 1_048_576;
 
-const WORKER_EVAL_SCRIPT = `
+const CHILD_EVAL_SCRIPT = `
 'use strict';
-const { parentPort, workerData } = require('node:worker_threads');
 const vm = require('node:vm');
+
+function emit(payload) {
+  process.stdout.write(JSON.stringify(payload) + '\\n');
+}
 
 function makeFail(code, message) {
   return { ok: false, code, error: message };
 }
 
-(function runPrecheck() {
-  const {
-    code,
-    expectedAbi,
-    handlerPrefix,
-    minHandlers,
-    maxHandlers,
-    vmTimeoutMs,
-  } = workerData;
-
+const VM_BOOTSTRAP_SCRIPT = \`
+'use strict';
+(() => {
   let sideEffects = 0;
   function rejectEffect() {
     sideEffects += 1;
@@ -58,10 +51,8 @@ function makeFail(code, message) {
     err.code = 'TOP_LEVEL_SIDE_EFFECT_FORBIDDEN';
     throw err;
   }
-
-  const eda = new Proxy(
-    {},
-    {
+  const trapHandler = Object.freeze(
+    Object.assign(Object.create(null), {
       get: rejectEffect,
       set: rejectEffect,
       has: rejectEffect,
@@ -71,17 +62,47 @@ function makeFail(code, message) {
       defineProperty: rejectEffect,
       apply: rejectEffect,
       construct: rejectEffect,
-    },
+    }),
   );
+  const eda = new Proxy(Object.create(null), trapHandler);
+  Object.defineProperties(globalThis, {
+    eda: { value: eda, writable: false, enumerable: true, configurable: false },
+    setTimeout: { value: rejectEffect, writable: false, enumerable: true, configurable: false },
+    setInterval: { value: rejectEffect, writable: false, enumerable: true, configurable: false },
+    fetch: { value: rejectEffect, writable: false, enumerable: true, configurable: false },
+  });
+  return () => sideEffects;
+})();
+\`;
 
-  const sandbox = {
-    eda,
-    setTimeout: rejectEffect,
-    setInterval: rejectEffect,
-    fetch: rejectEffect,
+function runPrecheck(input) {
+  const {
+    code,
+    expectedAbi,
+    handlerPrefix,
+    minHandlers,
+    maxHandlers,
+    vmTimeoutMs,
+  } = input;
+
+  const context = vm.createContext(Object.create(null), {
+    microtaskMode: 'afterEvaluate',
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const getSideEffects = vm.runInContext(VM_BOOTSTRAP_SCRIPT, context, {
+    filename: 'precheck_bootstrap.js',
+    timeout: Math.min(500, vmTimeoutMs),
+  });
+
+  const readSideEffects = () => {
+    try {
+      const count = getSideEffects();
+      return typeof count === 'number' && Number.isFinite(count) ? count : 1;
+    } catch {
+      return 1;
+    }
   };
-
-  const context = vm.createContext(sandbox, { microtaskMode: 'afterEvaluate' });
 
   try {
     const wrapped =
@@ -100,18 +121,18 @@ function makeFail(code, message) {
       (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' ||
         /Script execution timed out/i.test(String(err.message || '')))
     ) {
-      parentPort.postMessage(
+      emit(
         makeFail('TASK_MODULE_PRECHECK_TIMEOUT', 'Task module evaluation timed out in VM sandbox.'),
       );
       return;
     }
     if (
-      sideEffects > 0 ||
+      readSideEffects() > 0 ||
       (err &&
         (err.code === 'TOP_LEVEL_SIDE_EFFECT_FORBIDDEN' ||
           String(err.message || '').includes('TOP_LEVEL_SIDE_EFFECT_FORBIDDEN')))
     ) {
-      parentPort.postMessage(
+      emit(
         makeFail(
           'TOP_LEVEL_SIDE_EFFECT_FORBIDDEN',
           'Top-level side effect detected (eda/timer/fetch access forbidden during module load).',
@@ -119,7 +140,7 @@ function makeFail(code, message) {
       );
       return;
     }
-    parentPort.postMessage(
+    emit(
       makeFail(
         'TASK_MODULE_EVAL_ERROR',
         err && err.message ? String(err.message) : String(err),
@@ -128,11 +149,12 @@ function makeFail(code, message) {
     return;
   }
 
-  if (sideEffects !== 0) {
-    parentPort.postMessage(
+  const sideEffectsAfterLoad = readSideEffects();
+  if (sideEffectsAfterLoad !== 0) {
+    emit(
       makeFail(
         'TOP_LEVEL_SIDE_EFFECT_FORBIDDEN',
-        'Top-level side effects must be 0, observed ' + sideEffects + '.',
+        'Top-level side effects must be 0, observed ' + sideEffectsAfterLoad + '.',
       ),
     );
     return;
@@ -140,14 +162,14 @@ function makeFail(code, message) {
 
   const candidate = context.__eprjphysPrecheckResult__;
   if (!candidate || typeof candidate !== 'object') {
-    parentPort.postMessage(
+    emit(
       makeFail('TASK_MODULE_ABI_MISMATCH', 'Bundle did not define eprjphysTaskModule object.'),
     );
     return;
   }
 
   if (candidate.abi !== expectedAbi) {
-    parentPort.postMessage(
+    emit(
       makeFail(
         'TASK_MODULE_ABI_MISMATCH',
         'Expected abi === ' + expectedAbi + ', got ' + String(candidate.abi) + '.',
@@ -159,7 +181,7 @@ function makeFail(code, message) {
   const requiredFns = ['isIdle', 'setOwnershipGuard', 'setExecutionDeadline'];
   for (const fnName of requiredFns) {
     if (typeof candidate[fnName] !== 'function') {
-      parentPort.postMessage(
+      emit(
         makeFail('TASK_MODULE_ABI_MISMATCH', 'Missing required function: ' + fnName),
       );
       return;
@@ -168,7 +190,7 @@ function makeFail(code, message) {
 
   const handlers = candidate.handlers;
   if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) {
-    parentPort.postMessage(
+    emit(
       makeFail('TASK_MODULE_HANDLER_INVALID', 'candidate.handlers must be a plain object.'),
     );
     return;
@@ -176,7 +198,7 @@ function makeFail(code, message) {
 
   const keys = Object.keys(handlers);
   if (keys.length < minHandlers || keys.length > maxHandlers) {
-    parentPort.postMessage(
+    emit(
       makeFail(
         'TASK_MODULE_HANDLER_INVALID',
         'Handler count must be in ' + minHandlers + '..' + maxHandlers + ', got ' + keys.length + '.',
@@ -187,7 +209,7 @@ function makeFail(code, message) {
 
   for (const key of keys) {
     if (typeof key !== 'string' || !key.startsWith(handlerPrefix)) {
-      parentPort.postMessage(
+      emit(
         makeFail(
           'TASK_MODULE_HANDLER_INVALID',
           'Handler key must start with ' + handlerPrefix + ': ' + String(key),
@@ -196,7 +218,7 @@ function makeFail(code, message) {
       return;
     }
     if (typeof handlers[key] !== 'function') {
-      parentPort.postMessage(
+      emit(
         makeFail('TASK_MODULE_HANDLER_INVALID', 'Handler is not a function: ' + key),
       );
       return;
@@ -212,37 +234,55 @@ function makeFail(code, message) {
     );
   } catch (err) {
     const codeName =
-      sideEffects > 0 || String((err && err.message) || '').includes('TOP_LEVEL_SIDE_EFFECT_FORBIDDEN')
+      readSideEffects() > 0 || String((err && err.message) || '').includes('TOP_LEVEL_SIDE_EFFECT_FORBIDDEN')
         ? 'TOP_LEVEL_SIDE_EFFECT_FORBIDDEN'
         : 'TASK_MODULE_ABI_MISMATCH';
-    parentPort.postMessage(
+    emit(
       makeFail(codeName, 'isIdle() failed during precheck: ' + (err && err.message ? err.message : String(err))),
     );
     return;
   }
 
   if (idleResult !== true) {
-    parentPort.postMessage(
+    emit(
       makeFail('TASK_MODULE_ABI_MISMATCH', 'Newly loaded task module must report isIdle() === true.'),
     );
     return;
   }
 
-  if (sideEffects !== 0) {
-    parentPort.postMessage(
+  const finalSideEffects = readSideEffects();
+  if (finalSideEffects !== 0) {
+    emit(
       makeFail('TOP_LEVEL_SIDE_EFFECT_FORBIDDEN', 'Side effects occurred during precheck validation.'),
     );
     return;
   }
 
-  parentPort.postMessage({
+  emit({
     ok: true,
     abi: candidate.abi,
     handlerCount: keys.length,
     handlers: keys,
-    sideEffects,
+    sideEffects: finalSideEffects,
   });
-})();
+}
+
+(async function main() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
+  }
+  const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  runPrecheck(input);
+})().catch((err) => {
+  emit(
+    makeFail(
+      (err && err.code) || 'TASK_MODULE_PRECHECK_ERROR',
+      err && err.message ? String(err.message) : String(err),
+    ),
+  );
+  process.exitCode = 1;
+});
 `;
 
 function createCodedError(code, message) {
@@ -294,19 +334,28 @@ export async function precheckTaskModule(code, options = {}) {
   return await new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
+    const stdoutChunks = [];
+    let stdoutBytes = 0;
+    const stderrChunks = [];
+    let stderrBytes = 0;
 
-    const worker = new Worker(WORKER_EVAL_SCRIPT, {
-      eval: true,
-      workerData: {
-        code: codeText,
-        expectedAbi: EXPECTED_ABI,
-        handlerPrefix: HANDLER_PREFIX,
-        minHandlers: MIN_HANDLERS,
-        maxHandlers: MAX_HANDLERS,
-        vmTimeoutMs,
+    const childEnv = { ...process.env };
+    delete childEnv.NODE_OPTIONS;
+
+    const child = spawn(
+      process.execPath,
+      [
+        '--permission',
+        `--max-old-space-size=${CHILD_MAX_OLD_SPACE_MB}`,
+        '-e',
+        CHILD_EVAL_SCRIPT,
+      ],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: childEnv,
+        windowsHide: true,
       },
-      resourceLimits: WORKER_RESOURCE_LIMITS,
-    });
+    );
 
     function finish(err, value) {
       if (settled) {
@@ -317,7 +366,13 @@ export async function precheckTaskModule(code, options = {}) {
         clearTimeout(timer);
         timer = null;
       }
-      worker.terminate().catch(() => {});
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore errors if the child already exited.
+        }
+      }
       if (err) {
         reject(err);
       } else {
@@ -337,7 +392,53 @@ export async function precheckTaskModule(code, options = {}) {
       timer.unref();
     }
 
-    worker.on('message', (msg) => {
+    child.stdout.on('data', (chunk) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      if (stdoutBytes < MAX_CHILD_OUTPUT_BYTES) {
+        stdoutChunks.push(buf);
+        stdoutBytes += buf.byteLength;
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+      if (stderrBytes < MAX_CHILD_OUTPUT_BYTES) {
+        stderrChunks.push(buf);
+        stderrBytes += buf.byteLength;
+      }
+    });
+
+    child.on('error', (err) => {
+      const codeName =
+        (err && 'code' in err && typeof err.code === 'string' && err.code) ||
+        'TASK_MODULE_PRECHECK_ERROR';
+      finish(createCodedError(codeName, err && err.message ? err.message : String(err)));
+    });
+
+    child.on('close', (exitCode, signal) => {
+      if (settled) {
+        return;
+      }
+      const stdoutText = Buffer.concat(stdoutChunks).toString('utf8').trim();
+      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+
+      let msg = null;
+      if (stdoutText) {
+        const lines = stdoutText.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          const line = lines[i].trim();
+          if (!line) {
+            continue;
+          }
+          try {
+            msg = JSON.parse(line);
+            break;
+          } catch {
+            // Keep scanning earlier lines if needed.
+          }
+        }
+      }
+
       if (msg && msg.ok === true) {
         finish(null, {
           ok: true,
@@ -350,28 +451,35 @@ export async function precheckTaskModule(code, options = {}) {
         });
         return;
       }
-      const errCode = (msg && msg.code) || 'TASK_MODULE_PRECHECK_FAILED';
-      const errMsg = (msg && msg.error) || errCode;
-      finish(createCodedError(errCode, errMsg));
-    });
 
-    worker.on('error', (err) => {
-      const codeName =
-        (err && 'code' in err && typeof err.code === 'string' && err.code) ||
-        'TASK_MODULE_PRECHECK_ERROR';
-      finish(createCodedError(codeName, err && err.message ? err.message : String(err)));
-    });
-
-    worker.on('exit', (exitCode) => {
-      if (!settled) {
-        finish(
-          createCodedError(
-            `TASK_MODULE_PRECHECK_EXIT:${exitCode}`,
-            `Precheck worker exited unexpectedly with code ${exitCode}.`,
-          ),
-        );
+      if (msg && typeof msg === 'object') {
+        const errCode = msg.code || 'TASK_MODULE_PRECHECK_FAILED';
+        const errMsg = msg.error || errCode;
+        finish(createCodedError(errCode, errMsg));
+        return;
       }
+
+      const exitTag = exitCode !== null ? String(exitCode) : String(signal || 'unknown');
+      const detail = stderrText ? `: ${stderrText.slice(0, 300)}` : '.';
+      finish(
+        createCodedError(
+          `TASK_MODULE_PRECHECK_EXIT:${exitTag}`,
+          `Precheck child exited unexpectedly with ${exitTag}${detail}`,
+        ),
+      );
     });
+
+    const payload = JSON.stringify({
+      code: codeText,
+      expectedAbi: EXPECTED_ABI,
+      handlerPrefix: HANDLER_PREFIX,
+      minHandlers: MIN_HANDLERS,
+      maxHandlers: MAX_HANDLERS,
+      vmTimeoutMs,
+    });
+
+    child.stdin.on('error', () => {});
+    child.stdin.end(payload, 'utf8');
   });
 }
 
