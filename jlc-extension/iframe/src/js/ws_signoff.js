@@ -110,8 +110,8 @@
       GATE_RETURN_SPLIT_INCREASE: { key: 'return_path_delta', label: '跨分割增量', unit: '处', digits: 0, kind: 'delta' },
       GATE_MAX_CRITICAL_ECN: { key: 'critical_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
       GATE_MAX_HIGH_ECN: { key: 'high_ecn', label: '高风险变更', unit: '项', digits: 0, kind: 'absolute' },
-      CONSTRAINT_MIN_TRACE_WIDTH: { key: null, label: '实测线宽', unit: 'mm', digits: 3, kind: 'absolute' },
-      CONSTRAINT_EDGE_CLEARANCE: { key: null, label: '实测间距', unit: 'mm', digits: 3, kind: 'absolute' },
+      CONSTRAINT_MIN_TRACE_WIDTH: { key: null, label: '提取线宽', unit: 'mm', digits: 3, kind: 'absolute' },
+      CONSTRAINT_EDGE_CLEARANCE: { key: null, label: '提取间距', unit: 'mm', digits: 3, kind: 'absolute' },
       CONSTRAINT_BOARD_SIZE_WIDTH: { key: null, label: '板宽', unit: 'mm', digits: 2, kind: 'absolute' },
       CONSTRAINT_BOARD_SIZE_HEIGHT: { key: null, label: '板高', unit: 'mm', digits: 2, kind: 'absolute' },
       CONSTRAINT_MIN_VIA_COUNT: { key: null, label: '网络过孔数', unit: '个', digits: 0, kind: 'absolute' },
@@ -811,14 +811,14 @@
       if (RULE_METRIC_MAP[rid]) return RULE_METRIC_MAP[rid];
       if (f && f.unit) {
         const u = String(f.unit);
-        return { key: null, label: '实测值', unit: u, digits: u === '个' ? 0 : 2, kind: 'absolute' };
+        return { key: null, label: '当前值', unit: u, digits: u === '个' ? 0 : 2, kind: 'absolute' };
       }
       const msg = String((f && f.message) || '');
-      if (/\bmV\b/.test(msg)) return { key: 'worst_ir_drop_mv', label: '实测值', unit: 'mV', digits: 2, kind: 'absolute' };
-      if (/°C/.test(msg)) return { key: 'worst_peak_temp_c', label: '实测温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' };
-      if (/\bK\b/.test(msg)) return { key: 'worst_temp_rise_c', label: '实测温升 ΔT', unit: 'K', digits: 2, kind: 'delta' };
-      if (/\bmm\b/.test(msg)) return { key: null, label: '实测值', unit: 'mm', digits: 3, kind: 'absolute' };
-      return { key: null, label: '实测值', unit: '', digits: 2, kind: 'absolute' };
+      if (/\bmV\b/.test(msg)) return { key: 'worst_ir_drop_mv', label: '仿真值', unit: 'mV', digits: 2, kind: 'absolute' };
+      if (/°C/.test(msg)) return { key: 'worst_peak_temp_c', label: '仿真温度 Tmax', unit: '°C', digits: 1, kind: 'absolute' };
+      if (/\bK\b/.test(msg)) return { key: 'worst_temp_rise_c', label: '仿真温升 ΔT', unit: 'K', digits: 2, kind: 'delta' };
+      if (/\bmm\b/.test(msg)) return { key: null, label: '提取值', unit: 'mm', digits: 3, kind: 'absolute' };
+      return { key: null, label: '估算值', unit: '', digits: 2, kind: 'absolute' };
     }
 
     function formatMs(ms) {
@@ -1794,7 +1794,7 @@
         }
         const measuredAtom = EDS.MetricAtom({
           metricKey: mSpec.key || undefined,
-          label: mSpec.label + '（实测）',
+          label: mSpec.label + '（当前值）',
           unit: (mNum != null || ridUpper === 'CONSTRAINT_KEEPOUT_OVERLAP') ? mSpec.unit : '',
           digits: mSpec.digits,
           kind: mSpec.kind,
@@ -1813,7 +1813,7 @@
           provenance: prov,
           compact: true,
         });
-        metricsSection = EDS.InspectorSection('实测值与检查阈值',
+        metricsSection = EDS.InspectorSection('当前值与检查阈值',
           '<div class="so-ins-pair">' + measuredAtom + limitAtom + '</div>'
         );
       }
@@ -1932,7 +1932,7 @@
         (atoms.length > 0 ? EDS.InspectorSection('全板物理摘要', atoms.join('')) : '') +
         EDS.EmptyState({
           title: '选择阶段或发现',
-          description: '点击左侧任意阶段卡或发现条目，在此查看实测值与阈值对比及定位操作。',
+          description: '点击左侧任意阶段卡或发现条目，在此查看当前值与阈值对比及定位操作。',
         }) +
         EDS.TechDetails('技术详情', techEntries);
     }
@@ -2601,8 +2601,15 @@
       });
     }
 
+    function renderDisclaimerFooter() {
+      const disclaimer = (typeof EDS_PROVENANCE_COPY !== 'undefined' && EDS_PROVENANCE_COPY && EDS_PROVENANCE_COPY.disclaimer_zh)
+        ? EDS_PROVENANCE_COPY.disclaimer_zh
+        : '注：分析结果为确定性模型预检估算，不代替实测或投板签核。'; // eds-allow: copy
+      return '<p class="so-disclaimer-footer">' + escapeHtml(disclaimer) + '</p>';
+    }
+
     Router.register('signoff', {
-      title: '硬件签核',
+      title: '投板预检',
       getSubtitle(ctx) {
         if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 签核中';
         const rep = completedSignoffReport();
@@ -2632,7 +2639,7 @@
             label: '运行签核',
             disabled: !hasBoard,
             disabledReason: '请先在「连接工程」中指定板文件',
-            title: '执行多阶段硬件签核流水线',
+            title: '执行多阶段硬件预检流水线',
             onClick: () => {
               if (!hasBoard) EDS.openConnectWizard();
               else vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
@@ -2863,7 +2870,7 @@
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
                   : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
-                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行硬件签核。',
+                : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行投板预检。',
               actionHtml: hasBoard
                 ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
                 : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
@@ -2872,6 +2879,7 @@
             renderGeometryGates() +
             renderCollision3DSection() +
             renderTemplatesDrawer() +
+            renderDisclaimerFooter() +
           '</div>';
 
           if (typeof EDS.bindBoardLoadActions === 'function') {
@@ -2930,6 +2938,7 @@
           renderFindingsSection(rep, groups, sel) +
           (rep._live ? '' : renderPipelineGuideCard(panel) + renderGeometryGates() + renderCollision3DSection()) +
           (rep._live ? '' : renderTemplatesDrawer()) +
+          renderDisclaimerFooter() +
         '</div>';
         if (continuing) {
           const root = panel.querySelector('.so-root');

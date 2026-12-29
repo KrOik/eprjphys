@@ -40,12 +40,12 @@
     }
 
     const VERDICT_META = {
-      full: { icon: '✓', label: '完整签核通过', cls: 'lvl-full' },
-      pass: { icon: '✓', label: '通过', cls: 'lvl-pass' },
+      full: { icon: '✓', label: '完整预检通过', cls: 'lvl-full' },
+      pass: { icon: '✓', label: '通过预检', cls: 'lvl-pass' },
       conditional: { icon: '✓', label: '有条件通过', cls: 'lvl-conditional' },
       waived: { icon: '⚑', label: '豁免通过', cls: 'lvl-waived' },
       warn: { icon: '!', label: '带警告通过', cls: 'lvl-warn' },
-      fail: { icon: '✕', label: '签核失败', cls: 'lvl-fail' },
+      fail: { icon: '✕', label: '预检未通过', cls: 'lvl-fail' },
       error: { icon: '✕', label: '执行错误', cls: 'lvl-error' },
       skipped: { icon: '⊘', label: '未执行', cls: 'lvl-skipped' },
     };

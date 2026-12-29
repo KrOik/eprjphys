@@ -2,8 +2,8 @@
 
 Provides deterministic validation types and self-calibration runners for comparing
 EprjPhys solvers against closed-form analytical solutions, published fab reference tables
-(JLCPCB controlled-impedance stackups), and external heavy-solver reference exports
-(e.g. ANSYS SIwave/Icepak, Polar Si9000, Elmer FEM).
+(JLCPCB controlled-impedance stackups), and external open-source or custom solver reference
+exports (e.g. Elmer FEM, OpenEMS, Ngspice, scikit-fem).
 """
 
 from __future__ import annotations
@@ -18,8 +18,13 @@ from typing import Any
 import numpy as np
 
 from eprjphys.core.payload import dumps_canonical, quantize_float
-from eprjphys.core.units import MIL_TO_MM
-from eprjphys.solvers.analytical import two_resistor_junction_analytical
+from eprjphys.core.units import MIL_TO_MM, mm_to_m, oz_to_m
+from eprjphys.solvers.analytical import (
+    copper_resistivity,
+    two_resistor_junction_analytical,
+    via_barrel_resistance_ohm,
+)
+from eprjphys.solvers.dc_ir import solve_dc_ir_grid
 from eprjphys.solvers.impedance import (
     DEFAULT_ETCH_FACTOR,
     calculate_jlc_impedance,
@@ -581,7 +586,7 @@ def run_jlc_impedance_calibration() -> CaseComparisonResult:
     case = ReferenceCase(
         case_id="jlc_impedance_calibration",
         domain="impedance",
-        solver_source="JLCPCB Controlled Impedance Reference Table (Polar Si9000)",
+        solver_source="JLCPCB Published Controlled Impedance Stackup Table",
         description=(
             "50 ohm SE, 90 ohm diff, and 100 ohm diff verification across "
             "JLC04161H-7628 and JLC04161H-3313 stackups."
@@ -699,5 +704,194 @@ def run_2r_junction_calibration() -> CaseComparisonResult:
         "heat_to_top_w": dev.heat_to_top_w,
         "heat_to_board_ratio": dev.heat_to_board_ratio,
         "energy_balance_error_w": energy_err_w,
+    }
+    return evaluate_reference_case(case, actuals)
+
+
+def run_via_barrel_analytical_calibration() -> CaseComparisonResult:
+    """Validate cylindrical plated via barrel DC resistance against closed-form annulus formula.
+
+    Tests standard PCB via geometries (0.2 mm, 0.3 mm, 0.4 mm drills with 20-25 um Cu plating
+    on a 1.6 mm board at 25 C and 85 C) against exact ``rho(T) * L / (pi * (r_o^2 - r_i^2))``.
+    """
+    tol = ToleranceBand(max_rel_err_pct=0.1)
+    specs: tuple[tuple[str, float, float, float, float], ...] = (
+        ("via_d030_p20_l160_25c_mohm", 0.30, 0.020, 1.6, 25.0),
+        ("via_d020_p20_l160_25c_mohm", 0.20, 0.020, 1.6, 25.0),
+        ("via_d040_p25_l160_25c_mohm", 0.40, 0.025, 1.6, 25.0),
+        ("via_d030_p20_l160_85c_mohm", 0.30, 0.020, 1.6, 85.0),
+    )
+    metrics: list[ReferenceMetric] = []
+    actuals: dict[str, float] = {}
+    for name, drill_mm, plating_mm, length_mm, temp_c in specs:
+        r_out = mm_to_m(drill_mm) / 2.0
+        r_in = r_out - mm_to_m(plating_mm)
+        expected_mohm = (
+            copper_resistivity(temp_c) * mm_to_m(length_mm) / (math.pi * (r_out**2 - r_in**2))
+        ) * 1.0e3
+        actual_mohm = (
+            via_barrel_resistance_ohm(
+                mm_to_m(drill_mm), mm_to_m(plating_mm), mm_to_m(length_mm), temp_c=temp_c
+            )
+            * 1.0e3
+        )
+        metrics.append(
+            ReferenceMetric(name=name, expected=expected_mohm, unit="mOhm", tolerance=tol)
+        )
+        actuals[name] = actual_mohm
+
+    case = ReferenceCase(
+        case_id="via_barrel_analytical_calibration",
+        domain="dc_ir",
+        solver_source="Closed-Form Cylindrical Via Annulus Formula",
+        description=(
+            "Cylindrical copper-plated via barrel DC resistance across 0.2-0.4 mm drills "
+            "at 25 C and 85 C."
+        ),
+        metrics=tuple(metrics),
+    )
+    return evaluate_reference_case(case, actuals)
+
+
+def run_thermal_1d_conduction_calibration() -> CaseComparisonResult:
+    """Validate 2.5D FVM 2-layer through-thickness conduction against closed-form 1D network.
+
+    A 20 mm x 20 mm, 1.6 mm FR4 2-layer slab with uniform 2.0 W top-layer heat load and
+    asymmetric top/bottom convection (12 / 10 W/(m^2*K)) has exact closed-form layer
+    temperatures ``T_top`` and ``T_bot``.
+    """
+    width_mm, height_mm = 20.0, 20.0
+    area_m2 = mm_to_m(width_mm) * mm_to_m(height_mm)
+    h_top, h_bot, k_z, t_sub_mm = 12.0, 10.0, 0.3, 1.6
+    power_w, ambient_c = 2.0, 25.0
+
+    g_top = h_top * area_m2
+    r_sub = mm_to_m(t_sub_mm) / (k_z * area_m2)
+    g_bot = 1.0 / (r_sub + 1.0 / (h_bot * area_m2))
+    t_top_exact = ambient_c + power_w / (g_top + g_bot)
+    q_bot_exact = g_bot * (t_top_exact - ambient_c)
+    t_bot_exact = ambient_c + q_bot_exact / (h_bot * area_m2)
+
+    dx_mm = 2.0
+    nx = int(round(width_mm / dx_mm))
+    ny = int(round(height_mm / dx_mm))
+    x_coords = np.arange(nx, dtype=np.float64) * dx_mm + 0.5 * dx_mm
+    y_coords = np.arange(ny, dtype=np.float64) * dx_mm + 0.5 * dx_mm
+    mats = ThermalMaterialProps(
+        k_cu_w_per_mk=385.0,
+        k_fr4_xy_w_per_mk=0.8,
+        k_fr4_z_w_per_mk=k_z,
+        h_conv_top_w_per_m2k=h_top,
+        h_conv_bottom_w_per_m2k=h_bot,
+        include_radiation=False,
+        use_temp_dependent_convection=False,
+    )
+    hs = HeatSourceSpec(
+        name="UNIFORM_TOP",
+        layer="TopLayer",
+        region=(0.5 * width_mm, 0.5 * height_mm, width_mm, height_mm),
+        power_w=power_w,
+    )
+    res = solve_thermal_25d(
+        layers=[
+            ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+            ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ],
+        x_coords_mm=x_coords,
+        y_coords_mm=y_coords,
+        dx_mm=dx_mm,
+        dy_mm=dx_mm,
+        heat_sources=[hs],
+        ambient_temp_c=ambient_c,
+        materials=mats,
+        default_board_thickness_mm=t_sub_mm,
+    )
+    t_top_fvm = float(np.mean(res.layer_temperature("TopLayer")))
+    t_bot_fvm = float(np.mean(res.layer_temperature("BottomLayer")))
+
+    tol = DEFAULT_TOLERANCE_BANDS["thermal_2r_analytical"]
+    case = ReferenceCase(
+        case_id="thermal_1d_conduction_calibration",
+        domain="thermal_2r_analytical",
+        solver_source="Closed-Form 1D Multilayer Thermal Conduction Network",
+        description=(
+            "2-layer 20x20 mm FR4 slab with uniform 2.0 W top heat flux and "
+            "asymmetric convection (12 / 10 W/m^2K)."
+        ),
+        metrics=(
+            ReferenceMetric("top_layer_temp_c", t_top_exact, unit="C", tolerance=tol),
+            ReferenceMetric("bottom_layer_temp_c", t_bot_exact, unit="C", tolerance=tol),
+        ),
+    )
+    actuals = {
+        "top_layer_temp_c": t_top_fvm,
+        "bottom_layer_temp_c": t_bot_fvm,
+    }
+    return evaluate_reference_case(case, actuals)
+
+
+def run_skfem_busbar_calibration() -> CaseComparisonResult:
+    """Cross-check EprjPhys 2.5D FVM against open-source scikit-fem P1 FEM on an L-shaped busbar.
+
+    Geometry: 20 mm x 20 mm bounding box with a 10 mm x 10 mm top-left cutout (10 mm arm width),
+    1 oz copper at 25 C, 5 A injected along x = 0 (y in [0, 10]) and extracted along y = 20
+    (x in [10, 20]). Tests non-uniform 2D current crowding around a re-entrant 90-degree corner.
+    """
+    from scipy.sparse.linalg import splu
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from eprjphys.solvers.fem_25d_tri import triangulate
+
+    t_1oz = oz_to_m(1.0)
+    current_a = 5.0
+    dx_mm = 0.25
+
+    geom_l = unary_union([box(0.0, 0.0, 20.0, 10.0), box(10.0, 0.0, 20.0, 20.0)])
+    pts, k_mat = triangulate(geom_l, dx_mm)
+    hot = np.isclose(pts[:, 1], 20.0, atol=1e-6)
+    gnd = np.isclose(pts[:, 0], 0.0, atol=1e-6)
+    free = ~hot & ~gnd
+    v = hot.astype(float)
+    v[free] = splu(k_mat[free][:, free].tocsc()).solve(-(k_mat @ v)[free])
+    g_skfem = float(v @ (k_mat @ v)) * t_1oz / copper_resistivity(25.0)
+    r_skfem_mohm = (1.0 / g_skfem) * 1.0e3
+    dv_skfem_mv = r_skfem_mohm * current_a
+
+    nx = int(round(20.0 / dx_mm))
+    ny = int(round(20.0 / dx_mm))
+    half_x = int(round(10.0 / dx_mm))
+    half_y = int(round(10.0 / dx_mm))
+    copper = np.zeros((ny, nx), dtype=bool)
+    copper[:half_y, :] = True
+    copper[:, half_x:] = True
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:half_y, 0] = True
+    snk[-1, half_x:] = True
+
+    fvm = solve_dc_ir_grid(
+        copper, mm_to_m(dx_mm), mm_to_m(dx_mm), t_1oz, src, snk, current_a, temp_c=25.0
+    )
+    dv_fvm_mv = float(fvm.sink_avg_ir_drop_v * 1.0e3)
+    r_fvm_mohm = dv_fvm_mv / current_a
+
+    tol = ToleranceBand(max_rel_err_pct=2.0)
+    case = ReferenceCase(
+        case_id="skfem_lshape_busbar_calibration",
+        domain="dc_ir",
+        solver_source="scikit-fem P1 Triangular FEM (Open-Source BSD-3-Clause)",
+        description=(
+            "20x20 mm L-shaped 1 oz Cu busbar (10 mm arm width, 5 A, 25 C) comparing "
+            "EprjPhys 2.5D FVM (dx=0.25 mm) against scikit-fem P1 FEM (h=0.25 mm)."
+        ),
+        metrics=(
+            ReferenceMetric("effective_resistance_mohm", r_skfem_mohm, unit="mOhm", tolerance=tol),
+            ReferenceMetric("ir_drop_mv", dv_skfem_mv, unit="mV", tolerance=tol),
+        ),
+    )
+    actuals = {
+        "effective_resistance_mohm": r_fvm_mohm,
+        "ir_drop_mv": dv_fvm_mv,
     }
     return evaluate_reference_case(case, actuals)

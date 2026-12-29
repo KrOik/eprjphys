@@ -15,6 +15,15 @@
 /* The workspace scrolls as a whole, including the expanded pipeline and long reports. */
 .so-root > * { flex-shrink: 0; }
 
+.so-disclaimer-footer {
+  margin: var(--sp-1) 0 0;
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 /* Keep standalone voltage margin budget button compact in Advanced mode */
 .so-root > [data-integrity-open="margins"] {
   align-self: flex-start;

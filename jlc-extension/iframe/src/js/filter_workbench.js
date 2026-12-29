@@ -1571,7 +1571,7 @@
             '<span class="flt-spec-tag" title="反向截止工作电压">V_RWM ' + esc(rec.vrwm) + '</span>' +
             '<span class="flt-spec-tag" title="单线寄生结电容">Cj ' + esc(rec.cjPf) + '</span>' +
             (rec.vcClamp ? '<span class="flt-spec-tag" title="钳位电压 Vc">Vc ' + esc(rec.vcClamp) + '</span>' : '') +
-            (rec.dynamicClampV != null ? '<span class="flt-spec-tag" title="目录 Vc 加走线感应电压，非实测 IC 端电压">8 kV 路径残压估算 ≈ ' + rec.dynamicClampV.toFixed(1) + ' V</span>' : '') +
+            (rec.dynamicClampV != null ? '<span class="flt-spec-tag" title="目录 Vc 加走线感应电压，非实测 IC 端电压">8 kV 路径残压估算 ≈ ' + rec.dynamicClampV.toFixed(1) + ' V</span>' : '') + // eds-allow: copy
             '<span class="flt-spec-tag" title="通道数与极性">' + esc(rec.channels) + '</span>' +
             '<span class="flt-spec-tag" title="推荐常用标准封装">常用封装：' + esc(rec.pkg) + '</span>' +
             '<span class="flt-spec-tag" title="静电防护等级">' + esc(rec.esdKv) + '</span>' +

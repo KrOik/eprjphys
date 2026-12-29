@@ -46,6 +46,7 @@ ROOT_FILES: frozenset[str] = frozenset(
 ROOT_DIRECTORIES: frozenset[str] = frozenset(
     {
         ".github",
+        "LICENSES",
         "docs",
         "jlc-extension",
         "scene",

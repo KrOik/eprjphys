@@ -472,7 +472,7 @@ def test_ci_pipeline_pr_fast_on_mini_2layer_and_emitters(tmp_path: Path) -> None
     # Validate Sticky PR Comment Markdown
     pr_md = emit_pr_comment_markdown(result)
     assert pr_md.startswith(PR_COMMENT_MARKER)
-    assert "EprjPhys Hardware CI Signoff" in pr_md
+    assert "EprjPhys Hardware CI Pre-check" in pr_md
     assert "S6:netcheck" in pr_md
     assert "ci-report.sarif.json" in pr_md
 

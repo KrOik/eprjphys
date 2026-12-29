@@ -431,28 +431,28 @@ def test_polarity_units_small_overlap_and_rule_sources_across_all_s4_rules() -> 
     fw = by_rule["CONSTRAINT_BOARD_SIZE_WIDTH"][0]
     assert fw["unit"] == "mm"
     assert fw["limit_op"] == "max"
-    assert fw["measured_text"] == "实测 50 mm，上限 ≤ 45 mm"
+    assert fw["measured_text"] == "提取值 50 mm，上限 ≤ 45 mm"
     assert "上限 ≤ 45 mm" in (fw["rule_source_zh"] or "")
     assert fw["is_default_rule"] is False
 
     fh = by_rule["CONSTRAINT_BOARD_SIZE_HEIGHT"][0]
     assert fh["unit"] == "mm"
     assert fh["limit_op"] == "max"
-    assert fh["measured_text"] == "实测 40 mm，上限 ≤ 35 mm"
+    assert fh["measured_text"] == "提取值 40 mm，上限 ≤ 35 mm"
 
     # 2) Min trace width -> min (≥) in mm, distinguishing by_net vs global default
     tw_by_net = {f["net"]: f for f in by_rule["CONSTRAINT_MIN_TRACE_WIDTH"]}
     assert tw_by_net["VCC"]["unit"] == "mm"
     assert tw_by_net["VCC"]["limit_op"] == "min"
     assert tw_by_net["VCC"]["headline"] == "走线过细：VCC 顶层走线"
-    assert tw_by_net["VCC"]["measured_text"] == "实测 0.25 mm，要求 ≥ 0.5 mm"
+    assert tw_by_net["VCC"]["measured_text"] == "提取值 0.25 mm，要求 ≥ 0.5 mm"
     assert (
         tw_by_net["VCC"]["rule_source_zh"]
         == "S4 项目规则：网络 VCC 专属最小线宽（要求 ≥ 0.5 mm）"
     )
 
     assert tw_by_net["SIG"]["headline"] == "走线过细：SIG 底层走线"
-    assert tw_by_net["SIG"]["measured_text"] == "实测 0.12 mm，要求 ≥ 0.2 mm"
+    assert tw_by_net["SIG"]["measured_text"] == "提取值 0.12 mm，要求 ≥ 0.2 mm"
     assert tw_by_net["SIG"]["rule_source_zh"] == "S4 项目规则：全局最小线宽（要求 ≥ 0.2 mm）"
 
     # 3) Min via count -> min (≥) in 个 (integer formatting)
@@ -461,15 +461,15 @@ def test_polarity_units_small_overlap_and_rule_sources_across_all_s4_rules() -> 
     assert fv["limit_op"] == "min"
     assert fv["subject_zh"] == "网络 VCC"
     assert fv["headline"] == "过孔数量不足：网络 VCC"
-    assert fv["measured_text"] == "实测 1 个，要求 ≥ 4 个"
+    assert fv["measured_text"] == "提取值 1 个，要求 ≥ 4 个"
     assert fv["rule_source_zh"] == "S4 项目规则：网络 VCC 最少过孔数（要求 ≥ 4 个）"
 
-    # 4) Small keepout overlap (< 0.01 mm²) -> never misleading "实测 0 mm²，允许 0 mm²"
+    # 4) Small keepout overlap (< 0.01 mm²) -> never misleading "提取值 0 mm²，允许 0 mm²"
     fko = by_rule["CONSTRAINT_KEEPOUT_OVERLAP"][0]
     assert fko["unit"] == "mm²"
     assert fko["limit_op"] == "zero"
     assert fko["target_zh"] == "顶层禁布区（禁铺铜/禁布线 · (22.5, 22.5) mm）"
-    assert fko["measured_text"] == "重叠面积 < 0.01 mm²（实测 0.0025 mm²，要求 0 mm² 无重叠）"
+    assert fko["measured_text"] == "重叠面积 < 0.01 mm²（提取值 0.0025 mm²，要求 0 mm² 无重叠）"
     assert "prohibit:" not in fko["headline"]
 
     # 5) Boundary graze (measured == 0.0 with limit_op == "zero") + backward-compat non-S4 finding
@@ -495,7 +495,7 @@ def test_polarity_units_small_overlap_and_rule_sources_across_all_s4_rules() -> 
     )
     assert flegacy["limit_op"] is None
     assert flegacy["is_default_rule"] is False
-    assert flegacy["measured_text"] == "实测 42.5 mV，允许 30 mV"
+    assert flegacy["measured_text"] == "仿真值 42.5 mV，允许 30 mV"
 
 
 def test_ci_pipeline_s4_stage_metrics_and_padcheck_default_rule_tags(monkeypatch: Any) -> None:
