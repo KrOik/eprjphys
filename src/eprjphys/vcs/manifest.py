@@ -1107,12 +1107,17 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "    branches:\n"
         "      - main\n\n"
         "permissions:\n"
-        "  contents: read\n"
-        "  security-events: write\n"
-        "  pull-requests: write\n\n"
+        "  contents: read\n\n"
+        "concurrency:\n"
+        "  group: ${{ github.workflow }}-${{ github.ref }}\n"
+        "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n\n"
         "jobs:\n"
         "  hardware-signoff:\n"
         "    runs-on: ubuntu-latest\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      security-events: write\n"
+        "      pull-requests: write\n"
         "    steps:\n"
         "      - name: Checkout repository\n"
         "        uses: actions/checkout@v4\n"
@@ -1121,7 +1126,8 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "      - name: Set up Python\n"
         "        uses: actions/setup-python@v5\n"
         "        with:\n"
-        '          python-version: "3.11"\n\n'
+        '          python-version: "3.11"\n'
+        "          cache: pip\n\n"
         "      - name: Install EprjPhys\n"
         "        run: pip install -e .\n\n"
         "      - name: Run EprjPhys Hardware CI\n"
@@ -1177,7 +1183,9 @@ def _github_workflow_template(manifest_path: str, target: str) -> str:
         "            }\n\n"
         "      - name: Enforce Hardware CI Gate Exit Code\n"
         "        if: steps.eprjphys_ci.outputs.exit_code != '0'\n"
-        "        run: exit ${{ steps.eprjphys_ci.outputs.exit_code || 1 }}\n"
+        "        env:\n"
+        "          CI_EXIT_CODE: ${{ steps.eprjphys_ci.outputs.exit_code }}\n"
+        '        run: exit "${CI_EXIT_CODE:-1}"\n'
     )
 
 
@@ -1214,7 +1222,8 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "      - name: Set up Python\n"
         "        uses: actions/setup-python@v5\n"
         "        with:\n"
-        '          python-version: "3.11"\n\n'
+        '          python-version: "3.11"\n'
+        "          cache: pip\n\n"
         "      - name: Install EprjPhys\n"
         "        run: pip install -e .\n\n"
         "      - name: Run EprjPhys Hardware Signoff\n"
@@ -1223,7 +1232,7 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "            --out-dir ci-artifacts --visual-diff\n\n"
         "      - name: Upload Hardware CI Artifacts\n"
         "        if: always()\n"
-        "        uses: actions/upload-artifact@v3\n"
+        "        uses: actions/upload-artifact@v4\n"
         "        with:\n"
         "          name: eprjphys-ci-artifacts\n"
         "          path: ci-artifacts/\n"
