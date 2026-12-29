@@ -234,7 +234,7 @@ def snapshot_from_board_geometry(
 
     # Emit each interior pour cutout as an internal void ring on its layer so canonical
     # semantic diff detects split/slotted ground planes even when the outer ring is unchanged.
-    for p_idx, pour_dict in enumerate(list(pours_out), start=1):
+    for _p_idx, pour_dict in enumerate(list(pours_out), start=1):
         for h_idx, hole_pts in enumerate(pour_dict.get("holes") or (), start=1):
             pours_out.append(
                 {

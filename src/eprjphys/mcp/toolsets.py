@@ -17,12 +17,13 @@ from mcp.server import InitializationOptions, NotificationOptions, Server, Serve
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from eprjphys import __version__
+from eprjphys.mcp.constants import DISPATCH_NAMES
 from eprjphys.mcp.context import (
     PCB_PROBES_PROFILE,
     McpRuntimeContext,
     McpSessionState,
 )
-from eprjphys.mcp.dispatch import DISPATCH_NAMES, dispatch_name, make_dispatch_tools
+from eprjphys.mcp.dispatch import dispatch_name, make_dispatch_tools
 from eprjphys.mcp.middleware import apply_payload_budget_guardrail, get_correlation_id
 from eprjphys.mcp.resources import (
     list_resource_templates,
