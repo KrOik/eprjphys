@@ -25,7 +25,7 @@ from eprjphys.adapters.jlc_schematic import (
     with_pcb_parity,
 )
 from eprjphys.core.dc_precheck import DEFAULT_POWER_GRID_CELLS
-from eprjphys.core.envelope import canonical_json_fingerprint
+from eprjphys.core.envelope import canonical_json_fingerprint, pack_envelope
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.net_layers import NetLayerProfile, compute_board_net_layer_profiles
@@ -62,9 +62,11 @@ from eprjphys.solvers.return_voids import AntipadVia
 
 from .common import (
     _BOARD_BOX,
+    _GZIP_MIN_BYTES,
     CACHE_SCHEMA_VERSION,
     VaultAccessDeniedError,
     _fast_dumps_canonical,
+    _gzip_compress,
     _KeyLock,
 )
 
@@ -145,6 +147,8 @@ class CachedBoardEntry:
     layout_review: LayoutCache = field(default_factory=LayoutCache, repr=False)
     _scene_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _scene: dict | None = field(default=None, repr=False)
+    _scene_raw_bytes: dict[bool, bytes] = field(default_factory=dict, repr=False)
+    _scene_gzip_bytes: dict[bool, bytes] = field(default_factory=dict, repr=False)
     _pins_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _pins: ProjectPinNetlist | None = field(default=None, repr=False)
     _parity_pins: ProjectPinNetlist | None = field(default=None, repr=False)
@@ -168,6 +172,34 @@ class CachedBoardEntry:
             if self._scene is None:
                 self._scene = build_pcb_scene(self.board)
             return self._scene
+
+    def pcb_scene_bytes(
+        self,
+        *,
+        enveloped: bool = False,
+        gzip_encoded: bool = False,
+    ) -> tuple[bytes, bool]:
+        """Return cached canonical UTF-8 or gzipped `/api/v1/board/scene` bytes."""
+        with self._scene_lock:
+            if self._scene is None:
+                self._scene = build_pcb_scene(self.board)
+            raw_bytes = self._scene_raw_bytes.get(enveloped)
+            if raw_bytes is None:
+                payload: dict[str, Any] = {
+                    "ok": True,
+                    "board_token": self.board_token,
+                    "scene": self._scene,
+                }
+                out_payload = pack_envelope(payload) if enveloped else payload
+                raw_bytes = _fast_dumps_canonical(out_payload).encode("utf-8")
+                self._scene_raw_bytes[enveloped] = raw_bytes
+            if gzip_encoded and len(raw_bytes) > _GZIP_MIN_BYTES:
+                gz_bytes = self._scene_gzip_bytes.get(enveloped)
+                if gz_bytes is None:
+                    gz_bytes = _gzip_compress(raw_bytes)
+                    self._scene_gzip_bytes[enveloped] = gz_bytes
+                return gz_bytes, True
+            return raw_bytes, False
 
     def archive_pins(self, project: str, *, parity: bool = False) -> ProjectPinNetlist:
         # Only the sealed upload belongs to this immutable snapshot. Managed
@@ -388,6 +420,24 @@ class BoardCache:
                 entry.last_access = time.monotonic()
                 self._entries.move_to_end(token)
             return entry
+
+    def get_by_source_sha256(self, source_sha256: str) -> CachedBoardEntry | None:
+        """Return a cached board matching exact ``source_sha256`` for the active vault."""
+        if not source_sha256:
+            return None
+        owner = vault_key_fingerprint()
+        with self._lock:
+            for entry in reversed(self._entries.values()):
+                if entry.vault_fingerprint != owner:
+                    continue
+                if (
+                    entry.source_sha256 == source_sha256
+                    or entry.managed_source_sha256 == source_sha256
+                ):
+                    entry.last_access = time.monotonic()
+                    self._entries.move_to_end(entry.board_token)
+                    return entry
+            return None
 
     def latest(
         self,

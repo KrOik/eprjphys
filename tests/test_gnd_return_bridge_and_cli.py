@@ -477,3 +477,94 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
             else:
                 assert res["unserved_count"] > 0 and res["layers"]
     reset_default_tracker()
+
+
+def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from eprjphys.solvers import gnd_return as gnd
+
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+
+    server = create_bridge_server(host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        st, inspected = _http_json(
+            f"{base_url}/api/v1/inspect?filename=demo.epro2",
+            method="POST",
+            body=demo_board_bytes(),
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert st == 200 and inspected["ok"] is True
+        token = inspected["board_token"]
+        entry = server.board_cache.get(token)
+        assert entry is not None
+
+        # 1. Run /api/v1/analyze to populate entry.mountings and return_path_cache.
+        st_an, analyzed = _http_json(
+            f"{base_url}/api/v1/analyze",
+            method="POST",
+            body=json.dumps({"board_token": token, "dx_mm": 2.0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_an == 200 and analyzed["ok"] is True
+        assert entry.mountings._board is entry.board
+        assert len(entry.mountings._paths) > 0
+        assert server.return_path_cache.get(entry.geometry_hash) is not None
+
+        # 2. Subsequent /api/v1/gnd-return/scan with force_refresh=False reuses cached geometry.
+        scan_calls: list[list[str] | None] = []
+        orig_scan = gnd.scan_return_geometry
+
+        def record_scan(board, nets=None, **kwargs):
+            scan_calls.append(list(nets) if nets is not None else None)
+            return orig_scan(board, nets, **kwargs)
+
+        monkeypatch.setattr(gnd, "scan_return_geometry", record_scan)
+
+        scan_req = {
+            "board_token": token,
+            "n_points": 17,
+            "dx_mm": 2.0,
+            "force_refresh": False,
+        }
+        st_s1, scan_1 = _http_json(
+            f"{base_url}/api/v1/gnd-return/scan",
+            method="POST",
+            body=json.dumps(scan_req).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_s1 == 200 and scan_1["ok"] is True
+        assert len(scan_1["local_returns"]) > 0
+        assert scan_calls == []
+
+        # 3. force_refresh=True bypasses return_path_cache and matches cached results.
+        st_s2, scan_2 = _http_json(
+            f"{base_url}/api/v1/gnd-return/scan",
+            method="POST",
+            body=json.dumps({**scan_req, "force_refresh": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_s2 == 200 and scan_2["ok"] is True
+        assert len(scan_calls) == 1
+        assert scan_2["local_returns"] == scan_1["local_returns"]
+
+        # 4. Changing geometry_hash invalidates cached return_geometry.
+        entry.geometry_hash = f"edited_{entry.geometry_hash}"
+        st_s3, scan_3 = _http_json(
+            f"{base_url}/api/v1/gnd-return/scan",
+            method="POST",
+            body=json.dumps({**scan_req, "n_points": 19, "force_refresh": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert st_s3 == 200 and scan_3["ok"] is True
+        assert len(scan_calls) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
