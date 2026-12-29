@@ -429,9 +429,9 @@ def _extract_phase3_request_options(
 
 def _dc_scan_grid_key(board, dx_mm, limit):
     """Caps above the complete copper envelope cannot coarsen a DC rail."""
-    from eprjphys.solvers.mesh_25d import _board_extent_mm
+    from eprjphys.solvers.mesh_geometry import board_extent_mm
 
-    left, bottom, right, top = _board_extent_mm(board)
+    left, bottom, right, top = board_extent_mm(board)
     # Custom land polygons can extend beyond the nominal pad dimensions.
     for pad in board.pads:
         for polygon in pad.copper_polygons:
