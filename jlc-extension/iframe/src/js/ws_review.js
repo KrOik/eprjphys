@@ -36,6 +36,7 @@
     const diffOverlayBoundsCache = new WeakMap();
 
     function invalidateOffscreenCaches(releaseBacking) {
+      revUi.cacheRev = (revUi.cacheRev || 0) + 1;
       const slots = ['base', 'head', 'overlay'];
       for (let i = 0; i < slots.length; i++) {
         const entry = revUi.cache[slots[i]];
@@ -51,18 +52,11 @@
 
     function buildCacheKey(slot, tw, th, dpr) {
       const c = state.vcs.diffCam;
-      const f = state.vcs.filters;
-      const layerSig = f && f.layers
-        ? Object.keys(f.layers).sort().map((k) => k + ':' + (f.layers[k] === false ? 0 : 1)).join(',')
-        : '';
-      const kindSig = f && f.kinds
-        ? Object.keys(f.kinds).sort().map((k) => k + ':' + (f.kinds[k] === false ? 0 : 1)).join(',')
-        : '';
-      const iso = getActiveIsolationTarget(vcsCurrentDiff());
+      const iso = state.vcs.diffIsolation;
       const isoSig = iso ? (iso.kind + ':' + (iso.value || '')) : '';
       return slot + '|' + tw + '|' + th + '|' + dpr + '|'
         + c.scale + '|' + c.ox + '|' + c.oy + '|'
-        + layerSig + '|' + kindSig + '|' + isoSig + '|'
+        + (revUi.cacheRev || 0) + '|' + isoSig + '|'
         + (state.vcs.diffOnly ? 1 : 0) + '|'
         + (revUi.showLabels ? 1 : 0) + '|' + revUi.themeRev;
     }
