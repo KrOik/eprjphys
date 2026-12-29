@@ -5,46 +5,35 @@
       return;
     }
     // 1. Official EasyEDA Pro SDK: clear all net highlights
+    let unhighlightedAll = false;
     if (eda.pcb_Net && typeof eda.pcb_Net.unhighlightAllNets === 'function') {
       try {
         await eda.pcb_Net.unhighlightAllNets();
+        unhighlightedAll = true;
       } catch (_e) {
         // Fallback below
       }
     }
-    // 2. Fallback: explicitly unhighlight every tracked net
-    if (state.highlightedNets.size > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
-      for (const prevNet of Array.from(state.highlightedNets)) {
-        try {
-          await eda.pcb_Net.unhighlightNet(prevNet);
-        } catch (_e) {
-          // Ignore individual net errors
-        }
-      }
+    // 2. Fallback: explicitly unhighlight every tracked net when bulk clear is unavailable or fails
+    if (!unhighlightedAll && state.highlightedNets.size > 0 && eda.pcb_Net && typeof eda.pcb_Net.unhighlightNet === 'function') {
+      await Promise.allSettled(
+        Array.from(state.highlightedNets).map((prevNet) => (async () => eda.pcb_Net.unhighlightNet(prevNet))())
+      );
     }
     state.highlightedNets.clear();
-    // 3. Clear any residual primitive / net selection
+    // 3 & 4. Clear residual primitive / net selection and temporary defect location indicator markers concurrently
+    const clearTasks = [];
     if (eda.pcb_SelectControl && typeof eda.pcb_SelectControl.clearSelected === 'function') {
-      try {
-        await eda.pcb_SelectControl.clearSelected();
-      } catch (_e) {
-        // Ignore
-      }
+      clearTasks.push((async () => eda.pcb_SelectControl.clearSelected())());
     }
     if (eda.pcb_Net && typeof eda.pcb_Net.unselectAllNets === 'function') {
-      try {
-        await eda.pcb_Net.unselectAllNets();
-      } catch (_e) {
-        // Ignore
-      }
+      clearTasks.push((async () => eda.pcb_Net.unselectAllNets())());
     }
-    // 4. Clear any temporary defect location indicator markers
     if (eda.dmt_EditorControl && typeof eda.dmt_EditorControl.removeIndicatorMarkers === 'function') {
-      try {
-        await eda.dmt_EditorControl.removeIndicatorMarkers();
-      } catch (_e) {
-        // Ignore
-      }
+      clearTasks.push((async () => eda.dmt_EditorControl.removeIndicatorMarkers())());
+    }
+    if (clearTasks.length > 0) {
+      await Promise.allSettled(clearTasks);
     }
   }
 

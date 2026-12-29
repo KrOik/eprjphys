@@ -126,6 +126,11 @@ const groups = {
     files: ['core_state', 'telemetry_watermark'],
     exports: ['EpTelemetry', 'EpWatermark'],
   },
+  'panel:eda-ipc': {
+    files: ['core_state', 'physics_pinout', 'physics_eda', 'about_workbench'],
+    exports: ['state', 'readLiveProjectPins', 'clearEdaHighlights', 'AboutWorkbench'],
+    private: ['probeHostBoardStats'],
+  },
 };
 
 export default defineConfig({
