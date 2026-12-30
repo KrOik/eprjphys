@@ -274,3 +274,93 @@ test('EngineController.open guards unsaved edits in Connect, Settings, and Desig
   expect(rulesBd.classList.contains('open')).toBe(false);
   expect(drawer.hasAttribute('open')).toBe(true);
 });
+
+test('#connPill Space/Enter opens #engineDrawer without scrolling, arrow keys navigate tabs, and closing restores opener focus with openStack Escape isolation', async () => {
+  vi.stubGlobal('renderRightPane', vi.fn());
+  vi.stubGlobal('onEngineReady', vi.fn());
+  vi.stubGlobal('scheduleHeatmapRender', vi.fn());
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ data: daemonHealth }));
+
+  const api = await import('panel:empty-engine');
+  api.initBridgeUrl();
+  api.bindShellChrome();
+  api.EngineController.init();
+
+  const pill = byId('connPill');
+  const drawer = /** @type {HTMLDialogElement} */ (byId('engineDrawer'));
+  const closeBtn = byId('engineClose');
+  const setupTab = byId('engineTabSetup');
+  const advTab = byId('engineTabAdvanced');
+  for (const el of [pill, drawer, closeBtn, setupTab, advTab]) {
+    el.getClientRects = () => [{ left: 0, top: 0, width: 80, height: 24 }];
+  }
+
+  // 1. Space on #connPill prevents default scroll, opens #engineDrawer, and moves focus inside drawer
+  pill.focus();
+  const spaceEv = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+  pill.dispatchEvent(spaceEv);
+  await Promise.resolve();
+  expect(spaceEv.defaultPrevented).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(true);
+  expect(drawer.contains(document.activeElement)).toBe(true);
+
+  // 2. ArrowRight/ArrowLeft/Home/End navigate #engineDrawer tabs and update roving tabindex
+  setupTab.focus();
+  setupTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(advTab);
+  expect(advTab.getAttribute('aria-selected')).toBe('true');
+  expect(advTab.getAttribute('tabindex')).toBe('0');
+  expect(setupTab.getAttribute('aria-selected')).toBe('false');
+  expect(setupTab.getAttribute('tabindex')).toBe('-1');
+  expect(byId('enginePanelAdvanced').hidden).toBe(false);
+  expect(byId('enginePanelSetup').hidden).toBe(true);
+
+  advTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(setupTab);
+  expect(setupTab.getAttribute('aria-selected')).toBe('true');
+  expect(setupTab.getAttribute('tabindex')).toBe('0');
+
+  setupTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(advTab);
+  expect(advTab.getAttribute('aria-selected')).toBe('true');
+
+  advTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(setupTab);
+  expect(setupTab.getAttribute('aria-selected')).toBe('true');
+
+  // 3. Escape closes #edsConfirmBackdrop first without closing #engineDrawer via shared openStack
+  const urlInput = /** @type {HTMLInputElement} */ (byId('engineBridgeUrl'));
+  urlInput.value = 'https://solver.example.test:51234';
+  byId('engineBtnApplyUrl').click();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(true);
+
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(10);
+  expect(byId('edsConfirmBackdrop').classList.contains('open')).toBe(false);
+  expect(drawer.hasAttribute('open')).toBe(true);
+
+  // 4. Second Escape closes #engineDrawer and restores focus to #connPill
+  closeBtn.focus();
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(drawer.hasAttribute('open')).toBe(false);
+  expect(document.activeElement).toBe(pill);
+
+  // 5. Enter opens #engineDrawer, and close button / backdrop click both restore focus to #connPill
+  const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+  pill.dispatchEvent(enterEv);
+  await Promise.resolve();
+  expect(enterEv.defaultPrevented).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(true);
+  closeBtn.click();
+  expect(drawer.hasAttribute('open')).toBe(false);
+  expect(document.activeElement).toBe(pill);
+
+  pill.click();
+  await Promise.resolve();
+  expect(drawer.hasAttribute('open')).toBe(true);
+  drawer.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  expect(drawer.hasAttribute('open')).toBe(false);
+  expect(document.activeElement).toBe(pill);
+});

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { beforeEach, expect, test } from 'vitest';
+import { beforeEach, expect, test, vi } from 'vitest';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -141,4 +141,175 @@ test('filter_workbench.html exposes role="group" on preset grids and silkscreen_
   const preview = document.getElementById('silkPreviewHost');
   expect(preview?.getAttribute('role')).toBe('region');
   expect(preview?.getAttribute('aria-label')).toBe('丝印矢量预览');
+});
+
+test('shell_body.html renders #connPill as a native button and engine.html/ws_physics.html expose valid roving tabindex and tabpanel semantics', () => {
+  document.body.innerHTML = read('../iframe/src/html/shell_body.html');
+  const connPill = document.getElementById('connPill');
+  expect(connPill?.tagName).toBe('BUTTON');
+  expect(connPill?.getAttribute('type')).toBe('button');
+
+  document.body.innerHTML = read('../iframe/src/html/engine.html');
+  const engineTablist = document.querySelector('#engineDrawer .engineTabs[role="tablist"]');
+  expect(engineTablist?.getAttribute('aria-label')).toBeTruthy();
+  const engineTabs = Array.from(engineTablist?.querySelectorAll('[role="tab"]') || []);
+  expect(engineTabs.length).toBe(2);
+  expect(engineTabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(engineTabs[0].getAttribute('tabindex')).toBe('0');
+  expect(engineTabs[0].getAttribute('aria-controls')).toBe('enginePanelSetup');
+  expect(engineTabs[1].getAttribute('aria-selected')).toBe('false');
+  expect(engineTabs[1].getAttribute('tabindex')).toBe('-1');
+  expect(engineTabs[1].getAttribute('aria-controls')).toBe('enginePanelAdvanced');
+
+  document.body.innerHTML = read('../iframe/src/html/ws_physics.html');
+  const intentTabsEl = document.getElementById('intentFullTabs');
+  expect(intentTabsEl?.getAttribute('role')).toBe('tablist');
+  expect(intentTabsEl?.getAttribute('aria-label')).toBeTruthy();
+  const intentTabs = Array.from(intentTabsEl?.querySelectorAll('[role="tab"]') || []);
+  expect(intentTabs.length).toBe(9);
+  expect(intentTabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(intentTabs[0].getAttribute('tabindex')).toBe('0');
+  expect(intentTabs[0].getAttribute('aria-controls')).toBe('intentFullSheetBody');
+  for (const tab of intentTabs.slice(1)) {
+    expect(tab.getAttribute('aria-selected')).toBe('false');
+    expect(tab.getAttribute('tabindex')).toBe('-1');
+    expect(tab.getAttribute('aria-controls')).toBe('intentFullSheetBody');
+  }
+  expect(document.getElementById('intentFullSheetBody')?.getAttribute('role')).toBe('tabpanel');
+});
+
+test('#intentFullTabs navigates all 9 tabs with ArrowRight/ArrowLeft/Home/End and updates roving tabindex via EDS.attachTablist', async () => {
+  vi.stubGlobal('updateIntentToggleLabel', vi.fn());
+  vi.stubGlobal('syncPhysicsDrawerChrome', vi.fn());
+  vi.stubGlobal('showBanner', vi.fn());
+  vi.stubGlobal('renderHeatmap', vi.fn());
+  vi.stubGlobal('requestAnimationFrame', () => 0);
+  document.body.innerHTML = read('../iframe/src/html/shell_body.html')
+    .replace('@@include html/ws_physics.html', read('../iframe/src/html/ws_physics.html'))
+    .replace('@@include html/rules_modal.html', read('../iframe/src/html/rules_modal.html'));
+
+  const mod = await import('panel:ui-prefs');
+  mod.openIntentDrawer();
+  document.getElementById('btnIntentFullMode')?.click();
+
+  const tabsEl = document.getElementById('intentFullTabs');
+  const tabs = Array.from(tabsEl?.querySelectorAll('[data-pi-subtab]') || []);
+  expect(tabs.length).toBe(9);
+  expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[0].getAttribute('tabindex')).toBe('0');
+  expect(tabs[1].getAttribute('tabindex')).toBe('-1');
+
+  // ArrowRight moves to ground tab
+  tabs[0].focus();
+  tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(tabs[1]);
+  expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[1].getAttribute('tabindex')).toBe('0');
+  expect(tabs[0].getAttribute('aria-selected')).toBe('false');
+  expect(tabs[0].getAttribute('tabindex')).toBe('-1');
+
+  // End moves to last tab (dismissed)
+  tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(tabs[8]);
+  expect(tabs[8].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[8].getAttribute('tabindex')).toBe('0');
+
+  // ArrowLeft moves to caps tab
+  tabs[8].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(tabs[7]);
+  expect(tabs[7].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[7].getAttribute('tabindex')).toBe('0');
+
+  // Home returns to rails tab
+  tabs[7].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(tabs[0]);
+  expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[0].getAttribute('tabindex')).toBe('0');
+
+  // Click updates roving tabindex via sync()
+  tabs[4].click();
+  expect(tabs[4].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[4].getAttribute('tabindex')).toBe('0');
+  expect(tabs[0].getAttribute('tabindex')).toBe('-1');
+});
+
+test('EDS.DialogFocus.attachOverlay handles top-most Escape isolation, focusout dismissal, and safe focus restoration', () => {
+  const src = read('../iframe/src/js/components.js') + '\n' + read('../iframe/src/js/dialog_focus.js');
+  const EDS = new Function(src + '\nreturn EDS;')();
+
+  document.body.innerHTML = `
+    <button id="openerBtn" type="button">Opener</button>
+    <button id="outsideBtn" type="button">Outside</button>
+    <dialog id="baseModal" class="open" open>
+      <button id="modalBtn" type="button">Modal Action</button>
+    </dialog>
+    <div id="overlayEl" role="dialog" aria-modal="false">
+      <button id="overlayBtn" type="button">Overlay Action</button>
+    </div>
+  `;
+
+  const makeVisible = (el) => {
+    el.getClientRects = () => [{ left: 0, top: 0, width: 80, height: 24 }];
+  };
+  const openerBtn = document.getElementById('openerBtn');
+  const outsideBtn = document.getElementById('outsideBtn');
+  const baseModal = document.getElementById('baseModal');
+  const overlayEl = document.getElementById('overlayEl');
+  const overlayBtn = document.getElementById('overlayBtn');
+  [openerBtn, outsideBtn, baseModal, overlayEl, overlayBtn].forEach(makeVisible);
+
+  let modalClosed = false;
+  EDS.DialogFocus.configure(baseModal, 'modalBtn', 'openerBtn', () => {
+    modalClosed = true;
+    EDS.DialogFocus.close(baseModal);
+  }, { visibility: 'class' });
+  baseModal.classList.remove('open');
+  baseModal.removeAttribute('open');
+  EDS.DialogFocus.open(baseModal, openerBtn);
+
+  openerBtn.focus();
+  let overlayClosedReason = null;
+  let overlayOpen = true;
+  const handle = EDS.DialogFocus.attachOverlay(overlayEl, {
+    opener: openerBtn,
+    anchor: openerBtn,
+    dismissOnFocusOut: true,
+    isOpen: () => overlayOpen,
+    close: (reason) => {
+      overlayClosedReason = reason;
+      overlayOpen = false;
+      handle.detach({ restoreFocus: reason === 'focusout' ? false : 'if-inside' });
+    },
+  });
+
+  // Top-most Escape dismisses only the overlay, cancels event, and restores focus if inside overlay
+  overlayBtn.focus();
+  const escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  overlayBtn.dispatchEvent(escEv);
+  expect(escEv.defaultPrevented).toBe(true);
+  expect(overlayClosedReason).toBe('escape');
+  expect(modalClosed).toBe(false);
+  expect(document.activeElement).toBe(openerBtn);
+
+  // Re-attach and verify focusout to outsideBtn dismisses without pulling focus back
+  overlayOpen = true;
+  overlayClosedReason = null;
+  const handle2 = EDS.DialogFocus.attachOverlay(overlayEl, {
+    opener: openerBtn,
+    anchor: openerBtn,
+    dismissOnFocusOut: true,
+    isOpen: () => overlayOpen,
+    close: (reason) => {
+      overlayClosedReason = reason;
+      overlayOpen = false;
+      handle2.detach({ restoreFocus: false });
+    },
+  });
+  overlayBtn.focus();
+  outsideBtn.focus();
+  overlayBtn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }));
+  expect(overlayClosedReason).toBe('focusout');
+  expect(document.activeElement).toBe(outsideBtn);
+
+  EDS.DialogFocus.close(baseModal);
 });

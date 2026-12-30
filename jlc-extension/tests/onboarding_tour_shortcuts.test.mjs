@@ -272,3 +272,64 @@ test('Settings displays probeKey (m) and #edsShortcutsDialog reflects custom can
   const probeBadge = document.querySelector('#edsShortcutsDialog [data-shortcut-key="probeKey"]');
   expect(probeBadge?.textContent).toBe('p');
 });
+
+test('EDS.SpotlightGuide cancels Escape propagation, preserves underlying listeners, and restores prior focus only when focus is inside card or body', async () => {
+  const mod = await import('panel:onboarding');
+  const { EDS } = mod;
+
+  const opener = byId('btnPhysicsGuide') || document.createElement('button');
+  if (!opener.isConnected) {
+    opener.id = 'btnPhysicsGuide';
+    document.body.appendChild(opener);
+  }
+  const target = byId('railSelect');
+  target.disabled = false;
+  stubVisibleRect(target, { left: 100, top: 44, right: 240, bottom: 72, width: 140, height: 28 });
+  opener.getClientRects = () => [{ left: 10, top: 10, width: 80, height: 24 }];
+  target.getClientRects = () => [{ left: 100, top: 44, width: 140, height: 28 }];
+
+  // Track if Escape leaks to a bubble listener on document.body
+  const leakedEscape = vi.fn();
+  document.body.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') leakedEscape();
+  });
+
+  // 1. Focus inside spotlight card -> Escape dismisses, prevents default & stops propagation, restores focus to opener
+  opener.focus();
+  expect(document.activeElement).toBe(opener);
+  const started = EDS.SpotlightGuide.start('a11y_esc_test', [{ target, title: 'Step 1', body: 'Hint' }]);
+  expect(started).toBe(true);
+  const skipBtn = document.querySelector('.eds-spotlight-card .eds-spotlight-skip');
+  skipBtn.focus();
+  expect(document.activeElement).toBe(skipBtn);
+
+  const escEv = dispatchKey(skipBtn, 'Escape');
+  expect(escEv.defaultPrevented).toBe(true);
+  expect(leakedEscape).not.toHaveBeenCalled();
+  expect(EDS.SpotlightGuide.isActive()).toBe(false);
+  expect(document.activeElement).toBe(opener);
+
+  // 2. Focus moved to another control outside the card -> dismiss does not steal focus back to opener
+  EDS.SpotlightGuide.reset('a11y_esc_test');
+  opener.focus();
+  expect(EDS.SpotlightGuide.start('a11y_esc_test', [{ target, title: 'Step 1', body: 'Hint' }])).toBe(true);
+  target.focus();
+  expect(document.activeElement).toBe(target);
+  dispatchKey(target, 'Escape');
+  expect(EDS.SpotlightGuide.isActive()).toBe(false);
+  expect(document.activeElement).toBe(target);
+
+  // 3. Disconnected opener is never focused on dismiss
+  EDS.SpotlightGuide.reset('a11y_esc_test');
+  const tempBtn = document.createElement('button');
+  tempBtn.type = 'button';
+  tempBtn.getClientRects = () => [{ left: 0, top: 0, width: 40, height: 20 }];
+  document.body.appendChild(tempBtn);
+  tempBtn.focus();
+  expect(EDS.SpotlightGuide.start('a11y_esc_test', [{ target, title: 'Step 1', body: 'Hint' }])).toBe(true);
+  const skipBtn2 = document.querySelector('.eds-spotlight-card .eds-spotlight-skip');
+  skipBtn2.focus();
+  tempBtn.remove();
+  EDS.SpotlightGuide.dismiss(true);
+  expect(document.activeElement).not.toBe(tempBtn);
+});

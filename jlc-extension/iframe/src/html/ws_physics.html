@@ -234,19 +234,19 @@
     <div id="intentFullSheet" class="intent-full-sheet" hidden>
       <div class="intent-full-head">
         <div id="intentFullTabs" class="tabs tabs-flush" role="tablist" aria-label="完整电源意图分类">
-          <button type="button" class="tab active" data-pi-subtab="rails" role="tab" aria-selected="true">电源轨</button>
-          <button type="button" class="tab" data-pi-subtab="ground" role="tab" aria-selected="false">回流地网</button>
-          <button type="button" class="tab" data-pi-subtab="stackup" role="tab" aria-selected="false">板层结构</button>
-          <button type="button" class="tab" data-pi-subtab="devices" role="tab" aria-selected="false">器件热阻</button>
-          <button type="button" class="tab" data-pi-subtab="regulators" role="tab" aria-selected="false">稳压器</button>
-          <button type="button" class="tab" data-pi-subtab="loads" role="tab" aria-selected="false">负载电流</button>
-          <button type="button" class="tab" data-pi-subtab="series" role="tab" aria-selected="false">串联器件</button>
-          <button type="button" class="tab" data-pi-subtab="caps" role="tab" aria-selected="false">电容偏压特性</button>
-          <button type="button" class="tab" data-pi-subtab="dismissed" role="tab" aria-selected="false">已忽略提示</button>
+          <button type="button" class="tab active" data-pi-subtab="rails" role="tab" aria-selected="true" tabindex="0" aria-controls="intentFullSheetBody">电源轨</button>
+          <button type="button" class="tab" data-pi-subtab="ground" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">回流地网</button>
+          <button type="button" class="tab" data-pi-subtab="stackup" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">板层结构</button>
+          <button type="button" class="tab" data-pi-subtab="devices" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">器件热阻</button>
+          <button type="button" class="tab" data-pi-subtab="regulators" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">稳压器</button>
+          <button type="button" class="tab" data-pi-subtab="loads" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">负载电流</button>
+          <button type="button" class="tab" data-pi-subtab="series" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">串联器件</button>
+          <button type="button" class="tab" data-pi-subtab="caps" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">电容偏压特性</button>
+          <button type="button" class="tab" data-pi-subtab="dismissed" role="tab" aria-selected="false" tabindex="-1" aria-controls="intentFullSheetBody">已忽略提示</button>
         </div>
         <button id="btnSaveFullIntent" class="btn btn-xs btn-primary" type="button" title="保存完整 power-intent.yaml 配置">保存完整意图</button>
       </div>
-      <div id="intentFullSheetBody" class="intent-full-body"></div>
+      <div id="intentFullSheetBody" class="intent-full-body" role="tabpanel"></div>
     </div>
   </div>
   </div>
