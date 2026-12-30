@@ -25,8 +25,11 @@ from eprjphys.core.telemetry import bucket_count
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.services.gate_service import (
+    apply_standalone_gate_waivers,
+    run_collision_gate,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 
 from .cache import CachedBoardEntry
 from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
@@ -284,16 +287,12 @@ class GateController(DomainController):
                     result.update(ok=False, verdict="fail")
         if job:
             job.check()
-        waivers, fail_on_expired = load_gate_manifest_waivers(
+        result = apply_standalone_gate_waivers(
+            gate,
+            result,
             manifest_path=_vcs_opt_str(data, "manifest_path"),
             repo_root=_vcs_opt_str(data, "repo_root"),
             board_path=board_p,
-        )
-        result = apply_gate_waivers(
-            gate,
-            result,
-            waivers,
-            fail_on_expired_waivers=fail_on_expired,
             min_score=min_score,
         )
         raw = {**result, "ok": True, "passed": bool(result.get("ok", False))}
@@ -396,27 +395,24 @@ class GateController(DomainController):
             anchors = self._parse_eda_component_anchors(exported_components)
 
         with self._maybe_enforce_session_routing(data):
-            result = audit_collision_3d(mesh, anchors=anchors, board=board, strict=strict)
+            raw_payload = run_collision_gate(
+                mesh,
+                board=board,
+                anchors=anchors,
+                strict=strict,
+                manifest_path=_vcs_opt_str(data, "manifest_path"),
+                repo_root=repo_root or base_root,
+                board_path=board_p or project_path or obj_path,
+                extra_fields={
+                    "ok": True,
+                    "mesh_source": mesh.source,
+                    "vertex_count": mesh.vertex_count,
+                    "face_count": mesh.face_count,
+                },
+                solver=audit_collision_3d,
+            )
 
         check_solver_cancelled()
-        raw_payload: dict[str, Any] = {
-            "ok": True,
-            "mesh_source": mesh.source,
-            "vertex_count": mesh.vertex_count,
-            "face_count": mesh.face_count,
-            **result.to_dict(),
-        }
-        waivers, fail_on_expired = load_gate_manifest_waivers(
-            manifest_path=_vcs_opt_str(data, "manifest_path"),
-            repo_root=repo_root or base_root,
-            board_path=board_p or project_path,
-        )
-        raw_payload = apply_gate_waivers(
-            "collision",
-            raw_payload,
-            waivers,
-            fail_on_expired_waivers=fail_on_expired,
-        )
         if token:
             raw_payload["board_token"] = token
         payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
@@ -426,7 +422,7 @@ class GateController(DomainController):
             "strict": strict,
             "verdict_status": raw_payload["verdict_status"],
             "passed": raw_payload["passed"],
-            "solids_bucket": bucket_count(result.solids_count),
+            "solids_bucket": bucket_count(int(raw_payload.get("solids_count", 0))),
             "findings_bucket": bucket_count(len(raw_payload.get("findings", []))),
         }
         return "completed", {"ok": True, **tprops}, tprops, None
