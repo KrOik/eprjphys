@@ -277,6 +277,27 @@ const groups = {
     exports: ['state', 'Router', 'AppStore', 'Bus'],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:core-utils': {
+    files: [
+      'core_utils', 'core_state', 'pcb_canvas_palette', 'physics_heatmap_overlays',
+      'about_geometry_utils', 'about_panel_drawing_cutouts', 'about_scale_preview_scene',
+      'silkscreen_catalog',
+    ],
+    host: ['task_module.js'],
+    exports: [
+      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
+      'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
+      'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
+      'SilkscreenCatalog',
+    ],
+    private: ['resolveLayerId'],
+  },
+  'panel:review-layer-color': {
+    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    exports: ['LayerUtils', 'EscapeUtils'],
+    private: ['layerColor', 'buildEcnCsv'],
+  },
 };
 
 export default defineConfig({
@@ -303,7 +324,16 @@ export default defineConfig({
         .some(name => group.files.includes(name));
       const needsSha256 = ['vault_security', 'engine_version']
         .some(name => group.files.includes(name));
+      const needsCoreUtils = [
+        'core_state', 'ws_review', 'pcb_canvas_palette', 'physics_heatmap_overlays',
+        'about_scale_preview_scene', 'about_panel_drawing_cutouts', 'inspectable_items',
+        'ws_signoff', 'pcb_canvas_engine', 'pcb_canvas_render', 'about_panel_drawing_export',
+        'silkscreen_renderer', 'silkscreen_workbench', 'about_geometry_utils', 'about_export_3d',
+        'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
+        'ws_analytics', 'gnd_workbench_curves',
+      ].some(name => group.files.includes(name));
       const wanted = [...group.files];
+      if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
       if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
       const files = source('iframe/src/index.tpl.html').split(/\r?\n/)

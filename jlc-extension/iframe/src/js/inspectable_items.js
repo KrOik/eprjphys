@@ -111,7 +111,7 @@
     const registry = new Map();
 
     function milFactor() {
-      return typeof MIL_PER_MM === 'number' && Number.isFinite(MIL_PER_MM) ? MIL_PER_MM : 39.37007874;
+      return UnitUtils.MIL_PER_MM;
     }
 
     function finiteNum(v) {

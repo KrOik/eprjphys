@@ -585,13 +585,9 @@
         cols.push({ name: '试算后回路阻抗(mOhm)', vals: preview.updated_loop_mohm });
         cols.push({ name: '试算后最大转移阻抗(mOhm)', vals: preview.updated_transfer_mohm });
       }
-      const esc = (v) => {
-        const s = String(v == null ? '' : v);
-        return /[",\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
-      };
-      const lines = [['freq_hz'].concat(cols.map((c) => c.name)).map(esc).join(',')];
+      const lines = [['freq_hz'].concat(cols.map((c) => c.name)).map(EscapeUtils.escapeCsv).join(',')];
       for (let i = 0; i < freqs.length; i += 1) {
-        lines.push([freqs[i]].concat(cols.map((c) => (c.vals && c.vals[i] != null ? c.vals[i] : ''))).map(esc).join(','));
+        lines.push([freqs[i]].concat(cols.map((c) => (c.vals && c.vals[i] != null ? c.vals[i] : ''))).map(EscapeUtils.escapeCsv).join(','));
       }
       if (typeof downloadTextBlob === 'function') {
         downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_gnd_return_curves.csv', 'text/csv;charset=utf-8');

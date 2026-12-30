@@ -1,8 +1,8 @@
   // ===== About Workbench: 1:1 Scale Preview Scene Math, Units, Cutouts & Caching =====
   const AboutScalePreviewScene = (() => {
-    const MM_PER_INCH = 25.4;
+    const MM_PER_INCH = UnitUtils.MM_PER_INCH;
     const MM_PER_CM = 10.0;
-    const MM_PER_MIL = 0.0254;
+    const MM_PER_MIL = UnitUtils.MM_PER_MIL;
     const DEFAULT_PPI = 96.0;
     const MIN_PPI = 72.0;
     const MAX_PPI = 220.0;
@@ -222,15 +222,7 @@
     }
 
     function classifyLayerRole(layerName) {
-      const low = String(layerName || '').trim().toLowerCase();
-      const compact = low.replace(/[\s_-]+/g, '');
-      if (!compact || compact === 'top' || compact === 'toplayer' || compact === 'f.cu' || compact === 'l1' || low === '顶层') {
-        return 'top';
-      }
-      if (compact === 'bottom' || compact === 'bottomlayer' || compact === 'b.cu' || low === '底层') {
-        return 'bottom';
-      }
-      return 'inner';
+      return LayerUtils.classifyLayerKind(layerName);
     }
 
     function getSceneBbox(scene, fallbackW, fallbackH) {

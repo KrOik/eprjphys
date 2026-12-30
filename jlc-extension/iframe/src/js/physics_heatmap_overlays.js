@@ -25,15 +25,7 @@
     }
 
     function layerNamesMatch(a, b) {
-      if (!a || !b) return true;
-      const norm = (s) => String(s).trim().toLowerCase().replace(/[\s_-]+/g, '');
-      const na = norm(a);
-      const nb = norm(b);
-      if (na === nb) return true;
-      if (na === 'multilayer' || na === 'all' || nb === 'multilayer' || nb === 'all') return true;
-      if ((na === 'top' || na === 'toplayer' || na === 'f.cu') && (nb === 'top' || nb === 'toplayer' || nb === 'f.cu')) return true;
-      if ((na === 'bottom' || na === 'bottomlayer' || na === 'b.cu') && (nb === 'bottom' || nb === 'bottomlayer' || nb === 'b.cu')) return true;
-      return false;
+      return LayerUtils.layerMatches(a, b);
     }
 
     function drawRefinementBoxesOverlay(canvas, engine, theme) {

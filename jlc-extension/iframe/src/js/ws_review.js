@@ -279,16 +279,18 @@
 
     function layerColor(name) {
       const t = tok();
-      const low = String(name || '').toLowerCase();
+      const raw = String(name == null ? '' : name).trim();
+      const low = raw.toLowerCase();
       if (low.includes('top') && low.includes('silk')) return t.layerSilkTop;
       if (low.includes('bot') && low.includes('silk')) return t.layerSilkBottom;
-      if (low.includes('top') || low === 'f.cu' || low === 'l1') return t.layerTop;
-      if (low.includes('bot') || low === 'b.cu') return t.layerBottom;
+      if (low.includes('top') || (raw && LayerUtils.classifyLayerKind(raw) === 'top')) return t.layerTop;
+      if (low.includes('bot') || LayerUtils.classifyLayerKind(raw) === 'bottom') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
-      if (/in2|inner2|l3/.test(low)) return 'rgb(192, 132, 252)';
-      if (/in3|inner3|l4/.test(low)) return 'rgb(56, 189, 248)';
-      if (/in4|inner4|l5/.test(low)) return 'rgb(251, 146, 60)';
+      const innerIdx = LayerUtils.parseInnerLayerIndex(raw);
+      if (innerIdx === 2 || /l3/.test(low)) return 'rgb(192, 132, 252)';
+      if (innerIdx === 3 || /l4/.test(low)) return 'rgb(56, 189, 248)';
+      if (innerIdx === 4 || /l5/.test(low)) return 'rgb(251, 146, 60)';
       return t.layerInner;
     }
 
@@ -588,16 +590,12 @@
 
     function buildEcnCsv(diff) {
       const items = (diff && diff.ecn_items) || [];
-      const escCsv = (v) => {
-        const s = String(v == null ? '' : v);
-        return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
-      };
       const lines = ['id,severity,category,refdes,net,layer,title,detail'];
       items.forEach((e) => {
         lines.push([
           e.id, e.severity, e.category, e.refdes || '', e.net || '',
           e.layer || '', e.title || '', e.detail || '',
-        ].map(escCsv).join(','));
+        ].map(EscapeUtils.escapeCsv).join(','));
       });
       return lines.join('\n') + '\n';
     }

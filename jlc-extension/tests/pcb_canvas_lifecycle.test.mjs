@@ -562,6 +562,7 @@ test('about_scale_preview.js closeScalePreview releases pcbEngine buffers while 
 
   document.body.innerHTML = '<div id="scalePreviewRoot"></div>';
   const scripts = [
+    'core_utils.js',
     'about_modal.js',
     'about_geometry_utils.js',
     'about_scale_preview_scene.js',

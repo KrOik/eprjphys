@@ -42,12 +42,7 @@
     }
 
     function esc(s) {
-      if (typeof escapeHtml === 'function') return escapeHtml(s);
-      return String(s == null ? '' : s)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+      return EscapeUtils.escapeHtml(s);
     }
 
     function notifyBanner(msg, level) {

@@ -4,6 +4,7 @@ import { expect, test } from 'vitest';
 const source = (name) => readFileSync(new URL('../iframe/src/js/' + name + '.js', import.meta.url), 'utf8');
 const { AboutPanelDrawingCutouts, AboutPanelDrawingExport, AboutScalePreviewScene } = new Function(
   [
+    source('core_utils'),
     source('about_geometry_utils'),
     source('about_panel_drawing_cutouts'),
     source('about_panel_drawing_export'),
