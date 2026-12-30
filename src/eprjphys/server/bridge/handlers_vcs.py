@@ -85,6 +85,7 @@ from .common import (
     _vcs_require_str,
     _vcs_resolve_path,
 )
+from .context import DomainController
 from .findings import _get_layout_limits_catalog
 from .vcs_helpers import (
     _vcs_compute_diff_bundle,
@@ -131,8 +132,8 @@ def _accepts_text_html(accept_header: str | None) -> bool:
     return False
 
 
-class _VcsHandlersMixin:
-    """HTTP mixin for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
+class VcsController(DomainController):
+    """Domain controller for hardware VCS, visual diff, ledger, and CI signoff endpoints."""
 
     if TYPE_CHECKING:
         server: BridgeServer
@@ -280,7 +281,7 @@ class _VcsHandlersMixin:
             )
             return "failed", None, exc, "lock_conflict"
         except LargeProjectConfirmRequiredError as exc:
-            self._send_large_project_confirm_required(exc)
+            self.ctx.board._send_large_project_confirm_required(exc)
             return "failed", None, exc, "LARGE_PROJECT_CONFIRM_REQUIRED"
         except StaleBaseError as exc:
             self._send_vcs_error(
@@ -1556,7 +1557,9 @@ class _VcsHandlersMixin:
                     and board_p.suffix.lower() == Path(ci_cached.filename).suffix.lower()
                 ):
                     inspected_board = ci_cached.source_sha256, ci_cached.board
-        perf_enabled, perf_ratio = self._resolve_performance_mode(data, ci_board_for_gate)
+        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(
+            data, ci_board_for_gate
+        )
 
         base_report: dict[str, Any] | None = None
         if requested_stages is not None:
@@ -2110,3 +2113,6 @@ class _VcsHandlersMixin:
         }
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "provider": provider, "workflow_count": len(workflows)}
+
+
+_VcsHandlersMixin = VcsController
