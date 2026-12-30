@@ -794,9 +794,11 @@ def test_kicad_four_layer_board_and_solver(tmp_path: Path) -> None:
     j2_pads = [p for p in board.pads if p.refdes == "J2"]
     tht = next(p for p in j2_pads if p.pin == "1")
     assert tht.x_mm == pytest.approx(13.73) and tht.y_mm == pytest.approx(-4.0)
-    assert tht.drill_mm == 1.0 and tht.plated and tht.layer == "B.Cu"
+    assert tht.drill_mm == 1.0 and tht.plated and tht.layer == "Multi-Layer"
+    assert [cp.layer for cp in tht.copper_polygons] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
     npth = next(p for p in j2_pads if p.pin == "")
     assert npth.x_mm == pytest.approx(16.27) and not npth.plated
+    assert not npth.is_conductive and npth.copper_polygons == ()
 
     # Plated THT pad -> synthetic through via; NPTH does not.
     tht_vias = [v for v in board.vias if v.is_tht_pad]
@@ -956,5 +958,279 @@ def test_kicad_graceful_degradation_diagnostics_and_sexpr_error_location(tmp_pat
     bom_path.write_bytes(b"\xef\xbb\xbf" + noisy_pcb.encode("utf-8"))
     bom_board = load_kicad_board(bom_path)
     assert len(bom_board.traces_on_net("VDD")) == 1
+
+
+def test_kicad_two_layer_tht_oval_pad_multilayer_ir_and_mesh_continuity(tmp_path: Path) -> None:
+    import numpy as np
+
+    from eprjphys.core.net_layers import compute_board_net_layer_profiles, polygon_area
+    from eprjphys.solvers.layout_model import LayoutContext
+    from eprjphys.solvers.mesh_25d import CopperMesh, build_board_layer_specs
+    from eprjphys.solvers.mesh_geometry import is_multilayer_pad, rasterize_board_copper_fill
+    from eprjphys.solvers.route_quality import _trunk
+
+    # KiCad 8 two-layer board reproduction:
+    # J1 has a 4.0 x 1.6 mm oval THT pad centered at KiCad (20.0, 19.9) -> IR (20.0, -19.9).
+    # Left wing extends to x=18.0 mm; B.Cu trace runs from U1 (10.0, -19.9) to (18.4, -19.9),
+    # overlapping the oval wing by 0.4 mm.
+    pcb_text = """
+(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "+5V")
+  (gr_rect (start 0 0) (end 30 30) (layer "Edge.Cuts"))
+  (footprint "Connector:THT_Oval" (layer "F.Cu") (at 20.0 19.9)
+    (property "Reference" "J1")
+    (property "Value" "PWR_IN")
+    (pad "1" thru_hole oval (at 0 0) (size 4.0 1.6) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net 1 "+5V"))
+  )
+  (footprint "Package:Load_Bot" (layer "B.Cu") (at 10.0 19.9)
+    (property "Reference" "U1")
+    (property "Value" "LOAD")
+    (pad "1" smd rect (at 0 0) (size 1.6 1.6) (layers "B.Cu" "B.Mask") (net 1 "+5V"))
+  )
+  (segment (start 10.0 19.9) (end 18.4 19.9) (width 0.8) (layer "B.Cu") (net 1))
+)
+""".strip()
+    board = load_kicad_board(_write(tmp_path, "tht_oval_2l.kicad_pcb", pcb_text))
+    j1 = next(p for p in board.pads if p.refdes == "J1")
+    assert j1.layer == "Multi-Layer"
+    assert [cp.layer for cp in j1.copper_polygons] == ["F.Cu", "B.Cu"]
+
+    layer_idx_map = {layer.name: i for i, layer in enumerate(board.copper_layers())}
+    assert is_multilayer_pad(j1, layer_idx_map)
+
+    # Net-layer profile: B.Cu has 2 pads (J1 + U1); F.Cu has 1 pad (J1) with single-layer area.
+    profiles = compute_board_net_layer_profiles(board)
+    stats = {s.layer: s for s in profiles["+5V"].layer_stats}
+    single_oval_area = polygon_area(j1.copper_polygons[0])
+    assert stats["F.Cu"].pad_count == 1
+    assert stats["F.Cu"].pad_area_mm2 == pytest.approx(single_oval_area, rel=1e-6)
+    assert stats["B.Cu"].pad_count == 2
+    assert stats["B.Cu"].pad_area_mm2 == pytest.approx(single_oval_area + 1.6 * 1.6, rel=1e-6)
+
+    # 2.5D DC mesh must be a single connected component (no false open at B.Cu oval wing).
+    layer_specs, net_vias = build_board_layer_specs(board, "+5V")
+    mesh = CopperMesh.from_specs(layer_specs, vias=net_vias, dx_mm=0.2, dy_mm=0.2)
+    assert mesh.n_comp == 1
+
+    # Copper fill rasterization at oval wing (18.70, -19.90) must be 1.00 on both F.Cu and B.Cu.
+    dx = dy = 0.2
+    xs = np.arange(17.5, 22.5 + 1e-9, dx)
+    ys = np.arange(-21.5, -18.3 + 1e-9, dy)
+    fill = rasterize_board_copper_fill(board, ("F.Cu", "B.Cu"), xs, ys, dx, dy)
+    ix = int(np.argmin(np.abs(xs - 18.70)))
+    iy = int(np.argmin(np.abs(ys - (-19.90))))
+    assert fill[0, iy, ix] == pytest.approx(1.0, abs=1e-6)
+    assert fill[1, iy, ix] == pytest.approx(1.0, abs=1e-6)
+
+    # Route quality trunk recognizes KiCad THT pad as cross-layer terminal.
+    ctx = LayoutContext(board)
+    row, _ = _trunk(ctx, "+5V", ("J1.1", "U1.1"), stub_limit=None)
+    assert row.get("reason") is None
+    assert row["length_mm"] > 0.0
+
+
+def test_legacy_single_layer_tht_pad_and_npth_defensive_contracts() -> None:
+    import numpy as np
+
+    from eprjphys.core.net_layers import compute_board_net_layer_profiles
+    from eprjphys.solvers.mesh_25d import build_board_layer_specs
+    from eprjphys.solvers.mesh_geometry import is_multilayer_pad, rasterize_board_copper_fill
+    from eprjphys.solvers.thermal_25d import _contact_pads
+
+    board = BoardGeometry(
+        name="legacy_tht_and_npth",
+        stackup=[
+            StackupLayer("F.Cu", 1, "copper", oz_to_m(1.0)),
+            StackupLayer("Core", 2, "dielectric", mm_to_m(1.5), "FR4"),
+            StackupLayer("B.Cu", 3, "copper", oz_to_m(1.0)),
+        ],
+    )
+    legacy_tht = Pad(
+        refdes="J1",
+        pin="1",
+        net="VCC",
+        layer="F.Cu",
+        x_mm=5.0,
+        y_mm=5.0,
+        width_mm=2.0,
+        height_mm=2.0,
+        drill_mm=0.8,
+        plated=True,
+    )
+    npth = Pad(
+        refdes="H1",
+        pin="",
+        net="VCC",
+        layer="Multi-Layer",
+        x_mm=15.0,
+        y_mm=5.0,
+        width_mm=2.0,
+        height_mm=2.0,
+        drill_mm=1.0,
+        plated=False,
+    )
+    board.pads = [legacy_tht, npth]
+
+    layer_idx_map = {"F.Cu": 0, "B.Cu": 1}
+    assert is_multilayer_pad(legacy_tht, layer_idx_map)
+    assert not npth.is_conductive
+    assert not is_multilayer_pad(npth, layer_idx_map)
+
+    # Net-layer profiles count legacy THT on both outer layers and skip NPTH.
+    stats = {s.layer: s for s in compute_board_net_layer_profiles(board)["VCC"].layer_stats}
+    assert stats["F.Cu"].pad_count == 1 and stats["F.Cu"].pad_area_mm2 == pytest.approx(4.0)
+    assert stats["B.Cu"].pad_count == 1 and stats["B.Cu"].pad_area_mm2 == pytest.approx(4.0)
+
+    # 2.5D mesh layer specs include legacy THT on both faces and synthesize its barrel, skipping NPTH.
+    layer_specs, net_vias = build_board_layer_specs(board, "VCC")
+    assert len(net_vias) == 1 and net_vias[0].x_mm == pytest.approx(5.0)
+    assert len(layer_specs[0].polygons) == 1 and len(layer_specs[1].polygons) == 1
+
+    # Copper fill rasterization covers legacy THT on both F.Cu and B.Cu, and leaves NPTH empty.
+    dx = dy = 0.25
+    xs = np.arange(3.0, 17.0 + 1e-9, dx)
+    ys = np.arange(3.0, 7.0 + 1e-9, dy)
+    fill = rasterize_board_copper_fill(board, ("F.Cu", "B.Cu"), xs, ys, dx, dy)
+    ix_tht = int(np.argmin(np.abs(xs - 5.75)))
+    ix_npth = int(np.argmin(np.abs(xs - 15.75)))
+    iy = int(np.argmin(np.abs(ys - 5.0)))
+    assert fill[0, iy, ix_tht] == pytest.approx(1.0, abs=1e-6)
+    assert fill[1, iy, ix_tht] == pytest.approx(1.0, abs=1e-6)
+    assert fill[0, iy, ix_npth] == pytest.approx(0.0, abs=1e-6)
+    assert fill[1, iy, ix_npth] == pytest.approx(0.0, abs=1e-6)
+
+    # Thermal contact pads select legacy THT on both outer faces and exclude NPTH.
+    assert [p.refdes for p in _contact_pads(board.pads, "F.Cu", ("F.Cu", "B.Cu"))] == ["J1"]
+    assert [p.refdes for p in _contact_pads(board.pads, "B.Cu", ("F.Cu", "B.Cu"))] == ["J1"]
+
+
+def test_kicad_four_layer_tht_wildcard_vs_outer_only_pads(tmp_path: Path) -> None:
+    import numpy as np
+
+    from eprjphys.core.net_layers import compute_board_net_layer_profiles, polygon_area
+    from eprjphys.solvers.mesh_25d import build_board_layer_specs
+    from eprjphys.solvers.mesh_geometry import rasterize_board_copper_fill
+    from eprjphys.solvers.thermal_25d import _contact_pads
+
+    pcb_text = """
+(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" signal)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "NET_ALL")
+  (net 2 "NET_FB")
+  (net 3 "NET_CUSTOM")
+  (net 4 "NET_FALLBACK")
+  (gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))
+  (footprint "Conn:All" (layer "F.Cu") (at 5 10)
+    (property "Reference" "J_ALL")
+    (pad "1" thru_hole oval (at 0 0) (size 4.0 1.6) (drill 0.8)
+      (layers "*.Cu" "*.Mask") (net 1 "NET_ALL"))
+  )
+  (footprint "Conn:FB" (layer "F.Cu") (at 15 10)
+    (property "Reference" "J_FB")
+    (pad "1" thru_hole rect (at 0 0) (size 4.0 1.6) (drill 0.8)
+      (layers "F&B.Cu" "*.Mask") (net 2 "NET_FB"))
+  )
+  (footprint "Conn:Custom" (layer "F.Cu") (at 25 10)
+    (property "Reference" "J_CUSTOM")
+    (pad "1" smd custom (at 0 0) (size 0.8 0.8)
+      (layers "*.Cu" "*.Mask") (net 3 "NET_CUSTOM")
+      (options (clearance outline) (anchor rect))
+      (primitives
+        (gr_poly (pts (xy -2.0 -0.8) (xy 2.0 -0.8) (xy 2.0 0.8) (xy -2.0 0.8)) (width 0) (fill yes))
+      ))
+  )
+  (footprint "Conn:Fallback" (layer "F.Cu") (at 35 10)
+    (property "Reference" "J_FALLBACK")
+    (pad "1" thru_hole circle (at 0 0) (size 2.0 2.0) (drill 0.8)
+      (layers "*.Mask") (net 4 "NET_FALLBACK"))
+  )
+)
+""".strip()
+    board = load_kicad_board(_write(tmp_path, "tht_4l_variants.kicad_pcb", pcb_text))
+    by_ref = {p.refdes: p for p in board.pads}
+
+    assert by_ref["J_ALL"].layer == "Multi-Layer"
+    assert [cp.layer for cp in by_ref["J_ALL"].copper_polygons] == [
+        "F.Cu",
+        "In1.Cu",
+        "In2.Cu",
+        "B.Cu",
+    ]
+    assert by_ref["J_FB"].layer == "Multi-Layer"
+    assert [cp.layer for cp in by_ref["J_FB"].copper_polygons] == ["F.Cu", "B.Cu"]
+    assert by_ref["J_CUSTOM"].layer == "Multi-Layer"
+    assert [cp.layer for cp in by_ref["J_CUSTOM"].copper_polygons] == [
+        "F.Cu",
+        "In1.Cu",
+        "In2.Cu",
+        "B.Cu",
+    ]
+    assert by_ref["J_FALLBACK"].layer == "Multi-Layer"
+    assert [cp.layer for cp in by_ref["J_FALLBACK"].copper_polygons] == ["F.Cu", "B.Cu"]
+
+    # Net-layer profiles match exact copper layers with single-layer areas.
+    profiles = compute_board_net_layer_profiles(board)
+    all_stats = {s.layer: s for s in profiles["NET_ALL"].layer_stats}
+    assert sorted(all_stats) == ["B.Cu", "F.Cu", "In1.Cu", "In2.Cu"]
+    one_all_area = polygon_area(by_ref["J_ALL"].copper_polygons[0])
+    assert all(
+        s.pad_count == 1 and s.pad_area_mm2 == pytest.approx(one_all_area, rel=1e-6)
+        for s in all_stats.values()
+    )
+
+    fb_stats = {s.layer: s for s in profiles["NET_FB"].layer_stats}
+    assert sorted(fb_stats) == ["B.Cu", "F.Cu"]
+    assert all(
+        s.pad_count == 1 and s.pad_area_mm2 == pytest.approx(4.0 * 1.6, rel=1e-6)
+        for s in fb_stats.values()
+    )
+
+    # 2.5D mesh layer specs place *.Cu on all 4 layers and F&B.Cu only on outer layers.
+    specs_all, _ = build_board_layer_specs(board, "NET_ALL")
+    assert [len(spec.polygons) for spec in specs_all] == [1, 1, 1, 1]
+    specs_fb, _ = build_board_layer_specs(board, "NET_FB")
+    assert [len(spec.polygons) for spec in specs_fb] == [1, 0, 0, 1]
+
+    # Copper fill rasterization at wing offset (+1.5 mm from center) distinguishes *.Cu vs F&B.Cu.
+    dx = dy = 0.25
+    xs = np.arange(2.0, 28.0 + 1e-9, dx)
+    ys = np.arange(-12.0, -8.0 + 1e-9, dy)
+    layers = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    fill = rasterize_board_copper_fill(board, layers, xs, ys, dx, dy)
+    iy = int(np.argmin(np.abs(ys - (-10.0))))
+    ix_all = int(np.argmin(np.abs(xs - 6.5)))
+    ix_fb = int(np.argmin(np.abs(xs - 16.5)))
+    ix_custom = int(np.argmin(np.abs(xs - 26.5)))
+    # J_ALL (*.Cu) and J_CUSTOM (*.Cu) have wing copper on all 4 layers.
+    for li in range(4):
+        assert fill[li, iy, ix_all] == pytest.approx(1.0, abs=1e-6)
+        assert fill[li, iy, ix_custom] == pytest.approx(1.0, abs=1e-6)
+    # J_FB (F&B.Cu) has wing copper on F.Cu (0) and B.Cu (3), not on In1.Cu (1) or In2.Cu (2).
+    assert fill[0, iy, ix_fb] == pytest.approx(1.0, abs=1e-6)
+    assert fill[1, iy, ix_fb] == pytest.approx(0.0, abs=1e-6)
+    assert fill[2, iy, ix_fb] == pytest.approx(0.0, abs=1e-6)
+    assert fill[3, iy, ix_fb] == pytest.approx(1.0, abs=1e-6)
+
+    # Thermal contact pads select all plated THT pads on both outer faces with face-filtered polys.
+    for face in ("F.Cu", "B.Cu"):
+        contact = _contact_pads(board.pads, face, layers)
+        assert sorted(p.refdes for p in contact) == ["J_ALL", "J_CUSTOM", "J_FALLBACK", "J_FB"]
+        assert all([cp.layer for cp in p.copper_polygons] == [face] for p in contact)
 
 
