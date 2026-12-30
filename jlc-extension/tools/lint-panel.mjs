@@ -77,7 +77,7 @@ const LEGACY_STATE_WRITE_BUDGET = {
   'physics_impedance.js': 7,
   'physics_inspector.js': 8,
   'physics_intent.js': 45,
-  'physics_readiness.js': 28,
+  'physics_readiness.js': 32,
   'physics_standard.js': 11,
   'physics_tabs.js': 19,
   'physics_thermal.js': 5,

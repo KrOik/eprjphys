@@ -72,6 +72,7 @@ class ToolExecutionMeta:
     unsafe: bool = False
     annotations: ToolAnnotations = field(default_factory=default_tool_annotations)
     profiles: tuple[str, ...] = (STANDARD_PROFILE,)
+    delegates_write_lane: bool = False
 
     def needs_live_eda(self, arguments: Mapping[str, Any]) -> bool:
         """A nonblank offline source can satisfy a conditional live-data requirement."""

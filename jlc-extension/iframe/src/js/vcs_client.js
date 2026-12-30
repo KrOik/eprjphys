@@ -1959,16 +1959,42 @@
         body.host_drc = hostDrc;
       }
       requireCurrent();
-      const initResp = await d.bridgeRequest(
+      const initPromise = d.bridgeRequest(
         '/api/v1/ci/run',
         'POST',
         body,
         PerformanceGuard.mergeRequestOptions({ timeoutMs: budgetMs }, guard)
       );
+      let cancelJobSent = false;
+      const cancelReturnedJob = (resp) => {
+        if (!ciRun.cancelled || cancelJobSent || !resp || !resp.job_id) return;
+        cancelJobSent = true;
+        d.bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: resp.job_id, job_id: resp.job_id }, { timeoutMs: 3000 }).catch(() => {});
+      };
+      initPromise.then(cancelReturnedJob, () => {});
+      const initResp = await (ciController
+        ? new Promise((resolve, reject) => {
+            const abortErr = () => Object.assign(new Error('已取消硬件预检'), { name: 'AbortError', cancelled: true });
+            if (ciRun.cancelled || ciController.signal.aborted) {
+              reject(abortErr());
+              return;
+            }
+            const onAbort = () => reject(abortErr());
+            ciController.signal.addEventListener('abort', onAbort, { once: true });
+            initPromise.then(
+              (resp) => {
+                ciController.signal.removeEventListener('abort', onAbort);
+                resolve(resp);
+              },
+              (err) => {
+                ciController.signal.removeEventListener('abort', onAbort);
+                reject(err);
+              },
+            );
+          })
+        : initPromise);
       if (ciRun.cancelled) {
-        if (initResp && initResp.job_id) {
-          d.bridgeRequest('/api/v1/jobs/cancel', 'POST', { job_id: initResp.job_id }, { timeoutMs: 3000 }).catch(() => {});
-        }
+        cancelReturnedJob(initResp);
         return null;
       }
       requireCurrent();

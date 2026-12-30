@@ -1406,8 +1406,9 @@
       }).join('');
 
       const activeJobId = (state.vcs && state.vcs.ciJobId) ? String(state.vcs.ciJobId) : '';
+      const canCancel = Boolean(state.vcs && (state.vcs.ciBusy || activeJobId));
       const cancelBtnHtml = '<button type="button" class="btn btn-xs" id="btnSoCancelCi" data-so-cancel-ci="' + escapeHtml(activeJobId) + '"' +
-        (activeJobId ? '' : ' disabled') +
+        (canCancel ? '' : ' disabled') +
         ' title="取消当前正在运行的签核任务">取消签核</button>';
 
       return '<section class="so-progress-card" id="soLiveProgress" aria-live="polite">' +
@@ -1432,22 +1433,33 @@
       '</section>';
     }
 
-    function bindLiveCancelButton(panel) {
-      const btnCancel = panel.querySelector('#btnSoCancelCi');
+    function bindLiveCancelButton(panel, opts) {
+      const btnCancel = /** @type {HTMLButtonElement | null} */ (
+        panel.querySelector('#btnSoCancelCi, [data-so-cancel-ci]')
+      );
       if (!btnCancel) return;
-      btnCancel.addEventListener('click', async () => {
-        const jid = (state.vcs && state.vcs.ciJobId) || btnCancel.getAttribute('data-so-cancel-ci') || '';
-        if (!jid) return;
-        btnCancel.disabled = true;
-        btnCancel.textContent = '正在取消…';
-        if (typeof vcsCancelCiPipeline === 'function') {
-          await vcsCancelCiPipeline();
-        } else if (typeof bridgeRequest === 'function') {
-          try {
-            await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
-          } catch (_cancelErr) { /* ignore */ }
-        }
-      });
+      if (btnCancel.dataset.soCancelBound !== '1') {
+        btnCancel.dataset.soCancelBound = '1';
+        btnCancel.addEventListener('click', async () => {
+          if (btnCancel.dataset.soCancelling === '1') return;
+          const jid = (state.vcs && state.vcs.ciJobId) || btnCancel.getAttribute('data-so-cancel-ci') || '';
+          const canUseVcsCancel = typeof vcsCancelCiPipeline === 'function';
+          if (!canUseVcsCancel && !jid) return;
+          btnCancel.dataset.soCancelling = '1';
+          btnCancel.disabled = true;
+          btnCancel.textContent = '正在取消…';
+          if (canUseVcsCancel) {
+            await vcsCancelCiPipeline();
+          } else if (typeof bridgeRequest === 'function') {
+            try {
+              await bridgeRequest('/api/v1/jobs/cancel', 'POST', { id: jid, job_id: jid });
+            } catch (_cancelErr) { /* ignore */ }
+          }
+        });
+      }
+      if (opts && opts.refocus && typeof btnCancel.focus === 'function') {
+        btnCancel.focus({ preventScroll: true });
+      }
     }
 
     function canonicalStageName(stageOrId) {
@@ -2266,6 +2278,19 @@
       if (clockEl && clockEl.textContent !== nextClock) {
         clockEl.textContent = nextClock;
       }
+
+      const cancelBtn = /** @type {HTMLButtonElement | null} */ (banner.querySelector('#btnSoCancelCi'));
+      if (cancelBtn) {
+        const activeJobId = (state.vcs && state.vcs.ciJobId) ? String(state.vcs.ciJobId) : '';
+        if (cancelBtn.getAttribute('data-so-cancel-ci') !== activeJobId) {
+          cancelBtn.setAttribute('data-so-cancel-ci', activeJobId);
+        }
+        const isCancelling = cancelBtn.dataset.soCancelling === '1';
+        const shouldDisable = isCancelling || !(state.vcs && (state.vcs.ciBusy || activeJobId));
+        if (cancelBtn.disabled !== shouldDisable) {
+          cancelBtn.disabled = shouldDisable;
+        }
+      }
       return true;
     }
 
@@ -2869,18 +2894,8 @@
       render(panel, ctx) {
         ensurePanelDelegation(panel);
         lastSignoffBoardToken = state.boardToken || null;
-        const prevCancelBtn = panel.querySelector('[data-so-cancel-ci]');
+        const prevCancelBtn = panel.querySelector('#btnSoCancelCi, [data-so-cancel-ci]');
         const refocusCancel = Boolean(prevCancelBtn && prevCancelBtn === document.activeElement);
-        const bindLiveCancel = () => {
-          const btn = panel.querySelector('[data-so-cancel-ci]');
-          if (!btn) return;
-          btn.addEventListener('click', () => {
-            if (typeof vcsCancelCiPipeline === 'function') vcsCancelCiPipeline();
-          });
-          if (refocusCancel && typeof btn.focus === 'function') {
-            btn.focus({ preventScroll: true });
-          }
-        };
         const rep = currentSignoffReport();
         if (state.vcs.ciBusy && !rep) {
           resetLivePatchState();
@@ -2890,7 +2905,7 @@
           liveState.target = state.vcs.ciTarget || 'pr-fast';
           liveState.stageFilter = ui.stageFilter || null;
           panel.innerHTML = renderLoadingState();
-          bindLiveCancelButton(panel);
+          bindLiveCancelButton(panel, { refocus: refocusCancel });
           return;
         }
         if (!rep) {
@@ -2979,7 +2994,6 @@
           if (root) root.scrollTop = rootTop;
           panel.scrollTop = panelTop;
         }
-        if (rep._live) bindLiveCancel();
 
         const stageById = new Map();
         for (const stage of stages) {
@@ -3039,7 +3053,7 @@
         }
 
         if (rep._live) {
-          bindLiveCancelButton(panel);
+          bindLiveCancelButton(panel, { refocus: refocusCancel });
         } else {
           bindCollision3DEvents(panel);
           bindTemplateDrawerEvents(panel);
