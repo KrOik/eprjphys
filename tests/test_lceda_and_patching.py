@@ -377,7 +377,14 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
     drc_calls = {"n": 0}
     undo_called = {"flag": False}
 
+    session_counter = {"n": 0}
+
     def drc_fail_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "open":
+            session_counter["n"] += 1
+            return _proc(json.dumps({"ok": True, "value": {"session": f"owned-{session_counter['n']}"}}))
+        if cmd[1:3] == ["session", "close"] or cmd[1:3] == ["session", "abort"]:
+            return _proc(json.dumps({"ok": True, "value": True}))
         if cmd[1:3] == ["format", "validate"]:
             return _proc(
                 json.dumps(
@@ -393,6 +400,8 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
             )
         if cmd[1] == "invoke":
             code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
+            if "getAllPcbsInfo" in code:
+                return _proc(json.dumps({"ok": True, "value": True}))
             if "checkDetailed" in code:
                 drc_calls["n"] += 1
                 if drc_calls["n"] == 1:
@@ -448,19 +457,28 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
 
     adapter = LcedaCliAdapter(
         LcedaCliClient(runner=drc_fail_runner),
+        project_path=epcb2,
         epcb2_path=epcb2,
-        session_id="sess-99",
     )
     res = adapter.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res.status == "rolled_back"
     assert res.rollback_verified is True
     assert res.repour_count == 2
     assert len(res.new_drc_issues) == 1
+    assert session_counter["n"] == 2
+    assert adapter.session_id is None
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
     assert epcb2.read_text(encoding="utf-8") == original_text
 
     # Case B: format validate fails -> snapshot restored BEFORE repour/DRC
+    val_session_counter = {"n": 0}
+
     def validate_fail_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "open":
+            val_session_counter["n"] += 1
+            return _proc(json.dumps({"ok": True, "value": {"session": f"val-owned-{val_session_counter['n']}"}}))
+        if cmd[1:3] == ["session", "close"] or cmd[1:3] == ["session", "abort"]:
+            return _proc(json.dumps({"ok": True, "value": True}))
         if cmd[1:3] == ["format", "validate"]:
             return _proc(
                 json.dumps(
@@ -476,6 +494,10 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
                     }
                 )
             )
+        if cmd[1] == "invoke":
+            code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
+            if "getAllPcbsInfo" in code:
+                return _proc(json.dumps({"ok": True, "value": True}))
         return _proc(
             json.dumps(
                 {
@@ -492,13 +514,15 @@ def test_transactional_adapter_rolls_back_snapshot_on_drc_and_validation_failure
 
     adapter_val = LcedaCliAdapter(
         LcedaCliClient(runner=validate_fail_runner),
+        project_path=epcb2,
         epcb2_path=epcb2,
-        session_id="sess-99",
     )
     res_val = adapter_val.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res_val.status == "validation_failed"
     assert res_val.validation_ok is False
     assert res_val.rollback_verified is True
+    assert val_session_counter["n"] == 1
+    assert adapter_val.session_id is None
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
     # Verify standalone capture/restore snapshot SHA-256 helper
@@ -527,7 +551,14 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
         fallback_advice="Fallback advice text.",
     )
 
+    ok_session_n = {"n": 0}
+
     def ok_drc_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[1] == "open":
+            ok_session_n["n"] += 1
+            return _proc(json.dumps({"ok": True, "value": {"session": f"ok-owned-{ok_session_n['n']}"}}))
+        if cmd[1:3] == ["session", "close"] or cmd[1:3] == ["session", "abort"]:
+            return _proc(json.dumps({"ok": True, "value": True}))
         if cmd[1] == "invoke":
             code = cmd[cmd.index("--code") + 1] if "--code" in cmd else ""
             if "checkDetailed" in code:
@@ -553,8 +584,8 @@ def test_transactional_rollback_handles_exceptions_locks_no_snapshot_and_apply_l
 
     adapter1 = LcedaCliAdapter(
         LcedaCliClient(runner=ok_drc_runner),
+        project_path=epcb2,
         epcb2_path=epcb2,
-        session_id="sess-1",
     )
     res_err = adapter1.apply_patch_transactionally(patch, patch_writer=bad_writer)
     assert res_err.status == "cli_error"
@@ -716,6 +747,21 @@ def test_transactional_adapter_rejects_incomplete_baseline_and_after_drc(
             self._reports = iter(reports)
             self.save_calls = 0
             self.invoke_labels: list[str] = []
+            self.opened_sessions: list[str] = []
+            self.closed_sessions: list[str] = []
+
+        def open_session(self, project_path: Any, *, headless: bool = True) -> str:
+            sid = f"stub-owned-{len(self.opened_sessions) + 1}"
+            self.opened_sessions.append(sid)
+            return sid
+
+        def close_session(self, sid: str, *, destroy: bool = True) -> bool:
+            self.closed_sessions.append(sid)
+            return True
+
+        def abort_session(self, sid: str) -> bool:
+            self.closed_sessions.append(f"abort:{sid}")
+            return True
 
         def run_detailed_drc(self, sid: str) -> DrcReport:
             return next(self._reports)
@@ -749,7 +795,7 @@ def test_transactional_adapter_rejects_incomplete_baseline_and_after_drc(
 
     # 1. Both baseline and after return INCOMPLETE_RESULT -> blocked before write or save
     client1 = _StubTxClient([incomplete_report, incomplete_report])
-    adapter1 = LcedaCliAdapter(client1, epcb2_path=epcb2, session_id="sess-inc-1")
+    adapter1 = LcedaCliAdapter(client1, project_path=epcb2, epcb2_path=epcb2)
     res1 = adapter1.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res1.status == "cli_error"
     assert res1.validation_ok is False
@@ -770,29 +816,38 @@ def test_transactional_adapter_rejects_incomplete_baseline_and_after_drc(
 
     # 3. Clean baseline + post-patch INCOMPLETE_RESULT -> rolled_back, snapshot restored, no save
     client3 = _StubTxClient([clean_report, incomplete_report])
-    adapter3 = LcedaCliAdapter(client3, epcb2_path=epcb2, session_id="sess-inc-3")
+    adapter3 = LcedaCliAdapter(client3, project_path=epcb2, epcb2_path=epcb2)
     res3 = adapter3.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res3.status == "rolled_back"
     assert res3.rollback_verified is True
     assert client3.save_calls == 0
+    assert len(client3.opened_sessions) == 2
+    assert len(client3.closed_sessions) == 2
+    assert adapter3.session_id is None
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
     # 4. Clean baseline + post-patch passed=False & issues=[] -> rolled_back, snapshot restored
     client4 = _StubTxClient([clean_report, contradictory_report])
-    adapter4 = LcedaCliAdapter(client4, epcb2_path=epcb2, session_id="sess-inc-4")
+    adapter4 = LcedaCliAdapter(client4, project_path=epcb2, epcb2_path=epcb2)
     res4 = adapter4.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res4.status == "rolled_back"
     assert res4.rollback_verified is True
     assert client4.save_calls == 0
+    assert len(client4.opened_sessions) == 2
+    assert len(client4.closed_sessions) == 2
+    assert adapter4.session_id is None
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
     # 5. Pre-existing complete error + post-patch passed=False & issues=[] -> rolled_back, no save
     client5 = _StubTxClient([preexisting_error_report, contradictory_report])
-    adapter5 = LcedaCliAdapter(client5, epcb2_path=epcb2, session_id="sess-inc-5")
+    adapter5 = LcedaCliAdapter(client5, project_path=epcb2, epcb2_path=epcb2)
     res5 = adapter5.apply_patch_transactionally(patch, patch_writer=mutate_disk)
     assert res5.status == "rolled_back"
     assert res5.rollback_verified is True
     assert client5.save_calls == 0
+    assert len(client5.opened_sessions) == 2
+    assert len(client5.closed_sessions) == 2
+    assert adapter5.session_id is None
     assert compute_sha256(epcb2.read_bytes()) == orig_sha
 
     # 6. No snapshot + post-patch passed=False & issues=[] -> uncertain, rollback_verified=False
@@ -2104,3 +2159,312 @@ def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:
         )
         assert reason_code not in desc["blocking_reason_label"]
         assert len(desc["blocking_reason_label"]) >= 4
+
+
+class _StatefulDiskBackedClient:
+    """Simulates real lceda-pro session memory loaded from disk on `open_session`."""
+
+    def __init__(
+        self,
+        epcb2_path: Path,
+        *,
+        repour_count: int = 1,
+        clobber_on_save_bytes: bytes | None = None,
+        fail_close: bool = False,
+    ) -> None:
+        self._epcb2_path = epcb2_path
+        self._repour_count = repour_count
+        self._clobber_on_save_bytes = clobber_on_save_bytes
+        self._fail_close = fail_close
+        self._sessions: dict[str, bytes] = {}
+        self.events: list[tuple[str, Any]] = []
+        self.save_calls = 0
+
+    def open_session(self, project_path: Any, *, headless: bool = True) -> str:
+        sid = f"stateful-sess-{len(self.events) + 1}"
+        # Real editor loads the current disk bytes into session memory on open.
+        self._sessions[sid] = self._epcb2_path.read_bytes()
+        self.events.append(("open_session", sid))
+        return sid
+
+    def close_session(self, sid: str, *, destroy: bool = True) -> bool:
+        self.events.append(("close_session", sid))
+        if self._fail_close:
+            raise LcedaCliError("close_session failed")
+        self._sessions.pop(sid, None)
+        return True
+
+    def abort_session(self, sid: str) -> bool:
+        self.events.append(("abort_session", sid))
+        if self._fail_close:
+            raise LcedaCliError("abort_session failed")
+        self._sessions.pop(sid, None)
+        return True
+
+    def invoke(
+        self,
+        sid: str,
+        method: str,
+        *,
+        args: Any = None,
+        code: str | None = None,
+    ) -> Any:
+        self.events.append(("invoke", (sid, method)))
+        return type("Resp", (), {"ok": True, "value": True})()
+
+    def validate_format(self, path: Path) -> Any:
+        self.events.append(("validate_format", path.name))
+        return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    def rebuild_copper_pours(self, sid: str) -> int:
+        self.events.append(("repour", sid))
+        if self._repour_count > 0:
+            self._sessions[sid] = self._sessions[sid] + b'{"type":"POUR_REBUILT"}||{}|\n'
+        return self._repour_count
+
+    def run_detailed_drc(self, sid: str) -> DrcReport:
+        self.events.append(("drc", sid))
+        doc = self._sessions[sid]
+        if b"SHORT_CIRCUIT" in doc:
+            return DrcReport(
+                passed=False,
+                issues=[
+                    DrcIssue(
+                        rule="ShortCircuit",
+                        severity="error",
+                        message="Short circuit detected in loaded session document",
+                        x_mm=10.0,
+                        y_mm=10.0,
+                        layer="1",
+                    )
+                ],
+            )
+        return DrcReport(passed=True, issues=[])
+
+    def save_document(self, sid: str) -> bool:
+        self.save_calls += 1
+        self.events.append(("save_document", sid))
+        if self._clobber_on_save_bytes is not None:
+            self._epcb2_path.write_bytes(self._clobber_on_save_bytes)
+        else:
+            self._epcb2_path.write_bytes(self._sessions[sid])
+        return True
+
+
+def test_patch_writer_rejects_externally_injected_session(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "external_sess.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"ext-u1","ver":"1.0"}|\n'
+    epcb2.write_bytes(original_bytes)
+    orig_sha = compute_sha256(original_bytes)
+
+    patch = AdditivePatch(
+        patch_id="p_ext_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 5.0, "y_mm": 5.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+    client = _StatefulDiskBackedClient(epcb2)
+    writer_called = {"flag": False}
+
+    def writer(path: Path, _: AdditivePatch) -> None:
+        writer_called["flag"] = True
+        path.write_bytes(original_bytes + b'{"type":"VIA","id":"v1"}||{}|\n')
+
+    adapter = LcedaCliAdapter(
+        client,
+        project_path=epcb2,
+        epcb2_path=epcb2,
+        session_id="external-desktop-session",
+    )
+    res = adapter.apply_patch_transactionally(patch, patch_writer=writer)
+    assert res.status == "validation_failed"
+    assert res.validation_ok is False
+    assert res.rollback_verified is False
+    assert "externally injected session_id" in res.message
+    assert writer_called["flag"] is False
+    assert client.events == []
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+
+def test_patch_writer_reloads_owned_session_catches_short_and_preserves_valid_edits(
+    tmp_path: Path,
+) -> None:
+    # 1. Repro case: 67-byte .epcb2 patched to 101-byte short-circuiting file.
+    # Reloaded session MUST detect the short, close dirty session, and restore original hash.
+    epcb2 = tmp_path / "repro_short.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"repro-pcb-uuid-001"}|\n'
+    assert len(original_bytes) == 67
+    epcb2.write_bytes(original_bytes)
+    orig_sha = compute_sha256(original_bytes)
+
+    patch = AdditivePatch(
+        patch_id="p_short_01",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Remove shorting via.",
+    )
+
+    def short_writer(path: Path, _: AdditivePatch) -> None:
+        # 34 bytes added -> 101 bytes total, containing a short-circuit marker.
+        path.write_bytes(original_bytes + b'{"type":"VIA","id":"SHORT_CIRCUIT"}\n')
+
+    client_short = _StatefulDiskBackedClient(epcb2, repour_count=1)
+    adapter_short = LcedaCliAdapter(client_short, project_path=epcb2, epcb2_path=epcb2)
+    res_short = adapter_short.apply_patch_transactionally(patch, patch_writer=short_writer)
+    assert res_short.status == "rolled_back"
+    assert res_short.rollback_verified is True
+    assert len(res_short.new_drc_issues) == 1
+    assert res_short.new_drc_issues[0].rule == "ShortCircuit"
+    assert client_short.save_calls == 0
+    assert adapter_short.session_id is None
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+    # Verify exact close -> reload -> activate -> repour -> drc -> close ordering.
+    event_names = [e[0] for e in client_short.events]
+    assert event_names.count("open_session") == 2
+    assert event_names.count("close_session") == 2
+    assert event_names[-1] == "close_session"
+
+    # 2. Valid patch with auto_repour=False -> save_document skipped, full patch preserved.
+    valid_suffix = b'{"type":"VIA","id":"v_clean_01"}||{}|\n'
+
+    def valid_writer(path: Path, _: AdditivePatch) -> None:
+        path.write_bytes(path.read_bytes() + valid_suffix)
+
+    client_no_repour = _StatefulDiskBackedClient(epcb2, repour_count=0)
+    adapter_no_repour = LcedaCliAdapter(
+        client_no_repour,
+        project_path=epcb2,
+        epcb2_path=epcb2,
+        auto_repour=False,
+    )
+    res_no_repour = adapter_no_repour.apply_patch_transactionally(patch, patch_writer=valid_writer)
+    assert res_no_repour.status == "applied"
+    assert res_no_repour.repour_count == 0
+    assert client_no_repour.save_calls == 0
+    assert epcb2.read_bytes() == original_bytes + valid_suffix
+    adapter_no_repour.close()
+
+    # 3. Valid patch with auto_repour=True and repour_count > 0 -> save_document + post-save validate.
+    epcb2.write_bytes(original_bytes)
+    client_repour = _StatefulDiskBackedClient(epcb2, repour_count=2)
+    adapter_repour = LcedaCliAdapter(
+        client_repour,
+        project_path=epcb2,
+        epcb2_path=epcb2,
+        auto_repour=True,
+    )
+    res_repour = adapter_repour.apply_patch_transactionally(patch, patch_writer=valid_writer)
+    assert res_repour.status == "applied"
+    assert res_repour.repour_count == 2
+    assert client_repour.save_calls == 1
+    assert valid_suffix in epcb2.read_bytes()
+    assert b"POUR_REBUILT" in epcb2.read_bytes()
+    assert [e[0] for e in client_repour.events].count("validate_format") == 2
+    adapter_repour.close()
+
+    # 4. Stale save_document clobbering disk back to pre-patch bytes -> caught & rolled back.
+    epcb2.write_bytes(original_bytes)
+    client_clobber = _StatefulDiskBackedClient(
+        epcb2,
+        repour_count=1,
+        clobber_on_save_bytes=original_bytes,
+    )
+    adapter_clobber = LcedaCliAdapter(
+        client_clobber,
+        project_path=epcb2,
+        epcb2_path=epcb2,
+        auto_repour=True,
+    )
+    res_clobber = adapter_clobber.apply_patch_transactionally(patch, patch_writer=valid_writer)
+    assert res_clobber.status == "rolled_back"
+    assert res_clobber.rollback_verified is True
+    assert "reverted to pre-patch snapshot" in res_clobber.message
+    assert adapter_clobber.session_id is None
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+
+    # 5. Stale save clobber when session close/abort also fails -> marked uncertain.
+    epcb2.write_bytes(original_bytes)
+    client_uncertain = _StatefulDiskBackedClient(
+        epcb2,
+        repour_count=1,
+        clobber_on_save_bytes=original_bytes,
+        fail_close=False,
+    )
+
+    def _fail_close_after_save(sid: str, *, destroy: bool = True) -> bool:
+        client_uncertain.events.append(("close_session", sid))
+        if client_uncertain.save_calls > 0:
+            raise LcedaCliError("close_session failed after clobber")
+        client_uncertain._sessions.pop(sid, None)
+        return True
+
+    def _fail_abort_after_save(sid: str) -> bool:
+        client_uncertain.events.append(("abort_session", sid))
+        raise LcedaCliError("abort_session failed after clobber")
+
+    client_uncertain.close_session = _fail_close_after_save  # type: ignore[method-assign]
+    client_uncertain.abort_session = _fail_abort_after_save  # type: ignore[method-assign]
+    adapter_uncertain = LcedaCliAdapter(
+        client_uncertain,
+        project_path=epcb2,
+        epcb2_path=epcb2,
+        auto_repour=True,
+    )
+    res_uncertain = adapter_uncertain.apply_patch_transactionally(patch, patch_writer=valid_writer)
+    assert res_uncertain.status == "uncertain"
+    assert res_uncertain.rollback_verified is False
+    assert adapter_uncertain.session_id is None
+
+
+def test_patch_writer_multi_patch_rollback_clears_session_state_for_next_patch(
+    tmp_path: Path,
+) -> None:
+    from eprjphys.orchestration.patch_apply import apply_patches_transactionally
+
+    epcb2 = tmp_path / "multi_patch.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"multi-u1"}|\n'
+    epcb2.write_bytes(original_bytes)
+
+    patch_bad = AdditivePatch(
+        patch_id="p_multi_1_bad",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Skip bad via.",
+    )
+    patch_good = AdditivePatch(
+        patch_id="p_multi_2_good",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 20.0, "y_mm": 20.0, "drill_mm": 0.25, "pad_mm": 0.5},
+    )
+
+    def multi_writer(path: Path, p: AdditivePatch) -> None:
+        if p.patch_id == "p_multi_1_bad":
+            path.write_bytes(path.read_bytes() + b'{"type":"VIA","id":"SHORT_CIRCUIT"}\n')
+        else:
+            path.write_bytes(path.read_bytes() + b'{"type":"VIA","id":"v_good_02"}||{}|\n')
+
+    client = _StatefulDiskBackedClient(epcb2, repour_count=0)
+    adapter = LcedaCliAdapter(client, project_path=epcb2, epcb2_path=epcb2, auto_repour=False)
+    summary = apply_patches_transactionally(
+        epcb2,
+        [patch_bad, patch_good],
+        apply=True,
+        adapter=adapter,
+        patch_writer=multi_writer,
+    )
+    assert summary["apply_status"] == "partial_applied"
+    assert summary["rolled_back_count"] == 1
+    assert summary["applied_count"] == 1
+    assert summary["failed_count"] == 0
+    final_bytes = epcb2.read_bytes()
+    assert b"SHORT_CIRCUIT" not in final_bytes
+    assert b"v_good_02" in final_bytes
+    assert adapter.session_id is None
+
