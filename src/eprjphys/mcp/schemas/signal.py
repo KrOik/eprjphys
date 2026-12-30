@@ -30,7 +30,7 @@ class SignalCoverageRequest(BoardSourceMixin):
 
     scope: CoverageScopeLiteral | None = Field(
         default=None,
-        description="Net scope ('all_non_ground' or 'high_speed_only').",
+        description="Net scope.",
     )
     nets: list[str] | None = Field(
         default=None,
@@ -53,12 +53,12 @@ class SignalCoverageRequest(BoardSourceMixin):
     ground_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Max ground stitch radius (mm).",
+        description="GND r (mm).",
     )
     power_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Max power pour transition radius (mm).",
+        description="PWR r (mm).",
     )
     f_max_mhz: float | None = Field(
         default=None,
@@ -72,7 +72,7 @@ class SignalCoverageRequest(BoardSourceMixin):
     )
     include_fields: bool | None = Field(
         default=None,
-        description="Include spatial distance maps.",
+        description="Dist maps.",
     )
 
 
@@ -89,42 +89,42 @@ class SignalStudyRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Intent YAML.",
         json_schema_extra=path_extra(),
     )
     nets: list[str] | None = Field(
         default=None,
-        description="Optional list of target signal nets.",
+        description="Signal nets.",
     )
 
 
 class SignalFabbandRequest(SignalStudyRequest):
     config: FabBandOptions | None = Field(
-        None, description="Process tolerances, stackup comparison and field output."
+        None, description="Fabband opts."
     )
 
 
 class SignalWaveformRequest(SignalStudyRequest):
     config: WaveformOptions | None = Field(
-        None, description="Channel model, equalization, jitter and eye budgets."
+        None, description="Channel opts."
     )
 
 
 class SignalXtalkRequest(SignalStudyRequest):
     config: CouplingOptions | None = Field(
-        None, description="Aggressor excitation and coupling thresholds."
+        None, description="Xtalk opts."
     )
 
 
 class SignalExposureRequest(SignalStudyRequest):
     config: ExposureOptions | None = Field(
-        None, description="Exposure sources, search radius and coupling thresholds."
+        None, description="Exposure opts."
     )
 
 
 class SignalTradeoffRequest(SignalStudyRequest):
     config: TradeoffOptions | None = Field(
-        None, description="Differential-pair candidates and manufacturing limits."
+        None, description="Tradeoff opts."
     )
 
     @model_validator(mode="after")
@@ -140,7 +140,7 @@ class SignalTradeoffRequest(SignalStudyRequest):
 
 class SignalNetlistRequest(SignalStudyRequest):
     config: NetlistOptions | None = Field(
-        None, description="Lane model, connector networks and Touchstone export settings."
+        None, description="Netlist opts."
     )
 
 
@@ -186,7 +186,7 @@ class SignalImpedanceRequest(BoardSourceMixin):
         default=20,
         ge=1,
         le=200,
-        description="Max inline violations/pairs.",
+        description="Max items.",
     )
     stackup_preset: str | None = Field(
         default=None,
@@ -194,7 +194,7 @@ class SignalImpedanceRequest(BoardSourceMixin):
     )
     auto_detect_stackup: bool = Field(
         default=True,
-        description="Auto-match JLCPCB stackup preset.",
+        description="Auto stackup.",
     )
     include_soldermask: bool = Field(
         default=True,
@@ -202,7 +202,7 @@ class SignalImpedanceRequest(BoardSourceMixin):
     )
     detect_cpwg: bool = Field(
         default=True,
-        description="Detect coplanar ground pours (CPWG).",
+        description="Detect CPWG.",
     )
     solver: ImpedanceSolverLiteral = Field(
         default="formula",
@@ -210,39 +210,39 @@ class SignalImpedanceRequest(BoardSourceMixin):
     )
     include_fab_band: bool = Field(
         default=False,
-        description="Include JLCPCB fab tolerance band.",
+        description="Fab band.",
     )
     calc_width_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Calculator mode: trace width (mm).",
+        description="Width (mm).",
     )
     solve_width: bool = Field(
         default=False,
-        description="Calculator mode: solve width for se_target_ohm.",
+        description="SE Z target.",
     )
     differential: bool = Field(
         default=False,
-        description="Calculator mode: differential Zdiff.",
+        description="Diff Z target.",
     )
     spacing_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Calculator mode: pair gap (mm).",
+        description="Gap (mm).",
     )
     coplanar_gap_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Calculator mode: CPWG ground gap (mm).",
+        description="CPWG gap (mm).",
     )
     signal_layer: int = Field(
         default=1,
         ge=1,
-        description="Calculator mode: 1-based copper layer.",
+        description="Layer (1-based).",
     )
     topology: str | None = Field(
         default=None,
-        description="Calculator mode: topology override.",
+        description="Topology.",
     )
 
 
@@ -259,12 +259,12 @@ class SignalLoopstudyRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Intent YAML.",
         json_schema_extra=path_extra(),
     )
     config: LoopOptions | None = Field(
         None,
-        description="Return ports, frequency sampling and reversible copper or capacitor edits.",
+        description="Return opts.",
     )
 
 
@@ -285,11 +285,11 @@ class SignalGndnoiseRequest(BoardSourceMixin):
     )
     gnd_net: str | None = Field(
         default=None,
-        description="Ground net name (auto-detected if omitted).",
+        description="GND net.",
     )
     identify_only: bool = Field(
         default=False,
-        description="Only list candidate aggressor/victim ports without AC sweep.",
+        description="List ports.",
     )
     f_min_hz: float = Field(
         default=10000.0,
@@ -326,7 +326,7 @@ class SignalGndnoiseRequest(BoardSourceMixin):
     )
     include_plane_capacitance: bool = Field(
         default=True,
-        description="Model inter-plane capacitance.",
+        description="Plane C.",
     )
     include_decaps: bool = Field(
         default=True,

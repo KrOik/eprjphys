@@ -202,11 +202,14 @@ yaml_lifecycle: restore
 | `eprjphys plan resume` | `eprjphys_plan_resume` | Resume a journaled design plan without replaying uncertain writes. 恢复计划、续跑 | 写入，可能覆盖或删除 |
 | `eprjphys plan run` | `eprjphys_plan_run` | Run a multi-step design plan and record a JSONL journal. 运行计划、批量 | 写入，可能覆盖或删除 |
 | `eprjphys power ac-loss` | `eprjphys_power_ac_loss` | Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f). ac loss、skin effect、proximity、趋肤效应、邻近效应、交流损耗、交流铜损 | 只读 |
+| — | `eprjphys_power_cross_section` | Sample multi-layer thermal cross-section along a line segment. 截面、层间温度、纵剖面 | 只读 |
 | `eprjphys power crosstalk` | `eprjphys_power_crosstalk` | Analyze converter noise coupled to signal receivers. 开关噪声、电源串扰 | 只读 |
 | `eprjphys power heatmap` | `eprjphys_power_heatmap` | Write an offline HTML heatmap report. 热力图、热图 | 写入，可能覆盖或删除 |
+| — | `eprjphys_power_line_profile` | Sample thermal profile along a board line segment. 剖线、温度曲线、线分布 | 只读 |
 | `eprjphys power margins` | `eprjphys_power_margins` | Check DC voltage and AC ripple against rail tolerance budgets. 电压裕量、纹波 | 只读 |
 | `eprjphys power pdn-impedance` | `eprjphys_power_pdn_impedance` | Sweep PDN impedance Z(f) and transient load-step droop. 电源阻抗、负载阶跃、瞬态 | 只读 |
 | `eprjphys power pdn-target` | `eprjphys_power_pdn_target` | Check PDN impedance against each load's frequency mask. 目标阻抗、掩模 | 只读 |
+| — | `eprjphys_power_probe_point` | Probe temperature and power density at a board coordinate. 探针、点温度、热流 | 只读 |
 | `eprjphys power resistance` | `eprjphys_power_resistance` | Measure DC resistance and voltage drop between explicit pads on saved copper. 电阻、焊盘压降、固定端点 | 只读 |
 | `eprjphys power scan` | `eprjphys_power_scan` | Scan all power rails and rank worst voltage drops and thermal risks. 全板压降、全部电源轨、扫描 | 只读 |
 | `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、压降、直流压降、温升、电热、电流密度 | 只读 |
@@ -243,6 +246,7 @@ yaml_lifecycle: restore
 | `eprjphys vcs status` | `eprjphys_vcs_status` | Show branch, HEAD, active locks and uncommitted board changes. status、仓库状态、版本状态、板子状态、未提交 | 只读 |
 | `eprjphys vcs tag` | `eprjphys_vcs_tag` | List or create release tags. 标签 | 写入 |
 | `eprjphys vcs unlock` | `eprjphys_vcs_unlock` | Release a board editing lease by target or lock ID. 解锁、释放锁 | 写入，可能覆盖或删除 |
+| `eprjphys watermark config` | — | Inspect or update automatic export watermarking opt-in settings. 水印、水印配置、自动水印 | — |
 | `eprjphys watermark embed` | `eprjphys_watermark_embed` | Embed an EPWM watermark in an image, report, text or archive. 水印、写入水印、嵌入水印 | 写入，可能覆盖或删除 |
 | `eprjphys watermark extract` | `eprjphys_watermark_extract` | Detect, decode and verify an EPWM watermark. 水印、提取水印、验证水印 | 只读 |
 | `eprjphys workbench apply-length-match` | `eprjphys_workbench_apply_length_match` | Apply length-matching meanders and synchronize differential pair rules in the live editor. length matching、应用、写入、执行、等长、蛇形、长度匹配 | 写入，可能覆盖或删除，在线 |

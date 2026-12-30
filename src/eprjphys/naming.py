@@ -557,6 +557,27 @@ COMMANDS = (
         ("ac loss", "skin effect", "proximity", "趋肤效应", "邻近效应", "交流损耗", "交流铜损"),
     ),
     CommandName(
+        "power",
+        "probe-point",
+        _MCP,
+        "Probe temperature and power density at a board coordinate.",
+        ("探针", "点温度", "热流"),
+    ),
+    CommandName(
+        "power",
+        "line-profile",
+        _MCP,
+        "Sample thermal profile along a board line segment.",
+        ("剖线", "温度曲线", "线分布"),
+    ),
+    CommandName(
+        "power",
+        "cross-section",
+        _MCP,
+        "Sample multi-layer thermal cross-section along a line segment.",
+        ("截面", "层间温度", "纵剖面"),
+    ),
+    CommandName(
         "signal",
         "return-study",
         _BOTH,

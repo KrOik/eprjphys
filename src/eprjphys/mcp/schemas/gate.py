@@ -32,7 +32,7 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
 
     manifest_path: str | None = Field(
         default=None,
-        description="Path to eprjphys.yaml manifest.",
+        description="Manifest YAML.",
         json_schema_extra=path_extra(),
     )
     target: str = Field(
@@ -42,25 +42,25 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     )
     base_board: str | None = Field(
         default=None,
-        description="Baseline PCB path for ECN regression checks.",
+        description="Base PCB.",
         json_schema_extra=path_extra(),
     )
     repo_root: str | None = Field(
         default=None,
-        description="HardwareRepo root directory.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     base_ref: str | None = Field(
         default=None,
-        description="Baseline commit, branch, or tag.",
+        description="Base ref.",
     )
     commit_id: str | None = Field(
         default=None,
-        description="Commit ID to attach signoff badge to.",
+        description="Commit ID.",
     )
     out_dir: str | None = Field(
         default=None,
-        description="Output directory for CI report files.",
+        description="Out dir.",
         json_schema_extra=path_extra(),
     )
     write_visual_diff: bool = Field(
@@ -85,12 +85,12 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     )
     intent_path: str | None = Field(
         None,
-        description="Power-intent YAML path (exclusive with intent).",
+        description="Intent YAML.",
         json_schema_extra=path_extra(),
     )
     intent: GateIntent | None = Field(
         default=None,
-        description="Inline rail/device settings (exclusive with intent_path).",
+        description="Inline intent.",
     )
     rule_overrides: RuleOverrides | None = Field(
         default=None,
@@ -102,7 +102,7 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     )
     require_full_signoff: bool = Field(
         default=False,
-        description="Fail if host DRC or full physics evidence is missing.",
+        description="Require full.",
     )
     limit: int = Field(
         default=20,
@@ -116,7 +116,7 @@ class GateVerdictResponse(McpOutputModel):
     """Structured output for `eprjphys_ci_run`."""
 
     release_review: dict[str, Any] | None = Field(
-        default=None, description="Check automated release evidence gaps separately from CI passed."
+        default=None, description="Check evidence."
     )
     ok: bool = True
     passed: bool = True
@@ -134,11 +134,11 @@ class GatePadcheckRequest(IndexedBoardSourceMixin):
 
     strict: bool = Field(
         default=False,
-        description="Treat warning-level pad/mask/cutout findings as signoff failures.",
+        description="Strict warnings.",
     )
     rules: PadRules | None = Field(
         default=None,
-        description="Optional pad clearance and solder-mask dam rule overrides.",
+        description="Rule overrides.",
     )
 
 
@@ -156,22 +156,22 @@ class GateDfmRequest(IndexedBoardSourceMixin):
 
     design_path: str | None = Field(
         default=None,
-        description="Optional path to a JSON or YAML design specification file.",
+        description="Design spec.",
         json_schema_extra=path_extra(),
     )
     rules: DfmRules | None = Field(
         default=None,
-        description="Optional JLCPCB copper DRC / DFM threshold overrides.",
+        description="DFM overrides.",
     )
     strict: bool = Field(
         default=False,
-        description="Fail on warning-level DFM precheck findings.",
+        description="Strict warnings.",
     )
     min_score: float | None = Field(
         default=None,
         ge=0.0,
         le=100.0,
-        description="Minimum required DFM quality score (0..100).",
+        description="Min score.",
     )
 
 
@@ -191,28 +191,28 @@ class GateCollisionRequest(IndexedBoardSourceMixin):
 
     obj_path: str | None = Field(
         default=None,
-        description="Optional path to an exported 3D `.obj` or `.zip` mesh file.",
+        description="OBJ/ZIP path.",
         json_schema_extra=path_extra(),
     )
     obj_zip_base64: str | None = Field(
         default=None,
-        description="Optional base64-encoded 3D OBJ/ZIP mesh payload.",
+        description="OBJ/ZIP b64.",
     )
     strict: bool = Field(
         default=False,
-        description="Treat missing 3D models or warning-level clearances as failures.",
+        description="Strict mode.",
     )
     refresh_3d: bool = Field(
         default=False,
-        description="Force re-export of 3D component OBJ meshes when `lceda-pro` CLI is available.",
+        description="Force export.",
     )
     manifest_path: str | None = Field(
         default=None,
-        description="Optional path to eprjphys.yaml manifest for collision waivers.",
+        description="Manifest YAML.",
     )
     repo_root: str | None = Field(
         default=None,
-        description="Optional HardwareRepo root directory for eprjphys.yaml waiver discovery.",
+        description="Repo root.",
     )
 
 
@@ -230,20 +230,20 @@ class GateAssertionsRequest(IndexedBoardSourceMixin):
 
     design_path: str | None = Field(
         default=None,
-        description="Optional path to a JSON or YAML design specification file.",
+        description="Design spec.",
         json_schema_extra=path_extra(),
     )
     placement_review: PlacementReview | None = Field(
         default=None,
-        description="Declarative placement/routing review assertions (`pcb.review` R001-R104).",
+        description="Review rules.",
     )
     design_intent: DesignIntent | None = Field(
         default=None,
-        description="Declarative electrical design intent assertions (`I001`-`I008`).",
+        description="Intent rules.",
     )
     strict: bool = Field(
         default=False,
-        description="Fail `passed` when any warning-level assertion triggers.",
+        description="Strict warnings.",
     )
 
 
@@ -261,26 +261,26 @@ class GateElectricalRequest(IndexedBoardSourceMixin):
 
     design_path: str | None = Field(
         default=None,
-        description="Optional path to a JSON or YAML design specification file.",
+        description="Design spec.",
         json_schema_extra=path_extra(),
     )
     design: ElectricalDesign | None = Field(
         default=None,
-        description="Inline schematic parts, nets and supplies. Use design_path for a full spec.",
+        description="Inline design.",
     )
     strict: bool = Field(
         default=False,
-        description="Fail `passed` when any warning-level ERC or lint check triggers.",
+        description="Strict warnings.",
     )
     min_score: int = Field(
         default=0,
         ge=0,
         le=100,
-        description="Minimum acceptable layout lint score (0..100).",
+        description="Min score.",
     )
     include_audit_bundle: bool = Field(
         default=True,
-        description="Include full schematic-to-PCB netlist parity audit bundle.",
+        description="Parity bundle.",
     )
 
 
@@ -299,28 +299,28 @@ class GateScorecardRequest(ResultDetailMixin):
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Path to the HardwareRepo directory containing archived CI ledger entries.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     commit_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional commit ID or ref to inspect.",
+        description="Commit/ref.",
     )
     report_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional content-addressed CI report blob ID.",
+        description="Report ID.",
     )
     target: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional CI target profile filter (e.g. 'pr-fast').",
+        description="CI target.",
     )
     job_id: str | None = Field(
         default=None,
         min_length=1,
-        description="Active in-memory CI job ID on the connected bridge daemon.",
+        description="CI job ID.",
     )
 
 
@@ -328,7 +328,7 @@ class GateScorecardResponse(McpOutputModel):
     """Structured output for `eprjphys_ci_status`."""
 
     release_review: dict[str, Any] | None = Field(
-        default=None, description="Check automated release evidence gaps separately from CI passed."
+        default=None, description="Check evidence."
     )
     ok: bool = True
     report_id: str | None = None
@@ -342,7 +342,7 @@ class GateFindingsRequest(ResultDetailMixin):
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="HardwareRepo root directory.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     commit_id: str | None = Field(
@@ -396,7 +396,7 @@ class GateFindingsRequest(ResultDetailMixin):
     )
     waived: bool | None = Field(
         default=None,
-        description="Read waived_findings when true.",
+        description="Waived items.",
     )
 
 
@@ -449,7 +449,7 @@ class GateRegressionRequest(ResultDetailMixin):
     base_repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Separate baseline HardwareRepo root.",
+        description="Base repo.",
         json_schema_extra=path_extra(),
     )
     cursor: str | None = Field(
@@ -465,7 +465,7 @@ class GateRegressionRequest(ResultDetailMixin):
         default=25,
         ge=1,
         le=200,
-        description="Max finding deltas per page.",
+        description="Max deltas.",
     )
 
 

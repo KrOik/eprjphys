@@ -74,11 +74,11 @@ class PadPairSpec(McpRequestModel):
 class NeighborhoodMoveSpec(McpRequestModel):
     """Virtual trial placement move or target pose check on frozen saved copper."""
 
-    refdes: str = Field(min_length=1, description="Component refdes (e.g. 'U1').")
+    refdes: str = Field(min_length=1, description="Refdes.")
     about: str | None = Field(
         default=None,
         min_length=1,
-        description="Pivot refdes for CCW rotation.",
+        description="CCW pivot.",
     )
     pose_mm: list[float] | None = Field(
         default=None,
@@ -119,16 +119,16 @@ class BoardSanityRequest(BoardSourceMixin, TargetRoutingMixin):
 
     include_image: bool = Field(
         default=True,
-        description="Attach labeled PCB image (false for text only).",
+        description="Attach PCB PNG.",
     )
     layer_count: StrictInt | None = Field(
         default=None,
         ge=1,
-        description="Copper layer count filter for presets.",
+        description="Layer count.",
     )
     list_stackup_presets: bool = Field(
         default=False,
-        description="List JLCPCB stackup presets without a board.",
+        description="List presets.",
     )
     stackup_preset: str | None = Field(
         default=None,
@@ -136,7 +136,7 @@ class BoardSanityRequest(BoardSourceMixin, TargetRoutingMixin):
     )
     with_cli: bool = Field(
         default=False,
-        description="Run lceda-pro CLI check on .epcb2.",
+        description="CLI check.",
     )
 
 
@@ -159,12 +159,12 @@ class BoardReadinessRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Intent YAML.",
         json_schema_extra=path_extra(),
     )
     config: ReadinessOptions | None = Field(
         default=None,
-        description="Readiness filters and layout checks.",
+        description="Readiness opts.",
     )
 
 
@@ -173,12 +173,12 @@ class BoardHazardsRequest(BoardSourceMixin):
 
     intent_path: str | None = Field(
         default=None,
-        description="Optional path to power-intent.yaml.",
+        description="Intent YAML.",
         json_schema_extra=path_extra(),
     )
     config: HazardOptions | None = Field(
         default=None,
-        description="Width threshold and confirmed internal links.",
+        description="Audit opts.",
     )
 
 
@@ -218,11 +218,11 @@ class BoardContrastRequest(ResultDetailMixin):
     )
     expected_whatif_ref: str | None = Field(
         default=None,
-        description="Prior preview artifact ID or URI.",
+        description="Preview ID/URI.",
     )
     expected_delta: ExpectedDeltaSpec | None = Field(
         default=None,
-        description="Expected after-before drop delta (mV).",
+        description="Exp dV (mV).",
     )
     intent_path: str | None = Field(
         default=None,
@@ -236,7 +236,7 @@ class BoardContrastRequest(ResultDetailMixin):
     )
     coupled: bool = Field(
         default=False,
-        description="Run coupled electro-thermal solve.",
+        description="Coupled thermal.",
     )
     ambient_temp_c: float | None = Field(
         default=None,
@@ -244,11 +244,11 @@ class BoardContrastRequest(ResultDetailMixin):
     )
     include_loop_gnd: bool = Field(
         default=False,
-        description="Include Power+GND loop drop.",
+        description="Loop GND.",
     )
     include_return_path: bool = Field(
         default=True,
-        description="Compare return-path crossings.",
+        description="Diff returns.",
     )
     include_impedance: bool = Field(
         default=True,
@@ -263,12 +263,12 @@ class BoardContrastRequest(ResultDetailMixin):
     drop_regression_tol_mv: float = Field(
         default=1.0,
         ge=0.0,
-        description="Drop regression tolerance (mV).",
+        description="dV tol (mV).",
     )
     temp_regression_tol_c: float = Field(
         default=1.0,
         ge=0.0,
-        description="Temp rise regression tolerance (C).",
+        description="dT tol (C).",
     )
     limit: StrictInt = Field(
         default=20,
@@ -278,7 +278,7 @@ class BoardContrastRequest(ResultDetailMixin):
     )
     out_markdown: str | None = Field(
         default=None,
-        description="New .md path for diff report.",
+        description="Diff .md path.",
         json_schema_extra=path_extra(),
     )
 
@@ -298,15 +298,15 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
     columns: list[str] | None = Field(
         default=None,
         min_length=1,
-        description="Projected directory columns.",
+        description="Columns.",
     )
     domain: TopologyDomainLiteral | None = Field(
         default=None,
-        description="Domain filter ('all', 'data', 'power', 'clock').",
+        description="Domain filter.",
     )
     view: TopologyViewLiteral | None = Field(
         default=None,
-        description="Table view ('devices', 'rails', 'clocks', 'edges', 'paths').",
+        description="View.",
     )
     cursor: str | None = Field(
         default=None,
@@ -323,7 +323,7 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
     )
     to_ref: str | None = Field(
         default=None,
-        description="Target refdes for path walk.",
+        description="Walk target.",
     )
     net_filter: str | None = Field(
         default=None,
@@ -343,14 +343,14 @@ class BoardTopologyRequest(IndexedBoardSourceMixin):
     )
     include_power_in_query: bool = Field(
         default=False,
-        description="Allow path walk across power rails.",
+        description="Cross rails.",
     )
     decap_proximity_mm: float = Field(
         default=DEFAULT_DECAP_PROXIMITY_MM,
         strict=True,
         ge=0.5,
         le=100,
-        description="Local decoupling radius, mm between component centers.",
+        description="Decap R (mm).",
     )
 
 
@@ -368,7 +368,7 @@ class BoardPinoutRequest(IndexedBoardSourceMixin):
     columns: list[str] | None = Field(
         default=None,
         min_length=1,
-        description="Projected directory columns.",
+        description="Columns.",
     )
     designators: list[str] | None = Field(
         default=None,
@@ -388,12 +388,12 @@ class BoardPinoutRequest(IndexedBoardSourceMixin):
     )
     view: PinoutViewLiteral | None = Field(
         default=None,
-        description="Table view ('pages', 'parts', 'nets', 'pins').",
+        description="View.",
     )
     search: str | None = Field(
         default=None,
         min_length=1,
-        description="Case-insensitive substring filter.",
+        description="Substring filter.",
     )
     format: PinoutFormatLiteral = Field(
         default="compact_json",
@@ -416,15 +416,15 @@ class BoardPinoutRequest(IndexedBoardSourceMixin):
     )
     include_unconnected: bool = Field(
         default=True,
-        description="Include unconnected/NC pins.",
+        description="Include NC.",
     )
     include_pcb_parity: bool = Field(
         default=True,
-        description="Check schematic vs PCB pad net parity.",
+        description="Check parity.",
     )
     out_path: str | None = Field(
         default=None,
-        description="New .json or .csv export path.",
+        description="Export path.",
         json_schema_extra=path_extra(),
     )
 
@@ -512,23 +512,23 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
 
     response_detail: ProbeResponseDetail = Field(
         default="compact",
-        description="Detail tier ('changes' needs moves or after board).",
+        description="Detail tier.",
     )
     after_board_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Second PCB path for comparison.",
+        description="After PCB.",
         json_schema_extra=path_extra(),
     )
     after_board_ref: str | None = Field(
         default=None,
         min_length=1,
-        description="Second c_* handle for comparison.",
+        description="After c_* ref.",
     )
     after_pcb_index: StrictInt | None = Field(
         default=None,
         ge=1,
-        description="1-based PCB index on after_board_path.",
+        description="After index.",
     )
     view: NeighborhoodViewLiteral | None = Field(
         default=None,
@@ -540,23 +540,23 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
     columns: list[str] | None = Field(
         default=None,
         min_length=1,
-        description="Projected directory columns.",
+        description="Columns.",
     )
     pad_names: list[str] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Exact REF.PIN rows in view='pads'.",
+        description="REF.PIN rows.",
     )
     nets: list[str] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Net filter or layout highlight.",
+        description="Net filter.",
     )
     kinds: list[FeatureKindLiteral] | None = Field(
         default=None,
         min_length=1,
         max_length=6,
-        description="Feature kinds inside bbox_mm.",
+        description="Kinds in bbox.",
     )
     layer: str | None = Field(
         default=None,
@@ -566,23 +566,23 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
     search: str | None = Field(
         default=None,
         min_length=1,
-        description="Case-insensitive substring filter.",
+        description="Substring filter.",
     )
     bbox_mm: list[float] | None = Field(
         default=None,
         min_length=4,
         max_length=4,
-        description="Window [xmin, ymin, xmax, ymax] (mm).",
+        description="BBox mm.",
     )
     tile_mm: float | None = Field(
         default=None,
         ge=0.01,
         le=1e5,
-        description="Tile pitch (mm) for view='tiles'.",
+        description="Tile mm.",
     )
     include_feature_counts: bool | None = Field(
         default=None,
-        description="Return feature_counts for bbox_mm.",
+        description="BBox counts.",
     )
     cursor: str | None = Field(
         default=None,
@@ -601,12 +601,12 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
     moves: list[NeighborhoodMoveSpec] | None = Field(
         default=None,
         max_length=MAX_PARTS,
-        description="Local virtual moves/poses (omit view).",
+        description="Local moves.",
     )
     pairs: list[PadPairSpec] | None = Field(
         default=None,
         max_length=MAX_PAIRS,
-        description="Local REF.PIN pairs (omit view).",
+        description="Local pairs.",
     )
     radius_mm: float | None = Field(
         default=None,
@@ -618,17 +618,17 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         default=None,
         ge=0.0,
         le=100.0,
-        description="Local clearance threshold (mm).",
+        description="Clearance (mm).",
     )
     limit: StrictInt | None = Field(
         default=None,
         ge=1,
         le=200,
-        description="Max rows per page or category.",
+        description="Max rows.",
     )
     include_routes: bool | None = Field(
         default=None,
-        description="Trace copper paths for local pairs.",
+        description="Trace paths.",
     )
 
     @model_validator(mode="after")
@@ -694,31 +694,31 @@ class BoardAmpacityRequest(IndexedBoardSourceMixin):
     sheet: str | None = Field(
         default=None,
         min_length=1,
-        description="Adjacent schematic basename for part ratings.",
+        description="Sch basename.",
     )
     ratings: dict[str, PositiveFloat] | None = Field(
         default=None,
-        description="Source current ratings in A by refdes.",
+        description="Source I (A).",
     )
     loads: dict[str, PositiveFloat] | None = Field(
         default=None,
-        description="Load currents in A by refdes.",
+        description="Load I (A).",
     )
     paths: list[tuple[NonEmptyToken, NonEmptyToken, PositiveFloat]] | None = Field(
         default=None,
-        description="Explicit [from_pad, to_pad, amps] paths.",
+        description="[from,to,A].",
     )
     rise_c: PositiveFloat = Field(
         default=10.0,
-        description="Allowed temperature rise in C.",
+        description="Max dT (C).",
     )
     copper_um: PositiveFloat | None = Field(
         default=None,
-        description="Global copper thickness in um.",
+        description="Cu (um).",
     )
     layer_um: dict[str, PositiveFloat] | None = Field(
         default=None,
-        description="Copper thickness in um by layer.",
+        description="Layer Cu (um).",
     )
     plating_um: PositiveFloat | None = Field(
         default=None,
@@ -726,11 +726,11 @@ class BoardAmpacityRequest(IndexedBoardSourceMixin):
     )
     local_heating: StrictBool = Field(
         default=False,
-        description="Add two-mesh DC copper heating check.",
+        description="Heating check.",
     )
     strict: StrictBool = Field(
         default=False,
-        description="Set non-zero exit_code on fail or unknown.",
+        description="Strict exit.",
     )
 
 
@@ -754,12 +754,12 @@ class BoardLayoutCopyRequest(McpRequestModel):
     )
     plan_path: str = Field(
         min_length=1,
-        description="JSON plan with source_sha256 or a complete board patterns candidate.",
+        description="Plan JSON.",
         json_schema_extra=path_extra(),
     )
     output_path: str = Field(
         min_length=1,
-        description="New .epro2 in an allowed output root.",
+        description="Out .epro2.",
         json_schema_extra=path_extra(),
     )
 
@@ -768,20 +768,20 @@ class BoardLayoutCopyResponse(McpOutputModel):
     ok: bool
     output: str
     output_sha256: str
-    verified: bool = Field(description="Format and readback only. Check local_review separately.")
+    verified: bool = Field(description="Readback only.")
 
 
 class BoardPatternsRequest(IndexedBoardSourceMixin):
     before_board_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Earlier single board. Requires recipe_path.",
+        description="Prior board.",
         json_schema_extra=path_extra(),
     )
     recipe_path: str | None = Field(
         default=None,
         min_length=1,
-        description="JSON recipe. Omit to find patterns.",
+        description="Recipe JSON.",
         json_schema_extra=path_extra(),
     )
     limit: StrictInt = Field(default=30, ge=1, le=200, description="Discovery rows.")
@@ -796,7 +796,7 @@ class BoardRouteStyleRequest(IndexedBoardSourceMixin):
     before_board_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Earlier saved board, same circuit. Adds DFM.",
+        description="Prior board.",
         json_schema_extra=path_extra(),
     )
     before_pcb_index: int | None = Field(default=None, ge=1, description="Earlier PCB, 1-based.")
@@ -807,10 +807,10 @@ class BoardPlacementOptionsRequest(IndexedBoardSourceMixin):
 
     ref: str = Field(min_length=1, description="Two-pad component refdes.")
     pairs: list[PadPairSpec] | None = Field(
-        default=None, min_length=1, max_length=2, description="Same-net links from this part."
+        default=None, min_length=1, max_length=2, description="Same-net links."
     )
     center_mm: list[float] | None = Field(
-        default=None, min_length=2, max_length=2, description="Trial anchor [x,y] mm, Y up."
+        default=None, min_length=2, max_length=2, description="Anchor [x,y] mm."
     )
     gap_mm: float = Field(default=0.0, ge=0, le=100, strict=True, description="Hull gap, mm.")
 
@@ -831,68 +831,68 @@ class BoardLayoutAuditRequest(BoardAmpacityRequest):
         default=None,
         min_length=1,
         max_length=32,
-        description="Native error totals, oldest first. Same repair target and rules. Advice only.",
+        description="Native error history.",
     )
 
     baseline: str | None = Field(
         default=None,
         min_length=1,
-        description="Baseline layout-audit JSON path or a_* ID.",
+        description="Base audit.",
         json_schema_extra=path_extra(PATH_KIND_ARTIFACT_OR_PATH),
     )
     candidates: list[NonEmptyToken] | None = Field(
         default=None,
         max_length=32,
-        description="Comparable layout-audit JSON paths or a_* IDs.",
+        description="Audits.",
         json_schema_extra=path_extra(PATH_KIND_ARTIFACT_OR_PATH_LIST),
     )
     functional_loops: list[NonEmptyToken] | None = Field(
         default=None,
-        description="Closed loops as 'A.1,B.1,B.2,A.2'.",
+        description="Closed loops.",
     )
     balanced_vias: StrictBool = Field(
         default=False,
-        description="Require equal physical vias on paired paths.",
+        description="Equal vias.",
     )
     pair_max_vias: NonNegativeInt | None = Field(
         default=None,
-        description="Max physical vias per main path.",
+        description="Max vias.",
     )
     pair_max_skew_mm: NonNegativeFloat | None = Field(
         default=None,
-        description="Max paired main-path skew in mm.",
+        description="Max skew (mm).",
     )
     search_clearance_mm: PositiveFloat | None = Field(
         default=None,
-        description="Exploration clearance in mm.",
+        description="Clearance (mm).",
     )
     keep_clear: list[tuple[NonEmptyToken, NonEmptyToken]] | None = Field(
         default=None,
-        description="Keep-clear [ref_a, ref_b] corridors.",
+        description="Keep-clear pairs.",
     )
     isolate: list[tuple[NonEmptyToken, NonEmptyToken, PositiveFloat]] | None = Field(
         default=None,
-        description="Isolation [net_a, net_b, min_mm] rules.",
+        description="Isolation rules.",
     )
     isolation_mm: PositiveFloat | None = Field(
         default=None,
-        description="Default shield/domain isolation in mm.",
+        description="Shield iso (mm).",
     )
     loop_max_stretch: PositiveFloat | None = Field(
         default=None,
-        description="Max loop copper-to-direct stretch ratio.",
+        description="Stretch ratio.",
     )
     loop_max_length_mm: PositiveFloat | None = Field(
         default=None,
-        description="Max functional loop length in mm.",
+        description="Max loop (mm).",
     )
     loop_max_area_mm2: PositiveFloat | None = Field(
         default=None,
-        description="Max functional loop area in mm^2.",
+        description="Max area (mm^2).",
     )
     sensitive: list[NonEmptyToken] | None = Field(
         default=None,
-        description="Explicit sensitive net names.",
+        description="Sensitive nets.",
     )
     emitters: list[NonEmptyToken] | None = Field(
         default=None,
@@ -900,15 +900,15 @@ class BoardLayoutAuditRequest(BoardAmpacityRequest):
     )
     signal_pairs: list[tuple[NonEmptyToken, NonEmptyToken]] | None = Field(
         default=None,
-        description="Differential [pos_net, neg_net] pairs.",
+        description="Diff pairs.",
     )
     trunks: list[tuple[NonEmptyToken, NonEmptyToken]] | None = Field(
         default=None,
-        description="Main trunk [from_pad, to_pad] endpoints.",
+        description="Trunk ends.",
     )
     return_paths: list[tuple[NonEmptyToken, NonEmptyToken]] | None = Field(
         default=None,
-        description="Return [signal_net, return_net] pairs.",
+        description="Return pairs.",
     )
     pair_gap_mm: PositiveFloat | None = Field(
         default=None,
@@ -916,36 +916,36 @@ class BoardLayoutAuditRequest(BoardAmpacityRequest):
     )
     unpaired_mm: PositiveFloat | None = Field(
         default=None,
-        description="Max continuous unpaired length in mm.",
+        description="Max unpaired (mm).",
     )
     stub_mm: PositiveFloat | None = Field(
         default=None,
-        description="Max branch stub length in mm.",
+        description="Max stub (mm).",
     )
     return_gap_mm: PositiveFloat | None = Field(
         default=None,
-        description="Max drive-to-return gap in mm.",
+        description="Max gap (mm).",
     )
     decap_escape_max_mm: PositiveFloat | None = Field(
         default=None,
-        description="Max decap pad-edge-to-via escape in mm.",
+        description="Max decap (mm).",
     )
     fab_gap_mm: NonNegativeFloat = Field(
         default=0.0,
-        description="Required Fab outline clearance in mm.",
+        description="Fab clr (mm).",
     )
     courtyard_gap_mm: NonNegativeFloat = Field(
         default=0.0,
-        description="Required Courtyard clearance in mm.",
+        description="Crt clr (mm).",
     )
     gate: StrictBool = Field(
         default=False,
-        description="Run handoff gate (fills, native/strict DRC, evidence).",
+        description="Handoff gate.",
     )
     resolutions_path: str | None = Field(
         default=None,
         min_length=1,
-        description="Review manifest JSON path (requires gate=true).",
+        description="Manifest JSON.",
         json_schema_extra=path_extra(),
     )
 

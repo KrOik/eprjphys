@@ -131,7 +131,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 ## 能力定位与工程意义
 
-`eprjphys_patch_compare` 将单轨预测与改版求解对照，`eprjphys_board_diff` 可进一步检查其他轨、返回与阻抗。`eprjphys_ci_pads` 和 `eprjphys_ci_dfm` 补充焊盘几何和制造证据。保存版复算反映所读取的铜几何和模型，硬件实测另列。 <!-- eds-allow: copy -->
+`eprjphys_patch_compare` 将单轨预测与改版求解对照，`eprjphys_board_diff` 可进一步检查其他轨、返回与阻抗。`eprjphys_ci_pads` 和 `eprjphys_ci_dfm` 补充焊盘几何和制造证据。保存版复算反映所读取的铜几何和模型，硬件量测另列。
 
 ## 调用方式与结构化字段
 

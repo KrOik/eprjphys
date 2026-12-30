@@ -53,16 +53,16 @@ class VcsStatusRequest(McpRequestModel):
     )
     board_path: str | None = Field(
         default=None,
-        description="Optional working PCB path to check dirty state against HEAD.",
+        description="Working PCB.",
         json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
-        description="Optional cached board handle (`c_*`) from a prior query.",
+        description="Cached c_* ref.",
     )
     include_expired_locks: bool = Field(
         default=False,
-        description="Include expired SVN-style lock records in lock listings.",
+        description="Include expired.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
@@ -117,11 +117,11 @@ class VcsCommitRequest(McpRequestModel):
     )
     require_lock: bool = Field(
         default=False,
-        description="Require an active lock lease.",
+        description="Require lock.",
     )
     auto_init: bool = Field(
         default=False,
-        description="Auto-initialize .eprjphys if missing.",
+        description="Auto init.",
     )
     metadata: dict[str, JsonValue] | None = Field(
         default=None,
@@ -162,32 +162,32 @@ class VcsLogRequest(McpRequestModel):
 
     repo_root: str = Field(
         default=".",
-        description="Hardware VCS repository root directory.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     ref: str | None = Field(
         default=None,
-        description="Optional starting branch, tag, or commit reference (defaults to HEAD).",
+        description="Start ref.",
     )
     limit: int = Field(
         default=20,
         ge=1,
         le=200,
-        description="Maximum number of commit records to return (1..200).",
+        description="Max commits.",
     )
     cursor: str | None = Field(
         default=None,
-        description="Opaque continuation cursor from a previous `nextCursor`.",
+        description="Cursor.",
     )
     include_ledger: bool = Field(
         default=False,
-        description="Include append-only QoR & CI metric ledger rows.",
+        description="Include ledger.",
     )
     ledger_limit: int = Field(
         default=20,
         ge=1,
         le=200,
-        description="Maximum number of ledger rows to include when `include_ledger=True`.",
+        description="Ledger limit.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
@@ -248,16 +248,16 @@ class VcsDiffRequest(McpRequestModel):
         default=20,
         ge=1,
         le=200,
-        description="Max change items per category.",
+        description="Max items.",
     )
     move_tolerance_mm: float = Field(
         default=0.05,
         ge=0.0,
-        description="Placement move threshold (mm).",
+        description="Move tol (mm).",
     )
     include_physics: bool = Field(
         default=False,
-        description="Include DC IR, return, and impedance diff.",
+        description="Physics diff.",
     )
     dx_mm: float = Field(
         default=0.5,
@@ -266,7 +266,7 @@ class VcsDiffRequest(McpRequestModel):
     )
     coupled: bool = Field(
         default=False,
-        description="Enable coupled thermal solve.",
+        description="Coupled.",
     )
     intent_path: str | None = Field(
         default=None,
@@ -325,7 +325,7 @@ class VcsLockRequest(McpRequestModel):
     )
     target: str = Field(
         min_length=1,
-        description="Board relpath or lock target.",
+        description="Target.",
     )
     owner: str = Field(
         min_length=1,
@@ -380,24 +380,24 @@ class VcsUnlockRequest(McpRequestModel):
 
     repo_root: str = Field(
         default=".",
-        description="Hardware VCS repository root directory.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     target: str | None = Field(
         default=None,
-        description="Board relative path or lock target name to release.",
+        description="Target.",
     )
     owner: str | None = Field(
         default=None,
-        description="Lock owner identifier verifying release authorization.",
+        description="Owner.",
     )
     lock_id: str | None = Field(
         default=None,
-        description="Specific lock lease ID (`lock_id`) to release.",
+        description="Lock ID.",
     )
     force: bool = Field(
         default=False,
-        description="Force release even if held by a different owner.",
+        description="Force unlock.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
@@ -419,12 +419,12 @@ class VcsLocksRequest(McpRequestModel):
 
     repo_root: str = Field(
         default=".",
-        description="Hardware VCS repository root directory.",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     include_expired: bool = Field(
         default=False,
-        description="Include expired lock leases in the returned list.",
+        description="Include expired.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
@@ -447,17 +447,17 @@ class WatermarkEmbedRequest(McpRequestModel):
 
     src_path: str | None = Field(
         default=None,
-        description="Source file path (exclusive with text).",
+        description="Source path.",
         json_schema_extra=path_extra(),
     )
     dst_path: str | None = Field(
         default=None,
-        description="Output file path (default in-place).",
+        description="Out path.",
         json_schema_extra=path_extra(),
     )
     text: str | None = Field(
         default=None,
-        description="Inline text/HTML/XML/CSV/JSON to watermark.",
+        description="Inline text.",
     )
     surface: WatermarkSurface = Field(
         default="mcp",
@@ -473,7 +473,7 @@ class WatermarkEmbedRequest(McpRequestModel):
     )
     install_fp: str | None = Field(
         default=None,
-        description="Installation fingerprint override.",
+        description="Fingerprint.",
     )
     key: str | None = Field(
         default=None,
@@ -501,20 +501,20 @@ class WatermarkExtractRequest(McpRequestModel):
 
     src_path: str | None = Field(
         default=None,
-        description="Filesystem path of the file/archive to inspect (exclusive with `text`).",
+        description="File path.",
         json_schema_extra=path_extra(),
     )
     text: str | None = Field(
         default=None,
-        description="Inline watermarked string to decode and verify (exclusive with `src_path`).",
+        description="Inline text.",
     )
     require_valid_mac: bool = Field(
         default=True,
-        description="Require cryptographic HMAC verification to treat watermark as found.",
+        description="Require MAC.",
     )
     key: str | None = Field(
         default=None,
-        description="Optional HMAC verification key.",
+        description="HMAC key.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",

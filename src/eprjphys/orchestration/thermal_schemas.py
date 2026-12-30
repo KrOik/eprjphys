@@ -35,30 +35,30 @@ class ThermalEdgeClampInput(_StrictInputModel):
     end_mm: list[float] = Field(min_length=2, max_length=2, description="End [x, y] (mm).")
     strip_width_mm: float = Field(gt=0.0, le=500.0, description="Strip half-width (mm).")
     temperature_c: float = Field(ge=-270.0, le=500.0, description="Clamp temp (C).")
-    layers: list[str] | None = Field(default=None, description="Optional target copper layers.")
+    layers: list[str] | None = Field(default=None, description="Target layers.")
 
 
 class ChassisContactInput(_StrictInputModel):
     """Robin chassis / cold-plate thermal contact region."""
 
-    name: str = Field(min_length=1, description="Contact name.")
-    sink_temp_c: float = Field(ge=-270.0, le=500.0, description="Chassis sink temp (C).")
-    layer: str | None = Field(default=None, description="Single target layer.")
-    layers: list[str] | None = Field(default=None, description="Multiple target layers.")
+    name: str = Field(min_length=1, description="Name.")
+    sink_temp_c: float = Field(ge=-270.0, le=500.0, description="Sink (C).")
+    layer: str | None = Field(default=None, description="Layer.")
+    layers: list[str] | None = Field(default=None, description="Layers.")
     rect_mm: list[float] | None = Field(
-        default=None, min_length=4, max_length=4, description="Rect [cx, cy, w, h] (mm)."
+        default=None, min_length=4, max_length=4, description="[cx,cy,w,h] mm."
     )
     circle_mm: list[float] | None = Field(
-        default=None, min_length=3, max_length=3, description="Circle [cx, cy, r] (mm)."
+        default=None, min_length=3, max_length=3, description="[cx,cy,r] mm."
     )
     polygon_mm: list[list[float]] | None = Field(
-        default=None, min_length=3, description="Polygon [[x, y], ...] (mm)."
+        default=None, min_length=3, description="[[x,y],..] mm."
     )
     r_tim_m2k_per_w: float | None = Field(
-        default=None, gt=0.0, le=10.0, description="TIM area resistance (m^2*K/W)."
+        default=None, gt=0.0, le=10.0, description="R_tim (m2K/W)."
     )
     conductance_w_per_k: float | None = Field(
-        default=None, gt=0.0, le=10000.0, description="Lumped conductance (W/K)."
+        default=None, gt=0.0, le=10000.0, description="G (W/K)."
     )
 
     @model_validator(mode="after")
@@ -86,20 +86,20 @@ class PowerWaveformSpec(_StrictInputModel):
 
     type: Literal[
         "constant", "step", "pulse", "duty_cycle", "cooldown", "piecewise_linear"
-    ] = Field(default="constant", description="Waveform shape.")
-    scale: float = Field(default=1.0, ge=0.0, le=1000.0, description="Nominal scale.")
-    on_scale: float | None = Field(default=None, ge=0.0, le=1000.0, description="ON scale.")
-    off_scale: float = Field(default=0.0, ge=0.0, le=1000.0, description="OFF scale.")
-    t_on_s: float | None = Field(default=None, ge=0.0, description="Step turn-on time (s).")
-    t_off_s: float | None = Field(default=None, ge=0.0, description="Cooldown turn-off time (s).")
-    t_start_s: float | None = Field(default=None, ge=0.0, description="Pulse start time (s).")
-    t_end_s: float | None = Field(default=None, ge=0.0, description="Pulse end time (s).")
-    pulse_width_s: float | None = Field(default=None, gt=0.0, description="Pulse width (s).")
-    period_s: float | None = Field(default=None, gt=0.0, description="Duty-cycle period (s).")
-    duty: float | None = Field(default=None, ge=0.0, le=1.0, description="Duty ratio [0, 1].")
-    phase_s: float = Field(default=0.0, ge=0.0, description="Duty-cycle phase offset (s).")
+    ] = Field(default="constant", description="Shape.")
+    scale: float = Field(default=1.0, ge=0.0, le=1000.0, description="Scale.")
+    on_scale: float | None = Field(default=None, ge=0.0, le=1000.0, description="ON.")
+    off_scale: float = Field(default=0.0, ge=0.0, le=1000.0, description="OFF.")
+    t_on_s: float | None = Field(default=None, ge=0.0, description="t_on (s).")
+    t_off_s: float | None = Field(default=None, ge=0.0, description="t_off (s).")
+    t_start_s: float | None = Field(default=None, ge=0.0, description="t_start (s).")
+    t_end_s: float | None = Field(default=None, ge=0.0, description="t_end (s).")
+    pulse_width_s: float | None = Field(default=None, gt=0.0, description="Width (s).")
+    period_s: float | None = Field(default=None, gt=0.0, description="Period (s).")
+    duty: float | None = Field(default=None, ge=0.0, le=1.0, description="Duty [0,1].")
+    phase_s: float = Field(default=0.0, ge=0.0, description="Phase (s).")
     points: list[list[float]] | None = Field(
-        default=None, description="Piecewise-linear [time_s, scale] knots."
+        default=None, description="[t_s,scale] knots."
     )
 
     @model_validator(mode="after")
@@ -133,28 +133,28 @@ class ThermalTransientOptions(_StrictInputModel):
     """Typed transient solve configuration block when ``mode='transient'``."""
 
     duration_s: float = Field(default=60.0, gt=0.0, le=86400.0, description="Duration (s).")
-    dt_s: float | None = Field(default=None, gt=0.0, le=86400.0, description="Fixed dt (s).")
-    n_steps: int | None = Field(default=None, ge=1, le=500, description="Step count (max 500).")
+    dt_s: float | None = Field(default=None, gt=0.0, le=86400.0, description="dt (s).")
+    n_steps: int | None = Field(default=None, ge=1, le=500, description="Steps.")
     time_grid_mode: Literal["piecewise_uniform", "uniform"] = Field(
-        default="piecewise_uniform", description="Time grid partitioning mode."
+        default="piecewise_uniform", description="Grid mode."
     )
     initial_state: Literal["ambient", "scalar", "steady_preheat"] = Field(
-        default="ambient", description="Initial thermal state."
+        default="ambient", description="Init state."
     )
     initial_temp_c: float | None = Field(
-        default=None, ge=-40.0, le=300.0, description="Scalar initial temperature (C)."
+        default=None, ge=-40.0, le=300.0, description="Init T (C)."
     )
     max_snapshots: int = Field(
-        default=12, ge=0, le=24, description="Maximum 2D field snapshots to capture (0..24)."
+        default=12, ge=0, le=24, description="Max snapshots."
     )
     use_default_junction_capacitance: bool = Field(
-        default=True, description="Use default package junction capacitance priors when omitted."
+        default=True, description="Default Cj."
     )
     waveform: PowerWaveformSpec | None = Field(
-        default=None, description="Default waveform for devices without an explicit waveform."
+        default=None, description="Default waveform."
     )
     joule_waveform: PowerWaveformSpec | None = Field(
-        default=None, description="Waveform scaling the DC-IR Joule power map when joule=True."
+        default=None, description="Joule waveform."
     )
 
 

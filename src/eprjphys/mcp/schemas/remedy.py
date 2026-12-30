@@ -49,7 +49,7 @@ class SolverOptions(McpRequestModel):
     )
     net: str | None = Field(
         default=None,
-        description="Rail net (auto-selected if omitted).",
+        description="Rail net.",
     )
     source_refs: list[str] | None = Field(
         default=None,
@@ -69,7 +69,7 @@ class SolverOptions(McpRequestModel):
     )
     sink_currents: dict[str, float] | None = Field(
         default=None,
-        description="Sink currents (A) by refdes.",
+        description="Sink I (A).",
     )
     sink_weights: dict[str, float] | None = Field(
         default=None,
@@ -77,7 +77,7 @@ class SolverOptions(McpRequestModel):
     )
     device_powers_w: dict[str, float] | None = Field(
         default=None,
-        description="Device dissipation (W) by refdes.",
+        description="Device P (W).",
     )
     dx_mm: float = Field(
         default=0.5,
@@ -86,7 +86,7 @@ class SolverOptions(McpRequestModel):
     )
     coupled: bool = Field(
         default=False,
-        description="Enable coupled electro-thermal solve.",
+        description="Coupled.",
     )
     ambient_temp_c: float | None = Field(
         default=None,
@@ -94,11 +94,11 @@ class SolverOptions(McpRequestModel):
     )
     skip_return_path: bool = Field(
         default=False,
-        description="Skip return-path split scan.",
+        description="Skip return.",
     )
     include_loop_gnd: bool = Field(
         default=False,
-        description="Include return GND loop drop.",
+        description="Loop GND.",
     )
     gnd_net: str | None = Field(
         default=None,
@@ -106,7 +106,7 @@ class SolverOptions(McpRequestModel):
     )
     roi_zoom: bool = Field(
         default=False,
-        description="Refine ROI mesh around hotspots.",
+        description="Refine ROI.",
     )
     roi_bc_mode: RoiBcMode = Field(
         default="flux_matched",
@@ -114,12 +114,12 @@ class SolverOptions(McpRequestModel):
     )
     calibrate_vias: bool = Field(
         default=False,
-        description="Calibrate via contact resistance.",
+        description="Calib vias.",
     )
     port_radius_mm: float | None = Field(
         default=None,
         gt=0,
-        description="Circular DC port radius (mm).",
+        description="Port R (mm).",
     )
     roi_dx_mm: float | None = Field(
         default=None,
@@ -134,7 +134,7 @@ class SolverOptions(McpRequestModel):
         default=10,
         ge=1,
         le=200,
-        description="Max inline hotspots/patches.",
+        description="Max items.",
     )
 
 
@@ -150,11 +150,11 @@ class RemedyProposeRequest(RemedyPhysicsMixin):
     dry_run: StrictBool = Field(
         default=True,
         json_schema_extra={"const": True},
-        description="Preview only. For authorized writes use eprjphys_patch_apply_proposal.",
+        description="Preview only.",
     )
     patch_ref: str | None = Field(
         default=None,
-        description="Optional existing `p_*` patch handle for scoped re-evaluation.",
+        description="p_* handle.",
     )
 
     @field_validator("dry_run")
@@ -175,19 +175,19 @@ class RemedyApplyProposalRequest(RemedyPhysicsMixin):
 
     patch_ref: str | None = Field(
         default=None,
-        description="Optional approved `p_*` patch handle to apply exclusively without regenerating.",
+        description="p_* handle.",
     )
 
     limit: StrictInt = Field(
         default=10,
         ge=1,
         le=200,
-        description="Maximum number of regenerated patches to apply. Match the preview limit.",
+        description="Max patches.",
     )
 
     dry_run: StrictBool = Field(
         json_schema_extra={"const": False},
-        description="Explicitly set false to authorize applying the proposal.",
+        description="False=apply.",
     )
 
     @field_validator("dry_run")
@@ -231,7 +231,7 @@ class StitchOptions(IndexedBoardSourceMixin):
 
     scope: StitchScope | None = Field(
         default=None,
-        description="Net scope ('all_non_ground' or 'high_speed_only').",
+        description="Net scope.",
     )
     nets: list[str] | None = Field(
         default=None,
@@ -249,17 +249,17 @@ class StitchOptions(IndexedBoardSourceMixin):
     target_distance_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Max return-via distance (mm).",
+        description="Max via (mm).",
     )
     ground_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Target ground stitch pitch (mm).",
+        description="GND pitch (mm).",
     )
     power_mm: float | None = Field(
         default=None,
         gt=0.0,
-        description="Target power stitch pitch (mm).",
+        description="PWR pitch (mm).",
     )
     f_max_mhz: float | None = Field(
         default=None,
@@ -277,7 +277,7 @@ class StitchOptions(IndexedBoardSourceMixin):
     )
     with_physics: bool | None = Field(
         default=None,
-        description="Verify return/mounting inductance.",
+        description="Verify L.",
     )
     intent_path: str | None = Field(
         default=None,
@@ -292,7 +292,7 @@ class RemedyStitchRequest(StitchOptions):
     apply: StrictBool = Field(
         default=False,
         json_schema_extra={"const": False},
-        description="Preview only. For authorized writes use eprjphys_patch_apply_stitch.",
+        description="Preview only.",
     )
 
     @field_validator("apply")
@@ -311,7 +311,7 @@ class RemedyApplyStitchRequest(StitchOptions):
 
     apply: StrictBool = Field(
         json_schema_extra={"const": True},
-        description="Explicitly set true to authorize applying the regenerated stitching plan.",
+        description="True=apply.",
     )
 
     @field_validator("apply")
@@ -346,32 +346,32 @@ class RemedyWhatifRequest(RemedyPhysicsMixin):
 
     skip_return_path: bool = Field(
         default=True,
-        description="Skip full-board return-path scan during fast virtual DC preview.",
+        description="Skip return.",
     )
     patch_refs: list[Name] | None = Field(
-        None, max_length=128, description="Replay snapshot-bound handles from patch_propose."
+        None, max_length=128, description="p_* handles."
     )
     candidate_patches: list[CandidatePatch] | None = Field(
         None,
         max_length=128,
-        description="Checked edits in mm. For fit_mlcc supply refdes and mpn.",
+        description="Checked edits.",
     )
     candidate_vias: list[CandidateVia] | None = Field(
         None,
-        description="Unchecked vias in mm. Use candidate_patches for checked vias.",
+        description="Unchecked vias.",
     )
     catalog: dict[Name, CapacitorModel] | None = Field(
         max_length=128,
         default=None,
-        description="Optional capacitor model catalog keyed by MPN for `fit_mlcc` trials.",
+        description="Cap catalog.",
     )
     include_pdn_preview: bool = Field(
         default=False,
-        description="Include before/after PDN impedance sweep comparison.",
+        description="PDN diff.",
     )
     pdn: PdnOptions | None = Field(
         default=None,
-        description="PDN sweep and source model. Supplying this enables preview.",
+        description="PDN preview.",
     )
 
     @model_validator(mode="before")
@@ -427,15 +427,15 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     )
     expected_whatif_ref: str | None = Field(
         default=None,
-        description="Prior preview a_* ID or URI.",
+        description="Preview a_*.",
     )
     expected_delta: ExpectedDelta | None = Field(
         default=None,
-        description="Expected after-before drop (mV).",
+        description="Exp dV (mV).",
     )
     output_html: str | None = Field(
         default=None,
-        description="New HTML comparison report path.",
+        description="HTML path.",
         json_schema_extra=path_extra(),
     )
     applied_patches: list[PatchStatus] | None = Field(

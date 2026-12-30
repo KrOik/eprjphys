@@ -64,7 +64,7 @@ class WorkbenchLivePanelRequest(TargetRoutingMixin):
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional expected JLC EDA project UUID on the target panel.",
+        description="Project UUID.",
     )
 
 
@@ -80,17 +80,17 @@ class WorkbenchMirrorRequest(TargetRoutingMixin):
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="JLC EDA project UUID (required when importing `gateway_export`).",
+        description="Project UUID.",
     )
     document_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="JLC EDA PCB document UUID (required when importing `gateway_export`).",
+        description="Doc UUID.",
     )
     gateway_export: str | None = Field(
         default=None,
         min_length=1,
-        description="Absolute single-PCB .epro2 path for local bridge import.",
+        description="Local .epro2.",
         json_schema_extra=path_extra(),
     )
 
@@ -114,23 +114,23 @@ class WorkbenchSavedBoardRequest(McpRequestModel):
     """Resolve the synchronized board by short handle, vault token, or project/document."""
 
     board_ref: str | None = Field(
-        default=None, min_length=1, description="Snapshot handle from eprjphys_workbench_sync."
+        default=None, min_length=1, description="Sync handle."
     )
 
     board_token: str | None = Field(
         default=None,
         min_length=1,
-        description="Synchronized vault board token.",
+        description="Vault token.",
     )
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="JLC EDA project UUID (pair with `document_uuid` when `board_token` omitted).",
+        description="Project UUID.",
     )
     document_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="JLC EDA PCB document UUID (pair with `project_uuid`).",
+        description="Doc UUID.",
     )
     response_detail: ResponseDetail = Field(
         default="compact",
@@ -143,18 +143,18 @@ class WorkbenchActivityRequest(WorkbenchSavedBoardRequest):
 
     cursor: str | None = Field(
         default=None,
-        description="Opaque continuation cursor from a previous `nextCursor`.",
+        description="Cursor.",
     )
     offset: int | None = Field(
         default=None,
         ge=0,
-        description="0-based item offset when `cursor` is omitted.",
+        description="Offset.",
     )
     limit: int = Field(
         default=20,
         ge=1,
         le=100,
-        description="Maximum number of analysis history records to return (1..100).",
+        description="Max rows.",
     )
 
 
@@ -182,10 +182,10 @@ class WorkbenchZoomRequest(TargetRoutingMixin):
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional expected JLC EDA project UUID on the target panel.",
+        description="Project UUID.",
     )
-    x_mm: float = Field(description="Target X coordinate in millimeters on the PCB canvas.")
-    y_mm: float = Field(description="Target Y coordinate in millimeters on the PCB canvas.")
+    x_mm: float = Field(description="Target X (mm).")
+    y_mm: float = Field(description="Target Y (mm).")
 
 
 class WorkbenchFocusRequest(TargetRoutingMixin):
@@ -194,7 +194,7 @@ class WorkbenchFocusRequest(TargetRoutingMixin):
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional expected JLC EDA project UUID on the target panel.",
+        description="Project UUID.",
     )
     workspace: WorkbenchWorkspaceName = Field(
         description=(
@@ -210,13 +210,13 @@ class WorkbenchThresholdsRequest(TargetRoutingMixin):
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Saved Hardware VCS repository root (mutually exclusive with live selectors).",
+        description="VCS root.",
         json_schema_extra=path_extra(),
     )
     project_uuid: str | None = Field(
         default=None,
         min_length=1,
-        description="Optional expected JLC EDA project UUID on the live panel.",
+        description="Project UUID.",
     )
 
 
@@ -234,9 +234,9 @@ class WorkbenchSavepointRequest(McpRequestModel):
 
     action: Literal["commit", "revert", "verify", "sync"] = Field(
         "commit",
-        description="Commit and gate, revert to ref, rerun HEAD gates or resume editor sync.",
+        description="Action.",
     )
-    ref: str | None = Field(None, min_length=1, description="Target revision for revert only.")
+    ref: str | None = Field(None, min_length=1, description="Revert ref.")
 
     @model_validator(mode="after")
     def check_transaction(self):
@@ -277,17 +277,17 @@ class WorkbenchSavepointRequest(McpRequestModel):
     repo_root: str | None = Field(
         default=None,
         min_length=1,
-        description="Repository root (auto-inferred for managed boards).",
+        description="Repo root.",
         json_schema_extra=path_extra(),
     )
     expected_head: str = Field(
         min_length=1,
-        description="Current HEAD commit ID or 'unborn'.",
+        description="HEAD or unborn.",
     )
     message: str | None = Field(
         None,
         min_length=1,
-        description="Commit message (required for commit).",
+        description="Commit msg.",
     )
     target: str = Field(
         default="pr-fast",
@@ -305,7 +305,7 @@ class WorkbenchSavepointRequest(McpRequestModel):
     )
     intent: GateIntent | None = Field(
         default=None,
-        description="Inline rail/device settings (exclusive with intent_path).",
+        description="Inline intent.",
     )
     intent_path: str | None = Field(
         None,
@@ -339,7 +339,7 @@ class WorkbenchSavepointResponse(McpOutputModel):
     """Structured output for `eprjphys_workbench_transaction`."""
 
     release_review: dict[str, Any] | None = Field(
-        default=None, description="Check automated release evidence gaps separately from CI passed."
+        default=None, description="Check evidence."
     )
     ok: bool = True
     passed: bool | None = None
@@ -356,25 +356,25 @@ class WorkbenchSavepointResponse(McpOutputModel):
 
 class LiveRouteRequest(TargetRoutingMixin):
     board_token: str | None = Field(
-        None, min_length=1, description="Expected live PCB token. Reject edits after a new sync."
+        None, min_length=1, description="Live token."
     )
     board_path: str | None = Field(
         None,
         min_length=1,
-        description="Saved PCB used for planning the live edit.",
+        description="Plan PCB.",
         json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
-        None, min_length=1, description="Cached planning snapshot from eprjphys_workbench_sync."
+        None, min_length=1, description="Sync handle."
     )
     patch_refs: list[Annotated[str, Field(min_length=1)]] | None = Field(
-        None, min_length=1, description="Ordered patch handles from the matching preview."
+        None, min_length=1, description="Patch handles."
     )
     sync_rules: bool | None = Field(
-        None, strict=True, description="Sync routing rules on the first attempt (default true)."
+        None, strict=True, description="Sync rules."
     )
     max_retries: int | None = Field(
-        None, ge=0, le=3, description="Retries after routing conflicts (default one)."
+        None, ge=0, le=3, description="Retries."
     )
 
 
