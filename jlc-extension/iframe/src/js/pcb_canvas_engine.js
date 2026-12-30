@@ -130,6 +130,8 @@
         this._bboxCache = null;
         /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
         this._boardBaseCache = new Map();
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        this._boardDetailCache = new Map();
         /** @type {HTMLCanvasElement | null} */
         this._boardDetail = null;
         /** @type {HTMLCanvasElement | null} */
@@ -218,6 +220,7 @@
         }
         this._layerPaletteCache.clear();
         this._clearBoardBaseCache();
+        this._clearBoardDetailCache();
         return this;
       }
 
@@ -238,6 +241,22 @@
         this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
+      }
+
+      _clearBoardDetailCache() {
+        if (this._boardDetailCache) {
+          for (const entry of this._boardDetailCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
+          }
+          this._boardDetailCache.clear();
+        }
+        releaseCanvas(this._boardDetail);
+        this._boardDetail = null;
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
       }
 
       getLayerSwatchColor(layerName) {
@@ -345,10 +364,7 @@
       releaseBuffers() {
         this._releaseOverlayBuffers();
         this._clearBoardBaseCache();
-        releaseCanvas(this._boardDetail);
-        this._boardDetail = null;
-        this._boardDetailKey = null;
-        this._boardDetailMeta = null;
+        this._clearBoardDetailCache();
         releaseCanvas(this._traceLayerCanvas);
         this._traceLayerCanvas = null;
         return this;
@@ -419,8 +435,7 @@
           : [];
         this._layerPaletteCache.clear();
         this._clearBoardBaseCache();
-        this._boardDetailKey = null;
-        this._boardDetailMeta = null;
+        this._clearBoardDetailCache();
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -459,8 +474,7 @@
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
           this.viewOptions = next;
           this._clearBoardBaseCache();
-          this._boardDetailKey = null;
-          this._boardDetailMeta = null;
+          this._clearBoardDetailCache();
         }
         return this;
       }
@@ -566,6 +580,7 @@
           tracesByNet: new Map(),
           padsByNet: new Map(),
           padsByRef: new Map(),
+          viasByNet: new Map(),
           _spatial: null,
         }));
         const pushBucketMap = (map, mapKey, item) => {
@@ -660,7 +675,11 @@
           const v = vias[i];
           if (!v) continue;
           const idxs = resolveViaIndices(v);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].vias.push(v);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.vias.push(v);
+            pushBucketMap(b.viasByNet, v.net, v);
+          }
         }
 
         const comps = Array.isArray(sc.components) ? sc.components : [];
@@ -734,6 +753,7 @@
             tracesByNet: new Map(),
             padsByNet: new Map(),
             padsByRef: new Map(),
+            viasByNet: new Map(),
             _spatial: null,
           };
         }
@@ -754,10 +774,6 @@
         this.activeLayer = nextLayer;
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
-        if (prevEff !== nextEff) {
-          this._boardDetailKey = null;
-          this._boardDetailMeta = null;
-        }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
         }
@@ -1778,6 +1794,7 @@
         this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
         this._drawHeatmapOverlay(ctx);
         this._drawBoardDetail(ctx, copper, components);
+        this._drawBoardDetailHighlights(ctx, copper);
         this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);
