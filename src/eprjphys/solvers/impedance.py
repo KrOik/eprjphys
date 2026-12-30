@@ -2091,6 +2091,8 @@ class _ScanContext:
             or xs.upper_slots_mm
             or gap is not None
             or geom.topology == "asymmetric_stripline"
+            or xs.absent_lower_reference
+            or (len(geom.reference_layers) > 1 and xs.absent_upper_reference)
         ):
             return None
         return xs
@@ -2894,7 +2896,9 @@ def scan_board_impedance(
     diff_members = {n for _, p, q in active_pairs for n in (p, q)}
 
     incomplete_diff_members: set[str] = set()
-    for _, p, q in (*pairs, *unrouted_mate_pairs):
+    incomplete_diff_pairs: list[tuple[str, str, str]] = []
+    seen_incomplete_pairs: set[tuple[str, str, str]] = set()
+    for name, p, q in (*pairs, *unrouted_mate_pairs):
         p_ok = p in stats_by_net
         q_ok = q in stats_by_net
         if p_ok == q_ok:
@@ -2902,6 +2906,11 @@ def scan_board_impedance(
         present, missing = (p, q) if p_ok else (q, p)
         if missing not in traces_by_net or (nets is None) or (missing in candidates):
             incomplete_diff_members.add(present)
+            entry_key = (name, present, missing)
+            if entry_key not in seen_incomplete_pairs:
+                seen_incomplete_pairs.add(entry_key)
+                incomplete_diff_pairs.append(entry_key)
+    incomplete_diff_pairs.sort(key=lambda item: (item[0].upper(), item[0], item[1], item[2]))
 
     se_ranked: list[tuple[ImpedanceTraceCheck, float]] = []
     for net in sorted(stats_by_net):
@@ -2982,6 +2991,36 @@ def scan_board_impedance(
         if nets is not None
         else []
     )
+    incomplete_diff_unresolved: list[dict[str, Any]] = []
+    for pair_name, present, missing in incomplete_diff_pairs:
+        is_unrouted = missing not in traces_by_net
+        reason = (
+            f"Incomplete differential pair {pair_name}: {present} routed, {missing} unrouted"
+            if is_unrouted
+            else f"Incomplete differential pair {pair_name}: {present} routed, {missing} unresolved"
+        )
+        fix_suggestion = (
+            f"请补齐差分对 {pair_name} 的另一根线 {missing} 后复测"
+            if is_unrouted
+            else f"请修复差分对 {pair_name} 配对网络 {missing} 的未解决截面问题后复测"
+        )
+        incomplete_diff_unresolved.append(
+            {
+                "available": False,
+                "kind": "incomplete_diff_pair",
+                "pair_name": pair_name,
+                "routed_net": present,
+                "missing_net": missing,
+                "net": present,
+                "layer": stats_by_net[present].dominant_layer,
+                "reason": reason,
+                "fix_suggestion": fix_suggestion,
+            }
+        )
+    unresolved_sections = [
+        *[ctx.unresolved[k] for k in sorted(ctx.unresolved)],
+        *incomplete_diff_unresolved,
+    ]
     notes: list[str] = []
     if not stats_by_net:
         summary = summarize_unassigned_copper(working_board)
@@ -2992,6 +3031,12 @@ def scan_board_impedance(
         notes.append("指定网络缺失或未布线：" + "、".join(missing_requested))
     if ctx.unresolved:
         notes.append("No reference ground: " + ", ".join(n for n, _ in sorted(ctx.unresolved)))
+    if incomplete_diff_pairs:
+        pair_desc = "、".join(
+            f"{pair_name}（已布线 {present}，缺失 {missing}）"
+            for pair_name, present, missing in incomplete_diff_pairs
+        )
+        notes.append(f"差分对不完整：{pair_desc}；请补齐缺失配对网络布线后复测")
     if ctx.ignored_pours:
         notes.append(
             "截面忽略与信号线重叠的覆铜，请核对实际避让和短路："
@@ -3006,8 +3051,8 @@ def scan_board_impedance(
         single_ended_checks=se_kept,
         diff_pair_checks=dp_kept,
         violations_count=violations,
-        passed=has_checks and not missing_requested and violations == 0 and not ctx.unresolved,
-        unresolved_sections=[ctx.unresolved[k] for k in sorted(ctx.unresolved)],
+        passed=has_checks and not missing_requested and violations == 0 and not unresolved_sections,
+        unresolved_sections=unresolved_sections,
         stackup_inferred_er=_stackup_mean_er(working_board, default_er),
         note="；".join(notes),
         stackup_preset=active_preset_id,
