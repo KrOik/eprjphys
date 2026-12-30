@@ -736,6 +736,8 @@ dialog .round { width: 38px; }
   backdrop-filter: blur(6px);
 }
 .demo-seg-btn {
+  min-height: 24px;
+  min-width: 24px;
   padding: 5px 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -834,6 +836,10 @@ dialog .round { width: 38px; }
   display: block;
   width: 100%;
   height: 100%;
+}
+#demoPcbCanvas:focus-visible {
+  outline: 3px solid #256eac;
+  outline-offset: -3px;
 }
 .demo-readout-bar {
   display: flex;
@@ -952,9 +958,12 @@ dialog .round { width: 38px; }
 .demo-hotspot-empty { padding: 14px; font-size: 12px; color: #434655; text-align: center; }
 
 @media (max-width: 900px) {
+  .demo-head { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+  .demo-toolbar { flex-wrap: wrap; padding: 8px 10px 0; gap: 6px; }
+  .demo-readout-bar { flex-wrap: wrap; padding: 6px 10px; gap: 6px; }
   .demo-body { flex-direction: column; }
   .demo-stage { flex: 1 1 56%; }
-  .demo-inspector { flex: 0 0 auto; max-width: none; border-left: none; border-top: 1px solid #c3c6d7; max-height: 44%; }
+  .demo-inspector { flex: 0 0 auto; min-width: 0; max-width: none; border-left: none; border-top: 1px solid #c3c6d7; max-height: 44%; }
   .demo-board-title, .demo-sep, .demo-offline-badge { display: none; }
 }
 

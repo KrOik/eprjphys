@@ -3,6 +3,7 @@
 
 const SNAPSHOT_URL = new URL('../src/eprjphys/demo/demo_snapshot.json', import.meta.url)
 const ENGINE_URLS = [
+  new URL('../jlc-extension/iframe/src/js/core_utils.js', import.meta.url),
   new URL('../jlc-extension/iframe/src/js/pcb_canvas_palette.js', import.meta.url),
   new URL('../jlc-extension/iframe/src/js/pcb_canvas_field.js', import.meta.url),
   new URL('../jlc-extension/iframe/src/js/pcb_canvas_render.js', import.meta.url),
@@ -124,6 +125,15 @@ export async function openInteractiveDemo(dialog) {
   let activeMode = 'temp_c' // 'temp_c' | 'drop_mv'
   let activeHotspotIndex = -1
   let currentPlot = null
+  let lastPointerReadoutAt = 0
+  let pointerReadoutTimer = null
+
+  function clearPendingPointerReadout() {
+    if (pointerReadoutTimer != null) {
+      clearTimeout(pointerReadoutTimer)
+      pointerReadoutTimer = null
+    }
+  }
 
   if (boardTitleEl) {
     const filename = snapshot.inspect?.filename || '立创地阔星STM32F103示例板.epro2'
@@ -192,7 +202,12 @@ export async function openInteractiveDemo(dialog) {
       if (legendMinEl) legendMinEl.textContent = '—'
       if (legendMaxEl) legendMaxEl.textContent = '—'
     }
-    if (statusEl && probeText) statusEl.textContent = probeText
+    if (statusEl && probeText) {
+      clearPendingPointerReadout()
+      if (statusEl.textContent !== probeText) {
+        statusEl.textContent = probeText
+      }
+    }
   }
 
   function renderCanvas() {
@@ -353,15 +368,8 @@ export async function openInteractiveDemo(dialog) {
     renderCanvas()
   })
 
-  engine.bindInteractions(canvas, {
-    onCameraChange: renderCanvas,
-  })
-
-  canvas.addEventListener('pointermove', event => {
-    if (!currentPlot) return
-    const rect = canvas.getBoundingClientRect()
-    const px = event.clientX - rect.left
-    const py = event.clientY - rect.top
+  function sampleReadoutAt(px, py) {
+    if (!currentPlot) return null
     const [xMm, yMm] = engine.screenToWorld(px, py)
     const { hm, fieldArr, unit, mode } = currentPlot
     const [ox, oy] = hm.origin_mm || [0, 0]
@@ -374,7 +382,63 @@ export async function openInteractiveDemo(dialog) {
         valStr = ' · ' + fmt(v, mode === 'temp_c' ? 1 : 2) + ' ' + unit
       }
     }
-    updateLegendAndReadout('X: ' + fmt(xMm, 1) + ' mm  Y: ' + fmt(yMm, 1) + ' mm' + valStr)
+    return 'X: ' + fmt(xMm, 1) + ' mm  Y: ' + fmt(yMm, 1) + ' mm' + valStr
+  }
+
+  engine.bindInteractions(canvas, {
+    onCameraChange: renderCanvas,
+  })
+
+  canvas.addEventListener('keydown', event => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const rect = canvas.getBoundingClientRect()
+    const cx = (rect.width || canvas.clientWidth || 0) / 2
+    const cy = (rect.height || canvas.clientHeight || 0) / 2
+    const panDeltas = {
+      ArrowLeft: [60, 0],
+      ArrowRight: [-60, 0],
+      ArrowUp: [0, 60],
+      ArrowDown: [0, -60],
+    }
+    const delta = panDeltas[event.key]
+    if (delta) {
+      engine.panBy(delta[0], delta[1])
+    } else if (event.key === '+' || event.key === '=') {
+      engine.zoomAt(cx, cy, 1.25)
+    } else if (event.key === '-') {
+      engine.zoomAt(cx, cy, 1 / 1.25)
+    } else if (event.key === '0') {
+      engine.fitToBoard()
+    } else {
+      return
+    }
+    event.preventDefault()
+    renderCanvas()
+    const readout = sampleReadoutAt(cx, cy)
+    if (readout) updateLegendAndReadout(readout)
+  })
+
+  canvas.addEventListener('pointermove', event => {
+    if (!currentPlot) return
+    const rect = canvas.getBoundingClientRect()
+    const px = event.clientX - rect.left
+    const py = event.clientY - rect.top
+    const readout = sampleReadoutAt(px, py)
+    if (!readout) return
+    const now = performance.now()
+    const elapsed = now - lastPointerReadoutAt
+    const throttleMs = 120
+    if (elapsed >= throttleMs) {
+      lastPointerReadoutAt = now
+      updateLegendAndReadout(readout)
+    } else {
+      clearPendingPointerReadout()
+      pointerReadoutTimer = setTimeout(() => {
+        pointerReadoutTimer = null
+        lastPointerReadoutAt = performance.now()
+        updateLegendAndReadout(readout)
+      }, throttleMs - elapsed)
+    }
   })
 
   if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {
