@@ -79,13 +79,14 @@ def bound_live_snapshot(
     *,
     target_client_id: str | None,
     target_document_uuid: str | None,
+    bridge: Any = None,
 ) -> tuple[str, Any]:
     """Keep the resolved panel identity and token together when selecting a live source."""
-    bridge = _require_bridge(runtime, action="bound_board")
+    active_bridge = bridge if bridge is not None else _require_bridge(runtime, action="bound_board")
     # Resolve identity and token from the same mailbox snapshot: a panel may
     # have navigated to a different PCB by the time a second read returns.
-    panels = bridge.panel_mailbox.peers(bridge.lease_manager)
-    peer, _, _ = bridge.lease_manager.resolve_target(
+    panels = active_bridge.panel_mailbox.peers(active_bridge.lease_manager)
+    peer, _, _ = active_bridge.lease_manager.resolve_target(
         panel_rows=panels,
         target_client_id=target_client_id,
         target_document_uuid=target_document_uuid,
@@ -95,7 +96,7 @@ def bound_live_snapshot(
             tok = panel.get("board_token")
             if isinstance(tok, str) and tok.strip():
                 entry = _cached_board_entry(
-                    bridge,
+                    active_bridge,
                     board_token=tok.strip(),
                     project_uuid=panel.get("project_uuid"),
                     document_uuid=panel.get("document_uuid"),
@@ -108,4 +109,5 @@ def bound_live_snapshot(
             "Run `eprjphys_workbench_sync` on the active JLC EDA tab before planning or "
             "applying live routing patches.",
         ],
+        retry_safe=False,
     )
