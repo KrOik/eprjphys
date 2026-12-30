@@ -117,6 +117,7 @@ from eprjphys.vcs.ci.progress import (  # noqa: F401 - compatible re-exports
 )
 from eprjphys.vcs.ci.report import (  # noqa: F401 - compatible re-exports
     _config_error_report,
+    compute_run_conditions,
     overall_verdict,
     record_in_repository,
     review_design,
@@ -191,6 +192,17 @@ def _is_cancelled(cancel_event: Any | None) -> bool:
     )
 
 
+_VALID_BASE_REPORT_STATUSES: frozenset[str] = frozenset({"pass", "warn", "fail"})
+
+
+def _pcb_index_matches(base_value: Any, current_value: int | None) -> bool:
+    if base_value is None and current_value is None:
+        return True
+    if isinstance(base_value, bool) or isinstance(current_value, bool):
+        return False
+    return type(base_value) is int and type(current_value) is int and base_value == current_value
+
+
 def _cancelled_report(
     *,
     board_path: Path,
@@ -200,6 +212,7 @@ def _cancelled_report(
     stage_records: list[dict[str, Any]],
     metrics: dict[str, Any],
     duration_ms: float,
+    pcb_index: int | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": CI_REPORT_SCHEMA_VERSION,
@@ -210,8 +223,9 @@ def _cancelled_report(
         "target_label": format_target_label_zh(target),
         "project": project_name,
         "board": board_path.name,
+        **({"pcb_index": pcb_index} if pcb_index is not None else {}),
         "source_sha256": source_sha256,
-        "source_integrity_verified": True,
+        "source_integrity_verified": False,
         "stages": stage_records,
         "findings": [],
         "waived_findings": [],
@@ -223,21 +237,125 @@ def _cancelled_report(
     }
 
 
-def _resolve_partial_plan(
+def validate_partial_base_report(
+    base_report: Mapping[str, Any] | None,
+    *,
+    source_sha256: str,
+    target: str,
+    pcb_index: int | None = None,
+    reused_stages: Sequence[str] | None = None,
+    current_conditions: Mapping[str, Any] | None = None,
+    current_conditions_hash: str | None = None,
+) -> tuple[bool, str | None]:
+    """Enforce the strict baseline admission contract for partial stage reruns.
+
+    Returns ``(is_valid, rejection_reason)``.
+    """
+    if not isinstance(base_report, Mapping):
+        return False, "missing or invalid base report"
+    if bool(base_report.get("cancelled", False)):
+        return False, "base report is cancelled"
+    status = str(base_report.get("status") or "").lower()
+    if status not in _VALID_BASE_REPORT_STATUSES:
+        return (
+            False,
+            f"base report status '{status or 'missing'}' is not a complete terminal status "
+            "(expected pass, warn, or fail)",
+        )
+    if base_report.get("source_integrity_verified") is not True:
+        return False, "base report did not pass post-run source integrity verification"
+    if not source_sha256 or str(base_report.get("source_sha256") or "") != source_sha256:
+        return False, "base report source_sha256 does not match current board"
+    if str(base_report.get("target") or "") != target:
+        return (
+            False,
+            f"base report target '{base_report.get('target')}' does not match '{target}'",
+        )
+    if (
+        not isinstance(base_report.get("stages"), list)
+        or not isinstance(base_report.get("findings"), list)
+        or not isinstance(base_report.get("waived_findings"), list)
+    ):
+        return (
+            False,
+            "base report is missing required list fields (stages, findings, waived_findings)",
+        )
+    signoff = base_report.get("signoff")
+    if (
+        not isinstance(signoff, Mapping)
+        or not isinstance(signoff.get("level"), str)
+        or not signoff.get("level")
+    ):
+        return False, "base report is missing a valid signoff mapping"
+    base_pcb_index = base_report.get("pcb_index")
+    if not _pcb_index_matches(base_pcb_index, pcb_index):
+        return (
+            False,
+            f"base report pcb_index ({base_pcb_index!r}) does not match current "
+            f"pcb_index ({pcb_index!r})",
+        )
+    base_cond_hash = base_report.get("conditions_hash")
+    if not isinstance(base_cond_hash, str) or not base_cond_hash.strip():
+        return False, "base report is missing conditions_hash"
+
+    if current_conditions is not None or current_conditions_hash is not None:
+        expected_hash = (
+            current_conditions_hash
+            if isinstance(current_conditions_hash, str) and current_conditions_hash.strip()
+            else (_conditions_hash(current_conditions) if current_conditions is not None else "")
+        )
+        if expected_hash and base_cond_hash != expected_hash:
+            base_conditions = base_report.get("conditions")
+            base_stage_hashes = (
+                base_conditions.get("stage_conditions_hashes")
+                if isinstance(base_conditions, Mapping)
+                else None
+            )
+            cur_stage_hashes = (
+                current_conditions.get("stage_conditions_hashes")
+                if isinstance(current_conditions, Mapping)
+                else None
+            )
+            if not isinstance(base_stage_hashes, Mapping) or not isinstance(
+                cur_stage_hashes, Mapping
+            ):
+                return False, "base report conditions_hash does not match current run conditions"
+            if base_stage_hashes.get("_global") != cur_stage_hashes.get("_global"):
+                return False, "global run conditions changed since base report"
+            stages_to_check = list(reused_stages or ())
+            drifted = [
+                stage_name
+                for stage_name in stages_to_check
+                if stage_name not in base_stage_hashes
+                or stage_name not in cur_stage_hashes
+                or base_stage_hashes.get(stage_name) != cur_stage_hashes.get(stage_name)
+            ]
+            if drifted:
+                return (
+                    False,
+                    f"conditions changed for non-rerun stage(s): {', '.join(drifted)}",
+                )
+    return True, None
+
+
+def resolve_partial_plan_with_reason(
     *,
     requested_stages: Sequence[str] | None,
     target_stages: Sequence[str],
     base_report: Mapping[str, Any] | None,
     source_sha256: str,
     target: str,
-) -> tuple[list[str], Mapping[str, Any] | None, bool, bool]:
+    pcb_index: int | None = None,
+    current_conditions: Mapping[str, Any] | None = None,
+    current_conditions_hash: str | None = None,
+) -> tuple[list[str], Mapping[str, Any] | None, bool, bool, str | None]:
     """Decide whether to execute a stage subset merged with `base_report` or a full run.
 
-    Returns ``(stages_to_run, verified_base_report, is_partial, downgraded_from_partial)``.
+    Returns ``(stages_to_run, verified_base_report, is_partial, downgraded_from_partial, reason)``.
     """
     full_stages = list(target_stages)
     if not requested_stages:
-        return full_stages, None, False, False
+        return full_stages, None, False, False, None
     normalized: set[str] = set()
     for ref in requested_stages:
         name = normalize_stage_ref(ref)
@@ -245,29 +363,63 @@ def _resolve_partial_plan(
             normalized.add(name)
     subset = [name for name in full_stages if name in normalized]
     if not subset:
-        return full_stages, None, False, True
+        return full_stages, None, False, True, "no requested stages belong to target"
     if len(subset) >= len(full_stages):
-        return full_stages, None, False, False
-    base_ok = (
-        isinstance(base_report, Mapping)
-        and bool(base_report.get("source_integrity_verified", False))
-        and str(base_report.get("source_sha256") or "") == source_sha256
-        and str(base_report.get("target") or "") == target
-        and isinstance(base_report.get("stages"), list)
-    )
-    if not base_ok:
-        return full_stages, None, False, True
-    base_names = {
-        str(rec.get("name") or "")
-        for rec in base_report["stages"]
-        if isinstance(rec, Mapping)
-    }
-    # Any target stage missing from the base report must also execute.
+        return full_stages, None, False, False, None
+
+    base_names: set[str] = set()
+    if isinstance(base_report, Mapping) and isinstance(base_report.get("stages"), list):
+        base_names = {
+            str(rec.get("name") or "")
+            for rec in base_report["stages"]
+            if isinstance(rec, Mapping)
+        }
     run_set = set(subset) | {name for name in full_stages if name not in base_names}
     run_stages = [name for name in full_stages if name in run_set]
+    reused_stages = [name for name in full_stages if name not in run_set]
+
+    base_ok, reason = validate_partial_base_report(
+        base_report,
+        source_sha256=source_sha256,
+        target=target,
+        pcb_index=pcb_index,
+        reused_stages=reused_stages,
+        current_conditions=current_conditions,
+        current_conditions_hash=current_conditions_hash,
+    )
+    if not base_ok:
+        return full_stages, None, False, True, reason
     if len(run_stages) >= len(full_stages):
-        return full_stages, None, False, False
-    return run_stages, base_report, True, False
+        return full_stages, None, False, False, None
+    return run_stages, base_report, True, False, None
+
+
+def _resolve_partial_plan(
+    *,
+    requested_stages: Sequence[str] | None,
+    target_stages: Sequence[str],
+    base_report: Mapping[str, Any] | None,
+    source_sha256: str,
+    target: str,
+    pcb_index: int | None = None,
+    current_conditions: Mapping[str, Any] | None = None,
+    current_conditions_hash: str | None = None,
+) -> tuple[list[str], Mapping[str, Any] | None, bool, bool]:
+    """Decide whether to execute a stage subset merged with `base_report` or a full run.
+
+    Returns ``(stages_to_run, verified_base_report, is_partial, downgraded_from_partial)``.
+    """
+    run_stages, verified_base, is_partial, downgraded, _ = resolve_partial_plan_with_reason(
+        requested_stages=requested_stages,
+        target_stages=target_stages,
+        base_report=base_report,
+        source_sha256=source_sha256,
+        target=target,
+        pcb_index=pcb_index,
+        current_conditions=current_conditions,
+        current_conditions_hash=current_conditions_hash,
+    )
+    return run_stages, verified_base, is_partial, downgraded
 
 
 def _seed_context_from_base(
@@ -501,39 +653,71 @@ def _run_ci_pipeline(
 
     # Strictly read-only pre-run SHA-256
     source_sha256 = _compute_path_sha256(board_p)
-    run_stages, verified_base, is_partial, downgraded_from_partial = _resolve_partial_plan(
-        requested_stages=stages,
-        target_stages=settings.target_cfg.stages,
-        base_report=base_report,
-        source_sha256=source_sha256,
-        target=target,
+    design_doc = _resolve_design_json(
+        settings.manifest.constraints,
+        manifest_path=settings.manifest_path,
+        board_path=board_p,
     )
-    if downgraded_from_partial and require_full_signoff:
-        return _config_error_report(
-            board_path=board_p,
-            target=target,
-            project_name=settings.manifest.project.name,
-            messages=[
-                "Partial stage rerun with require_full_signoff=True requires a verified "
-                "base report matching the current board SHA-256 and target."
-            ],
-            duration_ms=_q(elapsed_ms(), 2) or 0.0,
-        )
 
-    if _is_cancelled(cancel_event):
-        return _cancelled_report(
-            board_path=board_p,
-            target=target,
-            project_name=settings.manifest.project.name,
-            source_sha256=source_sha256,
-            stage_records=[],
-            metrics={},
-            duration_ms=_q(elapsed_ms(), 2) or 0.0,
-        )
-
-    repo = _open_repository(repo_root)
     with contextlib.ExitStack() as stack:
         intent, intent_path = resolve_intent_override(intent_override, stack)
+        planned_conditions = compute_run_conditions(
+            manifest=settings.manifest,
+            manifest_path=settings.manifest_path,
+            board_path=board_p,
+            target_cfg=settings.target_cfg,
+            rules=settings.rules,
+            layout_limits=settings.layout_limits,
+            layout_stage=settings.layout_stage,
+            design=design_doc,
+            intent_override_path=intent_path,
+            host_drc=host_drc,
+            host_schematic=settings.host_schematic,
+            review=review,
+            settings_blob=settings_blob,
+        )
+        (
+            run_stages,
+            verified_base,
+            is_partial,
+            downgraded_from_partial,
+            downgrade_reason,
+        ) = resolve_partial_plan_with_reason(
+            requested_stages=stages,
+            target_stages=settings.target_cfg.stages,
+            base_report=base_report,
+            source_sha256=source_sha256,
+            target=target,
+            pcb_index=pcb_index,
+            current_conditions=planned_conditions,
+            current_conditions_hash=_conditions_hash(planned_conditions),
+        )
+        if downgraded_from_partial and require_full_signoff:
+            detail = f" ({downgrade_reason})" if downgrade_reason else ""
+            return _config_error_report(
+                board_path=board_p,
+                target=target,
+                project_name=settings.manifest.project.name,
+                messages=[
+                    "Partial stage rerun with require_full_signoff=True requires a verified "
+                    f"base report matching the current board, pcb_index, target, and conditions{detail}."
+                ],
+                duration_ms=_q(elapsed_ms(), 2) or 0.0,
+            )
+
+        if _is_cancelled(cancel_event):
+            return _cancelled_report(
+                board_path=board_p,
+                target=target,
+                project_name=settings.manifest.project.name,
+                source_sha256=source_sha256,
+                stage_records=[],
+                metrics={},
+                duration_ms=_q(elapsed_ms(), 2) or 0.0,
+                pcb_index=pcb_index,
+            )
+
+        repo = _open_repository(repo_root)
         if settings_blob is not None:
             _require_bound_revision(repo, commit_id, source_sha256, settings_blob)
         base = resolve_base(base_board, base_ref, repo, board_p.name, stack)
@@ -555,11 +739,7 @@ def _run_ci_pipeline(
             rules=settings.rules,
             layout_limits=settings.layout_limits,
             layout_stage=settings.layout_stage,
-            design=_resolve_design_json(
-                settings.manifest.constraints,
-                manifest_path=settings.manifest_path,
-                board_path=board_p,
-            ),
+            design=design_doc,
             host_drc=host_drc,
             host_schematic=settings.host_schematic,
             host_schematic_diag=settings.host_schematic_diag,
@@ -608,6 +788,7 @@ def _run_ci_pipeline(
                     stage_records=progress.records,
                     metrics=ctx.metrics,
                     duration_ms=_q(elapsed_ms(), 2) or 0.0,
+                    pcb_index=pcb_index,
                 )
             check_solver_cancelled()
             stage_started = time.perf_counter()
@@ -626,6 +807,7 @@ def _run_ci_pipeline(
                 stage_records=progress.records,
                 metrics=ctx.metrics,
                 duration_ms=_q(elapsed_ms(), 2) or 0.0,
+                pcb_index=pcb_index,
             )
 
         if is_partial:
@@ -781,5 +963,7 @@ __all__ = [
     "emit_pr_comment_markdown",
     "emit_sarif_210",
     "evaluate_constraints",
+    "resolve_partial_plan_with_reason",
     "run_ci_pipeline",
+    "validate_partial_base_report",
 ]
