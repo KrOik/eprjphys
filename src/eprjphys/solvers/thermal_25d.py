@@ -39,6 +39,7 @@ from eprjphys.core.thermal_packages import (
     resolve_component_thermal_spec,
 )
 from eprjphys.core.units import mm_to_m
+from eprjphys.solvers.collision_3d import BoardSurface3D
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
     DcIr25DResult,
@@ -70,6 +71,24 @@ from eprjphys.solvers.parallel_linalg import (
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.raster_ops import geometry_map
+from eprjphys.solvers.thermal_3d_voxel import (
+    DEFAULT_MAX_SOLID_VOXELS,
+    FACE_ORIENT_DOWN,
+    FACE_ORIENT_UP,
+    K_ALUMINUM_W_PER_MK,
+    RHO_CP_ALUMINUM_J_PER_M3K,
+    RHO_CP_PACKAGE_J_PER_M3K,
+    AirGapSpec,
+    Solid3DThermalResult,
+    ThermalInterfaceSpec,
+    ThermalSolid3DSpec,
+    VoxelSolidMesh,
+    build_air_gap_couplings,
+    build_parametric_heatsink_solid,
+    build_solid_junction_couplings,
+    build_solid_pcb_couplings,
+    voxelize_solid_spec,
+)
 from eprjphys.solvers.thermal_linear import (
     MIB,
     GridFactor,
@@ -416,6 +435,15 @@ class HeatSourceSpec:
     # Trial contacts may already be clipped exactly to board edges/cutouts.
     contact_clipped_to_board: bool = False
     uniform_component_area: bool = False
+    heatsink_fin_density_per_cm: float | None = None
+    heatsink_conductivity_w_per_mk: float | None = None
+    heatsink_fin_height_mm: float | None = None
+    heatsink_base_thickness_mm: float | None = None
+    heatsink_fin_thickness_mm: float | None = None
+    heatsink_footprint_mm: tuple[float, float] | None = None
+    heatsink_h_conv_w_per_m2k: float | None = None
+    heatsink_rho_cp_j_per_m3k: float | None = None
+    package_capacitance_j_per_k: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,6 +518,10 @@ class Thermal25DResult:
     ground_joule_power_w: float = 0.0
     return_net: str | None = None
     return_notes: tuple[str, ...] = ()
+    solid_results: dict[str, Solid3DThermalResult] = field(default_factory=dict)
+    solid_convection_heat_w: float = 0.0
+    solid_radiation_heat_w: float = 0.0
+    solid_fixed_bc_heat_w: float = 0.0
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -522,6 +554,7 @@ class TransientThermal25DResult:
     final_result: Thermal25DResult
     snapshots: list[Thermal25DResult] = field(default_factory=list)
     device_board_temps_c: dict[str, np.ndarray] = field(default_factory=dict)
+    solid_peak_temps_c: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -969,6 +1002,8 @@ class _JunctionNodeSpec:
     g_cells: np.ndarray
     case_char_length_m: float = 4.0e-3
     contact_nodes: np.ndarray | None = None
+    package_capacitance_j_per_k: float | None = None
+    solid_attached: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1410,6 +1445,21 @@ def extract_device_heat_sources_from_board(
         heatsink_rth = (
             getattr(dev_intent, "heatsink_rth_c_per_w", None) if dev_intent is not None else None
         )
+        heatsink_fin_density = (
+            getattr(dev_intent, "heatsink_fin_density_per_cm", None)
+            if dev_intent is not None
+            else None
+        )
+        heatsink_k = (
+            getattr(dev_intent, "heatsink_conductivity_w_per_mk", None)
+            if dev_intent is not None
+            else None
+        )
+        heatsink_fin_height = (
+            getattr(dev_intent, "heatsink_fin_height_mm", None)
+            if dev_intent is not None
+            else None
+        )
         tj_max = getattr(dev_intent, "tj_max_c", None) if dev_intent is not None else None
         theta_ja = getattr(dev_intent, "theta_ja_c_per_w", None) if dev_intent is not None else None
         is_pad_flux = (
@@ -1613,6 +1663,15 @@ def extract_device_heat_sources_from_board(
                 theta_jb_c_per_w=float(theta_jb) if theta_jb is not None else None,
                 theta_jc_c_per_w=float(theta_jc) if theta_jc is not None else None,
                 heatsink_rth_c_per_w=float(heatsink_rth) if heatsink_rth is not None else None,
+                heatsink_fin_density_per_cm=(
+                    float(heatsink_fin_density) if heatsink_fin_density is not None else None
+                ),
+                heatsink_conductivity_w_per_mk=(
+                    float(heatsink_k) if heatsink_k is not None else None
+                ),
+                heatsink_fin_height_mm=(
+                    float(heatsink_fin_height) if heatsink_fin_height is not None else None
+                ),
                 tj_max_c=float(tj_max) if tj_max is not None else None,
                 body_area_mm2=body_area_mm2,
                 epad_region=epad_region,
@@ -1898,6 +1957,22 @@ class CachedThermalModel:
         sec_all_cells: np.ndarray | None = None,
         node_vol_cu_m3: np.ndarray | None = None,
         node_vol_fr4_m3: np.ndarray | None = None,
+        solid_meshes: tuple[VoxelSolidMesh, ...] = (),
+        solid_node_offsets: tuple[int, ...] = (),
+        solid_ext_nodes: np.ndarray | None = None,
+        solid_ext_area_m2: np.ndarray | None = None,
+        solid_ext_orient: np.ndarray | None = None,
+        solid_ext_r_half: np.ndarray | None = None,
+        solid_ext_emissivity: np.ndarray | None = None,
+        solid_ext_h_override: np.ndarray | None = None,
+        solid_ext_solid_idx: np.ndarray | None = None,
+        solid_fixed_nodes: np.ndarray | None = None,
+        solid_fixed_g: np.ndarray | None = None,
+        solid_fixed_temp_c: np.ndarray | None = None,
+        solid_fixed_solid_idx: np.ndarray | None = None,
+        solid_patch_rhs_w: np.ndarray | None = None,
+        solid_heat_cap_j_per_k: np.ndarray | None = None,
+        junction_solid_branches: Mapping[int, tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> None:
         self.layer_names = layer_names
         self.layer_z_mm = layer_z_mm
@@ -1966,6 +2041,54 @@ class CachedThermalModel:
         )
         self.node_vol_cu_m3 = node_vol_cu_m3
         self.node_vol_fr4_m3 = node_vol_fr4_m3
+        self.solid_meshes = solid_meshes
+        self.solid_node_offsets = solid_node_offsets
+        self.n_solid_voxels = sum(m.n_cells for m in solid_meshes)
+        self.solid_node_start = self.n_grid + len(self.junction_specs)
+        self.solid_ext_nodes = (
+            solid_ext_nodes if solid_ext_nodes is not None else np.zeros(0, dtype=np.int32)
+        )
+        self.solid_ext_area_m2 = (
+            solid_ext_area_m2 if solid_ext_area_m2 is not None else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_ext_orient = (
+            solid_ext_orient if solid_ext_orient is not None else np.zeros(0, dtype=np.int8)
+        )
+        self.solid_ext_r_half = (
+            solid_ext_r_half if solid_ext_r_half is not None else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_ext_emissivity = (
+            solid_ext_emissivity
+            if solid_ext_emissivity is not None
+            else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_ext_h_override = (
+            solid_ext_h_override
+            if solid_ext_h_override is not None
+            else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_ext_solid_idx = (
+            solid_ext_solid_idx if solid_ext_solid_idx is not None else np.zeros(0, dtype=np.int32)
+        )
+        self.solid_fixed_nodes = (
+            solid_fixed_nodes if solid_fixed_nodes is not None else np.zeros(0, dtype=np.int32)
+        )
+        self.solid_fixed_g = (
+            solid_fixed_g if solid_fixed_g is not None else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_fixed_temp_c = (
+            solid_fixed_temp_c if solid_fixed_temp_c is not None else np.zeros(0, dtype=np.float64)
+        )
+        self.solid_fixed_solid_idx = (
+            solid_fixed_solid_idx
+            if solid_fixed_solid_idx is not None
+            else np.zeros(0, dtype=np.int32)
+        )
+        self.solid_patch_rhs_w = solid_patch_rhs_w
+        self.solid_heat_cap_j_per_k = solid_heat_cap_j_per_k
+        self.junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = (
+            dict(junction_solid_branches) if junction_solid_branches is not None else {}
+        )
         self._last_min_h_eff_w_per_m2k: float | None = None
         self._state_lock = _ModelStateLock()
         self._last_delta_t_flat: np.ndarray | None = None
@@ -2095,6 +2218,7 @@ class CachedThermalModel:
             and n >= 30_000
             and n == self.n_total
             and len(self.sec_all_nodes) == 0
+            and self.n_solid_voxels == 0
             and len(self.junction_specs) <= 64
         ):
             hier = self._schur_hierarchy
@@ -2128,9 +2252,13 @@ class CachedThermalModel:
         # Split foil adds irregular secondary nodes. MMD on A + A.T can create
         # very dense fronts there. COLAMD changes only the elimination order.
         # Keep the regular-grid ordering for models without split cells.
-        ordering = "COLAMD" if len(self.sec_all_nodes) else "MMD_AT_PLUS_A"
-        geometric = n >= 30_000 and (
-            isinstance(self._lu_factor, GridFactor) or direct_fits(self, n)
+        ordering = (
+            "COLAMD" if (len(self.sec_all_nodes) or self.n_solid_voxels) else "MMD_AT_PLUS_A"
+        )
+        geometric = (
+            n >= 30_000
+            and self.n_solid_voxels == 0
+            and (isinstance(self._lu_factor, GridFactor) or direct_fits(self, n))
         )
         if self.solver in {"auto", "spsolve", "direct"} and (
             geometric or n < 30_000 or (self.solver != "auto" and n <= 135_000)
@@ -2266,6 +2394,10 @@ class CachedThermalModel:
         board_area_fraction: np.ndarray | None = None,
         edge_perimeter_m: np.ndarray | None = None,
         board_sinks: Sequence[BoardHeatSinkSpec] = (),
+        solids_3d: Sequence[ThermalSolid3DSpec] = (),
+        air_gaps: Sequence[AirGapSpec] = (),
+        board_surface_3d: BoardSurface3D | None = None,
+        max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
     ) -> CachedThermalModel:
         if not layers:
             raise ValueError("At least one thermal layer is required.")
@@ -2426,9 +2558,129 @@ class CachedThermalModel:
         device_power_map_w = np.zeros((n_layers, ny, nx), dtype=np.float64)
         junction_specs: list[_JunctionNodeSpec] = []
         surface_specs: list[_SurfaceDeviceSpec] = []
-        next_node = n_grid + sum(
+        junction_footprints_mm: dict[str, tuple[float, float, float, float]] = {}
+
+        # Collect explicit 3D solids plus any parametric heatsinks generated from
+        # DevicePowerIntent / HeatSourceSpec fin geometry fields.
+        effective_solids_3d: list[ThermalSolid3DSpec] = list(solids_3d)
+        explicitly_attached_juncs: set[str] = set()
+        for s_spec in effective_solids_3d:
+            explicitly_attached_juncs.update(s_spec.attach_junctions)
+
+        for src in heat_sources:
+            if src.power_w <= 0.0:
+                continue
+            has_fin_spec = (
+                src.heatsink_fin_height_mm is not None and float(src.heatsink_fin_height_mm) > 0.0
+            )
+            if not has_fin_spec or src.name in explicitly_attached_juncs:
+                continue
+            # Infer footprint (cx, cy, w, h) in mm for the parametric heatsink.
+            if isinstance(src.region, tuple) and len(src.region) == 4:
+                rcx, rcy, rw, rh = (float(v) for v in src.region)
+            elif isinstance(src.region, BaseGeometry):
+                b0, b1, b2, b3 = src.region.bounds
+                rcx, rcy = 0.5 * (b0 + b2), 0.5 * (b1 + b3)
+                rw, rh = max(b2 - b0, dx_mm), max(b3 - b1, dy_mm)
+            else:
+                rcx = float(0.5 * (x_arr[0] + x_arr[-1]))
+                rcy = float(0.5 * (y_arr[0] + y_arr[-1]))
+                side = (
+                    math.sqrt(float(src.body_area_mm2))
+                    if src.body_area_mm2 is not None and float(src.body_area_mm2) > 0.0
+                    else max(dx_mm, dy_mm)
+                )
+                rw, rh = side, side
+            if src.heatsink_footprint_mm is not None:
+                hs_fp = (float(src.heatsink_footprint_mm[0]), float(src.heatsink_footprint_mm[1]))
+            else:
+                hs_fp = (max(rw, 1.0), max(rh, 1.0))
+            l_src_i = layer_idx[src.layer] if src.layer in layer_idx else 0
+            is_bot = n_layers > 1 and l_src_i == n_layers - 1
+            base_z = (
+                float(board_surface_3d.bottom_z_mm if is_bot else board_surface_3d.top_z_mm)
+                if board_surface_3d is not None
+                else float(layer_z_mm[l_src_i])
+            )
+            fin_dens = (
+                float(src.heatsink_fin_density_per_cm)
+                if src.heatsink_fin_density_per_cm is not None
+                else 2.0
+            )
+            hs_k = (
+                float(src.heatsink_conductivity_w_per_mk)
+                if src.heatsink_conductivity_w_per_mk is not None
+                else K_ALUMINUM_W_PER_MK
+            )
+            hs_base_t = (
+                float(src.heatsink_base_thickness_mm)
+                if src.heatsink_base_thickness_mm is not None
+                else 2.0
+            )
+            hs_rcp = (
+                float(src.heatsink_rho_cp_j_per_m3k)
+                if src.heatsink_rho_cp_j_per_m3k is not None
+                else RHO_CP_ALUMINUM_J_PER_M3K
+            )
+            attach_j = (src.name,) if src.theta_jb_c_per_w is not None else ()
+            attach_l = None if attach_j else src.layer
+            hs_spec = build_parametric_heatsink_solid(
+                name=f"heatsink_{src.name}",
+                center_xy_mm=(rcx, rcy),
+                footprint_mm=hs_fp,
+                base_z_mm=base_z,
+                fin_density_per_cm=fin_dens,
+                conductivity_w_per_mk=hs_k,
+                fin_height_mm=float(src.heatsink_fin_height_mm),
+                base_thickness_mm=hs_base_t,
+                fin_thickness_mm=src.heatsink_fin_thickness_mm,
+                rho_cp_j_per_m3k=hs_rcp,
+                emissivity=float(mats.emissivity),
+                h_conv_w_per_m2k=src.heatsink_h_conv_w_per_m2k,
+                attach_layer=attach_l,
+                attach_junctions=attach_j,
+                interface=ThermalInterfaceSpec(),
+                direction_z=-1.0 if is_bot else 1.0,
+            )
+            effective_solids_3d.append(hs_spec)
+            explicitly_attached_juncs.update(attach_j)
+
+        solid_meshes_list: list[VoxelSolidMesh] = []
+        if effective_solids_3d:
+            remaining_budget = int(max_solid_voxels)
+            if remaining_budget < 1:
+                raise ValueError("max_solid_voxels must be positive.")
+            seen_solid_names: set[str] = set()
+            for idx_s, s_spec in enumerate(effective_solids_3d):
+                if s_spec.name in seen_solid_names:
+                    raise ValueError(f"Duplicate 3D solid name {s_spec.name!r}.")
+                seen_solid_names.add(s_spec.name)
+                n_left = len(effective_solids_3d) - idx_s
+                per_solid_budget = (
+                    min(int(s_spec.max_voxels), remaining_budget)
+                    if s_spec.max_voxels is not None
+                    else max(1, remaining_budget // n_left)
+                )
+                mesh_s = voxelize_solid_spec(s_spec, max_voxels=per_solid_budget)
+                if mesh_s.n_cells > remaining_budget:
+                    raise ValueError(
+                        f"Total 3D solid voxels exceed max_solid_voxels={max_solid_voxels}."
+                    )
+                remaining_budget -= mesh_s.n_cells
+                solid_meshes_list.append(mesh_s)
+
+        n_solid_voxels = sum(m.n_cells for m in solid_meshes_list)
+        n_junc_expected = sum(
             src.power_w > 0 and src.theta_jb_c_per_w is not None for src in heat_sources
         )
+        solid_node_start = n_grid + n_junc_expected
+        solid_node_offsets_list: list[int] = []
+        cur_solid_off = solid_node_start
+        for m_s in solid_meshes_list:
+            solid_node_offsets_list.append(cur_solid_off)
+            cur_solid_off += m_s.n_cells
+
+        next_node = solid_node_start + n_solid_voxels
         fragment_start = {}
         for i, graph in foil.items():
             fragment_start[i] = next_node
@@ -2538,6 +2790,30 @@ class CachedThermalModel:
                 if mats.convection_orientation != "vertical":
                     case_len_m /= 4.0
                 j_node_idx = n_grid + len(junction_specs)
+                if isinstance(src.region, tuple) and len(src.region) == 4:
+                    junction_footprints_mm[src.name] = (
+                        float(src.region[0]),
+                        float(src.region[1]),
+                        float(src.region[2]),
+                        float(src.region[3]),
+                    )
+                elif isinstance(src.region, BaseGeometry):
+                    b0, b1, b2, b3 = src.region.bounds
+                    junction_footprints_mm[src.name] = (
+                        0.5 * (b0 + b2),
+                        0.5 * (b1 + b3),
+                        max(b2 - b0, dx_mm),
+                        max(b3 - b1, dy_mm),
+                    )
+                else:
+                    x_min_h, x_max_h = float(x_arr[hit_c].min()), float(x_arr[hit_c].max())
+                    y_min_h, y_max_h = float(y_arr[hit_r].min()), float(y_arr[hit_r].max())
+                    junction_footprints_mm[src.name] = (
+                        0.5 * (x_min_h + x_max_h),
+                        0.5 * (y_min_h + y_max_h),
+                        (x_max_h - x_min_h) + dx_mm,
+                        (y_max_h - y_min_h) + dy_mm,
+                    )
                 junction_specs.append(
                     _JunctionNodeSpec(
                         refdes=src.name,
@@ -2556,6 +2832,12 @@ class CachedThermalModel:
                         g_cells=g_cells,
                         contact_nodes=contact_nodes,
                         case_char_length_m=case_len_m,
+                        package_capacitance_j_per_k=(
+                            float(src.package_capacitance_j_per_k)
+                            if src.package_capacitance_j_per_k is not None
+                            else None
+                        ),
+                        solid_attached=src.name in explicitly_attached_juncs,
                     )
                 )
             else:
@@ -2578,7 +2860,7 @@ class CachedThermalModel:
                     )
                 )
 
-        n_total = n_grid + len(junction_specs)
+        n_total = n_grid + len(junction_specs) + n_solid_voxels
 
         u_x = node_id[:, :, :-1].ravel()
         v_x = node_id[:, :, 1:].ravel()
@@ -2757,6 +3039,126 @@ class CachedThermalModel:
             edge_v_parts.append(junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes)
             edge_g_parts.append(junc.g_cells)
 
+        # Assemble 3D voxel solid internal/AMR conductances, PCB contact patches,
+        # junction attachments, and stagnant-air gaps into the same global CSR graph.
+        solid_ext_nodes_parts: list[np.ndarray] = []
+        solid_ext_area_parts: list[np.ndarray] = []
+        solid_ext_orient_parts: list[np.ndarray] = []
+        solid_ext_rhalf_parts: list[np.ndarray] = []
+        solid_ext_eps_parts: list[np.ndarray] = []
+        solid_ext_hov_parts: list[np.ndarray] = []
+        solid_ext_sidx_parts: list[np.ndarray] = []
+
+        solid_fix_nodes_parts: list[np.ndarray] = []
+        solid_fix_g_parts: list[np.ndarray] = []
+        solid_fix_t_parts: list[np.ndarray] = []
+        solid_fix_sidx_parts: list[np.ndarray] = []
+
+        solid_patch_rhs_w: np.ndarray | None = None
+        solid_heat_cap_j_per_k: np.ndarray | None = None
+        junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        solid_top_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
+        solid_bot_covered_m2 = np.zeros((ny, nx), dtype=np.float64)
+
+        if solid_meshes_list:
+            solid_patch_rhs_w = np.zeros(n_total, dtype=np.float64)
+            solid_heat_cap_j_per_k = np.zeros(n_total, dtype=np.float64)
+            meshes_by_name: dict[str, tuple[VoxelSolidMesh, int]] = {}
+            for s_idx, (mesh_s, s_off) in enumerate(
+                zip(solid_meshes_list, solid_node_offsets_list, strict=True)
+            ):
+                meshes_by_name[mesh_s.name] = (mesh_s, s_off)
+                if mesh_s.edge_u.size:
+                    edge_u_parts.append(mesh_s.edge_u.astype(np.int64) + s_off)
+                    edge_v_parts.append(mesh_s.edge_v.astype(np.int64) + s_off)
+                    edge_g_parts.append(mesh_s.edge_g)
+                solid_patch_rhs_w[s_off : s_off + mesh_s.n_cells] = mesh_s.patch_rhs_w
+                solid_heat_cap_j_per_k[s_off : s_off + mesh_s.n_cells] = (
+                    mesh_s.rho_cp_j_per_m3k * mesh_s.volumes_m3
+                )
+
+                # Couple 3D solid to 2.5D PCB layer cells and cut-cell foil islands.
+                cu_pcb, cv_pcb, cg_pcb, cov_m2, tgt_li, pcb_contact_mask = (
+                    build_solid_pcb_couplings(
+                        mesh_s,
+                        s_off,
+                        layer_names=layer_names,
+                        layer_z_mm=layer_z_mm,
+                        x_coords_mm=x_arr,
+                        y_coords_mm=y_arr,
+                        dx_mm=dx_mm,
+                        dy_mm=dy_mm,
+                        node_id_grid=node_id,
+                        board_area_fraction=a_board,
+                        foil=foil,
+                        fragment_start=fragment_start,
+                        board_surface_3d=board_surface_3d,
+                    )
+                )
+                if cu_pcb.size:
+                    edge_u_parts.append(cu_pcb.astype(np.int64))
+                    edge_v_parts.append(cv_pcb.astype(np.int64))
+                    edge_g_parts.append(cg_pcb)
+                    if tgt_li == 0:
+                        solid_top_covered_m2 += cov_m2
+                    elif tgt_li == n_layers - 1:
+                        solid_bot_covered_m2 += cov_m2
+
+                # Couple 3D solid to attached 2R junction nodes (e.g. shared or parametric heatsink).
+                cu_j, cv_j, cg_j, j_branches, j_contact_mask = build_solid_junction_couplings(
+                    mesh_s,
+                    s_off,
+                    junction_specs=junction_specs,
+                    junction_footprints_mm=junction_footprints_mm,
+                )
+                if cu_j.size:
+                    edge_u_parts.append(cu_j.astype(np.int64))
+                    edge_v_parts.append(cv_j.astype(np.int64))
+                    edge_g_parts.append(cg_j)
+                    for j_nid, (sn_arr, sg_arr) in j_branches.items():
+                        if j_nid in junction_solid_branches:
+                            prev_n, prev_g = junction_solid_branches[j_nid]
+                            junction_solid_branches[j_nid] = (
+                                np.concatenate((prev_n, sn_arr)),
+                                np.concatenate((prev_g, sg_arr)),
+                            )
+                        else:
+                            junction_solid_branches[j_nid] = (sn_arr, sg_arr)
+
+                # Keep only non-contact exterior faces for ambient convection/radiation.
+                keep_ext = ~(pcb_contact_mask | j_contact_mask)
+                if np.any(keep_ext):
+                    solid_ext_nodes_parts.append(
+                        mesh_s.ext_cell_ids[keep_ext].astype(np.int32) + s_off
+                    )
+                    solid_ext_area_parts.append(mesh_s.ext_area_m2[keep_ext])
+                    solid_ext_orient_parts.append(mesh_s.ext_orient[keep_ext])
+                    solid_ext_rhalf_parts.append(mesh_s.ext_r_half_m2k_per_w[keep_ext])
+                    solid_ext_eps_parts.append(mesh_s.ext_emissivity[keep_ext])
+                    solid_ext_hov_parts.append(mesh_s.ext_h_override[keep_ext])
+                    solid_ext_sidx_parts.append(
+                        np.full(int(np.count_nonzero(keep_ext)), s_idx, dtype=np.int32)
+                    )
+
+                if mesh_s.fixed_cell_ids.size:
+                    solid_fix_nodes_parts.append(
+                        mesh_s.fixed_cell_ids.astype(np.int32) + s_off
+                    )
+                    solid_fix_g_parts.append(mesh_s.fixed_g_w_per_k)
+                    solid_fix_t_parts.append(mesh_s.fixed_temp_c)
+                    solid_fix_sidx_parts.append(
+                        np.full(mesh_s.fixed_cell_ids.size, s_idx, dtype=np.int32)
+                    )
+
+            if air_gaps:
+                gu_ag, gv_ag, gg_ag = build_air_gap_couplings(
+                    air_gaps, meshes_by_name, ambient_temp_c=float(ambient_temp_c)
+                )
+                if gu_ag.size:
+                    edge_u_parts.append(gu_ag.astype(np.int64))
+                    edge_v_parts.append(gv_ag.astype(np.int64))
+                    edge_g_parts.append(gg_ag)
+
         board_sink_diag: np.ndarray | None = None
         if board_sinks:
             board_sink_diag = np.zeros(n_total, dtype=np.float64)
@@ -2815,6 +3217,10 @@ class CachedThermalModel:
                 sec_bot_cells, weights=sec_bot_area_m2, minlength=ny * nx
             ).reshape((ny, nx))
             bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - sub_bot)
+
+        if solid_meshes_list:
+            top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - solid_top_covered_m2)
+            bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - solid_bot_covered_m2)
 
         # Precompute node-wise Cu and FR4 volumes (m^3) for transient heat capacity C_th.
         a_cap_m2 = (
@@ -2952,6 +3358,66 @@ class CachedThermalModel:
             sec_all_cells=sec_all_cells,
             node_vol_cu_m3=node_vol_cu_m3,
             node_vol_fr4_m3=node_vol_fr4_m3,
+            solid_meshes=tuple(solid_meshes_list),
+            solid_node_offsets=tuple(solid_node_offsets_list),
+            solid_ext_nodes=(
+                np.concatenate(solid_ext_nodes_parts)
+                if solid_ext_nodes_parts
+                else np.zeros(0, dtype=np.int32)
+            ),
+            solid_ext_area_m2=(
+                np.concatenate(solid_ext_area_parts)
+                if solid_ext_area_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_ext_orient=(
+                np.concatenate(solid_ext_orient_parts)
+                if solid_ext_orient_parts
+                else np.zeros(0, dtype=np.int8)
+            ),
+            solid_ext_r_half=(
+                np.concatenate(solid_ext_rhalf_parts)
+                if solid_ext_rhalf_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_ext_emissivity=(
+                np.concatenate(solid_ext_eps_parts)
+                if solid_ext_eps_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_ext_h_override=(
+                np.concatenate(solid_ext_hov_parts)
+                if solid_ext_hov_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_ext_solid_idx=(
+                np.concatenate(solid_ext_sidx_parts)
+                if solid_ext_sidx_parts
+                else np.zeros(0, dtype=np.int32)
+            ),
+            solid_fixed_nodes=(
+                np.concatenate(solid_fix_nodes_parts)
+                if solid_fix_nodes_parts
+                else np.zeros(0, dtype=np.int32)
+            ),
+            solid_fixed_g=(
+                np.concatenate(solid_fix_g_parts)
+                if solid_fix_g_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_fixed_temp_c=(
+                np.concatenate(solid_fix_t_parts)
+                if solid_fix_t_parts
+                else np.zeros(0, dtype=np.float64)
+            ),
+            solid_fixed_solid_idx=(
+                np.concatenate(solid_fix_sidx_parts)
+                if solid_fix_sidx_parts
+                else np.zeros(0, dtype=np.int32)
+            ),
+            solid_patch_rhs_w=solid_patch_rhs_w,
+            solid_heat_cap_j_per_k=solid_heat_cap_j_per_k,
+            junction_solid_branches=junction_solid_branches,
         )
 
         model._foil_parts = {
@@ -3018,9 +3484,25 @@ class CachedThermalModel:
                 flat = self.sec_all_layers * (self.ny*self.nx) + self.sec_all_cells
                 np.subtract.at(rhs, flat, _fragment_w)
                 rhs[self.sec_all_nodes] += _fragment_w
-        total_power_w = float(np.sum(power_map_w)) + float(
-            np.sum(rhs[self.n_grid:self.n_grid + n_junc])
+        if self.solid_patch_rhs_w is not None:
+            rhs = rhs + p_scale * self.solid_patch_rhs_w
+        solid_patch_power_w = (
+            float(np.sum(p_scale * self.solid_patch_rhs_w))
+            if self.solid_patch_rhs_w is not None
+            else 0.0
         )
+        total_power_w = (
+            float(np.sum(power_map_w))
+            + float(np.sum(rhs[self.n_grid : self.n_grid + n_junc]))
+            + solid_patch_power_w
+        )
+
+        if self.solid_fixed_nodes.size:
+            np.add.at(
+                rhs,
+                self.solid_fixed_nodes,
+                self.solid_fixed_g * (self.solid_fixed_temp_c - self.ambient_temp_c),
+            )
 
         if _cap_over_dt is not None and _prev_delta_t is not None:
             rhs = rhs + _cap_over_dt * _prev_delta_t
@@ -3310,6 +3792,9 @@ class CachedThermalModel:
             packages = np.zeros(n_junc)
             for k, junc in enumerate(self.junction_specs):
                 idx = junc.node_idx
+                if junc.solid_attached:
+                    packages[k] = 0.0
+                    continue
                 theta = junc.theta_jc_c_per_w
                 if junc.heatsink_rth_c_per_w is not None:
                     res = (theta or 0.) + junc.heatsink_rth_c_per_w
@@ -3344,11 +3829,105 @@ class CachedThermalModel:
                 packages[k] = gs
                 sec[idx] += gs
                 jac[idx] += gt
-            return sec, jac, face_w, rad_w, edge_w, packages, h_face, foot
+
+            solid_conv_w = 0.0
+            solid_rad_w = 0.0
+            n_solids = len(self.solid_meshes)
+            per_solid_conv = np.zeros(n_solids, dtype=np.float64)
+            per_solid_rad = np.zeros(n_solids, dtype=np.float64)
+            if self.solid_ext_nodes.size:
+                u_s = rises[self.solid_ext_nodes]
+                area_s = self.solid_ext_area_m2
+                r_s = self.solid_ext_r_half
+                eps_sig_s = (
+                    self.solid_ext_emissivity * STEFAN_BOLTZMANN
+                    if mats.include_radiation
+                    else np.zeros_like(area_s)
+                )
+                h_ov_s = self.solid_ext_h_override
+                has_ov = np.isfinite(h_ov_s)
+
+                def _solid_hc(t_surf: np.ndarray) -> np.ndarray:
+                    hc_out = np.empty_like(t_surf)
+                    if np.any(has_ov):
+                        hc_out[has_ov] = h_ov_s[has_ov]
+                    if not np.all(has_ov):
+                        no_ov = ~has_ov
+                        for o_code, is_top_face, orient_str in (
+                            (FACE_ORIENT_UP, True, top_orient),
+                            (FACE_ORIENT_DOWN, False, bot_orient),
+                            (2, True, "vertical"),
+                        ):
+                            m_o = no_ov & (self.solid_ext_orient == o_code)
+                            if not np.any(m_o):
+                                continue
+                            if o_code == 2 and temp_dep_conv:
+                                hc_out[m_o] = conv_fn(
+                                    t_surf[m_o] - amb,
+                                    conv_len_m,
+                                    orient_str,
+                                    ambient_temp_c=amb,
+                                )
+                            else:
+                                hc_out[m_o] = _eval_face_h_conv(t_surf[m_o], is_top_face)
+                    return hc_out
+
+                # Vectorized surface film balance for all exposed 3D voxel faces.
+                surf_s = u_s.copy()
+                lo_s = np.minimum(0.0, surf_s)
+                hi_s = np.maximum(0.0, surf_s)
+                has_r_s = np.any(r_s > 0.0)
+                for _ in range(60):
+                    hc_s = _solid_hc(surf_s + amb)
+                    ts_s = ta + surf_s
+                    hr_s = eps_sig_s * (ts_s + ta) * (ts_s * ts_s + ta * ta)
+                    slope_s = hc_s + 4.0 * eps_sig_s * (ts_s ** 3)
+                    if not has_r_s:
+                        break
+                    err_s = surf_s + r_s * (hc_s + hr_s) * surf_s - u_s
+                    ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s))
+                    if np.all(ok_s):
+                        break
+                    lo_s = np.where(err_s < 0.0, surf_s, lo_s)
+                    hi_s = np.where(err_s > 0.0, surf_s, hi_s)
+                    step_s = surf_s - err_s / (1.0 + r_s * slope_s)
+                    surf_s = np.where(
+                        ok_s,
+                        surf_s,
+                        np.where((step_s >= lo_s) & (step_s <= hi_s), step_s, 0.5 * (lo_s + hi_s)),
+                    )
+                sec_s = (hc_s + hr_s) / (1.0 + r_s * (hc_s + hr_s))
+                tan_s = slope_s / (1.0 + r_s * slope_s)
+                np.add.at(sec, self.solid_ext_nodes, sec_s * area_s)
+                np.add.at(jac, self.solid_ext_nodes, tan_s * area_s)
+                q_rad_f = hr_s * surf_s * area_s
+                q_tot_f = sec_s * area_s * u_s
+                q_conv_f = q_tot_f - q_rad_f
+                solid_conv_w = float(np.sum(q_conv_f))
+                solid_rad_w = float(np.sum(q_rad_f))
+                np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
+                np.add.at(per_solid_rad, self.solid_ext_solid_idx, q_rad_f)
+
+            return (
+                sec,
+                jac,
+                face_w,
+                rad_w,
+                edge_w,
+                packages,
+                h_face,
+                foot,
+                solid_conv_w,
+                solid_rad_w,
+                per_solid_conv,
+                per_solid_rad,
+            )
 
         static_diag = self.base_diag.copy()
         if self.board_sink_diag is not None:
             static_diag += self.board_sink_diag
+        if self.solid_fixed_nodes.size:
+            np.add.at(static_diag, self.solid_fixed_nodes, self.solid_fixed_g)
         if _cap_over_dt is not None:
             static_diag += _cap_over_dt
         # Evaluate the new physical boundary only once per accepted step.
@@ -3457,7 +4036,20 @@ class CachedThermalModel:
                 boundary_ok = True
                 break
 
-        sec_final, _, face_heat_w, face_radiation_heat_w, edge_heat_w, g_top_solved, hs, films = data
+        (
+            sec_final,
+            _,
+            face_heat_w,
+            face_radiation_heat_w,
+            edge_heat_w,
+            g_top_solved,
+            hs,
+            films,
+            solid_conv_heat_w,
+            solid_rad_heat_w,
+            per_solid_conv_w,
+            per_solid_rad_w,
+        ) = data
         h_conv_top_last, h_conv_bot_last = hs
         h_eff_top_last, h_tot_bot_last = films
         # Keep the public multi-port thermal resistance a frozen SECANT response,
@@ -3480,7 +4072,12 @@ class CachedThermalModel:
             q_cells = junc.g_cells * (t_j - t_b_cells)
             np.add.at(out_power_flat, junc.cell_ids, q_cells)
             heat_to_board_w = float(np.sum(q_cells))
-            heat_to_top_w = float(g_top_solved[k] * (t_j - self.ambient_temp_c))
+            if junc.node_idx in self.junction_solid_branches:
+                s_nodes, s_conds = self.junction_solid_branches[junc.node_idx]
+                t_solid_c = self.ambient_temp_c + delta_t_flat[s_nodes]
+                heat_to_top_w = float(np.sum(s_conds * (t_j - t_solid_c)))
+            else:
+                heat_to_top_w = float(g_top_solved[k] * (t_j - self.ambient_temp_c))
             ratio = heat_to_board_w / eff_j_p if eff_j_p > 0.0 else 1.0
             margin_c = (junc.tj_max_c - t_j) if junc.tj_max_c is not None else None
             over_temp = bool(junc.tj_max_c is not None and t_j > junc.tj_max_c)
@@ -3582,6 +4179,46 @@ class CachedThermalModel:
             board_area_fraction=self.board_area_fraction,
         )
 
+        solid_fixed_bc_heat_w = 0.0
+        per_solid_fixed_w = np.zeros(len(self.solid_meshes), dtype=np.float64)
+        if self.solid_fixed_nodes.size:
+            t_fix_nodes_c = self.ambient_temp_c + delta_t_flat[self.solid_fixed_nodes]
+            q_fix_f = self.solid_fixed_g * (t_fix_nodes_c - self.solid_fixed_temp_c)
+            solid_fixed_bc_heat_w = float(np.sum(q_fix_f))
+            np.add.at(per_solid_fixed_w, self.solid_fixed_solid_idx, q_fix_f)
+
+        solid_results: dict[str, Solid3DThermalResult] = {}
+        for s_idx, (mesh_s, s_off) in enumerate(
+            zip(self.solid_meshes, self.solid_node_offsets, strict=True)
+        ):
+            s_node_ids = np.arange(s_off, s_off + mesh_s.n_cells, dtype=np.int32)
+            s_temps = self.ambient_temp_c + delta_t_flat[s_node_ids]
+            v_tot = float(np.sum(mesh_s.volumes_m3))
+            s_mean = (
+                float(np.sum(s_temps * mesh_s.volumes_m3) / v_tot)
+                if v_tot > 0.0
+                else float(np.mean(s_temps))
+            )
+            s_cap = float(np.sum(mesh_s.rho_cp_j_per_m3k * mesh_s.volumes_m3))
+            s_pin = float(np.sum(mesh_s.patch_rhs_w)) * p_scale
+            solid_results[mesh_s.name] = Solid3DThermalResult(
+                name=mesh_s.name,
+                node_ids=s_node_ids,
+                centers_mm=mesh_s.centers_mm,
+                cell_sizes_mm=mesh_s.sizes_mm,
+                temperatures_c=s_temps,
+                peak_temp_c=float(np.max(s_temps)),
+                mean_temp_c=s_mean,
+                min_temp_c=float(np.min(s_temps)),
+                total_volume_m3=v_tot,
+                heat_capacity_j_per_k=s_cap,
+                power_in_w=s_pin,
+                convection_heat_w=float(per_solid_conv_w[s_idx]),
+                radiation_heat_w=float(per_solid_rad_w[s_idx]),
+                fixed_bc_heat_w=float(per_solid_fixed_w[s_idx]),
+                surface_area_scale=mesh_s.surface_area_scale,
+            )
+
         rise = temp_c - self.ambient_temp_c
         board_sink_heat_w = (
             float(np.sum(self.board_sink_diag[: self.n_grid] * rise.ravel()))
@@ -3589,7 +4226,14 @@ class CachedThermalModel:
             else 0.0
         )
         top_package_heat_w = float(np.sum(g_top_solved * (junc_temp_c - self.ambient_temp_c)))
-        ambient_heat_w = face_heat_w + edge_heat_w + board_sink_heat_w + top_package_heat_w
+        ambient_heat_w = (
+            face_heat_w
+            + edge_heat_w
+            + board_sink_heat_w
+            + top_package_heat_w
+            + solid_conv_heat_w
+            + solid_rad_heat_w
+        )
         storage_heat_w = (
             float(np.sum(_cap_over_dt * (delta_t_flat - _prev_delta_t)))
             if (_cap_over_dt is not None and _prev_delta_t is not None)
@@ -3623,7 +4267,11 @@ class CachedThermalModel:
                 ]
             ),
             heat_balance_error_w=abs(
-                ambient_heat_w + sum(removed) + storage_heat_w - total_power_w
+                ambient_heat_w
+                + solid_fixed_bc_heat_w
+                + sum(removed)
+                + storage_heat_w
+                - total_power_w
             ),
             boundary_converged=boundary_ok,
             layer_names=self.layer_names,
@@ -3645,6 +4293,10 @@ class CachedThermalModel:
             residual_norm=residual_norm,
             radiation_iterations=rad_iters,
             device_results=device_results,
+            solid_results=solid_results,
+            solid_convection_heat_w=solid_conv_heat_w,
+            solid_radiation_heat_w=solid_rad_heat_w,
+            solid_fixed_bc_heat_w=solid_fixed_bc_heat_w,
         )
 
     @_model_transaction
@@ -3750,19 +4402,39 @@ class CachedThermalModel:
             t_b = mm_to_m(self.default_board_thickness_mm) / max(self.n_layers, 1)
             cap[: self.n_grid] = float(rho_cp_fr4_j_per_m3k) * self.cell_area_m2 * t_b
 
+        if self.solid_heat_cap_j_per_k is not None:
+            cap += self.solid_heat_cap_j_per_k
+
         if isinstance(junction_capacitance_j_per_k, Mapping):
             for junc in self.junction_specs:
-                c_j = float(junction_capacitance_j_per_k.get(junc.refdes, 0.0))
+                if junc.refdes in junction_capacitance_j_per_k:
+                    c_j = float(junction_capacitance_j_per_k[junc.refdes])
+                elif junc.package_capacitance_j_per_k is not None:
+                    c_j = float(junc.package_capacitance_j_per_k)
+                elif junc.solid_attached and junc.body_area_m2 > 0.0:
+                    pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
+                    c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+                else:
+                    c_j = 0.0
                 if not math.isfinite(c_j) or c_j < 0.0:
                     raise ValueError(
                         f"Junction capacitance for {junc.refdes!r} must be non-negative finite."
                     )
                 cap[junc.node_idx] = c_j
         else:
-            c_j = float(junction_capacitance_j_per_k)
-            if not math.isfinite(c_j) or c_j < 0.0:
+            c_j_default = float(junction_capacitance_j_per_k)
+            if not math.isfinite(c_j_default) or c_j_default < 0.0:
                 raise ValueError("junction_capacitance_j_per_k must be non-negative finite.")
             for junc in self.junction_specs:
+                if c_j_default > 0.0:
+                    c_j = c_j_default
+                elif junc.package_capacitance_j_per_k is not None:
+                    c_j = float(junc.package_capacitance_j_per_k)
+                elif junc.solid_attached and junc.body_area_m2 > 0.0:
+                    pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
+                    c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+                else:
+                    c_j = 0.0
                 cap[junc.node_idx] = c_j
         return cap
 
@@ -3838,6 +4510,10 @@ class CachedThermalModel:
 
         delta_t = np.zeros(self.n_total, dtype=np.float64)
         delta_t[: self.n_grid] = (t0_grid - self.ambient_temp_c).ravel()
+        if self.n_solid_voxels > 0 and initial_temp_c is not None and np.ndim(initial_temp_c) == 0:
+            delta_t[self.solid_node_start : self.solid_node_start + self.n_solid_voxels] = (
+                float(initial_temp_c) - self.ambient_temp_c
+            )
         if len(self.sec_all_nodes):
             delta_t[self.sec_all_nodes] = (
                 t0_grid.reshape(self.n_layers, -1)[self.sec_all_layers, self.sec_all_cells]
@@ -3870,6 +4546,12 @@ class CachedThermalModel:
         board_traj = {
             name: np.empty(n_pts, dtype=np.float64) for name in self.port_refs
         }
+        solid_peak_traj: dict[str, np.ndarray] = {
+            m.name: np.empty(n_pts, dtype=np.float64) for m in self.solid_meshes
+        }
+        for m_s, s_off in zip(self.solid_meshes, self.solid_node_offsets, strict=True):
+            s_t0 = self.ambient_temp_c + delta_t[s_off : s_off + m_s.n_cells]
+            solid_peak_traj[m_s.name][0] = float(np.max(s_t0))
 
         if self.board_area_fraction is not None and np.any(self.board_area_fraction > 0.0):
             on_b = self.board_area_fraction > 0.0
@@ -3965,6 +4647,8 @@ class CachedThermalModel:
                     board_traj[dr.refdes][k] = dr.board_temp_c
                     if dr.junction_temp_c is not None:
                         dev_traj[dr.refdes][k] = dr.junction_temp_c
+                for s_name, s_res in step_res.solid_results.items():
+                    solid_peak_traj[s_name][k] = s_res.peak_temp_c
                 if record_snapshots:
                     snapshots.append(step_res)
                 last_res = step_res
@@ -3984,6 +4668,7 @@ class CachedThermalModel:
             total_power_w=power_traj,
             device_junction_temps_c=dev_traj,
             device_board_temps_c=board_traj,
+            solid_peak_temps_c=solid_peak_traj,
             total_heat_capacity_j_per_k=total_cap,
             final_result=last_res,
             snapshots=snapshots,
@@ -4015,6 +4700,10 @@ def solve_thermal_25d(
     board_area_fraction: np.ndarray | None = None,
     edge_perimeter_m: np.ndarray | None = None,
     board_sinks: Sequence[BoardHeatSinkSpec] = (),
+    solids_3d: Sequence[ThermalSolid3DSpec] = (),
+    air_gaps: Sequence[AirGapSpec] = (),
+    board_surface_3d: BoardSurface3D | None = None,
+    max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
 ) -> Thermal25DResult:
     """Solve steady-state 2.5D anisotropic PCB thermal conduction + convection/radiation."""
     if edge_clamps:
@@ -4038,6 +4727,10 @@ def solve_thermal_25d(
         board_area_fraction=board_area_fraction,
         edge_perimeter_m=edge_perimeter_m,
         board_sinks=board_sinks,
+        solids_3d=solids_3d,
+        air_gaps=air_gaps,
+        board_surface_3d=board_surface_3d,
+        max_solid_voxels=max_solid_voxels,
     )
     return model.solve_with_joule(
         joule_power_map_w=joule_power_map_w,
@@ -4081,6 +4774,10 @@ def solve_transient_thermal_25d(
     board_area_fraction: np.ndarray | None = None,
     edge_perimeter_m: np.ndarray | None = None,
     board_sinks: Sequence[BoardHeatSinkSpec] = (),
+    solids_3d: Sequence[ThermalSolid3DSpec] = (),
+    air_gaps: Sequence[AirGapSpec] = (),
+    board_surface_3d: BoardSurface3D | None = None,
+    max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
     record_snapshots: bool = False,
 ) -> TransientThermal25DResult:
     """Solve transient / pulsed 2.5D anisotropic PCB thermal FVM using Backward Euler."""
@@ -4105,6 +4802,10 @@ def solve_transient_thermal_25d(
         board_area_fraction=board_area_fraction,
         edge_perimeter_m=edge_perimeter_m,
         board_sinks=board_sinks,
+        solids_3d=solids_3d,
+        air_gaps=air_gaps,
+        board_surface_3d=board_surface_3d,
+        max_solid_voxels=max_solid_voxels,
     )
     return model.solve_transient(
         duration_s=duration_s,
