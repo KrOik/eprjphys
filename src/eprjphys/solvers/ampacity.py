@@ -22,17 +22,21 @@ from eprjphys.core.power_components import (
     stage_contacts,
 )
 from eprjphys.core.topology_parts import fuse_parts
+from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 from eprjphys.solvers import parallel_copper
 from eprjphys.solvers.analytical import ipc2152_approx_current_a
 from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 
-def _positive(x):
+def positive(x):
     v = float(x)
     if not math.isfinite(v) or v <= 0:
         raise ValueError("expected positive finite amperes, thickness or temperature rise")
     return v
+
+
+_positive = positive
 
 
 def _terminal(p):
@@ -151,7 +155,7 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
     )
     if rise > 100 or (amps and amps > (17.5 if inner else 35)):
         return dict(result, reason="outside correlation range")
-    unit = ipc2152_approx_current_a(t / 25.4 / 0.0254, rise, inner)
+    unit = ipc2152_approx_current_a(t * MM_TO_METERS / MIL_TO_MM**2, rise, inner)
     required = (amps / unit) ** (1 / 0.725) if amps else None
     if required:
         result["required_mm"] = math.ceil(required * 1000) / 1000
@@ -245,7 +249,7 @@ def _rating(part):
     return None, None
 
 
-def _sheet_ratings(board, path):
+def sheet_ratings(board, path):
     """Read only explicitly selected adjacent sheets. Never follow embedded paths."""
     from eprjphys.formats.kicad_sexpr import (
         _atoms,
@@ -281,6 +285,9 @@ def _sheet_ratings(board, path):
         if desc:
             result[ref] = desc
     return result
+
+
+_sheet_ratings = sheet_ratings
 
 
 def screen_board(

@@ -4,13 +4,19 @@ from __future__ import annotations
 
 MM_TO_METERS: float = 1.0e-3
 MIL_TO_MM: float = 0.0254
+MM_TO_MIL: float = 1.0 / MIL_TO_MM
 MIL_TO_METERS: float = MIL_TO_MM * MM_TO_METERS
 
-# Standard 1 oz/ft^2 copper weight thickness = 34.798 um (~1.37 mil).
+# Standard IPC 1 oz/ft^2 copper weight thickness = 34.798 um (~1.37 mil).
+# Distinguish this from ``NOMINAL_1OZ_COPPER_MM`` / ``NOMINAL_1OZ_COPPER_M`` (35.0 um),
+# which represents JLCPCB nominal finished 1 oz copper foil thickness (0.58% thicker).
 OZ_TO_METERS: float = 34.798e-6
+NOMINAL_1OZ_COPPER_MM: float = 0.035
+NOMINAL_1OZ_COPPER_M: float = 35.0e-6
 
 # IEC 60028 standard annealed copper at 20 C.
 CU_RHO_20C: float = 1.7241e-8  # Ohm * m
+CU_SIGMA_20C: float = 1.0 / CU_RHO_20C  # S / m (~5.80013e7)
 CU_ALPHA_20C: float = 0.00393  # 1 / K
 
 
