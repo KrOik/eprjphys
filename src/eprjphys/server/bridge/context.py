@@ -51,6 +51,7 @@ class BridgeRequestContext:
     __slots__ = (
         "_board",
         "_control",
+        "_factories",
         "_gates",
         "_system",
         "_vcs",
@@ -58,14 +59,24 @@ class BridgeRequestContext:
         "handler",
     )
 
-    def __init__(self, handler: _BridgeRequestHandler) -> None:
+    def __init__(
+        self,
+        handler: _BridgeRequestHandler,
+        factories: Mapping[str, Callable[[BridgeRequestContext], Any]] | None = None,
+    ) -> None:
         self.handler = handler
+        self._factories = factories
         self._control: ControlController | None = None
         self._system: SystemController | None = None
         self._board: BoardController | None = None
         self._whatif: WhatIfController | None = None
         self._gates: GateController | None = None
         self._vcs: VcsController | None = None
+
+    def _build_controller(self, key: str) -> Any:
+        if self._factories is None or key not in self._factories:
+            raise RuntimeError(f"Bridge controller factory not configured for {key!r}")
+        return self._factories[key](self)
 
     @property
     def server(self) -> BridgeServer:
@@ -74,49 +85,37 @@ class BridgeRequestContext:
     @property
     def control(self) -> ControlController:
         if self._control is None:
-            from .handlers_control import ControlController
-
-            self._control = ControlController(self)
+            self._control = self._build_controller("control")
         return self._control
 
     @property
     def system(self) -> SystemController:
         if self._system is None:
-            from .handlers_system import SystemController
-
-            self._system = SystemController(self)
+            self._system = self._build_controller("system")
         return self._system
 
     @property
     def board(self) -> BoardController:
         if self._board is None:
-            from .handlers_board import BoardController
-
-            self._board = BoardController(self)
+            self._board = self._build_controller("board")
         return self._board
 
     @property
     def whatif(self) -> WhatIfController:
         if self._whatif is None:
-            from .handlers_whatif import WhatIfController
-
-            self._whatif = WhatIfController(self)
+            self._whatif = self._build_controller("whatif")
         return self._whatif
 
     @property
     def gates(self) -> GateController:
         if self._gates is None:
-            from .handlers_gates import GateController
-
-            self._gates = GateController(self)
+            self._gates = self._build_controller("gates")
         return self._gates
 
     @property
     def vcs(self) -> VcsController:
         if self._vcs is None:
-            from .handlers_vcs import VcsController
-
-            self._vcs = VcsController(self)
+            self._vcs = self._build_controller("vcs")
         return self._vcs
 
 

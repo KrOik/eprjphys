@@ -33,7 +33,9 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
-    _resolve_design_json,
+    compute_path_sha256 as _compute_path_sha256,
+)
+from eprjphys.vcs.ci_runner import (
     compute_run_conditions,
     emit_junit_xml,
     emit_pr_comment_markdown,
@@ -45,7 +47,7 @@ from eprjphys.vcs.ci_runner import (
     validate_partial_base_report,
 )
 from eprjphys.vcs.ci_runner import (
-    compute_path_sha256 as _compute_path_sha256,
+    resolve_design_json as _resolve_design_json,
 )
 from eprjphys.vcs.lifecycle import (
     editor_source,
@@ -76,7 +78,9 @@ from eprjphys.vcs.store import (
     StaleBaseError,
     TagGateError,
     VcsError,
-    _atomic_write_json,
+)
+from eprjphys.vcs.store import (
+    atomic_write_json as _atomic_write_json,
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 

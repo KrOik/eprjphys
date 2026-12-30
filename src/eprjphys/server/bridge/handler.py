@@ -65,6 +65,24 @@ from .common import (
 from .context import BridgeRequestContext, RouteRequest, RouteResult
 from .router import BRIDGE_ROUTE_TABLE, HttpMethod, RouteSpec
 
+
+def _controller_factories() -> dict[str, Any]:
+    from .handlers_board import BoardController
+    from .handlers_control import ControlController
+    from .handlers_gates import GateController
+    from .handlers_system import SystemController
+    from .handlers_vcs import VcsController
+    from .handlers_whatif import WhatIfController
+
+    return {
+        "board": BoardController,
+        "control": ControlController,
+        "gates": GateController,
+        "system": SystemController,
+        "vcs": VcsController,
+        "whatif": WhatIfController,
+    }
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -97,7 +115,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
     def _request_context(self) -> BridgeRequestContext:
         ctx = getattr(self, "_ctx", None)
         if ctx is None:
-            ctx = BridgeRequestContext(self)
+            ctx = BridgeRequestContext(self, _controller_factories())
             self._ctx = ctx
         return ctx
 
