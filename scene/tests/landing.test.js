@@ -385,3 +385,145 @@ test('landing showcase preserves main landmark, dialog image alt text, focus con
   await page.waitForFunction(() => window.scrollY > 0)
   assert.equal(await page.locator('.slide:not([hidden])').getAttribute('id'), 'thermal')
 })
+
+test('interactive PCB demo modal supports keyboard navigation, ARIA status, 24px targets, and 320px reflow', async t => {
+  const page = await openPage(t, url, { viewport: { width: 1280, height: 800 } })
+
+  await page.locator('#btnInteractiveDemo').click()
+  await page.locator('#demoViewer[open]').waitFor()
+  await page.locator('#demoRailTabs .demo-seg-btn').first().waitFor()
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#demoCoordReadout')
+    return el && el.textContent && !el.textContent.includes('正在加载')
+  })
+
+  const canvas = page.locator('#demoPcbCanvas')
+  const readout = page.locator('#demoCoordReadout')
+
+  // SC 4.1.2 & SC 4.1.3: Canvas semantics and live status region
+  assert.equal(await canvas.getAttribute('tabindex'), '0')
+  assert.equal(await canvas.getAttribute('role'), 'img')
+  const ariaLabel = await canvas.getAttribute('aria-label')
+  assert.ok(ariaLabel && ariaLabel.includes('方向键') && ariaLabel.includes('0'), 'Unexpected canvas aria-label: ' + ariaLabel)
+  assert.equal(await readout.getAttribute('role'), 'status')
+  assert.equal(await readout.getAttribute('aria-live'), 'polite')
+
+  // SC 2.4.7: Keyboard focus moves to canvas with inset focus-visible ring
+  await page.locator('#demoFitBtn').focus()
+  await page.keyboard.press('Tab')
+  assert.equal(await canvas.evaluate(el => document.activeElement === el), true)
+  const focusRing = await canvas.evaluate(el => {
+    const cs = getComputedStyle(el)
+    return {
+      matchesFocusVisible: el.matches(':focus-visible'),
+      outlineStyle: cs.outlineStyle,
+      outlineColor: cs.outlineColor,
+      outlineOffset: cs.outlineOffset,
+    }
+  })
+  assert.equal(focusRing.matchesFocusVisible, true)
+  assert.equal(focusRing.outlineStyle, 'solid')
+  assert.equal(focusRing.outlineColor, 'rgb(37, 110, 172)')
+  assert.equal(focusRing.outlineOffset, '-3px')
+
+  // SC 2.1.1: Keyboard pan, zoom, reset, and center scalar readout
+  const snapshotCanvas = () => canvas.evaluate(el => el.toDataURL())
+  await page.keyboard.press('0')
+  const fittedReadout = await readout.textContent()
+  const fittedFrame = await snapshotCanvas()
+  assert.match(fittedReadout, /^X:\s*-?\d+\.\d+\s*mm\s+Y:\s*-?\d+\.\d+\s*mm/)
+
+  await page.keyboard.press('ArrowRight')
+  const afterRightReadout = await readout.textContent()
+  const afterRightFrame = await snapshotCanvas()
+  assert.notEqual(afterRightReadout, fittedReadout)
+  assert.notEqual(afterRightFrame, fittedFrame)
+
+  await page.keyboard.press('ArrowDown')
+  const afterDownReadout = await readout.textContent()
+  assert.notEqual(afterDownReadout, afterRightReadout)
+
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('ArrowUp')
+  assert.equal(await readout.textContent(), fittedReadout)
+
+  await page.keyboard.press('+')
+  const afterZoomInFrame = await snapshotCanvas()
+  assert.notEqual(afterZoomInFrame, fittedFrame)
+
+  await page.keyboard.press('=')
+  const afterZoomInAgainFrame = await snapshotCanvas()
+  assert.notEqual(afterZoomInAgainFrame, afterZoomInFrame)
+
+  await page.keyboard.press('-')
+  const afterZoomOutFrame = await snapshotCanvas()
+  assert.notEqual(afterZoomOutFrame, afterZoomInAgainFrame)
+
+  await page.keyboard.press('ArrowRight')
+  assert.notEqual(await readout.textContent(), fittedReadout)
+  const beforeResetFrame = await snapshotCanvas()
+
+  await page.keyboard.press('0')
+  assert.equal(await readout.textContent(), fittedReadout)
+  const afterResetFrame = await snapshotCanvas()
+  assert.notEqual(afterResetFrame, beforeResetFrame)
+
+  // Modifier keys should not be hijacked by canvas zoom/pan
+  await page.keyboard.press('Control+=')
+  assert.equal(await snapshotCanvas(), afterResetFrame)
+
+  // SC 2.5.8: Minimum 24x24 CSS px target size on segmented buttons
+  const desktopSegSizes = await page.locator('#demoViewer .demo-seg-btn').evaluateAll(buttons =>
+    buttons.filter(b => b.offsetWidth > 0 && b.offsetHeight > 0).map(b => {
+      const r = b.getBoundingClientRect()
+      return { text: b.textContent.trim(), width: r.width, height: r.height }
+    })
+  )
+  assert.ok(desktopSegSizes.length >= 4)
+  for (const btn of desktopSegSizes) {
+    assert.ok(btn.height >= 24, `${btn.text} height ${btn.height} < 24`)
+    assert.ok(btn.width >= 24, `${btn.text} width ${btn.width} < 24`)
+  }
+
+  // SC 1.4.10: Narrow 320px viewport reflow without clipping inside overflow: hidden dialog
+  await page.setViewportSize({ width: 320, height: 640 })
+  const narrowLayout = await page.evaluate(() => {
+    const dialog = document.querySelector('#demoViewer')
+    const head = dialog.querySelector('.demo-head')
+    const inspector = dialog.querySelector('.demo-inspector')
+    const dialogRect = dialog.getBoundingClientRect()
+    const clipped = []
+    for (const el of dialog.querySelectorAll('.demo-head button, .demo-head a, .demo-toolbar button')) {
+      if (!el.offsetWidth || !el.offsetHeight) continue
+      const r = el.getBoundingClientRect()
+      if (r.left < dialogRect.left - 1 || r.right > dialogRect.right + 1) {
+        clipped.push({ text: el.textContent.trim() || el.getAttribute('aria-label'), left: r.left, right: r.right, dialogLeft: dialogRect.left, dialogRight: dialogRect.right })
+      }
+    }
+    const segSizes = [...dialog.querySelectorAll('.demo-seg-btn')]
+      .filter(b => b.offsetWidth > 0 && b.offsetHeight > 0)
+      .map(b => {
+        const r = b.getBoundingClientRect()
+        return { text: b.textContent.trim(), width: r.width, height: r.height }
+      })
+    return {
+      headFlexWrap: getComputedStyle(head).flexWrap,
+      inspectorMinWidth: getComputedStyle(inspector).minWidth,
+      dialogOverflowX: dialog.scrollWidth > dialog.clientWidth + 1,
+      clipped,
+      segSizes,
+    }
+  })
+  assert.equal(narrowLayout.headFlexWrap, 'wrap')
+  assert.equal(narrowLayout.inspectorMinWidth, '0px')
+  assert.equal(narrowLayout.dialogOverflowX, false)
+  assert.deepEqual(narrowLayout.clipped, [])
+  for (const btn of narrowLayout.segSizes) {
+    assert.ok(btn.height >= 24, `320px ${btn.text} height ${btn.height} < 24`)
+    assert.ok(btn.width >= 24, `320px ${btn.text} width ${btn.width} < 24`)
+  }
+
+  // Escape still closes the native dialog normally
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('#demoViewer[open]').count(), 0)
+})
