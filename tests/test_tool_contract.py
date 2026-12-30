@@ -59,6 +59,89 @@ def test_doc_update_preserves_handwritten_rules(tmp_path, monkeypatch):
     assert review.update_document(generated)
 
 
+def test_review_registry_delegates_write_lane_safety_flags():
+    from dataclasses import replace
+
+    router = DomainRouter("plan")
+
+    @router.tool("delegated", read_only=False, destructive=True, delegates_write_lane=True)
+    def _delegated():
+        return {}
+
+    @router.tool("normal_default")
+    def _normal_default():
+        return {}
+
+    by_name = {tool.name: tool for tool in router.tools}
+    assert by_name["eprjphys_plan_delegated"].meta.delegates_write_lane is True
+    assert by_name["eprjphys_plan_normal_default"].meta.delegates_write_lane is False
+
+    checker = _checker()
+    base_tools = create_mcp_server(enable_unsafe=True).catalog.all_tools
+    target_name = "eprjphys_plan_run"
+
+    def _with_target_meta(**meta_overrides):
+        return tuple(
+            replace(tool, meta=replace(tool.meta, **meta_overrides))
+            if tool.name == target_name
+            else tool
+            for tool in base_tools
+        )
+
+    # Valid: destructive on normal lane with delegates_write_lane=True and read_only_hint=False.
+    assert checker.review_registry(base_tools) == []
+
+    # Invalid: destructive non-delegating tool on normal lane.
+    non_delegating = _with_target_meta(lane="normal", delegates_write_lane=False)
+    assert checker.review_registry(non_delegating) == [f"Conflicting safety flags: {target_name}"]
+
+    # Invalid: delegates_write_lane=True on a read-only tool.
+    read_only_delegating = _with_target_meta(
+        lane="normal",
+        delegates_write_lane=True,
+        annotations=types.ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    assert checker.review_registry(read_only_delegating) == [
+        f"Conflicting safety flags: {target_name}"
+    ]
+
+    # Invalid: delegates_write_lane=True on a write-lane tool.
+    write_lane_delegating = _with_target_meta(lane="write", delegates_write_lane=True)
+    assert checker.review_registry(write_lane_delegating) == [
+        f"Conflicting safety flags: {target_name}"
+    ]
+
+
+def test_review_reports_doc_drift_alongside_registry_errors(tmp_path, monkeypatch):
+    checker = _checker()
+    doc = tmp_path / "tool-contract.md"
+    stale_content = f"header\n{checker.BEGIN}\nstale table\n{checker.END}\nfooter\n"
+    doc.write_text(stale_content, encoding="utf-8")
+    monkeypatch.setattr(checker, "CONTRACT", doc)
+    monkeypatch.setattr(
+        checker,
+        "review_registry",
+        lambda _tools: ["Conflicting safety flags: eprjphys_plan_run"],
+    )
+    monkeypatch.setattr(checker, "review_references", lambda _valid: [])
+
+    _, errors = checker.review(write=False)
+    assert "Conflicting safety flags: eprjphys_plan_run" in errors
+    assert "Run python scripts/check_tool_contract.py --write and review the table." in errors
+    assert doc.read_text(encoding="utf-8") == stale_content
+
+    # When write=True and registry errors exist, doc drift is still reported without writing disk.
+    _, write_errors = checker.review(write=True)
+    assert "Conflicting safety flags: eprjphys_plan_run" in write_errors
+    assert "Run python scripts/check_tool_contract.py --write and review the table." in write_errors
+    assert doc.read_text(encoding="utf-8") == stale_content
+
+
 @pytest.mark.integration
 def test_schema_projection_keeps_validation_and_every_public_description():
     app = create_mcp_server(enable_unsafe=True)

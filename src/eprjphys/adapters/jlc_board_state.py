@@ -66,7 +66,7 @@ _FOOTPRINT_RECORD_TYPES = _FOOTPRINT_GRAPHIC_TYPES | {"PAD", "VIA", "CANVAS", "M
 _DEVICE_BINDING_KEYS = ("3D Model", "3D Model Title", "3D Model Transform", "Footprint")
 
 
-def _contains_pcb(stream: Iterable[bytes]) -> bool:
+def contains_pcb(stream: Iterable[bytes]) -> bool:
     """Skip schematic-only project streams before ingesting any of their record IDs."""
     reader = RecordReader(stream)
     reader.skip_document = True
@@ -75,6 +75,9 @@ def _contains_pcb(stream: Iterable[bytes]) -> bool:
         if isinstance(doc, dict) and doc.get("docType") == "PCB":
             return True
     return False
+
+
+_contains_pcb = contains_pcb
 
 
 def _device_name_uuid(attrs: dict[str, Any]) -> str:
@@ -90,7 +93,7 @@ def _device_name_uuid(attrs: dict[str, Any]) -> str:
     return ""
 
 
-class _PcbDocumentSelector:
+class PcbDocumentSelector:
     """Follow DOCHEAD records so that one geometry never mixes several independent PCBs."""
 
     def __init__(self, requested: int | None) -> None:
@@ -107,6 +110,9 @@ class _PcbDocumentSelector:
         if uuid:
             self._by_uuid[uuid] = self._count
         return self._count, self.automatic and self._count > 1
+
+
+_PcbDocumentSelector = PcbDocumentSelector
 
 
 class _RawRecords:

@@ -71,6 +71,12 @@ from eprjphys.adapters.obj_mesh_loader import (
     resolve_obj_mesh_snapshot,
 )
 from eprjphys.adapters.topology import complete_rail_roles
+from eprjphys.core.atomic_io import (  # noqa: F401
+    atomic_write_bytes as _atomic_write_bytes,
+)
+from eprjphys.core.atomic_io import (  # noqa: F401
+    atomic_write_json as _atomic_write_json,
+)
 from eprjphys.core.dc_precheck import (
     DCPrecheck,
     EnvelopePolicy,
@@ -191,10 +197,6 @@ from eprjphys.pipeline import (
     BoardAnalysisBundle,
     RailScanItem,
     RailScanReport,
-    _bundle_metrics_dict,
-    _extract_loop_drop_mv,
-    _safe_load_power_intent,
-    _serialize_optional_solver_result,
     clear_gnd_scan_cache,
     compute_geometry_hash,
     generate_patches_for_bundle,
@@ -213,6 +215,18 @@ from eprjphys.pipeline import (
     run_what_if,
     save_intent,
     scan_all_rails,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    bundle_metrics_dict as _bundle_metrics_dict,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    extract_loop_drop_mv as _extract_loop_drop_mv,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    safe_load_power_intent as _safe_load_power_intent,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    serialize_optional_solver_result as _serialize_optional_solver_result,
 )
 from eprjphys.report.board_view import build_pcb_scene
 from eprjphys.report.rule_catalog import (
@@ -565,8 +579,6 @@ from eprjphys.vcs.store import (
     StaleBaseError,
     TagGateError,
     VcsError,
-    _atomic_write_bytes,
-    _atomic_write_json,
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 

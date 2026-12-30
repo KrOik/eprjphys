@@ -619,7 +619,7 @@
       if (pts.length === 0) {
         return EDS.EmptyState({
           title: '该指标暂无历史数据',
-          description: '请选择其他趋势图或运行签核累积历史记录。',
+          description: '请选择其他趋势图或运行预检累积历史记录。',
         });
       }
 
@@ -769,8 +769,8 @@
           if (panel.querySelector('#btnWsaGoSignoff')) return;
           panel.innerHTML = EDS.EmptyState({
             title: '暂无历史趋势数据',
-            description: '运行签核后，历史指标将自动记录并在此绘制跨版本趋势。',
-            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaGoSignoff">前往运行签核</button>' +
+            description: '运行预检后，历史指标将自动记录并在此绘制跨版本趋势。',
+            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaGoSignoff">前往运行预检</button>' +
               '<button type="button" class="btn" id="btnWsaRefreshEmpty">刷新</button>',
           });
           const b1 = panel.querySelector('#btnWsaGoSignoff');

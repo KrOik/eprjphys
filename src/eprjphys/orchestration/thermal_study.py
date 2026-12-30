@@ -50,8 +50,6 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     ThermalLayerSpec,
-    _detect_epad_pad,
-    _extract_stackup_layer_thermal_k,
     board_thermal_domain,
     compute_board_outline_and_edge,
     compute_board_thermal_copper_fill,
@@ -59,6 +57,12 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
     plate_rayleigh,
+)
+from eprjphys.solvers.thermal_25d import (
+    detect_epad_pad as _detect_epad_pad,
+)
+from eprjphys.solvers.thermal_25d import (
+    extract_stackup_layer_thermal_k as _extract_stackup_layer_thermal_k,
 )
 from eprjphys.solvers.thermal_runtime import ThermalCache, initial_board_rise, prolong_delta
 

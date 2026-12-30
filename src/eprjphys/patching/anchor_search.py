@@ -13,7 +13,9 @@ from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points
 
 from eprjphys.core.ir import BoardGeometry
-from eprjphys.solvers.impedance import _resolve_layer_transmission_geometry
+from eprjphys.solvers.impedance import (
+    resolve_layer_transmission_geometry as _resolve_layer_transmission_geometry,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
 from .anchor_geometry import (

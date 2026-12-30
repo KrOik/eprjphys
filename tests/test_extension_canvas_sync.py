@@ -389,11 +389,11 @@ assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上
 // 7. Signoff keeps report, shows stale strip, switches PrimaryAction, disables export buttons
 const soCtx = ctx.AppStore.get();
 assert.ok(ctx.Router._ws.signoff.getSubtitle(soCtx).includes('画布已变更（上次结果）'));
-assert.equal(ctx.Router._ws.signoff.getPrimaryAction(soCtx).label, '同步并重新签核');
+assert.equal(ctx.Router._ws.signoff.getPrimaryAction(soCtx).label, '同步并重新预检');
 const soPanel = makeEl('wsPanelSignoff');
 ctx.Router._ws.signoff.render(soPanel, soCtx);
 assert.ok(soPanel.innerHTML.includes('so-stale-strip'));
-assert.ok(soPanel.innerHTML.includes('当前显示上次签核结果'));
+assert.ok(soPanel.innerHTML.includes('当前显示上次预检结果'));
 const slotEl = makeEl('edsWsSecondary');
 ctx.Router._ws.signoff.renderSecondaryActions(slotEl);
 assert.ok(slotEl.innerHTML.includes('id="btnSoCopyPrMd" role="menuitem" disabled'));

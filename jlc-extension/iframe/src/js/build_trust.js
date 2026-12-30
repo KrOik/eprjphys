@@ -59,7 +59,7 @@
       detailEl.textContent = switching
         ? '更新完成后将自动恢复连接。'
         : !state.connected
-          ? '可在下方点击「检测服务」。'
+          ? '请点击「修改引擎地址」或「引擎管理与排查」检查连接。'
           : !engConnected
             ? '引擎未报告版本号。'
             : mismatch

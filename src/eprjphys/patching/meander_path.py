@@ -5,7 +5,8 @@ from math import isclose
 
 from shapely import LineString
 
-from eprjphys.solvers.route_quality import _point, _tree
+from eprjphys.solvers.route_quality import route_point as _point
+from eprjphys.solvers.route_quality import route_tree as _tree
 from eprjphys.solvers.stitch_coverage import pad_shape
 
 

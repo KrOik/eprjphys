@@ -88,6 +88,19 @@ _current_request_token: contextvars.ContextVar[object | None] = contextvars.Cont
     "_current_request_token", default=None
 )
 
+_DEFAULT_MCP_HOST_FACTORY: Callable[..., Any] | None = None
+
+
+def register_default_mcp_host_factory(factory: Callable[..., Any] | None) -> None:
+    """Register the composition-root factory used when `BridgeServer` has no explicit `mcp_host`."""
+    global _DEFAULT_MCP_HOST_FACTORY
+    _DEFAULT_MCP_HOST_FACTORY = factory
+
+
+def get_default_mcp_host_factory() -> Callable[..., Any] | None:
+    """Return the currently registered default `BridgeServer` MCP host factory, if any."""
+    return _DEFAULT_MCP_HOST_FACTORY
+
 
 class BridgeServer(ThreadingHTTPServer):
     """Multi-threaded HTTP bridge integrating caches, daemon, lease, OTA, MCP, and observability."""
@@ -125,6 +138,7 @@ class BridgeServer(ThreadingHTTPServer):
         ota_auto_update_config: OtaAutoUpdateConfig | None = None,
         telemetry_tracker: TelemetryTracker | None = None,
         mcp_host: Any = None,
+        mcp_host_factory: Callable[..., Any] | None = None,
         enable_unsafe: bool = False,
         dynamic_toolsets: bool = True,
     ) -> None:
@@ -249,15 +263,20 @@ class BridgeServer(ThreadingHTTPServer):
         if mcp_host is not None:
             self.mcp_host: Any = mcp_host
         else:
-            import importlib
-
-            _mcp_mod = importlib.import_module("eprjphys" + ".mcp.server")
-            self.mcp_host = _mcp_mod.create_bridge_mcp_host(
-                self,
-                enable_unsafe=self._enable_unsafe_mcp,
-                dynamic_toolsets=self._dynamic_toolsets_mcp,
-                autostart=False,
+            host_factory = (
+                mcp_host_factory
+                if mcp_host_factory is not None
+                else _DEFAULT_MCP_HOST_FACTORY
             )
+            if host_factory is not None:
+                self.mcp_host = host_factory(
+                    self,
+                    enable_unsafe=self._enable_unsafe_mcp,
+                    dynamic_toolsets=self._dynamic_toolsets_mcp,
+                    autostart=False,
+                )
+            else:
+                self.mcp_host = None
 
         self._ci_jobs_lock = threading.Lock()
         self.ci_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -753,6 +772,7 @@ def create_bridge_server(
     max_body_bytes: int = MAX_BODY_BYTES,
     quiet: bool = False,
     mcp_host: Any = None,
+    mcp_host_factory: Callable[..., Any] | None = None,
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = True,
     ota_root: Path | str | None = None,
@@ -773,6 +793,7 @@ def create_bridge_server(
         int(port),
         max_cached_boards=max_cached_boards,
         mcp_host=mcp_host,
+        mcp_host_factory=mcp_host_factory,
         enable_unsafe=enable_unsafe,
         dynamic_toolsets=dynamic_toolsets,
         ota_root=ota_root,
@@ -802,6 +823,7 @@ def run_bridge_server(
     cache_dir: Path | str | None = None,
     max_cached_boards: int = 8,
     mcp_host: Any = None,
+    mcp_host_factory: Callable[..., Any] | None = None,
     enable_unsafe: bool = False,
     dynamic_toolsets: bool = True,
     ota_root: Path | str | None = None,
@@ -825,6 +847,7 @@ def run_bridge_server(
         cache_dir=resolved_cache_dir,
         max_cached_boards=max_cached_boards,
         mcp_host=mcp_host,
+        mcp_host_factory=mcp_host_factory,
         enable_unsafe=enable_unsafe,
         dynamic_toolsets=dynamic_toolsets,
         ota_root=ota_root,

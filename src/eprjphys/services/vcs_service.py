@@ -314,7 +314,7 @@ def _resolve_vcs_diff_endpoint(
     )
 
 
-def _wrap_vcs_error(exc: VcsError) -> McpToolError:
+def wrap_vcs_error(exc: VcsError) -> McpToolError:
     if exc.error_code == "VCS_VAULT_LOCKED":
         return McpToolError(
             "The repository vault could not authenticate the encrypted board.",
@@ -1111,6 +1111,9 @@ def run_watermark_extract(
     }
 
 
+_wrap_vcs_error = wrap_vcs_error
+
+
 __all__ = [
     "WATERMARK_OUTPUT_SUFFIXES",
     "compute_board_snapshot_fingerprint",
@@ -1133,4 +1136,5 @@ __all__ = [
     "run_watermark_embed",
     "run_watermark_extract",
     "validate_output_path",
+    "wrap_vcs_error",
 ]

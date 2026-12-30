@@ -238,9 +238,17 @@ test('offscreen canvases in _drawBoardBase, getCopperMask, and _gestureMask reus
   assert.equal(baseCanvas._widthSets, 1, 'initial _boardBase width set once');
   assert.equal(baseCanvas._heightSets, 1, 'initial _boardBase height set once');
 
-  // Pan camera so _boardBaseKey changes while viewport dimensions stay identical
+  // Small pan within cached bounds hits exact-scale settled reuse without redrawing or reallocating
   engine.cam.isFitted = false;
   engine.cam.offsetX += 12;
+  baseCtx.ops.length = 0;
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  assert.equal(baseCanvas._widthSets, 1, '_boardBase width must not be reassigned on settled pan reuse');
+  assert.equal(baseCanvas._heightSets, 1, '_boardBase height must not be reassigned on settled pan reuse');
+  assert.equal(baseCtx.ops.length, 0, '_boardBase must reuse cached bitmap on exact-scale settled pan');
+
+  // Slight scale change forces a genuine _boardBase repaint at identical viewport dimensions
+  engine.cam.scale *= 0.98;
   baseCtx.ops.length = 0;
   engine.render(mainCanvas, { width: 800, height: 600 });
   assert.equal(baseCanvas._widthSets, 1, '_boardBase width must not be reassigned when unchanged');
@@ -390,3 +398,213 @@ test('EpWatermark.stampCanvasTile caches CanvasPattern per context and rebuilds 
   assert.equal(EpWatermark.stampCanvasTile(ctx1, 400, 300), true);
   assert.equal(ctx1.ops.filter(o => o.op === 'createPattern').length, 2, 'pattern must rebuild when tileImage changes');
 });
+
+function makeMultiLayerScene(layerCount = 4) {
+  const layers = [];
+  for (let i = 0; i < layerCount; i += 1) {
+    const name = i === 0 ? 'TopLayer' : (i === layerCount - 1 ? 'BottomLayer' : `Inner${i}`);
+    layers.push({ name, layer_id: i + 1, color: i === 0 ? '#ee2a2a' : '#2a6eee' });
+  }
+  return {
+    layers,
+    outline: {
+      exterior: [[0, 0], [100, 0], [100, 80], [0, 80]],
+      cutouts: [],
+    },
+    pours: [
+      { layer: 'TopLayer', net: 'GND', ext: [[5, 5], [95, 5], [95, 75], [5, 75]], holes: [] },
+      { layer: 'BottomLayer', net: 'GND', ext: [[5, 5], [95, 5], [95, 75], [5, 75]], holes: [] },
+    ],
+    traces: [
+      { layer: 'TopLayer', net: 'VCC', x1: 10, y1: 10, x2: 50, y2: 10, w: 0.5 },
+      { layer: 'BottomLayer', net: 'SIG', x1: 10, y1: 60, x2: 60, y2: 60, w: 0.4 },
+    ],
+    pads: [
+      { layer: 'TopLayer', net: 'VCC', ref: 'U1', x: 20, y: 20, w: 2, h: 1.5, drill: 0.6 },
+      { layer: 'TopLayer', net: 'GND', ref: 'R1', x: 40, y: 20, w: 1.8, h: 1.2, drill: 0.5 },
+      { layer: 'BottomLayer', net: 'SIG', ref: 'U2', x: 60, y: 50, w: 2, h: 1.5, drill: 0.6 },
+    ],
+    vias: [
+      { net: 'GND', x: 30, y: 30, pad: 1.0, drill: 0.5, start_layer: 'TopLayer', end_layer: 'BottomLayer' },
+      { net: 'VCC', x: 50, y: 30, pad: 1.0, drill: 0.5, start_layer: 'TopLayer', end_layer: 'BottomLayer' },
+    ],
+    components: [
+      { ref: 'U1', layer: 'TopLayer', x: 20, y: 20, w: 8, h: 8, angle: 0 },
+      { ref: 'R1', layer: 'TopLayer', x: 40, y: 20, w: 6, h: 4, angle: 0 },
+      { ref: 'U2', layer: 'BottomLayer', x: 60, y: 50, w: 8, h: 8, angle: 0 },
+    ],
+  };
+}
+
+test('_boardDetailCache caches per-layer bitmaps across warm layer switches and decouples component and copper highlights', async () => {
+  setupMockDocument();
+  vi.resetModules();
+  const { PcbCanvasEngine } = await import('panel:canvas-engine');
+  const engine = new PcbCanvasEngine({ width: 800, height: 600 });
+  engine.setScene(makeMultiLayerScene(4));
+
+  const mainCanvas = createTrackedCanvas(800, 600);
+  const mainCtx = mainCanvas.getContext();
+
+  // Warm TopLayer and BottomLayer
+  engine.setActiveLayer('TopLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  const topDetailCanvas = engine._boardDetail;
+  const topDetailKey = engine._boardDetailKey;
+  assert.ok(topDetailCanvas, 'expected TopLayer _boardDetail canvas');
+
+  engine.setActiveLayer('BottomLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  const bottomDetailCanvas = engine._boardDetail;
+  assert.ok(bottomDetailCanvas, 'expected BottomLayer _boardDetail canvas');
+  assert.notEqual(bottomDetailCanvas, topDetailCanvas, 'each layer should have its own cached detail canvas');
+
+  const padDrillsSpy = vi.spyOn(engine, '_drawPadDrills');
+  const viasSpy = vi.spyOn(engine, '_drawVias');
+  const compsStaticSpy = vi.spyOn(engine, '_drawComponentsStatic');
+
+  // 1. Repeatedly switching between warm layers must invoke detail passes zero times
+  for (let i = 0; i < 4; i += 1) {
+    engine.setActiveLayer('TopLayer');
+    engine.render(mainCanvas, { width: 800, height: 600 });
+    assert.equal(engine._boardDetail, topDetailCanvas);
+    assert.equal(engine._boardDetailKey, topDetailKey);
+
+    engine.setActiveLayer('BottomLayer');
+    engine.render(mainCanvas, { width: 800, height: 600 });
+    assert.equal(engine._boardDetail, bottomDetailCanvas);
+  }
+  assert.equal(padDrillsSpy.mock.calls.length, 0, 'warm layer switches must not rebuild pad drills');
+  assert.equal(viasSpy.mock.calls.length, 0, 'warm layer switches must not rebuild vias');
+  assert.equal(compsStaticSpy.mock.calls.length, 0, 'warm layer switches must not rebuild static components');
+
+  // 2. Changing component highlights must invoke zero _boardDetail rebuilds
+  engine.setActiveLayer('TopLayer');
+  engine.setHighlights({ components: [{ ref: 'U1', label: 'U1', active: true }] });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  engine.setHighlights({ components: [{ ref: 'R1', label: 'R1', active: true }] });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  engine.setHighlights({ components: [] });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  assert.equal(engine._boardDetail, topDetailCanvas);
+  assert.equal(engine._boardDetailKey, topDetailKey);
+  assert.equal(padDrillsSpy.mock.calls.length, 0, 'component highlight changes must not rebuild pad drills');
+  assert.equal(viasSpy.mock.calls.length, 0, 'component highlight changes must not rebuild vias');
+  assert.equal(compsStaticSpy.mock.calls.length, 0, 'component highlight changes must not rebuild static components');
+
+  // _interacting fast-path reprojection stays valid across component highlight changes
+  engine._interacting = true;
+  engine.setHighlights({ components: [{ ref: 'U1', label: 'U1', active: true }] });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  engine._interacting = false;
+  assert.equal(padDrillsSpy.mock.calls.length, 0, '_interacting fast-path must not rebuild _boardDetail');
+
+  // 3. Copper net highlight: first copper highlight warms hasCopperDim=true; switching nets reuses cache
+  engine.setHighlights({
+    copperNets: ['GND'],
+    components: [{ ref: 'U1', label: 'U1', active: true }],
+  });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  const dimmedDetailCanvas = engine._boardDetail;
+  const dimmedDetailKey = engine._boardDetailKey;
+  assert.equal(padDrillsSpy.mock.calls.length, 1, 'initial hasCopperDim=true transition warms dimmed detail');
+
+  padDrillsSpy.mockClear();
+  viasSpy.mockClear();
+  compsStaticSpy.mockClear();
+  mainCtx.ops.length = 0;
+
+  engine.setHighlights({
+    copperNets: ['VCC'],
+    components: [{ ref: 'U1', label: 'U1', active: true }],
+  });
+  engine.render(mainCanvas, { width: 800, height: 600 });
+
+  assert.equal(engine._boardDetail, dimmedDetailCanvas, 'switching copper net must reuse dimmed detail canvas');
+  assert.equal(engine._boardDetailKey, dimmedDetailKey, 'switching copper net must preserve dimmed detail key');
+  assert.equal(padDrillsSpy.mock.calls.length, 0, 'switching copper net must not rebuild pad drills');
+  assert.equal(viasSpy.mock.calls.length, 0, 'switching copper net must not rebuild vias');
+  assert.equal(compsStaticSpy.mock.calls.length, 0, 'switching copper net must not rebuild static components');
+
+  // Verify live highlighted via ring (copperHi) and drill (viaDrill) draw after _boardDetail and before _drawComponentHighlights
+  const detailBlitIdx = mainCtx.ops.findIndex(o => o.op === 'drawImage' && o.args[0] === dimmedDetailCanvas);
+  const hiViaRingIdx = mainCtx.ops.findIndex(o => o.op === 'fill' && o.fillStyle === 'rgb(0, 229, 255)');
+  const hiViaDrillIdx = mainCtx.ops.findIndex((o, idx) => idx > hiViaRingIdx && o.op === 'fill' && o.fillStyle === 'rgb(40, 46, 54)');
+  const compHiFillIdx = mainCtx.ops.findIndex(o => o.op === 'fillRect' && o.fillStyle === 'rgba(82, 232, 152, 0.16)');
+  assert.ok(detailBlitIdx >= 0, 'expected _boardDetail blit on mainCtx');
+  assert.ok(hiViaRingIdx > detailBlitIdx, 'highlighted via ring must draw after _boardDetail');
+  assert.ok(hiViaDrillIdx > hiViaRingIdx, 'highlighted via drill must draw after highlighted via ring');
+  assert.ok(compHiFillIdx > hiViaDrillIdx, 'component highlights must draw after _drawBoardDetailHighlights');
+});
+
+test('_boardDetailCache LRU eviction, setLayerColors, releaseBuffers, and destroy zero cached detail canvases', async () => {
+  setupMockDocument();
+  vi.resetModules();
+  const { PcbCanvasEngine } = await import('panel:canvas-engine');
+  const engine = new PcbCanvasEngine({ width: 800, height: 600 });
+  const scene = makeMultiLayerScene(10);
+  engine.setScene(scene);
+
+  const mainCanvas = createTrackedCanvas(800, 600);
+  const limit = engine._boardBaseCacheLimit();
+  assert.equal(limit, 8);
+
+  const canvasesByLayer = [];
+  for (let i = 0; i < scene.layers.length; i += 1) {
+    engine.setActiveLayer(scene.layers[i].name);
+    engine.render(mainCanvas, { width: 800, height: 600 });
+    canvasesByLayer.push(engine._boardDetail);
+  }
+
+  assert.equal(engine._boardDetailCache.size, limit, '_boardDetailCache must stay bounded by _boardBaseCacheLimit()');
+  // First 2 layers (indices 0 and 1) should have been evicted and zeroed
+  for (let i = 0; i < scene.layers.length - limit; i += 1) {
+    assert.equal(canvasesByLayer[i].width, 0, `evicted detail canvas ${i} width must be zeroed`);
+    assert.equal(canvasesByLayer[i].height, 0, `evicted detail canvas ${i} height must be zeroed`);
+  }
+  for (let i = scene.layers.length - limit; i < scene.layers.length; i += 1) {
+    assert.ok(canvasesByLayer[i].width > 0, `resident detail canvas ${i} width should remain allocated`);
+  }
+
+  // setLayerColors clears and zeroes all resident detail canvases
+  const residentBeforeColor = Array.from(engine._boardDetailCache.values()).map(e => e.canvas);
+  engine.setLayerColors({ byName: { toplayer: '#00ff00' }, byId: {} });
+  assert.equal(engine._boardDetailCache.size, 0);
+  for (const c of residentBeforeColor) {
+    assert.equal(c.width, 0);
+    assert.equal(c.height, 0);
+  }
+
+  // releaseBuffers zeroes and clears all cached detail canvases
+  engine.setActiveLayer('TopLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  engine.setActiveLayer('BottomLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  const beforeRelease = Array.from(engine._boardDetailCache.values()).map(e => e.canvas);
+  assert.equal(beforeRelease.length, 2);
+  engine.releaseBuffers();
+  assert.equal(engine._boardDetailCache.size, 0);
+  assert.equal(engine._boardDetail, null);
+  assert.equal(engine._boardDetailKey, null);
+  assert.equal(engine._boardDetailMeta, null);
+  for (const c of beforeRelease) {
+    assert.equal(c.width, 0);
+    assert.equal(c.height, 0);
+  }
+
+  // destroy zeroes and clears all cached detail canvases
+  engine.setActiveLayer('TopLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  engine.setActiveLayer('BottomLayer');
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  const beforeDestroy = Array.from(engine._boardDetailCache.values()).map(e => e.canvas);
+  assert.equal(beforeDestroy.length, 2);
+  engine.destroy();
+  assert.equal(engine._boardDetailCache.size, 0);
+  assert.equal(engine._boardDetail, null);
+  for (const c of beforeDestroy) {
+    assert.equal(c.width, 0);
+    assert.equal(c.height, 0);
+  }
+});
+

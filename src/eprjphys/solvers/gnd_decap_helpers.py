@@ -26,7 +26,7 @@ from eprjphys.core.passive_fields import (
     package_cap_rl,
 )
 from eprjphys.core.passive_fields import (
-    _size as _passive_cap_package_size,
+    package_size as _passive_cap_package_size,
 )
 from eprjphys.core.passive_fields import (
     reactive as _parse_passive_reactive,

@@ -51,7 +51,9 @@ from eprjphys.patching.generator import (
 )
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.report.html_report import (
+    DEFAULT_MODELING_DISCLAIMER,
     BeforeAfterComparison,
+    DeviceJunctionTableRow,
     HotspotEntry,
     HtmlReportData,
     LayerFieldMap,
@@ -60,6 +62,8 @@ from eprjphys.report.html_report import (
     ViaTableRow,
     render_interactive_html_report,
 )
+from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
+from eprjphys.report.summary import RETURN_PATH_KIND_LABELS
 from eprjphys.solvers.return_path import (
     ReturnPathIssueKind,
     is_high_speed_net,
@@ -1648,10 +1652,13 @@ def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_p
     assert "88.40 &deg;C &rarr; 74.10 &deg;C" in html_text
     assert "p_widen_01" in html_text
     assert "p_tvia_01" in html_text
-    assert "rolled_back" in html_text
-    assert "keepout_region:TopLayer" in html_text
+    assert "已回滚" in html_text
+    assert "命中禁止布线/禁止打孔区域" in html_text
     assert "建模边界与适用范围声明" in html_text
-    assert "not replace 3d full-wave em" in html_text.lower()
+    assert NON_CERTIFICATION_DISCLAIMER_ZH in html_text
+    assert "not replace 3d full-wave em" not in html_text.lower()
+    assert "-14.30 °C" in html_text
+    assert "-26.00 A/mm²" in html_text
 
     # Embedded JSON payload must parse cleanly with NaN converted to null
     match = re.search(
@@ -1664,6 +1671,269 @@ def test_interactive_html_report_is_fully_offline_and_renders_before_after(tmp_p
     assert embedded["origin"] == "lower"
     assert len(embedded["layers"]) == 2
     assert embedded["layers"][0]["fields"]["ir_drop_mv"][0][3] is None
+    assert embedded["crossings"][0]["kind"] == "split_crossing"
+    assert embedded["crossings"][0]["kind_label"] == RETURN_PATH_KIND_LABELS["split_crossing"]
+
+
+def test_interactive_html_report_localizes_copy_enums_and_units() -> None:
+    """HTML report localizes disclaimer, table enums, canvas labels, and KPI units."""
+    data = HtmlReportData(
+        board_name="zh_localization_board",
+        layers=[
+            LayerFieldMap(
+                layer="TopLayer",
+                x_min_mm=0.0,
+                x_max_mm=50.0,
+                y_min_mm=0.0,
+                y_max_mm=40.0,
+                ir_drop_mv=np.array([[5.0, 12.0], [18.0, 32.0]], dtype=float),
+            )
+        ],
+        hotspots=[
+            HotspotEntry(1, "IR-Drop", "VCC_3V3", "TopLayer", 10.0, 12.0, 32.0, "mV"),
+            HotspotEntry(2, "Current Density", "VCC_3V3", "TopLayer", 15.0, 16.0, 44.0, "A/mm²"),
+            HotspotEntry(3, "Thermal", "VCC_3V3", "TopLayer", 20.0, 18.0, 28.0, "°C"),
+            HotspotEntry(4, "Return-Path", "USB_DP", "TopLayer", 25.0, 20.0, 4.0, "mm"),
+            HotspotEntry(5, "custom_raw_cat", "NET_X", "TopLayer", 30.0, 22.0, 1.0, "mV"),
+        ],
+        device_junctions=[
+            DeviceJunctionTableRow(
+                refdes="U1",
+                layer="TopLayer",
+                power_w=1.2,
+                board_temp_c=60.0,
+                junction_temp_c=88.0,
+                tj_max_c=125.0,
+                margin_c=37.0,
+                model_kind="2r",
+            ),
+            DeviceJunctionTableRow(
+                refdes="U2",
+                layer="TopLayer",
+                power_w=0.5,
+                board_temp_c=52.0,
+                junction_temp_c=None,
+                model_kind="surface",
+            ),
+            DeviceJunctionTableRow(
+                refdes="U3",
+                layer="TopLayer",
+                power_w=0.8,
+                board_temp_c=58.0,
+                junction_temp_c=80.0,
+                tj_max_c=125.0,
+                margin_c=45.0,
+                model_kind="2r_jedec",
+            ),
+            DeviceJunctionTableRow(
+                refdes="U4",
+                layer="TopLayer",
+                power_w=0.4,
+                board_temp_c=49.0,
+                junction_temp_c=None,
+                model_kind="unknown_model_kind",
+            ),
+        ],
+        overloaded_vias=[
+            ViaTableRow(
+                "VCC_3V3", 10.0, 10.0, "TopLayer", "BottomLayer", 2.0, 1.25, 18.0, "overloaded"
+            ),
+            ViaTableRow(
+                "VCC_3V3", 12.0, 10.0, "TopLayer", "BottomLayer", 1.3, 0.85, 11.0, "warning"
+            ),
+            ViaTableRow("GND", 14.0, 10.0, "TopLayer", "BottomLayer", 0.5, 0.35, 3.0, "ok"),
+            ViaTableRow(
+                "NET_U", 16.0, 10.0, "TopLayer", "BottomLayer", 0.4, 0.25, 2.0, "unknown_via_st"
+            ),
+        ],
+        return_path_overlays=[
+            ReturnPathOverlay(
+                net="USB_DP",
+                layer="TopLayer",
+                ref_layer="Inner1_GND",
+                kind="antipad_void",
+                start_mm=(10.0, 10.0),
+                end_mm=(14.0, 10.0),
+                length_mm=4.0,
+                suggested_stitching_via_mm=(12.0, 11.0),
+            ),
+            ReturnPathOverlay(
+                net="CLK_P",
+                layer="TopLayer",
+                ref_layer="Inner1_GND",
+                kind="layer_transition",
+                start_mm=(20.0, 20.0),
+                end_mm=(20.0, 20.0),
+                length_mm=0.0,
+                suggested_stitching_via_mm=(21.0, 20.0),
+            ),
+            ReturnPathOverlay(
+                net="HDMI_P",
+                layer="TopLayer",
+                ref_layer="Inner1_GND",
+                kind="split_crossing",
+                start_mm=(30.0, 15.0),
+                end_mm=(34.0, 15.0),
+                length_mm=4.0,
+                suggested_stitching_via_mm=(32.0, 16.0),
+            ),
+            ReturnPathOverlay(
+                net="MISC_SIG",
+                layer="TopLayer",
+                ref_layer="Inner1_GND",
+                kind="custom_return_kind",
+                start_mm=(35.0, 15.0),
+                end_mm=(37.0, 15.0),
+                length_mm=2.0,
+                suggested_stitching_via_mm=None,
+            ),
+        ],
+        comparison=BeforeAfterComparison(
+            before_max_ir_drop_mv=60.0,
+            after_max_ir_drop_mv=35.0,
+            before_peak_temp_c=85.0,
+            after_peak_temp_c=72.5,
+            before_peak_j_a_per_mm2=52.0,
+            after_peak_j_a_per_mm2=30.0,
+            before_return_crossings=3,
+            after_return_crossings=1,
+            patch_entries=[
+                PatchStatusEntry("p1", "add_current_via", "VCC_3V3", "TopLayer", "applied"),
+                PatchStatusEntry("p2", "add_thermal_via", "GND", "TopLayer", "rolled_back"),
+                PatchStatusEntry("p3", "add_stitching_via", "GND", "TopLayer", "validation_failed"),
+                PatchStatusEntry("p4", "widen_trace", "VCC_3V3", "TopLayer", "dry_run"),
+                PatchStatusEntry("p5", "shove_trace", "VCC_3V3", "TopLayer", "cli_error"),
+                PatchStatusEntry(
+                    "p6", "unknown_patch_kind", "NET_X", "TopLayer", "unknown_patch_status"
+                ),
+            ],
+            downgrade_advice=[
+                DowngradedRecommendation(
+                    candidate_id="d1",
+                    kind=PatchKind.ADD_CURRENT_VIA,
+                    net="VCC_3V3",
+                    layer="TopLayer->Inner2_PWR",
+                    x_mm=10.0,
+                    y_mm=12.0,
+                    blocking_reason="keepout_region:TopLayer",
+                    advice="请手动避开禁布区。",
+                ),
+                DowngradedRecommendation(
+                    candidate_id="d2",
+                    kind=PatchKind.WIDEN_TRACE,
+                    net="VCC_3V3",
+                    layer="TopLayer",
+                    x_mm=15.0,
+                    y_mm=14.0,
+                    blocking_reason="unknown_blocking_token",
+                    advice="请结合周边走线手动调整。",
+                ),
+            ],
+        ),
+    )
+
+    doc = render_interactive_html_report(data)
+    visible_html = doc.split('<script id="eprjphys-data"', 1)[0]
+
+    # 1. Default disclaimer uses Chinese copy from NON_CERTIFICATION_DISCLAIMER_ZH
+    assert NON_CERTIFICATION_DISCLAIMER_ZH in DEFAULT_MODELING_DISCLAIMER
+    disclaimer_sec = re.search(
+        r'<section class="panel" id="modeling-boundary-disclaimer">(.*?)</section>',
+        visible_html,
+        flags=re.S,
+    )
+    assert disclaimer_sec is not None
+    assert NON_CERTIFICATION_DISCLAIMER_ZH in disclaimer_sec.group(1)
+    assert "Modeling Scope" not in disclaimer_sec.group(1)
+
+    # 2. Localized labels appear in visible tables and advice
+    for expected in (
+        "并联载流过孔",
+        "散热过孔",
+        "地回流缝合孔",
+        "加宽走线",
+        "偏心让位加宽",
+        "版图优化补丁",
+        "已应用",
+        "已回滚",
+        "校验失败",
+        "预演模式",
+        "执行出错",
+        "未知状态",
+        "命中禁止布线/禁止打孔区域",
+        "周围空间或安全间距受限",
+        "直流压降",
+        "电流密度",
+        "温升热点",
+        "回流路径",
+        "其他热点",
+        "双热阻（2R）",
+        "双热阻（JEDEC 2R）",
+        "板面近似",
+        "其他热模型",
+        "过载",
+        "警告",
+        "正常",
+    ):
+        assert expected in visible_html, f"Missing localized label: {expected}"
+
+    # 3. Raw snake_case / English enum tokens do not leak into visible HTML
+    for leaked in (
+        "add_current_via",
+        "add_thermal_via",
+        "add_stitching_via",
+        "widen_trace",
+        "shove_trace",
+        "unknown_patch_kind",
+        "rolled_back",
+        "validation_failed",
+        "dry_run",
+        "cli_error",
+        "unknown_patch_status",
+        "keepout_region:TopLayer",
+        "unknown_blocking_token",
+        "custom_raw_cat",
+        "2r_jedec",
+        "unknown_model_kind",
+        "unknown_via_st",
+        ">overloaded<",
+        ">warning<",
+        ">IR-Drop<",
+        ">Current Density<",
+        ">Thermal<",
+        ">Return-Path<",
+        ">surface<",
+        ">2r<",
+    ):
+        assert leaked not in visible_html, f"Raw token leaked into visible HTML: {leaked}"
+
+    # 4. Comparison KPI delta badges use matching °C and A/mm² units
+    assert "-12.50 °C (-14.7%)" in visible_html
+    assert "-22.00 A/mm² (-42.3%)" in visible_html
+    assert "A/mm2" not in visible_html
+
+    # 5. Embedded JSON preserves raw enum keys while adding localized kind_label
+    match = re.search(
+        r'<script id="eprjphys-data" type="application/json">(.*?)</script>',
+        doc,
+        flags=re.S,
+    )
+    assert match is not None
+    embedded = json.loads(match.group(1))
+    by_kind = {c["kind"]: c["kind_label"] for c in embedded["crossings"]}
+    assert by_kind == {
+        "antipad_void": RETURN_PATH_KIND_LABELS["antipad_void"],
+        "layer_transition": RETURN_PATH_KIND_LABELS["layer_transition"],
+        "split_crossing": RETURN_PATH_KIND_LABELS["split_crossing"],
+        "custom_return_kind": "回流路径不连续",
+    }
+    assert {h["category"] for h in embedded["hotspots"]} == {
+        "IR-Drop",
+        "Current Density",
+        "Thermal",
+        "Return-Path",
+        "custom_raw_cat",
+    }
 
 
 def test_thermal_via_never_escapes_board_outline_or_floats_off_copper() -> None:

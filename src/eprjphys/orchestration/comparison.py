@@ -15,12 +15,15 @@ from eprjphys.patching.generator import DowngradedRecommendation
 from eprjphys.report.html_report import BeforeAfterComparison, PatchStatusEntry
 
 
-def _comparison_origin(before, coupled):
+def comparison_origin(before, coupled):
     """Match the reference DC lattice across crops. Thermal grids cover the full board."""
     if coupled or not isinstance(before, BoardAnalysisBundle):
         return None
     lower = dc_grid(before.ir_result).get("grid_lower_mm")
     return tuple(lower) if lower else None
+
+
+_comparison_origin = comparison_origin
 
 
 def _trial_values(bundle: BoardAnalysisBundle) -> dict[str, Any]:
@@ -65,7 +68,7 @@ def _trial_conditions(bundle, requested_dx_mm, *, kind="virtual_prediction", geo
     }
 
 
-def _bundle_metrics_dict(bundle: BoardAnalysisBundle) -> dict[str, Any]:
+def bundle_metrics_dict(bundle: BoardAnalysisBundle) -> dict[str, Any]:
     ir = bundle.ir_result
     max_drop_mv = float(ir.max_ir_drop_v) * 1.0e3
     min_v = float(ir.reference_voltage_v - ir.max_ir_drop_v)
@@ -96,6 +99,9 @@ def _bundle_metrics_dict(bundle: BoardAnalysisBundle) -> dict[str, Any]:
     if loop_mv is not None:
         out["loop_drop_mv"] = _q0(loop_mv, PREC_MV)
     return out
+
+
+_bundle_metrics_dict = bundle_metrics_dict
 
 
 def _compute_delta_metrics(

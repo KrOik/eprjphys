@@ -47,6 +47,7 @@ from eprjphys.vcs import (
     load_manifest,
     run_ci_pipeline,
 )
+from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 from eprjphys.vcs.report_queries import finding_page, read_gate
 
 _REPORT_SELECTOR_KEYS = ("repo_root", "commit_id", "report_id", "target")
@@ -97,6 +98,8 @@ def run_pcb_gate(
     rules: dict[str, Any] | None = None,
     design: dict[str, Any] | None = None,
     min_score: float | None = None,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute `padcheck` or `dfm` against a single selected PCB in `path`."""
     selected = project.select(pcb_index) if project else project_cache.read_project(path, pcb_index)
@@ -119,6 +122,18 @@ def run_pcb_gate(
                 report.update(ok=False, verdict="fail")
     else:
         raise ValueError("Expected padcheck or dfm.")
+    waivers, fail_on_expired = load_gate_manifest_waivers(
+        manifest_path=manifest_path,
+        repo_root=repo_root,
+        board_path=path,
+    )
+    report = apply_gate_waivers(
+        action,
+        report,
+        waivers,
+        fail_on_expired_waivers=fail_on_expired,
+        min_score=min_score if action == "dfm" else None,
+    )
     return {**report, **selected.scope, "board_name": board.name, "board_modified_on_disk": False}
 
 

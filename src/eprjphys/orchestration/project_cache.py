@@ -12,7 +12,15 @@ from functools import lru_cache, wraps
 from pathlib import Path
 
 from eprjphys.adapters import load_board
-from eprjphys.adapters.jlc_schematic import _board_pins, _compute_pcb_parity, extract_project_pinout
+from eprjphys.adapters.jlc_schematic import (
+    board_pins as _board_pins,
+)
+from eprjphys.adapters.jlc_schematic import (
+    compute_pcb_parity as _compute_pcb_parity,
+)
+from eprjphys.adapters.jlc_schematic import (
+    extract_project_pinout,
+)
 from eprjphys.adapters.pcb_documents import load_document, pcb_documents
 from eprjphys.core.json_snapshot import JsonSnapshot, encode_json
 from eprjphys.core.pinout import build_project_pin_netlist
