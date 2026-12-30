@@ -128,7 +128,7 @@ const groups = {
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
   },
   'panel:rules-modal': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+    files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'bridge_client', 'engine_version', 'shell_chrome',
       'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
     exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
@@ -154,7 +154,7 @@ const groups = {
   },
   'panel:ui-prefs': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'topology_styles', 'topology_style_editor',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'topology_styles', 'topology_style_editor',
       'config_hot_reload', 'ota_catalog_client', 'intent_presets',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'rules_config', 'shell_chrome', 'physics_intent',
@@ -209,8 +209,8 @@ const groups = {
     exports: ['Bus', 'state', 'FilterWorkbench'],
   },
   'panel:signoff': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'WaiverPopover'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'EDS', 'WaiverPopover', 'WsSignoff'],
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
@@ -249,7 +249,7 @@ const groups = {
   },
   'panel:standard-hero': {
     files: [
-      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'core_state', 'store', 'components', 'menu_button', 'router', 'bridge_client',
       'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
       'engine_version', 'build_trust', 'engine_controller',
     ],
@@ -266,7 +266,7 @@ const groups = {
   },
   'panel:readiness': {
     files: [
-      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
       'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
       'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
     ],
@@ -278,7 +278,7 @@ const groups = {
     ],
   },
   'panel:empty-engine': {
-    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+    files: ['core_state', 'store', 'components', 'menu_button', 'bridge_client', 'engine_version', 'shell_chrome',
       'physics_inspector', 'physics_standard', 'engine_controller'],
     exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
       'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
@@ -305,7 +305,7 @@ const groups = {
   },
   'panel:onboarding': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'spotlight_guide',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'spotlight_guide',
       'router', 'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
       'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'rules_config', 'shell_chrome', 'ws_physics', 'physics_standard',
@@ -364,6 +364,14 @@ const groups = {
     files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_review'],
     exports: ['LayerUtils', 'EscapeUtils'],
     private: ['layerColor', 'buildEcnCsv'],
+  },
+  'panel:menu-button': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button',
+      'router', 'vcs_client', 'shell_chrome', 'ws_physics', 'physics_standard',
+      'waiver_popover', 'ws_signoff',
+    ],
+    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'bindShellChrome', 'PhysicsPanel', 'WsSignoff'],
   },
 };
 
