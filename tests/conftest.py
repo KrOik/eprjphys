@@ -22,7 +22,6 @@ if TYPE_CHECKING:
     from eprjphys.mcp.toolsets import EprjPhysMcpServer
 
 _IFRAME_BUILT = False
-_TIER_MARKERS = frozenset({"unit", "integration", "node", "browser", "private_corpus"})
 _TIER_GUARD_MODULE: Any | None = None
 
 
@@ -118,6 +117,7 @@ def pytest_collection_modifyitems(
     """Tag pure tests as ``unit``, deselect opt-in tiers, and build iframe on demand."""
     if config is not None:
         tier_guard = _load_tier_guard()
+        non_unit_markers = tier_guard.NON_UNIT_AUTO_EXCLUDE_MARKERS
         analysis_cache: dict[Path, Any] = {}
         run_browser = bool(config.getoption("--run-browser", default=False))
         run_private_corpus = bool(config.getoption("--run-private-corpus", default=False))
@@ -126,8 +126,10 @@ def pytest_collection_modifyitems(
         deselected: list[pytest.Item] = []
 
         for item in items:
-            has_tier_marker = any(item.get_closest_marker(m) is not None for m in _TIER_MARKERS)
-            if not has_tier_marker:
+            has_non_unit_marker = any(
+                item.get_closest_marker(m) is not None for m in non_unit_markers
+            )
+            if not has_non_unit_marker:
                 item_path = getattr(item, "path", None)
                 if isinstance(item_path, Path) and item_path.is_file():
                     analysis = analysis_cache.get(item_path)
