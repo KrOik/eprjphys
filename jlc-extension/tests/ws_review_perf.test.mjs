@@ -262,6 +262,7 @@ function createTrackedCanvasContext(stats, canvasEl) {
     lineCap: 'butt',
     lineJoin: 'miter',
     globalAlpha: 1,
+    imageSmoothingEnabled: true,
     font: '',
     setTransform() { stats.setTransform++; },
     clearRect() { stats.clearRect++; },
@@ -281,9 +282,10 @@ function createTrackedCanvasContext(stats, canvasEl) {
     fillText() { stats.fillText++; },
     measureText() { return { width: 60 }; },
     setLineDash() { stats.setLineDash++; },
-    drawImage(src) {
+    drawImage(src, ...args) {
       stats.drawImage++;
       stats.drawImageSources.push(src);
+      stats.drawImageCalls.push({ src, args });
     },
   };
   return ctx;
@@ -310,6 +312,7 @@ function freshStats() {
     setLineDash: 0,
     drawImage: 0,
     drawImageSources: [],
+    drawImageCalls: [],
   };
 }
 
@@ -505,7 +508,7 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
       const st = canvasStatsByEl.get(cv);
       if (!st) continue;
       for (const k of Object.keys(totals)) {
-        if (k === 'drawImageSources') continue;
+        if (k === 'drawImageSources' || k === 'drawImageCalls') continue;
         totals[k] += st[k];
       }
     }
@@ -1342,6 +1345,217 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
     mod.state.vcs.filters.kinds.pads = false;
     for (const [wx, wy] of testPoints) {
       expect(mod.helpers.findSnapPoint(diff, wx, wy)).toEqual(unindexedFindSnapPoint(diff, wx, wy));
+    }
+  });
+
+  test('active drag-pan reprojects gesture-padded bitmaps in O(1) across overlay, swipe, side-by-side, and blink modes and rebuilds crisp on mouseup', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const denseDiff = makeDenseSyntheticDiff(4000);
+
+    for (const mode of ['overlay', 'swipe', 'blink', 'side-by-side']) {
+      // Zoomed into middle of 200x160mm board so all 4 sides have hidden board extents
+      const startCam = { scale: 12, ox: -600, oy: -400 };
+      const { panel, cv } = mountReviewWithDiff(denseDiff, mode, startCam);
+      const cvA = panel.querySelector('#wsRevCanvasA');
+      const cvB = panel.querySelector('#wsRevCanvasB');
+      if (cvA) mockCanvasRect(cvA, 400, 600);
+      if (cvB) mockCanvasRect(cvB, 400, 600);
+      const targetCv = mode === 'side-by-side' ? cvA : cv;
+      const expectedSlots = (mode === 'swipe' || mode === 'side-by-side') ? 2 : 1;
+
+      vi.advanceTimersByTime(10);
+      flushAllRafs();
+
+      // Begin drag-pan and move 12 steps within the 40% gesture padding window
+      resetAllCanvasStats();
+      targetCv.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200, clientY: 200 }));
+      for (let step = 1; step <= 12; step++) {
+        targetCv.dispatchEvent(new MouseEvent('mousemove', {
+          bubbles: true,
+          clientX: 200 + step * 10,
+          clientY: 200 + step * 8,
+        }));
+        flushAllRafs();
+      }
+
+      // At most 1 padded offscreen rebuild per slot on the first pan step; remaining 11 steps are pure O(1) reprojections
+      const panOff = getOffscreenStatsTotal();
+      expect(panOff.clearRect).toBeLessThanOrEqual(expectedSlots);
+      if (mode === 'side-by-side') {
+        expect(canvasStatsByEl.get(cvA).drawImage).toBe(12);
+        expect(canvasStatsByEl.get(cvB).drawImage).toBe(12);
+      } else {
+        expect(canvasStatsByEl.get(cv).drawImage).toBe(12 * expectedSlots);
+      }
+
+      // Release mouse button -> settles and rebuilds crisp unpadded offscreen layers at exact viewport size
+      resetAllCanvasStats();
+      window.dispatchEvent(new MouseEvent('mouseup'));
+      flushAllRafs();
+
+      const settleOff = getOffscreenStatsTotal();
+      expect(settleOff.clearRect).toBe(expectedSlots);
+      const blitTarget = mode === 'side-by-side' ? cvA : cv;
+      const settleCalls = canvasStatsByEl.get(blitTarget).drawImageCalls;
+      expect(settleCalls.length).toBeGreaterThanOrEqual(1);
+      const lastBlit = settleCalls[settleCalls.length - 1];
+      // Settled frame blits unpadded bitmap at exact (0, 0, w, h)
+      expect(lastBlit.args[0]).toBe(0);
+      expect(lastBlit.args[1]).toBe(0);
+    }
+  });
+
+  test('wheel-zoom reprojects with exact Y-up alignment, refreshes once when exceeding ratio bounds, and settles after WHEEL_SETTLE_MS', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    // Whole 100x100mm board fits inside 800x600 viewport at scale=4, ox=150, oy=100
+    const { cv } = mountReviewWithDiff(diff, 'overlay', { scale: 4, ox: 150, oy: 100 });
+    mod.state.vcs.diffBoardBbox = [0, 0, 100, 100];
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // 4 consecutive wheel zoom-in steps (1.16^4 = 1.81 <= 2.5): 0 offscreen rebuilds!
+    resetAllCanvasStats();
+    const cursorX = 350;
+    const cursorY = 260;
+    const initWorldX = (cursorX - 150) / 4;
+    const initWorldY = ((600 - cursorY) - 100) / 4;
+    for (let i = 0; i < 4; i++) {
+      cv.dispatchEvent(new window.WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        clientX: cursorX,
+        clientY: cursorY,
+        deltaY: -100,
+      }));
+      flushAllRafs();
+    }
+
+    const zoomOff = getOffscreenStatsTotal();
+    expect(zoomOff.clearRect).toBe(0);
+    const mainStats = canvasStatsByEl.get(cv);
+    expect(mainStats.drawImage).toBe(4);
+
+    // Verify exact Y-up reprojection math: cursor world point maps to exact (cursorX, cursorY) on screen
+    const lastReproj = mainStats.drawImageCalls[mainStats.drawImageCalls.length - 1];
+    const [dx, dy, dw, dh] = lastReproj.args;
+    const ratio = mod.state.vcs.diffCam.scale / 4;
+    expect(dw).toBeCloseTo(800 * ratio, 5);
+    expect(dh).toBeCloseTo(600 * ratio, 5);
+    // Where (initWorldX, initWorldY) was painted on the initial 800x600 offscreen bitmap:
+    const offUx = initWorldX * 4 + 150;
+    const offUy = 600 - (initWorldY * 4 + 100);
+    expect(dx + offUx * ratio).toBeCloseTo(cursorX, 5);
+    expect(dy + offUy * ratio).toBeCloseTo(cursorY, 5);
+
+    // Zoom further past 2.5x ratio -> triggers padded cache refresh once, then continues reprojecting
+    resetAllCanvasStats();
+    for (let i = 0; i < 5; i++) {
+      cv.dispatchEvent(new window.WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        clientX: cursorX,
+        clientY: cursorY,
+        deltaY: -100,
+      }));
+      flushAllRafs();
+    }
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+    expect(mainStats.drawImage).toBe(5);
+
+    // Before 140ms settle delay -> no settled rebuild yet
+    resetAllCanvasStats();
+    vi.advanceTimersByTime(100);
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(0);
+
+    // After 140ms settle delay -> rebuilds crisp unpadded bitmap at exact viewport dimensions
+    vi.advanceTimersByTime(60);
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+    const settledCall = mainStats.drawImageCalls[mainStats.drawImageCalls.length - 1];
+    expect(settledCall.args[0]).toBe(0);
+    expect(settledCall.args[1]).toBe(0);
+    expect(settledCall.args[2]).toBe(800);
+    expect(settledCall.args[3]).toBe(600);
+  });
+
+  test('animated diffTargetCam focus jump reprojects during animation and settles crisply on final frame', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { cv } = mountReviewWithDiff(diff, 'overlay', { scale: 4, ox: 150, oy: 100 });
+    mod.state.vcs.diffBoardBbox = [0, 0, 100, 100];
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // Animate camera to a nearby target within 2.5x scale ratio
+    resetAllCanvasStats();
+    mod.state.vcs.diffTargetCam = { scale: 7, ox: 80, oy: 60 };
+    mod.Bus.emit('theme'); // trigger initial drawFrame? Wait: theme invalidates cache; instead trigger via swipe/mode or direct schedule
+    // Reset after initial frame by starting target cam cleanly via Fit/step button or wheel->target
+    flushAllRafs(40);
+
+    // Now test clean animated transition from already-cached state via #wsRevFit (which calls fitBbox(..., true))
+    mod.state.vcs.diffCam = { scale: 6, ox: 100, oy: 80 };
+    mod.state.vcs.diffTargetCam = null;
+    mod.Bus.emit('theme');
+    flushAllRafs();
+
+    resetAllCanvasStats();
+    const fitBtn = document.querySelector('#wsRevFit');
+    fitBtn.click();
+    const frames = flushAllRafs(60);
+    expect(frames).toBeGreaterThan(3);
+    expect(mod.state.vcs.diffTargetCam).toBeNull();
+    // Should have far fewer offscreen rebuilds than animation frames (only final settled frame + at most 1 padded rebuild)
+    expect(getOffscreenStatsTotal().clearRect).toBeLessThanOrEqual(2);
+    const mainStats = canvasStatsByEl.get(cv);
+    expect(mainStats.drawImage).toBe(frames);
+    const finalCall = mainStats.drawImageCalls[mainStats.drawImageCalls.length - 1];
+    expect(finalCall.args[0]).toBe(0);
+    expect(finalCall.args[1]).toBe(0);
+  });
+
+  test('isolation target, filters, diffOnly, showLabels, theme, and diff changes immediately invalidate caches even mid-gesture', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel, cv } = mountReviewWithDiff(diff, 'overlay', { scale: 4, ox: 150, oy: 100 });
+    mod.state.vcs.diffBoardBbox = [0, 0, 100, 100];
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // Start an active wheel gesture
+    cv.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 400, clientY: 300, deltaY: -100 }));
+    flushAllRafs();
+
+    // Mid-gesture isolation toggle must immediately invalidate and re-render
+    resetAllCanvasStats();
+    mod.state.vcs.diffIsolation = { active: true, source: 'search' };
+    const searchInp = panel.querySelector('#wsRevSearch');
+    if (searchInp) {
+      searchInp.value = 'VCC';
+      searchInp.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    const isoBtn = panel.querySelector('#wsRevIsolateBtn');
+    if (isoBtn) isoBtn.click();
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBeGreaterThanOrEqual(1);
+
+    // Mid-gesture mode switches (overlay -> swipe -> blink -> side-by-side -> overlay) produce no errors and keep memory bounded
+    expect(() => {
+      panel.querySelector('[data-rev-mode="swipe"]').click();
+      flushAllRafs();
+      panel.querySelector('[data-rev-mode="blink"]').click();
+      flushAllRafs();
+      panel.querySelector('[data-rev-mode="side-by-side"]').click();
+      flushAllRafs();
+      panel.querySelector('[data-rev-mode="overlay"]').click();
+      flushAllRafs();
+    }).not.toThrow();
+    expect(createdOffscreenCanvases.length).toBeLessThanOrEqual(3);
+    for (const off of createdOffscreenCanvases) {
+      expect(off.width).toBeLessThanOrEqual(4096);
+      expect(off.height).toBeLessThanOrEqual(4096);
     }
   });
 

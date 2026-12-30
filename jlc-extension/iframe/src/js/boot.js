@@ -8,6 +8,7 @@
     renderParseWarningsBar();
   });
   $('fileInput').addEventListener('change', handleLocalFileChange);
+  if ($('edsWsHost')) bindWorkspaceBoardDrop($('edsWsHost'));
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
     const target = /** @type {Element} */ (ev.target);
@@ -35,6 +36,9 @@
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
   if ($('btnScanRails')) $('btnScanRails').addEventListener('click', handleScanAllRails);
   if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
+  if ($('btnDcBaseline')) $('btnDcBaseline').addEventListener('click', () => toggleDcBaseline());
+  if ($('btnDcBaselineClear')) $('btnDcBaselineClear').addEventListener('click', () => clearDcBaseline());
+  if ($('btnDcBaselineRepin')) $('btnDcBaselineRepin').addEventListener('click', () => pinDcBaseline());
   $('btnClearHighlight').addEventListener('click', handleClearHighlightClick);
   $('btnCloseBanner').addEventListener('click', hideBanner);
 

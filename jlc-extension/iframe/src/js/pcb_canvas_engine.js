@@ -128,7 +128,7 @@
         this._showRulers = o.rulers !== false;
         this._fullDetailWhenSettled = Boolean(o.fullDetailWhenSettled);
         this._bboxCache = null;
-        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number, lodTier: string, dpr: number, overlayTexVersion: number } | null }>} */
         this._boardBaseCache = new Map();
         /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
         this._boardDetailCache = new Map();
@@ -157,6 +157,12 @@
         this._overlayLatestRequestId = 0;
         this._overlayPendingJob = null;
         this._overlayRepaintRaf = 0;
+        this._refineRaf = 0;
+        this._stageAllowed = false;
+        this._refineBudget = 0;
+        this._refineNeeded = false;
+        this._inStagedRefine = false;
+        this._lastCanvasDpr = 0;
         this._lastRenderTarget = null;
         this._lastRenderOpts = null;
         this._syncOverlayOnly = false;
@@ -219,6 +225,7 @@
           this.edaLayerColors = { byName: {}, byId: {} };
         }
         this._layerPaletteCache.clear();
+        this._cancelStagedRefinement();
         this._clearBoardBaseCache();
         this._clearBoardDetailCache();
         return this;
@@ -362,6 +369,7 @@
       }
 
       releaseBuffers() {
+        this._cancelStagedRefinement();
         this._releaseOverlayBuffers();
         this._clearBoardBaseCache();
         this._clearBoardDetailCache();
@@ -371,6 +379,7 @@
       }
 
       destroy() {
+        this._cancelStagedRefinement();
         this._disposeFieldWorker();
         this._lastRenderTarget = null;
         this._lastRenderOpts = null;
@@ -406,6 +415,7 @@
       }
 
       setScene(scene, opts) {
+        this._cancelStagedRefinement();
         const nextScene = scene && typeof scene === 'object' ? scene : null;
         const o = opts || {};
         const sceneChanged = nextScene !== this.scene;
@@ -472,6 +482,7 @@
       setViewOptions(opts) {
         const next = normalizeViewOptions(opts);
         if (!this.viewOptions || this.viewOptions._key !== next._key) {
+          this._cancelStagedRefinement();
           this.viewOptions = next;
           this._clearBoardBaseCache();
           this._clearBoardDetailCache();
@@ -774,6 +785,9 @@
         this.activeLayer = nextLayer;
         const nextEff = this._effectiveLayer();
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
+        if (prevEff !== nextEff) {
+          this._cancelStagedRefinement();
+        }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
         }
@@ -799,6 +813,7 @@
       }
 
       setHeatmapOverlay(overlayOpts) {
+        this._cancelStagedRefinement();
         if (!overlayOpts || !overlayOpts.hm) {
           this._disposeFieldWorker();
           this._releaseOverlayBuffers();
@@ -833,6 +848,7 @@
           this._overlayPendingJob = null;
           this._overlayLatestRequestId += 1;
           this.overlay.offscreen = null;
+          this._overlayTexCap = 0;
           this.overlay.cacheKey = key;
         }
         this.overlay.hm = hm;
@@ -857,6 +873,7 @@
       setOverlayVisible(visible) {
         const next = Boolean(visible);
         const changed = this.overlay.visible !== next;
+        if (changed) this._cancelStagedRefinement();
         this.overlay.visible = next;
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
@@ -865,11 +882,13 @@
       }
 
       setOverlayOpacity(opacity) {
+        this._cancelStagedRefinement();
         this.overlay.opacity = Math.max(0.05, Math.min(1.0, finiteOr(opacity, 0.58)));
         return this;
       }
 
       dispose() {
+        this._cancelStagedRefinement();
         this._disposeFieldWorker();
         this._lastRenderTarget = null;
         this._lastRenderOpts = null;
@@ -1008,6 +1027,7 @@
       }
 
       fitToBoard(width, height, padPx) {
+        this._cancelStagedRefinement();
         const cw = Math.max(80, finiteOr(width, this.viewport.width));
         const ch = Math.max(80, finiteOr(height, this.viewport.height));
         this.viewport.width = cw;
@@ -1080,6 +1100,7 @@
         const [wx, wy] = this.screenToWorld(screenX, screenY);
         const nextScale = Math.max(this.cam.minScale, Math.min(this.cam.maxScale, this.cam.scale * f));
         if (Math.abs(nextScale - this.cam.scale) < 1e-9) return this.cam;
+        this._cancelStagedRefinement();
         this.cam.scale = nextScale;
         const [minX, _minY, _maxX, maxY] = this.getBoardBbox();
         this.cam.offsetX = screenX - (wx - minX) * nextScale;
@@ -1089,6 +1110,7 @@
       }
 
       panBy(dxPx, dyPx) {
+        this._cancelStagedRefinement();
         this.cam.offsetX += finiteOr(dxPx, 0);
         this.cam.offsetY += finiteOr(dyPx, 0);
         this.cam.isFitted = false;
@@ -1096,6 +1118,7 @@
       }
 
       focusPoint(xMm, yMm, spanMm) {
+        this._cancelStagedRefinement();
         const cw = Math.max(80, this.viewport.width);
         const ch = Math.max(80, this.viewport.height);
         if (spanMm && spanMm > 0) {
@@ -1111,6 +1134,7 @@
 
       setInteracting(active) {
         this._interacting = Boolean(active);
+        if (this._interacting) this._cancelStagedRefinement();
         return this;
       }
 
@@ -1379,17 +1403,17 @@
       }
 
       _gesturePadding() {
-        if (!this._interacting) return NO_PADDING;
+        if (this._syncOverlayOnly) return NO_PADDING;
         const { width, height } = this.viewport;
         const [minX, minY, maxX, maxY] = this.getBoardBbox();
         const { scale, offsetX, offsetY } = this.cam;
         const clip = (hidden, limit) => Math.ceil(Math.max(0, Math.min(hidden, limit)));
-        return {
-          left: clip(-offsetX, width * GESTURE_PADDING),
-          right: clip(offsetX + (maxX - minX) * scale - width, width * GESTURE_PADDING),
-          top: clip(-offsetY, height * GESTURE_PADDING),
-          bottom: clip(offsetY + (maxY - minY) * scale - height, height * GESTURE_PADDING),
-        };
+        const left = clip(-offsetX, width * GESTURE_PADDING);
+        const right = clip(offsetX + (maxX - minX) * scale - width, width * GESTURE_PADDING);
+        const top = clip(-offsetY, height * GESTURE_PADDING);
+        const bottom = clip(offsetY + (maxY - minY) * scale - height, height * GESTURE_PADDING);
+        if (!left && !right && !top && !bottom) return NO_PADDING;
+        return { left, right, top, bottom };
       }
 
       _withPaddedView(pad, paint) {
@@ -1408,22 +1432,72 @@
         }
       }
 
-      _viewMeta(staticKey) {
-        return {
+      _viewMeta(staticKey, extra) {
+        const lod = this._activeLod;
+        const meta = {
           staticKey,
           scale: this.cam.scale,
           offsetX: this.cam.offsetX,
           offsetY: this.cam.offsetY,
           width: this.viewport.width,
           height: this.viewport.height,
+          lodTier: lod ? lod.tier : 'detail',
+          dpr: this.viewport.dpr,
+          overlayTexVersion: this._overlayTexVersion,
         };
+        if (extra && typeof extra === 'object') {
+          Object.assign(meta, extra);
+        }
+        return meta;
+      }
+
+      _canReuseSettledMeta(meta, staticKey, targetLodTier, targetDpr, targetTexVersion) {
+        if (!meta || meta.staticKey !== staticKey) return false;
+        if (!(meta.scale > 0)) return false;
+        if (Math.abs(this.cam.scale - meta.scale) > 1e-6) return false;
+        if (meta.lodTier !== targetLodTier) return false;
+        if (meta.dpr !== targetDpr) return false;
+        if (targetTexVersion !== undefined && meta.overlayTexVersion !== targetTexVersion) return false;
+        return true;
+      }
+
+      _cancelStagedRefinement() {
+        if (this._refineRaf) {
+          if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this._refineRaf);
+          } else {
+            clearTimeout(this._refineRaf);
+          }
+          this._refineRaf = 0;
+        }
+        this._refineNeeded = false;
+      }
+
+      _scheduleStagedRefinement() {
+        if (this._refineRaf) return;
+        const target = this._lastRenderTarget;
+        const opts = this._lastRenderOpts;
+        if (!target || typeof requestAnimationFrame !== 'function') return;
+        this._refineRaf = requestAnimationFrame(() => {
+          this._refineRaf = 0;
+          if (this._interacting) return;
+          const curTarget = this._lastRenderTarget;
+          if (!curTarget) return;
+          if (typeof curTarget.isConnected === 'boolean' && !curTarget.isConnected) return;
+          this._inStagedRefine = true;
+          try {
+            this.render(curTarget, this._lastRenderOpts || opts);
+          } finally {
+            this._inStagedRefine = false;
+          }
+        });
       }
 
       getRenderQuality() {
         return Object.assign({}, this._activeLod);
       }
 
-      _computeReprojectRect(meta) {
+      _computeReprojectRect(meta, tol = 2) {
         if (!meta || !(meta.scale > 0)) return null;
         const r = this.cam.scale / meta.scale;
         if (!(r >= 0.4 && r <= 2.5)) return null;
@@ -1440,7 +1514,6 @@
         const visRight = Math.min(cw, this.cam.offsetX + bwPx);
         const visTop = Math.max(0, this.cam.offsetY);
         const visBottom = Math.min(ch, this.cam.offsetY + bhPx);
-        const tol = 2;
         if (dx > visLeft + tol || dx + dw < visRight - tol || dy > visTop + tol || dy + dh < visBottom - tol) {
           return null;
         }
@@ -1473,8 +1546,8 @@
         ) {
           return this._hmMaskCanvas;
         }
-        const staticKey = this._maskStaticKey(dpr, layer, net, clearance, lodTier);
-        const key = `${width}\x1f${height}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${staticKey}`;
+        const staticKey = this._maskStaticKey(layer, net, clearance);
+        const key = `${width}\x1f${height}\x1f${dpr}\x1f${scale}\x1f${offsetX}\x1f${offsetY}\x1f${lodTier}\x1f${staticKey}`;
         const mask = this._hmMaskCanvas || document.createElement('canvas');
         const mw = Math.max(1, Math.floor(width * dpr));
         const mh = Math.max(1, Math.floor(height * dpr));
@@ -1489,6 +1562,12 @@
         if (this._interacting) {
           const wide = this._gestureMask();
           ctx.drawImage(wide.canvas, wide.rect[0], wide.rect[1], wide.rect[2], wide.rect[3]);
+        } else if (!this._syncOverlayOnly) {
+          const wide = this._ensureWideMask();
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(wide.canvas, wide.rect[0], wide.rect[1], wide.rect[2], wide.rect[3]);
+          ctx.restore();
         } else {
           this._paintCopperMask(ctx);
         }
@@ -1516,23 +1595,41 @@
       }
 
       _maskStaticKey(
-        dpr = this.viewport.dpr,
         layer = this._effectiveLayer(),
         net = this.overlay.net == null ? '' : this.overlay.net,
         clearance = this._maskClearance(),
-        lodTier = this._activeLod ? this._activeLod.tier : 'detail',
       ) {
-        return `${dpr}\x1f${layer == null ? '' : layer}\x1f${net}\x1f${clearance}\x1f${lodTier}`;
+        return `${layer == null ? '' : layer}\x1f${net}\x1f${clearance}`;
       }
 
-      _gestureMask() {
+      _ensureWideMask(padOverride) {
         const staticKey = this._maskStaticKey();
-        const cached = this._wideMask;
-        const rect = cached && cached.meta.staticKey === staticKey ? this._computeReprojectRect(cached.meta) : null;
-        if (rect) return { canvas: cached.canvas, rect };
-        const canvas = cached ? cached.canvas : document.createElement('canvas');
+        const lodTier = this._activeLod ? this._activeLod.tier : 'detail';
         const { dpr } = this.viewport;
-        const pad = this._gesturePadding();
+        const cached = this._wideMask;
+        if (cached && cached.canvas && cached.meta) {
+          if (this._interacting) {
+            if (cached.meta.staticKey === staticKey) {
+              const rect = this._computeReprojectRect(cached.meta);
+              if (rect) return { canvas: cached.canvas, rect };
+            }
+          } else if (this._canReuseSettledMeta(cached.meta, staticKey, lodTier, dpr)) {
+            const rect = this._computeReprojectRect(cached.meta, 0.01);
+            if (rect) {
+              return {
+                canvas: cached.canvas,
+                rect: [
+                  this.cam.offsetX - cached.meta.offsetX,
+                  this.cam.offsetY - cached.meta.offsetY,
+                  cached.meta.width,
+                  cached.meta.height,
+                ],
+              };
+            }
+          }
+        }
+        const canvas = cached && cached.canvas ? cached.canvas : document.createElement('canvas');
+        const pad = padOverride || this._gesturePadding();
         return this._withPaddedView(pad, () => {
           const { width, height } = this.viewport;
           const cw = Math.max(1, Math.floor(width * dpr));
@@ -1548,6 +1645,10 @@
           this._wideMask = { canvas, meta: this._viewMeta(staticKey) };
           return { canvas, rect: [-pad.left, -pad.top, width, height] };
         });
+      }
+
+      _gestureMask() {
+        return this._ensureWideMask();
       }
 
       copperMaskSample() {
@@ -1753,8 +1854,12 @@
 
         if (isDomCanvas) {
           const canvas = canvasOrTarget;
-          const pw = Math.max(1, Math.floor(cw * dpr));
-          const ph = Math.max(1, Math.floor(ch * dpr));
+          const canvasDpr = (this._interacting && !sizeChanged && this._lastCanvasDpr > dpr)
+            ? this._lastCanvasDpr
+            : dpr;
+          this._lastCanvasDpr = canvasDpr;
+          const pw = Math.max(1, Math.floor(cw * canvasDpr));
+          const ph = Math.max(1, Math.floor(ch * canvasDpr));
           if (canvas.width !== pw || canvas.height !== ph) {
             canvas.width = pw;
             canvas.height = ph;
@@ -1762,7 +1867,7 @@
           ctx = canvas.getContext('2d');
           if (!ctx) return null;
           if (typeof ctx.setTransform === 'function') {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
           }
         }
 
@@ -1790,10 +1895,31 @@
           for (const component of this.highlights.components) components.set(component.ref, component);
         }
         const compRefSet = new Set(components.keys());
-        this._drawBoardBase(ctx, theme, copper, compRefSet);
-        this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
-        this._drawHeatmapOverlay(ctx);
-        this._drawBoardDetail(ctx, copper, components);
+        const canStage = Boolean(
+          !this._interacting
+          && !this._syncOverlayOnly
+          && !o.sync
+          && typeof requestAnimationFrame === 'function'
+          && canvasOrTarget
+          && !(typeof canvasOrTarget.isConnected === 'boolean' && !canvasOrTarget.isConnected)
+        );
+        this._stageAllowed = canStage;
+        this._refineBudget = this._inStagedRefine ? 1 : 0;
+        this._refineNeeded = false;
+        try {
+          this._drawBoardBase(ctx, theme, copper, compRefSet);
+          this._drawBoardBaseHighlights(ctx, theme, copper, compRefSet);
+          this._drawHeatmapOverlay(ctx);
+          this._drawBoardDetail(ctx, copper, components);
+        } finally {
+          this._stageAllowed = false;
+          this._refineBudget = 0;
+        }
+        if (canStage && this._refineNeeded) {
+          this._scheduleStagedRefinement();
+        } else if (!canStage) {
+          this._cancelStagedRefinement();
+        }
         this._drawBoardDetailHighlights(ctx, copper);
         this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
@@ -2077,6 +2203,7 @@
         const nextIdx = this._camHistoryIdx + (delta < 0 ? -1 : 1);
         if (nextIdx < 0 || nextIdx >= this._camHistory.length) return false;
         this._camHistoryIdx = nextIdx;
+        this._cancelStagedRefinement();
         const snap = this._camHistory[nextIdx];
         this.cam.offsetX = snap.offsetX;
         this.cam.offsetY = snap.offsetY;
@@ -2153,6 +2280,7 @@
 
         const markInteracting = () => {
           this._interacting = true;
+          this._cancelStagedRefinement();
           clearSettleTimer();
           settleTimer = setTimeout(() => {
             settleTimer = null;
@@ -2356,6 +2484,7 @@
           if (this._interactionUnbinds) this._interactionUnbinds.delete(unbind);
           clearSettleTimer();
           cancelCamRaf();
+          this._cancelStagedRefinement();
           this._interacting = false;
           canvas.removeEventListener('wheel', onWheel);
           canvas.removeEventListener('mousedown', onMouseDown);

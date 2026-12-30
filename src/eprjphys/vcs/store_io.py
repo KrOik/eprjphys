@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
-import tempfile
 import time
 import zipfile
 from collections.abc import Iterator
@@ -14,7 +12,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from eprjphys.adapters.jlc_eprj3 import _validate_zip_member
+from eprjphys.core.atomic_io import atomic_write_bytes, atomic_write_json
+from eprjphys.core.zip_guard import validate_zip_member
 from eprjphys.vcs.store_errors import IntegrityError, VcsError
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -44,39 +43,9 @@ def _parse_utc(text: str) -> datetime:
     return dt.astimezone(UTC)
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp_path = Path(fh.name)
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        for delay in (0.02, 0.05, 0.1, 0.2):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except OSError as exc:
-                if getattr(exc, "winerror", None) not in {5, 32}:
-                    raise
-                time.sleep(delay)
-        os.replace(tmp_path, path)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _atomic_write_json(path: Path, payload: Any) -> None:
-    text = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    _atomic_write_bytes(path, text.encode("utf-8"))
+_atomic_write_bytes = atomic_write_bytes
+_atomic_write_json = atomic_write_json
+_validate_zip_member = validate_zip_member
 
 
 def _validate_ref_name(name: str, *, kind: str = "ref") -> str:

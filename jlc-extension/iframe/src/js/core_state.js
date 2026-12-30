@@ -354,6 +354,7 @@
     rails: [],
     boardSummary: null,
     analysis: null,
+    dcBaseline: null, // Lightweight snapshot of pinned DC Drop solve for inline KPI deltas
     analysisRun: null,
     analysisProgress: null,
     lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
@@ -463,6 +464,7 @@
       managedBoardPath: '',
       owner: 'human:engineer',
       lockReason: '',
+      releaseLockOnCommit: false,
       initialized: false,
       branch: null,
       headCommit: null,

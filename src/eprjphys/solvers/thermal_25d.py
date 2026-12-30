@@ -1065,7 +1065,7 @@ def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
     return shapely.union_all(lands).wkb_hex if lands else None
 
 
-def _detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | None:
+def detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | None:
     """Detect an exposed thermal pad or power tab among a component's pads, if present.
 
     Supports both >=5-lead EPAD packages (QFN/DFN/eSOP/VQFN) and 3-4-lead power tab
@@ -1159,7 +1159,7 @@ def _infer_region_area_m2(region: Any, n_region_cells: int, cell_area_m2: float)
     return max(float(n_region_cells), 1.0) * cell_area_m2
 
 
-def _extract_stackup_layer_thermal_k(
+def extract_stackup_layer_thermal_k(
     board: BoardGeometry,
     layer_names: Sequence[str],
     materials: ThermalMaterialProps,
@@ -5732,3 +5732,7 @@ def solve_coupled_electro_thermal_from_board(
         extra_rail_ir_results=last_extra_ir,
         return_net=return_net,
     )
+
+
+_detect_epad_pad = detect_epad_pad
+_extract_stackup_layer_thermal_k = extract_stackup_layer_thermal_k

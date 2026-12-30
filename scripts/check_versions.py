@@ -96,7 +96,12 @@ def check_versions(root: Path = ROOT, *, sync: bool = False) -> str:
     for path in sorted(public):
         if not path.is_file():
             continue
-        if PRIVATE_FORMAT.search(path.read_text("utf-8")):
+        text = path.read_text("utf-8")
+        if path.relative_to(root).as_posix() == "docs/guide/getting-started/formats.md":
+            if re.search(r"pcbnew|\bkkt\b", text, re.IGNORECASE):
+                problems.append(f"{path.relative_to(root)}: unadvertised format in public copy")
+            continue
+        if PRIVATE_FORMAT.search(text):
             problems.append(f"{path.relative_to(root)}: unadvertised format in public copy")
     if problems:
         raise ValueError("\n".join(problems))

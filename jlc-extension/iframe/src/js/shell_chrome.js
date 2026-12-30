@@ -364,7 +364,6 @@
       cfgRepoRoot: $('cfgRepoRoot') ? String($('cfgRepoRoot').value) : '',
       cfgBoardPath: $('cfgBoardPath') ? String($('cfgBoardPath').value) : '',
       cfgOwner: $('cfgOwner') ? String($('cfgOwner').value) : '',
-      bridgeUrl: $('bridgeUrl') ? String($('bridgeUrl').value) : '',
     };
   }
 
@@ -381,8 +380,10 @@
       try {
         dlg.showModal();
       } catch (_e) {
-        dlg.setAttribute?.('open', 'open');
+        dlg.setAttribute?.('open', '');
       }
+    } else if (!dlg.hasAttribute?.('open')) {
+      dlg.setAttribute?.('open', '');
     }
   }
 
@@ -393,9 +394,95 @@
       try {
         dlg.close();
       } catch (_e) {}
-    } else if (typeof dlg.removeAttribute === 'function') {
+    }
+    if (typeof dlg.removeAttribute === 'function') {
       dlg.removeAttribute('open');
     }
+  }
+
+  function isShortcutsDialogOpen() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return false;
+    return dlg.classList.contains('open') || dlg.hasAttribute('open') || Boolean(dlg.open);
+  }
+
+  function formatShortcutKeyLabel(raw, fallback) {
+    const val = String(raw || fallback || '').trim();
+    if (!val) return String(fallback || '');
+    if (val.toLowerCase() === 'escape') return 'Esc';
+    return val;
+  }
+
+  function syncShortcutsDialogKeys() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    const cc = typeof getCanvasControls === 'function'
+      ? getCanvasControls()
+      : { fitKey: 'k', probeKey: 'm', clearKey: 'Escape' };
+    const map = {
+      fitKey: formatShortcutKeyLabel(cc.fitKey, 'k'),
+      probeKey: formatShortcutKeyLabel(cc.probeKey, 'm'),
+      clearKey: formatShortcutKeyLabel(cc.clearKey, 'Escape'),
+    };
+    dlg.querySelectorAll('[data-shortcut-key]').forEach((el) => {
+      const k = el.getAttribute('data-shortcut-key');
+      if (k && Object.prototype.hasOwnProperty.call(map, k)) {
+        el.textContent = map[k];
+      }
+    });
+  }
+
+  function openShortcutsDialog() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    syncShortcutsDialogKeys();
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(dlg);
+      if (!dlg.hasAttribute('open')) dlg.setAttribute('open', '');
+    } else {
+      showNativeDialog(dlg);
+      const focusEl = $('btnDismissShortcutsDialog') || $('btnCloseShortcutsDialog');
+      if (focusEl) focusEl.focus({ preventScroll: true });
+    }
+  }
+
+  function closeShortcutsDialog() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.close(dlg);
+      dlg.classList.remove('open');
+      dlg.removeAttribute('open');
+    } else {
+      closeNativeDialog(dlg);
+    }
+  }
+
+  function toggleShortcutsDialog() {
+    if (isShortcutsDialogOpen()) closeShortcutsDialog();
+    else openShortcutsDialog();
+  }
+
+  function isEditableShortcutTarget(target) {
+    const check = (node) => {
+      if (!node) return false;
+      if (node instanceof HTMLElement && node.isContentEditable) return true;
+      if (node instanceof Element) {
+        if (node.closest('input, textarea, select, [role="textbox"], [contenteditable=""], [contenteditable="true"]')) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return check(target) || check(document.activeElement);
+  }
+
+  function isShortcutsToggleKey(ev) {
+    if (ev.isComposing || ev.defaultPrevented) return false;
+    if (isEditableShortcutTarget(ev.target)) return false;
+    if (ev.key === '?' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return true;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === '/' || ev.code === 'Slash')) return true;
+    return false;
   }
 
   function settlePendingConfirmModal() {
@@ -656,6 +743,7 @@
           sideBackClick: 'view_back',
           sideForwardClick: 'view_forward',
           fitKey: 'k',
+          probeKey: 'm',
           clearKey: 'Escape',
         };
     const optHtml = (choices, current) => choices.map(([val, label]) =>
@@ -726,6 +814,7 @@
       ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
       ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
       ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
+      ['切换探针模式快捷键', makeInput('切换探针模式快捷键', 'probeKey', cc.probeKey, 'm')],
       ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
     ];
     body.innerHTML =
@@ -776,13 +865,14 @@
     }
     if (typeof syncBridgeUrlInputDisplay === 'function') {
       syncBridgeUrlInputDisplay();
-    } else if ($('cfgTechSummary')) {
-      $('cfgTechSummary').textContent = '引擎地址：' + getValidatedBridgeBase();
+    } else {
+      const fallbackSummary = '引擎地址：' + getValidatedBridgeBase();
+      if ($('cfgTechSummary')) $('cfgTechSummary').textContent = fallbackSummary;
+      if ($('cfgConnectEndpointSummary')) $('cfgConnectEndpointSummary').textContent = fallbackSummary;
     }
     if (typeof renderBuildTrustUi === 'function') {
       renderBuildTrustUi();
     }
-    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = snapshotConnectDrawerValues();
     if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
@@ -798,14 +888,14 @@
     if (!el) return;
     if (!msg) {
       el.textContent = '';
-      if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = true;
+      if ('hidden' in el) el.hidden = true;
       else el.style.display = 'none';
       el.style.color = '';
       el.removeAttribute('data-tone');
       return;
     }
     el.textContent = msg;
-    if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = false;
+    if ('hidden' in el) el.hidden = false;
     else el.style.display = 'block';
     el.setAttribute('data-tone', tone || 'info');
     if (tone === 'ok') el.style.color = 'var(--verdict-pass-fg)';
@@ -821,9 +911,9 @@
     }
   }
 
-  function resetBridgeEndpointCheck(key = 'settings', opts) {
-    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
-    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+  function resetBridgeEndpointCheck(key = 'engine', opts) {
+    const buttonId = opts?.buttonId || 'engineBtnCheck';
+    const statusId = opts?.statusId || 'engineBridgeCheckStatus';
     const check = bridgeEndpointChecks.get(key);
     bridgeEndpointChecks.delete(key);
     check?.controller.abort();
@@ -832,15 +922,11 @@
     setBridgeEndpointCheckStatus(statusId, '', '');
   }
 
-  function resetSettingsBridgeCheck() {
-    resetBridgeEndpointCheck('settings', { buttonId: 'btnCheck', statusId: 'cfgBridgeCheckStatus' });
-  }
-
   async function checkBridgeEndpointDraft(opts) {
-    const key = opts?.key || 'settings';
-    const inputId = opts?.inputId || (key === 'engine' ? 'engineBridgeUrl' : 'bridgeUrl');
-    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
-    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+    const key = opts?.key || 'engine';
+    const inputId = opts?.inputId || 'engineBridgeUrl';
+    const buttonId = opts?.buttonId || 'engineBtnCheck';
+    const statusId = opts?.statusId || 'engineBridgeCheckStatus';
     if (bridgeEndpointChecks.has(key)) return;
     const inputEl = /** @type {HTMLInputElement | null} */ ($(inputId));
     if (!inputEl) return;
@@ -911,17 +997,7 @@
     }
   }
 
-  async function handleSettingsCheckBridge() {
-    return checkBridgeEndpointDraft({
-      key: 'settings',
-      inputId: 'bridgeUrl',
-      buttonId: 'btnCheck',
-      statusId: 'cfgBridgeCheckStatus',
-    });
-  }
-
   function closeConnectDrawer() {
-    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
@@ -963,19 +1039,6 @@
   }
 
   async function saveConnectDrawerAndRefresh() {
-    resetSettingsBridgeCheck();
-    let bridgeChanged = false;
-    if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
-      let bridgeRes;
-      try {
-        bridgeRes = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
-      } catch (err) {
-        showErrorBanner(err, '引擎地址校验失败');
-        return;
-      }
-      if (!bridgeRes || !bridgeRes.accepted) return;
-      bridgeChanged = Boolean(bridgeRes.changed);
-    }
     const prevRepo = state.vcs.repoRoot;
     const prevBoard = state.vcs.boardPath;
     const prevOwner = state.vcs.owner;
@@ -1010,9 +1073,6 @@
     closeConnectDrawer();
     if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
       AppStore.refresh();
-    }
-    if (bridgeChanged && typeof EngineController !== 'undefined' && EngineController && typeof EngineController.retryNow === 'function') {
-      EngineController.retryNow();
     }
     try {
       if (state.vcs.repoRoot && typeof vcsRefreshAll === 'function') {
@@ -1386,6 +1446,11 @@
           closeSettingsConfirmModal(false);
           return;
         }
+        if (isShortcutsDialogOpen()) {
+          ev.preventDefault();
+          closeShortcutsDialog();
+          return;
+        }
         const backdrop = $('edsConnectBackdrop');
         if (backdrop && backdrop.classList.contains('open')) {
           ev.preventDefault();
@@ -1402,6 +1467,11 @@
           ev.preventDefault();
           setToolsPopoverOpen(false, { restoreFocus: true });
         }
+        return;
+      }
+      if (isShortcutsToggleKey(ev)) {
+        ev.preventDefault();
+        toggleShortcutsDialog();
         return;
       }
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
@@ -1533,11 +1603,6 @@
         this.disabled = false;
       }
     });
-    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', () => {
-      resetSettingsBridgeCheck();
-      syncDaemonLogHint($('bridgeUrl').value);
-    });
-    if ($('btnCheck')) $('btnCheck').addEventListener('click', handleSettingsCheckBridge);
     setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
     setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     setPathEditUnlocked(false);
@@ -1566,7 +1631,48 @@
     if ($('btnResetBoardPath')) $('btnResetBoardPath').addEventListener('click', () => restoreDefaultPaths('board'));
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
+    if ($('btnOpenShortcuts')) $('btnOpenShortcuts').addEventListener('click', toggleShortcutsDialog);
+    if ($('btnCloseShortcutsDialog')) $('btnCloseShortcutsDialog').addEventListener('click', closeShortcutsDialog);
+    if ($('btnDismissShortcutsDialog')) $('btnDismissShortcutsDialog').addEventListener('click', closeShortcutsDialog);
+    if ($('btnShortcutsReplayGuide')) {
+      $('btnShortcutsReplayGuide').addEventListener('click', () => {
+        closeShortcutsDialog();
+        if (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' && Router.current() !== 'physics' && typeof Router.navigate === 'function') {
+          Router.navigate('physics', { trigger: 'shortcuts_guide' });
+        }
+        if (typeof showPhysicsGuide === 'function') {
+          showPhysicsGuide(true);
+        }
+      });
+    }
+    if ($('edsShortcutsDialog')) {
+      const shortcutsDlg = $('edsShortcutsDialog');
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure(shortcutsDlg, 'btnDismissShortcutsDialog', 'btnOpenShortcuts', closeShortcutsDialog, { visibility: 'class' });
+      }
+      shortcutsDlg.addEventListener('click', (ev) => {
+        if (ev.target === shortcutsDlg) closeShortcutsDialog();
+      });
+      shortcutsDlg.addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeShortcutsDialog();
+      });
+      shortcutsDlg.addEventListener('keydown', (ev) => {
+        if (isShortcutsToggleKey(ev)) {
+          ev.preventDefault();
+          closeShortcutsDialog();
+        }
+      });
+    }
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
+    if ($('btnEditEngineEndpoint')) {
+      $('btnEditEngineEndpoint').addEventListener('click', () => {
+        closeConnectDrawer();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open({ focusEndpoint: true });
+        }
+      });
+    }
     if ($('btnOpenEngineDrawer')) {
       $('btnOpenEngineDrawer').addEventListener('click', () => {
         closeConnectDrawer();

@@ -15,7 +15,8 @@ from shapely.ops import nearest_points
 from eprjphys.core.net_classification import is_non_high_speed_net, is_polar_power_bus_net
 from eprjphys.solvers.stitch_coverage import pad_shape
 
-_SHUNT = {"resistor", "capacitor", "diode_esd", "test_point", "inductor_bead"}
+SHUNT_CATEGORIES = {"resistor", "capacitor", "diode_esd", "test_point", "inductor_bead"}
+_SHUNT = SHUNT_CATEGORIES
 _SWITCH = {"active_discrete", "power_switch"}
 _POWER_PIN_TYPES = frozenset({"power_in", "power_out"})
 _POWER_FILL_AREA_MM2 = 4.0
@@ -29,8 +30,12 @@ def name(p):
     return f"{p.refdes}.{p.pin}"
 
 
-def _point(layer, xy):
+def route_point(layer, xy):
+    """Canonical rounded `(layer, x_mm, y_mm)` node key for route graphs."""
     return (layer, round(xy[0], 6), round(xy[1], 6))
+
+
+_point = route_point
 
 
 def _tree_with_arcs(ctx, net):
@@ -117,10 +122,13 @@ def _tree_with_arcs(ctx, net):
     return graph, pads, arc_edges
 
 
-def _tree(ctx, net):
+def route_tree(ctx, net):
     """Node centreline intersections including tees, contacts and plated transitions."""
     graph, pads, _ = _tree_with_arcs(ctx, net)
     return graph, pads
+
+
+_tree = route_tree
 
 
 def _distances(graph, starts):

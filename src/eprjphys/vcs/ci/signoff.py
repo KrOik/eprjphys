@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 from collections.abc import Mapping
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from eprjphys.vcs.ci.catalog import (
@@ -14,26 +15,57 @@ from eprjphys.vcs.ci.catalog import (
 )
 from eprjphys.vcs.ci.context import CiRunContext
 from eprjphys.vcs.ci.findings import _make_finding
-from eprjphys.vcs.manifest import GatesConfig, TargetConfig, WaiverEntry, normalize_stage_ref
+from eprjphys.vcs.manifest import (
+    GatesConfig,
+    TargetConfig,
+    WaiverEntry,
+    load_manifest,
+    normalize_stage_ref,
+)
+
+
+def _normalize_scope_value(value: Any) -> str:
+    """Normalize comma-separated whitespace (and list/tuple values) for waiver matching."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        parts = [str(item).strip() for item in value if str(item).strip()]
+        return ",".join(parts)
+    text = str(value).strip()
+    if "," in text:
+        parts = [part.strip() for part in text.split(",") if part.strip()]
+        return ",".join(parts)
+    return text
 
 
 def _waiver_matches_finding(waiver: WaiverEntry, finding: Mapping[str, Any]) -> bool:
-    rule_id = str(finding.get("rule_id") or "")
-    if not fnmatch.fnmatchcase(rule_id.upper(), waiver.rule_id.upper()):
+    waiver_rule = waiver.rule_id.upper()
+    rule_candidates: list[str] = []
+    for key in ("rule_id", "code"):
+        raw = str(finding.get(key) or "").strip().upper()
+        if raw and raw not in rule_candidates:
+            rule_candidates.append(raw)
+    if not any(fnmatch.fnmatchcase(cand, waiver_rule) for cand in rule_candidates):
         return False
 
-    scope = waiver.scope.strip()
+    scope = _normalize_scope_value(waiver.scope)
     if not scope or scope == "*":
         return True
 
     if ":" in scope:
         prefix, pattern = scope.split(":", 1)
         key = prefix.strip().lower()
-        target_val = str(finding.get(key) or "")
-        return bool(target_val) and fnmatch.fnmatchcase(target_val, pattern.strip())
+        norm_pattern = _normalize_scope_value(pattern)
+        raw_target = finding.get(key)
+        if raw_target is None and key == "net":
+            raw_target = finding.get("nets")
+        elif raw_target is None and key == "refdes":
+            raw_target = finding.get("refs")
+        target_val = _normalize_scope_value(raw_target)
+        return bool(target_val) and fnmatch.fnmatchcase(target_val, norm_pattern)
 
-    for key in ("net", "refdes", "layer", "stage"):
-        val = str(finding.get(key) or "")
+    for key in ("net", "nets", "refdes", "refs", "layer", "stage"):
+        val = _normalize_scope_value(finding.get(key))
         if val and fnmatch.fnmatchcase(val, scope):
             return True
     return False
@@ -297,3 +329,234 @@ def _apply_layout_budget(
                 message=f"尚有 {count} 处布线待复核，允许上限为 {limit} 处。{note}",
             )
         )
+
+
+def load_gate_manifest_waivers(
+    *,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
+    board_path: str | Path | None = None,
+) -> tuple[list[WaiverEntry], bool]:
+    """Discover and load waivers + ``fail_on_expired_waivers`` from ``eprjphys.yaml``.
+
+    Returns ``([], True)`` gracefully when no repository root or manifest file exists.
+    """
+    candidates: list[Path] = []
+    if manifest_path is not None and str(manifest_path).strip():
+        mp = Path(manifest_path)
+        if not mp.is_absolute():
+            if repo_root is not None and str(repo_root).strip():
+                mp = Path(repo_root) / mp
+            elif board_path is not None:
+                bp = Path(board_path)
+                mp = (bp if bp.is_dir() else bp.parent) / mp
+        candidates.append(mp)
+    else:
+        search_dirs: list[Path] = []
+        if repo_root is not None and str(repo_root).strip():
+            search_dirs.append(Path(repo_root))
+        if board_path is not None:
+            bp = Path(board_path)
+            parent = bp if bp.is_dir() else bp.parent
+            if parent not in search_dirs:
+                search_dirs.append(parent)
+        for directory in search_dirs:
+            for fname in ("eprjphys.yaml", "eprjphys.yml"):
+                candidates.append(directory / fname)
+
+    for cand in candidates:
+        if cand.is_file():
+            manifest = load_manifest(cand)
+            return list(manifest.waivers), bool(manifest.gates.fail_on_expired_waivers)
+    return [], True
+
+
+def _canonical_gate_rule_id(gate: str, finding: Mapping[str, Any]) -> str:
+    raw = str(finding.get("rule_id") or finding.get("code") or "").strip()
+    if not raw:
+        return ""
+    upper = raw.upper()
+    if gate == "padcheck":
+        return upper if upper.startswith("PADCHECK_") else f"PADCHECK_{upper}"
+    if gate == "collision":
+        return upper if upper.startswith("COLLISION3D_") else f"COLLISION3D_{upper}"
+    return upper
+
+
+def apply_gate_waivers(
+    gate: str,
+    report: Mapping[str, Any],
+    waivers: list[WaiverEntry],
+    *,
+    fail_on_expired_waivers: bool = True,
+    min_score: float | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Partition standalone gate findings with ``_apply_waivers`` and recalculate verdicts.
+
+    Preserves backward-compatible ``findings`` (active only) and adds ``waived_findings``.
+    """
+    out: dict[str, Any] = dict(report)
+    raw_findings = list(report.get("findings") or [])
+    if not waivers:
+        out["waived_findings"] = list(report.get("waived_findings") or [])
+        if gate == "collision":
+            out["waived_count"] = len(out["waived_findings"])
+        else:
+            summary = dict(out.get("summary") or {})
+            summary.setdefault("waived", len(out["waived_findings"]))
+            out["summary"] = summary
+        return out
+
+    prepared: list[dict[str, Any]] = []
+    injected_rule_ids: set[int] = set()
+    for idx, item in enumerate(raw_findings):
+        entry = dict(item)
+        if not entry.get("rule_id"):
+            canon = _canonical_gate_rule_id(gate, entry)
+            if canon:
+                entry["rule_id"] = canon
+                injected_rule_ids.add(idx)
+        entry["_ep_orig_idx"] = idx
+        prepared.append(entry)
+
+    active_raw, waived_raw, expired_raw = _apply_waivers(
+        prepared,
+        waivers,
+        today=today or date.today(),
+        fail_on_expired_waivers=fail_on_expired_waivers,
+    )
+
+    def _clean_entry(entry: dict[str, Any], *, is_waived: bool) -> dict[str, Any]:
+        cleaned = dict(entry)
+        orig_idx = cleaned.pop("_ep_orig_idx", None)
+        if orig_idx in injected_rule_ids and not is_waived:
+            cleaned.pop("rule_id", None)
+        if cleaned.get("rule_id") == "WAIVER_EXPIRED" and not cleaned.get("code"):
+            cleaned["code"] = "WAIVER_EXPIRED"
+        return cleaned
+
+    active = [_clean_entry(f, is_waived=False) for f in active_raw]
+    waived = [_clean_entry(f, is_waived=True) for f in waived_raw]
+
+    out["findings"] = active
+    out["waived_findings"] = waived
+
+    if gate == "collision":
+        err_cnt = sum(1 for f in active if str(f.get("severity") or "").lower() == "error")
+        warn_cnt = sum(
+            1 for f in active if str(f.get("severity") or "").lower() in ("warn", "warning")
+        )
+        overlap = sum(1 for f in active if str(f.get("code") or "").upper() == "INTERSECTION")
+        touch = sum(1 for f in active if str(f.get("code") or "").upper() == "TOUCH")
+        height = sum(1 for f in active if str(f.get("code") or "").upper() == "HEIGHT")
+        oob = sum(1 for f in active if str(f.get("code") or "").upper() == "OUT_OF_BOARD")
+        contact = touch + height + oob
+        missing_model = sum(1 for f in active if str(f.get("code") or "").upper() == "NO_3D_MODEL")
+        unmapped = sum(1 for f in active if str(f.get("code") or "").upper() == "UNMAPPED")
+        prev_cc = dict(out.get("category_counts") or {})
+        cov_pct = prev_cc.get(
+            "coverage_pct",
+            round(float(out.get("coverage_ratio") or 0.0) * 100),
+        )
+        cat_counts = {
+            **prev_cc,
+            "overlap": overlap,
+            "contact": contact,
+            "touch": touch,
+            "height": height,
+            "out_of_board": oob,
+            "missing_model": missing_model,
+            "unmapped": unmapped,
+            "waived": len(waived),
+            "coverage_pct": cov_pct,
+        }
+        out["error_count"] = err_cnt
+        out["warning_count"] = warn_cnt
+        out["waived_count"] = len(waived)
+        out["category_counts"] = cat_counts
+        out["summary_labels_zh"] = {
+            "overlap": f"实体交叠干涉 {overlap} 项",
+            "contact": f"安全间距/接触告警 {contact} 项",
+            "missing_model": (
+                f"3D 模型缺失/未绑定 {missing_model} 项（模型覆盖率 {cov_pct}%）"
+            ),
+            "unmapped": f"未归属实体 {unmapped} 个",
+        }
+        strict = bool(out.get("strict", False))
+        cov_ratio = float(out.get("coverage_ratio", 1.0) or 0.0)
+        passed = err_cnt == 0
+        if err_cnt > 0:
+            verdict_status = "fail"
+        elif waived:
+            verdict_status = "waived"
+        elif cov_ratio < 1.0 and not strict:
+            verdict_status = "conditional"
+        else:
+            verdict_status = "pass"
+        out["passed"] = passed
+        out["verdict_status"] = verdict_status
+        return out
+
+    # padcheck / dfm
+    errors = sum(1 for f in active if str(f.get("severity") or "").lower() == "error")
+    warnings = sum(
+        1 for f in active if str(f.get("severity") or "").lower() in ("warn", "warning")
+    )
+    infos = sum(1 for f in active if str(f.get("severity") or "").lower() == "info")
+    summary = dict(out.get("summary") or {})
+    summary["errors"] = errors
+    summary["warnings"] = warnings
+    summary["infos"] = infos
+    summary["waived"] = len(waived)
+
+    score_failed = False
+    if gate == "dfm":
+        from eprjphys.solvers.copper_dfm import DFM_RULE_WEIGHTS
+
+        penalty = sum(DFM_RULE_WEIGHTS.get(str(f.get("code") or ""), 0) for f in active)
+        score = max(0.0, 100.0 - penalty)
+        score_val: int | float = int(score) if float(score).is_integer() else round(score, 4)
+        penalty_val: int | float = (
+            int(penalty) if float(penalty).is_integer() else round(penalty, 4)
+        )
+        summary["score"] = score_val
+        summary["penalty"] = penalty_val
+        eff_min_score = (
+            min_score
+            if min_score is not None
+            else (
+                summary.get("min_score")
+                if summary.get("min_score") is not None
+                else out.get("min_score")
+            )
+        )
+        if eff_min_score is not None:
+            score_ok = score >= float(eff_min_score)
+            summary["min_score"] = eff_min_score
+            summary["score_passed"] = score_ok
+            if "min_score" in out:
+                out["min_score_passed"] = score_ok
+            if not score_ok:
+                score_failed = True
+
+    out["summary"] = summary
+    runnable = out.get("runnable", True) is not False
+    skipped = list(out.get("skipped") or [])
+    if not runnable or errors > 0 or score_failed:
+        out["ok"] = False
+        out["passed"] = False
+        out["verdict"] = "fail"
+    elif waived:
+        out["ok"] = True
+        out["passed"] = True
+        out["verdict"] = "waived"
+    elif warnings > 0 or skipped:
+        out["ok"] = True
+        out["passed"] = True
+        out["verdict"] = "conditional"
+    else:
+        out["ok"] = True
+        out["passed"] = True
+        out["verdict"] = "pass"
+    return out

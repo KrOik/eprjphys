@@ -107,7 +107,7 @@ def _cgroup_memory_mb(membership: Path, root: Path) -> tuple[int, int] | None:
     return min(v[0] for v in limits) // 2**20, min(v[1] for v in limits) // 2**20
 
 
-def _detect_system_memory_mb() -> tuple[int, int]:
+def detect_system_memory_mb() -> tuple[int, int]:
     """Return `(total_ram_mb, available_ram_mb)` via psutil with safe fallbacks."""
     try:
         import psutil
@@ -123,6 +123,9 @@ def _detect_system_memory_mb() -> tuple[int, int]:
             total_mb = min(total_mb, group[0])
             avail_mb = min(avail_mb, group[1])
     return total_mb, min(avail_mb, total_mb)
+
+
+_detect_system_memory_mb = detect_system_memory_mb
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,6 +421,7 @@ __all__ = [
     "assess_large_project",
     "compute_performance_budget",
     "current_performance_budget",
+    "detect_system_memory_mb",
     "lower_current_process_priority",
     "performance_budget_scope",
 ]

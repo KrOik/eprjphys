@@ -138,28 +138,28 @@
 @@include js/shell_chrome.js
     return {
       clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
-      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
+      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
       vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
     };
   }
   const {
     clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
-    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
+    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
     vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -232,11 +232,13 @@
       scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
       savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
       sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-      handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+      importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
       getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-      cancelAnalysis
+      cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+      shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
     };
   }
   const {
@@ -252,11 +254,13 @@
     scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
     savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
     sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-    handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+    importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
     getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-    cancelAnalysis
+    cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+    shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
   } = createAnalysisModule();
 
   function createCanvasModule() {
@@ -316,7 +320,7 @@
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
       fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
     };
   }
   const {
@@ -333,7 +337,7 @@
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
     fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
   } = createRenderingModule();
 
   function createReviewModule() {

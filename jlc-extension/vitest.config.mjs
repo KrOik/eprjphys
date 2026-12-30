@@ -84,7 +84,7 @@ const groups = {
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'importLocalBoardFile', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
       'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
@@ -121,7 +121,7 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'checkBridgeEndpointDraft', 'resetBridgeEndpointCheck', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
       'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer', 'syncWatermarkSettingsUi',
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
@@ -171,7 +171,11 @@ const groups = {
   },
   'panel:empty-ctas': {
     files: ['core_state', 'store', 'components', 'router', 'physics_board'],
-    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router',
+      'handleOpenBuiltinDemo', 'handleReadCurrentPcb',
+      'importLocalBoardFile', 'handleLocalFileChange', 'bindWorkspaceBoardDrop',
+    ],
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
@@ -286,6 +290,25 @@ const groups = {
     exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
     mocks: ['vcsCurrentDiff'],
     private: ['findSnapPoint', 'hitTestCanvas'],
+  },
+  'panel:review-bom-branches': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_versions', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
+  },
+  'panel:onboarding': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'spotlight_guide',
+      'router', 'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
+      'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config', 'shell_chrome', 'ws_physics', 'physics_standard',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EDS', 'PhysicsPanel', 'showPhysicsGuide',
+      'bindShellChrome', 'openShortcutsDialog', 'closeShortcutsDialog', 'toggleShortcutsDialog',
+      'isShortcutsDialogOpen', 'openSettingsDrawer', 'closeSettingsDrawer',
+      'getCanvasControls', 'updateCanvasControls',
+    ],
   },
 };
 
