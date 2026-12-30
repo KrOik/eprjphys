@@ -42,6 +42,7 @@ from eprjphys.core.zip_guard import (
 from eprjphys.core.zip_guard import (
     validate_zip_member as _validate_zip_member,
 )
+from eprjphys.vcs.semantic_diff_geometry import normalize_via_layers
 
 SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
 
@@ -491,12 +492,11 @@ def _via_layer_span(
     end_layer: str,
     copper_order: list[str],
 ) -> list[str]:
-    if start_layer in copper_order and end_layer in copper_order:
-        i0 = copper_order.index(start_layer)
-        i1 = copper_order.index(end_layer)
-        lo, hi = min(i0, i1), max(i0, i1)
-        return copper_order[lo : hi + 1]
-    return list(dict.fromkeys(layer for layer in (start_layer, end_layer) if layer))
+    return normalize_via_layers(
+        start_layer=start_layer,
+        end_layer=end_layer,
+        copper_order=copper_order,
+    )
 
 
 def _build_stackup(board: BoardGeometry) -> list[dict[str, Any]]:
