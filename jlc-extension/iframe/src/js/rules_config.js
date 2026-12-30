@@ -1269,8 +1269,12 @@
     showBanner('已应用拓扑样式「' + TopologyStyles.selected(activeDesignRules.topologyStyle).name + '」。', 'ok');
   }
 
-  function handoffToPowerIntentEditor() {
-    closeDesignRulesModal();
+  async function handoffToPowerIntentEditor() {
+    const bd = $('rulesModalBackdrop');
+    if (bd && bd.classList && bd.classList.contains('open')) {
+      const closed = await requestCloseDesignRulesModal();
+      if (!closed) return false;
+    }
     if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
       Router.navigate('physics');
     } else if (typeof Router !== 'undefined' && Router && typeof Router.go === 'function') {
@@ -1283,10 +1287,15 @@
     } else if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {
       PhysicsPanel.drawer('intentDrawer', true);
     }
+    return true;
   }
 
-  function handoffToTopologyStyleEditor(nodeId, opts) {
-    closeDesignRulesModal();
+  async function handoffToTopologyStyleEditor(nodeId, opts) {
+    const bd = $('rulesModalBackdrop');
+    if (bd && bd.classList && bd.classList.contains('open')) {
+      const closed = await requestCloseDesignRulesModal();
+      if (!closed) return false;
+    }
     if (typeof Router !== 'undefined' && Router && typeof Router.navigate === 'function') {
       Router.navigate('topology', { trigger: 'rules_handoff' });
     } else if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.open === 'function' && (!TopologyWorkbench.isOpen || !TopologyWorkbench.isOpen())) {
@@ -1295,6 +1304,7 @@
     if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.openStyleEditor === 'function') {
       TopologyWorkbench.openStyleEditor(nodeId || 'topo_cards', opts);
     }
+    return true;
   }
 
   function openDesignRulesModal(initialNode, opts) {
@@ -1422,12 +1432,12 @@
 
   async function requestCloseDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
-    if (!bd || !bd.classList || !bd.classList.contains('open')) return;
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return true;
     const confirmBd = $('edsConfirmBackdrop');
-    if (rulesDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return;
+    if (rulesDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return false;
     if (!hasUnsavedDesignRuleChanges()) {
       closeDesignRulesModal();
-      return;
+      return true;
     }
     if (typeof openSettingsConfirmModal !== 'function') {
       draftDesignRules = copyDesignRules(activeDesignRules);
@@ -1435,7 +1445,7 @@
         ManifestRulesEditor.discardChanges();
       }
       closeDesignRulesModal();
-      return;
+      return true;
     }
     rulesDiscardPromptOpen = true;
     try {
@@ -1451,7 +1461,9 @@
           ManifestRulesEditor.discardChanges();
         }
         closeDesignRulesModal();
+        return true;
       }
+      return false;
     } finally {
       rulesDiscardPromptOpen = false;
     }
@@ -1640,10 +1652,10 @@
       syncRulesTopTabs();
     }
     if ($('btnRulesHandoffIntent')) {
-      $('btnRulesHandoffIntent').addEventListener('click', () => handoffToPowerIntentEditor());
+      $('btnRulesHandoffIntent').addEventListener('click', () => { void handoffToPowerIntentEditor(); });
     }
     if ($('btnRulesHandoffTopology')) {
-      $('btnRulesHandoffTopology').addEventListener('click', () => handoffToTopologyStyleEditor('topo_cards'));
+      $('btnRulesHandoffTopology').addEventListener('click', () => { void handoffToTopologyStyleEditor('topo_cards'); });
     }
     const btnMax = $('btnRulesMaximize');
     const syncMaximizeUi = (isMax) => {

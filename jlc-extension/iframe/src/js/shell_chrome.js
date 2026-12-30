@@ -347,6 +347,129 @@
   /** @type {Record<string, string | boolean> | null} */
   let connectDrawerInitialValues = null;
   let connectDiscardPromptOpen = false;
+  const SETTINGS_DEFAULT_CANVAS_CONTROLS = {
+    leftClick: 'select',
+    leftDblClick: 'locate_eda',
+    leftDrag: 'pan',
+    middleDrag: 'pan',
+    middleClick: 'fit_view',
+    rightDrag: 'pan',
+    rightClick: 'clear_selection',
+    sideBackClick: 'view_back',
+    sideForwardClick: 'view_forward',
+    fitKey: 'k',
+    clearKey: 'Escape',
+    probeKey: 'm',
+  };
+  const WATERMARK_FIELD_MAP = [
+    ['cfgWmBuild', 'build'],
+    ['cfgWmChannel', 'channel'],
+    ['cfgWmAuthor', 'author'],
+    ['cfgWmProject', 'project'],
+    ['cfgWmCustom', 'custom'],
+  ];
+  /** @type {{ canvasControls: Record<string, string>, watermark: { enabled: boolean, fields: Record<string, string> } } | null} */
+  let settingsDrawerDraft = null;
+  /** @type {Record<string, string | boolean> | null} */
+  let settingsDrawerInitialValues = null;
+  let settingsDiscardPromptOpen = false;
+  let settingsDrawerPrevFocus = null;
+
+  function normalizeSettingsCanvasControls(raw) {
+    if (typeof normalizeCanvasControls === 'function') {
+      return normalizeCanvasControls(raw);
+    }
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const out = Object.assign({}, SETTINGS_DEFAULT_CANVAS_CONTROLS);
+    for (const k of Object.keys(SETTINGS_DEFAULT_CANVAS_CONTROLS)) {
+      if (typeof src[k] === 'string' && src[k].trim()) {
+        out[k] = src[k].trim();
+      }
+    }
+    return out;
+  }
+
+  function getDefaultSettingsCanvasControls() {
+    return normalizeSettingsCanvasControls(
+      typeof DEFAULT_CANVAS_CONTROLS !== 'undefined' ? DEFAULT_CANVAS_CONTROLS : SETTINGS_DEFAULT_CANVAS_CONTROLS
+    );
+  }
+
+  function readPersistedCanvasControls() {
+    return normalizeSettingsCanvasControls(
+      typeof getCanvasControls === 'function' ? getCanvasControls() : SETTINGS_DEFAULT_CANVAS_CONTROLS
+    );
+  }
+
+  function normalizeWatermarkDraftFields(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      build: String(src.build != null ? src.build : '').trim().slice(0, 64),
+      channel: String(src.channel != null ? src.channel : '').trim().slice(0, 48),
+      author: String(src.author != null ? src.author : '').trim().slice(0, 64),
+      project: String(src.project != null ? src.project : '').trim().slice(0, 64),
+      custom: String(src.custom != null ? src.custom : '').trim().slice(0, 128),
+    };
+  }
+
+  function readPersistedWatermarkState() {
+    const wm = (typeof EpWatermark !== 'undefined' && EpWatermark) ? EpWatermark : null;
+    const lockMode = (wm && typeof wm.getSettingsLockMode === 'function')
+      ? wm.getSettingsLockMode()
+      : 'hidden';
+    const st = (wm && typeof wm.getSettingsState === 'function')
+      ? wm.getSettingsState()
+      : { enabled: false, lockMode, fields: {} };
+    return {
+      lockMode,
+      enabled: Boolean(st.enabled),
+      fields: normalizeWatermarkDraftFields(st.fields),
+    };
+  }
+
+  function ensureSettingsDrawerDraft() {
+    if (!settingsDrawerDraft) {
+      const wmPersisted = readPersistedWatermarkState();
+      settingsDrawerDraft = {
+        canvasControls: readPersistedCanvasControls(),
+        watermark: {
+          enabled: wmPersisted.enabled,
+          fields: Object.assign({}, wmPersisted.fields),
+        },
+      };
+    }
+    return settingsDrawerDraft;
+  }
+
+  function snapshotSettingsDrawerValues() {
+    const canvasControls = normalizeSettingsCanvasControls(
+      settingsDrawerDraft ? settingsDrawerDraft.canvasControls : readPersistedCanvasControls()
+    );
+    const wmState = settingsDrawerDraft
+      ? settingsDrawerDraft.watermark
+      : readPersistedWatermarkState();
+    const wmFields = normalizeWatermarkDraftFields(wmState.fields);
+    return {
+      cfgThemeMode: $('cfgThemeMode') ? String($('cfgThemeMode').value) : 'auto',
+      cfgAutoAnalyze: $('cfgAutoAnalyze') ? Boolean($('cfgAutoAnalyze').checked) : false,
+      cfgAutoHotReload: $('cfgAutoHotReload') ? Boolean($('cfgAutoHotReload').checked) : true,
+      cfgBridgeTimeoutSec: $('cfgBridgeTimeoutSec') ? String($('cfgBridgeTimeoutSec').value) : '120',
+      cfgPerfModeEnabled: $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : false,
+      canvasControls: JSON.stringify(canvasControls),
+      cfgWatermarkEnabled: Boolean(wmState.enabled),
+      cfgWmBuild: wmFields.build,
+      cfgWmChannel: wmFields.channel,
+      cfgWmAuthor: wmFields.author,
+      cfgWmProject: wmFields.project,
+      cfgWmCustom: wmFields.custom,
+    };
+  }
+
+  function hasUnsavedSettingsDrawerChanges() {
+    if (!settingsDrawerInitialValues) return false;
+    const current = snapshotSettingsDrawerValues();
+    return Object.keys(settingsDrawerInitialValues).some((k) => current[k] !== settingsDrawerInitialValues[k]);
+  }
 
   function snapshotConnectDrawerValues() {
     return {
@@ -579,20 +702,18 @@
   function syncWatermarkSettingsUi() {
     const section = $('cfgWatermarkSection');
     if (!section) return;
-    const wm = (typeof EpWatermark !== 'undefined' && EpWatermark) ? EpWatermark : null;
-    const lockMode = (wm && typeof wm.getSettingsLockMode === 'function')
-      ? wm.getSettingsLockMode()
-      : 'hidden';
+    const persisted = readPersistedWatermarkState();
+    const lockMode = persisted.lockMode;
     if (lockMode === 'hidden') {
       section.style.display = 'none';
       return;
     }
     section.style.display = '';
-    const st = (wm && typeof wm.getSettingsState === 'function')
-      ? wm.getSettingsState()
-      : { enabled: false, lockMode, fields: {} };
-    const enabled = Boolean(st.enabled);
     const isReadonly = lockMode === 'readonly';
+    const source = (!isReadonly && settingsDrawerDraft && settingsDrawerDraft.watermark)
+      ? settingsDrawerDraft.watermark
+      : persisted;
+    const enabled = Boolean(source.enabled);
     const chk = $('cfgWatermarkEnabled');
     if (chk) {
       chk.checked = enabled;
@@ -606,20 +727,13 @@
     if ($('cfgWatermarkHint')) {
       $('cfgWatermarkHint').textContent = isReadonly
         ? '当前水印配置已由构建策略锁定为只读。'
-        : '默认关闭。开启后将实时生效于剪贴板、导出文件与画布覆盖层。';
+        : '默认关闭。保存设置后将生效于剪贴板、导出文件与画布覆盖层。';
     }
-    const fields = st.fields || {};
-    const fieldMap = [
-      ['cfgWmBuild', 'build'],
-      ['cfgWmChannel', 'channel'],
-      ['cfgWmAuthor', 'author'],
-      ['cfgWmProject', 'project'],
-      ['cfgWmCustom', 'custom'],
-    ];
-    for (const [elId, key] of fieldMap) {
+    const fields = source.fields || {};
+    for (const [elId, key] of WATERMARK_FIELD_MAP) {
       const inp = /** @type {HTMLInputElement | null} */ ($(elId));
       if (!inp) continue;
-      if (document.activeElement !== inp) {
+      if (!settingsDrawerDraft || document.activeElement !== inp) {
         inp.value = fields[key] || '';
       }
       inp.disabled = isReadonly || !enabled;
@@ -632,21 +746,9 @@
   function renderCanvasControlsSettings() {
     const body = $('cfgCanvasControlsBody');
     if (!body) return;
-    const cc = typeof getCanvasControls === 'function'
-      ? getCanvasControls()
-      : {
-          leftClick: 'select',
-          leftDblClick: 'locate_eda',
-          leftDrag: 'pan',
-          middleDrag: 'pan',
-          middleClick: 'fit_view',
-          rightDrag: 'pan',
-          rightClick: 'clear_selection',
-          sideBackClick: 'view_back',
-          sideForwardClick: 'view_forward',
-          fitKey: 'k',
-          clearKey: 'Escape',
-        };
+    const cc = settingsDrawerDraft
+      ? normalizeSettingsCanvasControls(settingsDrawerDraft.canvasControls)
+      : readPersistedCanvasControls();
     const optHtml = (choices, current) => choices.map(([val, label]) =>
       '<option value="' + escapeHtml(val) + '"' + (current === val ? ' selected' : '') + '>' + escapeHtml(label) + '</option>'
     ).join('');
@@ -722,19 +824,28 @@
       rows.map(([label, ctrl]) => '<tr><td>' + escapeHtml(label) + '</td><td>' + ctrl + '</td></tr>').join('') +
       '</tbody></table>';
     /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (body.querySelectorAll('[data-ckey]')).forEach((el) => {
-      el.addEventListener('change', () => {
+      const updateDraft = () => {
         const key = el.getAttribute('data-ckey');
         const val = String(el.value || '').trim();
         if (!key || !val) return;
-        if (typeof updateCanvasControls === 'function') {
-          updateCanvasControls({ [key]: val });
-        }
-      });
+        const draft = ensureSettingsDrawerDraft();
+        draft.canvasControls = normalizeSettingsCanvasControls(
+          Object.assign({}, draft.canvasControls, { [key]: val })
+        );
+      };
+      el.addEventListener('change', updateDraft);
+      if (el.tagName === 'INPUT') {
+        el.addEventListener('input', updateDraft);
+      }
     });
   }
 
-  function openConnectDrawer() {
-    closeSettingsDrawer();
+  async function openConnectDrawer() {
+    const settingsBd = $('edsSettingsBackdrop');
+    if (settingsBd && settingsBd.classList && settingsBd.classList.contains('open')) {
+      const closed = await requestCloseSettingsDrawer();
+      if (!closed) return false;
+    }
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
       EpTelemetry.syncWithBridge();
     }
@@ -742,7 +853,7 @@
       EpTelemetry.track('ui.drawer_open', { drawer: 'connect_project' });
     }
     const bd = $('edsConnectBackdrop');
-    if (!bd) return;
+    if (!bd) return false;
     if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
       connectDrawerPrevFocus = document.activeElement;
     }
@@ -780,6 +891,7 @@
       showNativeDialog(bd);
       if ($('cfgOwner')) $('cfgOwner').focus();
     }
+    return true;
   }
 
   function setBridgeEndpointCheckStatus(statusId, msg, tone) {
@@ -930,22 +1042,26 @@
 
   async function requestCloseConnectDrawer() {
     const bd = $('edsConnectBackdrop');
-    if (!bd || !bd.classList || !bd.classList.contains('open')) return;
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return true;
     const confirmBd = $('edsConfirmBackdrop');
-    if (connectDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return;
+    if (connectDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return false;
     if (!hasUnsavedConnectDrawerChanges()) {
       closeConnectDrawer();
-      return;
+      return true;
     }
     connectDiscardPromptOpen = true;
     try {
       const ok = await openSettingsConfirmModal({
-        title: '放弃未保存的设置更改？',
-        message: '当前连接与工作台设置中有未保存的修改，关闭后这些更改将会丢失。',
+        title: '放弃未保存的连接设置？',
+        message: '当前连接设置中有未保存的修改，关闭后这些更改将会丢失。',
         confirmLabel: '放弃更改',
         cancelLabel: '继续编辑',
       });
-      if (ok) closeConnectDrawer();
+      if (ok) {
+        closeConnectDrawer();
+        return true;
+      }
+      return false;
     } finally {
       connectDiscardPromptOpen = false;
     }
@@ -1015,8 +1131,25 @@
     }
   }
 
-  function openSettingsDrawer() {
-    closeConnectDrawer();
+  async function openSettingsDrawer() {
+    const connectBd = $('edsConnectBackdrop');
+    if (connectBd && connectBd.classList && connectBd.classList.contains('open')) {
+      const closed = await requestCloseConnectDrawer();
+      if (!closed) return false;
+    }
+    const bd = $('edsSettingsBackdrop');
+    if (!bd) return false;
+    if (!bd.classList.contains('open') && typeof document !== 'undefined' && document.activeElement) {
+      settingsDrawerPrevFocus = document.activeElement;
+    }
+    const wmPersisted = readPersistedWatermarkState();
+    settingsDrawerDraft = {
+      canvasControls: readPersistedCanvasControls(),
+      watermark: {
+        enabled: wmPersisted.enabled,
+        fields: Object.assign({}, wmPersisted.fields),
+      },
+    };
     syncWatermarkSettingsUi();
     renderCanvasControlsSettings();
     if (state.connected && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
@@ -1025,8 +1158,6 @@
     if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
       EpTelemetry.track('ui.drawer_open', { drawer: 'settings' });
     }
-    const bd = $('edsSettingsBackdrop');
-    if (!bd) return;
     if ($('cfgThemeMode')) {
       $('cfgThemeMode').value = (typeof currentThemeMode !== 'undefined' && currentThemeMode) ? currentThemeMode : 'auto';
     }
@@ -1042,6 +1173,7 @@
     if (typeof renderBuildTrustUi === 'function') {
       renderBuildTrustUi();
     }
+    settingsDrawerInitialValues = snapshotSettingsDrawerValues();
     if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
       EDS.DialogFocus.open(bd);
     } else {
@@ -1049,11 +1181,53 @@
       const firstFocus = $('cfgThemeMode');
       if (firstFocus) firstFocus.focus();
     }
+    return true;
   }
 
   function closeSettingsDrawer() {
+    settingsDrawerDraft = null;
+    settingsDrawerInitialValues = null;
     const bd = $('edsSettingsBackdrop');
-    if (bd) closeNativeDialog(bd);
+    if (bd) {
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(bd);
+      } else {
+        closeNativeDialog(bd);
+        const prev = settingsDrawerPrevFocus;
+        settingsDrawerPrevFocus = null;
+        if (prev && prev.isConnected !== false && typeof prev.focus === 'function') {
+          try { prev.focus(); } catch (_e) {}
+        }
+      }
+    }
+    syncWatermarkSettingsUi();
+  }
+
+  async function requestCloseSettingsDrawer() {
+    const bd = $('edsSettingsBackdrop');
+    if (!bd || !bd.classList || !bd.classList.contains('open')) return true;
+    const confirmBd = $('edsConfirmBackdrop');
+    if (settingsDiscardPromptOpen || (confirmBd && confirmBd.classList && confirmBd.classList.contains('open'))) return false;
+    if (!hasUnsavedSettingsDrawerChanges()) {
+      closeSettingsDrawer();
+      return true;
+    }
+    settingsDiscardPromptOpen = true;
+    try {
+      const ok = await openSettingsConfirmModal({
+        title: '放弃未保存的工作台设置？',
+        message: '当前工作台设置中有未保存的修改，关闭后这些更改将会丢失。',
+        confirmLabel: '放弃更改',
+        cancelLabel: '继续编辑',
+      });
+      if (ok) {
+        closeSettingsDrawer();
+        return true;
+      }
+      return false;
+    } finally {
+      settingsDiscardPromptOpen = false;
+    }
   }
 
   async function saveSettingsDrawer() {
@@ -1117,6 +1291,26 @@
       }
       if (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.syncStatusPill === 'function') {
         PerformanceGuard.syncStatusPill();
+      }
+    }
+    if (settingsDrawerDraft && settingsDrawerDraft.canvasControls && typeof updateCanvasControls === 'function') {
+      const nextCanvasControls = normalizeSettingsCanvasControls(settingsDrawerDraft.canvasControls);
+      const prevCanvasControls = readPersistedCanvasControls();
+      if (JSON.stringify(nextCanvasControls) !== JSON.stringify(prevCanvasControls)) {
+        updateCanvasControls(nextCanvasControls, { replace: true });
+      }
+    }
+    if (settingsDrawerDraft && settingsDrawerDraft.watermark && typeof EpWatermark !== 'undefined' && EpWatermark) {
+      const persistedWm = readPersistedWatermarkState();
+      if (persistedWm.lockMode === 'unlocked') {
+        const nextFields = normalizeWatermarkDraftFields(settingsDrawerDraft.watermark.fields);
+        if (JSON.stringify(nextFields) !== JSON.stringify(persistedWm.fields) && typeof EpWatermark.setEncodeFields === 'function') {
+          EpWatermark.setEncodeFields(nextFields);
+        }
+        const nextEnabled = Boolean(settingsDrawerDraft.watermark.enabled);
+        if (nextEnabled !== persistedWm.enabled && typeof EpWatermark.setEnabled === 'function') {
+          EpWatermark.setEnabled(nextEnabled);
+        }
       }
     }
     closeSettingsDrawer();
@@ -1384,7 +1578,7 @@
         const settingsBd = $('edsSettingsBackdrop');
         if (settingsBd && settingsBd.classList.contains('open')) {
           ev.preventDefault();
-          closeSettingsDrawer();
+          void requestCloseSettingsDrawer();
           return;
         }
         if (isToolsPopoverOpen()) {
@@ -1468,30 +1662,27 @@
     Bus.on('watermark:config', syncWatermarkSettingsUi);
     if ($('cfgWatermarkEnabled')) {
       $('cfgWatermarkEnabled').addEventListener('change', (ev) => {
-        if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setEnabled === 'function') {
-          if (ev.currentTarget instanceof HTMLInputElement) EpWatermark.setEnabled(ev.currentTarget.checked);
+        if (readPersistedWatermarkState().lockMode !== 'unlocked') {
+          syncWatermarkSettingsUi();
+          return;
+        }
+        if (ev.currentTarget instanceof HTMLInputElement) {
+          const draft = ensureSettingsDrawerDraft();
+          draft.watermark.enabled = Boolean(ev.currentTarget.checked);
         }
         syncWatermarkSettingsUi();
       });
     }
-    [
-      ['cfgWmBuild', 'build'],
-      ['cfgWmChannel', 'channel'],
-      ['cfgWmAuthor', 'author'],
-      ['cfgWmProject', 'project'],
-      ['cfgWmCustom', 'custom'],
-    ].forEach(([elId, key]) => {
+    WATERMARK_FIELD_MAP.forEach(([elId, key]) => {
       const inp = /** @type {HTMLInputElement | null} */ ($(elId));
       if (!inp) return;
-      const pushField = () => {
-        if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.setEncodeFields === 'function') {
-          const patch = {};
-          patch[key] = inp.value;
-          EpWatermark.setEncodeFields(patch);
-        }
+      const updateFieldDraft = () => {
+        if (readPersistedWatermarkState().lockMode !== 'unlocked') return;
+        const draft = ensureSettingsDrawerDraft();
+        draft.watermark.fields[key] = inp.value;
       };
-      inp.addEventListener('input', pushField);
-      inp.addEventListener('change', pushField);
+      inp.addEventListener('input', updateFieldDraft);
+      inp.addEventListener('change', updateFieldDraft);
     });
 
     $('btnClearVault').addEventListener('click', async function () {
@@ -1554,13 +1745,14 @@
     if ($('btnResetRepoPath')) $('btnResetRepoPath').addEventListener('click', () => restoreDefaultPaths('repo'));
     if ($('btnResetBoardPath')) $('btnResetBoardPath').addEventListener('click', () => restoreDefaultPaths('board'));
     syncWatermarkSettingsUi();
-    if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
-    if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
+    if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', () => { void openConnectDrawer(); });
+    if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', () => { void openSettingsDrawer(); });
     if ($('btnOpenEngineDrawer')) {
-      $('btnOpenEngineDrawer').addEventListener('click', () => {
-        closeConnectDrawer();
+      $('btnOpenEngineDrawer').addEventListener('click', async () => {
+        const closed = await requestCloseConnectDrawer();
+        if (!closed) return;
         if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-          EngineController.open();
+          await EngineController.open();
         }
       });
     }
@@ -1580,11 +1772,10 @@
     }
     if ($('btnResetCanvasControls')) {
       $('btnResetCanvasControls').addEventListener('click', () => {
-        if (typeof updateCanvasControls === 'function' && typeof DEFAULT_CANVAS_CONTROLS !== 'undefined') {
-          updateCanvasControls(DEFAULT_CANVAS_CONTROLS, { replace: true });
-        }
+        const draft = ensureSettingsDrawerDraft();
+        draft.canvasControls = getDefaultSettingsCanvasControls();
         renderCanvasControlsSettings();
-        showBanner('已恢复默认画布交互与快捷键绑定。', 'ok');
+        showBanner('已恢复默认画布交互与快捷键绑定，点击“保存设置”后生效。', 'info');
       });
     }
     if (!(typeof EDS !== 'undefined' && EDS?.DialogFocus)) {
@@ -1596,25 +1787,25 @@
         if (bd && bd.classList.contains('open')) {
           ev.preventDefault();
           ev.stopPropagation();
-          closeConnectDrawer();
+          void requestCloseConnectDrawer();
         }
       });
     }
     if ($('btnSaveConnectDrawer')) {
       $('btnSaveConnectDrawer').addEventListener('click', saveConnectDrawerAndRefresh);
     }
-    if ($('btnCloseSettingsDrawer')) $('btnCloseSettingsDrawer').addEventListener('click', closeSettingsDrawer);
-    if ($('btnCancelSettingsDrawer')) $('btnCancelSettingsDrawer').addEventListener('click', closeSettingsDrawer);
+    if ($('btnCloseSettingsDrawer')) $('btnCloseSettingsDrawer').addEventListener('click', () => { void requestCloseSettingsDrawer(); });
+    if ($('btnCancelSettingsDrawer')) $('btnCancelSettingsDrawer').addEventListener('click', () => { void requestCloseSettingsDrawer(); });
     if ($('edsSettingsBackdrop')) {
       if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
-        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgThemeMode', 'btnOpenSettings', closeSettingsDrawer, { visibility: 'class' });
+        EDS.DialogFocus.configure($('edsSettingsBackdrop'), 'cfgThemeMode', 'btnOpenSettings', () => { void requestCloseSettingsDrawer(); }, { visibility: 'class' });
       }
       $('edsSettingsBackdrop').addEventListener('click', (ev) => {
-        if (ev.target === $('edsSettingsBackdrop')) closeSettingsDrawer();
+        if (ev.target === $('edsSettingsBackdrop')) void requestCloseSettingsDrawer();
       });
       $('edsSettingsBackdrop').addEventListener('cancel', (ev) => {
         ev.preventDefault();
-        closeSettingsDrawer();
+        void requestCloseSettingsDrawer();
       });
     }
     if ($('btnSaveSettingsDrawer')) {
