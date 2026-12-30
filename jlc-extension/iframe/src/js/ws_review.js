@@ -12,6 +12,11 @@
       pinMode: false,
       pendingPin: null,
       ecnQuery: '',
+      bomQuery: '',
+      bomDomain: 'all', // 'all' | 'bom' | 'placement' | 'netlist'
+      bomKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
+      bomSortCol: '', // '' | 'ref' | 'kind' | 'desc' | 'delta'
+      bomSortDir: 'asc', // 'asc' | 'desc'
       lastHandledOpts: null,
       pendingDeepDiff: false,
       pendingSelect: null,
@@ -554,7 +559,10 @@
       if (!ref) return '未选择';
       if (ref === '__WORKDIR__') return '当前设计';
       if (ref === 'HEAD') return '最近保存的快照';
-      return String(ref).length > 12 ? String(ref).slice(0, 8) : String(ref);
+      const s = String(ref);
+      if (s.startsWith('refs/heads/')) return s.slice('refs/heads/'.length);
+      if (s.startsWith('refs/tags/')) return s.slice('refs/tags/'.length);
+      return s.length > 12 && /^[0-9a-f]{12,}$/i.test(s) ? s.slice(0, 8) : s;
     }
 
     function isDiffCurrent() {
@@ -613,6 +621,261 @@
       const fname = 'eprjphys_ecn_' + bLbl + '_vs_' + hLbl + '.csv';
       downloadTextBlob(buildEcnCsv(diff), fname, 'text/csv;charset=utf-8');
       showBanner('ECN 变更表已导出：' + fname, 'ok');
+    }
+
+    function collectBomNetlistRows(diff) {
+      const rows = [];
+      const bd = (diff && diff.bom_diff) || {};
+      (bd.added || []).forEach((c) => {
+        const ref = String(c.refdes || '');
+        const value = String(c.value || '');
+        const footprint = String(c.footprint || '');
+        const lcscPart = String(c.lcsc_part || '');
+        const layer = String(c.layer || '');
+        const desc = (value || '—') + ' / ' + (footprint || '—') + (lcscPart ? ' / ' + lcscPart : '');
+        const delta = layer || '—';
+        rows.push({
+          domain: 'bom',
+          domainLabel: 'BOM',
+          kind: 'added',
+          ref,
+          value,
+          footprint,
+          lcsc_part: lcscPart,
+          layer,
+          base_value: '',
+          head_value: value,
+          dx_mm: '',
+          dy_mm: '',
+          desc,
+          delta,
+          searchText: [ref, value, footprint, lcscPart, layer, desc, delta, 'bom', 'added', '新增'].join(' ').toLowerCase(),
+        });
+      });
+      (bd.removed || []).forEach((c) => {
+        const ref = String(c.refdes || '');
+        const value = String(c.value || '');
+        const footprint = String(c.footprint || '');
+        const lcscPart = String(c.lcsc_part || '');
+        const layer = String(c.layer || '');
+        const desc = (value || '—') + ' / ' + (footprint || '—') + (lcscPart ? ' / ' + lcscPart : '');
+        const delta = layer || '—';
+        rows.push({
+          domain: 'bom',
+          domainLabel: 'BOM',
+          kind: 'removed',
+          ref,
+          value,
+          footprint,
+          lcsc_part: lcscPart,
+          layer,
+          base_value: value,
+          head_value: '',
+          dx_mm: '',
+          dy_mm: '',
+          desc,
+          delta,
+          searchText: [ref, value, footprint, lcscPart, layer, desc, delta, 'bom', 'removed', '删除'].join(' ').toLowerCase(),
+        });
+      });
+      (bd.modified || []).forEach((m) => {
+        const ref = String(m.refdes || '');
+        const fields = m.fields || {};
+        const fieldEntries = Object.entries(fields);
+        const headObj = m.head || {};
+        const baseObj = m.base || {};
+        const value = String(headObj.value ?? (fields.value && fields.value.head) ?? baseObj.value ?? '');
+        const footprint = String(headObj.footprint ?? (fields.footprint && fields.footprint.head) ?? baseObj.footprint ?? '');
+        const lcscPart = String(headObj.lcsc_part ?? (fields.lcsc_part && fields.lcsc_part.head) ?? baseObj.lcsc_part ?? '');
+        const layer = String(headObj.layer ?? baseObj.layer ?? '');
+        const baseVal = fields.value
+          ? String(fields.value.base ?? '')
+          : (fieldEntries.length > 0
+              ? fieldEntries.map(([k, v]) => k + ':' + String(v?.base ?? '')).join('; ')
+              : String(baseObj.value ?? ''));
+        const headVal = fields.value
+          ? String(fields.value.head ?? '')
+          : (fieldEntries.length > 0
+              ? fieldEntries.map(([k, v]) => k + ':' + String(v?.head ?? '')).join('; ')
+              : String(headObj.value ?? ''));
+        const desc = fieldEntries
+          .map(([k, v]) => k + ': ' + v.base + ' → ' + v.head).join('; ');
+        const delta = 'BOM 修改';
+        rows.push({
+          domain: 'bom',
+          domainLabel: 'BOM',
+          kind: 'modified',
+          ref,
+          value,
+          footprint,
+          lcsc_part: lcscPart,
+          layer,
+          base_value: baseVal,
+          head_value: headVal,
+          dx_mm: '',
+          dy_mm: '',
+          desc,
+          delta,
+          searchText: [ref, value, footprint, lcscPart, layer, baseVal, headVal, desc, delta, 'bom', 'modified', '修改'].join(' ').toLowerCase(),
+        });
+      });
+      ((diff && diff.placement_diff) || []).forEach((mv) => {
+        const ref = String(mv.refdes || '');
+        const baseLayer = String(mv.base_layer || '');
+        const headLayer = String(mv.head_layer || '');
+        const layer = headLayer || baseLayer;
+        const dx = mv.dx_mm != null ? mv.dx_mm : '';
+        const dy = mv.dy_mm != null ? mv.dy_mm : '';
+        const desc = mv.side_flipped ? ('翻面 ' + baseLayer + ' → ' + headLayer) : '坐标移动';
+        const delta = 'dX=' + mv.dx_mm + ' dY=' + mv.dy_mm + ' mm';
+        rows.push({
+          domain: 'placement',
+          domainLabel: '布局',
+          kind: 'modified',
+          ref,
+          value: '',
+          footprint: '',
+          lcsc_part: '',
+          layer,
+          base_value: baseLayer,
+          head_value: headLayer,
+          dx_mm: dx,
+          dy_mm: dy,
+          desc,
+          delta,
+          searchText: [ref, layer, baseLayer, headLayer, desc, delta, 'placement', '布局', 'modified', '修改'].join(' ').toLowerCase(),
+        });
+      });
+      const nd = (diff && diff.netlist_diff) || {};
+      (nd.added_nets || []).forEach((n) => {
+        const ref = String(n || '');
+        rows.push({
+          domain: 'netlist',
+          domainLabel: '网表',
+          kind: 'added',
+          ref,
+          value: '',
+          footprint: '',
+          lcsc_part: '',
+          layer: '',
+          base_value: '',
+          head_value: ref,
+          dx_mm: '',
+          dy_mm: '',
+          desc: '新增网络',
+          delta: '网表',
+          searchText: [ref, '新增网络', '网表', 'netlist', 'added', '新增'].join(' ').toLowerCase(),
+        });
+      });
+      (nd.removed_nets || []).forEach((n) => {
+        const ref = String(n || '');
+        rows.push({
+          domain: 'netlist',
+          domainLabel: '网表',
+          kind: 'removed',
+          ref,
+          value: '',
+          footprint: '',
+          lcsc_part: '',
+          layer: '',
+          base_value: ref,
+          head_value: '',
+          dx_mm: '',
+          dy_mm: '',
+          desc: '删除网络',
+          delta: '网表',
+          searchText: [ref, '删除网络', '网表', 'netlist', 'removed', '删除'].join(' ').toLowerCase(),
+        });
+      });
+      (nd.pin_reassignments || []).forEach((p) => {
+        const ref = String(p.pin_ref || '');
+        const baseNet = String(p.base_net || 'NC');
+        const headNet = String(p.head_net || 'NC');
+        const desc = baseNet + ' → ' + headNet;
+        rows.push({
+          domain: 'netlist',
+          domainLabel: '网表',
+          kind: 'modified',
+          ref,
+          value: '',
+          footprint: '',
+          lcsc_part: '',
+          layer: '',
+          base_value: baseNet,
+          head_value: headNet,
+          dx_mm: '',
+          dy_mm: '',
+          desc,
+          delta: '引脚重连',
+          searchText: [ref, baseNet, headNet, desc, '引脚重连', '网表', 'netlist', 'modified', '修改'].join(' ').toLowerCase(),
+        });
+      });
+      return rows;
+    }
+
+    function getFilteredBomRows(diff) {
+      const allRows = collectBomNetlistRows(diff);
+      const q = String(revUi.bomQuery || '').trim().toLowerCase();
+      const dom = revUi.bomDomain || 'all';
+      const kind = revUi.bomKind || 'all';
+      const filtered = allRows.filter((r) => {
+        if (dom !== 'all' && r.domain !== dom) return false;
+        if (kind !== 'all' && r.kind !== kind) return false;
+        if (q && !r.searchText.includes(q)) return false;
+        return true;
+      });
+      if (revUi.bomSortCol) {
+        const col = revUi.bomSortCol;
+        const dir = revUi.bomSortDir === 'desc' ? -1 : 1;
+        const kindRank = { added: 0, removed: 1, modified: 2 };
+        filtered.sort((a, b) => {
+          if (col === 'kind') {
+            const ka = kindRank[a.kind] ?? 9;
+            const kb = kindRank[b.kind] ?? 9;
+            if (ka !== kb) return (ka - kb) * dir;
+          }
+          const va = String(a[col] || '');
+          const vb = String(b[col] || '');
+          const cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
+          if (cmp !== 0) return cmp * dir;
+          return String(a.ref || '').localeCompare(String(b.ref || ''), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+        });
+      }
+      return { allRows, filtered };
+    }
+
+    function buildBomNetlistCsv(diff, opts) {
+      const rows = opts && opts.all ? collectBomNetlistRows(diff) : getFilteredBomRows(diff).filtered;
+      const escCsv = (v) => {
+        const s = String(v == null ? '' : v);
+        return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+      };
+      const lines = ['domain,change_type,ref,value,footprint,lcsc_part,layer,base_value,head_value,dx_mm,dy_mm,detail'];
+      rows.forEach((r) => {
+        lines.push([
+          r.domain, r.kind, r.ref, r.value, r.footprint, r.lcsc_part,
+          r.layer, r.base_value, r.head_value, r.dx_mm, r.dy_mm, r.desc,
+        ].map(escCsv).join(','));
+      });
+      return lines.join('\n') + '\n';
+    }
+
+    function exportBomNetlistCsv(opts) {
+      const diff = vcsCurrentDiff();
+      if (!diff || state.vcs.diffBusy) {
+        showBanner('请先运行当前版本的对比，再导出 BOM 与网表变更。', 'warn');
+        return;
+      }
+      const sanitizeRef = (ref) => String(ref || '')
+        .replace(/^refs\/(heads|tags)\//, '')
+        .slice(0, 24)
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      const bLbl = sanitizeRef(state.vcs.diffBaseRef);
+      const hLbl = sanitizeRef(state.vcs.diffHeadRef);
+      const suffix = opts && opts.all ? '_all' : '';
+      const fname = 'eprjphys_bom_' + bLbl + '_vs_' + hLbl + suffix + '.csv';
+      downloadTextBlob(buildBomNetlistCsv(diff, opts), fname, 'text/csv;charset=utf-8');
+      showBanner('BOM 与网表变更表已导出：' + fname, 'ok');
     }
 
     function inferPhysicsTab(metric) {
@@ -1889,6 +2152,19 @@
         ref: WORK, group: '当前工作', name: '当前设计', badge: '当前',
         detail: dirty ? '有未提交修改' : clean ? '与最近快照一致' : '运行时读取 PCB',
       }];
+      const branchNames = new Set();
+      for (const br of v.branches || []) {
+        if (!br?.name || br.commit_id === null) continue;
+        branchNames.add(br.name);
+        items.push({
+          ref: 'refs/heads/' + br.name,
+          group: '分支',
+          name: br.name,
+          badge: [br.is_current && '当前', br.is_protected && '保护'].filter(Boolean).join(' · '),
+          detail: br.commit_id ? String(br.commit_id).slice(0, 8) : '',
+          hint: ['分支 ' + br.name, br.commit_id || ''].filter(Boolean).join(' · '),
+        });
+      }
       const time = c => Date.parse(c.timestamp_utc) || 0;
       for (const c of [...history.values()].sort((a, b) => time(b) - time(a))) {
         const first = c.parent_ids?.length === 0;
@@ -1904,7 +2180,11 @@
       for (const tag of v.tags || []) {
         if (tag?.name) items.push({ ref: tag.name, group: '版本标签', name: tag.name, badge: '标签', detail: String(tag.commit_id || '').slice(0, 8) });
       }
-      const resolve = ref => ref === 'HEAD' && head ? head : ref;
+      const resolve = ref => {
+        if (ref === 'HEAD' && head) return head;
+        if (ref && branchNames.has(ref)) return 'refs/heads/' + ref;
+        return ref;
+      };
       for (const ref of [v.diffBaseRef, v.diffHeadRef, parent]) {
         if (ref && !items.some(i => i.ref === resolve(ref))) {
           items.push({ ref, group: '其他版本', name: ref === 'HEAD' ? '尚无快照' : shortRef(ref), detail: '', badge: '' });
@@ -2161,55 +2441,94 @@
     }
 
     function renderBomDrawerHtml(diff) {
-      const rows = [];
-      const bd = (diff && diff.bom_diff) || {};
-      (bd.added || []).forEach((c) => rows.push({
-        ref: c.refdes, kind: 'added',
-        desc: (c.value || '—') + ' / ' + (c.footprint || '—') + (c.lcsc_part ? ' / ' + c.lcsc_part : ''),
-        delta: c.layer || '—',
-      }));
-      (bd.removed || []).forEach((c) => rows.push({
-        ref: c.refdes, kind: 'removed',
-        desc: (c.value || '—') + ' / ' + (c.footprint || '—'),
-        delta: c.layer || '—',
-      }));
-      (bd.modified || []).forEach((m) => {
-        const desc = Object.entries(m.fields || {})
-          .map(([k, v]) => k + ': ' + v.base + ' → ' + v.head).join('; ');
-        rows.push({ ref: m.refdes, kind: 'modified', desc, delta: 'BOM 修改' });
-      });
-      ((diff && diff.placement_diff) || []).forEach((mv) => rows.push({
-        ref: mv.refdes, kind: 'modified',
-        desc: mv.side_flipped ? ('翻面 ' + mv.base_layer + ' → ' + mv.head_layer) : '坐标移动',
-        delta: 'dX=' + mv.dx_mm + ' dY=' + mv.dy_mm + ' mm',
-      }));
-      const nd = (diff && diff.netlist_diff) || {};
-      (nd.added_nets || []).forEach((n) => rows.push({ ref: n, kind: 'added', desc: '新增网络', delta: '网表' }));
-      (nd.removed_nets || []).forEach((n) => rows.push({ ref: n, kind: 'removed', desc: '删除网络', delta: '网表' }));
-      (nd.pin_reassignments || []).forEach((p) => rows.push({
-        ref: p.pin_ref, kind: 'modified',
-        desc: (p.base_net || 'NC') + ' → ' + (p.head_net || 'NC'),
-        delta: '引脚重连',
-      }));
+      const { allRows, filtered } = getFilteredBomRows(diff);
+      const domains = [
+        { k: 'all', l: '全部' },
+        { k: 'bom', l: 'BOM' },
+        { k: 'placement', l: '布局' },
+        { k: 'netlist', l: '网表' },
+      ];
+      const kinds = [
+        { k: 'all', l: '全部' },
+        { k: 'added', l: '新增' },
+        { k: 'removed', l: '删除' },
+        { k: 'modified', l: '修改' },
+      ];
+      const isFiltered = filtered.length < allRows.length;
+      const filterBar =
+        '<div class="ws-rev-filter-row">' +
+          '<div class="ws-rev-group">' +
+            EDS.FormField({
+              id: 'wsRevBomSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选 BOM 与网表变更',
+              srOnly: true,
+              placeholder: '筛选位号、网络、器件值、LCSC编号…',
+              value: revUi.bomQuery,
+            }) +
+            '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+            '<div class="ws-rev-chip-row" role="group" aria-label="变更域筛选">' +
+              domains.map((d) =>
+                '<button type="button" class="ws-rev-chip' + (revUi.bomDomain === d.k ? ' active' : '') + '" data-bom-domain="' + d.k + '" aria-pressed="' + String(revUi.bomDomain === d.k) + '">' + d.l + '</button>'
+              ).join('') +
+            '</div>' +
+            '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+            '<div class="ws-rev-chip-row" role="group" aria-label="变更类型筛选">' +
+              kinds.map((k) =>
+                '<button type="button" class="ws-rev-chip' + (revUi.bomKind === k.k ? ' active' : '') + '" data-bom-kind="' + k.k + '" aria-pressed="' + String(revUi.bomKind === k.k) + '">' + k.l + '</button>'
+              ).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-rev-bom-actions">' +
+            '<span class="ws-rev-bom-count" id="wsRevBomCount">显示 <strong>' + filtered.length + ' / ' + allRows.length + '</strong> 项</span>' +
+            '<button type="button" class="btn btn-xs" id="wsRevExportBomCsv" title="导出当前筛选后的 BOM 与网表变更 CSV"' + (allRows.length === 0 ? ' disabled' : '') + '>导出 BOM CSV</button>' +
+            (isFiltered ? '<button type="button" class="btn btn-xs" id="wsRevExportBomCsvAll" title="忽略当前筛选条件，导出全部 BOM 与网表变更 CSV">导出全部</button>' : '') +
+          '</div>' +
+        '</div>';
 
-      if (rows.length === 0) {
+      if (allRows.length === 0) {
         return EDS.EmptyState({
           title: '无 BOM、布局或网表变更',
           description: '当前对比的两个版本在元器件清单与网络拓扑上一致。',
         });
       }
-      return '<table class="ws-rev-table">' +
-        '<thead><tr><th>对象</th><th>变更</th><th>明细</th><th>偏移/类别</th></tr></thead>' +
-        '<tbody>' +
-        rows.map((r) =>
-          '<tr class="clickable" data-bom-ref="' + escapeHtml(r.ref) + '">' +
-            '<td class="ws-rev-mono"><strong>' + escapeHtml(r.ref) + '</strong></td>' +
-            '<td>' + EDS.ChangeChip(r.kind) + '</td>' +
-            '<td>' + escapeHtml(r.desc) + '</td>' +
-            '<td class="ws-rev-mono">' + escapeHtml(r.delta) + '</td>' +
-          '</tr>'
-        ).join('') +
-        '</tbody></table>';
+      if (filtered.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无匹配的 BOM 或网表变更',
+          description: '请调整域筛选、变更类型筛选或清空搜索关键词。',
+        });
+      }
+
+      const sortHeaders = [
+        { col: 'ref', label: '对象' },
+        { col: 'kind', label: '变更' },
+        { col: 'desc', label: '明细' },
+        { col: 'delta', label: '偏移/类别' },
+      ];
+      const theadCells = sortHeaders.map((h) => {
+        const isAct = revUi.bomSortCol === h.col;
+        const ariaSort = isAct ? (revUi.bomSortDir === 'desc' ? 'descending' : 'ascending') : 'none';
+        const arrow = isAct ? (revUi.bomSortDir === 'desc' ? '↓' : '↑') : '↕';
+        return '<th aria-sort="' + ariaSort + '">' +
+          '<button type="button" class="ws-rev-sort-btn' + (isAct ? ' active' : '') + '" data-bom-sort="' + h.col + '">' +
+            '<span>' + h.label + '</span><span class="ws-rev-sort-icon" aria-hidden="true">' + arrow + '</span>' +
+          '</button></th>';
+      }).join('');
+
+      return filterBar +
+        '<table class="ws-rev-table">' +
+          '<thead><tr>' + theadCells + '</tr></thead>' +
+          '<tbody>' +
+          filtered.map((r) =>
+            '<tr class="clickable" data-bom-ref="' + escapeHtml(r.ref) + '">' +
+              '<td class="ws-rev-mono"><strong>' + escapeHtml(r.ref) + '</strong></td>' +
+              '<td>' + EDS.ChangeChip(r.kind) + '</td>' +
+              '<td>' + escapeHtml(r.desc) + '</td>' +
+              '<td class="ws-rev-mono">' + escapeHtml(r.delta) + '</td>' +
+            '</tr>'
+          ).join('') +
+          '</tbody></table>';
     }
 
     // ===== Inspector Renderer =====
@@ -2440,6 +2759,11 @@
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
         revUi.pendingSelect = null;
+        revUi.bomQuery = '';
+        revUi.bomDomain = 'all';
+        revUi.bomKind = 'all';
+        revUi.bomSortCol = '';
+        revUi.bomSortDir = 'asc';
       }
       // Only the review workspace starts a diff for a deep link, once per navigation.
       if (opts && typeof opts === 'object' && opts !== revUi.lastHandledOpts) {
@@ -2507,8 +2831,11 @@
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
+      const nd = (diff && diff.netlist_diff) || {};
       const bomCount = (bd.added || []).length + (bd.removed || []).length +
-        (bd.modified || []).length + ((diff && diff.placement_diff) || []).length;
+        (bd.modified || []).length + ((diff && diff.placement_diff) || []).length +
+        (nd.added_nets || []).length + (nd.removed_nets || []).length +
+        (nd.pin_reassignments || []).length;
       const pinCount = (currentReviewData().pins || []).length;
       const counts = countChangeSummary(diff);
       const mode = state.vcs.diffMode || 'overlay';
@@ -3251,25 +3578,41 @@
       if (!body || boundDrawers.has(body)) return;
       boundDrawers.add(body);
       let timer;
+      let bomTimer;
       body.addEventListener('input', ev => {
         const input = ev.target;
-        if (input.id !== 'wsRevEcnSearch') return;
-        revUi.ecnQuery = input.value;
-        clearTimeout(timer);
-        const diff = vcsCurrentDiff();
-        timer = setTimeout(() => {
-          if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
-          const focus = document.activeElement === input;
-          const start = input.selectionStart, end = input.selectionEnd;
-          body.innerHTML = renderEcnDrawerHtml(diff);
-          updateEcnStepperUi();
-          updateIsolationUi();
-          if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
-            scheduleDraw();
-          }
-          const next = body.querySelector('#wsRevEcnSearch');
-          if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
-        }, 120);
+        if (input.id === 'wsRevEcnSearch') {
+          revUi.ecnQuery = input.value;
+          clearTimeout(timer);
+          const diff = vcsCurrentDiff();
+          timer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = renderEcnDrawerHtml(diff);
+            updateEcnStepperUi();
+            updateIsolationUi();
+            if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
+              scheduleDraw();
+            }
+            const next = body.querySelector('#wsRevEcnSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 120);
+          return;
+        }
+        if (input.id === 'wsRevBomSearch') {
+          revUi.bomQuery = input.value;
+          clearTimeout(bomTimer);
+          const diff = vcsCurrentDiff();
+          bomTimer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = renderBomDrawerHtml(diff);
+            const next = body.querySelector('#wsRevBomSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 100);
+        }
       });
       body.addEventListener('change', (ev) => {
         const target = ev.target;
@@ -3319,7 +3662,7 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],[data-bom-sort],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
         if (el.id === 'wsRevIsolateSearch') {
@@ -3338,6 +3681,28 @@
           state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
           if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
           updateEcnStepperUi();
+        } else if (el.hasAttribute('data-bom-domain')) {
+          clearTimeout(bomTimer);
+          revUi.bomDomain = el.getAttribute('data-bom-domain') || 'all';
+          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
+        } else if (el.hasAttribute('data-bom-kind')) {
+          clearTimeout(bomTimer);
+          revUi.bomKind = el.getAttribute('data-bom-kind') || 'all';
+          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
+        } else if (el.hasAttribute('data-bom-sort')) {
+          clearTimeout(bomTimer);
+          const col = el.getAttribute('data-bom-sort') || '';
+          if (revUi.bomSortCol === col) {
+            revUi.bomSortDir = revUi.bomSortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            revUi.bomSortCol = col;
+            revUi.bomSortDir = 'asc';
+          }
+          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
+        } else if (el.id === 'wsRevExportBomCsv') {
+          exportBomNetlistCsv({ all: false });
+        } else if (el.id === 'wsRevExportBomCsvAll') {
+          exportBomNetlistCsv({ all: true });
         } else if (el.hasAttribute('data-open-physics')) {
           ev.stopPropagation();
           const attr = diff?.physics_attribution?.[Number(el.getAttribute('data-open-physics'))];

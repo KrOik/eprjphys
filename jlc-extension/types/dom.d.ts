@@ -1162,6 +1162,8 @@ interface PanelTags {
   "wsRevDrawerStepNext": "button";
   "wsRevDrawerStepPrev": "button";
   "wsRevEmptyRunBtn": "button";
+  "wsRevExportBomCsv": "button";
+  "wsRevExportBomCsvAll": "button";
   "wsRevFit": "button";
   "wsRevHideFilters": "button";
   "wsRevImportBundleInput": "input";

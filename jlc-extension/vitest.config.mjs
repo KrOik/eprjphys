@@ -277,6 +277,11 @@ const groups = {
     exports: ['state', 'Router', 'AppStore', 'Bus'],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:review-bom-branches': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_versions', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
+  },
 };
 
 export default defineConfig({
