@@ -15,6 +15,7 @@ from eprjphys.mcp.schemas.common import (
     McpRequestModel,
     ResultDetailMixin,
     TargetRoutingMixin,
+    path_extra,
 )
 from eprjphys.mcp.schemas.remedy_inputs import (
     CandidatePatch,
@@ -44,6 +45,7 @@ class SolverOptions(McpRequestModel):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     net: str | None = Field(
         default=None,
@@ -273,6 +275,7 @@ class StitchOptions(IndexedBoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
 
 
@@ -400,6 +403,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     before_board_path: str | None = Field(
         default=None,
         description="Baseline PCB path.",
+        json_schema_extra=path_extra(),
     )
     before_board_ref: str | None = Field(
         default=None,
@@ -408,6 +412,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     after_board_path: str | None = Field(
         default=None,
         description="Updated PCB path.",
+        json_schema_extra=path_extra(),
     )
     after_board_ref: str | None = Field(
         default=None,
@@ -424,6 +429,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     output_html: str | None = Field(
         default=None,
         description="New HTML comparison report path.",
+        json_schema_extra=path_extra(),
     )
     applied_patches: list[PatchStatus] | None = Field(
         default=None,

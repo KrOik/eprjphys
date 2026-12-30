@@ -20,12 +20,15 @@ from pydantic import (
 
 from eprjphys.core.topology import DEFAULT_DECAP_PROXIMITY_MM
 from eprjphys.mcp.schemas.common import (
+    PATH_KIND_ARTIFACT_OR_PATH,
+    PATH_KIND_ARTIFACT_OR_PATH_LIST,
     BoardSourceMixin,
     IndexedBoardSourceMixin,
     McpOutputModel,
     McpRequestModel,
     ResultDetailMixin,
     TargetRoutingMixin,
+    path_extra,
 )
 from eprjphys.solvers.pad_probes import MAX_PAIRS, MAX_PARTS
 
@@ -157,6 +160,7 @@ class BoardReadinessRequest(BoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     config: ReadinessOptions | None = Field(
         default=None,
@@ -170,6 +174,7 @@ class BoardHazardsRequest(BoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     config: HazardOptions | None = Field(
         default=None,
@@ -192,6 +197,7 @@ class BoardContrastRequest(ResultDetailMixin):
     before_board_path: str | None = Field(
         default=None,
         description="Baseline PCB path.",
+        json_schema_extra=path_extra(),
     )
     before_board_ref: str | None = Field(
         default=None,
@@ -204,6 +210,7 @@ class BoardContrastRequest(ResultDetailMixin):
     after_board_path: str | None = Field(
         default=None,
         description="Revised PCB path.",
+        json_schema_extra=path_extra(),
     )
     after_board_ref: str | None = Field(
         default=None,
@@ -220,6 +227,7 @@ class BoardContrastRequest(ResultDetailMixin):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     dx_mm: float = Field(
         default=0.5,
@@ -271,6 +279,7 @@ class BoardContrastRequest(ResultDetailMixin):
     out_markdown: str | None = Field(
         default=None,
         description="New .md path for diff report.",
+        json_schema_extra=path_extra(),
     )
 
 
@@ -416,6 +425,7 @@ class BoardPinoutRequest(IndexedBoardSourceMixin):
     out_path: str | None = Field(
         default=None,
         description="New .json or .csv export path.",
+        json_schema_extra=path_extra(),
     )
 
 
@@ -508,6 +518,7 @@ class BoardNeighborhoodRequest(IndexedBoardSourceMixin):
         default=None,
         min_length=1,
         description="Second PCB path for comparison.",
+        json_schema_extra=path_extra(),
     )
     after_board_ref: str | None = Field(
         default=None,
@@ -736,12 +747,21 @@ class BoardAmpacityResponse(McpOutputModel):
 
 
 class BoardLayoutCopyRequest(McpRequestModel):
-    board_path: str = Field(min_length=1, description="Saved single-board .epro2.")
+    board_path: str = Field(
+        min_length=1,
+        description="Saved single-board .epro2.",
+        json_schema_extra=path_extra(),
+    )
     plan_path: str = Field(
         min_length=1,
         description="JSON plan with source_sha256 or a complete board patterns candidate.",
+        json_schema_extra=path_extra(),
     )
-    output_path: str = Field(min_length=1, description="New .epro2 in an allowed output root.")
+    output_path: str = Field(
+        min_length=1,
+        description="New .epro2 in an allowed output root.",
+        json_schema_extra=path_extra(),
+    )
 
 
 class BoardLayoutCopyResponse(McpOutputModel):
@@ -753,10 +773,16 @@ class BoardLayoutCopyResponse(McpOutputModel):
 
 class BoardPatternsRequest(IndexedBoardSourceMixin):
     before_board_path: str | None = Field(
-        default=None, min_length=1, description="Earlier single board. Requires recipe_path."
+        default=None,
+        min_length=1,
+        description="Earlier single board. Requires recipe_path.",
+        json_schema_extra=path_extra(),
     )
     recipe_path: str | None = Field(
-        default=None, min_length=1, description="JSON recipe. Omit to find patterns."
+        default=None,
+        min_length=1,
+        description="JSON recipe. Omit to find patterns.",
+        json_schema_extra=path_extra(),
     )
     limit: StrictInt = Field(default=30, ge=1, le=200, description="Discovery rows.")
 
@@ -768,7 +794,10 @@ class BoardRouteStyleRequest(IndexedBoardSourceMixin):
     fragment_mm: float = Field(default=0.5, gt=0, strict=True, description="Shorter LINEs, mm.")
     diagonal_mm: float = Field(default=3.0, gt=0, strict=True, description="Long 45° LINEs, mm.")
     before_board_path: str | None = Field(
-        default=None, min_length=1, description="Earlier saved board, same circuit. Adds DFM."
+        default=None,
+        min_length=1,
+        description="Earlier saved board, same circuit. Adds DFM.",
+        json_schema_extra=path_extra(),
     )
     before_pcb_index: int | None = Field(default=None, ge=1, description="Earlier PCB, 1-based.")
 
@@ -809,11 +838,13 @@ class BoardLayoutAuditRequest(BoardAmpacityRequest):
         default=None,
         min_length=1,
         description="Baseline layout-audit JSON path or a_* ID.",
+        json_schema_extra=path_extra(PATH_KIND_ARTIFACT_OR_PATH),
     )
     candidates: list[NonEmptyToken] | None = Field(
         default=None,
         max_length=32,
         description="Comparable layout-audit JSON paths or a_* IDs.",
+        json_schema_extra=path_extra(PATH_KIND_ARTIFACT_OR_PATH_LIST),
     )
     functional_loops: list[NonEmptyToken] | None = Field(
         default=None,
@@ -915,6 +946,7 @@ class BoardLayoutAuditRequest(BoardAmpacityRequest):
         default=None,
         min_length=1,
         description="Review manifest JSON path (requires gate=true).",
+        json_schema_extra=path_extra(),
     )
 
     @model_validator(mode="after")
