@@ -2077,10 +2077,7 @@ def _check_meander_geometry(
                                 nx, ny = -nx, -ny
                             d_c = (cx - str_pt[0]) * nx + (cy - str_pt[1]) * ny
                             r_proj = (arc_pt[0] - cx) * nx + (arc_pt[1] - cy) * ny
-                            if r_proj > 0.0 and d_c >= r_arc - 0.02:
-                                eff_dist = max(dist, d_c + r_arc)
-                            else:
-                                eff_dist = dist
+                            eff_dist = max(dist, d_c + r_arc) if r_proj > 0.0 and d_c >= r_arc - 0.02 else dist
                         else:
                             sin_half = math.sqrt(max(0.25, 0.5 * (1.0 - dot)))
                             eff_dist = dist / sin_half

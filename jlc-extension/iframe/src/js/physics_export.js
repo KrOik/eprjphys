@@ -1,0 +1,438 @@
+  // ===== Shared Client-Side CSV, Composite Heatmap PNG & SVG Export Utilities =====
+  const PhysicsExport = (() => {
+    const UTF8_BOM = '\uFEFF';
+    const PURE_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+    const FORMULA_PREFIX_RE = /^(?:[\t\r]|[ \u00A0]*[=+@-])/;
+
+    function sanitizeFilenameSegment(raw, fallback = 'board') {
+      const cleaned = String(raw == null ? '' : raw)
+        .trim()
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 64);
+      return cleaned || fallback;
+    }
+
+    function neutralizeFormulaCell(value) {
+      if (value == null) return '';
+      if (typeof value === 'number') {
+        return Number.isFinite(value) ? String(value) : '';
+      }
+      if (typeof value === 'boolean') {
+        return value ? 'true' : 'false';
+      }
+      const s = String(value);
+      if (!s) return '';
+      if (FORMULA_PREFIX_RE.test(s) && !PURE_NUMBER_RE.test(s.trim())) {
+        return "'" + s;
+      }
+      return s;
+    }
+
+    function escapeCsvCell(value) {
+      const safe = neutralizeFormulaCell(value);
+      if (/[",\r\n]/.test(safe)) {
+        return '"' + safe.replace(/"/g, '""') + '"';
+      }
+      return safe;
+    }
+
+    function buildCsvString(headers, rows) {
+      const hdr = Array.isArray(headers) ? headers.map(escapeCsvCell).join(',') : '';
+      const body = Array.isArray(rows)
+        ? rows.map((row) => (Array.isArray(row) ? row.map(escapeCsvCell).join(',') : ''))
+        : [];
+      return UTF8_BOM + [hdr].concat(body).join('\r\n') + '\r\n';
+    }
+
+    function downloadBinaryBlob(blob, dataUrl, filename) {
+      let url = '';
+      let shouldRevoke = false;
+      if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        url = URL.createObjectURL(blob);
+        shouldRevoke = true;
+      } else if (dataUrl) {
+        url = dataUrl;
+      }
+      if (!url || typeof document === 'undefined' || !document.body) return false;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (shouldRevoke) {
+        setTimeout(() => {
+          try { URL.revokeObjectURL(url); } catch (_e) {}
+        }, 2500);
+      }
+      return true;
+    }
+
+    function notifyStatus(msg, level, onStatus) {
+      if (typeof onStatus === 'function') {
+        onStatus(msg, level);
+      }
+      if (typeof showBanner === 'function') {
+        showBanner(msg, level || 'ok');
+      }
+    }
+
+    function exportCsv(options) {
+      const opts = options || {};
+      const headers = Array.isArray(opts.headers) ? opts.headers : [];
+      const rows = Array.isArray(opts.rows) ? opts.rows : [];
+      if (!rows.length) {
+        notifyStatus('当前列表没有可导出的数据。', 'warn', opts.onStatus);
+        return null;
+      }
+      const filename = String(opts.filename || 'eprjphys_export.csv');
+      const csvText = buildCsvString(headers, rows);
+      if (typeof downloadTextBlob === 'function') {
+        downloadTextBlob(csvText, filename, 'text/csv;charset=utf-8');
+      } else if (typeof Blob !== 'undefined') {
+        downloadBinaryBlob(new Blob([csvText], { type: 'text/csv;charset=utf-8' }), '', filename);
+      }
+      const note = opts.statusNote ? ('，' + opts.statusNote) : '';
+      const msg = '已导出 ' + filename + '（共 ' + rows.length + ' 行' + note + '）';
+      notifyStatus(msg, 'ok', opts.onStatus);
+      return { filename, rowCount: rows.length, csv: csvText, message: msg };
+    }
+
+    function readCssVar(name, fallback) {
+      try {
+        if (typeof getComputedStyle === 'function' && typeof document !== 'undefined' && document.documentElement) {
+          const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+          if (val) return val;
+        }
+      } catch (_e) {}
+      return fallback;
+    }
+
+    function resolvePaletteSampler(legend) {
+      if (legend && typeof legend.colorRamp === 'function') return legend.colorRamp;
+      if (legend && legend.paletteId && typeof PcbCanvasEngine !== 'undefined' &&
+          PcbCanvasEngine && typeof PcbCanvasEngine.getScalarPalette === 'function') {
+        const pal = PcbCanvasEngine.getScalarPalette(legend.paletteId);
+        if (pal && typeof pal.sample === 'function') return pal.sample;
+      }
+      if (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine &&
+          typeof PcbCanvasEngine.samplePhysicsHeatRamp === 'function') {
+        return PcbCanvasEngine.samplePhysicsHeatRamp;
+      }
+      return (t) => {
+        const u = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+        return [
+          Math.round(68 + (254 - 68) * u),
+          Math.round(104 + (244 - 104) * u * (1 - 0.3 * u)),
+          Math.round(214 * (1 - u) + 152 * u),
+        ];
+      };
+    }
+
+    function composeHeatmapPngCanvas(options) {
+      const opts = options || {};
+      const src = opts.canvas;
+      if (!src || !(src.width > 0) || !(src.height > 0)) return null;
+      const dpr = Math.max(1, Math.min(2, Number(opts.dpr) || (typeof window !== 'undefined' && Number(window.devicePixelRatio)) || 1));
+      const legend = opts.legend || null;
+      const showLegend = Boolean(legend && legend.visible !== false && (legend.minLabel || legend.maxLabel));
+      const metadata = Array.isArray(opts.metadata) ? opts.metadata.filter(Boolean).map(String) : [];
+
+      const legendW = showLegend ? Math.round(92 * dpr) : 0;
+      const footerH = Math.round((metadata.length ? 34 : 24) * dpr);
+      const outW = src.width + legendW;
+      const outH = src.height + footerH;
+
+      const out = document.createElement('canvas');
+      out.width = outW;
+      out.height = outH;
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+
+      const bgPanel = readCssVar('--bg-dialog', 'rgb(28, 33, 42)');
+      const bgFooter = readCssVar('--bg-header', 'rgb(22, 27, 34)');
+      const borderCol = readCssVar('--border-seam', 'rgb(64, 72, 86)');
+      const textPrimary = readCssVar('--text-primary', 'rgb(232, 237, 243)');
+      const textSecondary = readCssVar('--text-secondary', 'rgb(168, 178, 192)');
+
+      ctx.fillStyle = bgPanel;
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.drawImage(src, 0, 0, src.width, src.height);
+
+      // Vertical color scale legend panel on the right
+      if (showLegend) {
+        const lx = src.width;
+        ctx.fillStyle = bgFooter;
+        ctx.fillRect(lx, 0, legendW, src.height);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = Math.max(1, dpr);
+        ctx.beginPath();
+        ctx.moveTo(lx + 0.5, 0);
+        ctx.lineTo(lx + 0.5, src.height);
+        ctx.stroke();
+
+        const padTop = Math.round(16 * dpr);
+        const padBot = Math.round(16 * dpr);
+        const fontPx = Math.max(11, Math.round(11 * dpr));
+        ctx.font = '600 ' + fontPx + 'px "JetBrains Mono", "Consolas", monospace';
+        ctx.fillStyle = textPrimary;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        const maxLabel = String(legend.maxLabel || '');
+        const minLabel = String(legend.minLabel || '');
+        ctx.fillText(maxLabel, lx + legendW / 2, padTop, legendW - Math.round(8 * dpr));
+
+        const barW = Math.round(16 * dpr);
+        const barX = lx + Math.round((legendW - barW) / 2);
+        const barTop = padTop + Math.round(22 * dpr);
+        const barBot = src.height - padBot - Math.round(22 * dpr);
+        const barH = Math.max(Math.round(24 * dpr), barBot - barTop);
+
+        const sampler = resolvePaletteSampler(legend);
+        const grad = ctx.createLinearGradient(0, barTop + barH, 0, barTop);
+        const steps = 16;
+        for (let i = 0; i <= steps; i += 1) {
+          const t = i / steps;
+          const rgb = sampler(t) || [128, 128, 128];
+          grad.addColorStop(t, 'rgb(' + rgb[0] + ', ' + rgb[1] + ', ' + rgb[2] + ')');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(barX, barTop, barW, barH);
+        ctx.strokeStyle = borderCol;
+        ctx.lineWidth = Math.max(1, dpr);
+        ctx.strokeRect(barX + 0.5, barTop + 0.5, barW - 1, barH - 1);
+
+        if (legend.logScale) {
+          ctx.fillStyle = textSecondary;
+          ctx.font = Math.max(11, Math.round(11 * dpr)) + 'px "JetBrains Mono", "Consolas", monospace';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('LOG', lx + legendW / 2, barTop + barH / 2);
+        }
+
+        ctx.fillStyle = textPrimary;
+        ctx.font = '600 ' + fontPx + 'px "JetBrains Mono", "Consolas", monospace';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(minLabel, lx + legendW / 2, src.height - padBot, legendW - Math.round(8 * dpr));
+      }
+
+      // Compact metadata footer bar
+      const fy = src.height;
+      ctx.fillStyle = bgFooter;
+      ctx.fillRect(0, fy, outW, footerH);
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = Math.max(1, dpr);
+      ctx.beginPath();
+      ctx.moveTo(0, fy + 0.5);
+      ctx.lineTo(outW, fy + 0.5);
+      ctx.stroke();
+
+      const footerFontPx = Math.max(11, Math.round(11 * dpr));
+      ctx.font = footerFontPx + 'px "JetBrains Mono", "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = textSecondary;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const footerText = metadata.length ? metadata.join('  |  ') : 'EprjPhys Snapshot';
+      ctx.fillText(footerText, Math.round(10 * dpr), fy + footerH / 2, outW - Math.round(20 * dpr));
+
+      if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.applyToCanvas === 'function') {
+        try { EpWatermark.applyToCanvas(out); } catch (_e) {}
+      }
+      return out;
+    }
+
+    function exportCanvasPngSnapshot(options) {
+      const opts = options || {};
+      const out = composeHeatmapPngCanvas(opts);
+      if (!out) {
+        notifyStatus('当前没有可导出的热图画面。', 'warn', opts.onStatus);
+        return Promise.resolve(null);
+      }
+      const filename = String(opts.filename || 'eprjphys_heatmap.png');
+      const finish = (blob, dataUrl) => {
+        downloadBinaryBlob(blob, dataUrl, filename);
+        const msg = '已导出热图快照 ' + filename + '（' + out.width + '×' + out.height + ' px）';
+        notifyStatus(msg, 'ok', opts.onStatus);
+        return { filename, width: out.width, height: out.height, message: msg, canvas: out };
+      };
+      if (typeof out.toBlob === 'function') {
+        return new Promise((resolve) => {
+          let settled = false;
+          const done = (blob) => {
+            if (settled) return;
+            settled = true;
+            if (blob) {
+              resolve(finish(blob, ''));
+            } else {
+              let dataUrl = '';
+              try { dataUrl = out.toDataURL('image/png'); } catch (_e) {}
+              resolve(finish(null, dataUrl));
+            }
+          };
+          try {
+            out.toBlob(done, 'image/png');
+          } catch (_e) {
+            done(null);
+          }
+        });
+      }
+      let dataUrl = '';
+      try { dataUrl = out.toDataURL('image/png'); } catch (_e) {}
+      return Promise.resolve(finish(null, dataUrl));
+    }
+
+    function resolveInlineCssVars(text, fallbackColor) {
+      return String(text || '').replace(/var\(\s*(--[a-zA-Z0-9_-]+)\s*\)/g, (_m, varName) => {
+        return readCssVar(varName, fallbackColor || 'rgb(128, 128, 128)');
+      });
+    }
+
+    function serializeStandaloneSvg(svgEl) {
+      if (!svgEl || typeof svgEl.cloneNode !== 'function') return null;
+      const clone = /** @type {SVGSVGElement} */ (svgEl.cloneNode(true));
+      const vb = String(svgEl.getAttribute('viewBox') || '0 0 460 132').trim().split(/\s+/).map(Number);
+      const vbW = Number.isFinite(vb[2]) && vb[2] > 0 ? vb[2] : 460;
+      const vbH = Number.isFinite(vb[3]) && vb[3] > 0 ? vb[3] : 132;
+      const scale = 2;
+      const width = Math.round(vbW * scale);
+      const height = Math.round(vbH * scale);
+
+      const bgColor = readCssVar('--bg-dialog', 'rgb(255, 255, 255)');
+      const fgColor = readCssVar('--text-primary', 'rgb(30, 36, 48)');
+
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      clone.setAttribute('width', String(width));
+      clone.setAttribute('height', String(height));
+      clone.setAttribute('viewBox', '0 0 ' + vbW + ' ' + vbH);
+      clone.removeAttribute('style');
+      clone.setAttribute('style', 'font-family:"JetBrains Mono","Segoe UI","Microsoft YaHei",sans-serif;font-size:11px;color:' + fgColor + ';');
+
+      // Insert solid background rect so exported chart is readable on any viewer
+      const ns = 'http://www.w3.org/2000/svg';
+      const bgRect = document.createElementNS(ns, 'rect');
+      bgRect.setAttribute('x', '0');
+      bgRect.setAttribute('y', '0');
+      bgRect.setAttribute('width', String(vbW));
+      bgRect.setAttribute('height', String(vbH));
+      bgRect.setAttribute('fill', bgColor);
+      clone.insertBefore(bgRect, clone.firstChild);
+
+      // Resolve CSS variables & currentColor in attributes
+      const nodes = [clone].concat(Array.from(clone.querySelectorAll('*')));
+      for (const node of nodes) {
+        for (const attr of ['stroke', 'fill', 'color']) {
+          const val = node.getAttribute(attr);
+          if (!val) continue;
+          if (val === 'currentColor') {
+            node.setAttribute(attr, fgColor);
+          } else if (val.includes('var(')) {
+            node.setAttribute(attr, resolveInlineCssVars(val, fgColor));
+          }
+        }
+      }
+
+      const SerializerCtor = typeof globalThis !== 'undefined' ? globalThis.XMLSerializer : null;
+      const rawSvg = typeof SerializerCtor === 'function'
+        ? new SerializerCtor().serializeToString(clone)
+        : clone.outerHTML;
+      return { svg: '<?xml version="1.0" encoding="UTF-8"?>\n' + rawSvg, width, height };
+    }
+
+    function exportSvgAsSvg(svgEl, filename, onStatus) {
+      const ser = serializeStandaloneSvg(svgEl);
+      if (!ser) {
+        notifyStatus('当前没有可导出的热降额曲线。', 'warn', onStatus);
+        return null;
+      }
+      const fname = String(filename || 'eprjphys_derating.svg');
+      if (typeof downloadTextBlob === 'function') {
+        downloadTextBlob(ser.svg, fname, 'image/svg+xml;charset=utf-8');
+      } else if (typeof Blob !== 'undefined') {
+        downloadBinaryBlob(new Blob([ser.svg], { type: 'image/svg+xml;charset=utf-8' }), '', fname);
+      }
+      const msg = '已导出热降额矢量图 ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
+      notifyStatus(msg, 'ok', onStatus);
+      return { filename: fname, width: ser.width, height: ser.height, svg: ser.svg, message: msg };
+    }
+
+    function exportSvgAsPng(svgEl, filename, onStatus) {
+      const ser = serializeStandaloneSvg(svgEl);
+      if (!ser) {
+        notifyStatus('当前没有可导出的热降额曲线。', 'warn', onStatus);
+        return Promise.resolve(null);
+      }
+      const fname = String(filename || 'eprjphys_derating.png');
+      const fallbackSvgName = fname.replace(/\.png$/i, '.svg');
+      return new Promise((resolve) => {
+        if (typeof Image === 'undefined' || typeof Blob === 'undefined' ||
+            typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+          return;
+        }
+        const blob = new Blob([ser.svg], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          try { URL.revokeObjectURL(url); } catch (_e) {}
+          const canvas = document.createElement('canvas');
+          canvas.width = ser.width;
+          canvas.height = ser.height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, ser.width, ser.height);
+          if (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.applyToCanvas === 'function') {
+            try { EpWatermark.applyToCanvas(canvas); } catch (_e) {}
+          }
+          const done = (pngBlob, dataUrl) => {
+            downloadBinaryBlob(pngBlob, dataUrl, fname);
+            const msg = '已导出热降额图表 ' + fname + '（' + ser.width + '×' + ser.height + ' px）';
+            notifyStatus(msg, 'ok', onStatus);
+            resolve({ filename: fname, width: ser.width, height: ser.height, message: msg });
+          };
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((pngBlob) => {
+              if (pngBlob) done(pngBlob, '');
+              else {
+                let dUrl = '';
+                try { dUrl = canvas.toDataURL('image/png'); } catch (_e) {}
+                done(null, dUrl);
+              }
+            }, 'image/png');
+          } else {
+            let dUrl = '';
+            try { dUrl = canvas.toDataURL('image/png'); } catch (_e) {}
+            done(null, dUrl);
+          }
+        };
+        img.onerror = () => {
+          try { URL.revokeObjectURL(url); } catch (_e) {}
+          resolve(exportSvgAsSvg(svgEl, fallbackSvgName, onStatus));
+        };
+        img.src = url;
+      });
+    }
+
+    return {
+      UTF8_BOM,
+      sanitizeFilenameSegment,
+      neutralizeFormulaCell,
+      escapeCsvCell,
+      buildCsvString,
+      exportCsv,
+      composeHeatmapPngCanvas,
+      exportCanvasPngSnapshot,
+      serializeStandaloneSvg,
+      exportSvgAsSvg,
+      exportSvgAsPng,
+    };
+  })();
+
+  if (typeof module !== 'undefined' && module && module.exports && (typeof globalThis === 'undefined' || module !== globalThis.module)) {
+    Object.assign(module, { exports: PhysicsExport });
+  }
+  if (typeof globalThis !== 'undefined' && typeof process !== 'undefined' && process.versions && process.versions.node) {
+    Object.assign(globalThis, { PhysicsExport });
+  }

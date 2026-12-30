@@ -342,10 +342,17 @@ def compute_wheel_abi_fingerprint(
     compiled_entries = [
         n
         for n in names
-        if n.startswith("eprjphys/server/_compiled_build_info.")
+        if (
+            n.startswith("eprjphys/core/_compiled_build_info.")
+            or n.startswith("eprjphys/server/_compiled_build_info.")
+        )
         and (n.endswith(".pyd") or n.endswith(".so"))
     ]
-    if compiled_entries and "eprjphys/server/_compiled_build_info.py" not in names:
+    if (
+        compiled_entries
+        and "eprjphys/core/_compiled_build_info.py" not in names
+        and "eprjphys/server/_compiled_build_info.py" not in names
+    ):
         # Compiled wheels bind python minor ABI + baked constants; cannot match a pure-source tree
         # unless already running that exact wheel (covered by installed_wheel_sha256).
         wheel_digest = hashlib.sha256()

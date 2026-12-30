@@ -17,7 +17,7 @@ function setup(...files) {
     showBanner() {}, showErrorBanner() {}, edsNum: n => n ?? null,
     EDS: { EmptyState: () => '', StageCard: d => d.stage_id + '=' + d.findings_count, MetricAtom: () => '', VerdictBadge: String, InspectorSection: () => '', TechDetails: () => '' },
   });
-  for (const name of ['core_state', ...files]) {
+  for (const name of ['bridge_protocol', 'core_utils', 'core_state', ...files]) {
     const source = readFileSync(new URL('../iframe/src/js/' + name + '.js', import.meta.url), 'utf8');
     vm.runInContext(source, env, {filename:name});
   }
@@ -122,7 +122,7 @@ test('profile timeout preserves the old binding, S3 completion enables exports o
       return {job_id:'s3',status:'running',progress:{percent:100,state:'done'}};
     }
     assert.equal(canExport(),false);
-    assert.match(ws.getPrimaryAction().busyLabel,/整理签核报告/);
+    assert.match(ws.getPrimaryAction().busyLabel,/整理预检报告/);
     return {status:'done',report:{target:submitted,status:'pass'},emitters:{pr_comment_md:'new'}};
   };
   await e.vcsRunCiPipeline();
@@ -130,7 +130,7 @@ test('profile timeout preserves the old binding, S3 completion enables exports o
   assert.equal(v.ciProgress,null);
   assert.equal(v.ciEmitters.pr_comment_md,'new');
   assert.equal(canExport(),true);
-  assert.equal(ws.getPrimaryAction().label,'导出签核报告');
+  assert.equal(ws.getPrimaryAction().label,'导出预检报告');
   assert.equal(await e.confirmSignoffExport(),true);
 });
 

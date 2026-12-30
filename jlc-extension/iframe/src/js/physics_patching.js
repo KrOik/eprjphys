@@ -1199,6 +1199,12 @@
   }
 
   async function handleWhatIfPrecheck() {
+    if (state.offlineDemo && !state.connected) {
+      if (typeof promptConnectEngineForLiveAction === 'function') {
+        promptConnectEngineForLiveAction('运行改板试算');
+      }
+      return;
+    }
     if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.whatIfRunning) return;
     if (!state.boardToken || !state.analysis) {

@@ -84,7 +84,7 @@ const groups = {
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'importLocalBoardFile', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
       'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
@@ -121,8 +121,9 @@ const groups = {
   'panel:settings': {
     files: ['core_state', 'bridge_client', 'engine_version', 'shell_chrome'],
     exports: ['foldWorkbenchToPcb', 'markPanelExpanded', 'dispatchEscapeToHost', 'setupMaskedPathControl', 'setPathEditUnlocked', 'syncDaemonLogHint',
-      'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
-      'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer', 'syncWatermarkSettingsUi',
+      'checkBridgeEndpointDraft', 'resetBridgeEndpointCheck', 'handleSettingsCheckBridge', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer', 'hasUnsavedConnectDrawerChanges',
+      'saveConnectDrawerAndRefresh', 'openSettingsDrawer', 'closeSettingsDrawer', 'requestCloseSettingsDrawer', 'hasUnsavedSettingsDrawerChanges',
+      'saveSettingsDrawer', 'syncWatermarkSettingsUi',
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome',
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
   },
@@ -144,7 +145,8 @@ const groups = {
   'panel:physics': {
     files: ['core_state', 'components', 'physics_pinout', 'physics_heatmap',
       'physics_patching', 'feature_flags', 'physics_widen'],
-    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip', 'exportProjectPinout', 'openPinoutPreview'],
+    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip', 'exportProjectPinout', 'openPinoutPreview',
+      'hideCanvasTooltip', 'invalidateCanvasTooltipLayout', 'canvasEventToCoords'],
   },
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
@@ -158,19 +160,25 @@ const groups = {
       'rules_config', 'shell_chrome', 'physics_intent',
     ],
     exports: [
-      'state', 'Bus', 'TopologyStyles', 'renderTopologyEditor', 'closeTopologyColorPicker',
+      'state', 'Bus', 'EDS', 'TopologyStyles', 'renderTopologyEditor', 'closeTopologyColorPicker',
       'EpConfigBus', 'ManifestRulesIntent', 'ManifestRulesEditor',
       'DEFAULT_CANVAS_CONTROLS', 'getActiveDesignRules', 'getCanvasControls',
       'updateCanvasControls', 'updateTopologyStyle', 'syncAmbientTempOverrideUi',
       'setCanonicalAmbientTempC', 'openDesignRulesModal', 'closeDesignRulesModal',
-      'bindDesignRulesModal', 'openConnectDrawer', 'closeConnectDrawer',
-      'openSettingsDrawer', 'closeSettingsDrawer', 'bindShellChrome',
+      'requestCloseDesignRulesModal', 'hasUnsavedDesignRuleChanges',
+      'bindDesignRulesModal', 'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer',
+      'openSettingsDrawer', 'closeSettingsDrawer', 'requestCloseSettingsDrawer',
+      'hasUnsavedSettingsDrawerChanges', 'saveSettingsDrawer', 'bindShellChrome',
       'openIntentDrawer', 'closeIntentDrawer', 'renderIntentDrawer',
     ],
   },
   'panel:empty-ctas': {
     files: ['core_state', 'store', 'components', 'router', 'physics_board'],
-    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router',
+      'handleOpenBuiltinDemo', 'handleReadCurrentPcb',
+      'importLocalBoardFile', 'handleLocalFileChange', 'bindWorkspaceBoardDrop',
+    ],
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
@@ -201,8 +209,8 @@ const groups = {
     exports: ['Bus', 'state', 'FilterWorkbench'],
   },
   'panel:signoff': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'WaiverPopover'],
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
@@ -274,12 +282,87 @@ const groups = {
       'physics_inspector', 'physics_standard', 'engine_controller'],
     exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
       'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
-      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
+      'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController',
+      'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer',
+      'openSettingsDrawer', 'closeSettingsDrawer', 'requestCloseSettingsDrawer',
+      'bindShellChrome'],
   },
   'panel:review-audit': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'vcs_client', 'ws_review',
+    ],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
     mocks: ['vcsCurrentDiff'],
+    private: ['findSnapPoint', 'hitTestCanvas'],
+  },
+  'panel:review-bom-branches': {
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_versions', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
+  },
+  'panel:onboarding': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'spotlight_guide',
+      'router', 'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
+      'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config', 'shell_chrome', 'ws_physics', 'physics_standard',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EDS', 'PhysicsPanel', 'showPhysicsGuide',
+      'bindShellChrome', 'openShortcutsDialog', 'closeShortcutsDialog', 'toggleShortcutsDialog',
+      'isShortcutsDialogOpen', 'openSettingsDrawer', 'closeSettingsDrawer',
+      'getCanvasControls', 'updateCanvasControls',
+    ],
+  },
+  'panel:physics-export': {
+    files: [
+      'core_state', 'components', 'vcs_client', 'physics_intent', 'physics_export',
+      'physics_heatmap', 'physics_warnings', 'physics_impedance',
+      'physics_inspector', 'physics_tabs', 'physics_thermal',
+    ],
+    exports: [
+      'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'renderRightPane', 'ThermalStudy',
+    ],
+    mocks: ['downloadTextBlob'],
+  },
+  'panel:tables': {
+    files: [
+      'core_state', 'store', 'components', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_heatmap_overlays',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'waiver_popover', 'table_controller', 'inspectable_items',
+      'physics_impedance', 'physics_inspector', 'physics_tabs', 'physics_thermal',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'EpConfigBus', 'ManifestRulesEditor',
+      'WaiverPopover', 'PhysicsTableController', 'InspectableController',
+      'renderRightPane', 'renderImpedanceTab', 'renderRailsScanTab',
+      'ThermalStudy',
+    ],
+  },
+  'panel:core-utils': {
+    files: [
+      'core_utils', 'core_state', 'pcb_canvas_palette', 'physics_heatmap_overlays',
+      'about_geometry_utils', 'about_panel_drawing_cutouts', 'about_scale_preview_scene',
+      'silkscreen_catalog',
+    ],
+    host: ['task_module.js'],
+    exports: [
+      'LayerUtils', 'UnitUtils', 'EscapeUtils',
+      'MIL_PER_MM', 'escapeHtml', 'formatLayerDisplay',
+      'PcbCanvasPalette', 'PhysicsHeatmapOverlays',
+      'AboutGeometryUtils', 'AboutPanelDrawingCutouts', 'AboutScalePreviewScene',
+      'SilkscreenCatalog',
+    ],
+    private: ['resolveLayerId'],
+  },
+  'panel:review-layer-color': {
+    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    exports: ['LayerUtils', 'EscapeUtils'],
+    private: ['layerColor', 'buildEcnCsv'],
   },
 };
 
@@ -303,11 +386,20 @@ export default defineConfig({
           '\nexport default edaEsbuildExportName;';
       }
       const group = groups[id.substring(1)];
-      const needsProtocol = ['bridge_client', 'physics_board', 'workbench_bridge']
+      const needsProtocol = ['core_state', 'bridge_client', 'vcs_client', 'physics_board', 'workbench_bridge']
         .some(name => group.files.includes(name));
       const needsSha256 = ['vault_security', 'engine_version']
         .some(name => group.files.includes(name));
+      const needsCoreUtils = [
+        'core_state', 'ws_review', 'pcb_canvas_palette', 'physics_heatmap_overlays',
+        'about_scale_preview_scene', 'about_panel_drawing_cutouts', 'inspectable_items',
+        'ws_signoff', 'pcb_canvas_engine', 'pcb_canvas_render', 'about_panel_drawing_export',
+        'silkscreen_renderer', 'silkscreen_workbench', 'about_geometry_utils', 'about_export_3d',
+        'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
+        'ws_analytics', 'gnd_workbench_curves',
+      ].some(name => group.files.includes(name));
       const wanted = [...group.files];
+      if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
       if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');
       const files = source('iframe/src/index.tpl.html').split(/\r?\n/)

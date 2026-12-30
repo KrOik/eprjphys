@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from eprjphys.core.units import MIL_TO_MM
+
 
 def snapshot_digest(path: Path) -> str | None:
     """Bind archive bytes or every source contributing to a project directory."""
@@ -107,7 +109,7 @@ def layer_name_to_id(layer: Any) -> int | None:
 def _mil(value: float) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
         raise ValueError("Missing or invalid route dimension.")
-    return round(value / 0.0254, 6)
+    return round(value / MIL_TO_MM, 6)
 
 
 def gateway_actions(patches: list[dict], document: str | None = None) -> list[dict]:

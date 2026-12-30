@@ -26,7 +26,7 @@ EPS0 = 8.8541878128e-12
 C = 299792458.0
 
 
-class NoReferenceGround(ValueError):
+class NoReferenceGround(ValueError):  # noqa: N818
     """No single-ended potential reference exists in the modeled section."""
 
 

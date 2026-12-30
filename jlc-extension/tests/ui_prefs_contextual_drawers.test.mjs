@@ -88,28 +88,84 @@ describe('UI preferences split & contextual workspace drawers', () => {
     mod.closeDesignRulesModal();
   });
 
-  test('Canvas control bindings in #edsSettingsBackdrop update getCanvasControls() immediately and persist across reloads', async () => {
+  test('Canvas control bindings in #edsSettingsBackdrop stay in draft until Save, revert on cancel, and restore focus via DialogFocus', async () => {
     const mod = await import('panel:ui-prefs');
     mod.bindShellChrome();
 
     const trigger = byId('btnOpenSettings');
+    const settingsBd = byId('edsSettingsBackdrop');
+    const confirmBd = byId('edsConfirmBackdrop');
     trigger.focus();
-    mod.openSettingsDrawer();
+    await mod.openSettingsDrawer();
 
     const controls = document.querySelectorAll('#cfgCanvasControlsBody [data-ckey]');
-    expect(controls.length).toBe(11);
+    expect(controls.length).toBe(12);
 
     const middleClickSel = /** @type {HTMLSelectElement} */ (document.querySelector('#cfgCanvasControlsBody [data-ckey="middleClick"]'));
     expect(middleClickSel).not.toBeNull();
     middleClickSel.value = 'zoom_in';
     middleClickSel.dispatchEvent(new Event('change'));
 
+    // Draft-only: persisted canvas controls must remain unchanged until Save
+    expect(mod.getCanvasControls().middleClick).toBe('fit_view');
+    expect(mod.hasUnsavedSettingsDrawerChanges()).toBe(true);
+
+    // Escape with dirty draft opens discard confirmation; confirming discards and restores focus to trigger
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    expect(settingsBd.classList.contains('open')).toBe(true);
+    byId('btnConfirmOk').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settingsBd.classList.contains('open')).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(mod.getCanvasControls().middleClick).toBe('fit_view');
+
+    // Re-open, edit, and Save commits to storage, closes via DialogFocus, and restores focus
+    trigger.focus();
+    await mod.openSettingsDrawer();
+    const sel2 = /** @type {HTMLSelectElement} */ (document.querySelector('#cfgCanvasControlsBody [data-ckey="middleClick"]'));
+    sel2.value = 'zoom_in';
+    sel2.dispatchEvent(new Event('change'));
+    await mod.saveSettingsDrawer();
+
+    expect(settingsBd.classList.contains('open')).toBe(false);
+    expect(document.activeElement).toBe(trigger);
     expect(mod.getCanvasControls().middleClick).toBe('zoom_in');
 
-    // Escape closes #edsSettingsBackdrop and returns focus to trigger
-    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
+    // Reset canvas controls updates draft only and does not overwrite persisted binding until Save
+    trigger.focus();
+    await mod.openSettingsDrawer();
+    byId('btnResetCanvasControls').click();
+    expect(mod.hasUnsavedSettingsDrawerChanges()).toBe(true);
+    expect(mod.getCanvasControls().middleClick).toBe('zoom_in');
+    const selAfterReset = /** @type {HTMLSelectElement} */ (document.querySelector('#cfgCanvasControlsBody [data-ckey="middleClick"]'));
+    expect(selAfterReset.value).toBe('fit_view');
+    // Cancel and discard leaves persisted zoom_in intact
+    byId('btnCancelSettingsDrawer').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    byId('btnConfirmOk').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settingsBd.classList.contains('open')).toBe(false);
     expect(document.activeElement).toBe(trigger);
+    expect(mod.getCanvasControls().middleClick).toBe('zoom_in');
+
+    // Repeated open/close cycles leave no stale DialogFocus entries
+    for (let i = 0; i < 3; i += 1) {
+      trigger.focus();
+      await mod.openSettingsDrawer();
+      expect(settingsBd.classList.contains('open')).toBe(true);
+      document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settingsBd.classList.contains('open')).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    }
 
     // Reload module to verify localStorage persistence
     vi.resetModules();

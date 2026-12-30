@@ -455,18 +455,14 @@
         showBanner('当前没有可导出的历史趋势数据。', 'warn');
         return;
       }
-      const escCsv = (s) => {
-        const str = String(s == null ? '' : s);
-        return /[",\n]/.test(str) ? ('"' + str.replace(/"/g, '""') + '"') : str;
-      };
       const header = ['revision', 'tag', 'branch', 'target', 'status', 'scope', 'conditions_hash', 'timestamp_utc'].concat(keys);
-      const lines = [header.map(escCsv).join(',')];
+      const lines = [header.map(EscapeUtils.escapeCsv).join(',')];
       for (let i = 0; i < entries.length; i += 1) {
         const e = entries[i];
         const row = [
           e.commitId, e.tag || '', e.branch, e.target, e.status, e.scope, e.rawConditionsHash || '', e.timestampUtc,
         ].concat(keys.map((k) => (e.metrics[k] != null ? e.metrics[k] : '')));
-        lines.push(row.map(escCsv).join(','));
+        lines.push(row.map(EscapeUtils.escapeCsv).join(','));
       }
       downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_qor_trends.csv', 'text/csv;charset=utf-8');
       showBanner('已导出 QoR 历史趋势 CSV（共 ' + sampleCount(entries) + '）。', 'ok');
@@ -619,7 +615,7 @@
       if (pts.length === 0) {
         return EDS.EmptyState({
           title: '该指标暂无历史数据',
-          description: '请选择其他趋势图或运行签核累积历史记录。',
+          description: '请选择其他趋势图或运行预检累积历史记录。',
         });
       }
 
@@ -769,8 +765,8 @@
           if (panel.querySelector('#btnWsaGoSignoff')) return;
           panel.innerHTML = EDS.EmptyState({
             title: '暂无历史趋势数据',
-            description: '运行签核后，历史指标将自动记录并在此绘制跨版本趋势。',
-            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaGoSignoff">前往运行签核</button>' +
+            description: '运行预检后，历史指标将自动记录并在此绘制跨版本趋势。',
+            actionHtml: '<button type="button" class="btn btn-primary" id="btnWsaGoSignoff">前往运行预检</button>' +
               '<button type="button" class="btn" id="btnWsaRefreshEmpty">刷新</button>',
           });
           const b1 = panel.querySelector('#btnWsaGoSignoff');

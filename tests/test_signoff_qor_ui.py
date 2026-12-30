@@ -4,33 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from eprjphys.vcs.metric_catalog import catalog_as_dict
+from node_helpers import run_node_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js"
 SRC_CSS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "css"
-
-
-def _run_node(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-"],
-        input=script,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    return json.loads(proc.stdout.strip())
 
 
 @pytest.mark.node
@@ -75,7 +58,7 @@ console.log(JSON.stringify({{
   missingBoth: render([undefined, '  ']),
 }}));
 """
-    result = _run_node(script)
+    result = run_node_json(script)
     assert 'eds-trend-line dir-improved' in result["matching"]["html"]
     assert '工况不一致' in result["different"]["html"]
     for key in ("missing", "missingBoth"):
@@ -237,7 +220,7 @@ registered.signoff.render(pPass, ctx);
 
 console.log(JSON.stringify({{ failHtml: pFail.innerHTML, passHtml: pPass.innerHTML }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     fail_html = res["failHtml"]
     pass_html = res["passHtml"]
 
@@ -408,7 +391,7 @@ const insHtml = registered.analytics.renderInspector({{
 
 console.log(JSON.stringify({{ allHtml, insHtml }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     all_html = res["allHtml"]
     ins_html = res["insHtml"]
 
@@ -665,7 +648,7 @@ console.log(JSON.stringify({{
   locateCalls,
 }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     list_html = res["listHtml"]
     finding_ins = res["findingInsHtml"]
     stage_ins = res["stageInsHtml"]

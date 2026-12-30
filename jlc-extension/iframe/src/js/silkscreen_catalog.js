@@ -7,12 +7,7 @@
     const FONT_SANS = 'Arial, Helvetica, sans-serif';
 
     function escapeXml(value) {
-      return String(value == null ? '' : value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
+      return EscapeUtils.escapeXml(value);
     }
 
     function rawParam(params, key, fallback, maxLen) {

@@ -37,7 +37,8 @@ DEFAULT_VIA_DRILL_MM = 0.3
 DEFAULT_VIA_PAD_MM = 0.6
 DUPLICATE_VIA_TOL_MM = 0.05
 # Endpoint tolerance when matching `start_mm`/`end_mm` to an existing segment.
-_ENDPOINT_MATCH_TOL_MM = 0.05
+ENDPOINT_MATCH_TOL_MM = 0.05
+_ENDPOINT_MATCH_TOL_MM = ENDPOINT_MATCH_TOL_MM
 
 _VIA_KINDS: frozenset[PatchKind] = frozenset(
     {
@@ -83,7 +84,7 @@ def _as_point(value: Any) -> Point2D | None:
     return (x, y)
 
 
-def _point_segment_distance(p: Point2D, a: Point2D, b: Point2D) -> float:
+def point_segment_distance(p: Point2D, a: Point2D, b: Point2D) -> float:
     ax, ay = a
     dx = b[0] - ax
     dy = b[1] - ay
@@ -94,14 +95,20 @@ def _point_segment_distance(p: Point2D, a: Point2D, b: Point2D) -> float:
     return math.hypot(p[0] - (ax + t * dx), p[1] - (ay + t * dy))
 
 
-def _endpoint_mismatch(seg: TraceSegment, start: Point2D, end: Point2D) -> float:
+_point_segment_distance = point_segment_distance
+
+
+def endpoint_mismatch(seg: TraceSegment, start: Point2D, end: Point2D) -> float:
     """Return the worst endpoint distance, accepting either segment direction."""
     fwd = max(math.dist(seg.start_mm, start), math.dist(seg.end_mm, end))
     rev = max(math.dist(seg.start_mm, end), math.dist(seg.end_mm, start))
     return min(fwd, rev)
 
 
-def _find_trace_index(
+_endpoint_mismatch = endpoint_mismatch
+
+
+def find_trace_index(
     traces: Sequence[TraceSegment],
     net: str,
     layer: str,
@@ -131,6 +138,9 @@ def _find_trace_index(
         candidates,
         key=lambda i: (_point_segment_distance(pt, traces[i].start_mm, traces[i].end_mm), i),
     )
+
+
+_find_trace_index = find_trace_index
 
 
 def _resolve_via_layers(

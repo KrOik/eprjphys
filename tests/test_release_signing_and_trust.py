@@ -17,6 +17,7 @@ import pytest
 from eprjphys.cli.main import build_parser
 from eprjphys.server import release_trust as rt
 from eprjphys.server.http_bridge import create_bridge_server
+from script_loader import temporary_sys_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = REPO_ROOT / "jlc-extension"
@@ -510,12 +511,10 @@ def test_compiled_wheel_runtime_attestation_strict_fail_closed(tmp_path: Path) -
 
 
 def test_build_protected_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
     import tomllib
 
-    bpw = pytest.importorskip("build_protected_wheel")
+    with temporary_sys_path(REPO_ROOT / "scripts"):
+        bpw = pytest.importorskip("build_protected_wheel")
 
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
     if local_key is None:
@@ -585,12 +584,10 @@ def test_build_protected_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
 
 
 def test_universal_wheel_sign_and_audit_roundtrip(tmp_path: Path) -> None:
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
     import tomllib
 
-    bpw = pytest.importorskip("build_protected_wheel")
+    with temporary_sys_path(REPO_ROOT / "scripts"):
+        bpw = pytest.importorskip("build_protected_wheel")
 
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
     if local_key is None:

@@ -247,31 +247,11 @@
     }
 
     function classifyLayerKind(layerName) {
-      const low = String(layerName || '').trim().toLowerCase();
-      const compact = low.replace(/[\s_-]+/g, '');
-      if (!compact || compact === 'top' || compact === 'toplayer' || compact === 'f.cu' || compact === 'l1' || low === '顶层') {
-        return 'top';
-      }
-      if (compact === 'bottom' || compact === 'bottomlayer' || compact === 'b.cu' || low === '底层') {
-        return 'bottom';
-      }
-      return 'inner';
+      return LayerUtils.classifyLayerKind(layerName);
     }
 
     function layerMatches(itemLayer, activeLayer, fallbackLayer) {
-      if (!itemLayer) return true;
-      const eff = activeLayer || fallbackLayer || null;
-      if (!eff) return true;
-      const a = String(itemLayer).trim().toLowerCase();
-      const b = String(eff).trim().toLowerCase();
-      if (a === b) return true;
-      const ac = a.replace(/[\s_-]+/g, '');
-      const bc = b.replace(/[\s_-]+/g, '');
-      if (ac === bc) return true;
-      if (ac === 'multi' || ac === 'multilayer' || ac === 'all' || ac === 'through') return true;
-      const ak = classifyLayerKind(a);
-      const bk = classifyLayerKind(b);
-      return ak === bk && (ak === 'top' || ak === 'bottom');
+      return LayerUtils.layerMatches(itemLayer, activeLayer, fallbackLayer);
     }
 
     function finiteOr(v, fb) {

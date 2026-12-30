@@ -865,7 +865,7 @@
           if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
             const id = String(activeEl.id || '');
             // Preserve raw URLs and filesystem paths copied directly from config fields.
-            if (id === 'bridgeUrl' || id === 'cfgRepoRoot' || id === 'cfgBoardPath' || id === 'intentPathInput') {
+            if (id === 'engineBridgeUrl' || id === 'cfgRepoRoot' || id === 'cfgBoardPath' || id === 'intentPathInput') {
               return;
             }
             const field = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (activeEl);
@@ -879,7 +879,7 @@
             // A pasted setup command must have exactly the same bytes as the visible text.
             const node = selObj?.anchorNode;
             const el = node?.nodeType === 1 ? /** @type {Element} */ (node) : node?.parentElement;
-            if (el?.closest?.('#engineDrawer .engineCmdCode, #engineAgentHint, #engineHint, #cfgDaemonLog')) return;
+            if (el?.closest?.('#engineDrawer .engineCmdCode, #engineAgentHint, #engineHint, #cfgDaemonLog, #cfgLauncherLog')) return;
             selected = selObj ? String(selObj) : '';
           }
           if (!selected) return;

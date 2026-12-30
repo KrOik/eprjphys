@@ -42,6 +42,7 @@ INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
 TOKENS_DIRECTIVE = "@@eds-tokens"
 METRIC_CATALOG_DIRECTIVE = "@@metric-catalog"
 PROVENANCE_COPY_DIRECTIVE = "@@provenance-copy"
+DEMO_SNAPSHOT_DIRECTIVE = "@@demo-snapshot"
 MAX_DEPTH = 8
 
 
@@ -157,6 +158,19 @@ def load_provenance_copy_js(repo_root: Path | None = None) -> str:
     return f"  const EDS_PROVENANCE_COPY = {payload}; // eds-allow: copy"
 
 
+def load_demo_snapshot_js(repo_root: Path | None = None) -> str:
+    """Serialize the precomputed offline demo snapshot JSON as a JS const."""
+    root = repo_root or EXT_DIR.parent
+    path = root / "src/eprjphys/demo/demo_snapshot.json"
+    if not path.is_file():
+        raise IframeBuildError(
+            f"Missing precomputed demo snapshot: {path} (run `python scripts/build_demo_snapshot.py`)"
+        )
+    data = json.loads(path.read_text(encoding="utf-8"))
+    payload = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).replace("</", "<\\/")
+    return f"  const BUILT_IN_DEMO_SNAPSHOT = {payload}; // eds-allow: hex; eds-allow: term; eds-allow: copy"
+
+
 def _expand(
     path: Path, src_dir: Path, depth: int, seen: tuple[Path, ...], partials: list[str] | None = None
 ) -> list[str]:
@@ -211,6 +225,8 @@ def _expand(
             out.append(load_metric_catalog_js())
         elif line == PROVENANCE_COPY_DIRECTIVE:
             out.append(load_provenance_copy_js())
+        elif line == DEMO_SNAPSHOT_DIRECTIVE:
+            out.append(load_demo_snapshot_js())
         else:
             out.append(line)
     return out

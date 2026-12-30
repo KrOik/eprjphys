@@ -23,7 +23,6 @@ from eprjphys.core.ir import BoardGeometry, Component, Pad
 from eprjphys.core.pinout import PinRecord, build_project_pin_netlist, slice_pinout
 from eprjphys.core.pinout_index import PinoutIndex
 from eprjphys.core.query_index import table_page
-from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp import project_cache
 from eprjphys.mcp.artifacts import (
@@ -127,17 +126,14 @@ def _client(profile: str = PROFILE) -> McpSyncTestClient:
 
 
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "client.key"))
-    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(tmp_path))
+def _use_isolated_home(isolated_home, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(isolated_home / "client.key"))
+    monkeypatch.setenv("EPRJPHYS_MCP_OUTPUT_ROOT", str(isolated_home))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    reset_default_tracker()
     _reset_clients()
     yield
     _CLIENTS.clear()
     project_cache.clear_projects()
-    reset_default_tracker()
 
 
 def call(tool: str, profile: str = PROFILE, *, resolve_spill: bool = True, **args: Any):

@@ -4,12 +4,15 @@ import { describe, expect, test } from 'vitest';
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
 function loadCutoutModules() {
+  const utilsSrc = read('../iframe/src/js/core_utils.js');
   const geomSrc = read('../iframe/src/js/about_geometry_utils.js');
   const libSrc = read('../iframe/src/js/about_panel_drawing_library.js');
   const cutoutsSrc = read('../iframe/src/js/about_panel_drawing_cutouts.js');
   const exportSrc = read('../iframe/src/js/about_panel_drawing_export.js');
   const factory = new Function(
-    geomSrc +
+    utilsSrc +
+      '\n' +
+      geomSrc +
       '\n' +
       libSrc +
       '\n' +
@@ -22,10 +25,11 @@ function loadCutoutModules() {
 }
 
 function loadCutoutStandalone() {
+  const utilsSrc = read('../iframe/src/js/core_utils.js');
   const geomSrc = read('../iframe/src/js/about_geometry_utils.js');
   const cutoutsSrc = read('../iframe/src/js/about_panel_drawing_cutouts.js');
   const factory = new Function(
-    geomSrc + '\n' + cutoutsSrc + '\nreturn { AboutPanelDrawingCutouts };'
+    utilsSrc + '\n' + geomSrc + '\n' + cutoutsSrc + '\nreturn { AboutPanelDrawingCutouts };'
   );
   return factory();
 }

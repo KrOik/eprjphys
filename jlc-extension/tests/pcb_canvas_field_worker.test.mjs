@@ -4,7 +4,7 @@ import { transformSync } from 'esbuild';
 import { expect, test, vi } from 'vitest';
 
 const read = name => readFileSync(new URL('../iframe/src/' + name, import.meta.url), 'utf8');
-const canvasFiles = ['pcb_canvas_palette.js', 'pcb_canvas_field.js', 'pcb_canvas_field_worker.js', 'pcb_canvas_render.js', 'pcb_canvas_engine.js'];
+const canvasFiles = ['core_utils.js', 'pcb_canvas_palette.js', 'pcb_canvas_field.js', 'pcb_canvas_field_worker.js', 'pcb_canvas_render.js', 'pcb_canvas_engine.js'];
 const scripts = canvasFiles.map(f => read('js/' + f)).join('\n');
 const { code } = transformSync(scripts, { minifyWhitespace: true, charset: 'utf8', legalComments: 'none' });
 
@@ -445,4 +445,197 @@ test('regression: isoSegments uses no string coordinate keys and getCachedContou
     PcbCanvasField.getCachedContourSegments(firstHm, g, 0, 60);
   }
   expect(PcbCanvasField.getCachedContourSegmentsIfPresent(firstHm, firstGrid, 0, 60)).toBeNull();
+});
+
+test('regression: _overlayTexCap stays monotonic across pan/zoom cycles with zero redundant copyScalarGrid or worker jobs', async () => {
+  const env = createCanvasEnv();
+  const { PcbCanvasEngine, PcbCanvasFieldWorker } = env;
+  const engine = PcbCanvasEngine.create({ width: 640, height: 420 });
+  const canvas = env.makeCanvas(640, 420);
+  engine.setScene(makeScene());
+
+  const hm = { nx: 32, ny: 24, dx_mm: 1.25, dy_mm: 1.25, origin_mm: [0, 0], layer: 'TopLayer' };
+  const fieldArr = makeTestGrid(32, 24, { seed: 7 });
+  engine.setHeatmapOverlay({ hm, fieldArr, vmin: 0, vmax: 60, mode: 'drop_mv', maskMode: 'copper' });
+
+  // Zoom into medium tier so settled targetCap is 768
+  engine.fitToBoard(640, 420);
+  engine.zoomAt(320, 210, 2.2);
+  engine.render(canvas);
+  await env.flushMicrotasks();
+  env.flushRaf();
+
+  expect(engine._overlayTexCap).toBe(768);
+  const initialWorkerPosts = env.postedMessages.length;
+  const initialTexVersion = engine._overlayTexVersion;
+  const copySpy = vi.spyOn(PcbCanvasFieldWorker, 'copyScalarGrid');
+  const paintFieldSpy = vi.spyOn(engine, '_paintField');
+
+  // Run 10 interactive pan + settle cycles within padded bounds
+  for (let i = 0; i < 10; i += 1) {
+    engine.setInteracting(true);
+    engine.panBy(i % 2 === 0 ? 14 : -14, i % 2 === 0 ? 10 : -10);
+    engine.render(canvas);
+    engine.setInteracting(false);
+    engine.render(canvas);
+    await env.flushMicrotasks();
+    env.flushRaf();
+  }
+
+  expect(engine._overlayTexCap).toBe(768);
+  expect(engine._overlayTexVersion).toBe(initialTexVersion);
+  expect(env.postedMessages.length).toBe(initialWorkerPosts);
+  expect(copySpy).not.toHaveBeenCalled();
+  expect(paintFieldSpy).not.toHaveBeenCalled();
+
+  // Even a long pan that misses _fieldSurface during interaction must not downgrade _overlayTexCap
+  engine.setInteracting(true);
+  engine.panBy(1200, 0);
+  engine.render(canvas);
+  await env.flushMicrotasks();
+  expect(engine._overlayTexCap).toBe(768);
+  expect(env.postedMessages.length).toBe(initialWorkerPosts);
+  expect(copySpy).not.toHaveBeenCalled();
+
+  engine.dispose();
+});
+
+test('regression: settled exact-scale reuse preserves padded surfaces and skips base, detail, mask, and field repaints', async () => {
+  const env = createCanvasEnv({ blocked: true });
+  const { PcbCanvasEngine } = env;
+  const engine = PcbCanvasEngine.create({ width: 640, height: 420 });
+  const canvas = env.makeCanvas(640, 420);
+  const scene = makeScene();
+  scene.pours = [{ layer: 'TopLayer', net: 'GND', ext: [[2, 2], [38, 2], [38, 28], [2, 28]], holes: [] }];
+  scene.pads = [{ layer: 'TopLayer', net: 'GND', ref: 'U1', x: 20, y: 15, w: 2, h: 2, drill: 0.6 }];
+  scene.vias = [{ net: 'GND', x: 15, y: 15, pad: 0.8, drill: 0.4, layers: ['TopLayer'] }];
+  engine.setScene(scene);
+
+  const hm = { nx: 24, ny: 24, dx_mm: 1.5, dy_mm: 1.2, origin_mm: [0, 0], layer: 'TopLayer' };
+  const fieldArr = makeTestGrid(24, 24, { seed: 4 });
+  engine.setHeatmapOverlay({ hm, fieldArr, vmin: 0, vmax: 60, mode: 'drop_mv', maskMode: 'copper' });
+
+  // Zoom in so board extends beyond viewport and settled surfaces retain padding
+  engine.fitToBoard(640, 420);
+  engine.zoomAt(320, 210, 2.4);
+  engine.render(canvas);
+
+  expect(engine._boardBaseMeta.lodTier).toBe('medium');
+  expect(engine._boardBaseMeta.dpr).toBeGreaterThan(0);
+  expect(engine._boardDetailMeta.lodTier).toBe('medium');
+  expect(engine._fieldSurfaceMeta.lodTier).toBe('medium');
+  expect(engine._fieldSurfaceMeta.overlayTexVersion).toBe(engine._overlayTexVersion);
+  expect(engine._wideMask.meta.lodTier).toBe('medium');
+  // Padded surfaces are larger than viewport
+  expect(engine._boardBaseMeta.width).toBeGreaterThan(640);
+  expect(engine._fieldSurfaceMeta.width).toBeGreaterThan(640);
+
+  const baseW = engine._boardBase.width;
+  const fieldW = engine._fieldSurface.width;
+  const detailW = engine._boardDetail.width;
+  const paintMaskSpy = vi.spyOn(engine, '_paintCopperMask');
+  const paintFieldSpy = vi.spyOn(engine, '_paintField');
+  const drawPoursSpy = vi.spyOn(engine, '_drawPours');
+  const drawViasSpy = vi.spyOn(engine, '_drawVias');
+
+  // Pan within padding: both interactive and settled frames reuse cached surfaces
+  engine.setInteracting(true);
+  engine.panBy(24, -18);
+  engine.render(canvas);
+  engine.setInteracting(false);
+  engine.render(canvas);
+  const mask = engine.getCopperMask();
+
+  expect(mask).toBeTruthy();
+  expect(mask.width).toBe(Math.floor(640 * engine.viewport.dpr));
+  expect(paintMaskSpy).not.toHaveBeenCalled();
+  expect(paintFieldSpy).not.toHaveBeenCalled();
+  expect(drawPoursSpy).not.toHaveBeenCalled();
+  expect(drawViasSpy).not.toHaveBeenCalled();
+  expect(engine._boardBase.width).toBe(baseW);
+  expect(engine._fieldSurface.width).toBe(fieldW);
+  expect(engine._boardDetail.width).toBe(detailW);
+  expect(engine._refineRaf).toBe(0);
+
+  engine.dispose();
+});
+
+test('regression: post-zoom staged refinement rebuilds base, field+mask, and detail one per rAF and cancels on new interaction', async () => {
+  const env = createCanvasEnv({ blocked: true });
+  const { PcbCanvasEngine } = env;
+  const engine = PcbCanvasEngine.create({ width: 640, height: 420 });
+  const canvas = env.makeCanvas(640, 420);
+  const scene = makeScene();
+  scene.pours = [{ layer: 'TopLayer', net: 'GND', ext: [[2, 2], [38, 2], [38, 28], [2, 28]], holes: [] }];
+  scene.vias = [{ net: 'GND', x: 20, y: 15, pad: 0.8, drill: 0.4, layers: ['TopLayer'] }];
+  engine.setScene(scene);
+
+  const hm = { nx: 24, ny: 24, dx_mm: 1.5, dy_mm: 1.2, origin_mm: [0, 0], layer: 'TopLayer' };
+  const fieldArr = makeTestGrid(24, 24, { seed: 9 });
+  engine.setHeatmapOverlay({ hm, fieldArr, vmin: 0, vmax: 60, mode: 'drop_mv', maskMode: 'copper' });
+
+  engine.fitToBoard(640, 420);
+  engine.zoomAt(320, 210, 1.8);
+  engine.render(canvas);
+
+  const order = [];
+  const origPours = engine._drawPours.bind(engine);
+  const origField = engine._paintField.bind(engine);
+  const origVias = engine._drawVias.bind(engine);
+  engine._drawPours = (...a) => { order.push('base'); return origPours(...a); };
+  engine._paintField = (...a) => { order.push('field'); return origField(...a); };
+  engine._drawVias = (...a) => { order.push('detail'); return origVias(...a); };
+
+  // Zoom in (scale changes within covering bitmap) and settle
+  engine.setInteracting(true);
+  engine.zoomAt(320, 210, 1.25);
+  engine.render(canvas);
+  expect(order).toEqual([]);
+
+  engine.setInteracting(false);
+  engine.render(canvas);
+  // Settle frame itself blits covering bitmaps without rebuilding any heavy surface
+  expect(order).toEqual([]);
+  expect(engine._refineRaf).toBeGreaterThan(0);
+
+  // Step 1: flush one rAF -> only _boardBase rebuilds
+  // Run one rAF at a time by spying on requestAnimationFrame behavior via flushRaf after checking
+  const rafs = [];
+  const origRender = engine.render.bind(engine);
+  let renders = 0;
+  engine.render = (...a) => {
+    renders += 1;
+    const before = order.length;
+    const res = origRender(...a);
+    rafs.push(order.slice(before));
+    return res;
+  };
+  env.flushRaf();
+
+  expect(renders).toBe(3);
+  expect(rafs).toEqual([['base'], ['field'], ['detail']]);
+  expect(order).toEqual(['base', 'field', 'detail']);
+  expect(engine._refineRaf).toBe(0);
+
+  // Test cancellation when a new pan starts before staged refinement runs
+  order.length = 0;
+  engine.render = origRender;
+  engine.setInteracting(true);
+  engine.zoomAt(320, 210, 1.2);
+  engine.render(canvas);
+  engine.setInteracting(false);
+  engine.render(canvas);
+  expect(engine._refineRaf).toBeGreaterThan(0);
+
+  engine.panBy(10, 0);
+  expect(engine._refineRaf).toBe(0);
+  env.flushRaf();
+  expect(order).toEqual([]);
+
+  // Test synchronous override { sync: true } rebuilds all surfaces immediately without scheduling rAF
+  engine.render(canvas, { sync: true });
+  expect(order).toEqual(['base', 'field', 'detail']);
+  expect(engine._refineRaf).toBe(0);
+
+  engine.dispose();
 });

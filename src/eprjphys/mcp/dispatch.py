@@ -4,9 +4,8 @@ from collections.abc import Mapping
 
 import mcp.types as types
 
-from eprjphys.mcp.router_base import RegisteredTool
-
 from eprjphys.mcp.constants import KIT_READ_NAME, KIT_WRITE_NAME
+from eprjphys.mcp.router_base import RegisteredTool
 
 
 def dispatch_name(tool: RegisteredTool) -> str:

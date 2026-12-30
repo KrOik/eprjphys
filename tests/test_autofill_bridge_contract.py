@@ -21,16 +21,12 @@ Covers all 6 FE/BE/Bridge contract fixes:
 from __future__ import annotations
 
 import json
-import threading
-import urllib.error
-import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from bridge_helpers import http_json, running_bridge_server
 from eprjphys.core.component_models import LoadGroupIntent
 from eprjphys.core.intent import (
     DevicePowerIntent,
@@ -56,53 +52,9 @@ from eprjphys.pipeline import (
     preview_hydrate,
 )
 from eprjphys.server import thermal_study
-from eprjphys.server.http_bridge import _build_rails_payload, create_bridge_server
+from eprjphys.server.http_bridge import _build_rails_payload
 from eprjphys.server.result_pages import ResultPages
 from eprjphys.solvers.power_tree import solve_power_tree
-
-
-@contextmanager
-def _running_bridge(tmp_path: Path) -> Iterator[tuple[str, Any]]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        cache_dir=tmp_path / "cache",
-        quiet=True,
-    )
-    host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}", server
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
-def _http_json(
-    base_url: str,
-    path: str,
-    *,
-    method: str = "POST",
-    payload: dict[str, Any] | None = None,
-    raw_body: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    hdrs = dict(headers or {})
-    if raw_body is not None:
-        body = raw_body
-    elif payload is not None:
-        body = json.dumps(payload).encode("utf-8")
-        hdrs.setdefault("Content-Type", "application/json")
-    else:
-        body = None
-    req = urllib.request.Request(f"{base_url}{path}", data=body, method=method, headers=hdrs)
-    try:
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read().decode("utf-8"))
 
 
 def _mini_power_tree_board() -> BoardGeometry:
@@ -494,12 +446,11 @@ def test_pipeline_preview_autofill_and_hydrate_dispatch() -> None:
 
 @pytest.mark.integration
 def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path) -> None:
-    with _running_bridge(tmp_path) as (base_url, _server):
-        status, insp = _http_json(
-            base_url,
-            "/api/v1/inspect?filename=demo.epro2",
+    with running_bridge_server(cache_dir=tmp_path / "cache") as (_server, base_url):
+        status, insp = http_json(
+            f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            raw_body=demo_board_bytes(),
+            data=demo_board_bytes(),
         )
         assert status == 200
         token = insp["board_token"]
@@ -510,9 +461,9 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
             assert "field_provenance" in rail
 
         # Bug #2a: action="hydrate" without `files` returns 200 with autofill_preview fields.
-        st_hyd, resp_hyd = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        st_hyd, resp_hyd = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={"board_token": token, "action": "hydrate"},
         )
         assert st_hyd == 200
@@ -527,9 +478,9 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
         assert isinstance(resp_hyd["switchers"], list)
 
         # Bug #2b: action="hydrate" with empty `files: []` also returns 200.
-        st_empty, resp_empty = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        st_empty, resp_empty = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={"board_token": token, "action": "hydrate", "files": []},
         )
         assert st_empty == 200
@@ -537,9 +488,9 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
         assert "victim_candidates" in resp_empty
 
         # Bug #2c: action="autofill" returns 200 with the same autofill_preview structure.
-        st_af, resp_af = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        st_af, resp_af = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={"board_token": token, "action": "autofill"},
         )
         assert st_af == 200
@@ -558,9 +509,9 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
                 }
             ),
         }
-        st_files, resp_files = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        st_files, resp_files = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={"board_token": token, "action": "hydrate", "files": [pdn_file]},
         )
         assert st_files == 200
@@ -573,16 +524,16 @@ def test_http_bridge_integrity_autofill_hydrate_and_inspect_rails(tmp_path: Path
         )
 
         # Invalid non-list `files` still returns HTTP 400.
-        st_bad, _ = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        st_bad, _ = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={"board_token": token, "action": "hydrate", "files": "not-a-list"},
         )
         assert st_bad == 400
 
-        status, invalid_model = _http_json(
-            base_url,
-            "/api/v1/integrity",
+        status, invalid_model = http_json(
+            f"{base_url}/api/v1/integrity",
+            method="POST",
             payload={
                 "board_token": token,
                 "action": "hydrate",
@@ -698,12 +649,11 @@ def test_http_bridge_thermal_catalog_passes_entry_pinout(
 
     monkeypatch.setattr(thermal_study, "thermal_catalog", spy_thermal_catalog)
 
-    with _running_bridge(tmp_path) as (base_url, server):
-        status, insp = _http_json(
-            base_url,
-            "/api/v1/inspect?filename=demo.epro2",
+    with running_bridge_server(cache_dir=tmp_path / "cache") as (server, base_url):
+        status, insp = http_json(
+            f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            raw_body=demo_board_bytes(),
+            data=demo_board_bytes(),
         )
         assert status == 200
         token = insp["board_token"]
@@ -712,9 +662,9 @@ def test_http_bridge_thermal_catalog_passes_entry_pinout(
         sentinel_pins = entry._pins
         assert sentinel_pins is not None
 
-        st_th, resp_th = _http_json(
-            base_url,
-            "/api/v1/board/thermal",
+        st_th, resp_th = http_json(
+            f"{base_url}/api/v1/board/thermal",
+            method="POST",
             payload={"board_token": token, "catalog": True},
         )
         assert st_th == 200

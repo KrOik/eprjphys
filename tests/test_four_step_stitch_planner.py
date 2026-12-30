@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from eprjphys.core.ir import BoardGeometry, Component, CopperPolygon, Pad, StackupLayer, Via
-from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.patching.models import PatchKind
 from eprjphys.patching.stitch_physics import compare_mounting
 from eprjphys.patching.stitch_planner import (
@@ -41,12 +40,8 @@ def board4():
 
 
 @pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+def _use_isolated_home(isolated_home, monkeypatch):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
 
 
 def test_pad_via_validation_stubs_and_slivers():

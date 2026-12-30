@@ -408,17 +408,29 @@
     return parts.length > 0 ? parts[parts.length - 1].toLowerCase() : s.toLowerCase();
   }
 
-  function vcsGetActiveLockState() {
+  function vcsGetActiveLocks() {
     const locks = Array.isArray(state.vcs.locks) ? state.vcs.locks : [];
     const nowMs = Date.now();
-    const activeLocks = locks.filter((l) => {
-      if (!l || l.expired) return false;
-      if (l.expires_at_utc) {
-        const exp = Date.parse(l.expires_at_utc);
-        if (Number.isFinite(exp) && exp <= nowMs) return false;
-      }
-      return true;
-    });
+    const curOwner = String(state.vcs.owner || '').trim();
+    return locks
+      .filter((l) => {
+        if (!l || l.expired) return false;
+        if (l.expires_at_utc) {
+          const exp = Date.parse(l.expires_at_utc);
+          if (Number.isFinite(exp) && exp <= nowMs) return false;
+        }
+        return true;
+      })
+      .map((l) => {
+        const expMs = l.expires_at_utc ? Date.parse(l.expires_at_utc) : NaN;
+        const remainingSec = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0;
+        const isMine = Boolean(curOwner && String(l.owner || '').trim() === curOwner);
+        return Object.assign({}, l, { remainingSec, isMine });
+      });
+  }
+
+  function vcsGetActiveLockState() {
+    const activeLocks = vcsGetActiveLocks();
     const targetBase = vcsNormalizeBase(state.vcs.boardPath);
     let matched = null;
     if (targetBase) {
@@ -430,11 +442,7 @@
     if (!matched) {
       return { status: 'unlocked', lock: null, remainingSec: 0 };
     }
-    const expMs = matched.expires_at_utc ? Date.parse(matched.expires_at_utc) : NaN;
-    const remSec = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0;
-    const curOwner = String(state.vcs.owner || '').trim();
-    const isMine = curOwner && String(matched.owner || '').trim() === curOwner;
-    return { status: isMine ? 'mine' : 'conflict', lock: matched, remainingSec: remSec };
+    return { status: matched.isMine ? 'mine' : 'conflict', lock: matched, remainingSec: matched.remainingSec };
   }
 
   function ensureVcsLockTicker() {
@@ -741,16 +749,13 @@
     const d = resolveDeps();
     const st = d.state;
     const repoRoot = vcsRequireRepoRoot();
-    if (!repoRoot || !branchName) return;
-    if (branchName === st.vcs.branch) return;
-    if (st.vcs.statusBusy || st.vcs.commitBusy || st.vcs.revisionBusy) return;
+    if (!repoRoot || !branchName) return false;
+    if (branchName === st.vcs.branch) return false;
+    if (st.vcs.statusBusy || st.vcs.commitBusy || st.vcs.revisionBusy) return false;
     if (st.vcs.editorPending) {
       d.showBanner('上次恢复尚未同步至编辑器，请先继续同步后再切换分支。', 'warn');
-      return;
+      return false;
     }
-    // Switching only moves HEAD (the open PCB is not replaced), so uncommitted work would
-    // land on the target branch with the next snapshot. Avoid window.confirm() because
-    // sandboxed iframes and automated browsers auto-dismiss it as false with 0 requests.
     const bs = st.vcs.boardStatus || null;
     const wtState = bs && bs.state ? String(bs.state) : '';
     const hasUncommitted = Boolean(
@@ -758,40 +763,168 @@
       wtState === 'modified' || wtState === 'metadata_only_change' || wtState === 'untracked' ||
       st.boardDirty
     );
+    if (hasUncommitted) {
+      const confirmed = typeof openSettingsConfirmModal === 'function'
+        ? await openSettingsConfirmModal({
+            title: '切换分支前存在未提交改动',
+            message: '当前分支「' + (st.vcs.branch || 'HEAD') + '」存在未提交的 PCB 改动。是否先保存一个快照，再切换至分支「' + branchName + '」并加载该分支板卡？',
+            confirmLabel: '保存快照并切换',
+            cancelLabel: '取消',
+          })
+        : false;
+      if (!confirmed) return false;
+    }
     d.AppStore.patchVcs({ statusBusy: true, conflictAlert: null });
     d.notifyVcsUpdated('branch-switch-start');
+    let switched = false;
     try {
+      if (hasUncommitted) {
+        if (!await ensureFreshBoardSyncedForVcs()) return false;
+        const snapBoardPath = String(st.vcs.boardPath || st.filename || '').trim();
+        const snapOwner = String(st.vcs.owner || '').trim() || st.defaultOwner || 'human:engineer';
+        const lockInfo = vcsGetActiveLockState();
+        const snapPayload = {
+          repo_root: repoRoot,
+          board_path: snapBoardPath || undefined,
+          board_token: st.boardToken || undefined,
+          expected_source: st.vcs.workspaceManaged ? st.vcs.syncedSource || undefined : undefined,
+          message: '切换至分支 ' + branchName + ' 前自动保存快照',
+          author: snapOwner,
+          owner: snapOwner,
+        };
+        if (lockInfo.status === 'mine' && lockInfo.lock && lockInfo.lock.lock_id) {
+          snapPayload.lock_token = lockInfo.lock.lock_id;
+        } else if (st.vcs.activeLockToken) {
+          snapPayload.lock_token = st.vcs.activeLockToken;
+        }
+        await d.bridgeRequest('/api/v1/vcs/commit', 'POST', snapPayload);
+        invalidateSignoff();
+      }
       const resp = await d.bridgeRequest('/api/v1/vcs/branches', 'POST', {
         repo_root: repoRoot,
         action: 'switch',
         name: branchName,
       });
-      if (repoRoot !== String(st.vcs.repoRoot || '').trim()) return;
+      if (repoRoot !== String(st.vcs.repoRoot || '').trim()) return false;
       const branchPatch = { branch: branchName };
       if (resp && Array.isArray(resp.locks)) {
         branchPatch.locks = resp.locks;
+      }
+      if (resp && Array.isArray(resp.branches)) {
+        branchPatch.branches = resp.branches;
       }
       d.AppStore.patchVcs(branchPatch);
       if (typeof EDSStore !== 'undefined' && EDSStore && typeof EDSStore.patch === 'function') {
         EDSStore.patch('revision', { branch: branchName });
       }
       if (typeof renderContextBar === 'function') renderContextBar();
+      const targetCid = (resp && resp.result && resp.result.commit_id)
+        || (Array.isArray(st.vcs.branches) && (st.vcs.branches.find((b) => b.name === branchName) || {}).commit_id)
+        || '';
+      const boardPath = String(st.vcs.boardPath || '').trim();
+      const baseUrl = typeof getValidatedBridgeBase === 'function' ? getValidatedBridgeBase() : '';
+      const canRestore = Boolean(
+        targetCid && boardPath && !st.vcs.historyOnly &&
+        (!baseUrl || (typeof isLoopbackEndpointUrl === 'function' && isLoopbackEndpointUrl(baseUrl)))
+      );
+      let boardRestored = false;
+      if (canRestore) {
+        const live = hasEda() && st.vcs.workspaceManaged && st.loadedDocumentUuid;
+        const project = st.loadedBoardIdentity?.projectUuid;
+        const revReq = {
+          action: 'checkout',
+          repo_root: repoRoot,
+          ref: targetCid,
+          branch: branchName,
+          board_path: boardPath,
+          board_token: st.boardToken || undefined,
+          expected_head: targetCid,
+          confirmed: true,
+        };
+        if (live) {
+          revReq.document_uuid = live;
+          revReq.project_uuid = project;
+          if (typeof WorkbenchBridge !== 'undefined' && WorkbenchBridge && typeof WorkbenchBridge.assertBinding === 'function') {
+            WorkbenchBridge.assertBinding(revReq, await readEdaProjectContext());
+          }
+        }
+        const revResult = await d.bridgeRequest(
+          '/api/v1/vcs/revision',
+          'POST',
+          revReq,
+          baseUrl ? { baseUrl, timeoutMs: 600000 } : undefined
+        );
+        if (revResult && revResult.editor) {
+          if (typeof WorkbenchBridge === 'undefined' || !WorkbenchBridge || typeof WorkbenchBridge.execute !== 'function') {
+            d.AppStore.patchVcs({ editorPending: true });
+            throw new Error('宿主同步桥未就绪，请重新同步画布。');
+          }
+          const editor = { ...revResult.editor, force: false };
+          const verifyLegacyRestore = async (workspace) => {
+            if (workspace.repo_root !== repoRoot || workspace.board_path !== boardPath || !revResult.commit_id) return false;
+            const check = await d.bridgeRequest('/api/v1/vcs/status', 'POST', {
+              repo_root: repoRoot, board_path: boardPath,
+            }, baseUrl ? { baseUrl } : undefined);
+            return check.editor_pending === false && check.branch === branchName &&
+              check.head_commit?.commit_id === revResult.commit_id && check.board_status?.state === 'clean' &&
+              check.board_status.source_sha256 === check.head_commit.source_sha256;
+          };
+          const checkCopper = async (source) => {
+            const preview = await d.bridgeRequest('/api/v1/vcs/revision', 'POST', {
+              action: 'preview_copper', repo_root: repoRoot, board_path: boardPath, branch: branchName,
+              ref: revResult.commit_id, expected_head: revResult.commit_id,
+              project_uuid: project, document_uuid: live, editor_source: source,
+              restore_transaction_id: editor.transaction_id,
+            }, baseUrl ? { baseUrl, timeoutMs: 60000 } : undefined);
+            const c = preview && preview.copper;
+            if (!c) return null;
+            if (!await openSettingsConfirmModal({
+              title: '确认保存 EDA 重建的覆铜',
+              message: '走线、元件、规则及覆铜边界与目标一致。重建涉及 ' + c.contours +
+                ' 个轮廓，差异面积合计约 ' + c.difference_mm2.toPrecision(4) +
+                ' mm²。保存将保留历史原件，发布前请重新预检。',
+              confirmLabel: '接受重建并保存',
+            })) throw new Error('已取消保存重建的覆铜。可核对画布后继续同步。');
+            return c.digest;
+          };
+          let reply;
+          try {
+            reply = await WorkbenchBridge.execute(editor, false, verifyLegacyRestore, checkCopper);
+          } catch (edErr) {
+            d.AppStore.patchVcs({ editorPending: true });
+            throw edErr;
+          }
+          if (!reply || !reply.ok || !reply.source_verified) {
+            d.AppStore.patchVcs({ editorPending: true });
+            throw new Error((reply && reply.error) || '画布回读失败。');
+          }
+          d.AppStore.patchVcs({ editorPending: false, conflictAlert: null });
+          boardRestored = true;
+        } else if (revResult && revResult.content_base64 && typeof inspectBoardBase64 === 'function') {
+          const synced = await inspectBoardBase64(revResult.filename, revResult.content_base64, { autoAnalyze: false });
+          if (!synced?.board_token || synced.workspace_error) throw new Error('请重新加载切换后的板文件。');
+          boardRestored = true;
+        }
+      }
+      invalidateSignoff();
+      switched = true;
       d.showBanner(
-        hasUncommitted
-          ? ('已切换至分支：' + branchName + '。注意：当前 PCB 有未提交改动，切换不会替换当前打开的 PCB；下次提交版本将记到分支「' + branchName + '」。')
-          : ('已切换至分支：' + branchName + '。当前打开的 PCB 未改变；如需该分支的板文件，可在终端运行 eprjphys vcs checkout ' + branchName + ' --out <路径> 导出后在嘉立创 EDA 中打开。'),
-        hasUncommitted ? 'warn' : 'ok'
+        boardRestored
+          ? ('已切换至分支：' + branchName + '，并已加载该分支板卡。')
+          : ('已切换至分支：' + branchName + '。'),
+        'ok'
       );
       await vcsRefreshAll({ silent: true });
     } catch (err) {
-      d.vcsShowErrorBanner(err, '切换分支失败');
+      d.vcsShowErrorBanner(err, st.vcs.editorPending ? '分支已切换，编辑器同步未完成' : '切换分支失败');
     } finally {
       d.AppStore.patchVcs({ statusBusy: false });
       d.notifyVcsUpdated('branch-switch-end');
     }
+    return switched;
   }
 
-  async function vcsCreateBranch(nameArg) {
+  async function vcsCreateBranch(nameArg, startRefArg) {
     const d = resolveDeps();
     const st = d.state;
     const name = String(nameArg != null ? nameArg : (st.vcs.newBranchName || '')).trim();
@@ -803,6 +936,7 @@
     const repoRoot = vcsRequireRepoRoot();
     if (!repoRoot) return false;
     if (st.vcs.statusBusy || st.vcs.commitBusy || st.vcs.revisionBusy) return false;
+    const startRef = String(startRefArg != null ? startRefArg : 'HEAD').trim() || 'HEAD';
     d.AppStore.patchVcs({ statusBusy: true });
     d.notifyVcsUpdated('branch-create-start');
     let created = false;
@@ -811,12 +945,17 @@
         repo_root: repoRoot,
         action: 'create',
         name,
-        start_ref: 'HEAD',
+        start_ref: startRef,
       });
       created = true;
       if (repoRoot !== String(st.vcs.repoRoot || '').trim()) return created;
       d.AppStore.patchVcs({ newBranchName: '', newBranchOpen: false });
-      d.showBanner('已创建分支：' + name, 'ok');
+      d.showBanner(
+        startRef !== 'HEAD'
+          ? ('已基于 ' + startRef.slice(0, 8) + ' 创建分支：' + name)
+          : ('已创建分支：' + name),
+        'ok'
+      );
       await vcsRefreshAll({ silent: true });
     } catch (err) {
       d.vcsShowErrorBanner(err, '创建分支失败');
@@ -825,6 +964,63 @@
       d.notifyVcsUpdated('branch-create-end');
     }
     return created;
+  }
+
+  async function vcsDeleteBranch(branchName) {
+    const repoRoot = vcsRequireRepoRoot();
+    if (!repoRoot || !branchName) return false;
+    if (branchName === state.vcs.branch) {
+      showBanner('不能删除当前所在分支，请先切换到其他分支。', 'warn');
+      return false;
+    }
+    if (state.vcs.statusBusy || state.vcs.commitBusy || state.vcs.revisionBusy) return false;
+    const confirmed = typeof openSettingsConfirmModal === 'function'
+      ? await openSettingsConfirmModal({
+          title: '删除分支',
+          message: '确认删除分支「' + branchName + '」？历史提交记录将被保留，但该分支引用会被移除。',
+          confirmLabel: '确认删除',
+          cancelLabel: '取消',
+        })
+      : false;
+    if (!confirmed) return false;
+    state.vcs.statusBusy = true;
+    state.vcs.conflictAlert = null;
+    notifyVcsUpdated('branch-delete-start');
+    let deleted = false;
+    try {
+      await bridgeRequest('/api/v1/vcs/branches', 'POST', {
+        repo_root: repoRoot,
+        action: 'delete',
+        name: branchName,
+      });
+      deleted = true;
+      if (repoRoot !== String(state.vcs.repoRoot || '').trim()) return deleted;
+      showBanner('已删除分支：' + branchName, 'ok');
+      await vcsRefreshAll({ silent: true });
+    } catch (err) {
+      vcsShowErrorBanner(err, '删除分支失败');
+    } finally {
+      state.vcs.statusBusy = false;
+      notifyVcsUpdated('branch-delete-end');
+    }
+    return deleted;
+  }
+
+  async function vcsFetchRefCommit(ref) {
+    const repoRoot = String(state.vcs.repoRoot || '').trim();
+    if (!repoRoot || !ref) return null;
+    try {
+      const lg = await bridgeRequest('/api/v1/vcs/log', 'POST', {
+        repo_root: repoRoot,
+        ref: String(ref),
+        limit: 1,
+      });
+      const commits = lg && Array.isArray(lg.commits) ? lg.commits : [];
+      return commits[0] || null;
+    } catch (err) {
+      vcsShowErrorBanner(err, '获取分支提交详情失败');
+      return null;
+    }
   }
 
   async function vcsAcquireLock(opts) {
@@ -838,8 +1034,10 @@
       d.showBanner('请先在「连接工程」中指定板文件。', 'warn');
       return false;
     }
-    const reason = String((opts && opts.reason != null ? opts.reason : st.vcs.lockReason) || '').trim() || '锁定当前板卡';
+    const rawReason = opts && opts.reason != null ? opts.reason : st.vcs.lockReason;
+    const reason = String(rawReason || '').trim();
     const ttlSec = Number((opts && opts.ttlSeconds) || st.vcs.lockTtlSeconds || 3600);
+    const isRenew = Boolean(opts && opts.renew);
     d.AppStore.patchVcs({ lockBusy: true, conflictAlert: null });
     d.notifyVcsUpdated('lock-acquire-start');
     let acquired = false;
@@ -864,11 +1062,14 @@
         lockPatch.activeLockToken = resp.lock.lock_id;
       }
       if (Object.keys(lockPatch).length > 0) d.AppStore.patchVcs(lockPatch);
-      d.showBanner('已锁定当前板卡：' + boardPath + '（' + EDS.formatOwnerShort(owner) + ' 持有）', 'ok');
+      d.showBanner(
+        (isRenew ? '已续期板卡锁定：' : '已锁定当前板卡：') + boardPath + '（' + EDS.formatOwnerShort(owner) + ' 持有）',
+        'ok'
+      );
       await vcsRefreshAll({ silent: true, keepAlert: false });
     } catch (err) {
       vcsSetConflictFromErr(err, '板卡协作锁冲突');
-      d.vcsShowErrorBanner(err, '锁定当前板卡失败');
+      d.vcsShowErrorBanner(err, isRenew ? '续期锁定失败' : '锁定当前板卡失败');
     } finally {
       d.AppStore.patchVcs({ lockBusy: false });
       d.notifyVcsUpdated('lock-acquire-end');
@@ -1073,7 +1274,7 @@
             title: '确认保存 EDA 重建的覆铜',
             message: '走线、元件、规则及覆铜边界与目标一致。重建涉及 ' + c.contours +
               ' 个轮廓，差异面积合计约 ' + c.difference_mm2.toPrecision(4) +
-              ' mm²。保存将保留历史原件，发布前请重新签核。',
+              ' mm²。保存将保留历史原件，发布前请重新预检。',
             confirmLabel: '接受重建并保存',
           })) throw new Error('已取消保存重建的覆铜。可核对画布后继续同步。');
           check();
@@ -1159,9 +1360,17 @@
       } else if (st.vcs.activeLockToken) {
         payload.lock_token = st.vcs.activeLockToken;
       }
+      if (lockInfo.status === 'mine' && st.vcs.releaseLockOnCommit) {
+        payload.release_lock = true;
+      }
       const resp = await d.bridgeRequest('/api/v1/vcs/commit', 'POST', payload);
       const cid = resp && resp.commit && resp.commit.commit_id ? resp.commit.commit_id.slice(0, 8) : '';
-      d.AppStore.patchVcs({ commitMsg: '' });
+      const commitPatch = { commitMsg: '' };
+      if (payload.release_lock) {
+        commitPatch.activeLockToken = '';
+        commitPatch.releaseLockOnCommit = false;
+      }
+      d.AppStore.patchVcs(commitPatch);
       committed = true;
       invalidateSignoff();
       d.showBanner('版本已提交 (Git Commit)：' + (cid || 'HEAD') + ' · ' + msg, 'ok');
@@ -1656,27 +1865,7 @@
     } catch (_eDrc) {
       return null;
     }
-    const info = extractDrcInfo(raw);
-    const rawList = Array.isArray(info.items) ? info.items : [];
-    const violations = rawList.slice(0, 50).map((item) => {
-      if (!item || typeof item !== 'object') return { message: String(item || '') };
-      const pos = item.position || item;
-      return {
-        rule: String(item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || ''),
-        net: String(item.net || item.netName || ''),
-        layer: String(item.layer || item.layerName || item.layerId || ''),
-        message: String(item.message || item.description || item.title || ''),
-        x: pos && Number.isFinite(Number(pos.x)) ? Number(pos.x) : undefined,
-        y: pos && Number.isFinite(Number(pos.y)) ? Number(pos.y) : undefined,
-      };
-    });
-    return {
-      ok: !info.incomplete,
-      count: Number.isFinite(Number(info.count)) ? Number(info.count) : violations.length,
-      incomplete: Boolean(info.incomplete),
-      violations,
-      source: 'eda_host_drc',
-    };
+    return BridgeProtocol.normalizeHostDrcResult(raw);
   }
 
   function selectCiTarget(target) {
@@ -1801,7 +1990,7 @@
       : null;
     const boardPath = String(st.vcs.boardPath || '').trim();
     if (!boardPath && !st.boardToken) {
-      d.showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
+      d.showBanner('运行预检前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
       if (typeof openConnectDrawer === 'function') openConnectDrawer();
       return null;
     }

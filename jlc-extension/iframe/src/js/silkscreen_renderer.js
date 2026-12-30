@@ -280,8 +280,8 @@
       const fgColor = o.fgColor || 'black';
       const bgColor = o.bgColor || 'white';
 
-      const rawW = (wMm / 25.4) * targetDpi;
-      const rawH = (hMm / 25.4) * targetDpi;
+      const rawW = UnitUtils.mmToPxAtDpi(wMm, targetDpi);
+      const rawH = UnitUtils.mmToPxAtDpi(hMm, targetDpi);
       const maxRaw = Math.max(rawW, rawH, 1);
       const scale = maxRaw > maxPixels ? (maxPixels / maxRaw) : 1;
       const dpi = Math.round(targetDpi * scale);

@@ -13,6 +13,7 @@ import shapely as shp
 from shapely import LineString, Point, Polygon
 
 from eprjphys.core.ir import BoardGeometry, Via
+from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.corridor import _on_layer
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _apply_add_via
@@ -203,7 +204,7 @@ def resolve_stitch_rules(
 
 
 def _snap(x, y):
-    return tuple(round(round(t / 0.0254) * 0.0254, 6) for t in (x, y))
+    return tuple(round(round(t / MIL_TO_MM) * MIL_TO_MM, 6) for t in (x, y))
 
 
 def _cuts(geom, disc, radius):
@@ -417,7 +418,7 @@ class _Placement:
         if code is not None:
             free |= self._owners == code
         depth = exact_edt_mm(free, self.scene.grid.pixel_mm)
-        snap = math.sqrt(2) * 0.0254 / 2
+        snap = math.sqrt(2) * MIL_TO_MM / 2
         min_radius = min(self.via_keepout_radius(s) for s in self.sizes)
         valid = depth >= min_radius - snap
         if self._via_keepouts:
@@ -781,7 +782,7 @@ def _diagnose_pad_fanout_block(place: _Placement, pad, domains: dict, width_mm: 
     layer_zh = _layer_zh(pad.layer)
     min_size = place.sizes[-1]
     landing = domains.get((pad.net, pad.layer, min_size)) or []
-    coords = np.rint((_FANOUT_OFFSETS + (pad.x_mm, pad.y_mm)) / 0.0254) * 254 / 10000
+    coords = np.rint((_FANOUT_OFFSETS + (pad.x_mm, pad.y_mm)) / MIL_TO_MM) * 254 / 10000
     has_landing = False
     for plane in landing:
         if np.any(shp.intersects_xy(plane, *coords.T)):
@@ -953,7 +954,7 @@ def _fanout(p, comp, place, landing, size, width):
     candidates = []
     # Positions are whole mils (exact multiples of 254 ten-thousandths of a mm).
     # Using the integer numerator avoids double rounding decimal half cases.
-    coords = np.rint((_FANOUT_OFFSETS + (p.x_mm, p.y_mm)) / 0.0254) * 254 / 10000
+    coords = np.rint((_FANOUT_OFFSETS + (p.x_mm, p.y_mm)) / MIL_TO_MM) * 254 / 10000
     valid = np.zeros(len(coords), dtype=bool)
     for plane in landing:
         valid |= shp.intersects_xy(plane, *coords.T)
@@ -973,7 +974,7 @@ def _fanout(p, comp, place, landing, size, width):
         align = (outward[0] * u + outward[1] * v) / norm if norm else 1.0
         for points in _doglegs(center, xy):
             if any(
-                math.dist(a, b) < 0.0254 - 1e-7
+                math.dist(a, b) < MIL_TO_MM - 1e-7
                 for a, b in zip(points[:-1], points[1:], strict=True)
             ):
                 continue
@@ -1121,7 +1122,9 @@ def plan_pad_vias(
             max_patches_per_kind
         ):
             break
-        width = round(min(15, max(8, round(min(p.width_mm, p.height_mm) / 0.0254))) * 0.0254, 5)
+        width = round(
+            min(15, max(8, round(min(p.width_mm, p.height_mm) / MIL_TO_MM))) * MIL_TO_MM, 5
+        )
         if default_trace_width_mm is not None:
             width = max(width, float(default_trace_width_mm))
         if min_trace_width_mm is not None:

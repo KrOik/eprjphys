@@ -10,7 +10,7 @@ const modules = [...read('index.tpl.html').matchAll(/^@@include js\/(about_(?:mo
   .map(m => read('js/' + m[1])).join('\n');
 const init = new Function('window', 'document', 'eda', 'state', 'Blob', 'TextEncoder', 'TextDecoder',
   'DecompressionStream', 'readEdaProjectContext', 'hasEda', 'MIL_PER_MM', 'module', 'process',
-  [modules, read('js/physics_eda.js'), read('js/ws_signoff_3d.js'),
+  [read('js/core_utils.js'), modules, read('js/physics_eda.js'), read('js/ws_signoff_3d.js'),
     'return {api:AboutExport3D, catalog:AboutExport3DCatalog, zip:AboutGeometryUtils.buildStoreZip,',
     'collect:collectHost3DMeshForCollision, signoff:WsSignoff3d};'].join('\n'));
 

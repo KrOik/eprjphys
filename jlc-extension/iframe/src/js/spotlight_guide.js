@@ -17,7 +17,7 @@
     }
 
     function blocked() {
-      return document.querySelector('dialog[open]') ||
+      return document.querySelector('dialog[open], dialog.open') ||
         document.querySelector('.eds-drawer-backdrop.show') ||
         document.querySelector('.eds-drawer-backdrop.open') ||
         document.querySelector('#stitchDrawer.show') ||

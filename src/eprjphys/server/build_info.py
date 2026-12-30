@@ -20,6 +20,19 @@ if _spec is None or _spec.loader is None:
 _core = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_core)
 
+
+def _legacy_server_compiled_build_info() -> object | None:
+    mod = sys.modules.get("eprjphys.server._compiled_build_info")
+    if mod is not None:
+        return mod
+    try:
+        return importlib.import_module("eprjphys.server._compiled_build_info")
+    except ImportError:
+        return None
+
+
+_core.register_compiled_build_info_fallback(_legacy_server_compiled_build_info)
+
 if _SHIM_PACKAGE:
     sys.modules[_SHIM_NAME] = _core
 else:

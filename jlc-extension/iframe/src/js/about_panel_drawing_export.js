@@ -874,7 +874,7 @@
     function generatePDF(geom) {
       if (!geom || !geom.hasBoard) return '';
       const sanitizeAsciiText = AboutGeometryUtils.sanitizeAsciiText;
-      const PT_PER_MM = 72 / 25.4;
+      const PT_PER_MM = UnitUtils.PT_PER_MM;
       const W = geom.widthMm;
       const H = geom.heightMm;
       const ox = geom.originOffset[0];

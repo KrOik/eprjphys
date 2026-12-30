@@ -444,7 +444,11 @@ def run_padcheck(
             )
         drill_geom = via_drill_polygon(via)
         if drill_geom is not None:
-            hole_layers = frozenset(all_layers) if via.hole_type == "through" and len(layers) == len(all_layers) else layers
+            hole_layers = (
+                frozenset(all_layers)
+                if via.hole_type == "through" and len(layers) == len(all_layers)
+                else layers
+            )
             hole_items.append(
                 _HoleItem(
                     idx=len(hole_items),

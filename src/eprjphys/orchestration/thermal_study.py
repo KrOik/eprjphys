@@ -50,8 +50,6 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     ThermalLayerSpec,
-    _detect_epad_pad,
-    _extract_stackup_layer_thermal_k,
     board_thermal_domain,
     compute_board_outline_and_edge,
     compute_board_thermal_copper_fill,
@@ -59,6 +57,12 @@ from eprjphys.solvers.thermal_25d import (
     extract_board_thermal_vias,
     extract_device_heat_sources_from_board,
     plate_rayleigh,
+)
+from eprjphys.solvers.thermal_25d import (
+    detect_epad_pad as _detect_epad_pad,
+)
+from eprjphys.solvers.thermal_25d import (
+    extract_stackup_layer_thermal_k as _extract_stackup_layer_thermal_k,
 )
 from eprjphys.solvers.thermal_runtime import ThermalCache, initial_board_rise, prolong_delta
 
@@ -94,7 +98,8 @@ _RJ45_CONNECTOR_RE = re.compile(
     re.I,
 )
 _MOUNT_HOLE_TP_RE = re.compile(
-    r"(?:^|[\s_./-])(?:MH\d*|MOUNT(?:ING)?[-_ ]?HOLE|M[2345][-_ ]?HOLE|FIDUCIAL|MARK\d*|TEST[-_ ]?POINT|TP\d+|PAD[-_ ]?TP|STANDOFF|SMTSO|QRCODE)(?:$|[\s_./-])|"
+    r"(?:^|[\s_./-])(?:MH\d*|MOUNT(?:ING)?[-_ ]?HOLE|M[2345][-_ ]?HOLE|FIDUCIAL|MARK\d*|"
+    r"TEST[-_ ]?POINT|TP\d+|PAD[-_ ]?TP|STANDOFF|SMTSO|QRCODE)(?:$|[\s_./-])|"
     r"安装孔|定位孔|测试点|螺丝孔|邮票孔",
     re.I,
 )
@@ -845,9 +850,7 @@ def _component_catalog_index(
         is_non_semi = role in _NON_SEMICONDUCTOR_ROLES
         if role in {"non_heat_source", "test_point"}:
             id_status = "dnp_or_mechanical"
-        elif resolved is not None and resolved.identity_status == "exact_mpn_verified":
-            id_status = "exact_mpn_verified"
-        elif ratings.get("rating_source"):
+        elif resolved is not None and resolved.identity_status == "exact_mpn_verified" or ratings.get("rating_source"):
             id_status = "exact_mpn_verified"
         elif spec is not None:
             id_status = "family_matched_suffix_unknown"
@@ -1598,10 +1601,7 @@ def _assess_device(row, info, raw, notes):
     user_manual_fields: list[str] = []
     # A preview wattage is also serialized for computed sources. Only a direct
     # wattage edit makes that number user-entered.
-    if actual_current is not None:
-        power_source = "circuit_derived"
-    else:
-        power_source = raw.get("power_source") or "user_manual"
+    power_source = "circuit_derived" if actual_current is not None else raw.get("power_source") or "user_manual"
     if power_source in ("user_manual", "user"):
         user_manual_fields.append("dissipation_w")
         power_source = "user_manual"
@@ -1739,7 +1739,7 @@ THERMAL_MESH_MAX_CELLS = 1_600_000
 _MIB = 1024 ** 2
 
 
-class _ThermalMemoryLimit(ValueError):
+class _ThermalMemoryLimit(ValueError):  # noqa: N818
     """A proposed lattice cannot fit in the current working memory."""
 
 
@@ -2121,7 +2121,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         "mesh_check",
         "all_layers",
     ):
-        if not isinstance(data.get(flag, False if flag == "all_layers" else True), bool):
+        if not isinstance(data.get(flag, flag != "all_layers"), bool):
             raise ValueError(f"{flag} 必须为布尔值")
     if "small_board_convection" in data and not isinstance(data["small_board_convection"], bool):
         raise ValueError("small_board_convection 必须为布尔值")

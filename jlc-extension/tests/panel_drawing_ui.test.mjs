@@ -10,7 +10,7 @@ function loadAboutPanelDrawing() {
   if (!includes.includes('about_panel_drawing.js')) {
     throw new Error('about_panel_drawing.js not found in index.tpl.html');
   }
-  const source = includes.map(name => read('../iframe/src/js/' + name)).join('\n');
+  const source = ['core_utils.js', ...includes].map(name => read('../iframe/src/js/' + name)).join('\n');
   const factory = new Function(source + '\nreturn AboutPanelDrawing;');
   return factory();
 }

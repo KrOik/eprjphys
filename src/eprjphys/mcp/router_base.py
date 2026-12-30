@@ -5,11 +5,11 @@ or any `routers/*.py` module so runtime type annotations stay concrete classes a
 Cython `.pyd` compilation.
 """
 
-from functools import cached_property
 import inspect
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import mcp.types as types

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.unit
-
 import copy
 from typing import Any
 
+import pytest
+
 from eprjphys.vcs.semantic_diff import compute_semantic_diff
+
+pytestmark = pytest.mark.unit
 
 
 def _make_snapshot(stackup: list[dict[str, Any]]) -> dict[str, Any]:

@@ -166,16 +166,42 @@
       ? '已读取 PCB（' + escapeHtml(state.filename || '当前板卡') + '），核对电压和负载电流后点击「同步并检查」。'
       : connected
         ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验内置示例板。'
-        : '引擎连接后，可一键同步当前 PCB、打开本地文件或体验内置示例板。';
+        : '引擎未连接时可直接离线预览内置示例板；连接引擎后可一键同步当前 PCB 或打开本地文件。';
 
     const syncIdAttr = surface === 'canvas' ? ' id="btnPhyGuideSync"' : '';
     const demoIdAttr = surface === 'canvas' ? ' id="btnPhyGuideDemo"' : ' id="btnOpenBuiltinDemo"';
     const disabledAttr = (!connected || busy) ? ' disabled' : '';
     const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
+    const demoDisabledAttr = busy ? ' disabled' : '';
+    const demoTitle = connected
+      ? ' title="一键加载内置 STM32F103 示例板"'
+      : ' title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"';
     const syncBtnClass = connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
+    const demoBtnClass = !connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
     const syncLabel = connected ? '同步并检查' : '同步并检查（需先连接引擎）';
-    const demoLabel = connected ? '体验示例板' : '体验示例板（需先连接引擎）';
+    const demoLabel = connected ? '体验示例板' : '体验示例板（离线预览）';
     const showFileBtn = isStandard || Boolean($('btnLocalFile'));
+
+    const dropHintHtml = !hasBoard
+      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>' +
+          '<span class="eds-board-drop-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+              '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
+              '<polyline points="14 2 14 8 20 8"/>' +
+              '<path d="M12 18v-6"/>' +
+              '<path d="m9 15 3-3 3 3"/>' +
+            '</svg>' +
+          '</span>' +
+          '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+          '<span class="eds-board-drop-formats">' +
+            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+            '<span class="eds-board-format-chip">.epro2</span>' +
+            '<span class="eds-board-format-chip">.epcb2</span>' +
+            '<span class="eds-board-format-chip">.epru</span>' +
+            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '</span>' +
+        '</button>'
+      : '';
 
     const cardHtml =
       '<div class="phy-guide-card phy-empty-state' + (surface === 'pane' ? ' is-pane' : '') +
@@ -184,13 +210,14 @@
         '<h2 class="eds-ws-title phy-empty-title">开始 PCB 检查</h2>' +
         readinessBanner +
         '<div class="phy-guide-steps">' + guideText + '</div>' +
+        dropHintHtml +
         '<div class="phy-guide-actions">' +
           '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
           (showFileBtn
-            ? '<button type="button" class="btn btn-xs" data-empty-action="file"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            ? '<button type="button" class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
             : '') +
           (!hasBoard
-            ? '<button type="button"' + demoIdAttr + ' class="btn btn-xs" data-empty-action="demo"' + disabledAttr + disabledTitle + '>' + demoLabel + '</button>'
+            ? '<button type="button"' + demoIdAttr + ' class="' + demoBtnClass + '" data-empty-action="demo"' + demoDisabledAttr + demoTitle + '>' + demoLabel + '</button>'
             : '') +
         '</div>' +
       '</div>';
@@ -227,17 +254,19 @@
         else if (typeof handleReadCurrentPcb === 'function') handleReadCurrentPcb({ autoAnalyze: true });
       });
     }
-    const fileBtn = container.querySelector('[data-empty-action="file"]');
-    if (fileBtn) {
+    const fileBtns = container.querySelectorAll('[data-empty-action="file"]');
+    for (const fileBtn of fileBtns) {
       fileBtn.addEventListener('click', () => {
         if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
-        $('btnLocalFile')?.click();
+        const localBtn = $('btnLocalFile');
+        if (localBtn) localBtn.click();
+        else if ($('fileInput')) $('fileInput').click();
       });
     }
     const demoBtn = container.querySelector('[data-empty-action="demo"]');
     if (demoBtn) {
       demoBtn.addEventListener('click', () => {
-        if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+        if (state.txRunning || state.activeBusyTasks > 0) return;
         if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
       });
     }
@@ -364,6 +393,12 @@
       ? '<button type="button" class="btn btn-xs" data-finding-fix' +
         (state.txRunning || state.whatIfRunning ? ' disabled' : '') + '>' + (preview ? '先试算' : '修复…') + '</button>'
       : '';
+    const wTarget = typeof WaiverPopover !== 'undefined' && WaiverPopover
+      ? WaiverPopover.resolveWaiverTarget(raw, 'finding', { net: raw && raw.net, refdes: raw && (raw.refdes || raw.component) })
+      : null;
+    const matchedWaiver = wTarget && wTarget.rule_id && typeof WaiverPopover !== 'undefined' && WaiverPopover
+      ? WaiverPopover.matchWaiver(wTarget)
+      : null;
     if (typeof InspectableItems !== 'undefined' && InspectableItems &&
         typeof InspectableController !== 'undefined' && InspectableController) {
       const entity = (typeof InspectableItem !== 'undefined' && item instanceof InspectableItem)
@@ -374,11 +409,25 @@
         previewAttr: 'data-finding-locate',
         wrapClass: 'eds-ins-actions',
         extraHtml: fixHtml,
+        waiverTarget: wTarget,
+        matchedWaiver,
       });
+    }
+    let waiveFallbackHtml = '';
+    if (wTarget && wTarget.rule_id && typeof WaiverPopover !== 'undefined' && WaiverPopover) {
+      const rawSev = normalizeSeverity(raw && raw.severity_level, raw && raw.severity);
+      if (matchedWaiver) {
+        waiveFallbackHtml = WaiverPopover.renderWaivedBadge(matchedWaiver);
+      } else if (rawSev !== 'ok') {
+        waiveFallbackHtml = '<button type="button" class="btn btn-xs btn-waive" data-entity-action="waive"' +
+          ' data-waive-rule="' + escapeHtml(wTarget.rule_id) + '"' +
+          ' data-waive-scope="' + escapeHtml(wTarget.scope || '*') + '" aria-expanded="false" title="为此发现添加签核豁免">豁免…</button>';
+      }
     }
     return '<div class="eds-ins-actions">' +
       '<button type="button" class="btn btn-xs" data-finding-locate' +
       (findingPoint(raw) ? ' title="在当前画布中定位"' : ' disabled title="此项没有可定位的坐标"') + '>定位</button>' +
+      waiveFallbackHtml +
       fixHtml +
       '</div>';
   }
@@ -690,71 +739,118 @@
     const evalMap = new Map(rawRows.map((r) => [r, evaluateRailScanRow(r)]));
     if (typeof updateRailsTabBadge === 'function') updateRailsTabBadge();
 
-    const sortKey = (state.railScanSort && state.railScanSort.key) || 'rank';
-    const sortDir = state.railScanSort && state.railScanSort.dir === 'desc' ? -1 : 1;
-    const grade = { error: 0, warn: 1, ok: 2 };
-    rawRows.sort((a, b) => {
-      const ea = evalMap.get(a);
-      const eb = evalMap.get(b);
-      if (sortKey === 'rank') {
-        const gDiff = (grade[ea.sev] ?? 2) - (grade[eb.sev] ?? 2);
-        if (gDiff !== 0) return gDiff * sortDir;
-      }
-      if (sortKey === 'severity_score') {
-        const gDiff = (grade[eb.sev] ?? 2) - (grade[ea.sev] ?? 2);
-        if (gDiff !== 0) return gDiff * sortDir;
-        return (ea.effectiveScore - eb.effectiveScore) * sortDir;
-      }
-      if (sortKey === 'peak_j_a_per_mm2') {
-        const ja = ea.peakJ != null ? ea.peakJ : -Infinity;
-        const jb = eb.peakJ != null ? eb.peakJ : -Infinity;
-        return (ja - jb) * sortDir;
-      }
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      if (typeof av === 'string' || typeof bv === 'string') {
-        return String(av || '').localeCompare(String(bv || '')) * sortDir;
-      }
-      const an = av != null && Number.isFinite(Number(av)) ? Number(av) : -Infinity;
-      const bn = bv != null && Number.isFinite(Number(bv)) ? Number(bv) : -Infinity;
-      return (an - bn) * sortDir;
-    });
+    const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+    const tabState = tblCtrl
+      ? tblCtrl.getState('rails', { defaultSort: state.railScanSort || { key: 'rank', dir: 'asc' } })
+      : { sort: state.railScanSort || { key: 'rank', dir: 'asc' }, q: '', severity: '' };
+    if (tabState.sort && tabState.sort.key) {
+      state.railScanSort = { key: tabState.sort.key, dir: tabState.sort.dir };
+    }
+
+    const railWaiverOf = (r) => {
+      if (typeof WaiverPopover === 'undefined' || !WaiverPopover) return { target: null, waiver: null };
+      const evRes = evalMap.get(r);
+      const defaultRule = evRes && (evRes.jSev === 'error' || evRes.jSev === 'warn')
+        ? 'PHY_CURRENT_DENSITY'
+        : 'POWER_PATH';
+      const target = WaiverPopover.resolveWaiverTarget(r, 'rail', { ruleId: defaultRule, net: r.net });
+      return { target, waiver: WaiverPopover.matchWaiver(target) };
+    };
+
+    const waiverMap = new Map(rawRows.map((r) => [r, railWaiverOf(r)]));
 
     const errCnt = rawRows.filter((r) => evalMap.get(r).sev === 'error').length;
     const warnCnt = rawRows.filter((r) => evalMap.get(r).sev === 'warn').length;
     const okCnt = rawRows.length - errCnt - warnCnt;
+
+    let filteredRows = rawRows.filter((r) => {
+      const evRes = evalMap.get(r);
+      const wInfo = waiverMap.get(r);
+      if (state.hidePassed && evRes.sev === 'ok') return false;
+      if (state.hideWaived && wInfo && wInfo.waiver) return false;
+      if (tabState.severity && evRes.sev !== tabState.severity) return false;
+      if (tabState.q && tblCtrl && !tblCtrl.matchesQuery(tabState.q, [r.net, r.nominal_voltage_v, r.precheck?.trial_label_zh])) {
+        return false;
+      }
+      return true;
+    });
+
+    const sortKey = (tabState.sort && tabState.sort.key) || 'rank';
+    const sortDir = tabState.sort && tabState.sort.dir === 'desc' ? -1 : 1;
+    const grade = { error: 0, warn: 1, ok: 2 };
+    const railColumns = [
+      {
+        key: 'rank', label: '#', type: 'number', defaultDir: 'asc',
+        compare: (a, b, dirMult) => {
+          const ea = evalMap.get(a);
+          const eb = evalMap.get(b);
+          const gDiff = (grade[ea.sev] ?? 2) - (grade[eb.sev] ?? 2);
+          if (gDiff !== 0) return gDiff * dirMult;
+          return ((Number(a.rank) || 0) - (Number(b.rank) || 0)) * dirMult;
+        },
+      },
+      {
+        key: 'severity_score', label: '状态', type: 'severity', defaultDir: 'desc',
+        compare: (a, b, dirMult) => {
+          const ea = evalMap.get(a);
+          const eb = evalMap.get(b);
+          const gDiff = (grade[eb.sev] ?? 2) - (grade[ea.sev] ?? 2);
+          if (gDiff !== 0) return gDiff * dirMult;
+          return (ea.effectiveScore - eb.effectiveScore) * dirMult;
+        },
+      },
+      { key: 'net', label: '电源网络', type: 'string', defaultDir: 'asc', sortValue: (r) => r.net || '' },
+      { key: 'max_drop_mv', label: '最大压降 / 占比', type: 'number', defaultDir: 'desc', sortValue: (r) => r.max_drop_mv },
+      { key: 'peak_j_a_per_mm2', label: '峰值电流密度', type: 'number', defaultDir: 'desc', sortValue: (r) => evalMap.get(r).peakJ },
+      { key: 'peak_temp_c', label: '最高温 / 温升', type: 'number', defaultDir: 'desc', sortValue: (r) => r.peak_temp_c },
+      { key: 'via_max_utilization', label: '过孔负载率', type: 'number', defaultDir: 'desc', sortValue: (r) => r.via_max_utilization },
+      { key: 'actions', label: '操作', sortable: false },
+    ];
+    filteredRows = tblCtrl
+      ? tblCtrl.sortRows(filteredRows, railColumns, tabState.sort)
+      : filteredRows;
+
     const activeNet = $('railSelect') ? $('railSelect').value : '';
-
-    const arrowFor = (key) => {
-      if (!state.railScanSort || state.railScanSort.key !== key) return '';
-      return '<span class="sort-arrow">' + (state.railScanSort.dir === 'asc' ? '▲' : '▼') + '</span>';
-    };
-
     const metaBar =
       '<div class="list-meta-bar">' +
       '<span>已扫描 ' + rawRows.length + ' 路电源：' +
         '<strong style="color:var(--verdict-fail-fg)">' + errCnt + ' 高风险</strong> · ' +
         '<strong style="color:var(--verdict-warn-fg)">' + warnCnt + ' 待优化</strong> · ' +
         '<strong style="color:var(--verdict-pass-fg)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
+      '<button id="btnExportRailsCsv" class="btn btn-xs meta-export-btn" type="button"' + (!rawRows.length ? ' disabled' : '') + ' title="导出当前排序下的全板电源扫描结果为 CSV">导出 CSV</button>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
-    body.innerHTML =
-      (rep.incomplete ? '<div class="phy-stage-wait">扫描已中断，仅显示已完成的电源轨。</div>' : '') +
-      (rawRows.length ? metaBar : '') +
-      '<table><thead><tr>' +
-      '<th class="sortable" data-sort="rank"># ' + arrowFor('rank') + '</th>' +
-      '<th class="sortable" data-sort="severity_score">状态' + arrowFor('severity_score') + '</th>' +
-      '<th class="sortable" data-sort="net">电源网络' + arrowFor('net') + '</th>' +
-      '<th class="sortable" data-sort="max_drop_mv">最大压降 / 占比' + arrowFor('max_drop_mv') + '</th>' +
-      '<th class="sortable" data-sort="peak_j_a_per_mm2">峰值电流密度' + arrowFor('peak_j_a_per_mm2') + '</th>' +
-      '<th class="sortable" data-sort="peak_temp_c">最高温 / 温升' + arrowFor('peak_temp_c') + '</th>' +
-      '<th class="sortable" data-sort="via_max_utilization">过孔负载率' + arrowFor('via_max_utilization') + '</th>' +
-      '</tr></thead><tbody>' +
-      rawRows.map((r, idx) => {
+    const toolbarHtml = tblCtrl
+      ? tblCtrl.renderToolbar({
+          tabKey: 'rails',
+          state: tabState,
+          searchPlaceholder: '搜索电源网络…',
+          facets: [
+            {
+              key: 'severity',
+              placeholder: '全部状态',
+              preserveOrder: true,
+              options: [['error', '高风险'], ['warn', '待优化'], ['ok', '通过']],
+            },
+          ],
+          counterText: '显示 ' + filteredRows.length + ' / 共 ' + rawRows.length + ' 路电源',
+        })
+      : '';
+
+    const theadHtml = tblCtrl
+      ? tblCtrl.renderHeaderRow(railColumns, tabState.sort)
+      : '<tr><th>#</th><th>状态</th><th>电源网络</th><th>最大压降 / 占比</th><th>峰值电流密度</th><th>最高温 / 温升</th><th>过孔负载率</th><th>操作</th></tr>';
+
+    const rowsHtml = filteredRows.length === 0
+      ? '<div class="empty">没有符合当前筛选条件的电源轨。</div>'
+      : '<table class="phy-table-rails"><thead>' + theadHtml + '</thead><tbody>' +
+      filteredRows.map((r, idx) => {
         const evRes = evalMap.get(r);
         const sev = evRes.sev;
+        const wInfo = waiverMap.get(r) || { target: null, waiver: null };
         const activeCls = r.net === activeNet ? ' row-active' : '';
+        const waivedCls = wInfo.waiver ? ' row-waived' : '';
         const dropPct = r.voltage_drop_pct != null && Number.isFinite(Number(r.voltage_drop_pct))
           ? Number(r.voltage_drop_pct).toFixed(1) + '%'
           : '--';
@@ -787,7 +883,16 @@
           ? ' <span class="badge err">' + r.overloaded_vias_count + ' 过载</span>'
           : '';
         const displayRank = sortKey === 'rank' && sortDir === 1 ? (idx + 1) : (r.rank != null ? r.rank : (idx + 1));
-        return '<tr class="row-clickable' + activeCls + '" data-rail-net="' + escapeHtml(r.net) + '">' +
+        let actCellHtml = '';
+        if (wInfo.waiver && typeof WaiverPopover !== 'undefined' && WaiverPopover) {
+          actCellHtml = WaiverPopover.renderWaivedBadge(wInfo.waiver);
+        } else if (sev !== 'ok' && wInfo.target && wInfo.target.rule_id) {
+          actCellHtml = '<button type="button" class="btn btn-xs btn-waive" data-rail-waive="' + escapeHtml(r.net) + '"' +
+            ' data-waive-rule="' + escapeHtml(wInfo.target.rule_id) + '"' +
+            ' data-waive-scope="' + escapeHtml(wInfo.target.scope || r.net || '*') + '"' +
+            ' aria-expanded="false" title="为此电源轨添加签核豁免">豁免…</button>';
+        }
+        return '<tr class="row-clickable' + activeCls + waivedCls + '" data-rail-net="' + escapeHtml(r.net) + '">' +
           '<td class="mono">' + escapeHtml(displayRank) + '</td>' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
           '<td class="mono phy-net-cell" title="' + escapeHtml(r.net) + '"><div class="cell-main">' + escapeHtml(r.net) + '</div>' +
@@ -797,28 +902,88 @@
           '<td class="mono">' + jCellHtml + '</td>' +
           '<td class="mono">' + (trial && tempTxt !== '--' ? '试算 ' : '') + escapeHtml(tempTxt) + '</td>' +
           '<td class="mono">' + escapeHtml(viaPct) + viaOv + '</td>' +
+          '<td><div class="entity-actions">' + actCellHtml + '</div></td>' +
           '</tr>';
       }).join('') +
       '</tbody></table>';
 
+    body.innerHTML =
+      (rep.incomplete ? '<div class="phy-stage-wait">扫描已中断，仅显示已完成的电源轨。</div>' : '') +
+      (rawRows.length ? metaBar + toolbarHtml : '') +
+      rowsHtml;
+
+    const btnExportRails = body.querySelector('#btnExportRailsCsv');
+    if (btnExportRails) {
+      btnExportRails.addEventListener('click', () => {
+        if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return;
+        const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+        const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+        const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+        const csvRows = rawRows.map((r, idx) => {
+          const evRes = evalMap.get(r);
+          const displayRank = sortKey === 'rank' && sortDir === 1 ? (idx + 1) : (r.rank != null ? r.rank : (idx + 1));
+          const viaUtilPct = r.via_max_utilization != null && Number.isFinite(Number(r.via_max_utilization))
+            ? Number((Number(r.via_max_utilization) * 100).toFixed(2))
+            : '';
+          return [
+            displayRank,
+            sevLabel(evRes.sev),
+            r.net || '',
+            numOrEmpty(r.nominal_voltage_v),
+            numOrEmpty(r.current_a),
+            numOrEmpty(r.max_drop_mv),
+            numOrEmpty(r.voltage_drop_pct),
+            numOrEmpty(r.max_drop_limit_mv),
+            numOrEmpty(r.loop_drop_mv),
+            evRes.peakJ != null && Number.isFinite(Number(evRes.peakJ)) ? Number(evRes.peakJ) : '',
+            numOrEmpty(r.peak_temp_c),
+            numOrEmpty(r.peak_temp_rise_c),
+            viaUtilPct,
+            numOrEmpty(r.overloaded_vias_count),
+          ];
+        });
+        PhysicsExport.exportCsv({
+          headers: [
+            'rank', 'status', 'net', 'nominal_voltage_v', 'current_a',
+            'max_drop_mv', 'voltage_drop_pct', 'max_drop_limit_mv', 'loop_drop_mv',
+            'peak_j_a_per_mm2', 'peak_temp_c', 'peak_temp_rise_c',
+            'via_max_utilization_pct', 'overloaded_vias_count',
+          ],
+          rows: csvRows,
+          filename: 'eprjphys_' + boardSlug + '_all_rails.csv',
+        });
+      });
+    }
+
     const btnRescan = $('btnRescanRails');
     if (btnRescan) btnRescan.addEventListener('click', handleScanAllRails);
 
-    body.querySelectorAll('th.sortable').forEach((th) => {
-      th.addEventListener('click', () => {
-        const key = th.getAttribute('data-sort');
-        if (!key) return;
-        if (state.railScanSort.key === key) {
-          state.railScanSort.dir = state.railScanSort.dir === 'asc' ? 'desc' : 'asc';
-        } else {
-          state.railScanSort = { key, dir: key === 'rank' || key === 'net' ? 'asc' : 'desc' };
-        }
+    if (tblCtrl) {
+      tblCtrl.bindToolbar(body, 'rails', tabState, () => renderRightPane(), { debounceMs: 120 });
+      tblCtrl.bindSortHeaders(body, tabState, (nextSort) => {
+        state.railScanSort = { key: nextSort.key, dir: nextSort.dir };
         renderRightPane();
+      });
+    }
+
+    body.querySelectorAll('[data-rail-waive]').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (typeof WaiverPopover !== 'undefined' && WaiverPopover) {
+          WaiverPopover.openPopover(btn, {
+            rule_id: btn.getAttribute('data-waive-rule') || 'POWER_PATH',
+            scope: btn.getAttribute('data-waive-scope') || btn.getAttribute('data-rail-waive') || '*',
+          }, {
+            source: 'physics_table_waiver',
+            onSaved: () => renderRightPane(),
+          });
+        }
       });
     });
 
     body.querySelectorAll('tr[data-rail-net]').forEach((tr) => {
-      tr.addEventListener('click', async () => {
+      tr.addEventListener('click', async (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('button')) return;
         const targetNet = tr.getAttribute('data-rail-net');
         if (!targetNet || state.txRunning) return;
         const board = state.boardToken;

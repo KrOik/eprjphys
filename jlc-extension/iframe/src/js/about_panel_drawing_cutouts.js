@@ -144,15 +144,7 @@
     }
 
     function classifySideFromLayer(layerStr) {
-      const s = String(layerStr || '').trim().toLowerCase();
-      if (!s) return 'top';
-      if (s.indexOf('multi') >= 0 || s.indexOf('both') >= 0 || s.indexOf('all') >= 0 || s.indexOf('through') >= 0) {
-        return 'both';
-      }
-      if (s.indexOf('bottom') >= 0 || s === 'b.cu' || s.indexOf('底') >= 0 || s === 'back' || s === '2') {
-        return 'bottom';
-      }
-      return 'top';
+      return LayerUtils.classifySideFromLayer(layerStr);
     }
 
     function parseFootprintBodyDims(fpStr, fallbackW, fallbackH) {

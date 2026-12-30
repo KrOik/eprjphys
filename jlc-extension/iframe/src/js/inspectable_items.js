@@ -111,7 +111,7 @@
     const registry = new Map();
 
     function milFactor() {
-      return typeof MIL_PER_MM === 'number' && Number.isFinite(MIL_PER_MM) ? MIL_PER_MM : 39.37007874;
+      return UnitUtils.MIL_PER_MM;
     }
 
     function finiteNum(v) {
@@ -1134,10 +1134,36 @@
           ' title="' + esc(edaTitle) + '">' + esc(edaLabel) + '</button>'
         : '';
 
+      let waiveHtml = '';
+      if (o.showWaive !== false && typeof WaiverPopover !== 'undefined' && WaiverPopover) {
+        const wTarget = o.waiverTarget || WaiverPopover.resolveWaiverTarget(entity.raw, entity.kind, {
+          net: entity.net,
+          netList: entity.netList,
+          refdes: entity.refdes,
+        });
+        if (wTarget && wTarget.rule_id) {
+          const matchedWaiver = o.matchedWaiver !== undefined ? o.matchedWaiver : WaiverPopover.matchWaiver(wTarget);
+          const rawSev = typeof normalizeSeverity === 'function'
+            ? normalizeSeverity(entity.raw && entity.raw.severity_level, entity.severity)
+            : String(entity.severity || '');
+          if (matchedWaiver) {
+            waiveHtml = WaiverPopover.renderWaivedBadge(matchedWaiver);
+          } else if (rawSev !== 'ok' || o.allowWaivePassed) {
+            waiveHtml = '<button type="button" class="btn btn-xs btn-waive"' +
+              ' data-entity-action="waive"' +
+              ' data-waive-rule="' + esc(wTarget.rule_id) + '"' +
+              ' data-waive-scope="' + esc(wTarget.scope || '*') + '"' +
+              ' aria-expanded="false"' +
+              dataAttrs +
+              ' title="为此发现添加签核豁免">豁免…</button>';
+          }
+        }
+      }
+
       const extraHtml = o.extraHtml || '';
-      if (o.nowrap) return previewBtn + edaBtn + extraHtml;
+      if (o.nowrap) return previewBtn + edaBtn + waiveHtml + extraHtml;
       const wrapClass = o.wrapClass || 'entity-actions';
-      return '<div class="' + wrapClass + '">' + previewBtn + edaBtn + extraHtml + '</div>';
+      return '<div class="' + wrapClass + '">' + previewBtn + edaBtn + waiveHtml + extraHtml + '</div>';
     }
 
     function bindList(container, resolveEntity, opts) {
@@ -1166,6 +1192,25 @@
           ev.stopPropagation();
           if (actionBtn.disabled) return;
           const act = actionBtn.getAttribute('data-entity-action');
+          if (act === 'waive') {
+            if (typeof WaiverPopover !== 'undefined' && WaiverPopover && typeof WaiverPopover.openPopover === 'function') {
+              const target = WaiverPopover.resolveWaiverTarget(entity.raw, entity.kind, {
+                ruleId: actionBtn.getAttribute('data-waive-rule') || '',
+                scope: actionBtn.getAttribute('data-waive-scope') || '',
+                net: entity.net,
+                netList: entity.netList,
+                refdes: entity.refdes,
+              });
+              WaiverPopover.openPopover(actionBtn, target, {
+                source: 'physics_table_waiver',
+                onSaved: () => {
+                  if (typeof o.onWaiverSaved === 'function') o.onWaiverSaved(entity, row);
+                  else if (typeof renderRightPane === 'function') renderRightPane();
+                },
+              });
+            }
+            return;
+          }
           if (act === 'eda') {
             if (typeof o.onBeforeAction === 'function') o.onBeforeAction('eda', entity, row);
             locateInEdaAction(entity);

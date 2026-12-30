@@ -840,8 +840,8 @@
       const hMm = Math.max(0.5, Number(heightMm) || 6);
       const targetDpi = 240;
       const maxPixels = 512;
-      const rawW = (wMm / 25.4) * targetDpi;
-      const rawH = (hMm / 25.4) * targetDpi;
+      const rawW = UnitUtils.mmToPxAtDpi(wMm, targetDpi);
+      const rawH = UnitUtils.mmToPxAtDpi(hMm, targetDpi);
       const maxRaw = Math.max(rawW, rawH, 1);
       const scale = maxRaw > maxPixels ? (maxPixels / maxRaw) : 1;
       return {
