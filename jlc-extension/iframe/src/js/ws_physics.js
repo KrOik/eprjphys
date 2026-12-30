@@ -373,11 +373,13 @@
           ? '<div class="si-warn-strip" style="margin-bottom:var(--sp-2);"><span class="badge warn">' + escapeHtml(staleReason) + '</span><span>' + escapeHtml(staleDesc) + '</span></div>'
           : '';
 
+        const dcCmp = typeof getDcBaselineComparison === 'function' ? getDcBaselineComparison(state.analysis) : null;
+        const dcIncomp = Boolean(dcCmp && dcCmp.incomparable);
         return EDS.InspectorSection('当前网络摘要', staleBannerHtml + [
-          EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '正极最大压降', unit: 'mV', digits: 3, value: s.max_drop_mv, stale: staleReason, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, stale: staleReason, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, subtext: '2.5D 铜皮/走线场', missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
-          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', digits: 2, value: dt, subtext: '2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C' + viaSubNote, missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'max_drop_mv', termKey: 'ir_drop', label: '正极最大压降', unit: 'mV', digits: 3, value: s.max_drop_mv, baseline: dcCmp ? dcCmp.drop : null, incomparable: dcIncomp, stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_j_a_per_mm2', termKey: 'j_mag', label: '峰值电流密度 |J|', unit: 'A/mm²', digits: 1, value: s.peak_j_a_per_mm2, baseline: dcCmp ? dcCmp.j : null, incomparable: dcIncomp, stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_c', termKey: 'tmax', label: '最高温度 Tmax', unit: '°C', digits: 1, value: tmax, baseline: dcCmp ? dcCmp.tmax : null, incomparable: dcIncomp, subtext: '2.5D 铜皮/走线场', missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
+          EDS.MetricAtom({ metricKey: 'peak_temp_rise_c', termKey: 'delta_t', label: '铜皮/走线场最大温升 ΔT', unit: 'K', kind: 'delta', digits: 2, value: dt, baseline: dcCmp ? dcCmp.dt : null, incomparable: dcIncomp, subtext: '2.5D 电热场 · 环境 ' + amb.toFixed(0) + ' °C' + viaSubNote, missingReason: '未开启温升评估', stale: staleReason, provenance: prov }),
         ].join('')) +
         multiscaleHtml +
         EDS.EmptyState({

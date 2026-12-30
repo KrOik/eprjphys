@@ -189,6 +189,7 @@
         (thermal && progress?.pendingItems?.has('thermal_coupled'))) {
       opts = {
         ...opts, value: null, unit: '', displayValue: progress.stopped ? '未完成' : '计算中…', severity: null,
+        baseline: null, incomparable: false,
         missingReason: null, subtext: progress.stopped ? '已停止剩余子项' :
           progress.current_detail_zh || progress.current_label_zh || '正在求解',
       };
@@ -196,8 +197,43 @@
     el.outerHTML = EDS.MetricAtom(Object.assign({ id: elId, compact: true }, opts));
   }
 
+  function renderDcBaselineBar(dcCmp, hasAnalysis) {
+    const bar = $('dcBaselineBar');
+    if (!bar) return;
+    if (!dcCmp || !dcCmp.baseline) {
+      bar.hidden = true;
+      bar.classList.remove('is-incomparable');
+      return;
+    }
+    const fmt = typeof formatDcBaselineSummary === 'function'
+      ? formatDcBaselineSummary(dcCmp.baseline)
+      : { shortText: '基准已固定', fullTooltip: '' };
+    const sumEl = $('dcBaselineSummary');
+    if (sumEl) {
+      sumEl.textContent = fmt.shortText;
+      sumEl.title = fmt.fullTooltip;
+    }
+    const warnEl = $('dcBaselineWarn');
+    if (warnEl) {
+      warnEl.hidden = !dcCmp.incomparable;
+      warnEl.textContent = dcCmp.incomparable ? '不可直接比较' : '';
+      warnEl.title = dcCmp.reason || '范围、版本或工况不一致';
+    }
+    const repinBtn = $('btnDcBaselineRepin');
+    if (repinBtn) {
+      repinBtn.hidden = !(dcCmp.incomparable && hasAnalysis && !state.analysisRun);
+    }
+    bar.classList.toggle('is-incomparable', Boolean(dcCmp.incomparable));
+    bar.hidden = false;
+  }
+
   function renderKpis() {
     const hasAnalysis = Boolean(state.analysis);
+    if (typeof syncDcBaselineButton === 'function') syncDcBaselineButton();
+    const dcCmp = typeof getDcBaselineComparison === 'function'
+      ? getDcBaselineComparison(hasAnalysis ? state.analysis : null)
+      : null;
+    renderDcBaselineBar(dcCmp, hasAnalysis);
     const s = (state.analysis && state.analysis.summary) || {};
     const paramStale = syncPhysicsParamStaleTag();
     const boardStale = Boolean(state.boardDirty && hasAnalysis);
@@ -251,12 +287,15 @@
     const loopPart = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
       ? ' · 回路 ' + fmtNum(s.loop_drop_mv, 2) + ' mV'
       : '';
+    const dcIncomp = Boolean(dcCmp && dcCmp.incomparable);
     mountMetricCard('kpiCardDrop', {
       metricKey: 'max_drop_mv', termKey: 'ir_drop',
       label: trial ? '试算最大压降' : '正极最大压降',
       unit: 'mV',
       digits: 3,
       value: drop,
+      baseline: dcCmp ? dcCmp.drop : null,
+      incomparable: dcIncomp,
       severity: dropSev,
       stale: paramStale,
       subtext: (drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart)),
@@ -274,6 +313,8 @@
       unit: 'A/mm²',
       digits: 1,
       value: j,
+      baseline: dcCmp ? dcCmp.j : null,
+      incomparable: dcIncomp,
       severity: jSev,
       stale: paramStale,
       subtext: (j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²'),
@@ -321,6 +362,8 @@
       unit: '°C',
       digits: 1,
       value: t,
+      baseline: dcCmp ? dcCmp.tmax : null,
+      incomparable: dcIncomp,
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
       stale: paramStale,
@@ -336,6 +379,8 @@
       kind: 'delta',
       digits: 2,
       value: rise,
+      baseline: dcCmp ? dcCmp.dt : null,
+      incomparable: dcIncomp,
       displayValue: rise == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: dtSev,
       stale: paramStale,
@@ -353,12 +398,25 @@
       const jVal = j != null ? (fmtNum(j, 1) + ' A/mm²') : '—';
       const tVal = t != null ? (fmtNum(t, 1) + ' °C') : (coupledRequested ? '未生成' : '未开启');
       const dtVal = rise != null ? ((rise >= 0 ? '+' : '') + fmtNum(rise, 1) + ' K') : (coupledRequested ? '未生成' : '未开启');
+      const compactDelta = (metricKey, val, baseVal, unit, digits) => (
+        dcCmp && !dcIncomp && val != null && baseVal != null && Number.isFinite(Number(val)) && Number.isFinite(Number(baseVal))
+          ? (' ' + EDS.QualityDelta(metricKey, Number(val) - Number(baseVal), unit, digits))
+          : ''
+      );
+      const incompChip = dcIncomp
+        ? ' <span class="eds-ma-chip chip-incomparable" title="' + escapeHtml(dcCmp.reason || '范围、版本或工况不一致') + '">不可直接比较</span>'
+        : '';
       compactSumEl.innerHTML =
         staleTag + netTag + escapeHtml(trialTag) +
-        '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong> · ' +
-        '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong> · ' +
-        'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong> · ' +
-        'ΔT <strong class="' + sevCls(dtSev).trim() + '">' + escapeHtml(dtVal) + '</strong>';
+        '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong>' +
+        compactDelta('max_drop_mv', drop, dcCmp && dcCmp.drop, 'mV', 1) + ' · ' +
+        '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong>' +
+        compactDelta('peak_j_a_per_mm2', j, dcCmp && dcCmp.j, 'A/mm²', 1) + ' · ' +
+        'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong>' +
+        compactDelta('peak_temp_c', t, dcCmp && dcCmp.tmax, '°C', 1) + ' · ' +
+        'ΔT <strong class="' + sevCls(dtSev).trim() + '">' + escapeHtml(dtVal) + '</strong>' +
+        compactDelta('peak_temp_rise_c', rise, dcCmp && dcCmp.dt, 'K', 1) +
+        incompChip;
     }
 
     // Update issue sub-nav count badges (overloaded vias, return-path splits, native patches)
