@@ -47,6 +47,7 @@ from eprjphys.vcs.lifecycle import (
 )
 from eprjphys.vcs.manifest import (
     default_manifest,
+    dump_manifest_yaml,
     generate_ci_workflow_templates,
     generate_starter_manifest,
     load_manifest,
@@ -2010,13 +2011,18 @@ class _VcsHandlersMixin:
 
     def _handle_ci_manifest_save(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        try:
-            target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
-        except BridgeValidationError as exc:
-            return self._send_manifest_invalid(str(exc))
+        dry_run = bool(data.get("dry_run"))
+        target_path: Path | None = None
+        if not dry_run:
+            try:
+                target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
+            except BridgeValidationError as exc:
+                return self._send_manifest_invalid(str(exc))
 
-        if target_path is None:
-            return self._send_manifest_invalid("Unable to resolve target path for eprjphys.yaml.")
+            if target_path is None:
+                return self._send_manifest_invalid(
+                    "Unable to resolve target path for eprjphys.yaml."
+                )
 
         mode = str(
             data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")
@@ -2072,9 +2078,26 @@ class _VcsHandlersMixin:
             )
             return {"ok": False, "error_code": "MANIFEST_INVALID"}
 
+        if dry_run:
+            rendered_yaml = (
+                raw_yaml_to_save
+                if raw_yaml_to_save is not None
+                else dump_manifest_yaml(parsed_manifest)
+            )
+            payload: dict[str, Any] = {
+                "ok": True,
+                "dry_run": True,
+                "manifest": parsed_manifest.to_dict(),
+                "yaml_text": rendered_yaml,
+                "validation_errors": [],
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "dry_run": True, "mode": mode}
+
+        assert target_path is not None
         created = not target_path.exists()
         written_yaml = save_manifest(target_path, parsed_manifest, raw_yaml=raw_yaml_to_save)
-        payload: dict[str, Any] = {
+        payload = {
             "ok": True,
             "exists": True,
             "created": created,

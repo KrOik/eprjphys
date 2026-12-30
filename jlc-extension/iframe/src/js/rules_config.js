@@ -1417,6 +1417,8 @@
   function closeDesignRulesModal() {
     const bd = $('rulesModalBackdrop');
     closeTopologyColorPicker(false);
+    const scopeOverlay = $('rulesScopeOverlay');
+    if (scopeOverlay) scopeOverlay.hidden = true;
     if (bd) {
       bd.classList.remove('open');
       if (typeof bd.close === 'function' && bd.open) {
@@ -1496,18 +1498,21 @@
       if (!bd.classList || !bd.classList.contains('open')) return;
       const confirmBd = $('edsConfirmBackdrop');
       if (confirmBd && confirmBd.classList && confirmBd.classList.contains('open')) return;
+      const scopeOverlay = $('rulesScopeOverlay');
+      const activeScopeDialog = scopeOverlay && !scopeOverlay.hidden ? $('rulesScopeDialog') : null;
       const picker = $('topoColorPicker');
       const activePicker = picker && !picker.hidden ? picker : null;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
         ev.stopImmediatePropagation();
-        if (activePicker) closeTopologyColorPicker();
+        if (activeScopeDialog) closeRulesScopeDialog();
+        else if (activePicker) closeTopologyColorPicker();
         else void requestCloseDesignRulesModal();
         return;
       }
       if (ev.key === 'Tab') {
-        const dialog = activePicker || dialogEl || bd;
+        const dialog = activeScopeDialog || activePicker || dialogEl || bd;
         const focusables = getRulesModalFocusables(dialog);
         if (!focusables.length) {
           ev.preventDefault();
@@ -1534,6 +1539,11 @@
     });
     bd.addEventListener('cancel', (ev) => {
       ev.preventDefault();
+      const scopeOverlay = $('rulesScopeOverlay');
+      if (scopeOverlay && !scopeOverlay.hidden) {
+        closeRulesScopeDialog();
+        return;
+      }
       const picker = $('topoColorPicker');
       if (picker && !picker.hidden) closeTopologyColorPicker();
       else void requestCloseDesignRulesModal();
@@ -1548,15 +1558,546 @@
       }
       renderRulesEditor();
     }
-    if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        draftDesignRules = {
-          ...DEFAULT_DESIGN_RULES,
-          topologyStyle: draftDesignRules.topologyStyle,
-          canvasControls: normalizeCanvasControls(draftDesignRules.canvasControls),
+
+    const RULES_BUNDLE_SCHEMA_VERSION = 'eprjphys/rules-bundle/v2';
+    const PHYSICAL_RULE_COUNT = Object.keys(DEFAULT_DESIGN_RULES).filter(
+      (k) => k !== 'topologyStyle' && k !== 'canvasControls' && k !== 'preset' && k !== 'unit' && k !== 'rulerUnit' && k !== 'activeProfileName'
+    ).length;
+
+    const scopeOverlay = $('rulesScopeOverlay');
+    const scopeDialog = $('rulesScopeDialog');
+    const scopeTitle = $('rulesScopeTitle');
+    const scopeMeta = $('rulesScopeMeta');
+    const scopeWarnings = $('rulesScopeWarnings');
+    const scopeFormatGroup = $('rulesExportFormatGroup');
+    const btnScopeClose = $('btnRulesScopeClose');
+    const btnScopeCancel = $('btnRulesScopeCancel');
+    const btnScopeSubmit = /** @type {HTMLButtonElement | null} */ ($('btnRulesScopeSubmit'));
+    const btnFormatBundle = /** @type {HTMLButtonElement | null} */ ($('btnRulesFormatBundle'));
+    const btnFormatYaml = /** @type {HTMLButtonElement | null} */ ($('btnRulesFormatYaml'));
+    const chkPhysical = /** @type {HTMLInputElement | null} */ ($('rulesScopeChkPhysical'));
+    const chkLayout = /** @type {HTMLInputElement | null} */ ($('rulesScopeChkLayout'));
+    const chkSignoff = /** @type {HTMLInputElement | null} */ ($('rulesScopeChkSignoff'));
+    const subPhysical = $('rulesScopeSubPhysical');
+    const subLayout = $('rulesScopeSubLayout');
+    const subSignoff = $('rulesScopeSubSignoff');
+
+    /** @type {'export' | 'import' | null} */
+    let scopeDialogMode = null;
+    /** @type {'bundle' | 'yaml'} */
+    let exportFormat = 'bundle';
+    let exportSavedChecks = { physical_rules: true, layout_limits: true, signoff_manifest: true };
+    /** @type {any} */
+    let pendingImportPreview = null;
+    /** @type {HTMLElement | null} */
+    let scopeReturnFocus = null;
+
+    function triggerRulesTextDownload(filename, text, mimeType) {
+      const blob = new Blob([text], { type: mimeType || 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function getActiveResetDomain() {
+      if (rulesModalTopTab === 'layout' || (rulesModalTopTab === 'manage' && rulesModalSelectedNode === 'mf_layout_limits')) {
+        return { id: 'layout_limits', label: '版图审查项' };
+      }
+      const isMf = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && ManifestRulesEditor.isManifestNode(rulesModalSelectedNode);
+      if (rulesModalTopTab === 'signoff' || (rulesModalTopTab === 'manage' && isMf && rulesModalSelectedNode !== 'mf_layout_limits')) {
+        return { id: 'signoff_manifest', label: '项目签核配置' };
+      }
+      return { id: 'physical_rules', label: '物理设计规则' };
+    }
+
+    function getManifestExportSnapshot() {
+      if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.getBundleExportData === 'function') {
+        return ManifestRulesEditor.getBundleExportData();
+      }
+      return {
+        layout_limits: {},
+        signoff_manifest: { targets: {}, gates: {}, constraints: {}, waivers: [] },
+        yaml_text: '',
+        stats: { layoutCustomCount: 0, targetCount: 0, waiverCount: 0, has3dGate: false },
+      };
+    }
+
+    function setScopeRowState(rowKey, chk, subEl, opts) {
+      const row = scopeOverlay?.querySelector(`[data-scope-row="${rowKey}"]`);
+      if (chk) {
+        chk.disabled = Boolean(opts.disabled);
+        chk.checked = Boolean(opts.checked);
+      }
+      if (row) {
+        row.classList.toggle('is-disabled', Boolean(opts.disabled));
+      }
+      if (subEl && opts.sub !== undefined) {
+        subEl.textContent = opts.sub;
+      }
+    }
+
+    function syncScopeSubmitState() {
+      if (!btnScopeSubmit) return;
+      if (scopeDialogMode === 'export' && exportFormat === 'yaml') {
+        btnScopeSubmit.disabled = false;
+        return;
+      }
+      const anyChecked = Boolean(
+        (chkPhysical && !chkPhysical.disabled && chkPhysical.checked) ||
+        (chkLayout && !chkLayout.disabled && chkLayout.checked) ||
+        (chkSignoff && !chkSignoff.disabled && chkSignoff.checked)
+      );
+      btnScopeSubmit.disabled = !anyChecked;
+    }
+
+    function syncExportFormatUi() {
+      const isYaml = exportFormat === 'yaml';
+      if (btnFormatBundle) {
+        btnFormatBundle.classList.toggle('active', !isYaml);
+        btnFormatBundle.setAttribute('aria-pressed', String(!isYaml));
+      }
+      if (btnFormatYaml) {
+        btnFormatYaml.classList.toggle('active', isYaml);
+        btnFormatYaml.setAttribute('aria-pressed', String(isYaml));
+      }
+      if (scopeDialogMode === 'export') {
+        if (isYaml) {
+          setScopeRowState('physical_rules', chkPhysical, null, { disabled: true, checked: false });
+          setScopeRowState('layout_limits', chkLayout, null, { disabled: true, checked: false });
+          setScopeRowState('signoff_manifest', chkSignoff, null, { disabled: true, checked: true });
+        } else {
+          setScopeRowState('physical_rules', chkPhysical, null, { disabled: false, checked: exportSavedChecks.physical_rules });
+          setScopeRowState('layout_limits', chkLayout, null, { disabled: false, checked: exportSavedChecks.layout_limits });
+          setScopeRowState('signoff_manifest', chkSignoff, null, { disabled: false, checked: exportSavedChecks.signoff_manifest });
+        }
+        syncScopeSubmitState();
+      }
+    }
+
+    function closeRulesScopeDialog(restoreFocus = true) {
+      if (scopeOverlay) scopeOverlay.hidden = true;
+      scopeDialogMode = null;
+      pendingImportPreview = null;
+      const target = scopeReturnFocus;
+      scopeReturnFocus = null;
+      if (restoreFocus && target && target.isConnected !== false && typeof target.focus === 'function') {
+        try { target.focus(); } catch (_e) {}
+      }
+    }
+
+    function openExportScopeDialog() {
+      if (!scopeOverlay) return;
+      scopeReturnFocus = exportBtn || /** @type {HTMLElement | null} */ (document.activeElement);
+      scopeDialogMode = 'export';
+      pendingImportPreview = null;
+      exportFormat = 'bundle';
+      exportSavedChecks = { physical_rules: true, layout_limits: true, signoff_manifest: true };
+
+      const mfSnap = getManifestExportSnapshot();
+      if (scopeTitle) scopeTitle.textContent = '导出规则配置';
+      if (scopeMeta) {
+        scopeMeta.textContent = '';
+        scopeMeta.hidden = true;
+      }
+      if (scopeWarnings) {
+        scopeWarnings.textContent = '';
+        scopeWarnings.hidden = true;
+        scopeWarnings.classList.remove('is-error');
+      }
+      if (scopeFormatGroup) scopeFormatGroup.hidden = false;
+      if (btnScopeSubmit) btnScopeSubmit.textContent = '导出文件';
+
+      const layoutSub = mfSnap.stats.layoutCustomCount > 0
+        ? `已自定义 ${mfSnap.stats.layoutCustomCount} 项`
+        : '使用默认阈值（0 项自定义）';
+      const signoffSub = `包含 3D 碰撞门禁与 ${mfSnap.stats.targetCount} 个检查方案` +
+        (mfSnap.stats.waiverCount > 0 ? `、${mfSnap.stats.waiverCount} 条豁免` : '');
+
+      setScopeRowState('physical_rules', chkPhysical, subPhysical, {
+        disabled: false,
+        checked: true,
+        sub: `${PHYSICAL_RULE_COUNT} 项物理与过孔阈值`,
+      });
+      setScopeRowState('layout_limits', chkLayout, subLayout, {
+        disabled: false,
+        checked: true,
+        sub: layoutSub,
+      });
+      setScopeRowState('signoff_manifest', chkSignoff, subSignoff, {
+        disabled: false,
+        checked: true,
+        sub: signoffSub,
+      });
+      syncExportFormatUi();
+      scopeOverlay.hidden = false;
+      if (scopeDialog && typeof scopeDialog.focus === 'function') {
+        try { scopeDialog.focus(); } catch (_e) {}
+      }
+    }
+
+    function openImportScopeDialog(preview) {
+      if (!scopeOverlay || !preview) return;
+      scopeReturnFocus = importBtn || /** @type {HTMLElement | null} */ (document.activeElement);
+      scopeDialogMode = 'import';
+      pendingImportPreview = preview;
+
+      if (scopeTitle) scopeTitle.textContent = '导入规则配置预览';
+      if (scopeMeta) {
+        scopeMeta.textContent = `文件：${preview.filename}（${preview.formatLabel}）`;
+        scopeMeta.hidden = false;
+      }
+      if (scopeWarnings) {
+        const warnList = Array.isArray(preview.warnings) ? preview.warnings.filter(Boolean) : [];
+        if (warnList.length > 0) {
+          scopeWarnings.textContent = warnList.join('\n');
+          scopeWarnings.hidden = false;
+          scopeWarnings.classList.toggle('is-error', Boolean(preview.hasErrorWarning));
+        } else {
+          scopeWarnings.textContent = '';
+          scopeWarnings.hidden = true;
+          scopeWarnings.classList.remove('is-error');
+        }
+      }
+      if (scopeFormatGroup) scopeFormatGroup.hidden = true;
+      if (btnScopeSubmit) btnScopeSubmit.textContent = '应用到草稿';
+
+      const d = preview.domains;
+      setScopeRowState('physical_rules', chkPhysical, subPhysical, {
+        disabled: !d.physical_rules.available,
+        checked: d.physical_rules.available,
+        sub: d.physical_rules.sub,
+      });
+      setScopeRowState('layout_limits', chkLayout, subLayout, {
+        disabled: !d.layout_limits.available,
+        checked: d.layout_limits.available,
+        sub: d.layout_limits.sub,
+      });
+      setScopeRowState('signoff_manifest', chkSignoff, subSignoff, {
+        disabled: !d.signoff_manifest.available,
+        checked: d.signoff_manifest.available,
+        sub: d.signoff_manifest.sub,
+      });
+      syncScopeSubmitState();
+      scopeOverlay.hidden = false;
+      if (scopeDialog && typeof scopeDialog.focus === 'function') {
+        try { scopeDialog.focus(); } catch (_e) {}
+      }
+    }
+
+    async function parseImportedRulesFile(filename, text) {
+      const lowerName = String(filename || '').toLowerCase();
+      const isYamlExt = lowerName.endsWith('.yaml') || lowerName.endsWith('.yml');
+      const trimmed = String(text == null ? '' : text).trim();
+      if (!trimmed) {
+        return { error: `设计规则文件「${filename}」内容为空。` };
+      }
+
+      if (isYamlExt) {
+        if (typeof ManifestRulesEditor === 'undefined' || !ManifestRulesEditor || typeof ManifestRulesEditor.validateYamlText !== 'function') {
+          return { error: `当前环境不支持解析 YAML 配置文件「${filename}」。` };
+        }
+        const validation = await ManifestRulesEditor.validateYamlText(text);
+        if (!validation.ok) {
+          const reason = (validation.errors || []).join('；') || 'YAML 校验失败。';
+          return { error: `签核配置文件「${filename}」校验失败：${reason}` };
+        }
+        const mf = validation.manifest;
+        const targetCount = mf && mf.targets && typeof mf.targets === 'object' ? Object.keys(mf.targets).length : 0;
+        const waiverCount = mf && Array.isArray(mf.waivers) ? mf.waivers.length : 0;
+        const llObj = mf && mf.layout_limits && typeof mf.layout_limits === 'object' ? mf.layout_limits : null;
+        const llCount = llObj ? Object.keys(llObj).length : 0;
+        const signoffSub = mf
+          ? `${targetCount} 个检查方案、${waiverCount} 条豁免`
+          : '检测到项目签核 YAML 配置（离线草稿）';
+        return {
+          format: 'yaml',
+          formatLabel: '独立签核配置 (eprjphys.yaml)',
+          filename,
+          warnings: validation.warnings || [],
+          hasErrorWarning: false,
+          domains: {
+            physical_rules: { available: false, sub: '此文件不包含物理设计规则' },
+            layout_limits: {
+              available: llCount > 0,
+              sub: llCount > 0 ? `检测到 ${llCount} 项版图审查自定义配置` : '此文件不包含自定义版图审查项',
+            },
+            signoff_manifest: { available: true, sub: signoffSub },
+          },
+          payload: {
+            manifest: mf,
+            yaml_text: text,
+            layout_limits: llCount > 0 ? llObj : null,
+          },
         };
-        if (presetSel) presetSel.value = 'standard_1oz';
+      }
+
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (_err) {
+        return { error: `设计规则文件「${filename}」包含无效的 JSON。请修复文件或重新导出配置。` };
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { error: `设计规则文件「${filename}」的根节点须为 JSON 对象。` };
+      }
+
+      if (parsed.schema_version === RULES_BUNDLE_SCHEMA_VERSION) {
+        const warnings = [];
+        let hasErrorWarning = false;
+        /** @type {any} */
+        const payload = {};
+        const domains = {
+          physical_rules: { available: false, sub: '此规则包未包含物理设计规则' },
+          layout_limits: { available: false, sub: '此规则包未包含版图审查项' },
+          signoff_manifest: { available: false, sub: '此规则包未包含项目签核配置' },
+        };
+
+        if (Object.prototype.hasOwnProperty.call(parsed, 'physical_rules')) {
+          const pr = parsed.physical_rules;
+          if (!pr || typeof pr !== 'object' || Array.isArray(pr)) {
+            warnings.push('物理设计规则节点格式无效（须为对象），已跳过。');
+            hasErrorWarning = true;
+          } else {
+            const imported = copyDesignRules({
+              ...pr,
+              preset: 'custom',
+              topologyStyle: pr.topologyStyle ?? draftDesignRules.topologyStyle,
+              canvasControls: pr.canvasControls ?? draftDesignRules.canvasControls,
+            });
+            const invalid = thresholdError(imported);
+            if (invalid) {
+              warnings.push(`物理设计规则未通过校验：${invalid.message}`);
+              hasErrorWarning = true;
+            } else {
+              payload.physical_rules = imported;
+              const presentKeys = Object.keys(pr).filter((k) => Object.prototype.hasOwnProperty.call(DEFAULT_DESIGN_RULES, k)).length;
+              domains.physical_rules = {
+                available: true,
+                sub: `检测到 ${presentKeys || PHYSICAL_RULE_COUNT} 项物理规则配置`,
+              };
+            }
+          }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(parsed, 'layout_limits')) {
+          const ll = parsed.layout_limits;
+          if (!ll || typeof ll !== 'object' || Array.isArray(ll)) {
+            warnings.push('版图审查项节点格式无效（须为对象），已跳过。');
+            hasErrorWarning = true;
+          } else {
+            payload.layout_limits = ll;
+            const cnt = Object.keys(ll).length;
+            domains.layout_limits = {
+              available: true,
+              sub: cnt > 0 ? `检测到 ${cnt} 项版图审查自定义配置` : '恢复版图审查默认阈值（0 项自定义）',
+            };
+          }
+        }
+
+        if (Object.prototype.hasOwnProperty.call(parsed, 'signoff_manifest')) {
+          const sm = parsed.signoff_manifest;
+          if (!sm || typeof sm !== 'object' || Array.isArray(sm)) {
+            warnings.push('项目签核配置节点格式无效（须为对象），已跳过。');
+            hasErrorWarning = true;
+          } else {
+            payload.signoff_manifest = sm;
+            const targetCount = sm.targets && typeof sm.targets === 'object' ? Object.keys(sm.targets).length : 0;
+            const waiverCount = Array.isArray(sm.waivers) ? sm.waivers.length : 0;
+            const gateCount = sm.gates && typeof sm.gates === 'object' ? Object.keys(sm.gates).length : 0;
+            domains.signoff_manifest = {
+              available: true,
+              sub: `${targetCount} 个检查方案、${gateCount} 项门禁配置、${waiverCount} 条豁免`,
+            };
+          }
+        }
+
+        if (!domains.physical_rules.available && !domains.layout_limits.available && !domains.signoff_manifest.available) {
+          const detail = warnings.length > 0 ? warnings.join(' ') : '未检测到任何可导入的规则域。';
+          return { error: `规则包「${filename}」无法导入。${detail}` };
+        }
+
+        return {
+          format: 'v2_bundle',
+          formatLabel: '统一规则包 (v2)',
+          filename,
+          warnings,
+          hasErrorWarning,
+          domains,
+          payload,
+        };
+      }
+
+      // Legacy flat eprjphys-design-rules.json
+      const imported = copyDesignRules({
+        ...parsed,
+        preset: 'custom',
+        topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle,
+        canvasControls: parsed.canvasControls ?? draftDesignRules.canvasControls,
+      });
+      const invalid = thresholdError(imported);
+      if (invalid) {
+        return { error: `设计规则文件「${filename}」无法导入。${invalid.message}` };
+      }
+      const matchedKeys = Object.keys(parsed).filter((k) => Object.prototype.hasOwnProperty.call(DEFAULT_DESIGN_RULES, k)).length;
+      return {
+        format: 'legacy_json',
+        formatLabel: '旧版物理规则配置 (v1)',
+        filename,
+        warnings: [],
+        hasErrorWarning: false,
+        domains: {
+          physical_rules: {
+            available: true,
+            sub: `检测到 ${matchedKeys || PHYSICAL_RULE_COUNT} 项物理规则配置`,
+          },
+          layout_limits: { available: false, sub: '旧版文件不包含版图审查项' },
+          signoff_manifest: { available: false, sub: '旧版文件不包含项目签核配置' },
+        },
+        payload: { physical_rules: imported },
+      };
+    }
+
+    if (btnScopeClose) btnScopeClose.addEventListener('click', () => closeRulesScopeDialog());
+    if (btnScopeCancel) btnScopeCancel.addEventListener('click', () => closeRulesScopeDialog());
+    if (scopeOverlay) {
+      scopeOverlay.addEventListener('click', (ev) => {
+        if (ev.target === scopeOverlay) closeRulesScopeDialog();
+      });
+    }
+    [
+      [chkPhysical, 'physical_rules'],
+      [chkLayout, 'layout_limits'],
+      [chkSignoff, 'signoff_manifest'],
+    ].forEach(([chk, key]) => {
+      if (!chk) return;
+      /** @type {HTMLInputElement} */ (chk).addEventListener('change', () => {
+        if (scopeDialogMode === 'export' && exportFormat === 'bundle') {
+          exportSavedChecks[/** @type {string} */ (key)] = Boolean(/** @type {HTMLInputElement} */ (chk).checked);
+        }
+        syncScopeSubmitState();
+      });
+    });
+    if (btnFormatBundle) {
+      btnFormatBundle.addEventListener('click', () => {
+        exportFormat = 'bundle';
+        syncExportFormatUi();
+      });
+    }
+    if (btnFormatYaml) {
+      btnFormatYaml.addEventListener('click', () => {
+        exportFormat = 'yaml';
+        syncExportFormatUi();
+      });
+    }
+    if (btnScopeSubmit) {
+      btnScopeSubmit.addEventListener('click', () => {
+        if (scopeDialogMode === 'export') {
+          const mfSnap = getManifestExportSnapshot();
+          if (exportFormat === 'yaml') {
+            triggerRulesTextDownload('eprjphys.yaml', mfSnap.yaml_text, 'text/yaml;charset=utf-8');
+            closeRulesScopeDialog();
+            showBanner('已导出项目签核配置：eprjphys.yaml', 'ok');
+            return;
+          }
+          const includePhysical = Boolean(chkPhysical && chkPhysical.checked);
+          const includeLayout = Boolean(chkLayout && chkLayout.checked);
+          const includeSignoff = Boolean(chkSignoff && chkSignoff.checked);
+          if (!includePhysical && !includeLayout && !includeSignoff) return;
+          if (includePhysical && !validateRulesDraft()) {
+            closeRulesScopeDialog(false);
+            return;
+          }
+          /** @type {Record<string, any>} */
+          const bundle = {
+            schema_version: RULES_BUNDLE_SCHEMA_VERSION,
+            exported_at: new Date().toISOString(),
+          };
+          if (includePhysical) bundle.physical_rules = copyDesignRules(draftDesignRules);
+          if (includeLayout) bundle.layout_limits = mfSnap.layout_limits;
+          if (includeSignoff) bundle.signoff_manifest = mfSnap.signoff_manifest;
+          triggerRulesTextDownload('eprjphys-rules-bundle.json', JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
+          closeRulesScopeDialog();
+          showBanner('已导出统一规则包：eprjphys-rules-bundle.json', 'ok');
+          return;
+        }
+
+        if (scopeDialogMode === 'import' && pendingImportPreview) {
+          const preview = pendingImportPreview;
+          const applyPhysical = Boolean(chkPhysical && !chkPhysical.disabled && chkPhysical.checked);
+          const applyLayout = Boolean(chkLayout && !chkLayout.disabled && chkLayout.checked);
+          const applySignoff = Boolean(chkSignoff && !chkSignoff.disabled && chkSignoff.checked);
+          if (!applyPhysical && !applyLayout && !applySignoff) return;
+
+          const appliedLabels = [];
+          if (applyPhysical && preview.payload.physical_rules) {
+            draftDesignRules = copyDesignRules(preview.payload.physical_rules);
+            if (presetSel) presetSel.value = 'custom';
+            appliedLabels.push('物理规则');
+          }
+          if ((applyLayout || applySignoff) && typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.importDraft === 'function') {
+            ManifestRulesEditor.importDraft(preview.payload, {
+              layout_limits: applyLayout,
+              signoff_manifest: applySignoff,
+            });
+            if (applyLayout) appliedLabels.push('版图审查');
+            if (applySignoff) appliedLabels.push('项目签核');
+          }
+          const importedName = preview.filename;
+          closeRulesScopeDialog();
+          showUpdatedDraft();
+          showBanner(`已载入草稿（${appliedLabels.join('、')}）：${importedName}，点击「应用」或「确认」保存生效。`, 'ok');
+        }
+      });
+    }
+
+    if (resetBtn) {
+      resetBtn.addEventListener('click', async () => {
+        const domain = getActiveResetDomain();
+        let accepted = false;
+        let resetAll = false;
+        if (typeof openSettingsConfirmModal === 'function') {
+          const res = await openSettingsConfirmModal({
+            title: `恢复「${domain.label}」默认规则？`,
+            message: `将把「${domain.label}」的草稿重置为默认值；仅在点击「应用」或「确认」后保存生效。`,
+            confirmLabel: '恢复默认',
+            cancelLabel: '取消',
+            checkboxLabel: '同时恢复全部规则域（物理规则、版图审查、项目签核）为默认值',
+            checkboxChecked: false,
+          });
+          accepted = Boolean(res && typeof res === 'object' ? res.accepted : res);
+          resetAll = Boolean(res && typeof res === 'object' && res.checked);
+        }
+        if (!accepted) return;
+
+        if (resetAll || domain.id === 'physical_rules') {
+          draftDesignRules = {
+            ...DEFAULT_DESIGN_RULES,
+            topologyStyle: draftDesignRules.topologyStyle,
+            canvasControls: normalizeCanvasControls(draftDesignRules.canvasControls),
+          };
+          if (presetSel) presetSel.value = 'standard_1oz';
+        }
+        if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.resetDraft === 'function') {
+          if (resetAll) {
+            ManifestRulesEditor.resetDraft('all');
+          } else if (domain.id === 'layout_limits') {
+            ManifestRulesEditor.resetDraft('layout_limits');
+          } else if (domain.id === 'signoff_manifest') {
+            ManifestRulesEditor.resetDraft('signoff_manifest');
+          }
+        }
         showUpdatedDraft();
+        showBanner(
+          resetAll
+            ? '已将全部规则域草稿恢复为默认值，点击「应用」或「确认」保存生效。'
+            : `已将「${domain.label}」草稿恢复为默认值，点击「应用」或「确认」保存生效。`,
+          'info'
+        );
       });
     }
     if (presetSel) {
@@ -1583,48 +2124,26 @@
           showRulesConfigError(`无法读取设计规则文件「${file.name}」。请重新选择本地文件。`);
           return;
         }
-        let parsed;
-        try {
-          parsed = JSON.parse(text);
-        } catch (_err) {
-          showRulesConfigError(`设计规则文件「${file.name}」包含无效的 JSON。请修复文件或重新导出配置。`);
+        showRulesConfigError('');
+        const preview = await parseImportedRulesFile(file.name, text);
+        if (preview.error) {
+          showRulesConfigError(preview.error);
           return;
         }
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          showRulesConfigError(`设计规则文件「${file.name}」的根节点须为 JSON 对象。`);
+        if (preview.format === 'legacy_json' && preview.payload && preview.payload.physical_rules) {
+          draftDesignRules = copyDesignRules(preview.payload.physical_rules);
+          if (presetSel) presetSel.value = 'custom';
+          showUpdatedDraft();
+          showBanner('已载入旧版设计规则配置草稿：' + file.name + '，点击「应用」或「确认」保存生效。', 'ok');
           return;
         }
-        const imported = copyDesignRules({
-          ...parsed,
-          preset: 'custom',
-          topologyStyle: parsed.topologyStyle ?? draftDesignRules.topologyStyle,
-          canvasControls: parsed.canvasControls ?? draftDesignRules.canvasControls,
-        });
-        const invalid = thresholdError(imported);
-        if (invalid) {
-          showRulesConfigError(`设计规则文件「${file.name}」无法导入。${invalid.message}`);
-          return;
-        }
-        draftDesignRules = imported;
-        if (presetSel) presetSel.value = 'custom';
-        showUpdatedDraft();
-        showBanner('已载入设计规则配置：' + file.name, 'ok');
+        openImportScopeDialog(preview);
       });
     }
     if (exportBtn) {
       exportBtn.addEventListener('click', () => {
-        if (!validateRulesDraft()) return;
-        const jsonStr = JSON.stringify(draftDesignRules, null, 2);
-        const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'eprjphys-design-rules.json';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showBanner('已导出设计规则配置：eprjphys-design-rules.json', 'ok');
+        showRulesConfigError('');
+        openExportScopeDialog();
       });
     }
     const topTabs = $('rulesTopTabs');
