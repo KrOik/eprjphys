@@ -8,17 +8,19 @@ the HTTP bridge server and standalone packaging scripts.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import importlib.metadata
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 import time
 import tomllib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 ABI_FINGERPRINT_ENV: str = "EPRJPHYS_ABI_FINGERPRINT"
 BUILD_STAMP_ENV: str = "EPRJPHYS_BUILD_STAMP"
@@ -337,11 +339,24 @@ def _compute_source_tree_digest(repo_root: Path) -> str:
     return hasher.hexdigest()
 
 
+_COMPILED_BUILD_INFO_FALLBACK_LOADER: Callable[[], Any | None] | None = None
+
+
+def register_compiled_build_info_fallback(loader: Callable[[], Any | None] | None) -> None:
+    """Register an optional compatibility loader for legacy compiled build metadata."""
+    global _COMPILED_BUILD_INFO_FALLBACK_LOADER
+    _COMPILED_BUILD_INFO_FALLBACK_LOADER = loader
+
+
 def _load_compiled_build_constants() -> dict[str, str] | None:
-    """Load optional `eprjphys.server._compiled_build_info` constants baked into compiled wheels."""
+    """Load optional `eprjphys.core._compiled_build_info` constants baked into compiled wheels."""
+    mod: Any | None = None
     try:
-        mod = importlib.import_module("eprjphys.server._compiled_build_info")
+        mod = importlib.import_module("eprjphys.core._compiled_build_info")
     except ImportError:
+        if _COMPILED_BUILD_INFO_FALLBACK_LOADER is not None:
+            mod = _COMPILED_BUILD_INFO_FALLBACK_LOADER()
+    if mod is None:
         return None
 
     wheel_sha = str(getattr(mod, "WHEEL_TREE_SHA256", "") or "").strip()
@@ -366,7 +381,7 @@ def get_abi_fingerprint(
     Precedence:
     1. Environment override `EPRJPHYS_ABI_FINGERPRINT` (when non-empty), mixed with
        `tool_catalog_hash` if supplied.
-    2. Baked `eprjphys.server._compiled_build_info` constants in protected `.pyd` wheels.
+    2. Baked `eprjphys.core._compiled_build_info` constants in protected `.pyd` wheels.
     3. Deterministic SHA-256 of `version + source_content_digest`
        (plus `tool_catalog_hash`) in editable/source mode.
     """
@@ -378,7 +393,9 @@ def get_abi_fingerprint(
         return f"abi1-{digest[:24]}"
 
     resolved_root = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
-    compiled_module = sys.modules.get("eprjphys.server._compiled_build_info")
+    compiled_module = sys.modules.get("eprjphys.core._compiled_build_info")
+    if compiled_module is None and _COMPILED_BUILD_INFO_FALLBACK_LOADER is not None:
+        compiled_module = _COMPILED_BUILD_INFO_FALLBACK_LOADER()
     calculate = _abi if repo_root is None else _abi.__wrapped__
     return calculate(tool_catalog_hash, resolved_root, _load_compiled_build_constants,
                      _compute_source_tree_digest, compiled_module)
@@ -433,4 +450,5 @@ __all__ = [
     "get_build_info",
     "get_distribution_seal",
     "get_git_short_hash",
+    "register_compiled_build_info_fallback",
 ]

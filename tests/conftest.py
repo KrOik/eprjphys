@@ -26,6 +26,25 @@ _TIER_MARKERS = frozenset({"unit", "integration", "node", "browser", "private_co
 _TIER_GUARD_MODULE: Any | None = None
 
 
+def _lazy_bridge_mcp_host_factory(bridge_server: Any, **kwargs: Any) -> Any:
+    from eprjphys.composition.mcp_runtime import create_bridge_mcp_host
+
+    return create_bridge_mcp_host(bridge_server, **kwargs)
+
+
+def _wire_default_bridge_mcp_host_factory() -> None:
+    from eprjphys.server.bridge.server import (
+        get_default_mcp_host_factory,
+        register_default_mcp_host_factory,
+    )
+
+    if get_default_mcp_host_factory() is None:
+        register_default_mcp_host_factory(_lazy_bridge_mcp_host_factory)
+
+
+_wire_default_bridge_mcp_host_factory()
+
+
 def __getattr__(name: str) -> Any:
     if name == "STANDARD_TOOL_NAMES":
         from eprjphys.naming import MCP_COMMANDS
