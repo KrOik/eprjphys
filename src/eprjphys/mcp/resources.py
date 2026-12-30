@@ -384,15 +384,12 @@ def _try_populate_from_bridge_board_cache(runtime: McpRuntimeContext, board_ref:
     bridge = runtime.bridge_server
     if bridge is None:
         return False
-    getter = getattr(bridge, "get_cached_board", None) or getattr(bridge, "_get_cached_board", None)
+    board_cache = getattr(bridge, "board_cache", None)
+    getter = getattr(board_cache, "get", None)
     entry: Any = None
     if callable(getter):
         with contextlib.suppress(Exception):
             entry = getter(board_ref)
-    if entry is None:
-        cache_map = getattr(bridge, "_board_cache", None)
-        if isinstance(cache_map, dict):
-            entry = cache_map.get(board_ref)
     board = getattr(entry, "board", None)
     if isinstance(board, BoardGeometry):
         cache_board_geometry_resources(runtime.artifacts, board_ref, board)
