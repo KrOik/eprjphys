@@ -3179,43 +3179,18 @@
 
       _drawProbeOverlay(ctx, theme) {
         const probe = this.probe;
-        if (!probe) return;
-        const hasA = Boolean(probe.a);
-        const isProbeMode = typeof this.isProbeMode === 'function' ? this.isProbeMode() : this.interactionMode === 'probe';
-        if (!hasA) {
-          // Show subtle snap ring when hovering a via/pad in probe mode before click 1
-          if (isProbeMode && probe.cursor && probe.cursor.snapKind) {
-            const [sx, sy] = this.worldToScreen(probe.cursor.xMm, probe.cursor.yMm);
-            if (Number.isFinite(sx) && Number.isFinite(sy)) {
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
-              ctx.lineWidth = 3.2;
-              ctx.strokeStyle = SUBSTRATE_STYLE.blackOverlay;
-              ctx.stroke();
-              ctx.lineWidth = 1.6;
-              ctx.strokeStyle = SUBSTRATE_STYLE.modFocus;
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-          return;
-        }
-
-        const meas = typeof this.getProbeMeasurement === 'function' ? this.getProbeMeasurement() : null;
-        if (!meas || !meas.a) return;
-        const [ax, ay] = this.worldToScreen(meas.a.xMm, meas.a.yMm);
-        if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
-
+        const pins = Array.isArray(this.pins) ? this.pins : [];
         const accentOn = (theme && theme.accentOn) || SUBSTRATE_STYLE.white;
         const colA = SUBSTRATE_STYLE.modFocus || 'rgb(0, 229, 255)';
         const colB = SUBSTRATE_STYLE.modWarn || 'rgb(250, 173, 20)';
+        const colPin = SUBSTRATE_STYLE.compHi || 'rgb(82, 232, 152)';
         const halo = SUBSTRATE_STYLE.blackOverlay || 'rgba(0, 0, 0, 0.72)';
         const badgeBg = SUBSTRATE_STYLE.badgeBgDark || 'rgba(28, 33, 42, 0.90)';
 
-        const drawPin = (x, y, tag, color, isLiveTarget, snapped) => {
+        const drawPin = (x, y, tag, color, isLiveTarget, snapped, otherLayer) => {
           ctx.save();
-          if (snapped) {
+          if (otherLayer) ctx.globalAlpha = 0.72;
+          if (snapped || otherLayer) {
             ctx.beginPath();
             ctx.arc(x, y, 11, 0, Math.PI * 2);
             ctx.lineWidth = 1.4;
@@ -3284,6 +3259,45 @@
           ctx.restore();
         };
 
+        // Draw persistent named pins across all layers
+        for (let i = 0; i < pins.length; i += 1) {
+          const pin = pins[i];
+          if (!pin) continue;
+          const [px, py] = this.worldToScreen(pin.xMm, pin.yMm);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          const otherLayer = Boolean(pin.layer && this.activeLayer && pin.layer !== this.activeLayer);
+          const tag = otherLayer ? (pin.name + '@' + pin.layer) : (pin.name || ('P' + (i + 1)));
+          drawPin(px, py, tag, colPin, false, Boolean(pin.snapKind), otherLayer);
+        }
+
+        if (!probe) return;
+        const hasA = Boolean(probe.a);
+        const isProbeMode = typeof this.isProbeMode === 'function' ? this.isProbeMode() : this.interactionMode === 'probe';
+        if (!hasA) {
+          // Show subtle snap ring when hovering a via/pad in probe mode before click 1
+          if (isProbeMode && probe.cursor && probe.cursor.snapKind) {
+            const [sx, sy] = this.worldToScreen(probe.cursor.xMm, probe.cursor.yMm);
+            if (Number.isFinite(sx) && Number.isFinite(sy)) {
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+              ctx.lineWidth = 3.2;
+              ctx.strokeStyle = SUBSTRATE_STYLE.blackOverlay;
+              ctx.stroke();
+              ctx.lineWidth = 1.6;
+              ctx.strokeStyle = SUBSTRATE_STYLE.modFocus;
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+          return;
+        }
+
+        const meas = typeof this.getProbeMeasurement === 'function' ? this.getProbeMeasurement() : null;
+        if (!meas || !meas.a) return;
+        const [ax, ay] = this.worldToScreen(meas.a.xMm, meas.a.yMm);
+        if (!Number.isFinite(ax) || !Number.isFinite(ay)) return;
+
         if (meas.b) {
           const [bx, by] = this.worldToScreen(meas.b.xMm, meas.b.yMm);
           if (Number.isFinite(bx) && Number.isFinite(by)) {
@@ -3350,11 +3364,15 @@
               ctx.restore();
             }
 
-            drawPin(bx, by, meas.isLive ? '' : 'B', colB, meas.isLive, Boolean(meas.b.snapKind));
+            const bOther = Boolean(meas.b.layer && this.activeLayer && meas.b.layer !== this.activeLayer);
+            const bTag = meas.isLive ? '' : (meas.isCrossLayer && meas.b.layer ? ('B@' + meas.b.layer) : 'B');
+            drawPin(bx, by, bTag, colB, meas.isLive, Boolean(meas.b.snapKind), bOther);
           }
         }
 
-        drawPin(ax, ay, 'A', colA, false, Boolean(meas.a.snapKind));
+        const aOther = Boolean(meas.a.layer && this.activeLayer && meas.a.layer !== this.activeLayer);
+        const aTag = (meas.isCrossLayer && meas.a.layer) ? ('A@' + meas.a.layer) : 'A';
+        drawPin(ax, ay, aTag, colA, false, Boolean(meas.a.snapKind), aOther);
       },
 
       _drawRulers(ctx, cw, ch, ruler = this._rulerMetrics()) {

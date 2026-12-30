@@ -110,6 +110,9 @@
         this.interactionMode = 'select';
         /** @type {{ a: any, b: any, cursor: any }} */
         this.probe = { a: null, b: null, cursor: null };
+        /** @type {any[]} */
+        this.pins = [];
+        this._nextPinSeq = 1;
         this.patchHitboxes = [];
         this.componentHitboxes = [];
         this._recentDragUntil = 0;
@@ -1967,14 +1970,37 @@
         return this.isProbeMode();
       }
 
+      _resolveLayerIndexForName(layerName) {
+        const layers = Array.isArray(this.scene && this.scene.layers) ? this.scene.layers : [];
+        if (!layers.length) return null;
+        if (!layerName) return 0;
+        const idx = layers.findIndex(l => l && (l.name === layerName || this._matchLayer(l.name, layerName)));
+        return idx >= 0 ? idx : null;
+      }
+
       _normalizeProbePoint(xMm, yMm, meta) {
         const x = Number(xMm);
         const y = Number(yMm);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
         const m = meta && typeof meta === 'object' ? meta : {};
+        const layers = Array.isArray(this.scene && this.scene.layers) ? this.scene.layers : [];
+        let layerIndex = Number.isInteger(m.layerIndex) && m.layerIndex >= 0 ? m.layerIndex : null;
+        let layer = typeof m.layer === 'string' && m.layer ? m.layer : '';
+        if (!layer && layerIndex !== null && layers[layerIndex] && layers[layerIndex].name) {
+          layer = String(layers[layerIndex].name);
+        }
+        if (!layer && this.activeLayer) {
+          layer = String(this.activeLayer);
+        }
+        if (layerIndex === null && layer) {
+          layerIndex = this._resolveLayerIndexForName(layer);
+        }
         return {
           xMm: x,
           yMm: y,
+          layer,
+          layerIndex,
+          name: typeof m.name === 'string' ? m.name.trim() : '',
           snapKind: m.snapKind === 'via' || m.snapKind === 'pad' ? m.snapKind : null,
           snapLabel: typeof m.snapLabel === 'string' && m.snapLabel ? m.snapLabel : '',
         };
@@ -2053,7 +2079,77 @@
           a: p.a ? Object.assign({}, p.a) : null,
           b: p.b ? Object.assign({}, p.b) : null,
           cursor: p.cursor ? Object.assign({}, p.cursor) : null,
+          pins: this.getProbePins(),
         };
+      }
+
+      addProbePin(xMm, yMm, meta) {
+        const pt = this._normalizeProbePoint(xMm, yMm, meta);
+        if (!pt) return null;
+        if (!Array.isArray(this.pins)) this.pins = [];
+        const seq = this._nextPinSeq || 1;
+        this._nextPinSeq = seq + 1;
+        const pin = Object.assign({}, pt, {
+          id: 'pin_' + seq,
+          name: pt.name || ('P' + seq),
+        });
+        this.pins.push(pin);
+        return Object.assign({}, pin);
+      }
+
+      renameProbePin(id, name) {
+        if (!Array.isArray(this.pins)) return null;
+        const pin = this.pins.find(item => item && item.id === id);
+        if (!pin) return null;
+        const clean = typeof name === 'string' ? name.trim() : '';
+        if (clean) pin.name = clean;
+        return Object.assign({}, pin);
+      }
+
+      removeProbePin(id) {
+        if (!Array.isArray(this.pins)) return false;
+        const before = this.pins.length;
+        this.pins = this.pins.filter(item => item && item.id !== id);
+        return this.pins.length !== before;
+      }
+
+      clearProbePins() {
+        const had = Array.isArray(this.pins) && this.pins.length > 0;
+        this.pins = [];
+        return had;
+      }
+
+      getProbePins() {
+        if (!Array.isArray(this.pins)) return [];
+        return this.pins.map(item => Object.assign({}, item));
+      }
+
+      getProbePinMeasurements(opts) {
+        const pins = this.getProbePins();
+        if (!pins.length) return [];
+        const o = opts || {};
+        const milPerMm = UnitUtils.MIL_PER_MM;
+        const sampler = typeof o.sampleFn === 'function'
+          ? o.sampleFn
+          : (x, y, pt) => this.sampleOverlayAtWorld(x, y, pt);
+        const unitOverride = typeof o.unit === 'string' ? o.unit : null;
+        return pins.map(pin => {
+          const sampled = sampler(pin.xMm, pin.yMm, pin);
+          const rawVal = sampled && typeof sampled === 'object' ? sampled.value : sampled;
+          const val = (rawVal !== null && rawVal !== undefined && Number.isFinite(Number(rawVal)))
+            ? Number(rawVal)
+            : null;
+          const unit = unitOverride != null
+            ? unitOverride
+            : ((sampled && typeof sampled === 'object' && sampled.unit) || (this.overlay && this.overlay.unit) || '');
+          return Object.assign({}, pin, {
+            xMil: pin.xMm * milPerMm,
+            yMil: pin.yMm * milPerMm,
+            value: val,
+            unit,
+            onCopper: sampled && typeof sampled === 'object' ? Boolean(sampled.onCopper) : val !== null,
+          });
+        });
       }
 
       sampleOverlayAtWorld(xMm, yMm, opts) {
@@ -2128,6 +2224,8 @@
             yMm: pt.yMm,
             xMil: pt.xMm * milPerMm,
             yMil: pt.yMm * milPerMm,
+            layer: pt.layer || '',
+            layerIndex: Number.isInteger(pt.layerIndex) ? pt.layerIndex : null,
             snapKind: pt.snapKind || null,
             snapLabel: pt.snapLabel || '',
             value: val,
@@ -2144,10 +2242,14 @@
         const dyMm = b ? (b.yMm - a.yMm) : null;
         const dMm = b ? Math.hypot(dxMm, dyMm) : null;
         const delta = (a && b && a.value !== null && b.value !== null) ? (b.value - a.value) : null;
+        const isCrossLayer = Boolean(
+          a && b && a.layer && b.layer && a.layer !== b.layer
+        );
         return {
           a,
           b,
           isLive,
+          isCrossLayer,
           delta,
           unit,
           dxMm,

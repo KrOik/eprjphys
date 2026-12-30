@@ -1,0 +1,485 @@
+  // Collapsible 2D Canvas cross-section drawer (1D T(s) line profile & 2D T(s, z) slice)
+  // plus persistent named pin bar and CSV export. Zero external runtime dependencies.
+  function createThermalSectionDrawer(opts) {
+    const cfg = opts || {};
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    let open = false;
+    let mode = '2d';
+    let nSamples = 64;
+    let result = null;
+    let activeLayer = '';
+    let measurement = null;
+    let pins = [];
+    let scaleLow = 25;
+    let scaleHigh = 85;
+    let lastSlice = null;
+
+    function resolveLayerZ(resultObj, fieldObj, idx, total) {
+      if (fieldObj && Number.isFinite(Number(fieldObj.z_mm))) {
+        return Number(fieldObj.z_mm);
+      }
+      const zArr = Array.isArray(resultObj && resultObj.layer_z_mm) ? resultObj.layer_z_mm : null;
+      const names = Array.isArray(resultObj && resultObj.layer_names) ? resultObj.layer_names : null;
+      if (zArr && names && fieldObj && fieldObj.layer) {
+        const matchIdx = names.indexOf(fieldObj.layer);
+        if (matchIdx >= 0 && Number.isFinite(Number(zArr[matchIdx]))) {
+          return Number(zArr[matchIdx]);
+        }
+      }
+      if (zArr && idx < zArr.length && Number.isFinite(Number(zArr[idx]))) {
+        return Number(zArr[idx]);
+      }
+      return total > 1 ? (idx * 1.6) / (total - 1) : 0;
+    }
+
+    function sampleFieldAt(fieldArr, res, xMm, yMm) {
+      if (!fieldArr || !res || !Array.isArray(res.origin_mm) || !(res.dx_mm > 0)) return null;
+      const ox = Number(res.origin_mm[0]);
+      const oy = Number(res.origin_mm[1]);
+      const dx = Number(res.dx_mm);
+      const nx = Number(res.nx);
+      const ny = Number(res.ny);
+      if (!(nx > 0) || !(ny > 0)) return null;
+      if (xMm < ox || xMm > ox + nx * dx || yMm < oy || yMm > oy + ny * dx) return null;
+      const v = PcbCanvasEngine.sampleScalar(
+        fieldArr,
+        nx,
+        ny,
+        (xMm - ox) / dx - 0.5,
+        (yMm - oy) / dx - 0.5,
+      );
+      return Number.isFinite(v) ? v : null;
+    }
+
+    function computeSliceData(res, aPt, bPt, count) {
+      const fields = Array.isArray(res && res.fields) ? res.fields : [];
+      if (!fields.length || !aPt || !bPt) return null;
+      const n = clamp(Math.round(Number(count) || 64), 2, 512);
+      const x0 = Number(aPt.xMm);
+      const y0 = Number(aPt.yMm);
+      const x1 = Number(bPt.xMm);
+      const y1 = Number(bPt.yMm);
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) {
+        return null;
+      }
+      const lengthMm = Math.hypot(x1 - x0, y1 - y0);
+      const sMm = [];
+      const xMm = [];
+      const yMm = [];
+      for (let k = 0; k < n; k += 1) {
+        const u = k / (n - 1);
+        sMm.push(lengthMm * u);
+        xMm.push(x0 + (x1 - x0) * u);
+        yMm.push(y0 + (y1 - y0) * u);
+      }
+      let minTempC = Infinity;
+      let maxTempC = -Infinity;
+      const layers = fields.map((f, idx) => {
+        const zMm = resolveLayerZ(res, f, idx, fields.length);
+        const tempC = [];
+        for (let k = 0; k < n; k += 1) {
+          const v = sampleFieldAt(f && f.temp_c, res, xMm[k], yMm[k]);
+          tempC.push(v);
+          if (v !== null) {
+            if (v < minTempC) minTempC = v;
+            if (v > maxTempC) maxTempC = v;
+          }
+        }
+        return {
+          layer: (f && f.layer) ? String(f.layer) : ('L' + (idx + 1)),
+          zMm,
+          tempC,
+        };
+      });
+      return {
+        sMm,
+        xMm,
+        yMm,
+        lengthMm,
+        nSamples: n,
+        layers,
+        minTempC: Number.isFinite(minTempC) ? minTempC : null,
+        maxTempC: Number.isFinite(maxTempC) ? maxTempC : null,
+      };
+    }
+
+    function buildCsv(slice, viewMode, activeLayerName) {
+      if (!slice || !Array.isArray(slice.sMm) || !slice.layers.length) return '';
+      const useSingle = viewMode === '1d' && activeLayerName && slice.layers.some(l => l.layer === activeLayerName);
+      const cols = useSingle
+        ? slice.layers.filter(l => l.layer === activeLayerName)
+        : slice.layers;
+      const header = ['s_mm', 'x_mm', 'y_mm'].concat(
+        cols.map(l => l.layer + '_z' + l.zMm.toFixed(4) + 'mm_C'),
+      );
+      const lines = [header.join(',')];
+      for (let k = 0; k < slice.sMm.length; k += 1) {
+        const row = [
+          slice.sMm[k].toFixed(4),
+          slice.xMm[k].toFixed(4),
+          slice.yMm[k].toFixed(4),
+        ];
+        for (let i = 0; i < cols.length; i += 1) {
+          const v = cols[i].tempC[k];
+          row.push(v !== null && Number.isFinite(v) ? v.toFixed(2) : '');
+        }
+        lines.push(row.join(','));
+      }
+      return lines.join('\n') + '\n';
+    }
+
+    function thermalRgb(tNorm) {
+      const t = clamp(tNorm, 0, 1);
+      // Smooth perceptually legible thermal ramp (deep indigo -> crimson -> amber -> pale yellow)
+      const stops = [
+        [0.0, 24, 34, 88],
+        [0.25, 114, 38, 128],
+        [0.5, 204, 62, 74],
+        [0.75, 242, 146, 36],
+        [1.0, 252, 236, 152],
+      ];
+      for (let i = 0; i < stops.length - 1; i += 1) {
+        const a = stops[i];
+        const b = stops[i + 1];
+        if (t <= b[0]) {
+          const f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+          const r = Math.round(a[1] + (b[1] - a[1]) * f);
+          const g = Math.round(a[2] + (b[2] - a[2]) * f);
+          const bl = Math.round(a[3] + (b[3] - a[3]) * f);
+          return 'rgb(' + r + ',' + g + ',' + bl + ')';
+        }
+      }
+      return 'rgb(252,236,152)';
+    }
+
+    function getThemeColors() {
+      const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(document.documentElement)
+        : null;
+      const pick = (name, fallback) => {
+        const val = cs ? cs.getPropertyValue(name).trim() : '';
+        return val || fallback;
+      };
+      return {
+        bg: pick('--bg-recessed', 'rgb(24, 28, 36)'),
+        grid: pick('--border-subtle', 'rgba(148, 163, 184, 0.25)'),
+        text: pick('--text-secondary', 'rgb(160, 174, 192)'),
+        textHi: pick('--text-primary', 'rgb(236, 240, 245)'),
+        accent: pick('--accent', 'rgb(56, 189, 248)'),
+        warn: pick('--verdict-warn-fg', 'rgb(250, 173, 20)'),
+      };
+    }
+
+    function renderPinsBar() {
+      const bar = $('thSectionPins');
+      if (!bar) return;
+      if (!pins.length) {
+        bar.hidden = true;
+        bar.replaceChildren();
+        return;
+      }
+      bar.hidden = false;
+      const nodes = pins.map(pin => {
+        const chip = document.createElement('span');
+        chip.className = 'th-pin-chip';
+        chip.dataset.pinId = pin.id;
+        const valStr = pin.value !== null && Number.isFinite(pin.value)
+          ? (pin.value.toFixed(1) + ' °C')
+          : 'N/A';
+        const layerStr = pin.layer ? ('[' + pin.layer + '] ') : '';
+        const label = document.createElement('span');
+        label.className = 'th-pin-label';
+        label.textContent = pin.name + ' ' + layerStr + valStr + ' (' + pin.xMm.toFixed(1) + ', ' + pin.yMm.toFixed(1) + ')';
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'th-pin-del';
+        del.title = '移除固定测点 ' + pin.name;
+        del.setAttribute('aria-label', '移除固定测点 ' + pin.name);
+        del.textContent = '×';
+        del.onclick = () => {
+          if (typeof cfg.onRemovePin === 'function') cfg.onRemovePin(pin.id);
+        };
+        chip.appendChild(label);
+        chip.appendChild(del);
+        return chip;
+      });
+      bar.replaceChildren(...nodes);
+    }
+
+    function draw() {
+      const drawer = $('thSectionDrawer');
+      const canvas = /** @type {HTMLCanvasElement | null} */ ($('thSectionCanvas'));
+      const metaEl = $('thSectionMeta');
+      const exportBtn = /** @type {HTMLButtonElement | null} */ ($('thSectionExportCsv'));
+      const hasSegment = Boolean(measurement && measurement.a && measurement.b && result && Array.isArray(result.fields) && result.fields.length);
+      lastSlice = hasSegment ? computeSliceData(result, measurement.a, measurement.b, nSamples) : null;
+
+      if (exportBtn) {
+        exportBtn.disabled = !lastSlice;
+      }
+      if (metaEl) {
+        if (lastSlice) {
+          const z0 = lastSlice.layers[0].zMm;
+          const z1 = lastSlice.layers[lastSlice.layers.length - 1].zMm;
+          metaEl.textContent = 'A→B ' + lastSlice.lengthMm.toFixed(2) + ' mm · ' +
+            lastSlice.layers.length + ' 层 · Z ' + z0.toFixed(2) + '~' + z1.toFixed(2) + ' mm';
+        } else {
+          metaEl.textContent = '启用差分探针 (M) 并选取 A、B 两点以生成剖面';
+        }
+      }
+      renderPinsBar();
+      if (!open || !drawer || drawer.hidden || !canvas) return;
+      const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (!ctx) return;
+
+      const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) ? Math.min(2, window.devicePixelRatio) : 1;
+      const cssW = Math.max(280, canvas.clientWidth || 520);
+      const cssH = Math.max(120, canvas.clientHeight || 148);
+      if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+      }
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const th = getThemeColors();
+      ctx.fillStyle = th.bg;
+      ctx.fillRect(0, 0, cssW, cssH);
+
+      if (!lastSlice || lastSlice.minTempC === null || lastSlice.maxTempC === null) {
+        ctx.fillStyle = th.text;
+        ctx.font = '12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('使用差分探针 (M) 在板面选取 A、B 两点以生成 1D/2D 温度剖面', cssW * 0.5, cssH * 0.5);
+        ctx.restore();
+        return;
+      }
+
+      const padL = 62;
+      const padR = 54;
+      const padT = 14;
+      const padB = 24;
+      const plotW = Math.max(40, cssW - padL - padR);
+      const plotH = Math.max(40, cssH - padT - padB);
+      const tMin = Math.min(scaleLow, lastSlice.minTempC);
+      const tMax = Math.max(scaleHigh, lastSlice.maxTempC, tMin + 0.2);
+
+      if (mode === '1d' || lastSlice.layers.length < 2) {
+        // 1D T(s) line profile
+        ctx.strokeStyle = th.grid;
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i += 1) {
+          const y = padT + (plotH * i) / 4;
+          ctx.beginPath();
+          ctx.moveTo(padL, y);
+          ctx.lineTo(padL + plotW, y);
+          ctx.stroke();
+          const tv = tMax - ((tMax - tMin) * i) / 4;
+          ctx.fillStyle = th.text;
+          ctx.font = '11px Consolas, monospace';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(tv.toFixed(1) + '°', padL - 6, y);
+        }
+
+        const palette = [th.accent, th.warn, 'rgb(82, 232, 152)', 'rgb(192, 132, 252)', 'rgb(248, 113, 113)'];
+        for (let li = 0; li < lastSlice.layers.length; li += 1) {
+          const layerRow = lastSlice.layers[li];
+          const isActive = !activeLayer || layerRow.layer === activeLayer;
+          ctx.beginPath();
+          let started = false;
+          for (let k = 0; k < layerRow.tempC.length; k += 1) {
+            const v = layerRow.tempC[k];
+            if (v === null) {
+              started = false;
+              continue;
+            }
+            const x = padL + (plotW * k) / Math.max(1, layerRow.tempC.length - 1);
+            const y = padT + plotH * (1 - clamp((v - tMin) / Math.max(1e-6, tMax - tMin), 0, 1));
+            if (!started) {
+              ctx.moveTo(x, y);
+              started = true;
+            } else {
+              ctx.lineTo(x, y);
+            }
+          }
+          ctx.strokeStyle = palette[li % palette.length];
+          ctx.lineWidth = isActive ? 2.2 : 1.2;
+          ctx.globalAlpha = isActive ? 1.0 : 0.65;
+          ctx.stroke();
+          ctx.globalAlpha = 1.0;
+        }
+      } else {
+        // 2D T(s, z) cross-section at true physical layer_z_mm spacing
+        const layers = lastSlice.layers;
+        const zMin = layers[0].zMm;
+        const zMax = Math.max(zMin + 1e-4, layers[layers.length - 1].zMm);
+        const zToY = z => padT + plotH * ((z - zMin) / (zMax - zMin));
+        const nCols = lastSlice.sMm.length;
+        const nRowsZ = 24;
+        const colW = plotW / Math.max(1, nCols - 1);
+        const rowH = plotH / nRowsZ;
+
+        for (let r = 0; r < nRowsZ; r += 1) {
+          const zVal = zMin + ((r + 0.5) / nRowsZ) * (zMax - zMin);
+          let lo = 0;
+          let hi = layers.length - 1;
+          for (let li = 0; li < layers.length - 1; li += 1) {
+            if (zVal >= layers[li].zMm && zVal <= layers[li + 1].zMm) {
+              lo = li;
+              hi = li + 1;
+              break;
+            }
+          }
+          const zSpan = Math.max(1e-6, layers[hi].zMm - layers[lo].zMm);
+          const fz = clamp((zVal - layers[lo].zMm) / zSpan, 0, 1);
+          const y = padT + (r / nRowsZ) * plotH;
+          for (let k = 0; k < nCols; k += 1) {
+            const tLo = layers[lo].tempC[k];
+            const tHi = layers[hi].tempC[k];
+            if (tLo === null && tHi === null) continue;
+            const tv = (tLo !== null && tHi !== null)
+              ? (tLo * (1 - fz) + tHi * fz)
+              : (tLo !== null ? tLo : tHi);
+            const norm = (tv - tMin) / Math.max(1e-6, tMax - tMin);
+            ctx.fillStyle = thermalRgb(norm);
+            const x = padL + (k / Math.max(1, nCols - 1)) * plotW - colW * 0.5;
+            ctx.fillRect(Math.max(padL, x), y, colW + 1, rowH + 1);
+          }
+        }
+
+        // Copper layer horizontal reference lines + true Z labels
+        ctx.font = '11px Consolas, monospace';
+        for (let li = 0; li < layers.length; li += 1) {
+          const ly = zToY(layers[li].zMm);
+          ctx.save();
+          ctx.strokeStyle = layers[li].layer === activeLayer ? th.textHi : 'rgba(255,255,255,0.45)';
+          ctx.lineWidth = layers[li].layer === activeLayer ? 1.5 : 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padL, ly);
+          ctx.lineTo(padL + plotW, ly);
+          ctx.stroke();
+          ctx.restore();
+          ctx.fillStyle = layers[li].layer === activeLayer ? th.textHi : th.text;
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('L' + (li + 1) + ' ' + layers[li].zMm.toFixed(2), padL - 6, ly);
+        }
+
+        // Right-side min/max colorbar
+        const cbX = padL + plotW + 10;
+        const cbW = 8;
+        for (let py = 0; py < plotH; py += 2) {
+          ctx.fillStyle = thermalRgb(1 - py / Math.max(1, plotH));
+          ctx.fillRect(cbX, padT + py, cbW, 3);
+        }
+        ctx.fillStyle = th.text;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(tMax.toFixed(1) + '°', cbX + cbW + 4, padT);
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(tMin.toFixed(1) + '°', cbX + cbW + 4, padT + plotH);
+      }
+
+      // X-axis ticks (s_mm along A -> B)
+      ctx.fillStyle = th.text;
+      ctx.font = '11px Consolas, monospace';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      ctx.fillText('A (0 mm)', padL, padT + plotH + 5);
+      ctx.textAlign = 'center';
+      ctx.fillText((lastSlice.lengthMm * 0.5).toFixed(1) + ' mm', padL + plotW * 0.5, padT + plotH + 5);
+      ctx.textAlign = 'right';
+      ctx.fillText('B (' + lastSlice.lengthMm.toFixed(2) + ' mm)', padL + plotW, padT + plotH + 5);
+
+      ctx.restore();
+    }
+
+    function syncControls() {
+      const drawer = $('thSectionDrawer');
+      const toggleBtn = $('thSectionToggle');
+      if (drawer) drawer.hidden = !open;
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(open));
+      const b1 = $('thSectionMode1d');
+      const b2 = $('thSectionMode2d');
+      if (b1) b1.setAttribute('aria-pressed', String(mode === '1d'));
+      if (b2) b2.setAttribute('aria-pressed', String(mode === '2d'));
+    }
+
+    function setOpen(next) {
+      open = Boolean(next);
+      syncControls();
+      if (open) draw();
+      return open;
+    }
+
+    function setMode(nextMode) {
+      mode = nextMode === '1d' ? '1d' : '2d';
+      syncControls();
+      draw();
+      return mode;
+    }
+
+    function exportCsv() {
+      if (!lastSlice) return '';
+      const csv = buildCsv(lastSlice, mode, activeLayer);
+      if (!csv) return '';
+      const filename = 'thermal_' + (mode === '1d' ? 'profile' : 'cross_section') + '.csv';
+      if (typeof cfg.onExportCsv === 'function') {
+        cfg.onExportCsv(csv, filename);
+      } else if (typeof downloadTextBlob === 'function') {
+        downloadTextBlob(csv, filename, 'text/csv;charset=utf-8');
+      }
+      return csv;
+    }
+
+    function bindDom() {
+      const toggleBtn = $('thSectionToggle');
+      if (toggleBtn) {
+        toggleBtn.onclick = () => setOpen(!open);
+      }
+      const closeBtn = $('thSectionClose');
+      if (closeBtn) {
+        closeBtn.onclick = () => setOpen(false);
+      }
+      const b1 = $('thSectionMode1d');
+      if (b1) {
+        b1.onclick = () => setMode('1d');
+      }
+      const b2 = $('thSectionMode2d');
+      if (b2) {
+        b2.onclick = () => setMode('2d');
+      }
+      const expBtn = $('thSectionExportCsv');
+      if (expBtn) {
+        expBtn.onclick = () => exportCsv();
+      }
+      syncControls();
+    }
+
+    bindDom();
+
+    return {
+      isOpen: () => open,
+      getMode: () => mode,
+      setOpen,
+      setMode,
+      computeSliceData,
+      buildCsv,
+      exportCsv,
+      getLastSlice: () => lastSlice,
+      update(next) {
+        const s = next || {};
+        if ('result' in s) result = s.result;
+        if ('activeLayer' in s) activeLayer = s.activeLayer || '';
+        if ('measurement' in s) measurement = s.measurement || null;
+        if ('pins' in s) pins = Array.isArray(s.pins) ? s.pins : [];
+        if (Number.isFinite(s.scaleLow)) scaleLow = s.scaleLow;
+        if (Number.isFinite(s.scaleHigh)) scaleHigh = s.scaleHigh;
+        draw();
+      },
+      draw,
+    };
+  }
