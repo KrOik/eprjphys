@@ -316,6 +316,18 @@ const groups = {
       'getCanvasControls', 'updateCanvasControls',
     ],
   },
+  'panel:physics-export': {
+    files: [
+      'core_state', 'components', 'vcs_client', 'physics_intent', 'physics_export',
+      'physics_heatmap', 'physics_warnings', 'physics_impedance',
+      'physics_inspector', 'physics_tabs', 'physics_thermal',
+    ],
+    exports: [
+      'state', 'EDS', 'downloadTextBlob', 'PhysicsExport', 'exportPhysicsHeatmapPng',
+      'renderRightPane', 'ThermalStudy',
+    ],
+    mocks: ['downloadTextBlob'],
+  },
 };
 
 export default defineConfig({

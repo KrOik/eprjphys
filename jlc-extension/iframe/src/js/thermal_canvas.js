@@ -861,6 +861,17 @@
 
     return {
       fit,
+      getExportContext() {
+        return {
+          canvas,
+          hasField: Boolean(field && result),
+          scaleLow,
+          scaleHigh,
+          scaleLog,
+          colorRamp: overlayRamp,
+          layerName: resolveLayer(),
+        };
+      },
       setHoverTemp(tempC) {
         const num = (tempC === null || tempC === undefined || tempC === '' || typeof tempC === 'boolean')
           ? NaN

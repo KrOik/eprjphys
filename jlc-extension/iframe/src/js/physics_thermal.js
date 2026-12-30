@@ -1217,9 +1217,167 @@
           <text x="${L+128}" y="${T+ph-5}" fill="var(--verdict-warn)">-- ${ratioTitle}</text>
         </svg>`;
     }
+    function syncTableExportButtons(hasRows) {
+      const btnMain = /** @type {HTMLButtonElement | null} */ ($('thExportTable'));
+      const btnSvg = /** @type {HTMLButtonElement | null} */ ($('thExportDeratingSvg'));
+      if (btnMain) {
+        if (table === 'derating') {
+          btnMain.textContent = '导出 PNG';
+          btnMain.title = '导出当前热降额曲线为 PNG 图片';
+          btnMain.disabled = !hasRows;
+        } else {
+          btnMain.textContent = '导出 CSV';
+          btnMain.title = table === 'cooling' ? '导出当前散热措施表为 CSV' : '导出当前温度排行表为 CSV';
+          btnMain.disabled = !hasRows;
+        }
+      }
+      if (btnSvg) {
+        btnSvg.hidden = table !== 'derating';
+        btnSvg.disabled = table !== 'derating' || !hasRows;
+      }
+    }
+    function exportThermalHeatmapPng() {
+      const ctx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
+      if (!ctx || !ctx.canvas || !ctx.hasField || !result) {
+        message('完成热检后可导出板温热图快照。', 'th-warn');
+        if (typeof showBanner === 'function') showBanner('完成热检后可导出板温热图快照。', 'warn');
+        return Promise.resolve(null);
+      }
+      if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return Promise.resolve(null);
+      const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+      const layerRaw = ctx.layerName || (face === 0 ? 'top' : 'bottom');
+      const layerObj = Array.isArray(scene?.layers) ? scene.layers.find((l) => l && l.name === layerRaw) : null;
+      const layerLabel = typeof formatLayerDisplay === 'function'
+        ? formatLayerDisplay(layerRaw, layerObj?.display_name)
+        : (layerObj?.display_name || layerRaw);
+      const minLabel = $('thScaleMin')?.textContent || (ctx.scaleLow.toFixed(1) + ' °C');
+      const maxLabel = $('thScaleMax')?.textContent || (ctx.scaleHigh.toFixed(1) + ' °C');
+      const amb = Number.isFinite(result.solved_ambient_c) ? result.solved_ambient_c : $('thAmbient')?.valueAsNumber;
+      const ambText = Number.isFinite(amb) ? ('环境: ' + fmt(amb, 1) + ' °C') : '';
+      const convText = '对流: ' + coolingDescription();
+      const emisText = thInput('thRadiation')?.checked ? ('辐射 ε=' + fmt(activeEmissivity(), 2)) : '无辐射';
+      const safeLayer = PhysicsExport.sanitizeFilenameSegment(layerRaw, 'layer');
+      return PhysicsExport.exportCanvasPngSnapshot({
+        canvas: ctx.canvas,
+        filename: 'eprjphys_' + boardSlug + '_thermal_' + safeLayer + '.png',
+        legend: {
+          visible: true,
+          minLabel,
+          maxLabel,
+          unit: '°C',
+          colorRamp: ctx.colorRamp,
+          logScale: Boolean(ctx.scaleLog),
+        },
+        metadata: [
+          '热检板温分布',
+          '铜层: ' + layerLabel,
+          ambText,
+          convText,
+          emisText,
+          '范围: ' + minLabel + ' ~ ' + maxLabel,
+        ].filter(Boolean),
+        onStatus: (msg, level) => message(msg, level === 'warn' ? 'th-warn' : 'th-good'),
+      });
+    }
+    function exportThermalTableOrChart(format) {
+      if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return null;
+      const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+      const onStatus = (msg, level) => message(msg, level === 'warn' ? 'th-warn' : 'th-good');
+      const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+      if (table === 'derating') {
+        const svgEl = $('thTable')?.querySelector('svg');
+        if (!svgEl) {
+          onStatus('当前没有可导出的热降额曲线。', 'warn');
+          if (typeof showBanner === 'function') showBanner('当前没有可导出的热降额曲线。', 'warn');
+          return null;
+        }
+        const focusRef = PhysicsExport.sanitizeFilenameSegment(selected || 'device', 'device');
+        if (format === 'svg') {
+          return PhysicsExport.exportSvgAsSvg(svgEl, 'eprjphys_' + boardSlug + '_derating_' + focusRef + '.svg', onStatus);
+        }
+        return PhysicsExport.exportSvgAsPng(svgEl, 'eprjphys_' + boardSlug + '_derating_' + focusRef + '.png', onStatus);
+      }
+      if (table === 'rank') {
+        const sorted = [...(result?.devices || [])].sort((a, b) => (b.board_temp_c ?? -Infinity) - (a.board_temp_c ?? -Infinity));
+        const csvRows = [];
+        sorted.forEach((r, i) => {
+          const d = get(r.refdes);
+          if (!d) return;
+          const [label] = status(r);
+          const tbRise = Number.isFinite(r.board_temp_c) && Number.isFinite(result?.solved_ambient_c)
+            ? Number((r.board_temp_c - result.solved_ambient_c).toFixed(3))
+            : '';
+          csvRows.push([
+            i + 1,
+            d.ref,
+            d.name || '',
+            side(d),
+            d.spec?.package_family || '',
+            numOrEmpty(r.power_w),
+            numOrEmpty(r.board_temp_c),
+            tbRise,
+            numOrEmpty(r.junction_temp_c),
+            numOrEmpty(r.margin_c),
+            label,
+            numOrEmpty(r.theta_ja_self_c_per_w),
+            numOrEmpty(r.cross_heating_rise_c),
+          ]);
+        });
+        return PhysicsExport.exportCsv({
+          headers: [
+            'rank', 'refdes', 'name', 'side', 'package_family', 'power_w',
+            'board_temp_c', 'board_temp_rise_c', 'junction_temp_c', 'margin_c',
+            'status', 'theta_ja_self_c_per_w', 'cross_heating_rise_c',
+          ],
+          rows: csvRows,
+          filename: 'eprjphys_' + boardSlug + '_thermal_ranking.csv',
+          onStatus,
+        });
+      }
+      const coolingRows = [];
+      if ($('thConvection').value === 'forced') {
+        const airSide = AIR_SIDE_LABELS[$('thAirSide')?.value || 'both'] || '双面吹风';
+        const airLen = optNum('thAirLen');
+        const currentResult = !resultStale && !state.boardDirty;
+        const hTop = currentResult && Number.isFinite(result?.h_conv_top_w_per_m2k) ? result.h_conv_top_w_per_m2k : optNum('thHTop');
+        const hBot = currentResult && Number.isFinite(result?.h_conv_bottom_w_per_m2k) ? result.h_conv_bottom_w_per_m2k : optNum('thHBot');
+        const hPart = (Number.isFinite(hTop) || Number.isFinite(hBot))
+          ? ` · h ${Number.isFinite(hTop) ? fmt(hTop, 1) : '自动'}/${Number.isFinite(hBot) ? fmt(hBot, 1) : '自动'} W/m²·K`
+          : '';
+        const airDesc = `${$('thWind').value} m/s · ${airSide}` + (Number.isFinite(airLen) ? ` · L ${fmt(airLen, 0)} mm` : '') + hPart;
+        coolingRows.push([
+          '全板', '强制风冷', airDesc,
+          '', '', '', '',
+          numOrEmpty($('thWind').value), airSide, numOrEmpty(hTop), numOrEmpty(hBot),
+        ]);
+      }
+      devices.filter((d) => d.enabled && d.spec.use_package_model && !d.spec.pad_heat_only && Number(d.spec.heatsink_rth_c_per_w) > 0).forEach((d) => {
+        const r = reading(d.ref);
+        const hs = getHeatsinkInfo(d, r);
+        if (!hs) return;
+        const desc = `${fmt(hs.finDensity, 1)} 片/cm · ${fmt(hs.conductivity, 0)} W/m·K · ${fmt(hs.rth, 1)} K/W` +
+          (Number.isFinite(hs.ratioPct) ? ` · 散热率 ${fmt(hs.ratioPct, 1)}%` : '');
+        coolingRows.push([
+          d.ref, '散热片', desc,
+          numOrEmpty(hs.rth), numOrEmpty(hs.finDensity), numOrEmpty(hs.conductivity), numOrEmpty(hs.ratioPct),
+          '', '', '', '',
+        ]);
+      });
+      return PhysicsExport.exportCsv({
+        headers: [
+          'scope', 'measure', 'parameters',
+          'heatsink_rth_c_per_w', 'fin_density_per_cm', 'conductivity_w_per_mk', 'heat_ratio_pct',
+          'airflow_m_s', 'air_side', 'h_top_w_per_m2k', 'h_bottom_w_per_m2k',
+        ],
+        rows: coolingRows,
+        filename: 'eprjphys_' + boardSlug + '_thermal_cooling.csv',
+        onStatus,
+      });
+    }
     function rank() {
       if (table==='derating') {
         $('thTable').innerHTML=renderDeratingChart();
+        syncTableExportButtons(Boolean($('thTable')?.querySelector('svg')));
         return;
       }
       let header, rows;
@@ -1270,6 +1428,7 @@
         rows.map(([ref,...cells])=>`<tr tabindex="0" data-ref="${esc(ref)}" data-hover-ref="${esc(ref)}" class="${ref===selected?'active':''}">`+
           cells.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>':
         table==='rank'?'<p>'+(busy?'正在求解温度场…':result?'本次仅计算直流铜损。':'完成热检后按器件附近板温从高到低排列。')+'</p>':'');
+      syncTableExportButtons(rows.length > 0);
     }
     function coolingDescription(req=null) {
       const mode=req?.convection ?? $('thConvection').value;
@@ -1350,6 +1509,11 @@
       }
       metrics(); sourceList(); inspector(); rank(); resistanceBanner();
       view.update(scene,result,face,devices,selected);
+      const exportPngBtn = /** @type {HTMLButtonElement | null} */ ($('thExportPng'));
+      if (exportPngBtn) {
+        const expCtx = view && typeof view.getExportContext === 'function' ? view.getExportContext() : null;
+        exportPngBtn.disabled = !result || !expCtx?.hasField || busy;
+      }
     }
     function requestData() {
       const amb=$('thAmbient').valueAsNumber;
@@ -2134,6 +2298,9 @@
         afterParamEdit();
       };
       $('thReset').onclick=reset;
+      if ($('thExportPng')) $('thExportPng').onclick=()=>exportThermalHeatmapPng();
+      if ($('thExportTable')) $('thExportTable').onclick=()=>exportThermalTableOrChart('primary');
+      if ($('thExportDeratingSvg')) $('thExportDeratingSvg').onclick=()=>exportThermalTableOrChart('svg');
       const redrawThermalLayout = () => {
         if (typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(() => view?.update?.(scene, result, face, devices, selected));

@@ -511,6 +511,7 @@
         }).join('') +
         issueFiltersHtml(filter, grouped.map(issueKind).map(k => [k,k]), grouped.map(f => f.net || netName)) +
         '<span>显示 ' + findings.length + ' / ' + grouped.length + ' 项</span>' +
+        '<button type="button" id="btnExportOverviewCsv" class="btn btn-xs meta-export-btn"' + (findings.length === 0 ? ' disabled' : '') + ' title="导出当前筛选的问题总览表为 CSV">导出 CSV</button>' +
         '</div>';
 
       const paramStaleNotice = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
@@ -609,6 +610,40 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpOvCsv = body.querySelector('#btnExportOverviewCsv');
+      if (btnExpOvCsv) {
+        btnExpOvCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !findings.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const csvRows = findings.map((f) => {
+            const ruleLabel = f.category === 'return_path' ? issueKind(f) : f.rule || ruleNameMap[f.category] || '物理预检';
+            const isLay = isLayoutFinding(f);
+            const catLabel = isLay ? classifyLayoutFindingBadge(f) : ruleLabel;
+            const layerLabel = f.layer ? formatLayerDisplay(f.layer, f.layer_display) : '跨层/通孔';
+            const fPt = typeof findingPoint === 'function' ? findingPoint(f) : null;
+            const objTitle = (f.rule_code === 'PHY_DEVICE_TJ' && (f.refdes || f.component))
+              ? ((f.refdes || f.component) + (f.net ? ' · ' + f.net : ''))
+              : (f.net || f.refdes || f.component || netName);
+            return [
+              sevLabel(severity(f)),
+              catLabel,
+              objTitle || '',
+              layerLabel,
+              f.title || '',
+              typeof findingSummary === 'function' ? findingSummary(f) : (f.explanation || f.message || ''),
+              fPt && Number.isFinite(Number(fPt[0])) ? Number(Number(fPt[0]).toFixed(3)) : '',
+              fPt && Number.isFinite(Number(fPt[1])) ? Number(Number(fPt[1]).toFixed(3)) : '',
+              f.fix_suggestion || '',
+            ];
+          });
+          PhysicsExport.exportCsv({
+            headers: ['severity', 'category', 'object', 'layer', 'title', 'summary', 'x_mm', 'y_mm', 'fix_suggestion'],
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_overview.csv',
+          });
+        });
+      }
 
       bindSampleImport(body);
       bindSafeCurrentEnvelopeCard(body, summary.safe_current_envelope, netName);
@@ -693,8 +728,8 @@
       const hiddenHs = allRows.length - rows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
       const metaBar = allHsOk
-        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值（单击行在画布内预览）</span></div>'
-        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
+        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值（单击行在画布内预览）</span><button type="button" id="btnExportHotspotsCsv" class="btn btn-xs meta-export-btn" title="导出当前热点列表为 CSV">导出 CSV</button></div>'
+        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span><button type="button" id="btnExportHotspotsCsv" class="btn btn-xs meta-export-btn" title="导出当前热点列表为 CSV">导出 CSV</button></div>';
 
       const hotspotEntityAt = (i) => {
         const h = rows[i];
@@ -779,6 +814,43 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpHsCsv = body.querySelector('#btnExportHotspotsCsv');
+      if (btnExpHsCsv) {
+        btnExpHsCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !rows.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const headers = anyHsTemp
+            ? ['rank', 'severity', 'layer', 'drop_mv', 'current_density_a_mm2', 'temp_c', 'x_mm', 'y_mm', 'merged_count', 'title', 'explanation', 'fix_suggestion']
+            : ['rank', 'severity', 'layer', 'drop_mv', 'current_density_a_mm2', 'x_mm', 'y_mm', 'merged_count', 'title', 'explanation', 'fix_suggestion'];
+          const csvRows = rows.map((h, i) => {
+            const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
+            const base = [
+              h.rank || (i + 1),
+              sevLabel(sev),
+              formatLayerDisplay(h.layer, h.layer_display),
+              numOrEmpty(h.drop_mv),
+              numOrEmpty(h.current_density_a_mm2),
+            ];
+            if (anyHsTemp) base.push(hsTemps[i] != null && Number.isFinite(Number(hsTemps[i])) ? Number(hsTemps[i]) : '');
+            base.push(
+              numOrEmpty(h.x_mm),
+              numOrEmpty(h.y_mm),
+              Number(h.merged_count || 1),
+              h.title || h.explanation || '电流局部集中',
+              h.explanation || '',
+              h.fix_suggestion || ''
+            );
+            return base;
+          });
+          PhysicsExport.exportCsv({
+            headers,
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_hotspots.csv',
+          });
+        });
+      }
 
       if (typeof bindWidenActions === 'function') bindWidenActions(body);
       const hsTable = body.querySelector('.phy-table-hotspots');
@@ -850,6 +922,7 @@
       const metaBar = '<div class="list-meta-bar" style="flex-wrap:wrap;gap:4px 12px;">' +
         '<span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span>' +
         '<span>温升口径：单孔孤立绝热保守估算（未计铺铜横向导热散热，数值通常高于总览 2.5D 铜皮/走线场温升）</span>' +
+        '<button type="button" id="btnExportViasCsv" class="btn btn-xs meta-export-btn" title="导出当前过孔载流表为 CSV">导出 CSV</button>' +
         '</div>';
 
       const viaEntityAt = (i) => {
@@ -901,6 +974,45 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpViasCsv = body.querySelector('#btnExportViasCsv');
+      if (btnExpViasCsv) {
+        btnExpViasCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !rows.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const csvRows = rows.map((v, i) => {
+            const u = Number(v.utilization || 0);
+            const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
+            const statusLabel = sev === 'error' ? 'OVERLOAD' : sev === 'warn' ? 'WARNING' : 'PASS';
+            const addNote = v.recommended_additional_vias > 0
+              ? '建议并联 +' + v.recommended_additional_vias + ' 个同规格过孔'
+              : '';
+            return [
+              v.via_id || ('V' + (i + 1)),
+              statusLabel,
+              numOrEmpty(v.current_a),
+              numOrEmpty(v.max_current_a),
+              Number.isFinite(u) ? Number((u * 100).toFixed(2)) : '',
+              numOrEmpty(v.drill_mm),
+              numOrEmpty(v.pad_mm),
+              numOrEmpty(v.estimated_temp_rise_c),
+              numOrEmpty(v.x_mm),
+              numOrEmpty(v.y_mm),
+              numOrEmpty(v.recommended_additional_vias),
+              v.fix_suggestion || addNote,
+            ];
+          });
+          PhysicsExport.exportCsv({
+            headers: [
+              'via_id', 'status', 'current_a', 'max_current_a', 'utilization_pct',
+              'drill_mm', 'pad_mm', 'estimated_temp_rise_c', 'x_mm', 'y_mm',
+              'recommended_additional_vias', 'fix_suggestion',
+            ],
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_vias.csv',
+          });
+        });
+      }
 
       const viaTable = body.querySelector('.phy-table-vias');
       if (viaTable && typeof InspectableController !== 'undefined' && InspectableController) {
@@ -999,6 +1111,7 @@
           '<span id="splitsFeedCounter" role="status"></span>' +
           issueFiltersHtml(filter, initial.map(s => [kindOf(s), s.kind_label || translateSplitKind(s.kind)]), initial.map(s => s.net)) +
           '<input type="search" id="splitsFeedSearch" class="num-input" aria-label="搜索网络或铜层" placeholder="搜索网络或铜层…" value="' + escapeHtml(filter.q) + '"/>' +
+          '<button type="button" class="btn btn-xs meta-export-btn" id="btnExportSplitsCsv" disabled title="导出当前已加载的跨分割筛选结果为 CSV">导出 CSV</button>' +
           '<button type="button" class="btn btn-xs btn-primary" id="btnSplitsOpenGndWb">打开独立地回流扫描台…</button>' +
         '</div>' +
         '<table class="phy-table phy-table-splits"><colgroup><col class="col-sev"/><col class="col-net"/><col class="col-layer"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>严重度</th><th>信号网络</th><th>走线层 / 参考层</th><th>问题类型与改板建议</th><th>操作</th></tr></thead><tbody id="splitsFeedTbody"></tbody></table>' +
@@ -1015,6 +1128,8 @@
       const updateStatus = () => {
         counter.textContent = '已显示 ' + visibleRows.length + ' / ' + (loading && !hasMore ? '…' : total) +
           ' 处匹配项 · 共 ' + totalSplits + ' 处跨分割';
+        const btnExpSplits = body.querySelector('#btnExportSplitsCsv');
+        if (btnExpSplits) btnExpSplits.disabled = visibleRows.length === 0;
         if (loading) sentinel.textContent = '正在加载跨分割项…';
         else if (failed || hasMore) {
           sentinel.innerHTML = '<button type="button" class="btn btn-xs" id="btnSplitsLoadMore">' +
@@ -1099,6 +1214,44 @@
         observer?.disconnect();
         delete body._disposeSplits;
       };
+
+      const btnExpSplitsCsv = body.querySelector('#btnExportSplitsCsv');
+      if (btnExpSplitsCsv) {
+        btnExpSplitsCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !visibleRows.length) return;
+          const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || netName || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const csvRows = visibleRows.map((s) => {
+            const sev = normalizeSeverity(s.severity_level, s.severity);
+            return [
+              sevLabel(sev),
+              s.net || '',
+              formatLayerDisplay(s.layer, s.layer_display),
+              formatLayerDisplay(s.ref_layer, s.ref_layer_display),
+              s.kind_label || translateSplitKind(s.kind),
+              numOrEmpty(s.length_mm),
+              numOrEmpty(s.x_mm),
+              numOrEmpty(s.y_mm),
+              Number(s.merged_count || 1),
+              s.explanation || s.message || '',
+              s.fix_suggestion || '',
+            ];
+          });
+          const partialNote = (hasMore || visibleRows.length < total)
+            ? ('仅导出当前已加载的 ' + visibleRows.length + ' / ' + total + ' 条分页结果')
+            : '';
+          PhysicsExport.exportCsv({
+            headers: [
+              'severity', 'net', 'layer', 'ref_layer', 'kind',
+              'length_mm', 'x_mm', 'y_mm', 'merged_count', 'explanation', 'fix_suggestion',
+            ],
+            rows: csvRows,
+            filename: 'eprjphys_' + boardSlug + '_splits.csv',
+            statusNote: partialNote,
+          });
+        });
+      }
 
       const btnOpenGnd = body.querySelector('#btnSplitsOpenGndWb');
       if (btnOpenGnd && typeof GndWorkbench !== 'undefined' && GndWorkbench) {
