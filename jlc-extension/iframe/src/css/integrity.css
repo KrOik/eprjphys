@@ -295,8 +295,8 @@
   font-size:var(--fs-meta); font-weight:var(--fw-strong); color:var(--verdict-warn-fg);
   background:var(--verdict-warn-bg); border:1px solid var(--verdict-warn-border); border-radius:var(--radius);
 }
-.pi-study .pi-results-stale .pi-section { border-color:var(--verdict-warn-border); }
-.pi-study .pi-results-stale :is(.pi-nums,.pi-section canvas,.pi-section svg) { opacity:.78; }
+.pi-study .pi-results-stale .pi-section { border-style:dashed; border-color:var(--verdict-warn-border); }
+.pi-study .pi-results-stale .pi-nums { color:var(--text-secondary); }
 .pi-dialog .pi-subtable-notice {
   position:sticky; top:0; z-index:2;
   box-shadow:0 0 0 1px var(--bg-dialog);

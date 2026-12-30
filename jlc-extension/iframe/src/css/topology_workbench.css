@@ -287,7 +287,7 @@
   cursor: pointer;
 }
 .topo-layer-chk > input { margin: 0; cursor: pointer; }
-.topo-layer:has(> .topo-layer-chk > input:not(:checked)) > .topo-key { opacity: .55; text-decoration: line-through; }
+.topo-layer:has(> .topo-layer-chk > input:not(:checked)) > .topo-key { opacity: .55; text-decoration: line-through; } /* eds-allow: opacity */
 .topo-filter {
   top: auto;
   bottom: calc(100% + var(--sp-1));

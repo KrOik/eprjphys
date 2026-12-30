@@ -97,9 +97,11 @@
 }
 .std-physics.std-empty .phy-guide-step.is-done {
   border-color:var(--border-subtle);
-  opacity:0.92;
 }
-.std-physics.std-empty .phy-guide-step.is-pending { opacity:0.74; }
+.std-physics.std-empty .phy-guide-step.is-pending {
+  background:var(--bg-dialog);
+  border-style:dashed;
+}
 .std-physics.std-empty .phy-guide-step-head {
   display:flex;
   align-items:center;

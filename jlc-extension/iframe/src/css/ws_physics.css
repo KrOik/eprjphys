@@ -154,7 +154,7 @@
   background: var(--accent);
 }
 .tabs-flush .tab.is-net-empty:not(.active):not(:hover) { color: var(--text-muted); }
-.tab.is-net-empty .layer-swatch { opacity: 0.35; }
+.tab.is-net-empty .layer-swatch { opacity: 0.35; } /* eds-allow: opacity */
 
 .phy-canvas-guide {
   position: absolute;

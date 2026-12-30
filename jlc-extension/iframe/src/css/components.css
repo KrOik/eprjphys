@@ -137,7 +137,7 @@
 .badge.ok { background: var(--verdict-pass-bg); color: var(--verdict-pass-fg); border-color: var(--verdict-pass-border); }
 .badge.warn { background: var(--verdict-warn-bg); color: var(--verdict-warn-fg); border-color: var(--verdict-warn-border); }
 .badge.err { background: var(--verdict-fail-bg); color: var(--verdict-fail-fg); border-color: var(--verdict-fail-border); }
-.badge.info { background: var(--accent-subtle); color: var(--accent-fg); border-color: var(--border-control); }
+.badge.info { background: var(--info-bg); color: var(--info-fg); border-color: var(--info-border); }
 .badge.waived { background: var(--verdict-waived-bg); color: var(--verdict-waived-fg); border-color: var(--verdict-waived-border); }
 .badge.skipped { background: var(--verdict-skipped-bg); color: var(--verdict-skipped-fg); border-color: var(--verdict-skipped-border); }
 
@@ -944,7 +944,7 @@
   align-self: stretch;
   overflow: hidden;
   pointer-events: none;
-  opacity: 0;
+  opacity: 0; /* eds-allow: opacity */
   transition: opacity 220ms ease;
   -webkit-mask-image: linear-gradient(90deg, transparent, black 10%, black 92%, transparent);
   mask-image: linear-gradient(90deg, transparent, black 10%, black 92%, transparent);
@@ -955,7 +955,7 @@
 }
 
 .eds-status-dotfield.is-done {
-  opacity: 0;
+  opacity: 0; /* eds-allow: opacity */
   transition: opacity 360ms ease;
 }
 
@@ -1006,7 +1006,7 @@
   .eds-loader-bars i {
     animation: none;
     transform: scaleY(0.75);
-    opacity: 0.85;
+    opacity: 0.85; /* eds-allow: opacity */
   }
   .eds-status-spin {
     animation: none;
@@ -1194,7 +1194,6 @@ th.sortable.is-sorted {
 
 .sort-arrow.is-idle {
   color: var(--text-muted);
-  opacity: 0.7;
 }
 
 .sort-arrow.is-active {
@@ -1244,7 +1243,8 @@ th.sortable.is-sorted {
 }
 
 tr.row-waived td {
-  opacity: 0.76;
+  background: var(--verdict-waived-bg);
+  color: var(--text-secondary);
 }
 
 /* --- Shared Compact Interactive Control Primitives (WCAG 2.2 SC 2.5.8 / C42) --- */
