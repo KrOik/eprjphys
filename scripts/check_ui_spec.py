@@ -82,6 +82,10 @@ FORBIDDEN_COPY_PHRASES: tuple[str, ...] = (
     "重新签核",
     "导出签核报告",
     "审查与签核",
+    "hardware signoff",
+    "Hardware Signoff",
+    "ansys_independent_verified",
+    "Ansys独立已验",
 )
 PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "实测",
@@ -92,6 +96,10 @@ PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "重新签核",
     "导出签核报告",
     "审查与签核",
+    "hardware signoff",
+    "Hardware Signoff",
+    "ansys_independent_verified",
+    "Ansys独立已验",
 )
 ALLOWED_DISCLAIMER_PHRASES: tuple[str, ...] = (
     "不代替实测或投板签核",
@@ -622,7 +630,7 @@ def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
                 content = (m_content.group(1) or m_content.group(2) or "") if m_content else ""
                 for _, phrase in _provenance_copy_hits(content):
                     out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
-    elif suffix in (".json", ".md", ".mts"):
+    elif suffix in (".json", ".md", ".mts", ".yml", ".yaml"):
         for lineno, line in _iter_lines(text):
             for _, phrase in _provenance_copy_hits(line):
                 out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
@@ -647,8 +655,28 @@ def collect_repo_copy_targets(repo_root: Path) -> list[Path]:
         "docs/guide/index.md",
         "docs/guide/README.md",
         "scene/index.html",
+        "src/eprjphys/naming.py",
+        "src/eprjphys/vcs/manifest.py",
     ):
         _add(repo_root / rel)
+
+    guide_dir = repo_root / "docs/guide"
+    if guide_dir.is_dir():
+        for p in sorted(guide_dir.rglob("*.md")):
+            if any(part in {"node_modules", ".vitepress"} for part in p.relative_to(guide_dir).parts):
+                continue
+            _add(p)
+
+    skills_dir = repo_root / "skills"
+    if skills_dir.is_dir():
+        for p in sorted(skills_dir.rglob("*.md")):
+            _add(p)
+
+    ci_templates_dir = repo_root / "docs/ci-templates"
+    if ci_templates_dir.is_dir():
+        for p in sorted(ci_templates_dir.rglob("*")):
+            if p.is_file():
+                _add(p)
 
     skip_rel = {VISUAL_DIFF, HTML_ASSETS}
     for rel_dir in (

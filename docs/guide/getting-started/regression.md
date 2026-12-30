@@ -13,7 +13,7 @@ EprjPhys 的版本发布与持续回归测试不再依赖未公开或不可本�
 
 ![大型多层板 2.5D 供电网络压降热力分布](../assets/getting-started/largeboard-power-heatmap.png)
 
-## 4.5.2 内置回归门限与实测表现（`EprjPhys 0.4.3`）
+## 4.5.2 内置回归门限与基准表现（`EprjPhys 0.4.3`）
 
 以下为 `eprjphys kit benchmark --pretty` 在 `Python 3.12` + `NumPy 2.5.5` + `SciPy 1.18.1` + `scikit-fem 12.0.2` 下的全部内置回归套件汇总：
 
@@ -29,7 +29,7 @@ EprjPhys 的版本发布与持续回归测试不再依赖未公开或不可本�
 
 ## 4.5.3 多板网格加密与单次求解耗时观测
 
-以下列出不同层数与规模的开源工程板在本机求解时的典型耗时与自洽性表现（详见 [4.2 直流压降验证](dc.md)、[4.3 电热耦合验证](thermal.md)、[4.4 传输线阻抗验证](imp.md) 与 [4.9 大板求解性能实测](performance-and-thermal-check.md)）：
+以下列出不同层数与规模的开源工程板在本机求解时的典型耗时与自洽性表现（详见 [4.2 直流压降验证](dc.md)、[4.3 电热耦合验证](thermal.md)、[4.4 传输线阻抗验证](imp.md) 与 [4.9 大板求解性能基准](performance-and-thermal-check.md)）：
 
 | 测试类别 | 代表板卡 / 几何 | 本机求解模型 | 典型单次耗时 | 自洽性 / 收敛验证 |
 | --- | --- | --- | ---: | --- |
@@ -41,7 +41,7 @@ EprjPhys 的版本发布与持续回归测试不再依赖未公开或不可本�
 
 ## 4.5.4 接入外部开源求解器回归（`--reference-json`）
 
-若团队使用开源三维有限元（`Elmer FEM`）、开源三维全波电磁仿真（`OpenEMS`）、开源电路仿真（`Ngspice`）或实验室仪器实测数据建立自定义回归集，可按以下结构编写 JSON 基准文件并交由 `eprjphys kit benchmark` 自动门禁验收：
+若团队使用开源三维有限元（`Elmer FEM`）、开源三维全波电磁仿真（`OpenEMS`）、开源电路仿真（`Ngspice`）或实验室仪器实测数据建立自定义回归集，可按以下结构编写 JSON 基准文件并交由 `eprjphys kit benchmark` 自动门禁验收： <!-- eds-allow: copy -->
 
 ```json
 {

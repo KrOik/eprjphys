@@ -71,7 +71,7 @@
 
 - [1.4 求解与写板边界](limits.md)
 - [4.1 验证测试概览](accuracy-and-benchmarks.md)
-- [4.6 精度自测与三块 Demo 板实测对比](demo-accuracy.md)
+- [4.6 精度自测与三块 Demo 板对照验证](demo-accuracy.md)
 - [8.1 查看电源树](../interface/power-intent.md)
 - [8.4 器件发热功耗](../interface/heat.md)
 - [11.1 电源布线规则](../rules/power-and-thermal.md)

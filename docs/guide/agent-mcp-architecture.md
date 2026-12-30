@@ -63,7 +63,7 @@ outline: [2, 3]
 
 #### 量化指标与预算
 
-| 指标项 | 调整前 / 基准值 | 现行契约 / 实测值 | 单位 |
+| 指标项 | 调整前 / 基准值 | 现行契约 / 基准值 | 单位 |
 | --- | ---: | ---: | --- |
 | 初始工具目录入口数 | 92 | 8 | 个 |
 | 初始工具清单体积上限 | — | 11,000 | B |
@@ -106,7 +106,7 @@ outline: [2, 3]
   - **工作台同步与定位（`workbench_sync` / `workbench_workspace`）**：`compact` 省略已有 `board_ref` 时的 `geometry_hash`、`board_token`、`project_uuid`、`document_uuid`、`repo_root`、`board_path`；保留板名、`board_ref`、分支、`head_commit_id`、工作树 `state`、非空 `active_locks`、全部告警。
   - **版本状态与日志（`vcs_status` / `vcs_commit` / `vcs_log`）**：`compact` 剥离 `source_sha256`、`canonical_sha256`、`head_*_sha256`、空 `active_locks`、重复 `all_locks`、已知状态下的 `raw_changed`/`canonical_changed`、空 `tags`/`checks`/`summary`；保留分支、`commit_id`、`nextCursor`、失败检查记录、有效锁租约。
   - **在线面板查询（`workbench_peers` / `current` / `drc` / `history`）**：`compact` 剥离 `connected_at`、`last_seen_at`、`last_pong_at`、`build_stamp`、`bridge_version`、内部 `id`、冗余 `geometry_hash`；保留 `client_id`、`project_uuid`、`document_uuid`、`is_ready`、`host_drc`、缓存板 `board_ref`。
-  - **硬件签核运行（`ci_run`）**：`source_integrity_verified=true` 时省略 `duration_ms`、`schema_version`、`source_sha256`、`null` 键；校验失败或存在异常时强制保留 `source_sha256`、`exit_code`、完整错误证据。
+  - **硬件预检运行（`ci_run`）**：`source_integrity_verified=true` 时省略 `duration_ms`、`schema_version`、`source_sha256`、`null` 键；校验失败或存在异常时强制保留 `source_sha256`、`exit_code`、完整错误证据。
 
 ### 2.4 Schema 压缩与错误信封 {#_4-json-schema-图压缩与标准化溢出-错误信封}
 

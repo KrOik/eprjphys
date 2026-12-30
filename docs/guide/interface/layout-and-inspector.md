@@ -4,7 +4,7 @@
 
 ## 5.1.1 功能概述 {#功能简介}
 
-EprjPhys 扩展工作台采用统一的五区工程界面结构。在物理预检、设计审查、硬件签核、版本与锁、质量趋势等主工作区之间切换时，顶部设计上下文条、右上角主操作按钮位置、底部引擎状态栏与右侧对象检查器保持一致的视觉与交互结构。
+EprjPhys 扩展工作台采用统一的五区工程界面结构。在物理预检、设计审查、硬件预检、版本与锁、质量趋势等主工作区之间切换时，顶部设计上下文条、右上角主操作按钮位置、底部引擎状态栏与右侧对象检查器保持一致的视觉与交互结构。
 
 ![工作台五区布局、顶部上下文条与底部状态栏总览](../assets/interface/layout-and-inspector.png)
 
@@ -30,7 +30,7 @@ EprjPhys 扩展工作台采用统一的五区工程界面结构。在物理预�
 | --- | --- |
 | <svg data-icon="thermal" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 13.5V5a3 3 0 0 0-6 0v8.5a5 5 0 1 0 6 0ZM10 8v9m7-12h3m-3 4h2m-2 4h3M9 17a1 1 0 1 0 2 0 1 1 0 1 0-2 0"/></svg> **物理预检** | 从 [问题总览视图](../physics/tab-overview.md) 查看问题清单，或从顶栏「专项分析 ▾」进入各专项页签 |
 | <svg data-icon="review" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M12 2v20M7 9v5m10-4v5"/></svg> **设计审查** | 在「对比设置」调整位移容差与图层筛选条件 |
-| <svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg> **硬件签核** | 在「签核总览」查看阻断项，或切换至「关键指标」「单项检查」「流程说明」 |
+| <svg data-icon="signoff" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"/></svg> **硬件预检** | 在「签核总览」查看阻断项，或切换至「关键指标」「单项检查」「流程说明」 |
 | <svg data-icon="versions" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8v8m3 3q9 0 9-10M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg> **版本与锁** | 点击「分支与标签」展开侧栏，单击历史提交查看快照摘要 |
 | <svg data-icon="analytics" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v17h18M6 14l5-6 4 3 6-7m-5 0h5v5"/></svg> **质量趋势** | 在「指标趋势」与「版本对比」视图间切换 |
 | <svg data-icon="return" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6M3 9h12M5 12h8M7 15h4M15 4a8 8 0 0 1-1 16H5m3-3-3 3 3 3"/></svg> **地回流** | 在「求解设置」配置扫频参数，展开场图后从「场图设置」调整色标与回放 |

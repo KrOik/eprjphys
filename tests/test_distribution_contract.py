@@ -218,6 +218,8 @@ def compliance_checkout(tmp_path: Path) -> Path:
         "jlc-extension/extension.json",
         "src/eprjphys/vcs/ci/emitters.py",
         "netlify.toml",
+        "README.md",
+        "docs/guide/disclaimer.md",
     ):
         dest = tmp_path / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -331,4 +333,19 @@ def test_emit_sarif_210_uses_canonical_information_uri():
     doc = json.loads(payload)
     driver = doc["runs"][0]["tool"]["driver"]
     assert driver["informationUri"] == "https://github.com/KrOik/eprjphys"
+
+
+def test_compliance_rejects_missing_trademark_attributions(compliance_checkout: Path):
+    for rel, mark in (
+        ("README.md", "Keysight ADS"),
+        ("docs/guide/disclaimer.md", "立创·地阔星"),
+        ("README.md", "KiCad"),
+        ("docs/guide/disclaimer.md", "STM32F103"),
+    ):
+        path = compliance_checkout / rel
+        original = path.read_text(encoding="utf-8")
+        path.write_text(original.replace(mark, ""), encoding="utf-8")
+        with pytest.raises(ValueError, match=mark):
+            check_compliance(compliance_checkout)
+        path.write_text(original, encoding="utf-8")
 

@@ -1,10 +1,10 @@
 # 30.5 生成 CI 模板 {#持续集成流水线模板生成}
 
-> 在硬件签核工作空间或命令行中一键生成 `eprjphys.yaml` 声明式项目签核配置，以及适配 GitHub Actions、Gitea Actions、Woodpecker 与 GitLab CI 的自动化流水线 YAML 工作流模板。
+> 在硬件预检工作空间或命令行中一键生成 `eprjphys.yaml` 声明式项目签核配置，以及适配 GitHub Actions、Gitea Actions、Woodpecker 与 GitLab CI 的自动化流水线 YAML 工作流模板。
 
 ## 30.5.1 功能概述 {#功能简介}
 
-**持续集成流水线模板生成** 用于快速初始化工程根目录的声明式签核清单（`eprjphys.yaml`）与主流代码托管平台的 CI 工作流文件，将本地硬件签核规则纳入自动化仓库门禁：
+**持续集成流水线模板生成** 用于快速初始化工程根目录的声明式签核清单（`eprjphys.yaml`）与主流代码托管平台的 CI 工作流文件，将本地硬件预检规则纳入自动化仓库门禁：
 
 - **交互式模板预览抽屉**：在 **「签核」** 工作空间通过 **「更多 ▾ → 生成 CI 配置模板」** 展开模板抽屉，无需预先跑完本地签核即可随时预览、复制与下载配置文件；
 - **多平台工作流适配**：支持一键下载 `eprjphys.yaml` 项目清单，以及适配 **GitHub Actions**、**Gitea Actions**、**Woodpecker CI**、**GitLab CI** 等平台的流水线 YAML 文件；
@@ -12,7 +12,7 @@
 
 ![更多菜单中的生成 CI 配置模板入口特写](../assets/signoff/reports-and-ci-templates-step-action.png)
 
-> 图中特写标出：`①` 工具条「重新签核」次按钮、`②` 「更多 ▾ → 流水线模板 → 生成 CI 配置模板」入口。
+> 图中特写标出：`①` 工具条「重新预检」次按钮、`②` 「更多 ▾ → 流水线模板 → 生成 CI 配置模板」入口。
 
 ## 30.5.2 功能入口 {#功能入口}
 
@@ -30,7 +30,7 @@
 2. 点击顶部工具条右侧 **「更多 ▾」** 按钮，在下拉菜单底部的 **「流水线模板」** 分组中点击 **「生成 CI 配置模板」**（右侧标识为 `配置`）。
 3. 页面下方展开 **「CI 流水线配置模板」** 卡片抽屉，顶部横幅提示已生成 `eprjphys.yaml` 与流水线配置模板。
 
-![硬件签核界面与展开的 CI 配置模板操作入口](../assets/signoff/reports-and-ci-templates.png)
+![硬件预检界面与展开的 CI 配置模板操作入口](../assets/signoff/reports-and-ci-templates.png)
 
 ### 30.5.3.2 下载项目配置与平台工作流 {#下载项目配置与平台工作流}
 
@@ -64,7 +64,7 @@ eprjphys ci run daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff 
 
 | 控件名称 | 输出内容 | 用途说明 |
 | --- | --- | --- |
-| **复制项目配置** | 剪贴板 UTF-8 YAML 文本 | 复制完整 `eprjphys.yaml` 声明式硬件签核清单 |
+| **复制项目配置** | 剪贴板 UTF-8 YAML 文本 | 复制完整 `eprjphys.yaml` 声明式硬件预检清单 |
 | **下载项目配置** | `eprjphys.yaml` | 保存工程根目录签核配置文件，定义签核目标、S3 物理阈值、S4 几何 BOM 约束与豁免项 |
 | **下载 `<平台>` (`<文件名>.yml`)** | 平台工作流 YAML 文件 | 按后端模板列表动态生成 GitHub Actions、Gitea Actions、Woodpecker 或 GitLab CI 流水线脚本 |
 | **YAML 预览区** | 只读代码块 | 展示 `eprjphys.yaml` 模板结构与默认规则段落预览 |
@@ -81,7 +81,7 @@ eprjphys ci run daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff 
 
 ## 30.5.5 结果解读 {#结果解读与导出联动}
 
-- **与图形化规则编辑器联动**：下载 `eprjphys.yaml` 放入工程根目录并完成工程目录绑定后，在 **「签核」** 工作空间点击 **「编辑项目规则」** 修改的 S4 几何/BOM 规则与签核判定线会与该配置文件保持协同；流水线运行产出的各类报告格式说明参见 [硬件签核报告导出](reports-and-ci-templates.md)。
+- **与图形化规则编辑器联动**：下载 `eprjphys.yaml` 放入工程根目录并完成工程目录绑定后，在 **「签核」** 工作空间点击 **「编辑项目规则」** 修改的 S4 几何/BOM 规则与签核判定线会与该配置文件保持协同；流水线运行产出的各类报告格式说明参见 [硬件预检报告导出](reports-and-ci-templates.md)。
 - **结果分析与配置建议**：
   - **按研发阶段分层配置 CI 目标**：日常分支提交与 Pull Request 建议绑定 `pr-fast` 目标，快速反馈 BOM 缺失、禁布区侵入与基础几何违例；合并主干或创建打样标签（如 `v1.1.0-fab`）时绑定 `tapeout-signoff` 目标，完整覆盖 S3 电热压降、回流阻抗与 S4 制程约束。
   - **基线版本对比配置**：在 CI 工作流中如需执行 S2 语义差异对比或物理回归对比，建议在检出代码仓库时保留完整提交历史（例如 `fetch-depth: 0`），并为 `eprjphys ci run` 指定 `--repo-root .` 与 `--base-ref` 参数。
@@ -108,6 +108,6 @@ eprjphys ci run daplink.epro2 --manifest eprjphys.yaml --target tapeout-signoff 
 ## 30.5.7 相关教程 {#相关教程}
 
 - [30.1 签核流水线](pipeline-and-stages.md)
-- [30.4 导出签核报告](reports-and-ci-templates.md)
+- [30.4 导出预检报告](reports-and-ci-templates.md)
 - [33.1 命令行参考](../automation/cli-reference.md)
 - [31.1 管理分支](../versions/repo-branches-snapshots.md)

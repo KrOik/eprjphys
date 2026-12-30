@@ -739,9 +739,9 @@ COMMANDS = (
         "ci",
         "run",
         _BOTH,
-        "Run configured hardware signoff checks, including optional host DRC, and produce CI "
+        "Run configured hardware pre-checks, including optional host DRC, and produce CI "
         "reports.",
-        ("签核", "运行签核", "门禁"),
+        ("预检", "运行预检", "签核"),
     ),
     CommandName(
         "ci",

@@ -28,7 +28,7 @@
 | 整板发热 | `eprjphys_power_thermal_catalog`、`eprjphys_power_thermal_solve` | 核对热源和缺失功耗，按器件实际耗散或工作电流估算热点板温。结温需单独启用有依据的封装模型。 |
 | 规划等长、应用等长 | `eprjphys_patch_plan_length_match`、`eprjphys_workbench_apply_length_match` | 规划产生候选，应用修改在线板 |
 | 规划布线、应用布线 | `eprjphys_patch_plan_route`、`eprjphys_workbench_apply_route` | 规划产生候选，`writer` 标识面板或 Gateway 入口 |
-| 同步板、提交并签核、仅版本提交 | `eprjphys_workbench_sync`、`eprjphys_workbench_transaction`、`eprjphys_vcs_commit` | 同步工作副本、运行签核、记录仓库版本是三个独立动作 |
+| 同步板、提交并预检、仅版本提交 | `eprjphys_workbench_sync`、`eprjphys_workbench_transaction`、`eprjphys_vcs_commit` | 同步工作副本、运行预检、记录仓库版本是三个独立动作 |
 | 看状态和历史 | `eprjphys_vcs_status`、`eprjphys_vcs_log`、`eprjphys_ci_status` | 区分工作树、提交记录和签核任务 |
 | 比较两版 | `eprjphys_vcs_diff`、`eprjphys_board_diff`、`eprjphys_ci_diff` | 分别比较版本、板级物理结果、签核报告 |
 
@@ -178,7 +178,7 @@ yaml_lifecycle: restore
 | `eprjphys ci findings` | `eprjphys_ci_findings` | Read archived or active CI findings including DRC violations, severity and coordinates. stored、archived、saved drc、存储、保存的、已保存、归档、历史、上次、上一版、违规、问题清单 | 只读 |
 | `eprjphys ci init` | — | Create the CI manifest and workflow files. 初始化签核 | — |
 | `eprjphys ci pads` | `eprjphys_ci_pads` | Check pad, solder-mask, cutout and component clearances. 焊盘间距、阻焊 | 只读 |
-| `eprjphys ci run` | `eprjphys_ci_run` | Run configured hardware signoff checks, including optional host DRC, and produce CI reports. 签核、运行签核、门禁 | 写入，可能覆盖或删除 |
+| `eprjphys ci run` | `eprjphys_ci_run` | Run configured hardware pre-checks, including optional host DRC, and produce CI reports. 预检、运行预检、签核 | 写入，可能覆盖或删除 |
 | `eprjphys ci status` | `eprjphys_ci_status` | Read signoff status by commit, target, report_id or active job_id. 签核状态、任务状态、门禁状态 | 只读 |
 | `eprjphys engine metrics` | `eprjphys_engine_metrics` | Read execution history, latency metrics, caches and engine build information. 引擎指标、运行统计 | 只读 |
 | `eprjphys intent draft` | `eprjphys_intent_draft` | Draft a power-intent YAML file from a board or netlist. 草拟、生成工况 | 写入，可能覆盖或删除 |

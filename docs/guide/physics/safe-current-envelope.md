@@ -80,7 +80,8 @@ rails:
 
 ![「支路铜路载流估算」在「问题总览」顶部的整体布局位置](../assets/physics/tab-overview.png)
 
-### 14.1.5.1 实测账单示例 {#daplink-3v3-实测账单解读示例}
+<span id="daplink-3v3-实测账单解读示例"></span> <!-- eds-allow: copy -->
+### 14.1.5.1 估算账单示例
 
 在「立创·DAPLINK仿真下载器」的 `+3V3` 网络上保持电流留空求解后，账单输出的定量层次如下：
 

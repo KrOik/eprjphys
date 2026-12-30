@@ -77,4 +77,4 @@ eprjphys power solve src/eprjphys/demo/eprjphys_demo.epro2 --intent src/eprjphys
 eprjphys power solve src/eprjphys/demo/eprjphys_demo.epro2 --intent src/eprjphys/demo/power-intent.yaml --dx-mm 0.15 --pretty
 ```
 
-相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.3 电热耦合验证](thermal.md) · [4.6 精度自测与三块 Demo 板实测对比](demo-accuracy.md)
+相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.3 电热耦合验证](thermal.md) · [4.6 精度自测与三块 Demo 板对照验证](demo-accuracy.md)

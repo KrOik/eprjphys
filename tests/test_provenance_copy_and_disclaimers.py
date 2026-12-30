@@ -286,24 +286,114 @@ def test_extended_lint_rejects_unqualified_terms_and_allows_escaped_disclaimers(
     assert lint.main(["--root", str(tmp_path)]) == 1
 
 
-def test_repo_passes_check_ui_spec_copy_guards() -> None:
-    lint = _load_lint_module()
-    guarded_docs = (
-        "docs/guide/.vitepress/config.mts",
-        "docs/guide/index.md",
-        "docs/guide/README.md",
-        "jlc-extension/README.md",
-    )
-    for rel in guarded_docs:
-        path = REPO_ROOT / rel
-        violations = lint.lint_repo_copy(rel, path.read_text(encoding="utf-8"), path.suffix.lower())
-        assert violations == [], f"Unexpected copy lint violations in {rel}: {violations}"
+def test_expanded_copy_lint_covers_guides_skills_templates_and_ansys_badge(
+    tmp_path: Path,
+) -> None:
+    _minimal_clean_repo(tmp_path)
 
-    expected_tokens = lint._load_tokens_css(REPO_ROOT)
-    for rel, kind in (
-        ("jlc-extension/iframe/src/html/shell_body.html", "html"),
-        ("jlc-extension/iframe/src/js/ws_signoff.js", "js"),
-    ):
-        path = REPO_ROOT / rel
-        violations = lint.lint_ui_text(rel, path.read_text(encoding="utf-8"), kind, expected_tokens)
-        assert violations == [], f"Unexpected UI spec lint violations in {rel}: {violations}"
+    _write(
+        tmp_path,
+        "jlc-extension/iframe/src/js/physics_thermal.js",
+        "const STATUS_LABELS = { ansys_independent_verified: 'Ansys独立已验' };\n",
+    )
+    _write(
+        tmp_path,
+        "src/eprjphys/naming.py",
+        'SUMMARY = "Run configured hardware signoff checks."\n',
+    )
+    _write(
+        tmp_path,
+        "src/eprjphys/vcs/manifest.py",
+        'STEP = "      - name: Run EprjPhys Hardware Signoff\\n"\n',
+    )
+    _write(
+        tmp_path,
+        "docs/ci-templates/gitea-eprjphys-ci.yml",
+        "steps:\n  - name: Run EprjPhys Hardware Signoff\n",
+    )
+    _write(
+        tmp_path,
+        "docs/guide/power-integrity/tab-impedance-step.md",
+        "目标阻抗掩模与实测 `|Z|` 之间的最小对数裕量。\n"
+        "示波器探头实测电源轨负载阶跃波形。 <!-- eds-allow: copy -->\n",
+    )
+    _write(
+        tmp_path,
+        "skills/eprjphys/SKILL.md",
+        "description: 涵盖布局布线与硬件签核。\n",
+    )
+
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec_expanded"
+    ) as lint:
+        report = lint.check_ui_spec(tmp_path)
+        assert not report["ok"]
+        violations = report["violations"]
+        assert all(v["rule"] == "FORBIDDEN_COPY" for v in violations)
+        violating_paths = {v["path"] for v in violations}
+        assert {
+            "jlc-extension/iframe/src/js/physics_thermal.js",
+            "src/eprjphys/naming.py",
+            "src/eprjphys/vcs/manifest.py",
+            "docs/ci-templates/gitea-eprjphys-ci.yml",
+            "docs/guide/power-integrity/tab-impedance-step.md",
+            "skills/eprjphys/SKILL.md",
+        } <= violating_paths
+        # Only line 1 (unescaped 实测) in tab-impedance-step.md should fail; line 2 is escaped.
+        guide_lines = [
+            v["line"]
+            for v in violations
+            if v["path"] == "docs/guide/power-integrity/tab-impedance-step.md"
+        ]
+        assert guide_lines == [1]
+        assert lint.main(["--root", str(tmp_path)]) == 1
+
+
+def test_repo_passes_check_ui_spec_copy_guards() -> None:
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec_repo_guards"
+    ) as lint:
+        guarded_docs = (
+            "docs/guide/.vitepress/config.mts",
+            "docs/guide/index.md",
+            "docs/guide/README.md",
+            "docs/guide/signoff/pipeline-and-stages.md",
+            "docs/guide/power-integrity/tab-impedance-step.md",
+            "docs/ci-templates/gitea-eprjphys-ci.yml",
+            "skills/eprjphys/SKILL.md",
+            "skills/eprjphys/tool-contract.md",
+            "skills/eprjphys/workflows/workbench.md",
+            "skills/eprjphys/workflows/post-edit-review.md",
+            "src/eprjphys/naming.py",
+            "src/eprjphys/vcs/manifest.py",
+            "jlc-extension/README.md",
+        )
+        for rel in guarded_docs:
+            path = REPO_ROOT / rel
+            violations = lint.lint_repo_copy(
+                rel, path.read_text(encoding="utf-8"), path.suffix.lower()
+            )
+            assert violations == [], f"Unexpected copy lint violations in {rel}: {violations}"
+
+        expected_tokens = lint._load_tokens_css(REPO_ROOT)
+        for rel, kind in (
+            ("jlc-extension/iframe/src/html/shell_body.html", "html"),
+            ("jlc-extension/iframe/src/js/ws_signoff.js", "js"),
+            ("jlc-extension/iframe/src/js/physics_thermal.js", "js"),
+        ):
+            path = REPO_ROOT / rel
+            violations = lint.lint_ui_text(
+                rel, path.read_text(encoding="utf-8"), kind, expected_tokens
+            )
+            assert violations == [], f"Unexpected UI spec lint violations in {rel}: {violations}"
+
+    thermal_js = (
+        REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_thermal.js"
+    ).read_text(encoding="utf-8")
+    assert "ansys_independent_verified" not in thermal_js
+    assert "Ansys独立已验" not in thermal_js
+    iframe_index = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
+    if iframe_index.is_file():
+        index_text = iframe_index.read_text(encoding="utf-8")
+        assert "ansys_independent_verified" not in index_text
+        assert "Ansys独立已验" not in index_text
