@@ -11,7 +11,7 @@ import numpy as np
 
 from eprjphys.core.ir import BoardGeometry, TraceSegment
 from eprjphys.core.telemetry import get_telemetry_tracker
-from eprjphys.core.units import CU_ALPHA_20C
+from eprjphys.core.units import CU_ALPHA_20C, MIL_TO_MM
 from eprjphys.solvers.copper_preview import CopperCellEdit, CopperStencil, ReturnCopper
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel
 from eprjphys.solvers.dc_types import ContactCalibration
@@ -1013,8 +1013,8 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
             val = params.get(key)
             if isinstance(val, Sequence) and len(val) >= 2:
                 try:
-                    px = float(val[0]) * 0.0254
-                    py = float(val[1]) * 0.0254
+                    px = float(val[0]) * MIL_TO_MM
+                    py = float(val[1]) * MIL_TO_MM
                     if math.isfinite(px) and math.isfinite(py):
                         pts.append((px, py))
                 except (TypeError, ValueError):
@@ -1028,12 +1028,12 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
     ):
         try:
             p0 = (
-                float(params["start_mil"][0]) * 0.0254,
-                float(params["start_mil"][1]) * 0.0254,
+                float(params["start_mil"][0]) * MIL_TO_MM,
+                float(params["start_mil"][1]) * MIL_TO_MM,
             )
             p1 = (
-                float(params["end_mil"][0]) * 0.0254,
-                float(params["end_mil"][1]) * 0.0254,
+                float(params["end_mil"][0]) * MIL_TO_MM,
+                float(params["end_mil"][1]) * MIL_TO_MM,
             )
             if all(math.isfinite(c) for c in (*p0, *p1)):
                 endpoints = (p0, p1)
@@ -1052,8 +1052,8 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
             pass
     elif params.get("x_mil") is not None and params.get("y_mil") is not None:
         try:
-            cx = float(params["x_mil"]) * 0.0254
-            cy = float(params["y_mil"]) * 0.0254
+            cx = float(params["x_mil"]) * MIL_TO_MM
+            cy = float(params["y_mil"]) * MIL_TO_MM
             if math.isfinite(cx) and math.isfinite(cy):
                 pts.append((cx, cy))
         except (TypeError, ValueError):
@@ -1064,8 +1064,8 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
         for pt in stub_pts_mil:
             if isinstance(pt, Sequence) and len(pt) >= 2:
                 try:
-                    px = float(pt[0]) * 0.0254
-                    py = float(pt[1]) * 0.0254
+                    px = float(pt[0]) * MIL_TO_MM
+                    py = float(pt[1]) * MIL_TO_MM
                     if math.isfinite(px) and math.isfinite(py):
                         pts.append((px, py))
                 except (TypeError, ValueError):
@@ -1087,7 +1087,7 @@ def _extract_patch_geometry_meta(patch: Any) -> dict[str, Any]:
             v = params.get(k)
             if v is not None:
                 try:
-                    fv = float(v) * 0.0254
+                    fv = float(v) * MIL_TO_MM
                     if math.isfinite(fv) and fv > 0:
                         return fv
                 except (TypeError, ValueError):

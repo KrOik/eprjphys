@@ -414,6 +414,7 @@
     readinessBoardToken: null,
     readinessLoading: false,
     readinessError: '',
+    readinessErrorObj: null,
     intentDirty: false,
     intentSource: 'draft', // 'draft' | 'memory' | 'file'
     intentPath: '',
