@@ -19,6 +19,9 @@
       project: null,
       dragging: false,
       dragMoved: false,
+      panInteracting: false,
+      wheelInteracting: false,
+      wheelSettleTimer: null,
       swipeDragging: false,
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
@@ -28,15 +31,33 @@
       selectedEcnId: null,
       selectedPinId: null,
       cache: {
-        base: { canvas: null, diff: null, key: null },
-        head: { canvas: null, diff: null, key: null },
-        overlay: { canvas: null, diff: null, key: null },
+        base: { canvas: null, diff: null, key: null, meta: null },
+        head: { canvas: null, diff: null, key: null, meta: null },
+        overlay: { canvas: null, diff: null, key: null, meta: null },
       },
     };
 
     const EMPTY_DASH = [];
+    const GESTURE_PADDING = 0.4;
+    const NO_PADDING = Object.freeze({ left: 0, right: 0, top: 0, bottom: 0 });
+    const REPROJECT_MIN_RATIO = 0.4;
+    const REPROJECT_MAX_RATIO = 2.5;
+    const WHEEL_SETTLE_MS = 140;
+    const MAX_OFFSCREEN_DIM = 4096;
+    const MAX_OFFSCREEN_PIXELS = 4096 * 4096;
     const geomBoundsCache = new WeakMap();
     const diffOverlayBoundsCache = new WeakMap();
+
+    function isGestureActive() {
+      return Boolean(revUi.panInteracting || revUi.wheelInteracting || state.vcs.diffTargetCam);
+    }
+
+    function clearWheelSettleTimer() {
+      if (revUi.wheelSettleTimer != null) {
+        clearTimeout(revUi.wheelSettleTimer);
+        revUi.wheelSettleTimer = null;
+      }
+    }
 
     function invalidateOffscreenCaches(releaseBacking) {
       revUi.cacheRev = (revUi.cacheRev || 0) + 1;
@@ -46,6 +67,7 @@
         if (!entry) continue;
         entry.diff = null;
         entry.key = null;
+        entry.meta = null;
         if (releaseBacking && entry.canvas) {
           entry.canvas.width = 0;
           entry.canvas.height = 0;
@@ -53,15 +75,146 @@
       }
     }
 
-    function buildCacheKey(slot, tw, th, dpr) {
-      const c = state.vcs.diffCam;
-      const iso = state.vcs.diffIsolation;
-      const isoSig = iso ? (iso.kind + ':' + (iso.value || '')) : '';
-      return slot + '|' + tw + '|' + th + '|' + dpr + '|'
-        + c.scale + '|' + c.ox + '|' + c.oy + '|'
-        + (revUi.cacheRev || 0) + '|' + isoSig + '|'
+    function buildStaticCacheKey(slot, diff, dpr) {
+      const isoTarget = getActiveIsolationTarget(diff);
+      const isoSig = isoTarget
+        ? (isoTarget.mode === 'query'
+          ? ('q:' + isoTarget.query)
+          : ('e:' + isoTarget.net + '|' + isoTarget.refdes))
+        : '';
+      const f = ensureFiltersState();
+      const layerKeys = Object.keys(f.layers).sort();
+      let layerSig = '';
+      for (let i = 0; i < layerKeys.length; i++) {
+        const k = layerKeys[i];
+        layerSig += k + '=' + (f.layers[k] === false ? 0 : 1) + ',';
+      }
+      const kindKeys = Object.keys(f.kinds).sort();
+      let kindSig = '';
+      for (let i = 0; i < kindKeys.length; i++) {
+        const k = kindKeys[i];
+        kindSig += k + '=' + (f.kinds[k] === false ? 0 : 1) + ',';
+      }
+      return slot + '|' + dpr + '|' + (revUi.cacheRev || 0) + '|'
+        + isoSig + '|' + layerSig + '|' + kindSig + '|'
         + (state.vcs.diffOnly ? 1 : 0) + '|'
         + (revUi.showLabels ? 1 : 0) + '|' + revUi.themeRev;
+    }
+
+    function buildExactCacheKey(staticKey, fullW, fullH, padLeft, padTop, cam) {
+      return staticKey + '|' + fullW + '|' + fullH + '|' + padLeft + '|' + padTop + '|'
+        + cam.scale + '|' + cam.ox + '|' + cam.oy;
+    }
+
+    function getBoardBbox(diff) {
+      const bb = state.vcs && state.vcs.diffBoardBbox;
+      if (Array.isArray(bb) && bb.length === 4 &&
+          Number.isFinite(bb[0]) && Number.isFinite(bb[1]) &&
+          Number.isFinite(bb[2]) && Number.isFinite(bb[3])) {
+        return bb;
+      }
+      const geom = diff && (diff.head_geometry || diff.base_geometry);
+      const outline = geom && geom.outline;
+      if (Array.isArray(outline) && outline.length > 0) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < outline.length; i++) {
+          const ring = outline[i] || [];
+          for (let j = 0; j < ring.length; j++) {
+            const p = ring[j];
+            if (!p) continue;
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+          }
+        }
+        if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+          return [minX, minY, maxX, maxY];
+        }
+      }
+      return [0, 0, 100, 100];
+    }
+
+    function computeGesturePadding(diff, w, h, tw, th, dpr) {
+      if (!isGestureActive()) return NO_PADDING;
+      const c = state.vcs.diffCam;
+      if (!c || !(c.scale > 0)) return NO_PADDING;
+      const [minX, minY, maxX, maxY] = getBoardBbox(diff);
+      const clip = (hidden, limit) => Math.ceil(Math.max(0, Math.min(hidden, limit)));
+      let left = clip(-(minX * c.scale + c.ox), w * GESTURE_PADDING);
+      let right = clip((maxX * c.scale + c.ox) - w, w * GESTURE_PADDING);
+      let top = clip((maxY * c.scale + c.oy) - h, h * GESTURE_PADDING);
+      let bottom = clip(-(minY * c.scale + c.oy), h * GESTURE_PADDING);
+      if (left === 0 && right === 0 && top === 0 && bottom === 0) return NO_PADDING;
+
+      const safeDpr = Math.max(dpr || 1, 1e-3);
+      const maxDim = Math.max(MAX_OFFSCREEN_DIM, tw, th);
+      const maxPadW = Math.max(0, Math.floor(maxDim / safeDpr - w));
+      const maxPadH = Math.max(0, Math.floor(maxDim / safeDpr - h));
+      if (left + right > maxPadW) {
+        const s = maxPadW / (left + right);
+        left = Math.floor(left * s);
+        right = Math.floor(right * s);
+      }
+      if (top + bottom > maxPadH) {
+        const s = maxPadH / (top + bottom);
+        top = Math.floor(top * s);
+        bottom = Math.floor(bottom * s);
+      }
+
+      const estW = Math.max(1, Math.floor((w + left + right) * safeDpr));
+      const estH = Math.max(1, Math.floor((h + top + bottom) * safeDpr));
+      if (estW * estH > MAX_OFFSCREEN_PIXELS) {
+        if (tw * th >= MAX_OFFSCREEN_PIXELS) return NO_PADDING;
+        const maxAreaCss = MAX_OFFSCREEN_PIXELS / (safeDpr * safeDpr);
+        const curAreaCss = (w + left + right) * (h + top + bottom);
+        const scale = Math.max(0, Math.sqrt(maxAreaCss / Math.max(curAreaCss, 1)) - 1e-3);
+        const targetExtraW = Math.max(0, Math.floor((w + left + right) * scale - w));
+        const targetExtraH = Math.max(0, Math.floor((h + top + bottom) * scale - h));
+        if (left + right > targetExtraW && (left + right) > 0) {
+          const sx = targetExtraW / (left + right);
+          left = Math.floor(left * sx);
+          right = Math.floor(right * sx);
+        }
+        if (top + bottom > targetExtraH && (top + bottom) > 0) {
+          const sy = targetExtraH / (top + bottom);
+          top = Math.floor(top * sy);
+          bottom = Math.floor(bottom * sy);
+        }
+      }
+
+      if (left === 0 && right === 0 && top === 0 && bottom === 0) return NO_PADDING;
+      return { left, right, top, bottom };
+    }
+
+    function computeReprojectRect(meta, diff, w, h) {
+      const c = state.vcs.diffCam;
+      if (!meta || !(meta.scale > 0) || !c || !(c.scale > 0)) return null;
+      const r = c.scale / meta.scale;
+      if (!(r >= REPROJECT_MIN_RATIO && r <= REPROJECT_MAX_RATIO)) return null;
+      const dx = c.ox - meta.ox * r;
+      const dy = h - c.oy - (meta.camH - meta.oy) * r;
+      const dw = meta.blitW * r;
+      const dh = meta.blitH * r;
+      const [minX, minY, maxX, maxY] = getBoardBbox(diff);
+      const boardLeft = minX * c.scale + c.ox;
+      const boardRight = maxX * c.scale + c.ox;
+      const boardTop = h - (maxY * c.scale + c.oy);
+      const boardBottom = h - (minY * c.scale + c.oy);
+      const visLeft = Math.max(0, boardLeft);
+      const visRight = Math.min(w, boardRight);
+      const visTop = Math.max(0, boardTop);
+      const visBottom = Math.min(h, boardBottom);
+      const tol = 2;
+      if (visRight > visLeft && visBottom > visTop) {
+        if (dx > visLeft + tol || dx + dw < visRight - tol || dy > visTop + tol || dy + dh < visBottom - tol) {
+          return null;
+        }
+      }
+      return [dx, dy, dw, dh];
     }
 
     function ensureOffscreenCanvas(entry, tw, th) {
@@ -1208,28 +1361,107 @@
       ctx.restore();
     }
 
-    function getCachedLayerCanvas(slot, diff, w, h, tw, th, dpr) {
+    function getCachedLayerDraw(slot, diff, w, h, tw, th, dpr) {
       const entry = revUi.cache[slot];
-      const key = buildCacheKey(slot, tw, th, dpr);
-      if (entry.canvas && entry.diff === diff && entry.key === key) {
-        return entry.canvas;
+      const staticKey = buildStaticCacheKey(slot, diff, dpr);
+      const cam = state.vcs.diffCam;
+
+      // Active gesture fast-path: reproject cached bitmap in O(1) when covered & within scale ratio
+      if (isGestureActive() && entry.canvas && entry.diff === diff && entry.meta && entry.meta.staticKey === staticKey) {
+        const rect = computeReprojectRect(entry.meta, diff, w, h);
+        if (rect) {
+          return {
+            canvas: entry.canvas,
+            dx: rect[0],
+            dy: rect[1],
+            dw: rect[2],
+            dh: rect[3],
+            smooth: true,
+          };
+        }
       }
-      const off = ensureOffscreenCanvas(entry, tw, th);
+
+      const pad = computeGesturePadding(diff, w, h, tw, th, dpr);
+      const fullW = w + pad.left + pad.right;
+      const fullH = h + pad.top + pad.bottom;
+      const offTw = pad === NO_PADDING ? tw : Math.max(1, Math.floor(fullW * dpr));
+      const offTh = pad === NO_PADDING ? th : Math.max(1, Math.floor(fullH * dpr));
+      const blitFullW = offTw / dpr;
+      const blitFullH = offTh / dpr;
+      const key = buildExactCacheKey(staticKey, fullW, fullH, pad.left, pad.top, cam);
+
+      if (entry.canvas && entry.diff === diff && entry.key === key) {
+        return {
+          canvas: entry.canvas,
+          dx: pad.left ? -pad.left : 0,
+          dy: pad.top ? -pad.top : 0,
+          dw: blitFullW,
+          dh: blitFullH,
+          smooth: false,
+        };
+      }
+
+      const off = ensureOffscreenCanvas(entry, offTw, offTh);
       const octx = off.getContext('2d');
       if (!octx) return null;
       octx.setTransform(1, 0, 0, 1, 0, 0);
-      octx.clearRect(0, 0, tw, th);
+      octx.clearRect(0, 0, offTw, offTh);
       octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (slot === 'base') {
-        renderSnapshotGeom(octx, diff.base_geometry, w, h, null, 0.88);
-      } else if (slot === 'head') {
-        renderSnapshotGeom(octx, diff.head_geometry, w, h, null, 0.92);
+
+      const paintSlot = (paintW, paintH) => {
+        if (slot === 'base') {
+          renderSnapshotGeom(octx, diff.base_geometry, paintW, paintH, null, 0.88);
+        } else if (slot === 'head') {
+          renderSnapshotGeom(octx, diff.head_geometry, paintW, paintH, null, 0.92);
+        } else {
+          renderDiffOverlay(octx, diff, paintW, paintH);
+        }
+      };
+
+      const paintOx = cam.ox + pad.left;
+      const paintOy = cam.oy + pad.bottom;
+      if (pad === NO_PADDING) {
+        paintSlot(w, h);
       } else {
-        renderDiffOverlay(octx, diff, w, h);
+        const prevCam = state.vcs.diffCam;
+        state.vcs.diffCam = { scale: prevCam.scale, ox: paintOx, oy: paintOy };
+        try {
+          paintSlot(fullW, fullH);
+        } finally {
+          state.vcs.diffCam = prevCam;
+        }
       }
+
       entry.diff = diff;
       entry.key = key;
-      return off;
+      entry.meta = {
+        staticKey,
+        scale: cam.scale,
+        ox: paintOx,
+        oy: paintOy,
+        camH: fullH,
+        blitW: blitFullW,
+        blitH: blitFullH,
+      };
+      return {
+        canvas: off,
+        dx: pad.left ? -pad.left : 0,
+        dy: pad.top ? -pad.top : 0,
+        dw: blitFullW,
+        dh: blitFullH,
+        smooth: false,
+      };
+    }
+
+    function blitCachedLayer(ctx, drawInfo) {
+      if (drawInfo.smooth) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(drawInfo.canvas, drawInfo.dx, drawInfo.dy, drawInfo.dw, drawInfo.dh);
+        ctx.restore();
+      } else {
+        ctx.drawImage(drawInfo.canvas, drawInfo.dx, drawInfo.dy, drawInfo.dw, drawInfo.dh);
+      }
     }
 
     function drawCrosshair(ctx, w, h) {
@@ -1477,8 +1709,8 @@
         pA.ctx.fillStyle = t.pcbBg;
         pA.ctx.fillRect(0, 0, pA.w, pA.h);
         drawGrid(pA.ctx, pA.w, pA.h);
-        const baseOff = getCachedLayerCanvas('base', diff, pA.w, pA.h, twA, thA, dpr);
-        if (baseOff) pA.ctx.drawImage(baseOff, 0, 0, twA / dpr, thA / dpr);
+        const baseDraw = getCachedLayerDraw('base', diff, pA.w, pA.h, twA, thA, dpr);
+        if (baseDraw) blitCachedLayer(pA.ctx, baseDraw);
         else renderSnapshotGeom(pA.ctx, diff.base_geometry, pA.w, pA.h, null, 0.9);
         drawFocusRing(pA.ctx, pA.h);
         drawRuler(pA.ctx, pA.h);
@@ -1487,8 +1719,8 @@
         pB.ctx.fillStyle = t.pcbBg;
         pB.ctx.fillRect(0, 0, pB.w, pB.h);
         drawGrid(pB.ctx, pB.w, pB.h);
-        const headOff = getCachedLayerCanvas('head', diff, pB.w, pB.h, twB, thB, dpr);
-        if (headOff) pB.ctx.drawImage(headOff, 0, 0, twB / dpr, thB / dpr);
+        const headDraw = getCachedLayerDraw('head', diff, pB.w, pB.h, twB, thB, dpr);
+        if (headDraw) blitCachedLayer(pB.ctx, headDraw);
         else renderSnapshotGeom(pB.ctx, diff.head_geometry, pB.w, pB.h, null, 0.92);
         drawFocusRing(pB.ctx, pB.h);
         drawRuler(pB.ctx, pB.h);
@@ -1514,16 +1746,14 @@
         const dpr = window.devicePixelRatio || 1;
         const tw = cv.width;
         const th = cv.height;
-        const blitW = tw / dpr;
-        const blitH = th / dpr;
         ctx.fillStyle = t.pcbBg;
         ctx.fillRect(0, 0, w, h);
         drawGrid(ctx, w, h);
 
         if (mode === 'overlay') {
-          const overlayOff = getCachedLayerCanvas('overlay', diff, w, h, tw, th, dpr);
-          if (overlayOff) {
-            ctx.drawImage(overlayOff, 0, 0, blitW, blitH);
+          const overlayDraw = getCachedLayerDraw('overlay', diff, w, h, tw, th, dpr);
+          if (overlayDraw) {
+            blitCachedLayer(ctx, overlayDraw);
           } else {
             renderDiffOverlay(ctx, diff, w, h);
           }
@@ -1531,23 +1761,23 @@
           const splitX = Math.round(w * (state.vcs.swipeFrac || 0.5));
           const handle = revUi.panel && revUi.panel.querySelector('#wsRevSwipeHandle');
           if (handle) handle.style.left = splitX + 'px';
-          const baseOff = getCachedLayerCanvas('base', diff, w, h, tw, th, dpr);
-          const headOff = getCachedLayerCanvas('head', diff, w, h, tw, th, dpr);
+          const baseDraw = getCachedLayerDraw('base', diff, w, h, tw, th, dpr);
+          const headDraw = getCachedLayerDraw('head', diff, w, h, tw, th, dpr);
           ctx.save();
           ctx.beginPath(); ctx.rect(0, 0, splitX, h); ctx.clip();
-          if (baseOff) ctx.drawImage(baseOff, 0, 0, blitW, blitH);
+          if (baseDraw) blitCachedLayer(ctx, baseDraw);
           else renderSnapshotGeom(ctx, diff.base_geometry, w, h, null, 0.88);
           ctx.restore();
           ctx.save();
           ctx.beginPath(); ctx.rect(splitX, 0, w - splitX, h); ctx.clip();
-          if (headOff) ctx.drawImage(headOff, 0, 0, blitW, blitH);
+          if (headDraw) blitCachedLayer(ctx, headDraw);
           else renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
           ctx.restore();
         } else if (mode === 'blink') {
           const slot = state.vcs.blinkShowHead ? 'head' : 'base';
-          const blinkOff = getCachedLayerCanvas(slot, diff, w, h, tw, th, dpr);
-          if (blinkOff) {
-            ctx.drawImage(blinkOff, 0, 0, blitW, blitH);
+          const blinkDraw = getCachedLayerDraw(slot, diff, w, h, tw, th, dpr);
+          if (blinkDraw) {
+            blitCachedLayer(ctx, blinkDraw);
           } else if (state.vcs.blinkShowHead) {
             renderSnapshotGeom(ctx, diff.head_geometry, w, h, null, 0.92);
           } else {
@@ -2922,6 +3152,7 @@
             iso.source = 'ecn';
           }
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -2932,6 +3163,7 @@
           iso.active = false;
           iso.source = 'none';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -3477,6 +3709,7 @@
             const dx = ev.clientX - revUi.dragStart.x;
             const dy = ev.clientY - revUi.dragStart.y;
             if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
+            revUi.panInteracting = true;
             state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
             state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
             scheduleDraw();
@@ -3597,6 +3830,15 @@
           if (!state.vcs.diffData) return;
           ev.preventDefault();
           state.vcs.diffTargetCam = null;
+          revUi.wheelInteracting = true;
+          clearWheelSettleTimer();
+          revUi.wheelSettleTimer = setTimeout(() => {
+            revUi.wheelSettleTimer = null;
+            revUi.wheelInteracting = false;
+            if (Router.current() === 'review' && !revUi.panInteracting && !state.vcs.diffTargetCam) {
+              scheduleDraw();
+            }
+          }, WHEEL_SETTLE_MS);
           const rect = targetCv.getBoundingClientRect();
           const sx = ev.clientX - rect.left;
           const sy = ev.clientY - rect.top;
@@ -3624,10 +3866,15 @@
 
     // Global mouseup/mousemove & theme/vcs bus hooks (registered once)
     window.addEventListener('mouseup', () => {
+      const wasPanInteracting = revUi.panInteracting;
       revUi.dragging = false;
+      revUi.panInteracting = false;
       revUi.swipeDragging = false;
       const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
       if (stage) stage.classList.remove('dragging');
+      if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+        scheduleDraw();
+      }
     });
     window.addEventListener('mousemove', (ev) => {
       if (!revUi.swipeDragging || !revUi.panel) return;
@@ -3816,6 +4063,11 @@
       unmount() {
         stopBlinkLoop();
         stopDiffProgressTick();
+        clearWheelSettleTimer();
+        revUi.dragging = false;
+        revUi.panInteracting = false;
+        revUi.wheelInteracting = false;
+        revUi.swipeDragging = false;
         revUi.drawerSplitter?.destroy?.();
         revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();
