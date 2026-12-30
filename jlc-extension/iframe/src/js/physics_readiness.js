@@ -477,6 +477,12 @@
       }
     }
 
+    function isDiffPairSubject(subject) {
+      const s = String(subject || '').trim();
+      if (!s) return false;
+      return /(?:^|[_.\-/])(?:diff|dp|dm|d[+-]|tx[pn]\d*|rx[pn]\d*|clk[pn]\d*|pos|neg)(?:$|[_.\-/])|(?:_p|_n|[+-])$|\/.*\b[pn]\b/i.test(s);
+    }
+
     function renderReadinessTable(container, r, opts) {
       if (!container) return;
       const o = opts || {};
@@ -509,7 +515,14 @@
           items.map((it, idx) => {
             const missKey = String(it.missing || '');
             const dismissKey = it.id || it.dismiss_key;
-            const targetNode = (missKey === 'target_ohm' || missKey === 'interface_profile') ? 'si_imp' : 'pi_intent_full';
+            const sug = findSuggestionForItem(it, suggestions);
+            const isSiTarget = missKey === 'target_ohm' || missKey === 'interface_profile';
+            const isDiffTarget =
+              sug?.field === 'target_zdiff_ohm' ||
+              missKey === 'interface_profile' ||
+              it.category === 'channel' ||
+              isDiffPairSubject(it.subject);
+            const targetNode = isSiTarget ? (isDiffTarget ? 'diff_z' : 'impedance') : 'pi_intent_full';
             const intentSubTab = missKey === 'rated_voltage_v' || it.category === 'capacitor'
               ? 'caps'
               : (it.category === 'regulator'
@@ -519,7 +532,6 @@
                   : (it.category === 'device' || missKey === 'dissipation_w' || missKey === 'theta_ja_c_per_w'
                     ? 'devices'
                     : 'rails')));
-            const sug = findSuggestionForItem(it, suggestions);
             const sugHtml = sug
               ? '<span class="mono">' + esc(String(sug.value)) + '</span>' +
                 (typeof EpProvenance !== 'undefined' && EpProvenance ? EpProvenance.pillHtml(sug) : '')
@@ -572,7 +584,30 @@
         return;
       }
       if (state.readinessError && state.readinessBoardToken !== state.boardToken) {
-        body.innerHTML = '<div class="cell-sub">准备度检查失败：' + esc(state.readinessError) + '</div>';
+        const errObj = state.readinessErrorObj || {
+          title: '准备度检查失败',
+          message: String(state.readinessError),
+          hints: [],
+          detail: String(state.readinessError),
+          code: '',
+          level: 'err',
+        };
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.ErrorState === 'function') {
+          body.innerHTML = EDS.ErrorState(errObj, {
+            compact: true,
+            actions: [{ label: '重试检查', primary: true, dataAction: 'readiness-retry' }],
+          });
+        } else {
+          body.innerHTML =
+            '<div class="cell-sub">准备度检查失败：' + esc(state.readinessError) + '</div>' +
+            '<div style="margin-top:6px;"><button type="button" class="btn btn-xs btn-primary" data-error-action="readiness-retry">重试检查</button></div>';
+        }
+        const retryBtn = /** @type {HTMLButtonElement | null} */ (body.querySelector('[data-error-action="readiness-retry"]'));
+        if (retryBtn) {
+          retryBtn.addEventListener('click', () => {
+            checkBoardReadiness({ forceRefresh: true, triggerSource: 'retry' });
+          });
+        }
         updateToggleUi();
         return;
       }
@@ -602,6 +637,7 @@
       state.readinessData = null;
       state.readinessBoardToken = null;
       state.readinessError = '';
+      state.readinessErrorObj = null;
       state.readinessLoading = false;
       updateToggleUi();
       if (state.readinessOpen) renderDrawer();
@@ -627,6 +663,7 @@
       activeController = controller;
       state.readinessLoading = true;
       state.readinessError = '';
+      state.readinessErrorObj = null;
       updateToggleUi();
       if (state.readinessOpen) renderDrawer();
 
@@ -649,6 +686,7 @@
         state.readinessData = result;
         state.readinessBoardToken = token;
         state.readinessError = '';
+        state.readinessErrorObj = null;
         state.readinessLoading = false;
         updateToggleUi();
         if (state.readinessOpen) renderDrawer();
@@ -658,7 +696,18 @@
           return null;
         }
         state.readinessLoading = false;
-        state.readinessError = (err && err.message) ? String(err.message) : String(err || '未知错误');
+        const errMsg = (err && err.message) ? String(err.message) : String(err || '未知错误');
+        state.readinessError = errMsg;
+        state.readinessErrorObj = typeof normalizeError === 'function'
+          ? normalizeError(err, '准备度检查失败')
+          : {
+              title: '准备度检查失败',
+              message: errMsg,
+              hints: [],
+              detail: errMsg,
+              code: '',
+              level: 'err',
+            };
         updateToggleUi();
         if (state.readinessOpen) renderDrawer();
         return null;

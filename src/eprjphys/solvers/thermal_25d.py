@@ -28,6 +28,11 @@ from eprjphys.core.intent import DevicePowerIntent, PowerIntent, is_ground_net_n
 from eprjphys.core.ir import BoardGeometry, Pad, ThermalEdgeClamp, Via
 from eprjphys.core.ota_registry import get_ota_domain
 from eprjphys.core.progressive import current_progressive_tracker, emit_solver_event
+from eprjphys.core.stackup_presets import (
+    COPPER_THERMAL_K_W_PER_MK,
+    FR4_THERMAL_K_XY_W_PER_MK,
+    FR4_THERMAL_K_Z_W_PER_MK,
+)
 from eprjphys.core.thermal_packages import (
     get_package_template,
     match_package_template,
@@ -108,9 +113,9 @@ class _DefaultFilm(float):
 class ThermalMaterialProps:
     """Anisotropic PCB material and surface boundary thermal properties."""
 
-    k_cu_w_per_mk: float = 385.0
-    k_fr4_xy_w_per_mk: float = 0.8
-    k_fr4_z_w_per_mk: float = 0.3
+    k_cu_w_per_mk: float = COPPER_THERMAL_K_W_PER_MK
+    k_fr4_xy_w_per_mk: float = FR4_THERMAL_K_XY_W_PER_MK
+    k_fr4_z_w_per_mk: float = FR4_THERMAL_K_Z_W_PER_MK
     h_conv_top_w_per_m2k: float = _DefaultFilm(10.0)
     h_conv_bottom_w_per_m2k: float = _DefaultFilm(8.0)
     emissivity: float = 0.85

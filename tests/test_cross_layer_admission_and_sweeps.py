@@ -131,6 +131,7 @@ def test_panel_sweep_reports_point_count_range(count):
     assert exc.value.user_message == "扫频频点数必须为 8 到 3098 之间的整数。"
 
 
+@pytest.mark.integration
 def test_impedance_uses_complete_rules_and_limits_only_response(tmp_path, board):
     cache = _ImpedanceCache(cache_dir=tmp_path / "cache")
     rules = dict(default_er=4.5, dp_target_ohm=90)
@@ -181,6 +182,7 @@ def test_impedance_key_isolation(name, value):
     assert key("g", **options) != key("g", **(options | {name: value}))
 
 
+@pytest.mark.integration
 def test_copper_fill_equivalent_and_invalidated_by_lattice_or_board(board):
     grid = CachedDiscretization(board, 0.5, 500000)
     names = tuple(s.name for s in board.copper_layers())

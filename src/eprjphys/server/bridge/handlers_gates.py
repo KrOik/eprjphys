@@ -30,6 +30,7 @@ from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waive
 
 from .cache import CachedBoardEntry
 from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
+from .context import DomainController
 
 if TYPE_CHECKING:
     from .server import BridgeServer
@@ -60,8 +61,8 @@ def run_padcheck(*args, **kwargs):
     return run(*args, **kwargs)
 
 
-class _GateHandlersMixin:
-    """HTTP mixin for geometry, 3D collision, assertions, and electrical gates."""
+class GateController(DomainController):
+    """Domain controller for geometry, 3D collision, assertions, and electrical gates."""
 
     if TYPE_CHECKING:
         server: BridgeServer
@@ -123,8 +124,8 @@ class _GateHandlersMixin:
             token_raw = board_ref
 
         if token_raw:
-            entry = self._require_cached_entry(token_raw)
-            _, fb_board = self._resolve_board_token_fallback({"board_token": token_raw})
+            entry = self.ctx.board._require_cached_entry(token_raw)
+            _, fb_board = self.ctx.vcs._resolve_board_token_fallback({"board_token": token_raw})
             resolved_p = Path(fb_board) if fb_board and Path(fb_board).exists() else None
             return entry.board, resolved_p, entry.board_token, entry
 
@@ -542,3 +543,6 @@ class _GateHandlersMixin:
             "warnings_bucket": bucket_count(summary.get("warnings", 0)),
         }
         return "completed", {"ok": True, **tprops}, tprops, None
+
+
+_GateHandlersMixin = GateController

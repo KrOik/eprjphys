@@ -555,10 +555,19 @@
       gateHost.querySelectorAll('[data-gate-run]').forEach((b) => { b.disabled = !!run?.busy; });
       if (!run || !gateCurrent(run, d)) return;
       if (d.ProgressiveRunner && typeof d.ProgressiveRunner.paint === 'function') {
-        if (run.busy && !run.reading) {
-          d.ProgressiveRunner.paint(bar, run.progress || { current_label_zh: gateNames[run.kind] }, {
-            onCancel: () => run.controller?.abort(),
-          });
+        if (run.busy) {
+          if (run.reading) {
+            const readingLabel = run.message || gateNames[run.kind];
+            d.ProgressiveRunner.paint(bar, { state: 'running', current_label_zh: readingLabel }, {
+              indeterminate: true,
+              label: readingLabel,
+              onCancel: () => run.controller?.abort(),
+            });
+          } else {
+            d.ProgressiveRunner.paint(bar, run.progress || { current_label_zh: gateNames[run.kind] }, {
+              onCancel: () => run.controller?.abort(),
+            });
+          }
         } else {
           d.ProgressiveRunner.paint(bar, null);
         }

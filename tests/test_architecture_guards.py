@@ -226,6 +226,199 @@ def test_runtime_dep_guard_catches_services_and_cli_boundary_violations(
     }
 
 
+def test_runtime_dep_guard_detects_dynamic_imports_and_string_folding(
+    tmp_path: Path, capsys: Any
+) -> None:
+    dep_mod = _load_script("check_runtime_dependencies.py")
+    _write_files(
+        tmp_path,
+        {
+            "src/eprjphys/__init__.py": "",
+            "src/eprjphys/core/__init__.py": "",
+            "src/eprjphys/core/build.py": (
+                "import importlib\n"
+                "from typing import TYPE_CHECKING\n"
+                "if TYPE_CHECKING:\n"
+                "    importlib.import_module('eprjphys.cli.app')\n"
+                "def load_const():\n"
+                "    return importlib.import_module('eprjphys.server._compiled_build_info')\n"
+                "def load_dunder():\n"
+                "    return __import__('eprjphys' + '.mcp.server')\n"
+            ),
+            "src/eprjphys/server/__init__.py": "",
+            "src/eprjphys/server/bridge.py": (
+                "import importlib\n"
+                "def make_host():\n"
+                "    return importlib.import_module('eprjphys' + '.mcp.server')\n"
+            ),
+            "src/eprjphys/mcp/__init__.py": "",
+            "src/eprjphys/mcp/server.py": (
+                "from eprjphys.server.bridge import make_host\n"
+                "def serve():\n"
+                "    return make_host()\n"
+            ),
+            "src/eprjphys/cli/__init__.py": "",
+            "src/eprjphys/cli/app.py": (
+                "from importlib import import_module\n"
+                "def run():\n"
+                "    return import_module('.'.join(['eprjphys', 'mcp', 'server']))\n"
+            ),
+        },
+    )
+
+    rc = dep_mod.main(["--root", str(tmp_path)])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    pairs = {(item["fromLayer"], item["toLayer"]) for item in report["reverseLayerImports"]}
+    assert ("core", "server") in pairs
+    assert ("core", "mcp") in pairs
+    assert ("core", "cli") not in pairs
+    assert ("server", "mcp") in pairs
+    assert ("cli", "mcp") in pairs
+    assert [
+        "src/eprjphys/mcp/server.py",
+        "src/eprjphys/server/bridge.py",
+        "src/eprjphys/mcp/server.py",
+    ] in report["cycles"]
+
+
+def test_runtime_dep_guard_detects_lazy_attrs_maps(tmp_path: Path, capsys: Any) -> None:
+    dep_mod = _load_script("check_runtime_dependencies.py")
+    _write_files(
+        tmp_path,
+        {
+            "src/eprjphys/__init__.py": "",
+            "src/eprjphys/mcp/__init__.py": "",
+            "src/eprjphys/mcp/server.py": "def create(): pass\n",
+            "src/eprjphys/mcp/context.py": "class Ctx: pass\n",
+            "src/eprjphys/cli/__init__.py": "",
+            "src/eprjphys/cli/main.py": (
+                "from typing import Any\n"
+                "_LAZY_ATTRS: dict[str, tuple[str, str | None]] = {\n"
+                "    'create': ('eprjphys.mcp.server', 'create'),\n"
+                "}\n"
+            ),
+            "src/eprjphys/cli/live.py": (
+                "_LAZY_ATTRS = {\n"
+                "    'Ctx': 'eprjphys.mcp.context',\n"
+                "}\n"
+            ),
+        },
+    )
+
+    rc = dep_mod.main(["--root", str(tmp_path)])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    violations = {(item["from"], item["to"]) for item in report["reverseLayerImports"]}
+    assert ("src/eprjphys/cli/main.py", "src/eprjphys/mcp/server.py") in violations
+    assert ("src/eprjphys/cli/live.py", "src/eprjphys/mcp/context.py") in violations
+
+
+def test_runtime_dep_guard_enforces_top_level_module_layers(
+    tmp_path: Path, capsys: Any
+) -> None:
+    dep_mod = _load_script("check_runtime_dependencies.py")
+    _write_files(
+        tmp_path,
+        {
+            "src/eprjphys/__init__.py": "",
+            "src/eprjphys/__main__.py": "from eprjphys.cli.app import run\n",
+            "src/eprjphys/silent.py": "from eprjphys.mcp.tools import ping\n",
+            "src/eprjphys/pipeline.py": "from eprjphys.server.srv import S\n",
+            "src/eprjphys/naming.py": "from eprjphys.mcp.tools import ping\n",
+            "src/eprjphys/result_cache.py": "from eprjphys.cli.app import run\n",
+            "src/eprjphys/server/__init__.py": "",
+            "src/eprjphys/server/srv.py": "S = 1\n",
+            "src/eprjphys/mcp/__init__.py": "",
+            "src/eprjphys/mcp/tools.py": "def ping(): pass\n",
+            "src/eprjphys/cli/__init__.py": "",
+            "src/eprjphys/cli/app.py": "def run(): pass\n",
+        },
+    )
+
+    rc = dep_mod.main(["--root", str(tmp_path)])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    violations = {
+        (item["from"], item["fromLayer"], item["toLayer"])
+        for item in report["reverseLayerImports"]
+    }
+    assert ("src/eprjphys/pipeline.py", "root", "server") in violations
+    assert ("src/eprjphys/naming.py", "root", "mcp") in violations
+    assert ("src/eprjphys/result_cache.py", "root", "cli") in violations
+    assert ("src/eprjphys/silent.py", "cli", "mcp") in violations
+    assert all(item["from"] != "src/eprjphys/__main__.py" for item in report["reverseLayerImports"])
+
+
+def test_bridge_server_accepts_injected_mcp_host_factory_and_core_build_info_isolation(
+    monkeypatch: Any,
+) -> None:
+    import sys
+    import types as pytypes
+
+    from eprjphys.core import build_info as core_build_info
+    from eprjphys.server.bridge import server as bridge_server_mod
+
+    # 1. BridgeServer works with no factory (mcp_host is None) and with an injected factory.
+    prev_factory = bridge_server_mod.get_default_mcp_host_factory()
+    try:
+        bridge_server_mod.register_default_mcp_host_factory(None)
+        with bridge_server_mod.BridgeServer("127.0.0.1", 0, quiet=True) as bare_srv:
+            assert bare_srv.mcp_host is None
+
+        calls: list[dict[str, Any]] = []
+
+        class _FakeHost:
+            def close(self) -> None:
+                return None
+
+        def _fake_factory(
+            bridge: Any,
+            *,
+            enable_unsafe: bool = False,
+            dynamic_toolsets: bool = True,
+            autostart: bool = True,
+        ) -> _FakeHost:
+            calls.append(
+                {
+                    "bridge": bridge,
+                    "enable_unsafe": enable_unsafe,
+                    "dynamic_toolsets": dynamic_toolsets,
+                    "autostart": autostart,
+                }
+            )
+            return _FakeHost()
+
+        with bridge_server_mod.BridgeServer(
+            "127.0.0.1",
+            0,
+            quiet=True,
+            mcp_host_factory=_fake_factory,
+            enable_unsafe=True,
+            dynamic_toolsets=False,
+        ) as wired_srv:
+            assert isinstance(wired_srv.mcp_host, _FakeHost)
+            assert len(calls) == 1
+            assert calls[0]["bridge"] is wired_srv
+            assert calls[0]["enable_unsafe"] is True
+            assert calls[0]["dynamic_toolsets"] is False
+            assert calls[0]["autostart"] is False
+    finally:
+        bridge_server_mod.register_default_mcp_host_factory(prev_factory)
+
+    # 2. core.build_info reads `eprjphys.core._compiled_build_info` without importing server.
+    monkeypatch.delenv(core_build_info.ABI_FINGERPRINT_ENV, raising=False)
+    base_fp = core_build_info.get_abi_fingerprint(tool_catalog_hash="arch_guard")
+    fake_core_compiled = pytypes.ModuleType("eprjphys.core._compiled_build_info")
+    fake_core_compiled.WHEEL_TREE_SHA256 = "cafe" * 16  # type: ignore[attr-defined]
+    fake_core_compiled.GIT_COMMIT = "abcdef1"  # type: ignore[attr-defined]
+    fake_core_compiled.BUILD_TIMESTAMP_UTC = "2026-12-29T00:00:00Z"  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "eprjphys.core._compiled_build_info", fake_core_compiled)
+    compiled_fp = core_build_info.get_abi_fingerprint(tool_catalog_hash="arch_guard")
+    assert compiled_fp.startswith("abi1-")
+    assert compiled_fp != base_fp
+
+
 def test_runtime_dep_guard_live_repo_has_no_adapters_cycle() -> None:
     dep_mod = _load_script("check_runtime_dependencies.py")
     report = dep_mod.analyze_runtime_dependencies(REPO_ROOT)

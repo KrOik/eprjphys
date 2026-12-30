@@ -55,6 +55,7 @@ from eprjphys.core.ir import (
     Via,
 )
 from eprjphys.core.net_classification import summarize_unassigned_copper
+from eprjphys.core.stackup_presets import ALUMINUM_BASE_K_W_PER_MK, infer_substrate_thermal_k
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.formats.kicad_geometry import (
     _ARC_CHORD_ERROR_MM as _ARC_CHORD_ERROR_MM,
@@ -202,25 +203,6 @@ def _expand_layers(
         elif name in valid:
             out.append(name)
     return list(dict.fromkeys(out))
-
-
-def _infer_substrate_thermal_k(material: str) -> tuple[float | None, float | None]:
-    """Infer anisotropic thermal conductivity [W/(m*K)] for explicit metal/MCPCB/FPC substrates."""
-    low = material.strip().lower()
-    if not low:
-        return None, None
-    explicit = re.search(r"(\d+(?:\.\d+)?)\s*w\s*/\s*\(?\s*m[·*.\s-]*k\s*\)?", low)
-    if explicit:
-        k_val = float(explicit.group(1))
-        if k_val > 0.0:
-            return k_val, k_val
-    if any(tok in low for tok in ("aluminum", "aluminium", "mcpcb", "alu")):
-        if any(tok in low for tok in ("dielectric", "insulat", "prepreg", "resin", "thermal pad")):
-            return 1.0, 1.0
-        return 130.0, 130.0
-    if any(tok in low for tok in ("polyimide", "kapton")):
-        return 0.20, 0.12
-    return None, None
 
 
 def _effective_dielectric_props(
@@ -411,8 +393,8 @@ def _build_stackup(
         elif ltype.startswith(_DIELECTRIC_TYPES) and (n == 1 or 0 < seen_cu < n):
             diel_count += 1
             material = _child_str(entry, "material") or DEFAULT_DIELECTRIC_MATERIAL
-            k_xy, k_z = _infer_substrate_thermal_k(material)
-            if not eps and k_xy != 130.0:
+            k_xy, k_z = infer_substrate_thermal_k(material)
+            if not eps and k_xy != ALUMINUM_BASE_K_W_PER_MK:
                 warnings.append("Using default permittivity for KiCad dielectric")
             if not thick_mm:
                 warnings.append("Using default thickness_m for KiCad dielectric")

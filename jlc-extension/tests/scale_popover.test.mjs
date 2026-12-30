@@ -266,6 +266,168 @@ describe('Physics canvas scale popover integration', () => {
     expect(plot.colorRamp).toBe(PcbCanvasEngine.getScalarPalette('physics_heat').sample);
     expect(document.getElementById('btnPhyScale').classList.contains('is-active')).toBe(false);
   });
+
+  test('reuses cached percentile/log-floor bounds and performs zero DOM writes on steady-state scalarPlot frames', () => {
+    mountPhysicsDom();
+    vi.stubGlobal('scheduleHeatmapRender', vi.fn());
+
+    const field = Array.from({ length: 200 }, (_, i) => (i < 10 ? 0 : (i === 199 ? 250 : 0.5 + i * 0.2)));
+    const hmTop = {
+      layer: 'Top',
+      nx: 20,
+      ny: 10,
+      drop_mv: [0, 1, 2, 3],
+      j_a_mm2: field,
+      temp_c: [30, 45, 55],
+    };
+    const hmBot = {
+      layer: 'Bottom',
+      nx: 20,
+      ny: 10,
+      temp_c: [25, 90],
+    };
+    state.analysis = { summary: { net: 'VCC' }, heatmaps: [hmTop, hmBot] };
+    state.activeMode = 'j_a_mm2';
+
+    const ctrl = getPhysicsScaleController();
+    ctrl.setState('j_a_mm2', { rangeMode: 'p98', logScale: true, paletteId: 'viridis' });
+
+    const sortSpy = vi.spyOn(Float64Array.prototype, 'sort');
+
+    // Cold frame populates caches and synchronizes DOM
+    const first = scalarPlot(hmTop);
+    expect(sortSpy).toHaveBeenCalledTimes(1);
+    expect(hmTop.logScale).toBe(true);
+    expect(first.vmin).toBeCloseTo(2.5, 5);
+
+    // Instrument all 9 legend/control DOM write targets
+    const lockLbl = document.getElementById('lblLockTempScale');
+    const lockEl = /** @type {HTMLInputElement} */ (document.getElementById('chkLockTempScale'));
+    const legendMin = document.getElementById('legendMin');
+    const legendMax = document.getElementById('legendMax');
+    const btn = document.getElementById('btnPhyScale');
+    const badge = /** @type {HTMLElement} */ (btn.querySelector('.scale-pop-badge'));
+    const grad = /** @type {HTMLElement} */ (document.querySelector('#dropScale .legend-grad'));
+
+    const writes = [];
+    const spyProp = (el, prop) => {
+      let proto = el;
+      let desc = null;
+      while (proto && !desc) {
+        desc = Object.getOwnPropertyDescriptor(proto, prop);
+        proto = Object.getPrototypeOf(proto);
+      }
+      Object.defineProperty(el, prop, {
+        configurable: true,
+        get: () => desc.get.call(el),
+        set: (val) => {
+          writes.push(`${el.id || el.className}.${prop}`);
+          desc.set.call(el, val);
+        },
+      });
+    };
+    spyProp(lockLbl, 'hidden');
+    spyProp(lockEl, 'disabled');
+    spyProp(legendMin, 'textContent');
+    spyProp(legendMax, 'textContent');
+    spyProp(badge, 'textContent');
+    spyProp(badge, 'hidden');
+    spyProp(grad.style, 'background');
+    const toggleSpy = vi.spyOn(btn.classList, 'toggle');
+    const setAttrSpy = vi.spyOn(btn, 'setAttribute');
+
+    // Steady-state frames should not re-sort or mutate any DOM property
+    for (let i = 0; i < 5; i += 1) {
+      const next = scalarPlot(hmTop);
+      expect(next.vmin).toBe(first.vmin);
+      expect(next.vmax).toBe(first.vmax);
+      expect(next.opacity).toBe(first.opacity);
+      expect(next.colorRamp).toBe(first.colorRamp);
+    }
+    expect(sortSpy).toHaveBeenCalledTimes(1);
+    expect(writes).toEqual([]);
+    expect(toggleSpy).not.toHaveBeenCalled();
+    expect(setAttrSpy).not.toHaveBeenCalled();
+
+    // Defensive in-place array resize invalidates cached bounds, percentiles, and log floor
+    field.push(0.01);
+    const resized = scalarPlot(hmTop);
+    expect(sortSpy).toHaveBeenCalledTimes(2);
+    expect(resized.vmin).toBeCloseTo(0.01, 5);
+  });
+
+  test('updates bounds and DOM accurately across analysis replacement, chkLockTempScale toggle, mode switch, and stitch drawer toggle', () => {
+    mountPhysicsDom();
+    vi.stubGlobal('scheduleHeatmapRender', vi.fn());
+
+    const hmTop1 = { layer: 'Top', nx: 2, ny: 2, drop_mv: [0, 12], temp_c: [35, 50] };
+    const hmBot1 = { layer: 'Bottom', nx: 2, ny: 2, temp_c: [22, 88] };
+    state.analysis = { summary: { net: 'VDD' }, heatmaps: [hmTop1, hmBot1] };
+    state.activeMode = 'temp_c';
+
+    const lockLbl = document.getElementById('lblLockTempScale');
+    const lockEl = /** @type {HTMLInputElement} */ (document.getElementById('chkLockTempScale'));
+    const legendMin = document.getElementById('legendMin');
+    const legendMax = document.getElementById('legendMax');
+    const grad = /** @type {HTMLElement} */ (document.querySelector('#dropScale .legend-grad'));
+
+    // Locked cross-layer temp_c bounds
+    let plot = scalarPlot(hmTop1);
+    expect(lockLbl.hidden).toBe(false);
+    expect(plot.vmin).toBe(22);
+    expect(plot.vmax).toBe(88);
+    expect(legendMin.textContent).toContain('22');
+    expect(legendMax.textContent).toContain('88');
+    const physicsGrad = grad.style.background;
+    expect(physicsGrad).toContain('linear-gradient');
+
+    // Toggle chkLockTempScale off -> single-layer temp_c bounds
+    lockEl.checked = false;
+    plot = scalarPlot(hmTop1);
+    expect(plot.vmin).toBe(35);
+    expect(plot.vmax).toBe(50);
+    expect(legendMin.textContent).toContain('35');
+    expect(legendMax.textContent).toContain('50');
+
+    // Toggle chkLockTempScale back on -> cross-layer bounds restored
+    lockEl.checked = true;
+    plot = scalarPlot(hmTop1);
+    expect(plot.vmin).toBe(22);
+    expect(plot.vmax).toBe(88);
+
+    // Replace state.analysis with a new payload -> recomputes bounds without stale cache
+    const hmTop2 = { layer: 'Top', nx: 2, ny: 2, drop_mv: [1, 25], temp_c: [40, 60] };
+    const hmBot2 = { layer: 'Bottom', nx: 2, ny: 2, temp_c: [30, 110] };
+    state.analysis = { summary: { net: 'VDD' }, heatmaps: [hmTop2, hmBot2] };
+    plot = scalarPlot(hmTop2);
+    expect(plot.vmin).toBe(30);
+    expect(plot.vmax).toBe(110);
+    expect(legendMin.textContent).toContain('30');
+    expect(legendMax.textContent).toContain('110');
+
+    // Switch activeMode to drop_mv -> hides lock label and updates unit/bounds
+    state.activeMode = 'drop_mv';
+    plot = scalarPlot(hmTop2);
+    expect(lockLbl.hidden).toBe(true);
+    expect(plot.vmin).toBe(1);
+    expect(plot.vmax).toBe(25);
+    expect(legendMin.textContent).toContain('mV');
+    expect(legendMax.textContent).toContain('25');
+
+    // Simulate stitch drawer opening (clears gradient and overwrites legend text)
+    grad.style.background = '';
+    legendMin.textContent = '0 mm';
+    legendMax.textContent = '阈值 1.50 mm';
+    expect(grad.style.background).toBe('');
+
+    // Closing stitch drawer calls scalarPlot again -> restores exact gradient & numeric bounds
+    plot = scalarPlot(hmTop2);
+    expect(grad.style.background).toBe(physicsGrad);
+    expect(legendMin.textContent).toContain('1');
+    expect(legendMin.textContent).toContain('mV');
+    expect(legendMax.textContent).toContain('25');
+    expect(legendMax.textContent).toContain('mV');
+  });
 });
 
 describe('Thermal canvas scale popover integration', () => {

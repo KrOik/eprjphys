@@ -644,3 +644,54 @@ def test_protected_branches_enforcement_and_vcs_status_manifest_summary(tmp_path
         )
         assert st == 403
         assert del_err["error_code"] == "VCS_PROTECTED_BRANCH"
+
+
+@pytest.mark.integration
+def test_manifest_save_dry_run_validates_yaml_without_writing_disk(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "dry_run_repo"
+    repo_dir.mkdir()
+    manifest_file = repo_dir / "eprjphys.yaml"
+
+    with _running_bridge(tmp_path) as base_url:
+        yaml_text = (
+            "schema_version: eprjphys/manifest/v1\n"
+            "project:\n"
+            "  name: dry-run-board\n"
+            "  board: board.epro2\n"
+            "gates:\n"
+            "  enable_3d_collision: true\n"
+            "  strict_3d_models: true\n"
+        )
+        st, resp = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(repo_dir),
+                "mode": "yaml",
+                "yaml_text": yaml_text,
+                "dry_run": True,
+            },
+        )
+        assert st == 200
+        assert resp["ok"] is True
+        assert resp["dry_run"] is True
+        assert resp["validation_errors"] == []
+        assert resp["manifest"]["gates"]["enable_3d_collision"] is True
+        assert resp["manifest"]["gates"]["strict_3d_models"] is True
+        assert not manifest_file.exists()
+
+        # Invalid YAML returns 400 MANIFEST_INVALID without writing disk
+        st_bad, bad_resp = _post_json(
+            base_url,
+            "/api/v1/ci/manifest/save",
+            {
+                "repo_root": str(repo_dir),
+                "mode": "yaml",
+                "yaml_text": "not: [valid: yaml",
+                "dry_run": True,
+            },
+        )
+        assert st_bad == 400
+        assert bad_resp["error_code"] == "MANIFEST_INVALID"
+        assert not manifest_file.exists()
+
