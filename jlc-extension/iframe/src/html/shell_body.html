@@ -252,6 +252,10 @@
           <span id="cfgBuildChannelBadge" class="pill ok">本地运行</span>
         </div>
         <div id="cfgBuildVersionText" class="mono" style="font-size:var(--fs-meta);">等待连接引擎</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap;">
+          <div id="cfgConnectEndpointSummary" class="mono" style="font-size:var(--fs-meta);user-select:text;overflow-wrap:anywhere;">引擎地址：http://127.0.0.1:49620 （本机回环）</div>
+          <button type="button" class="btn btn-xs" id="btnEditEngineEndpoint">修改引擎地址 →</button>
+        </div>
         <span class="eds-form-hint" id="cfgBuildTrustDetail"></span>
         <span class="eds-form-hint" id="cfgTaskOtaStatus"></span>
         <button type="button" class="btn btn-xs" id="cfgTaskRollback" hidden>回退任务模块</button>
@@ -302,22 +306,6 @@
         <label for="cfgOwner">协作者标识</label>
         <input id="cfgOwner" type="text" placeholder="留空使用当前客编/账号" spellcheck="false" />
         <span class="eds-form-hint">用于板卡加锁、版本提交与审批署名。</span>
-      </div>
-      <div class="eds-form-row">
-        <label for="bridgeUrl">引擎地址</label>
-        <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="bridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" style="flex:1;" title="远程地址格式为 http(s)://host:port" />
-          <button id="btnCheck" class="btn" type="button">检测服务</button>
-        </div>
-        <details class="eds-tech-details">
-          <summary>查看后台日志位置</summary>
-          <div class="eds-tech-details-body">
-            <span id="cfgDaemonLog" style="user-select:text;overflow-wrap:anywhere"></span>
-            <span id="cfgLauncherLog" hidden>Windows 静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。</span>
-          </div>
-        </details>
-        <span id="cfgBridgeCheckStatus" class="eds-form-hint" role="status" aria-live="polite" style="display:none;"></span>
-        <span class="eds-form-hint">默认本机回环 <code>http://127.0.0.1:49620</code>（省略 <code>http://</code> 或仅填端口会自动补全）；本机启动命令：<code>eprjphys daemon start --host 127.0.0.1 --port 49620</code>。外部地址需二次确认，可在弹窗中勾选保存并记住。</span>
       </div>
     </div>
     <div class="eds-drawer-foot">

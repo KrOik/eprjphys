@@ -15,7 +15,6 @@ interface PanelTags {
   "bannerBody": "div";
   "bannerText": "span";
   "boardInfo": "span";
-  "bridgeUrl": "input";
   "btnAboutRefresh": "button";
   "btnAboutSideBottom": "button";
   "btnAboutSideTop": "button";
@@ -33,7 +32,6 @@ interface PanelTags {
   "btnCancelSettingsDrawer": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
-  "btnCheck": "button";
   "btnClearHighlight": "button";
   "btnClearVault": "button";
   "btnCloseBanner": "button";
@@ -55,6 +53,7 @@ interface PanelTags {
   "btnDriftRecal": "button";
   "btnDropProbeClear": "button";
   "btnDropProbeCopy": "button";
+  "btnEditEngineEndpoint": "button";
   "btnExport3d": "button";
   "btnExport3dHost": "button";
   "btnExport3dLocal": "button";
@@ -352,7 +351,6 @@ interface PanelTags {
   "cfgAutoAnalyze": "input";
   "cfgAutoHotReload": "input";
   "cfgBoardPath": "input";
-  "cfgBridgeCheckStatus": "span";
   "cfgBridgeTimeoutSec": "input";
   "cfgBuildChannelBadge": "span";
   "cfgBuildTrustDetail": "span";
@@ -361,9 +359,10 @@ interface PanelTags {
   "cfgCanvasControlsBody": "div";
   "cfgClearBoards": "input";
   "cfgClearWorkspaces": "input";
-  "cfgDaemonLog": "span";
+  "cfgConnectEndpointSummary": "div";
+  "cfgDaemonLog": "p";
   "cfgInteractionSection": "details";
-  "cfgLauncherLog": "span";
+  "cfgLauncherLog": "p";
   "cfgOwner": "input";
   "cfgPerfModeEnabled": "input";
   "cfgPerfModeRow": "div";

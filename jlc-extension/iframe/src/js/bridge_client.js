@@ -270,17 +270,25 @@
     return getRememberedRemoteOrigin() === origin;
   }
 
+  function formatBridgeEndpointSummary(origin) {
+    const info = classifyEngineEndpoint(origin);
+    const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(origin);
+    const scopeLabel = remembered ? '已记住' : '仅本次会话';
+    const tag = info && !info.isLoopback
+      ? ('（远程 HTTPS · ' + scopeLabel + '）')
+      : '（本机回环）';
+    return '引擎地址：' + origin + ' ' + tag;
+  }
+
   function syncDaemonLogHint(url) {
-    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(url);
-    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(url);
+    const targetUrl = url !== undefined
+      ? url
+      : ($('engineDrawer')?.open && $('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin);
+    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(targetUrl);
+    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(targetUrl);
   }
 
   function syncBridgeUrlInputDisplay(preserveDraft = false) {
-    const input = $('bridgeUrl');
-    if (input && !preserveDraft && input.value !== activeBridgeOrigin) {
-      input.value = activeBridgeOrigin;
-      if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
-    }
     const engineInput = $('engineBridgeUrl');
     const preserveEngineDraft = preserveDraft || (
       Boolean($('engineDrawer')?.open) &&
@@ -291,16 +299,10 @@
       engineInput.value = activeBridgeOrigin;
       if (typeof resetBridgeEndpointCheck === 'function') resetBridgeEndpointCheck('engine');
     }
-    syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
-    if ($('cfgTechSummary')) {
-      const info = classifyEngineEndpoint(activeBridgeOrigin);
-      const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
-      const scopeLabel = remembered ? '已记住' : '仅本次会话';
-      const tag = info && !info.isLoopback
-        ? ('（远程 HTTPS · ' + scopeLabel + '）')
-        : '（本机回环）';
-      $('cfgTechSummary').textContent = '引擎地址：' + activeBridgeOrigin + ' ' + tag;
-    }
+    syncDaemonLogHint(preserveEngineDraft && engineInput ? engineInput.value : activeBridgeOrigin);
+    const summaryText = formatBridgeEndpointSummary(activeBridgeOrigin);
+    if ($('cfgTechSummary')) $('cfgTechSummary').textContent = summaryText;
+    if ($('cfgConnectEndpointSummary')) $('cfgConnectEndpointSummary').textContent = summaryText;
   }
 
   /**
@@ -344,8 +346,7 @@
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
     const preserveDraft = Boolean(
-      ($('edsConnectBackdrop')?.classList.contains('open') && $('bridgeUrl')?.value !== activeBridgeOrigin) ||
-      ($('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin)
+      $('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin
     );
     activeBridgeOrigin = valid;
     try {
@@ -434,7 +435,7 @@
   async function confirmAndApplyBridgeUrl(rawInput) {
     const raw = (rawInput !== undefined
       ? String(rawInput || '')
-      : ($('bridgeUrl') ? $('bridgeUrl').value : activeBridgeOrigin)
+      : ($('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin)
     ).trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_URL;
     const info = classifyEngineEndpoint(raw);
     if (!info) {
