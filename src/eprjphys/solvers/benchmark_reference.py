@@ -914,3 +914,137 @@ def run_skfem_busbar_calibration() -> CaseComparisonResult:
         "ir_drop_mv": dv_fvm_mv,
     }
     return evaluate_reference_case(case, actuals)
+
+
+def run_skfem_3d_thick_copper_calibration() -> CaseComparisonResult:
+    """Calibrate 3D volumetric FEM vertical pad-spreading resistance on a 4.0 x 2.0 mm copper bar.
+
+    Geometry: 4.0 x 2.0 mm single-layer copper bar at 25 C with 0.5 mm top-surface pads at
+    x in [0, 0.5] mm and x in [3.5, 4.0] mm, evaluated across 4 oz (0.1950 mOhm),
+    10 oz (0.0827 mOhm), and 1.0 mm (0.0364 mOhm) copper thicknesses.
+    """
+    from shapely.geometry import box
+
+    from eprjphys.solvers.dc_fem_3d import solve_dc_fem_3d
+    from eprjphys.solvers.dc_types import Roi3DConfig, TerminalSpec
+    from eprjphys.solvers.mesh_geometry import LayerCopperSpec
+
+    cases = (
+        ("r_4oz_mohm", oz_to_m(4.0), 0.1950),
+        ("r_10oz_mohm", oz_to_m(10.0), 0.0827),
+        ("r_1mm_mohm", 1.0e-3, 0.0364),
+    )
+    actuals: dict[str, float] = {}
+    metrics: list[ReferenceMetric] = []
+    tol = ToleranceBand(max_rel_err_pct=1.0)
+
+    for metric_name, t_m, r_ref_mohm in cases:
+        layer = LayerCopperSpec(
+            name="Top",
+            thickness_m=t_m,
+            polygons=[box(0.0, 0.0, 4.0, 2.0)],
+            z_mm=0.5 * t_m * 1.0e3,
+        )
+        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.5, 2.0), voltage_v=3.3)
+        snk = TerminalSpec("SNK", "Top", box(3.5, 0.0, 4.0, 2.0), voltage_v=3.3 - r_ref_mohm * 1.0e-2)
+        res = solve_dc_fem_3d(
+            [layer],
+            [],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 4.0, 2.0),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.05, dy_mm=0.2, nz_copper=10),
+        )
+        actuals[metric_name] = float(res.effective_resistance_ohm * 1.0e3)
+        metrics.append(ReferenceMetric(metric_name, r_ref_mohm, unit="mOhm", tolerance=tol))
+
+    case = ReferenceCase(
+        case_id="skfem_3d_thick_copper_calibration",
+        domain="dc_ir",
+        solver_source="scikit-fem 3D Hex1 Volumetric FEM (Converged Reference)",
+        description=(
+            "4.0 x 2.0 mm top-pad thick-copper bar (10 A, 25 C) across 4 oz, 10 oz, and 1.0 mm "
+            "thicknesses verifying 3D vertical current spreading resistance."
+        ),
+        metrics=tuple(metrics),
+    )
+    return evaluate_reference_case(case, actuals)
+
+
+def run_skfem_3d_filled_via_calibration() -> CaseComparisonResult:
+    """Calibrate 3D volumetric FEM resistance on a 0.40 mm solid copper-filled via transition.
+
+    Geometry: 2-layer stack (Top and Bottom 0.6 mm wide pads separated by 0.8 mm dielectric)
+    connected by a 0.40 mm solid copper-filled via at 25 C across 2 oz, 4 oz, and 6 oz stacks.
+    Compares standard 3D ROI resolution (dx=0.04 mm) against converged fine 3D reference (dx=0.025 mm).
+    """
+    from shapely.geometry import box
+
+    from eprjphys.solvers.dc_fem_3d import solve_dc_fem_3d
+    from eprjphys.solvers.dc_types import Roi3DConfig, TerminalSpec
+    from eprjphys.solvers.mesh_geometry import LayerCopperSpec, ViaSpec
+
+    sigma_cu_20 = 1.0 / copper_resistivity(20.0)
+    h_diel_mm = 0.8
+    tol = ToleranceBand(max_rel_err_pct=1.0)
+    actuals: dict[str, float] = {}
+    metrics: list[ReferenceMetric] = []
+
+    for oz in (2.0, 4.0, 6.0):
+        t_m = oz_to_m(oz)
+        t_mm = t_m * 1.0e3
+        l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 1.2, 0.6)], z_mm=0.5 * t_mm)
+        l_bot = LayerCopperSpec(
+            "Bot",
+            t_m,
+            polygons=[box(0.8, 0.0, 2.0, 0.6)],
+            z_mm=t_mm + h_diel_mm + 0.5 * t_mm,
+        )
+        via = ViaSpec(
+            x_mm=1.0,
+            y_mm=0.3,
+            drill_mm=0.40,
+            start_layer="Top",
+            end_layer="Bot",
+            pad_mm=0.6,
+            plating_m=25.0e-6,
+            fill_sigma_s_per_m=sigma_cu_20,
+        )
+        src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 0.2, 0.6), voltage_v=3.3)
+        snk = TerminalSpec("SNK", "Bot", box(1.8, 0.0, 2.0, 0.6), current_a=5.0)
+        res_std = solve_dc_fem_3d(
+            [l_top, l_bot],
+            [via],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 2.0, 0.6),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.04, dy_mm=0.04, nz_copper=4, nz_via=6),
+        )
+        res_ref = solve_dc_fem_3d(
+            [l_top, l_bot],
+            [via],
+            [src],
+            [snk],
+            bounds_mm=(0.0, 0.0, 2.0, 0.6),
+            temp_c=25.0,
+            config=Roi3DConfig(dx_mm=0.025, dy_mm=0.025, nz_copper=5, nz_via=8),
+        )
+        key = f"r_{int(oz)}oz_mohm"
+        actuals[key] = float(res_std.effective_resistance_ohm * 1.0e3)
+        metrics.append(
+            ReferenceMetric(key, float(res_ref.effective_resistance_ohm * 1.0e3), unit="mOhm", tolerance=tol)
+        )
+
+    case = ReferenceCase(
+        case_id="skfem_3d_filled_via_calibration",
+        domain="dc_ir",
+        solver_source="scikit-fem 3D Hex1 Converged Fine Reference (dx=0.025 mm)",
+        description=(
+            "0.40 mm solid copper-filled via transition across 2 oz, 4 oz, and 6 oz copper "
+            "stacks verifying 3D barrel-to-pad resistance convergence within 1.0%."
+        ),
+        metrics=tuple(metrics),
+    )
+    return evaluate_reference_case(case, actuals)
