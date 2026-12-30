@@ -1063,8 +1063,16 @@ def test_solver_streamwise_length_and_still_air(length: float | None) -> None:
         )
 
     result = solve(2)
-    expected = pcb_forced_convection_h(2, length or 0.01)
-    assert result.mean_h_conv_top_w_per_m2k == pytest.approx(expected)
+    dt_top = result.temperature_c[0] - 25.0
+    h_forced = pcb_forced_convection_h(2, length or 0.01, temp_rise_c=dt_top)
+    h_nat_top = pcb_natural_convection_h(
+        dt_top,
+        0.01 * 0.004 / 0.028,
+        "horizontal_up",
+        half_short_side_m=0.002,
+    )
+    expected = (h_forced**3 + h_nat_top**3) ** (1.0 / 3.0)
+    assert result.mean_h_conv_top_w_per_m2k == pytest.approx(expected.mean(), rel=1e-4)
     r_sub_1l = 1.6e-3 / 0.3
     dt_bot = (result.temperature_c[-1] - 25) / (
         1.0 + result.mean_h_conv_bottom_w_per_m2k * r_sub_1l
@@ -1547,3 +1555,246 @@ def test_feedback_rejects_non_finite_joule_and_stops_on_runaway(trial, monkeypat
     monkeypatch.setattr(thermal_feedback.CachedDCIRModel, "from_board", _bad_dc_from_board)
     with pytest.raises(ValueError, match="焦耳热功率场无效"):
         thermal_feedback.solve_feedback(board, dc, grid, model, ambient)
+
+
+def test_forced_convection_film_temperature_and_array_guards() -> None:
+    # Scalar default (temp_rise_c=0.0) matches explicit temp_rise_c=0.0 and returns float.
+    h0 = pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0)
+    assert isinstance(h0, float)
+    assert h0 == pytest.approx(pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=0.0))
+
+    # Film temperature T_f = T_amb + 0.5 * dT shifts air properties identically to raising T_amb by 0.5 * dT.
+    h_hot_scalar = pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=80.0)
+    h_at_film_amb = pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=65.0, temp_rise_c=0.0)
+    assert isinstance(h_hot_scalar, float)
+    assert h_hot_scalar == pytest.approx(h_at_film_amb, rel=1e-12)
+    assert h_hot_scalar != pytest.approx(h0, rel=1e-3)
+
+    # Array temp_rise_c returns matching ndarray and matches element-wise scalar values.
+    rises = np.array([[0.0, 40.0], [80.0, 100.0]], dtype=np.float64)
+    h_arr = pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=rises)
+    assert isinstance(h_arr, np.ndarray)
+    assert h_arr.shape == rises.shape
+    for idx in np.ndindex(rises.shape):
+        assert h_arr[idx] == pytest.approx(
+            pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=float(rises[idx])),
+            rel=1e-12,
+        )
+
+    # Zero airflow yields exact 0.0 for both scalar and array inputs.
+    assert pcb_forced_convection_h(0.0, 0.05, temp_rise_c=50.0) == 0.0
+    zero_arr = pcb_forced_convection_h(0.0, 0.05, temp_rise_c=rises)
+    assert isinstance(zero_arr, np.ndarray)
+    np.testing.assert_array_equal(zero_arr, np.zeros_like(rises))
+
+    # Guard film_k <= 0.0, non-finite film_k, and Re_L > 1e7 on array inputs.
+    with pytest.raises(ValueError, match="Film temperature"):
+        pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=np.array([0.0, -700.0]))
+    with pytest.raises(ValueError, match="Film temperature"):
+        pcb_forced_convection_h(2.0, 0.05, ambient_temp_c=25.0, temp_rise_c=np.array([0.0, math.nan]))
+    with pytest.raises(ValueError, match="Re_L <= 1e7"):
+        pcb_forced_convection_h(200.0, 1.0, ambient_temp_c=25.0, temp_rise_c=np.array([0.0, 10.0]))
+
+
+def test_mixed_convection_churchill_usagi_board_and_2r_package() -> None:
+    layers = [ThermalLayerSpec("top", 35e-6, 1.0)]
+    xs = np.arange(10.0)
+    ys = np.arange(10.0)
+    power = np.full((1, 10, 10), 2e-3)
+
+    # Moderate airflow (0.4 m/s) where forced and natural convection are comparable.
+    res_mixed = solve_thermal_25d(
+        layers,
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            airflow_m_per_s=0.4,
+            airflow_side="top",
+            include_radiation=False,
+        ),
+        joule_power_map_w=power,
+    )
+    dt_top = res_mixed.temperature_c[0] - 25.0
+    h_forced = pcb_forced_convection_h(0.4, 0.01, temp_rise_c=dt_top)
+    h_nat = pcb_natural_convection_h(
+        dt_top,
+        0.01 * 0.01 / 0.04,
+        "horizontal_up",
+        half_short_side_m=0.005,
+    )
+    blended = (h_forced**3 + h_nat**3) ** (1.0 / 3.0)
+    assert res_mixed.mean_h_conv_top_w_per_m2k == pytest.approx(blended.mean(), rel=1e-4)
+    assert res_mixed.mean_h_conv_top_w_per_m2k > float(np.maximum(h_forced, h_nat).mean())
+    assert abs(res_mixed.heat_balance_error_w) < 1e-7
+
+    # Explicit forced override must remain untouched.
+    res_override = solve_thermal_25d(
+        layers,
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            airflow_m_per_s=0.4,
+            airflow_side="top",
+            forced_h_conv_top_override_w_per_m2k=42.0,
+            include_radiation=False,
+        ),
+        joule_power_map_w=power,
+    )
+    assert res_override.mean_h_conv_top_w_per_m2k == pytest.approx(42.0)
+
+    # 2R package case under mixed convection converges cleanly with exact heat balance.
+    pkg = HeatSourceSpec(
+        name="U1",
+        layer="top",
+        region=(3.0, 3.0, 7.0, 7.0),
+        power_w=0.8,
+        theta_jb_c_per_w=15.0,
+        theta_jc_c_per_w=4.0,
+        body_area_mm2=16.0,
+    )
+    res_pkg_still = solve_thermal_25d(
+        layers,
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            airflow_m_per_s=0.0,
+            airflow_side="top",
+            include_radiation=False,
+        ),
+        heat_sources=[pkg],
+    )
+    res_pkg_mixed = solve_thermal_25d(
+        layers,
+        xs,
+        ys,
+        1.0,
+        1.0,
+        materials=ThermalMaterialProps(
+            small_board_convection=True,
+            airflow_m_per_s=0.8,
+            airflow_side="top",
+            include_radiation=False,
+        ),
+        heat_sources=[pkg],
+    )
+    assert res_pkg_mixed.boundary_converged is True
+    assert abs(res_pkg_mixed.heat_balance_error_w) < 1e-7
+    assert res_pkg_mixed.device_results[0].junction_temp_c < res_pkg_still.device_results[0].junction_temp_c
+    assert res_pkg_mixed.device_results[0].heat_to_top_w > res_pkg_still.device_results[0].heat_to_top_w
+
+
+def test_2r_package_per_package_case_emissivity() -> None:
+    layers = [ThermalLayerSpec("top", 35e-6, 1.0)]
+    xs = np.arange(12.0)
+    ys = np.arange(12.0)
+
+    def _solve(case_eps: float | None, *, include_rad: bool = True, board_eps: float = 0.85):
+        pkg = HeatSourceSpec(
+            name="U1",
+            layer="top",
+            region=(4.0, 4.0, 8.0, 8.0),
+            power_w=1.0,
+            theta_jb_c_per_w=20.0,
+            theta_jc_c_per_w=3.0,
+            body_area_mm2=100.0,
+            case_emissivity=case_eps,
+        )
+        return solve_thermal_25d(
+            layers,
+            xs,
+            ys,
+            1.0,
+            1.0,
+            materials=ThermalMaterialProps(
+                emissivity=board_eps,
+                include_radiation=include_rad,
+                h_conv_top_w_per_m2k=10.0,
+                h_conv_bottom_w_per_m2k=10.0,
+            ),
+            heat_sources=[pkg],
+        )
+
+    res_default = _solve(None, board_eps=0.85)
+    res_same = _solve(0.85, board_eps=0.85)
+    res_epoxy = _solve(0.95, board_eps=0.85)
+    res_metal = _solve(0.05, board_eps=0.85)
+    res_zero = _solve(0.0, board_eps=0.85)
+
+    # Unset case_emissivity inherits mats.emissivity.
+    assert res_default.device_results[0].junction_temp_c == pytest.approx(
+        res_same.device_results[0].junction_temp_c, rel=1e-10
+    )
+    assert res_default.device_results[0].heat_to_top_w == pytest.approx(
+        res_same.device_results[0].heat_to_top_w, rel=1e-10
+    )
+    # Higher case emissivity increases radiative cooling from package top and lowers Tj.
+    assert res_epoxy.device_results[0].heat_to_top_w > res_metal.device_results[0].heat_to_top_w
+    assert res_metal.device_results[0].heat_to_top_w > res_zero.device_results[0].heat_to_top_w
+    assert res_epoxy.device_results[0].junction_temp_c < res_metal.device_results[0].junction_temp_c
+    assert res_metal.device_results[0].junction_temp_c < res_zero.device_results[0].junction_temp_c
+    assert abs(res_epoxy.heat_balance_error_w) < 1e-7
+    assert abs(res_metal.heat_balance_error_w) < 1e-7
+
+    # include_radiation=False disables package radiation even if case_emissivity is set.
+    res_no_rad_hi = _solve(0.95, include_rad=False)
+    res_no_rad_lo = _solve(0.0, include_rad=False)
+    assert res_no_rad_hi.device_results[0].junction_temp_c == pytest.approx(
+        res_no_rad_lo.device_results[0].junction_temp_c, rel=1e-12
+    )
+
+    # Invalid case_emissivity values must raise ValueError.
+    for bad_eps in (-0.01, 1.01, math.nan, math.inf):
+        with pytest.raises(ValueError, match="case_emissivity"):
+            _solve(bad_eps)
+
+
+def test_feedback_divergence_early_exit_and_heat_balance_guard(trial, monkeypatch) -> None:
+    from dataclasses import replace
+
+    board, dc, grid, model, ambient = trial
+    orig_solve = model.solve_with_joule
+
+    # 1. Three-step diverging residuals and rising peak temperature stop early at iteration 4.
+    call_idx = 0
+    step_temps = [45.0, 52.0, 66.0, 92.0, 130.0]
+
+    def _diverging_solve(*args, **kwargs):
+        nonlocal call_idx
+        res = orig_solve(*args, **kwargs)
+        t_val = step_temps[min(call_idx, len(step_temps) - 1)]
+        call_idx += 1
+        t_arr = np.full_like(res.temperature_c, t_val)
+        return replace(
+            res,
+            temperature_c=t_arr,
+            peak_temp_c=t_val,
+            boundary_converged=True,
+            heat_balance_error_w=0.0,
+        )
+
+    monkeypatch.setattr(model, "solve_with_joule", _diverging_solve)
+    _, _, iterations, converged = thermal_feedback.solve_feedback(board, dc, grid, model, ambient)
+    assert iterations == 4
+    assert converged is False
+
+    # 2. Large heat_balance_error_w prevents false convergence even when residual <= _TOL_C.
+    def _bad_balance_solve(*args, **kwargs):
+        res = orig_solve(*args, **kwargs)
+        return replace(res, boundary_converged=True, heat_balance_error_w=0.05)
+
+    monkeypatch.setattr(model, "solve_with_joule", _bad_balance_solve)
+    monkeypatch.setattr(thermal_feedback, "_MAX_ITERATIONS", 5)
+    _, _, iterations_hb, converged_hb = thermal_feedback.solve_feedback(
+        board, dc, grid, model, ambient
+    )
+    assert iterations_hb == 5
+    assert converged_hb is False

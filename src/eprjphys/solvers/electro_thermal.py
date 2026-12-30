@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 
 from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
+
+
+def is_electro_thermal_diverging(
+    raw_diffs: Sequence[float],
+    peak_temps: Sequence[float],
+) -> bool:
+    """Detect three-step monotonic residual growth accompanied by rising peak temperature."""
+    return (
+        len(raw_diffs) >= 4
+        and raw_diffs[-1] > raw_diffs[-2] * 1.02
+        and raw_diffs[-2] > raw_diffs[-3] * 1.02
+        and peak_temps[-1] > peak_temps[-2] > peak_temps[-3]
+    )
 
 
 @dataclass(slots=True)
@@ -54,6 +68,8 @@ def solve_coupled_electro_thermal(
 
     temp_c = float(ambient_temp_c)
     last_ir: DcIrGridResult | None = None
+    raw_diffs: list[float] = []
+    peak_temps: list[float] = []
 
     for step in range(1, max_iter + 1):
         ir_res = solve_dc_ir_grid(
@@ -70,8 +86,12 @@ def solve_coupled_electro_thermal(
         last_ir = ir_res
         total_p = ir_res.joule_power_w + max(device_power_w, 0.0)
         next_temp = ambient_temp_c + r_theta_c_per_w * total_p
+        raw_diff = abs(next_temp - temp_c)
+        raw_diffs.append(raw_diff)
+        peak_temps.append(next_temp)
 
-        if not math.isfinite(next_temp) or next_temp > max_safe_temp_c:
+        diverging = is_electro_thermal_diverging(raw_diffs, peak_temps)
+        if not math.isfinite(next_temp) or next_temp > max_safe_temp_c or diverging:
             return ElectroThermalResult(
                 converged=False,
                 iterations=step,
@@ -84,16 +104,32 @@ def solve_coupled_electro_thermal(
                 thermal_runaway_risk=True,
             )
 
-        if abs(next_temp - temp_c) <= tol_c:
+        if raw_diff <= tol_c:
+            synced_ir = (
+                ir_res
+                if next_temp == temp_c
+                else solve_dc_ir_grid(
+                    copper_mask=copper_mask,
+                    dx_m=dx_m,
+                    dy_m=dy_m,
+                    thickness_m=thickness_m,
+                    source_mask=source_mask,
+                    sink_mask=sink_mask,
+                    current_a=current_a,
+                    temp_c=next_temp,
+                    v_source=v_source,
+                )
+            )
+            synced_total_p = synced_ir.joule_power_w + max(device_power_w, 0.0)
             return ElectroThermalResult(
                 converged=True,
                 iterations=step,
                 ambient_temp_c=ambient_temp_c,
                 steady_temp_c=next_temp,
                 temp_rise_c=next_temp - ambient_temp_c,
-                joule_power_w=ir_res.joule_power_w,
-                total_power_w=total_p,
-                final_ir_result=ir_res,
+                joule_power_w=synced_ir.joule_power_w,
+                total_power_w=synced_total_p,
+                final_ir_result=synced_ir,
                 thermal_runaway_risk=False,
             )
         temp_c = next_temp if step == 1 else damping * next_temp + (1.0 - damping) * temp_c
