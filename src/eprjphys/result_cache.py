@@ -237,9 +237,12 @@ class _FallbackSolverDiskCache:
 @cache
 def _backend():
     try:
-        from eprjphys.server.solver_disk_cache import SolverDiskCache, resolve_cache_ttl_seconds
+        from eprjphys.orchestration.solver_disk_cache import (
+            SolverDiskCache,
+            resolve_cache_ttl_seconds,
+        )
     except ModuleNotFoundError as exc:
-        if exc.name != "eprjphys.server.solver_disk_cache":
+        if exc.name != "eprjphys.orchestration.solver_disk_cache":
             raise
         return _FallbackSolverDiskCache, _resolve_cache_ttl_seconds
     return SolverDiskCache, resolve_cache_ttl_seconds
