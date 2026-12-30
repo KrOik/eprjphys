@@ -167,7 +167,14 @@ class RemedyProposeRequest(RemedyPhysicsMixin):
 
 
 class RemedyApplyProposalRequest(RemedyPhysicsMixin):
-    """Recompute and apply the requested rail proposal to an explicitly selected board."""
+    """Apply an approved `patch_ref` or recomputed rail proposal to an explicitly selected board."""
+
+    board_source_alternatives = ("patch_ref",)
+
+    patch_ref: str | None = Field(
+        default=None,
+        description="Optional approved `p_*` patch handle to apply exclusively without regenerating.",
+    )
 
     limit: StrictInt = Field(
         default=10,
@@ -178,7 +185,7 @@ class RemedyApplyProposalRequest(RemedyPhysicsMixin):
 
     dry_run: StrictBool = Field(
         json_schema_extra={"const": False},
-        description="Explicitly set false to authorize applying the regenerated proposal.",
+        description="Explicitly set false to authorize applying the proposal.",
     )
 
     @field_validator("dry_run")
