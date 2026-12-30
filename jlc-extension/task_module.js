@@ -443,10 +443,19 @@ var eprjphysTaskModule = (() => {
       };
     }
     if (typeof drcResult === 'object') {
-      let incomplete =
-        drcResult.state === 'incomplete' ||
-        drcResult.incomplete === true ||
-        Number(drcResult.failedItems || 0) > 0;
+      let incomplete = Boolean(
+        drcResult.ok === false ||
+        drcResult.complete === false ||
+        drcResult.drcComplete === false ||
+        drcResult.incomplete ||
+        drcResult.drcIncomplete ||
+        drcResult.cancelled ||
+        drcResult.error ||
+        drcResult.truncated ||
+        drcResult.hasMore ||
+        Number(drcResult.failedItems || 0) > 0 ||
+        (drcResult.state != null && !['passed', 'failed'].includes(drcResult.state)),
+      );
       const list = Array.isArray(drcResult.violations)
         ? drcResult.violations
         : Array.isArray(drcResult.errors)
@@ -463,15 +472,18 @@ var eprjphysTaskModule = (() => {
         if (rawVal !== undefined && rawVal !== null) {
           if (typeof rawVal !== 'number' || !Number.isSafeInteger(rawVal) || rawVal < 0) {
             incomplete = true;
-          } else if (explicitCount === null || rawVal > explicitCount) {
+          } else if (explicitCount === null) {
             explicitCount = rawVal;
+          } else if (rawVal !== explicitCount) {
+            incomplete = true;
+            if (rawVal > explicitCount) explicitCount = rawVal;
           }
         }
       }
       if (list) {
         if (
           (drcResult.state === 'failed' && list.length === 0) ||
-          (explicitCount !== null && explicitCount > list.length)
+          (explicitCount !== null && explicitCount !== list.length)
         ) {
           incomplete = true;
         }

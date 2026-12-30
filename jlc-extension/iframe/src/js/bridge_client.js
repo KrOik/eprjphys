@@ -1421,94 +1421,34 @@
   }
 
   async function readEdaProjectContext() {
+    const probed = await _getClientBridgeProtocol().probeActiveBoardContext(hasEda() ? eda : null);
+    const doc = probed.activeDoc;
     const ctx = {
-      hasEda: hasEda(),
-      projectUuid: null,
-      projectName: '',
-      documentUuid: null,
-      boardName: '',
-      hasOpenProject: false,
-      hasOpenPcb: false,
-      probedProject: false,
-      probedPcb: false,
+      hasEda: probed.hasEda,
+      projectUuid: probed.projectUuid,
+      projectName: probed.projectName,
+      documentUuid: probed.documentUuid,
+      boardName: probed.boardName,
+      hasOpenProject: probed.hasOpenProject,
+      hasOpenPcb: probed.hasOpenPcb,
+      probedProject: probed.probedProject,
+      probedPcb: probed.probedPcb,
     };
     if (!ctx.hasEda) return ctx;
-    const hasProjectApi = Boolean(eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function');
-    const hasPcbApi = Boolean(eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function');
-    if (hasProjectApi) ctx.probedProject = true;
-    if (hasPcbApi) ctx.probedPcb = true;
-    const [projRes, pcbRes] = await Promise.allSettled([
-      hasProjectApi ? Promise.resolve().then(() => eda.dmt_Project.getCurrentProjectInfo()) : Promise.resolve(null),
-      hasPcbApi ? Promise.resolve().then(() => eda.dmt_Pcb.getCurrentPcbInfo()) : Promise.resolve(null),
-    ]);
-    if (projRes.status === 'fulfilled') {
-      const proj = projRes.value;
-      if (proj && typeof proj === 'object') {
-        if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
-          ctx.projectUuid = proj.uuid.trim();
-          ctx.hasOpenProject = true;
-        }
-        const pName = proj.friendlyName || proj.name || proj.title || '';
-        if (typeof pName === 'string' && pName.trim()) {
-          ctx.projectName = pName.trim();
-          ctx.hasOpenProject = true;
-        }
-      }
-    }
-    if (pcbRes.status === 'fulfilled') {
-      const pcb = pcbRes.value;
-      if (pcb && typeof pcb === 'object') {
-        if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
-          ctx.documentUuid = pcb.uuid.trim();
-          if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
-          ctx.hasOpenPcb = true;
-          ctx.hasOpenProject = true;
-        }
-        const bName = pcb.name || pcb.title || pcb.friendlyName || '';
-        if (typeof bName === 'string' && bName.trim()) {
-          ctx.boardName = bName.trim();
-          ctx.hasOpenPcb = true;
-          ctx.hasOpenProject = true;
-        }
-      }
-    }
-    if (!ctx.documentUuid || !ctx.projectUuid) {
-      try {
-        if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
-          ctx.probedPcb = true;
-          const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-          if (doc && typeof doc === 'object' && (!ctx.documentUuid || ctx.documentUuid === doc.uuid)) {
-            if (typeof doc.parentProjectUuid === 'string' && doc.parentProjectUuid) {
-              ctx.projectUuid = doc.parentProjectUuid;
-              ctx.hasOpenProject = true;
-            }
-            if (typeof doc.uuid === 'string' && doc.uuid.trim()) {
-              ctx.documentUuid = doc.uuid.trim();
-            }
-            const dName = doc.name || doc.title || '';
-            if (!ctx.boardName && typeof dName === 'string' && dName.trim()) {
-              ctx.boardName = dName.trim();
-            }
-            if (doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) {
-              ctx.hasOpenPcb = true;
-              ctx.hasOpenProject = true;
-            } else if (
-              doc.documentType === 1 ||
-              doc.documentType === 2 ||
-              String(doc.documentType || '').toLowerCase().includes('sch')
-            ) {
-              ctx.hasOpenProject = true;
-              captureActiveSchematicSheetPassive(
-                ctx.projectUuid || state.projectUuid,
-                ctx.projectName || state.projectName,
-                doc
-              );
-            }
-          }
-        }
-      } catch (_eDoc) {
-        // Host API optional
-      }
+    if (
+      doc &&
+      !(doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) &&
+      (
+        doc.documentType === 1 ||
+        doc.documentType === 2 ||
+        String(doc.documentType || '').toLowerCase().includes('sch')
+      )
+    ) {
+      captureActiveSchematicSheetPassive(
+        ctx.projectUuid || state.projectUuid,
+        ctx.projectName || state.projectName,
+        doc
+      );
     }
     if (ctx.projectUuid) state.projectUuid = ctx.projectUuid;
     if (ctx.projectName) state.projectName = ctx.projectName;

@@ -299,7 +299,7 @@ export default defineConfig({
           '\nexport default edaEsbuildExportName;';
       }
       const group = groups[id.substring(1)];
-      const needsProtocol = ['bridge_client', 'physics_board', 'workbench_bridge']
+      const needsProtocol = ['core_state', 'bridge_client', 'vcs_client', 'physics_board', 'workbench_bridge']
         .some(name => group.files.includes(name));
       const needsSha256 = ['vault_security', 'engine_version']
         .some(name => group.files.includes(name));
