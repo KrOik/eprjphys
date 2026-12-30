@@ -412,23 +412,35 @@ class LcedaCliAdapter:
             self._rollback_lines(patch)
             return
         snap = self._snapshots.pop(patch.patch_id, None)
+        disk_error: Exception | None = None
         if snap is not None:
-            verified = restore_snapshot(snap)
-            if not verified:
-                raise LcedaCliCrashError(
-                    f"SHA-256 verification failed while restoring snapshot for {snap.path}"
-                )
+            try:
+                verified = restore_snapshot(snap)
+            except OSError as exc:
+                disk_error = exc
+            else:
+                if not verified:
+                    disk_error = LcedaCliCrashError(
+                        f"SHA-256 verification failed while restoring snapshot for {snap.path}"
+                    )
+        undo_error: Exception | None = None
         if self._session_id is not None:
             try:
-                self._client.invoke(
+                undo_resp = self._client.invoke(
                     self._session_id,
                     LCEDA_API_METHODS["doc_undo_last_command_group"],
                     code="return await eda.pcb_Document.undoLastCommandGroup();",
                 )
-            except LcedaCliError:
-                # Disk snapshot rollback is authoritative if editor command undo fails.
-                if snap is None:
-                    raise
+            except LcedaCliError as exc:
+                undo_error = exc
+            else:
+                if undo_resp.value is False:
+                    undo_error = LcedaCliError(
+                        "Editor undoLastCommandGroup returned False during rollback"
+                    )
+        if disk_error is not None or undo_error is not None:
+            self._uncertain = True
+            raise disk_error or undo_error
 
     def run_drc(self) -> DrcReport:
         sid = self._ensure_session()
