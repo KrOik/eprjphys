@@ -583,14 +583,14 @@ def apply_gate_waivers(
             ),
             "unmapped": f"未归属实体 {unmapped} 个",
         }
-        strict = bool(out.get("strict", False))
-        cov_ratio = float(out.get("coverage_ratio", 1.0) or 0.0)
+        raw_cov = out.get("coverage_ratio")
+        cov_ratio = 1.0 if raw_cov is None else float(raw_cov)
         passed = err_cnt == 0
         if err_cnt > 0:
             verdict_status = "fail"
         elif waived:
             verdict_status = "waived"
-        elif cov_ratio < 1.0 and not strict:
+        elif warn_cnt > 0 or cov_ratio < 1.0:
             verdict_status = "conditional"
         else:
             verdict_status = "pass"

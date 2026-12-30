@@ -206,6 +206,14 @@ class GateCollisionRequest(IndexedBoardSourceMixin):
         default=False,
         description="Force re-export of 3D component OBJ meshes when `lceda-pro` CLI is available.",
     )
+    manifest_path: str | None = Field(
+        default=None,
+        description="Optional path to eprjphys.yaml manifest for collision waivers.",
+    )
+    repo_root: str | None = Field(
+        default=None,
+        description="Optional HardwareRepo root directory for eprjphys.yaml waiver discovery.",
+    )
 
 
 class GateCollisionResponse(McpOutputModel):
