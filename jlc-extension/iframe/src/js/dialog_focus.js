@@ -6,15 +6,28 @@
     let docEscapeBound = false;
 
     function isAvailable(el) {
-      return el instanceof HTMLElement && !el.matches(':disabled') && !el.closest('[hidden], [inert]') &&
+      return el instanceof HTMLElement && el.isConnected && !el.matches(':disabled') && !el.closest('[hidden], [inert]') &&
         el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
     }
 
     function isOpen(dialog, entry) {
-      if (!dialog) return false;
+      if (!dialog || dialog.isConnected === false) return false;
+      if (entry && entry.kind === 'overlay') {
+        return typeof entry.isOpen === 'function' ? Boolean(entry.isOpen()) : !dialog.hidden;
+      }
       const mode = entry ? entry.visibility : (dialog.hasAttribute('hidden') ? 'hidden' : 'class');
       if (mode === 'hidden') return !dialog.hidden;
-      return dialog.classList.contains('open') || Boolean(dialog.open);
+      return dialog.classList.contains('open') || Boolean(dialog.open) || (dialog.tagName === 'DIALOG' && dialog.hasAttribute('open'));
+    }
+
+    function restoreFocusTarget(target) {
+      if (!target || target === document.body || !isAvailable(target)) return false;
+      try {
+        target.focus({ preventScroll: true });
+        return true;
+      } catch (_e) {
+        return false;
+      }
     }
 
     function focusInitial(dialog, initialId) {
@@ -35,7 +48,7 @@
       if (docEscapeBound || typeof document === 'undefined' || !document.addEventListener) return;
       docEscapeBound = true;
       document.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'Escape' || ev.defaultPrevented || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+        if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
         for (let i = openStack.length - 1; i >= 0; i -= 1) {
           const dialog = openStack[i];
           const entry = dialogs.get(dialog);
@@ -45,11 +58,92 @@
           }
           if (typeof entry.close === 'function') {
             ev.preventDefault();
-            entry.close();
+            ev.stopPropagation();
+            entry.close('escape');
           }
           return;
         }
-      });
+      }, true);
+    }
+
+    function attachOverlay(el, opts) {
+      if (!el || typeof el.addEventListener !== 'function') {
+        return { detach() {}, restoreOpener() { return false; } };
+      }
+      const o = opts && typeof opts === 'object' ? opts : {};
+      bindDocumentEscape();
+
+      const opener = o.opener !== undefined ? o.opener : document.activeElement;
+      const anchor = o.anchor || null;
+      const dismissOnFocusOut = Boolean(o.dismissOnFocusOut);
+      let detached = false;
+
+      const entry = {
+        kind: 'overlay',
+        opener,
+        anchor,
+        isOpen: typeof o.isOpen === 'function' ? o.isOpen : () => el.isConnected && !el.hidden,
+        close: (reason) => {
+          if (typeof o.close === 'function') o.close(reason);
+        },
+      };
+      dialogs.set(el, entry);
+      const existingIdx = openStack.indexOf(el);
+      if (existingIdx !== -1) openStack.splice(existingIdx, 1);
+      openStack.push(el);
+
+      const isInsideOverlayOrAnchor = (node) => Boolean(
+        node instanceof Node && (el.contains(node) || (anchor && anchor.contains(node)))
+      );
+
+      const onFocusOut = (ev) => {
+        if (detached || !dismissOnFocusOut || !isOpen(el, entry)) return;
+        const next = ev.relatedTarget;
+        if (next) {
+          if (isInsideOverlayOrAnchor(next)) return;
+          entry.close('focusout');
+          return;
+        }
+        queueMicrotask(() => {
+          if (detached || !isOpen(el, entry)) return;
+          const active = document.activeElement;
+          if (active && isInsideOverlayOrAnchor(active)) return;
+          entry.close('focusout');
+        });
+      };
+
+      if (dismissOnFocusOut) {
+        el.addEventListener('focusout', onFocusOut);
+      }
+
+      function restoreOpener() {
+        return restoreFocusTarget(entry.anchor || entry.opener);
+      }
+
+      function detach(detachOpts) {
+        if (detached) return;
+        detached = true;
+        if (dismissOnFocusOut) {
+          el.removeEventListener('focusout', onFocusOut);
+        }
+        const idx = openStack.indexOf(el);
+        if (idx !== -1) openStack.splice(idx, 1);
+        dialogs.delete(el);
+
+        const d = detachOpts && typeof detachOpts === 'object' ? detachOpts : {};
+        const mode = d.restoreFocus !== undefined ? d.restoreFocus : 'if-inside';
+        if (mode === false) return;
+        if (mode === 'always') {
+          restoreFocusTarget(entry.anchor || entry.opener);
+          return;
+        }
+        const active = document.activeElement;
+        if (el.contains(active) || active === document.body) {
+          restoreFocusTarget(entry.opener);
+        }
+      }
+
+      return { detach, restoreOpener };
     }
 
     function configure(dialog, initialId, triggerId, closeFn, opts) {
@@ -115,31 +209,31 @@
     function open(dialog, opener) {
       if (!dialog) return;
       const entry = dialogs.get(dialog);
-      if (!entry) return;
-      if (isOpen(dialog, entry)) {
+      const visibility = entry ? entry.visibility : (dialog.hasAttribute('hidden') ? 'hidden' : 'class');
+      if (entry && isOpen(dialog, entry)) {
         focusInitial(dialog, entry.initialId);
         return;
       }
-      entry.opener = opener || document.activeElement;
-      if (entry.visibility === 'hidden') {
+      if (entry) {
+        entry.opener = opener || document.activeElement;
+      }
+      if (visibility === 'hidden') {
         dialog.hidden = false;
-        if (typeof dialog.showModal === 'function' && !dialog.open) {
-          try {
-            dialog.showModal();
-          } catch (_e) {
-            dialog.setAttribute?.('open', 'open');
-          }
-        }
       } else {
         dialog.classList.add('open');
-        if (typeof dialog.showModal === 'function' && !dialog.open) {
+      }
+      if (dialog.tagName === 'DIALOG' && !dialog.open) {
+        if (typeof dialog.showModal === 'function') {
           try {
             dialog.showModal();
           } catch (_e) {
             dialog.setAttribute?.('open', 'open');
           }
+        } else {
+          dialog.setAttribute?.('open', 'open');
         }
       }
+      if (!entry) return;
       const idx = openStack.indexOf(dialog);
       if (idx !== -1) openStack.splice(idx, 1);
       openStack.push(dialog);
@@ -149,14 +243,25 @@
     function close(dialog) {
       if (!dialog) return;
       const entry = dialogs.get(dialog);
-      if (!entry || !isOpen(dialog, entry)) return;
+      if (!entry) {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          try { dialog.close(); } catch (_e) {}
+        }
+        if (dialog.tagName === 'DIALOG' && dialog.hasAttribute?.('open')) {
+          dialog.removeAttribute?.('open');
+        }
+        dialog.classList.remove('open');
+        return;
+      }
+      if (!isOpen(dialog, entry)) return;
       const idx = openStack.indexOf(dialog);
       if (idx !== -1) openStack.splice(idx, 1);
       const active = document.activeElement;
       const restore = dialog.contains(active) || active === document.body;
       if (typeof dialog.close === 'function' && dialog.open) {
         try { dialog.close(); } catch (_e) {}
-      } else if (dialog.tagName === 'DIALOG') {
+      }
+      if (dialog.tagName === 'DIALOG' && dialog.hasAttribute?.('open')) {
         dialog.removeAttribute?.('open');
       }
       if (entry.visibility === 'hidden') {
@@ -173,5 +278,5 @@
       entry.opener = null;
     }
 
-    return { configure, open, close };
+    return { configure, open, close, attachOverlay };
   })();

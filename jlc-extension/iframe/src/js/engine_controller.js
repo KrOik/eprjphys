@@ -797,6 +797,8 @@
       return true;
     }
 
+    let engineTabsCtrl = null;
+
     function setActiveTab(tab) {
       const next = tab === 'advanced' ? 'advanced' : 'setup';
       const setupTab = $('engineTabSetup');
@@ -806,10 +808,15 @@
       if (setupTab) {
         setupTab.classList.toggle('active', next === 'setup');
         setupTab.setAttribute('aria-selected', next === 'setup' ? 'true' : 'false');
+        setupTab.setAttribute('tabindex', next === 'setup' ? '0' : '-1');
       }
       if (advTab) {
         advTab.classList.toggle('active', next === 'advanced');
         advTab.setAttribute('aria-selected', next === 'advanced' ? 'true' : 'false');
+        advTab.setAttribute('tabindex', next === 'advanced' ? '0' : '-1');
+      }
+      if (engineTabsCtrl) {
+        engineTabsCtrl.sync(next === 'advanced' ? advTab : setupTab);
       }
       if (setupPanel) setupPanel.hidden = next !== 'setup';
       if (advPanel) advPanel.hidden = next !== 'advanced';
@@ -875,6 +882,10 @@
       if (typeof resetBridgeEndpointCheck === 'function') {
         resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
       }
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.close(drawer);
+        return;
+      }
       try {
         if (typeof drawer.close === 'function' && drawer.open) {
           drawer.close();
@@ -889,6 +900,7 @@
 
     async function open(opts) {
       const o = (opts && typeof opts === 'object') ? opts : {};
+      const opener = typeof document !== 'undefined' ? document.activeElement : null;
       if (hasOpenOverlayBackdrop()) {
         const closed = await closeOverlayBackdrops();
         if (!closed) return false;
@@ -915,7 +927,9 @@
       }
       if (current && !probe) schedule(150);
       if (drawer) {
-        if (!drawer.open) {
+        if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+          EDS.DialogFocus.open(drawer, opener);
+        } else if (!drawer.open) {
           if (typeof drawer.showModal === 'function') drawer.showModal();
           else drawer.setAttribute('open', '');
         }
@@ -2268,23 +2282,40 @@
     function init() {
       syncSetup();
       const pill = $('connPill');
-      pill.tabIndex = 0;
-      pill.setAttribute('role', 'button');
-      pill.onclick = open;
-      pill.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') open();
-      };
-      drawer.addEventListener('cancel', (ev) => {
-        ev.preventDefault();
-        if (isBackdropOpen('edsConfirmBackdrop') && typeof closeSettingsConfirmModal === 'function') {
-          closeSettingsConfirmModal(false);
-          return;
+      if (pill) {
+        if (pill.tagName !== 'BUTTON') {
+          pill.tabIndex = 0;
+          pill.setAttribute('role', 'button');
         }
-        closeDrawer();
-      });
+        pill.onclick = () => { void open(); };
+        pill.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            open();
+          }
+        };
+      }
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure(drawer, 'engineClose', 'connPill', closeDrawer, { visibility: 'class' });
+      } else {
+        drawer.addEventListener('cancel', (ev) => {
+          ev.preventDefault();
+          if (isBackdropOpen('edsConfirmBackdrop') && typeof closeSettingsConfirmModal === 'function') {
+            closeSettingsConfirmModal(false);
+            return;
+          }
+          closeDrawer();
+        });
+      }
       drawer.addEventListener('click', (ev) => {
         if (ev.target === drawer) closeDrawer();
       });
+      const engineTabsEl = drawer.querySelector('.engineTabs[role="tablist"]');
+      if (engineTabsEl && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        engineTabsCtrl = EDS.attachTablist(engineTabsEl, {
+          onSelect: (tabEl) => setActiveTab(tabEl.getAttribute('data-engine-tab') || 'setup'),
+        });
+      }
       for (const [tabId, tabName] of /** @type {const} */ ([
         ['engineTabSetup', 'setup'],
         ['engineTabAdvanced', 'advanced'],

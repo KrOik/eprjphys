@@ -47,7 +47,9 @@ def _check_lands(before, after, planned, ref, pins):
         if p.net != q.net:
             changed.update(baseline_net=p.net, after_net=q.net)
             nets += 1
-        if canonical_layer(p.layer) != canonical_layer(q.layer):
+        if canonical_layer(p.layer, board=before.board) != canonical_layer(
+            q.layer, board=after.board
+        ):
             changed.update(baseline_layer=p.layer, after_layer=q.layer)
             layers += 1
         if distance or changed:
@@ -92,8 +94,8 @@ def check_poses(
                 expected_angle_deg=expected["angle_deg"],
                 after_angle_deg=actual["angle_deg"],
                 angle_error_deg=round(turn - 360 if turn > 180 else turn, 6),
-                layer_changed=canonical_layer(actual["layer"])
-                != canonical_layer(expected["layer"]),
+                layer_changed=canonical_layer(actual["layer"], board=after.board)
+                != canonical_layer(expected["layer"], board=before.board),
                 footprint_changed=actual["footprint"] != expected["footprint"],
                 **_check_lands(before, after, planned, ref, pins[ref]),
             )

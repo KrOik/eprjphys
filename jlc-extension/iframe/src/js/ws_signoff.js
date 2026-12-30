@@ -1982,18 +1982,23 @@
         EDS.TechDetails('技术详情', techEntries);
     }
 
-    function closeMoreMenu(wrapEl) {
+    function closeMoreMenu(wrapEl, opts) {
       ui.menuOpen = false;
       const wrap = wrapEl || (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector('.so-menu-wrap') : null);
       if (!wrap) return;
       const pop = wrap.querySelector('.so-menu-pop');
+      if (pop instanceof HTMLElement && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+        EDS.MenuButton.close(pop, opts);
+        return;
+      }
       if (pop) pop.classList.remove('open');
       const btn = wrap.querySelector('#btnSoMoreMenu');
       if (btn) btn.setAttribute('aria-expanded', 'false');
     }
 
-    // Close secondary dropdown when clicking outside or pressing Escape
+    // Fallback outside-click and Escape dismissal when EDS.MenuButton is unavailable
     document.addEventListener('click', (ev) => {
+      if (typeof EDS !== 'undefined' && EDS?.MenuButton) return;
       if (!ui.menuOpen) return;
       const wrap = document.querySelector('.so-menu-wrap');
       if (wrap && !wrap.contains(/** @type {Node} */ (ev.target))) {
@@ -2001,6 +2006,7 @@
       }
     });
     document.addEventListener('keydown', (ev) => {
+      if (typeof EDS !== 'undefined' && EDS?.MenuButton) return;
       if (ev.key === 'Escape' && ui.menuOpen) {
         closeMoreMenu();
       }
@@ -2754,17 +2760,19 @@
         };
       },
       getBadge() {
-        if (state.vcs.ciBusy) return { text: '…', level: 'info' };
+        if (state.vcs.ciBusy) return { text: '…', level: 'info', symbolic: true, ariaLabel: '检查中' };
         const rep = completedSignoffReport();
         if (!rep) return null;
         const so = deriveSignoffInfo(rep);
         if (!so) return null;
         if (so.level === 'fail' || so.level === 'error') {
-          return { text: so.blockingCount > 0 ? String(so.blockingCount) : '✕', level: 'fail' };
+          return so.blockingCount > 0
+            ? { text: String(so.blockingCount), level: 'fail' }
+            : { text: '✕', level: 'fail', symbolic: true, ariaLabel: '失败' };
         }
-        if (so.level === 'warn') return { text: '!', level: 'warn' };
-        if (so.level === 'waived') return { text: '⚑', level: 'info' };
-        if (so.level === 'conditional' || so.level === 'full') return { text: '✓', level: 'pass' };
+        if (so.level === 'warn') return { text: '!', level: 'warn', symbolic: true, ariaLabel: '告警' };
+        if (so.level === 'waived') return { text: '⚑', level: 'info', symbolic: true, ariaLabel: '已豁免' };
+        if (so.level === 'conditional' || so.level === 'full') return { text: '✓', level: 'pass', symbolic: true, ariaLabel: '通过' };
         return null;
       },
       renderSecondaryActions(slotEl) {
@@ -2789,15 +2797,19 @@
             ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新预检</button>'
             : '') +
           '<div class="so-menu-wrap">' +
-            '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
-            '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu">' +
-              '<div class="so-menu-heading">预检产物</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
-              '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
-              '<div class="so-menu-sep"></div>' +
-              '<div class="so-menu-heading">流水线模板</div>' +
-              '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
+            '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-controls="soMoreMenuPop" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
+            '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu" aria-label="更多操作">' +
+              '<div class="so-menu-group" role="group" aria-labelledby="soMoreGrpArtifacts">' +
+                '<div class="so-menu-heading" id="soMoreGrpArtifacts">预检产物</div>' +
+                '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
+                '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
+                '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem" tabindex="-1"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
+              '</div>' +
+              '<div class="so-menu-sep" role="separator"></div>' +
+              '<div class="so-menu-group" role="group" aria-labelledby="soMoreGrpTemplates">' +
+                '<div class="so-menu-heading" id="soMoreGrpTemplates">流水线模板</div>' +
+                '<button type="button" class="so-menu-item" id="btnSoGenTpl" role="menuitem" tabindex="-1"' + (state.vcs.ciTplBusy ? ' disabled' : '') + '><span>' + (state.vcs.ciTplBusy ? '正在生成模板…' : '生成 CI 配置模板') + '</span><span class="mono">配置</span></button>' +
+              '</div>' +
             '</div>' +
           '</div>';
 
@@ -2844,16 +2856,29 @@
         }
         const btnMenu = slotEl.querySelector('#btnSoMoreMenu');
         const pop = slotEl.querySelector('#soMoreMenuPop');
-        if (btnMenu && pop) {
-          btnMenu.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            ui.menuOpen = !ui.menuOpen;
-            pop.classList.toggle('open', ui.menuOpen);
-            btnMenu.setAttribute('aria-expanded', ui.menuOpen ? 'true' : 'false');
-          });
+        if (btnMenu instanceof HTMLElement && pop instanceof HTMLElement) {
+          if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+            EDS.MenuButton.configure(pop, {
+              trigger: btnMenu,
+              visibility: 'class',
+              onOpen: () => { ui.menuOpen = true; },
+              onClose: () => { ui.menuOpen = false; },
+            });
+          } else {
+            btnMenu.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              ui.menuOpen = !ui.menuOpen;
+              pop.classList.toggle('open', ui.menuOpen);
+              btnMenu.setAttribute('aria-expanded', ui.menuOpen ? 'true' : 'false');
+            });
+          }
         }
         const closeMenu = () => {
           ui.menuOpen = false;
+          if (pop instanceof HTMLElement && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+            EDS.MenuButton.close(pop, { restoreFocus: false });
+            return;
+          }
           if (pop) pop.classList.remove('open');
           if (btnMenu) btnMenu.setAttribute('aria-expanded', 'false');
         };

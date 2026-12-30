@@ -8,7 +8,12 @@ from typing import Any, Literal
 
 from pydantic import Field, JsonValue
 
-from eprjphys.mcp.schemas.common import McpOutputModel, TargetRoutingMixin
+from eprjphys.mcp.schemas.common import (
+    PATH_KIND_PLAN_STEPS,
+    McpOutputModel,
+    TargetRoutingMixin,
+    path_extra,
+)
 
 from .common import McpRequestModel
 
@@ -46,11 +51,13 @@ class MacroLaunchRequest(TargetRoutingMixin):
     plan: MacroPlan | list[MacroStep] = Field(
         ...,
         description="DAG plan object or list of step objects.",
+        json_schema_extra=path_extra(PATH_KIND_PLAN_STEPS),
     )
     log_path: str | None = Field(
         default=None,
         min_length=1,
         description="Optional .jsonl journal path.",
+        json_schema_extra=path_extra(),
     )
     run_id: str | None = Field(
         default=None,
@@ -66,6 +73,7 @@ class MacroRecoverRequest(TargetRoutingMixin):
         ...,
         min_length=1,
         description="Path to an existing `.jsonl` plan run journal to safely resume.",
+        json_schema_extra=path_extra(),
     )
 
 

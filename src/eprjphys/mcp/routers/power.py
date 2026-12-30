@@ -16,6 +16,8 @@ from eprjphys.mcp.routers.board import (
     resolve_request_board_source,
 )
 from eprjphys.mcp.schemas.power import (
+    PowerAcLossRequest,
+    PowerAcLossResponse,
     PowerCrossSectionRequest,
     PowerCrosstalkRequest,
     PowerFieldStudyResponse,
@@ -41,6 +43,7 @@ from eprjphys.mcp.schemas.power import (
     PowerZprofileRequest,
 )
 from eprjphys.services.power_service import (
+    run_power_ac_loss,
     run_power_cross_section,
     run_power_crosstalk,
     run_power_heatmap,
@@ -660,6 +663,51 @@ def handle_power_cross_section(
         board_name=str(out.get("board_name") or source.board_path.name),
     )
     return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "ac_loss",
+    request_model=PowerAcLossRequest,
+    response_model=PowerAcLossResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_ac_loss(
+    req: PowerAcLossRequest,
+) -> dict[str, Any]:
+    try:
+        return run_power_ac_loss(
+            width_mm=req.width_mm,
+            thickness_mm=req.thickness_mm,
+            gap_mm=req.gap_mm,
+            partner_width_mm=req.partner_width_mm,
+            partner_thickness_mm=req.partner_thickness_mm,
+            partner_z_mm=req.partner_z_mm,
+            undercut_mm=req.undercut_mm,
+            current_a=req.current_a,
+            current_polarity=req.current_polarity,
+            conductors=(
+                [c.model_dump(mode="json") for c in req.conductors]
+                if req.conductors is not None
+                else None
+            ),
+            frequencies_hz=req.frequencies_hz,
+            temp_c=req.temp_c,
+            roughness=req.roughness,
+            roughness_model=req.roughness_model,
+            rq_um=req.rq_um,
+            boundary_mode=req.boundary_mode,
+            element_order=req.element_order,
+            min_skin_layers=req.min_skin_layers,
+            include_fields=req.include_fields,
+            surface="mcp",
+        )
+    except ImportError as exc:
+        raise McpToolError(
+            str(exc),
+            error_code="MISSING_OPTIONAL_DEPENDENCY",
+            recovery_hints=["Install the optional FEM extra with: pip install 'eprjphys[fem]'."],
+        ) from exc
 
 
 __all__ = ["router"]

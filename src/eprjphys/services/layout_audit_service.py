@@ -187,6 +187,12 @@ def run_ampacity_screen(
     layer_um: Mapping[str, float | int | str] | None = None,
     plating_um: float | int | str | None = None,
     local_heating: bool = False,
+    pulse_current_a: float | int | str | None = None,
+    pulse_duration_s: float | int | str | None = None,
+    pulse_i2t_a2s: float | int | str | None = None,
+    pulse_ambient_c: float | int | str = 25.0,
+    pulse_tg_c: float | int | str = 135.0,
+    pulse_coupled: bool = True,
     strict: bool = False,
     use_cache: bool = False,
 ) -> AmpacityScreenResult:
@@ -202,6 +208,17 @@ def run_ampacity_screen(
     validated_layer_um = {k: positive(v) for k, v in (layer_um or {}).items()}
     validated_paths = [(a, b, positive(i)) for a, b, i in (paths or ())]
 
+    screen_kwargs: dict[str, Any] = {}
+    if any(v is not None for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s)):
+        screen_kwargs.update(
+            pulse_current_a=positive(pulse_current_a) if pulse_current_a is not None else None,
+            pulse_duration_s=positive(pulse_duration_s) if pulse_duration_s is not None else None,
+            pulse_i2t_a2s=positive(pulse_i2t_a2s) if pulse_i2t_a2s is not None else None,
+            pulse_ambient_c=float(pulse_ambient_c),
+            pulse_tg_c=float(pulse_tg_c),
+            pulse_coupled=bool(pulse_coupled),
+        )
+
     report = screen_board(
         board_obj,
         ratings=validated_ratings,
@@ -214,6 +231,7 @@ def run_ampacity_screen(
         pinout=pinout,
         descriptions=descriptions,
         heating=local_heating,
+        **screen_kwargs,
     )
     if digest is not None:
         if hashlib.sha256(src_path.read_bytes()).hexdigest() != digest:

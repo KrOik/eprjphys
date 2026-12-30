@@ -943,14 +943,14 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
 
     monkeypatch.setattr(http_bridge, "CachedDiscretization", _FakeGrid)
 
-    key = (0.5, 500_000)
+    key = (0.5, 500_000, None)
     results: list[object] = []
     errors: list[BaseException] = []
     res_lock = threading.Lock()
 
     def _call():
         try:
-            g = entry.get_discretization(*key)
+            g = entry.get_discretization(key[0], key[1], preset=key[2])
             with res_lock:
                 results.append(g)
         except BaseException as exc:  # pragma: no cover - asserted below
@@ -1005,7 +1005,7 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
     assert key not in entry._grid_inflight
 
     # Failure in leader build must release inflight slot so a waiting caller recovers cleanly.
-    err_key = (0.25, 250_000)
+    err_key = (0.25, 250_000, None)
     fail_next[0] = True
     first_started.clear()
     release_first.clear()
@@ -1018,7 +1018,7 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
 
     def _call_key(k):
         try:
-            g = entry.get_discretization(*k)
+            g = entry.get_discretization(k[0], k[1], preset=k[2])
             with res_lock:
                 results.append(g)
         except BaseException as exc:
@@ -1047,6 +1047,221 @@ def test_cached_board_entry_get_discretization_single_flight_and_error_recovery(
     assert build_count == 2
     assert err_key in entry.discretizations
     assert err_key not in entry._grid_inflight
+
+
+def test_cached_board_entry_discretization_preset_isolation_and_has_discretization(monkeypatch):
+    from eprjphys.orchestration import bridge_cache
+    from eprjphys.orchestration.bridge_cache import CachedBoardEntry
+
+    base_board = ("board", None)
+    preset_boards = {
+        "preset-a": ("board", "preset-a"),
+        "preset-b": ("board", "preset-b"),
+    }
+    entry = CachedBoardEntry(
+        board_token="tok-preset-iso",
+        filename="board.epro",
+        board=base_board,  # type: ignore[arg-type]
+        intent=object(),  # type: ignore[arg-type]
+    )
+
+    builds: list[tuple[object, float, int]] = []
+
+    class _FakeGrid:
+        def __init__(self, b, dx_mm, max_cells):
+            self.board = b
+            self.dx_mm = dx_mm
+            self.max_cells = max_cells
+            builds.append((b, dx_mm, max_cells))
+
+        def check_board(self, b):
+            if b != self.board:
+                raise ValueError("board mismatch")
+
+    monkeypatch.setattr(bridge_cache, "CachedDiscretization", _FakeGrid)
+    monkeypatch.setattr(
+        bridge_cache, "apply_stackup_preset", lambda _b, preset: preset_boards[preset]
+    )
+
+    assert not entry.has_discretization(0.5, 500_000, preset=None)
+    assert not entry.has_discretization(0.5, 500_000, preset="preset-a")
+
+    g_none = entry.get_discretization(0.5, 500_000, preset=None)
+    assert entry.has_discretization(0.5, 500_000, preset=None)
+    assert entry.has_discretization(0.5, 500_000, preset="")
+    assert entry.has_discretization(0.5, 500_000, preset="   ")
+    assert not entry.has_discretization(0.5, 500_000, preset="preset-a")
+
+    # Empty and whitespace-only presets share the None slot without eviction.
+    assert entry.get_discretization(0.5, 500_000, preset="") is g_none
+    assert entry.get_discretization(0.5, 500_000, preset="   ") is g_none
+
+    # Alternating distinct presets stay cached side-by-side without evicting each other.
+    g_a = entry.get_discretization(0.5, 500_000, preset="preset-a")
+    assert g_a is not g_none
+    assert entry.has_discretization(0.5, 500_000, preset="preset-a")
+    assert entry.has_discretization(0.5, 500_000, preset=" preset-a ")
+    assert not entry.has_discretization(0.5, 500_000, preset="preset-b")
+
+    g_b = entry.get_discretization(0.5, 500_000, preset="preset-b")
+    assert g_b is not g_a and g_b is not g_none
+    assert entry.get_discretization(0.5, 500_000, preset=None) is g_none
+    assert entry.get_discretization(0.5, 500_000, preset=" preset-a ") is g_a
+    assert entry.get_discretization(0.5, 500_000, preset="preset-b") is g_b
+
+    assert len(builds) == 3
+    assert entry.grid_misses == 3
+    assert entry.grid_hits == 5
+    assert set(entry.discretizations) == {
+        (0.5, 500_000, None),
+        (0.5, 500_000, "preset-a"),
+        (0.5, 500_000, "preset-b"),
+    }
+
+
+def test_cached_board_entry_concurrent_distinct_presets_do_not_serialize(monkeypatch):
+    from eprjphys.orchestration import bridge_cache
+    from eprjphys.orchestration.bridge_cache import CachedBoardEntry
+
+    entry = CachedBoardEntry(
+        board_token="tok-preset-conc",
+        filename="board.epro",
+        board=("board", None),  # type: ignore[arg-type]
+        intent=object(),  # type: ignore[arg-type]
+    )
+
+    both_building = threading.Barrier(2, timeout=3.0)
+
+    class _FakeGrid:
+        def __init__(self, b, dx_mm, max_cells):
+            self.board = b
+            self.dx_mm = dx_mm
+            self.max_cells = max_cells
+            # If the two distinct presets serialized on _grid_inflight, this barrier would time out.
+            both_building.wait()
+
+        def check_board(self, b):
+            if b != self.board:
+                raise ValueError("board mismatch")
+
+    monkeypatch.setattr(bridge_cache, "CachedDiscretization", _FakeGrid)
+    monkeypatch.setattr(bridge_cache, "apply_stackup_preset", lambda _b, preset: ("board", preset))
+
+    results: dict[str, object] = {}
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def _worker(preset: str):
+        try:
+            g = entry.get_discretization(0.5, 500_000, preset=preset)
+            with lock:
+                results[preset] = g
+        except BaseException as exc:  # pragma: no cover - asserted below
+            with lock:
+                errors.append(exc)
+
+    t_a = threading.Thread(target=_worker, args=("preset-a",), daemon=True)
+    t_b = threading.Thread(target=_worker, args=("preset-b",), daemon=True)
+    t_a.start()
+    t_b.start()
+    t_a.join(timeout=5.0)
+    t_b.join(timeout=5.0)
+
+    assert not errors
+    assert set(results) == {"preset-a", "preset-b"}
+    assert results["preset-a"] is not results["preset-b"]
+    assert entry.has_discretization(0.5, 500_000, preset="preset-a")
+    assert entry.has_discretization(0.5, 500_000, preset="preset-b")
+
+
+def test_clear_operators_wakes_inflight_grid_waiters_and_ignores_stale_build(monkeypatch):
+    from eprjphys.orchestration import bridge_cache
+    from eprjphys.orchestration.bridge_cache import CachedBoardEntry
+
+    entry = CachedBoardEntry(
+        board_token="tok-clear-waiters",
+        filename="board.epro",
+        board=("board", None),  # type: ignore[arg-type]
+        intent=object(),  # type: ignore[arg-type]
+    )
+
+    build_lock = threading.Lock()
+    build_seq = 0
+    leader_started = threading.Event()
+    release_leader = threading.Event()
+
+    class _FakeGrid:
+        def __init__(self, b, dx_mm, max_cells):
+            nonlocal build_seq
+            self.board = b
+            self.dx_mm = dx_mm
+            self.max_cells = max_cells
+            with build_lock:
+                build_seq += 1
+                self.seq = build_seq
+            if self.seq == 1:
+                leader_started.set()
+                release_leader.wait(timeout=5.0)
+
+        def check_board(self, b):
+            if b != self.board:
+                raise ValueError("board mismatch")
+
+    monkeypatch.setattr(bridge_cache, "CachedDiscretization", _FakeGrid)
+    monkeypatch.setattr(bridge_cache, "apply_stackup_preset", lambda _b, preset: ("board", preset))
+
+    key = (0.5, 500_000, "preset-a")
+    leader_out: list[object] = []
+    waiter_out: list[object] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def _run(target_list: list[object]):
+        try:
+            g = entry.get_discretization(0.5, 500_000, preset="preset-a")
+            with lock:
+                target_list.append(g)
+        except BaseException as exc:  # pragma: no cover - asserted below
+            with lock:
+                errors.append(exc)
+
+    leader = threading.Thread(target=_run, args=(leader_out,), daemon=True)
+    leader.start()
+    assert leader_started.wait(timeout=3.0)
+
+    inflight_ev = entry._grid_inflight[key]
+    waiter_waiting = threading.Event()
+    orig_wait = inflight_ev.wait
+
+    def _tracked_wait(*args, **kwargs):
+        waiter_waiting.set()
+        return orig_wait(*args, **kwargs)
+
+    inflight_ev.wait = _tracked_wait  # type: ignore[method-assign]
+
+    waiter = threading.Thread(target=_run, args=(waiter_out,), daemon=True)
+    waiter.start()
+    assert waiter_waiting.wait(timeout=3.0)
+
+    # clear_operators must wake the waiter and clear _grid_inflight while leader is still blocked.
+    entry.clear_operators()
+    assert not entry._grid_inflight
+
+    waiter.join(timeout=3.0)
+    assert not waiter.is_alive(), "waiter stayed blocked after clear_operators"
+    assert len(waiter_out) == 1
+    fresh_grid = waiter_out[0]
+    assert fresh_grid.seq == 2
+    assert entry.discretizations.get(key) is fresh_grid
+
+    # Releasing the stale leader must not overwrite the fresh cached grid.
+    release_leader.set()
+    leader.join(timeout=3.0)
+    assert not errors
+    assert len(leader_out) == 1
+    assert leader_out[0].seq == 1
+    assert entry.discretizations.get(key) is fresh_grid
+    assert not entry._grid_inflight
 
 
 @pytest.mark.integration

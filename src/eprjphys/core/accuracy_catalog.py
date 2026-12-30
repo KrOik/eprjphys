@@ -22,6 +22,7 @@ _MODELS = {
     "formula_microstrip": (8, "Hammerstad-Jensen / Wheeler, nominal geometry"),
     "field_2d_fvm": (3, "Quasi-static finite volume, nominal cross-section"),
     "field_2d_fem": (2, "Quadratic triangular elements, nominal cross-section"),
+    "field_2d_mqs_fem": (2, "2D MQS eddy-current triangular FEM, Dowell and proximity calibrated"),
     "via_dc": (None, "Barrel DC resistance and thermal screening"),
     "thermal": (None, "Steady-state 2.5D heat conduction"),
 }

@@ -491,6 +491,95 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
             thermal.add_argument("--include-fields", action="store_true", help="Include 2D fields.")
         add_pretty_arg(thermal)
 
+    if action_filter in (None, "ac-loss"):
+        cmd = next(c for c in naming.COMMANDS if c.cli_path == ("power", "ac-loss"))
+        ac_p = power_sub.add_parser("ac-loss", help=cmd.summary, description=cmd.summary)
+        ac_p.add_argument("--width-mm", type=float, default=None, help="Trace width (mm).")
+        ac_p.add_argument(
+            "--thickness-mm", type=float, default=0.035, help="Copper thickness (mm, default 0.035)."
+        )
+        ac_p.add_argument("--gap-mm", type=float, default=None, help="Partner trace gap (mm).")
+        ac_p.add_argument(
+            "--partner-width-mm", type=float, default=None, help="Partner trace width (mm)."
+        )
+        ac_p.add_argument(
+            "--partner-thickness-mm",
+            type=float,
+            default=None,
+            help="Partner trace thickness (mm).",
+        )
+        ac_p.add_argument(
+            "--partner-z-mm", type=float, default=0.0, help="Partner bottom Z coordinate (mm)."
+        )
+        ac_p.add_argument(
+            "--undercut-mm", type=float, default=0.0, help="Trapezoidal etch undercut (mm)."
+        )
+        ac_p.add_argument(
+            "--current-a", type=float, default=1.0, help="Excitation current magnitude (A)."
+        )
+        ac_p.add_argument(
+            "--current-polarity",
+            choices=("opposite", "same"),
+            default="opposite",
+            help="Current polarity for a trace pair.",
+        )
+        ac_p.add_argument(
+            "--conductors-json",
+            type=str,
+            default=None,
+            help="JSON array (or path to JSON file) of explicit multi-conductor rectangles.",
+        )
+        ac_p.add_argument(
+            "--freq-hz",
+            "--frequencies-hz",
+            dest="frequencies_hz",
+            type=str,
+            default="1e5,1e6,5e6,1e7",
+            help="Comma-separated frequencies in Hz (e.g. 1e5,1e6,1e7).",
+        )
+        ac_p.add_argument("--temp-c", type=float, default=25.0, help="Copper temperature (°C).")
+        ac_p.add_argument(
+            "--roughness",
+            choices=("smooth", "hvlp", "standard_ed"),
+            default="smooth",
+            help="Copper foil surface roughness preset.",
+        )
+        ac_p.add_argument(
+            "--roughness-model",
+            choices=("huray", "groisse", "hammerstad"),
+            default="huray",
+            help="Surface roughness impedance model.",
+        )
+        ac_p.add_argument(
+            "--rq-um", type=float, default=None, help="Measured RMS roughness Rq (um)."
+        )
+        ac_p.add_argument(
+            "--boundary-mode",
+            choices=("open", "dowell_1d"),
+            default="open",
+            help="Domain boundary condition mode.",
+        )
+        ac_p.add_argument(
+            "--element-order",
+            type=int,
+            choices=(1, 2),
+            default=2,
+            help="Triangular FEM element order (1=P1, 2=P2).",
+        )
+        ac_p.add_argument(
+            "--min-skin-layers",
+            type=int,
+            default=3,
+            help="Minimum element layers per copper skin depth.",
+        )
+        ac_p.add_argument(
+            "--include-fields",
+            action="store_true",
+            help="Include 2D current-density map J_z(x, z).",
+        )
+        ac_p.add_argument("--out-json", type=Path, default=None, help="Write JSON output to file.")
+        add_pretty_arg(ac_p)
+
     if action_filter in (None, "solve"):
         analyze_p = power_sub.add_parser(
             "solve",
@@ -1240,6 +1329,52 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
 def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:
     dumps_canonical = resolve("dumps_canonical")
     exit_fn = resolve("result_exit_code")
+
+    if args.command == "ac-loss":
+        service = resolve("power_service")
+        conductors_list = None
+        if args.conductors_json:
+            raw_spec = args.conductors_json.strip()
+            spec_path = Path(raw_spec)
+            if not raw_spec.startswith("[") and spec_path.exists():
+                conductors_list = json.loads(spec_path.read_text(encoding="utf-8"))
+            else:
+                conductors_list = json.loads(raw_spec)
+            if not isinstance(conductors_list, list):
+                raise ValueError("--conductors-json must decode to a JSON list of conductors.")
+        freqs = [
+            float(tok.strip())
+            for tok in str(args.frequencies_hz).split(",")
+            if tok.strip()
+        ]
+        result = service.run_power_ac_loss(
+            width_mm=args.width_mm,
+            thickness_mm=args.thickness_mm,
+            gap_mm=args.gap_mm,
+            partner_width_mm=args.partner_width_mm,
+            partner_thickness_mm=args.partner_thickness_mm,
+            partner_z_mm=args.partner_z_mm,
+            undercut_mm=args.undercut_mm,
+            current_a=args.current_a,
+            current_polarity=args.current_polarity,
+            conductors=conductors_list,
+            frequencies_hz=freqs,
+            temp_c=args.temp_c,
+            roughness=args.roughness,
+            roughness_model=args.roughness_model,
+            rq_um=args.rq_um,
+            boundary_mode=args.boundary_mode,
+            element_order=args.element_order,
+            min_skin_layers=args.min_skin_layers,
+            include_fields=bool(args.include_fields),
+            surface="cli",
+        )
+        rendered = dumps_canonical(result, pretty=pretty)
+        if args.out_json:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return exit_fn(result)
 
     if args.command in {"thermal-catalog", "thermal-solve"}:
         service = resolve("power_service")

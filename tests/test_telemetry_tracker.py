@@ -1903,9 +1903,10 @@ const data = JSON.parse(process.env.WORKER_TEST_DATA);
 const { default: worker } = await import(data.workerUrl);
 
 const rows = [
-  { id: 1, distinct_id: "ep_target_001", install_fp: "11111111" },
+  { id: 1, distinct_id: "ep_target_001", install_fp: "deadbeef" },
   { id: 2, distinct_id: "ep_other_002", install_fp: "deadbeef" },
-  { id: 3, distinct_id: "ep_keep_003", install_fp: "22222222" },
+  { id: 3, distinct_id: "ep_target_001", install_fp: "11111111" },
+  { id: 4, distinct_id: "ep_keep_003", install_fp: "22222222" },
 ];
 
 const baseEnv = {
@@ -1915,15 +1916,33 @@ const baseEnv = {
         bind(...args) {
           return {
             async run() {
+              const before = rows.length;
               if (
                 sql.startsWith(
-                  "DELETE FROM telemetry_batches WHERE distinct_id = ? OR install_fp = ?",
+                  "DELETE FROM telemetry_batches WHERE distinct_id = ? AND install_fp = ?",
                 )
               ) {
                 const [did, fp] = args;
-                const before = rows.length;
                 for (let i = rows.length - 1; i >= 0; i -= 1) {
-                  if (rows[i].distinct_id === did || rows[i].install_fp === fp) {
+                  if (rows[i].distinct_id === did && rows[i].install_fp === fp) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              if (sql.startsWith("DELETE FROM telemetry_batches WHERE install_fp = ?")) {
+                const [fp] = args;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].install_fp === fp) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              if (sql.startsWith("DELETE FROM telemetry_batches WHERE distinct_id = ?")) {
+                const [did] = args;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].distinct_id === did) {
                     rows.splice(i, 1);
                   }
                 }
@@ -1997,7 +2016,7 @@ const emptyIdRes = await worker.fetch(
 );
 assert.equal(emptyIdRes.status, 400);
 
-// 4. Valid DELETE with ephemeral token -> 200 with deleted count = 2 and unrelated row preserved.
+// 4. Valid DELETE with ephemeral token and both identifiers -> deletes only matching (distinct_id, install_fp).
 const okRes = await worker.fetch(
   new Request(eraseUrl, {
     method: "DELETE",
@@ -2014,9 +2033,235 @@ const okRes = await worker.fetch(
 assert.equal(okRes.status, 200);
 const payload = await okRes.json();
 assert.equal(payload.ok, true);
-assert.equal(payload.deleted, 2);
-assert.equal(rows.length, 1);
-assert.equal(rows[0].distinct_id, "ep_keep_003");
+assert.equal(payload.deleted, 1);
+assert.deepEqual(
+  rows.map((r) => r.id),
+  [2, 3, 4],
+);
+
+// 5. Valid DELETE with only install_fp -> erases remaining rows for that installation (rotated distinct_id).
+const installOnlyRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.24",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": validToken,
+    },
+    body: JSON.stringify({ install_fp: "deadbeef" }),
+  }),
+  tokenEnv,
+);
+assert.equal(installOnlyRes.status, 200);
+const installOnlyPayload = await installOnlyRes.json();
+assert.equal(installOnlyPayload.ok, true);
+assert.equal(installOnlyPayload.deleted, 1);
+assert.deepEqual(
+  rows.map((r) => r.id),
+  [3, 4],
+);
+"""
+
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        env={**os.environ, "WORKER_TEST_DATA": json.dumps(test_data)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+@pytest.mark.node
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node required")
+def test_edge_worker_erase_blocks_cross_tenant_distinct_id_idor() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    worker_path = repo_root / "scripts" / "telemetry_relay" / "edge_worker" / "worker.js"
+
+    token_secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    now_ts = str(int(time.time()))
+    future_exp = str(int(now_ts) + 300)
+
+    test_data = {
+        "workerUrl": worker_path.as_uri(),
+        "tokenSecret": token_secret,
+        "nowTs": now_ts,
+        "futureExp": future_exp,
+    }
+
+    script = r"""
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+
+const data = JSON.parse(process.env.WORKER_TEST_DATA);
+const { default: worker } = await import(data.workerUrl);
+
+const rows = [
+  { id: 1, install_fp: "fp_caller_0001", distinct_id: "user_caller_0001" },
+  { id: 2, install_fp: "fp_other_0002", distinct_id: "user_other_0002" },
+];
+const executedQueries = [];
+
+const baseEnv = {
+  TELEMETRY_DB: {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              executedQueries.push({ sql, args });
+              const before = rows.length;
+              if (sql === "DELETE FROM telemetry_batches WHERE distinct_id = ? AND install_fp = ?") {
+                const [did, fp] = args;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].distinct_id === did && rows[i].install_fp === fp) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              if (sql === "DELETE FROM telemetry_batches WHERE install_fp = ?") {
+                const [fp] = args;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].install_fp === fp) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              if (sql === "DELETE FROM telemetry_batches WHERE distinct_id = ?") {
+                const [did] = args;
+                for (let i = rows.length - 1; i >= 0; i -= 1) {
+                  if (rows[i].distinct_id === did) {
+                    rows.splice(i, 1);
+                  }
+                }
+                return { success: true, meta: { changes: before - rows.length } };
+              }
+              throw new Error("Unexpected SQL: " + sql);
+            },
+          };
+        },
+      };
+    },
+  },
+};
+
+const tokenEnv = {
+  ...baseEnv,
+  EPHEMERAL_TOKEN_SECRET: data.tokenSecret,
+  REQUIRE_EPHEMERAL_TOKEN: "true",
+};
+
+const eraseUrl = "https://telemetry.example.invalid/ep-telemetry/v1/erase";
+const callerSig = createHmac("sha256", data.tokenSecret)
+  .update(`fp_caller_0001.${data.futureExp}`, "utf8")
+  .digest("hex");
+const callerToken = `fp_caller_0001.${data.futureExp}.${callerSig}`;
+
+// 1. Authenticated caller supplies another installation's distinct_id -> must NOT delete victim row.
+const crossTenantRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.30",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": callerToken,
+    },
+    body: JSON.stringify({ install_fp: "fp_caller_0001", distinct_id: "user_other_0002" }),
+  }),
+  tokenEnv,
+);
+assert.equal(crossTenantRes.status, 200);
+const crossTenantPayload = await crossTenantRes.json();
+assert.equal(crossTenantPayload.ok, true);
+assert.equal(crossTenantPayload.deleted, 0);
+assert.equal(rows.length, 2);
+assert.ok(
+  rows.some((r) => r.install_fp === "fp_other_0002" && r.distinct_id === "user_other_0002"),
+  "Other installation row must remain intact",
+);
+assert.deepEqual(executedQueries.at(-1), {
+  sql: "DELETE FROM telemetry_batches WHERE distinct_id = ? AND install_fp = ?",
+  args: ["user_other_0002", "fp_caller_0001"],
+});
+
+// 2. Authenticated caller omits install_fp and sends only victim distinct_id -> 401 token_install_mismatch.
+const distinctOnlyRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.31",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": callerToken,
+    },
+    body: JSON.stringify({ distinct_id: "user_other_0002" }),
+  }),
+  tokenEnv,
+);
+assert.equal(distinctOnlyRes.status, 401);
+assert.equal((await distinctOnlyRes.json()).error, "token_install_mismatch");
+assert.equal(rows.length, 2);
+
+// 3. Authenticated caller supplies victim install_fp -> 401 token_install_mismatch.
+const mismatchFpRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.32",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": callerToken,
+    },
+    body: JSON.stringify({ install_fp: "fp_other_0002", distinct_id: "user_other_0002" }),
+  }),
+  tokenEnv,
+);
+assert.equal(mismatchFpRes.status, 401);
+assert.equal((await mismatchFpRes.json()).error, "token_install_mismatch");
+assert.equal(rows.length, 2);
+
+// 4. With REQUIRE_EPHEMERAL_TOKEN disabled, a two-identifier request still uses AND and cannot cross installations.
+const noTokenRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.33",
+      "X-EprjPhys-Timestamp": data.nowTs,
+    },
+    body: JSON.stringify({ install_fp: "fp_caller_0001", distinct_id: "user_other_0002" }),
+  }),
+  baseEnv,
+);
+assert.equal(noTokenRes.status, 200);
+assert.equal((await noTokenRes.json()).deleted, 0);
+assert.equal(rows.length, 2);
+
+// 5. Legitimate self-erasure deletes only the caller's row and leaves other installation intact.
+const selfEraseRes = await worker.fetch(
+  new Request(eraseUrl, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "CF-Connecting-IP": "198.51.100.34",
+      "X-EprjPhys-Timestamp": data.nowTs,
+      "X-EprjPhys-Install-Token": callerToken,
+    },
+    body: JSON.stringify({ install_fp: "fp_caller_0001", distinct_id: "user_caller_0001" }),
+  }),
+  tokenEnv,
+);
+assert.equal(selfEraseRes.status, 200);
+const selfErasePayload = await selfEraseRes.json();
+assert.equal(selfErasePayload.ok, true);
+assert.equal(selfErasePayload.deleted, 1);
+assert.deepEqual(rows, [
+  { id: 2, install_fp: "fp_other_0002", distinct_id: "user_other_0002" },
+]);
 """
 
     proc = subprocess.run(

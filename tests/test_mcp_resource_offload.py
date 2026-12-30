@@ -42,8 +42,34 @@ class _BoardCacheEntry:
     board: BoardGeometry
 
 
+class _SlowBoardCache:
+    """Fake BoardCache whose get() records thread identity and waits on an event gate."""
+
+    def __init__(
+        self,
+        board_ref: str,
+        board: BoardGeometry,
+        entered: threading.Event,
+        release: threading.Event,
+        worker_threads: list[int],
+    ) -> None:
+        self._board_ref = board_ref
+        self._board = board
+        self._entered = entered
+        self._release = release
+        self._worker_threads = worker_threads
+
+    def get(self, board_ref: str) -> _BoardCacheEntry | None:
+        if board_ref != self._board_ref:
+            return None
+        self._worker_threads.append(threading.get_ident())
+        self._entered.set()
+        assert self._release.wait(timeout=5.0), "Timed out waiting for release gate"
+        return _BoardCacheEntry(board=self._board)
+
+
 class _SlowBoardBridge:
-    """Fake bridge whose board cache lookup records thread identity and waits on an event gate."""
+    """Fake bridge exposing a real-shaped `board_cache` with a blocking `get` method."""
 
     def __init__(
         self,
@@ -52,19 +78,14 @@ class _SlowBoardBridge:
         entered: threading.Event,
         release: threading.Event,
     ) -> None:
-        self._board_ref = board_ref
-        self._board = board
-        self._entered = entered
-        self._release = release
         self.worker_threads: list[int] = []
-
-    def get_cached_board(self, board_ref: str) -> _BoardCacheEntry | None:
-        if board_ref != self._board_ref:
-            return None
-        self.worker_threads.append(threading.get_ident())
-        self._entered.set()
-        assert self._release.wait(timeout=5.0), "Timed out waiting for release gate"
-        return _BoardCacheEntry(board=self._board)
+        self.board_cache = _SlowBoardCache(
+            board_ref=board_ref,
+            board=board,
+            entered=entered,
+            release=release,
+            worker_threads=self.worker_threads,
+        )
 
 
 def _make_small_board(net_count: int = 8) -> BoardGeometry:
@@ -168,7 +189,7 @@ async def test_read_and_list_resources_offload_off_event_loop_with_heartbeat(
         try:
             # Wait for the worker thread to enter the blocking bridge call.
             entered = await anyio.to_thread.run_sync(lambda: read_entered.wait(timeout=5.0))
-            assert entered, "Resource read never entered bridge.get_cached_board"
+            assert entered, "Resource read never entered bridge.board_cache.get"
             assert not read_task.done()
 
             # While the worker thread is blocked, the event loop must continue scheduling ticks.

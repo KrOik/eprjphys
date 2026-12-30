@@ -1669,6 +1669,7 @@
   let intentFullSheetOpen = false;
   let intentFullSheetTab = 'rails';
   let intentFullSheetBound = false;
+  let intentFullTabsCtrl = null;
 
   function renderFullIntentSheet() {
     const sheet = $('intentFullSheet');
@@ -1684,12 +1685,15 @@
     sheet.hidden = !intentFullSheetOpen;
     if (!intentFullSheetOpen || !body) return;
     const tabsEl = $('intentFullTabs');
-    if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
+    if (intentFullTabsCtrl) {
+      intentFullTabsCtrl.sync((tabBtn) => typeof tabBtn.getAttribute === 'function' && tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab);
+    } else if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
       tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
         const isAct = typeof tabBtn.getAttribute === 'function' && tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab;
         tabBtn.classList?.toggle?.('active', isAct);
         if (typeof tabBtn.setAttribute === 'function') {
           tabBtn.setAttribute('aria-selected', String(isAct));
+          tabBtn.setAttribute('tabindex', isAct ? '0' : '-1');
         }
       });
     }
@@ -1718,6 +1722,16 @@
       });
     }
     if (tabsEl && typeof tabsEl.querySelectorAll === 'function') {
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        intentFullTabsCtrl = EDS.attachTablist(tabsEl, {
+          tabSelector: '[data-pi-subtab]',
+          isSelected: (tabBtn) => tabBtn.getAttribute('data-pi-subtab') === intentFullSheetTab,
+          onSelect: (tabBtn) => {
+            intentFullSheetTab = tabBtn.getAttribute('data-pi-subtab') || 'rails';
+            renderFullIntentSheet();
+          },
+        });
+      }
       tabsEl.querySelectorAll('[data-pi-subtab]').forEach((tabBtn) => {
         if (typeof tabBtn.addEventListener !== 'function') return;
         tabBtn.addEventListener('click', () => {

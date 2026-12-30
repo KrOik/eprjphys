@@ -35,7 +35,7 @@ def _envelopes(board, placement):
         if p.is_placeholder:
             missing.add(p.refdes)
             continue
-        sides = "FB" if p.drill_mm else placement_faces(p.layer)
+        sides = "FB" if p.drill_mm else placement_faces(p.layer, board=board)
         for side in sides:
             shapes[p.refdes][side].append(pad_shape(p))
             if not all(
@@ -69,7 +69,7 @@ def _search(board, placement, ref, goals, env, outline, gap):
         fixed.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if side in placement_faces(k.layer) and k.blocks_placement
+            if side in placement_faces(k.layer, board=board) and k.blocks_placement
         )
         obstacles[side] = sh.STRtree([g.buffer(gap) if gap else g for g in fixed])
     before = [math.dist(_pos(p), t) for p, t in goals]

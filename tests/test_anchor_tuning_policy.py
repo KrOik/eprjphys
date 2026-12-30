@@ -87,9 +87,26 @@ def test_explicit_bus_tuning_failure_is_atomic(board, monkeypatch, blocked):
 @pytest.mark.parametrize(
     "groups", [None, [], [{"name": "bus", "nets": ["A", "B"], "tolerance_mm": 0.123}]]
 )
-def test_panel_uses_only_preview_groups_and_strips_internal_metadata(monkeypatch, groups):
+def test_panel_uses_only_preview_groups_and_strips_internal_metadata(
+    board, tmp_path, monkeypatch, groups
+):
+    from types import SimpleNamespace
+
+    from eprjphys.services import route_dispatch
+
+    path = tmp_path / "board.epro2"
+    path.write_bytes(b"v1")
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, "pcb"))
     bridge = Mock()
-    bridge.lease_manager.resolve_target.return_value = ("test", None, None)
+    peer = SimpleNamespace(client_id="panel", document_uuid="pcb")
+    bridge.lease_manager.resolve_target.return_value = (peer, None, None)
+    bridge.board_cache.latest.return_value = SimpleNamespace(
+        board_token="tok", document_uuid="pcb", managed_board_path=str(path)
+    )
+    bridge.panel_mailbox.peers.return_value = [
+        dict(client_id="panel", document_uuid="pcb", board_token="tok")
+    ]
+    bridge.panel_mailbox.write_token.return_value = "tok"
     bridge.panel_mailbox.ask.return_value = {"ok": True, "committed": True}
     monkeypatch.setattr(wb, "resolve_runtime_handles", lambda *a: Mock())
     monkeypatch.setattr(wb, "_require_bridge", lambda *a, **kw: bridge)
@@ -107,8 +124,13 @@ def test_panel_uses_only_preview_groups_and_strips_internal_metadata(monkeypatch
     ]
     if groups is not None:
         out = dict(status="planned", rule_check_passed=True, patches=patches, equal_groups=groups)
-        patches = prepare_execution(out, {}, "c_test", None)
-    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (patches, None))
+        patches = prepare_execution(
+            out,
+            {"target_document_uuid": "pcb", "target_client_id": "panel", "board_token": "tok"},
+            "c_test",
+            route_dispatch.snapshot_digest(path),
+        )
+    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (patches, str(path)))
     assert wb.run_workbench_orchestrate(None, {"patch_refs": ["p_test"]})["ok"]
     sent = bridge.panel_mailbox.ask.call_args.args[2]
     assert sent["equal_groups"] == (groups or [])

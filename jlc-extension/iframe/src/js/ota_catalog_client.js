@@ -8,7 +8,7 @@
     const EXPECTED_SCHEMA_VERSION = 1;
     const MAX_STORAGE_BYTES = 2_000_000;
     const MAX_REGEX_CHARS = 2048;
-    const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
+    const LOOPBACK_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
     // Pinned official release Ed25519 public key (RFC 8032, matches release_trust.py)
     const OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64 = '6rtRZfCxTKfFx/XS+tt+hXGhGoc6u2EURtnRgPyWRRA=';
     const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
@@ -344,13 +344,21 @@
       return out;
     }
 
+    function isStoreCatalogMode() {
+      return (
+        (typeof EXT_IS_STORE_BUILD !== 'undefined' && Boolean(EXT_IS_STORE_BUILD)) ||
+        (typeof EXT_IS_VERIFIED_RELEASE !== 'undefined' && Boolean(EXT_IS_VERIFIED_RELEASE))
+      );
+    }
+
     function verifyPayloadSignature(raw, opts) {
       if (!isPlainObject(raw)) {
         return { ok: false, error: 'OTA_CATALOG_INVALID_PAYLOAD' };
       }
       const o = opts && typeof opts === 'object' ? opts : {};
+      const allowCustomKey = !isStoreCatalogMode();
       const pubB64 =
-        typeof o.publicKeyRawB64 === 'string' && o.publicKeyRawB64.trim()
+        allowCustomKey && typeof o.publicKeyRawB64 === 'string' && o.publicKeyRawB64.trim()
           ? o.publicKeyRawB64.trim()
           : OFFICIAL_RELEASE_PUBLIC_KEY_RAW_B64;
       const pubBytes = base64ToBytes(pubB64);

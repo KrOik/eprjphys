@@ -2329,6 +2329,7 @@
           rightClick: 'clear_selection',
           sideBackClick: 'view_back',
           sideForwardClick: 'view_forward',
+          singleCharShortcutsEnabled: true,
           fitKey: 'k',
           clearKey: 'Escape',
           probeKey: 'm',
@@ -2552,16 +2553,38 @@
 
         const onKeyDown = (ev) => {
           if (!this.scene || canvas.offsetParent === null) return;
-          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-          const t = ev.target;
-          if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-          if (document.querySelector('.jlc-rules-backdrop.open')) return;
+          if (ev.defaultPrevented || ev.isComposing) return;
+          const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+            || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+            || null;
+          if (shortcutsApi && typeof shortcutsApi.isEditableTarget === 'function') {
+            if (shortcutsApi.isEditableTarget(ev.target)) return;
+          } else {
+            const t = ev.target;
+            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+          }
+          if (document.querySelector('.jlc-rules-backdrop.open, #edsSettingsBackdrop.open')) return;
           const ctrl = readControls();
+          const matchOpts = { singleCharEnabled: ctrl.singleCharShortcutsEnabled !== false };
+          if (shortcutsApi && typeof shortcutsApi.matchesEvent === 'function') {
+            if (shortcutsApi.matchesEvent(ev, ctrl.fitKey, matchOpts)) {
+              ev.preventDefault();
+              dispatchAction('fit_view', null);
+            } else if (shortcutsApi.matchesEvent(ev, ctrl.probeKey, matchOpts)) {
+              ev.preventDefault();
+              this.toggleProbeMode();
+              dispatchAction('toggle_probe', null);
+            } else if (shortcutsApi.matchesEvent(ev, ctrl.clearKey, matchOpts)) {
+              dispatchAction('clear_selection', null);
+            }
+            return;
+          }
+          if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
           const key = String(ev.key || '').toLowerCase();
-          if (ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
+          if (ctrl.singleCharShortcutsEnabled !== false && ctrl.fitKey && key === String(ctrl.fitKey).toLowerCase()) {
             ev.preventDefault();
             dispatchAction('fit_view', null);
-          } else if (ctrl.probeKey && key === String(ctrl.probeKey).toLowerCase()) {
+          } else if (ctrl.singleCharShortcutsEnabled !== false && ctrl.probeKey && key === String(ctrl.probeKey).toLowerCase()) {
             ev.preventDefault();
             this.toggleProbeMode();
             dispatchAction('toggle_probe', null);

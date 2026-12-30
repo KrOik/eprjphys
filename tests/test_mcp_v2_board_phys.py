@@ -57,6 +57,7 @@ EXPECTED_POWER_TOOLS = {
     "eprjphys_power_probe_point",
     "eprjphys_power_line_profile",
     "eprjphys_power_cross_section",
+    "eprjphys_power_ac_loss",
 }
 
 EXPECTED_SIGNAL_TOOLS = {

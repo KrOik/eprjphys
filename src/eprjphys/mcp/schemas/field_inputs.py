@@ -11,7 +11,7 @@ from pydantic import (
     model_validator,
 )
 
-from .common import McpRequestModel
+from .common import McpRequestModel, path_extra
 from .remedy_inputs import CapacitorModel, PdnOptions, Segment
 
 Point2 = Annotated[list[float], Field(min_length=2, max_length=2)]
@@ -315,7 +315,9 @@ class WidenPatch(WidenGeometry):
 
 class TrialOptions(SinkOptions):
     intent_path: str | None = Field(
-        None, description="Fallback power-intent path."
+        None,
+        description="Fallback power-intent path.",
+        json_schema_extra=path_extra(),
     )
     net: str | None = Field(None, description="Rail net.")
     source_refs: list[str] | None = Field(None, description="Source refdes.")

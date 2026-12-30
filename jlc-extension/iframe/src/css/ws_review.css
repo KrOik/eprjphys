@@ -84,7 +84,12 @@
 }
 
 .ws-rev-mode-btn {
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-2);
   border: none;
   border-radius: var(--radius);
@@ -181,7 +186,9 @@ body.wb-standard .ws-rev-adv-only {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 6px;
   border-radius: var(--radius);
   border: 1px solid var(--border-control);
@@ -322,8 +329,8 @@ body.wb-standard .ws-rev-adv-only {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
-  padding: 0 6px;
+  min-height: var(--row-h-compact);
+  padding: 0 2px 0 6px;
   border-radius: var(--radius);
   border: 1px solid var(--int-selected);
   background: var(--int-selected-bg);
@@ -333,6 +340,12 @@ body.wb-standard .ws-rev-adv-only {
   white-space: nowrap;
 }
 .ws-rev-isolate-pill button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   border: none;
   background: transparent;
   color: inherit;
@@ -712,6 +725,27 @@ body.wb-standard .ws-rev-adv-only {
 .ws-rev-table tr.clickable { cursor: pointer; }
 .ws-rev-table tr.clickable:hover td { background: var(--int-hover-bg); }
 .ws-rev-table tr.selected td { background: var(--int-selected-bg); }
+.ws-rev-row-trigger {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 2px;
+}
+.ws-rev-row-trigger:hover {
+  text-decoration: underline;
+}
+.ws-rev-row-trigger:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+}
 .ws-rev-mono { font-family: var(--font-mono); font-size: var(--fs-meta); }
 
 /* Physics Attribution Grid */
@@ -729,7 +763,9 @@ body.wb-standard .ws-rev-adv-only {
 
 .ws-rev-attr-card .ws-rev-open-phy {
   margin-left: auto;
-  height: 18px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 6px;
   font-size: var(--fs-meta);
   line-height: 1;
@@ -737,7 +773,12 @@ body.wb-standard .ws-rev-adv-only {
 }
 
 .ws-rev-cause-btn {
-  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 6px;
   border-radius: var(--radius);
   border: 1px solid var(--border-control);

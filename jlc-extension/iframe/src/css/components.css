@@ -1139,7 +1139,6 @@
 
 /* --- 13. Shared Sortable Table Headers & Inline Waiver Popover --- */
 th.sortable {
-  cursor: pointer;
   user-select: none;
   white-space: nowrap;
   transition: background-color var(--dur-fast), color var(--dur-fast);
@@ -1150,14 +1149,34 @@ th.sortable:hover {
   color: var(--text-primary);
 }
 
-th.sortable:focus-visible {
-  outline: 2px solid var(--int-focus);
-  outline-offset: -2px;
-}
-
 th.sortable.is-sorted {
   color: var(--text-primary);
   font-weight: var(--fw-strong);
+}
+
+.th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  white-space: inherit;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.th-sort-btn:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: -2px;
 }
 
 .th-sort-label {
@@ -1227,4 +1246,65 @@ th.sortable.is-sorted {
 tr.row-waived td {
   opacity: 0.76;
 }
+
+/* --- Shared Compact Interactive Control Primitives (WCAG 2.2 SC 2.5.8 / C42) --- */
+.eds-compact-control,
+.eds-compact-btn,
+.eds-compact-chip,
+.eds-seg-btn {
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+}
+
+.eds-compact-btn,
+.eds-compact-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.eds-compact-btn:hover:not(:disabled),
+.eds-compact-chip:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+  border-color: var(--border-control-hi);
+}
+
+.eds-seg-group {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+}
+
+.eds-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--row-h-compact);
+  padding: 0 var(--sp-2);
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 
