@@ -12,7 +12,8 @@ from shapely.ops import unary_union
 
 from eprjphys.core.accuracy_catalog import tags
 from eprjphys.core.component_catalog import lookup_load_spec, make_provenance
-from eprjphys.core.intent import _ACTIVE_DEVICE_REF_RE, BoostSpec, PowerRailIntent
+from eprjphys.core.intent import ACTIVE_DEVICE_REF_RE as _ACTIVE_DEVICE_REF_RE
+from eprjphys.core.intent import BoostSpec, PowerRailIntent
 
 from .decap_mounting import MountingCache, _active_mountings, extract_mountings
 from .decap_ports import contacts

@@ -177,6 +177,27 @@
     const demoLabel = connected ? '体验示例板' : '体验示例板（需先连接引擎）';
     const showFileBtn = isStandard || Boolean($('btnLocalFile'));
 
+    const dropHintHtml = !hasBoard
+      ? '<button type="button" class="eds-board-drop-hint" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>' +
+          '<span class="eds-board-drop-icon" aria-hidden="true">' +
+            '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+              '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
+              '<polyline points="14 2 14 8 20 8"/>' +
+              '<path d="M12 18v-6"/>' +
+              '<path d="m9 15 3-3 3 3"/>' +
+            '</svg>' +
+          '</span>' +
+          '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+          '<span class="eds-board-drop-formats">' +
+            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+            '<span class="eds-board-format-chip">.epro2</span>' +
+            '<span class="eds-board-format-chip">.epcb2</span>' +
+            '<span class="eds-board-format-chip">.epru</span>' +
+            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '</span>' +
+        '</button>'
+      : '';
+
     const cardHtml =
       '<div class="phy-guide-card phy-empty-state' + (surface === 'pane' ? ' is-pane' : '') +
         (surface === 'canvas' && !$('railQuickBar') ? ' section-box' : '') +
@@ -184,10 +205,11 @@
         '<h2 class="eds-ws-title phy-empty-title">开始 PCB 检查</h2>' +
         readinessBanner +
         '<div class="phy-guide-steps">' + guideText + '</div>' +
+        dropHintHtml +
         '<div class="phy-guide-actions">' +
           '<button type="button"' + syncIdAttr + ' class="' + syncBtnClass + '" data-empty-action="sync"' + disabledAttr + disabledTitle + '>' + syncLabel + '</button>' +
           (showFileBtn
-            ? '<button type="button" class="btn btn-xs" data-empty-action="file"' + disabledAttr + disabledTitle + '>打开文件…</button>'
+            ? '<button type="button" class="btn btn-xs" data-empty-action="file" title="从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件"' + disabledAttr + disabledTitle + '>打开文件…</button>'
             : '') +
           (!hasBoard
             ? '<button type="button"' + demoIdAttr + ' class="btn btn-xs" data-empty-action="demo"' + disabledAttr + disabledTitle + '>' + demoLabel + '</button>'
@@ -227,11 +249,13 @@
         else if (typeof handleReadCurrentPcb === 'function') handleReadCurrentPcb({ autoAnalyze: true });
       });
     }
-    const fileBtn = container.querySelector('[data-empty-action="file"]');
-    if (fileBtn) {
+    const fileBtns = container.querySelectorAll('[data-empty-action="file"]');
+    for (const fileBtn of fileBtns) {
       fileBtn.addEventListener('click', () => {
         if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
-        $('btnLocalFile')?.click();
+        const localBtn = $('btnLocalFile');
+        if (localBtn) localBtn.click();
+        else if ($('fileInput')) $('fileInput').click();
       });
     }
     const demoBtn = container.querySelector('[data-empty-action="demo"]');
@@ -788,6 +812,7 @@
         '<strong style="color:var(--verdict-fail-fg)">' + errCnt + ' 高风险</strong> · ' +
         '<strong style="color:var(--verdict-warn-fg)">' + warnCnt + ' 待优化</strong> · ' +
         '<strong style="color:var(--verdict-pass-fg)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
+      '<button id="btnExportRailsCsv" class="btn btn-xs meta-export-btn" type="button"' + (!rawRows.length ? ' disabled' : '') + ' title="导出当前排序下的全板电源扫描结果为 CSV">导出 CSV</button>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
@@ -881,6 +906,49 @@
       (rep.incomplete ? '<div class="phy-stage-wait">扫描已中断，仅显示已完成的电源轨。</div>' : '') +
       (rawRows.length ? metaBar + toolbarHtml : '') +
       rowsHtml;
+
+    const btnExportRails = body.querySelector('#btnExportRailsCsv');
+    if (btnExportRails) {
+      btnExportRails.addEventListener('click', () => {
+        if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return;
+        const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+        const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+        const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+        const csvRows = rawRows.map((r, idx) => {
+          const evRes = evalMap.get(r);
+          const displayRank = sortKey === 'rank' && sortDir === 1 ? (idx + 1) : (r.rank != null ? r.rank : (idx + 1));
+          const viaUtilPct = r.via_max_utilization != null && Number.isFinite(Number(r.via_max_utilization))
+            ? Number((Number(r.via_max_utilization) * 100).toFixed(2))
+            : '';
+          return [
+            displayRank,
+            sevLabel(evRes.sev),
+            r.net || '',
+            numOrEmpty(r.nominal_voltage_v),
+            numOrEmpty(r.current_a),
+            numOrEmpty(r.max_drop_mv),
+            numOrEmpty(r.voltage_drop_pct),
+            numOrEmpty(r.max_drop_limit_mv),
+            numOrEmpty(r.loop_drop_mv),
+            evRes.peakJ != null && Number.isFinite(Number(evRes.peakJ)) ? Number(evRes.peakJ) : '',
+            numOrEmpty(r.peak_temp_c),
+            numOrEmpty(r.peak_temp_rise_c),
+            viaUtilPct,
+            numOrEmpty(r.overloaded_vias_count),
+          ];
+        });
+        PhysicsExport.exportCsv({
+          headers: [
+            'rank', 'status', 'net', 'nominal_voltage_v', 'current_a',
+            'max_drop_mv', 'voltage_drop_pct', 'max_drop_limit_mv', 'loop_drop_mv',
+            'peak_j_a_per_mm2', 'peak_temp_c', 'peak_temp_rise_c',
+            'via_max_utilization_pct', 'overloaded_vias_count',
+          ],
+          rows: csvRows,
+          filename: 'eprjphys_' + boardSlug + '_all_rails.csv',
+        });
+      });
+    }
 
     const btnRescan = $('btnRescanRails');
     if (btnRescan) btnRescan.addEventListener('click', handleScanAllRails);

@@ -141,11 +141,13 @@ test('inline endpoint check and apply in #engineDrawer shares validation and rem
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 
-  // 2. Applying loopback port updates active endpoint and stays in #engineDrawer
+  // 2. Applying loopback port updates active endpoint and read-only Connect summary without leaving #engineDrawer
   byId('engineBtnApplyUrl').click();
   await vi.advanceTimersByTimeAsync(10);
   expect(api.getValidatedBridgeBase()).toBe('http://127.0.0.1:51234');
-  expect(/** @type {HTMLInputElement} */ (byId('bridgeUrl')).value).toBe('http://127.0.0.1:51234');
+  expect(byId('bridgeUrl')).toBeNull();
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('http://127.0.0.1:51234');
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('本机回环');
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 
@@ -171,6 +173,104 @@ test('inline endpoint check and apply in #engineDrawer shares validation and rem
   api.closeSettingsConfirmModal(true);
   await vi.advanceTimersByTimeAsync(10);
   expect(api.getValidatedBridgeBase()).toBe(remote);
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain(remote);
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('远程 HTTPS');
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
+});
+
+test('EngineController.open guards unsaved edits in Connect, Settings, and Design Rules overlays', async () => {
+  vi.stubGlobal('renderRightPane', vi.fn());
+  vi.stubGlobal('onEngineReady', vi.fn());
+  vi.stubGlobal('Router', {
+    current: () => 'physics',
+    navigate: vi.fn(),
+    updateToolbar: vi.fn(),
+    updateBadges: vi.fn(),
+    renderInspector: vi.fn(),
+  });
+  vi.stubGlobal('AppStore', { refresh: vi.fn() });
+  vi.stubGlobal('renderContextBar', vi.fn());
+  vi.stubGlobal('scheduleHeatmapRender', vi.fn());
+  vi.stubGlobal('syncPanelCollapsedFocusState', vi.fn());
+  vi.stubGlobal('releaseFocusToHostCanvas', vi.fn());
+  vi.stubGlobal('currentThemeMode', 'auto');
+
+  const api = await import('panel:empty-engine');
+  api.initBridgeUrl();
+  api.bindShellChrome();
+  api.EngineController.init();
+
+  const drawer = /** @type {HTMLDialogElement} */ (byId('engineDrawer'));
+  const connectBd = byId('edsConnectBackdrop');
+  const settingsBd = byId('edsSettingsBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+
+  // 1. Dirty Connect blocks EngineController.open when user chooses continue editing
+  await api.openConnectDrawer();
+  /** @type {HTMLInputElement} */ (byId('cfgOwner')).value = 'human:unsaved-connect';
+  const open1 = api.EngineController.open();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(false);
+  byId('btnConfirmCancel').click();
+  expect(await open1).toBe(false);
+  expect(connectBd.classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(false);
+
+  // Confirming discard closes Connect and opens Engine Drawer
+  const open2 = api.EngineController.open();
+  await Promise.resolve();
+  await Promise.resolve();
+  byId('btnConfirmOk').click();
+  expect(await open2).toBe(true);
+  expect(connectBd.classList.contains('open')).toBe(false);
+  expect(drawer.hasAttribute('open')).toBe(true);
+  byId('engineClose').click();
+
+  // 2. Dirty Settings blocks EngineController.open when user chooses continue editing
+  await api.openSettingsDrawer();
+  /** @type {HTMLSelectElement} */ (byId('cfgThemeMode')).value = 'dark';
+  const open3 = api.EngineController.open();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(false);
+  byId('btnConfirmCancel').click();
+  expect(await open3).toBe(false);
+  expect(settingsBd.classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(false);
+
+  const open4 = api.EngineController.open();
+  await Promise.resolve();
+  await Promise.resolve();
+  byId('btnConfirmOk').click();
+  expect(await open4).toBe(true);
+  expect(settingsBd.classList.contains('open')).toBe(false);
+  expect(drawer.hasAttribute('open')).toBe(true);
+  byId('engineClose').click();
+
+  // 3. Open Design Rules overlay delegates to requestCloseDesignRulesModal
+  const rulesBd = document.createElement('dialog');
+  rulesBd.id = 'rulesModalBackdrop';
+  rulesBd.classList.add('open');
+  document.body.appendChild(rulesBd);
+  const reqCloseRules = vi.fn()
+    .mockResolvedValueOnce(false)
+    .mockImplementationOnce(async () => {
+      rulesBd.classList.remove('open');
+      return true;
+    });
+  vi.stubGlobal('requestCloseDesignRulesModal', reqCloseRules);
+
+  expect(await api.EngineController.open()).toBe(false);
+  expect(reqCloseRules).toHaveBeenCalledTimes(1);
+  expect(rulesBd.classList.contains('open')).toBe(true);
+  expect(drawer.hasAttribute('open')).toBe(false);
+
+  expect(await api.EngineController.open()).toBe(true);
+  expect(reqCloseRules).toHaveBeenCalledTimes(2);
+  expect(rulesBd.classList.contains('open')).toBe(false);
+  expect(drawer.hasAttribute('open')).toBe(true);
 });

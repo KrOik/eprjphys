@@ -19,9 +19,14 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, StrictBool
 
-from eprjphys.adapters.jlc_eprj3 import _check_zip_archive_metadata, _validate_zip_member
 from eprjphys.core.envelope import canonical_json
 from eprjphys.core.vault_crypto import seal_bytes
+from eprjphys.core.zip_guard import (
+    check_zip_archive_metadata as _check_zip_archive_metadata,
+)
+from eprjphys.core.zip_guard import (
+    validate_zip_member as _validate_zip_member,
+)
 from eprjphys.vcs.archive import extract_board_snapshot, read_board_bytes
 from eprjphys.vcs.store import TRACKED, _atomic_write_bytes, _atomic_write_json
 
@@ -478,7 +483,7 @@ def _fill_contours(kind, fields):
     """Decode only closed generated outlines. The general importer skips unknown tokens."""
     from shapely.geometry import Polygon
 
-    from eprjphys.adapters.jlc_eprj3 import _parse_path_list
+    from eprjphys.adapters.jlc_eprj3 import parse_path_list as _parse_path_list
 
     paths = fields["path"]
     if not isinstance(paths, list) or not paths:

@@ -403,7 +403,7 @@
 
     const seHtml = seRows.length === 0
       ? '<div class="empty">' + (allSeRows.length > 0 ? (impFilter.q || impFilter.severity || impFilter.layer || state.hideWaived ? '没有符合当前筛选条件的单端阻抗网络。' : '全部 ' + allSeRows.length + ' 项单端阻抗均已通过（已隐藏，取消勾选右上角「隐藏已通过」可查看）。') : '未发现单端受控阻抗网络。') + '</div>'
-      : '<div class="section-title">单端阻抗 Z0（' + seRows.length + ' / ' + allSeRows.length + '）</div>' +
+      : '<div class="section-title section-title-row"><span>单端阻抗 Z0（' + seRows.length + ' / ' + allSeRows.length + '）</span><button id="btnExportSeImpedanceCsv" class="btn btn-xs meta-export-btn" type="button" title="导出当前筛选的单端阻抗表为 CSV">导出 CSV</button></div>' +
         '<table class="phy-table-imp-se" data-imp-table="se"><thead>' + seTheadHtml + '</thead><tbody>' +
         seRows.map((r, i) => {
           const passed = impedanceRowPassed(r);
@@ -445,7 +445,7 @@
 
     const dpHtml = dpRows.length === 0
       ? '<div class="empty">' + (allDpRows.length > 0 && (impFilter.q || impFilter.severity || impFilter.layer || state.hideWaived) ? '没有符合当前筛选条件的差分对。' : '未发现差分对。') + '</div>'
-      : '<div class="section-title">差分阻抗 Zdiff 与对内等长（' + dpRows.length + ' / ' + allDpRows.length + '）</div>' +
+      : '<div class="section-title section-title-row"><span>差分阻抗 Zdiff 与对内等长（' + dpRows.length + ' / ' + allDpRows.length + '）</span><button id="btnExportDpImpedanceCsv" class="btn btn-xs meta-export-btn" type="button" title="导出当前筛选的差分阻抗表为 CSV">导出 CSV</button></div>' +
         '<table class="phy-table-imp-dp" data-imp-table="dp"><thead>' + dpTheadHtml + '</thead><tbody>' +
         dpRows.map((r, i) => {
           const passed = impedanceRowPassed(r);
@@ -497,6 +497,84 @@
       const dpTbl = body.querySelector('[data-imp-table="dp"]');
       if (seTbl) tblCtrl.bindSortHeaders(seTbl, seSortState, () => renderImpedanceTab(body));
       if (dpTbl) tblCtrl.bindSortHeaders(dpTbl, dpSortState, () => renderImpedanceTab(body));
+    }
+
+    const btnSeCsv = body.querySelector('#btnExportSeImpedanceCsv');
+    if (btnSeCsv) {
+      btnSeCsv.addEventListener('click', () => {
+        if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return;
+        const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+        const numVal = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : '');
+        const rowsOut = seRows.map((r) => {
+          const passed = impedanceRowPassed(r);
+          const refOnly = !passed && isLowSpeedReferenceSe(r);
+          const statusTxt = passed ? 'PASS' : (refOnly ? 'REF' : 'FAIL');
+          return [
+            statusTxt,
+            r.net || '',
+            formatLayerDisplay(r.layer, r.layer_display),
+            formatTopologyLabel(r.topology),
+            numVal(firstFinite(r.width_mm)),
+            numVal(firstFinite(r.z0_ohm, r.z0)),
+            numVal(firstFinite(r.target_z0_ohm, r.target_ohm, r.target_z0)),
+            numVal(r.deviation_pct),
+            numVal(firstFinite(r.max_step_ohm)),
+            numVal(r.length_mm),
+            numVal(r.delay_ps),
+            r.note || r.explanation || '',
+            !refOnly && r.fix_suggestion ? r.fix_suggestion : '',
+          ];
+        });
+        PhysicsExport.exportCsv({
+          headers: [
+            'result', 'net', 'layer', 'topology', 'width_mm',
+            'z0_ohm', 'target_z0_ohm', 'deviation_pct', 'max_step_ohm',
+            'length_mm', 'delay_ps', 'note', 'fix_suggestion',
+          ],
+          rows: rowsOut,
+          filename: 'eprjphys_' + boardSlug + '_impedance_se.csv',
+        });
+      });
+    }
+
+    const btnDpCsv = body.querySelector('#btnExportDpImpedanceCsv');
+    if (btnDpCsv) {
+      btnDpCsv.addEventListener('click', () => {
+        if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return;
+        const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+        const numVal = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : '');
+        const rowsOut = dpRows.map((r) => {
+          const passed = impedanceRowPassed(r);
+          const name = r.pair_name || r.name || ((r.pos_net || '?') + '/' + (r.neg_net || '?'));
+          return [
+            passed ? 'PASS' : 'FAIL',
+            name,
+            r.pos_net || '',
+            r.neg_net || '',
+            formatLayerDisplay(r.layer, r.layer_display),
+            numVal(firstFinite(r.width_mm)),
+            numVal(firstFinite(r.gap_mm)),
+            numVal(firstFinite(r.z_diff_ohm, r.zdiff_ohm, r.z_diff)),
+            numVal(firstFinite(r.target_z_diff_ohm, r.target_zdiff_ohm, r.target_ohm)),
+            numVal(r.deviation_pct),
+            numVal(firstFinite(r.length_skew_mm, r.skew_mm)),
+            numVal(firstFinite(r.delay_skew_ps, r.skew_ps)),
+            numVal(firstFinite(r.max_skew_ps)),
+            r.note || r.explanation || '',
+            r.fix_suggestion || '',
+          ];
+        });
+        PhysicsExport.exportCsv({
+          headers: [
+            'result', 'pair_name', 'pos_net', 'neg_net', 'layer',
+            'width_mm', 'gap_mm', 'z_diff_ohm', 'target_z_diff_ohm',
+            'deviation_pct', 'length_skew_mm', 'delay_skew_ps', 'max_skew_ps',
+            'note', 'fix_suggestion',
+          ],
+          rows: rowsOut,
+          filename: 'eprjphys_' + boardSlug + '_impedance_dp.csv',
+        });
+      });
     }
 
     if (typeof InspectableController !== 'undefined' && InspectableController) {

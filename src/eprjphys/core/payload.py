@@ -379,7 +379,7 @@ def drc_issue_sort_key(item: Any) -> tuple[int, str, str, str, float, float, str
 # ---------------------------------------------------------------------------
 # Recursive canonical compaction & serialization
 # ---------------------------------------------------------------------------
-def _json_sanitize(obj: Any) -> Any:
+def json_sanitize(obj: Any) -> Any:
     """Convert NumPy/Enum/Path/`-0.0`/non-finite values into strict JSON primitives."""
     if obj is None or isinstance(obj, bool):
         return obj
@@ -393,27 +393,30 @@ def _json_sanitize(obj: Any) -> Any:
             return None
         return 0.0 if fval == 0.0 else fval
     if isinstance(obj, Enum):
-        return _json_sanitize(obj.value)
+        return json_sanitize(obj.value)
     if isinstance(obj, Path):
         return obj.as_posix()
     if isinstance(obj, str):
         return obj
     if isinstance(obj, np.ndarray):
-        return [_json_sanitize(x) for x in obj.tolist()]
+        return [json_sanitize(x) for x in obj.tolist()]
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         return {
-            f.name: _json_sanitize(getattr(obj, f.name))
+            f.name: json_sanitize(getattr(obj, f.name))
             for f in dataclasses.fields(obj)
         }
     if isinstance(obj, Mapping):
-        return {str(k): _json_sanitize(v) for k, v in obj.items()}
+        return {str(k): json_sanitize(v) for k, v in obj.items()}
     if isinstance(obj, (set, frozenset)):
-        items = [_json_sanitize(x) for x in obj]
+        items = [json_sanitize(x) for x in obj]
         items.sort(key=lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False))
         return items
     if isinstance(obj, (list, tuple)):
-        return [_json_sanitize(x) for x in obj]
+        return [json_sanitize(x) for x in obj]
     return obj
+
+
+_json_sanitize = json_sanitize
 
 
 def compact_value(

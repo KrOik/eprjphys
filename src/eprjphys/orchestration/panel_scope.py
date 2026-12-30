@@ -6,24 +6,25 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-_bridge: ContextVar[Any] = ContextVar("workbench_bridge", default=None)
+BRIDGE_CONTEXT: ContextVar[Any] = ContextVar("workbench_bridge", default=None)
+_bridge = BRIDGE_CONTEXT
 
 
 @contextmanager
 def bridge_scope(server: Any):
-    token = _bridge.set(server)
+    token = BRIDGE_CONTEXT.set(server)
     try:
         yield
     finally:
-        _bridge.reset(token)
+        BRIDGE_CONTEXT.reset(token)
 
 
 def current_bridge() -> Any:
-    return _bridge.get()
+    return BRIDGE_CONTEXT.get()
 
 
 __all__ = [
-    "_bridge",
+    "BRIDGE_CONTEXT",
     "bridge_scope",
     "current_bridge",
 ]

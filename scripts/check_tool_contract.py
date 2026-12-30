@@ -132,8 +132,15 @@ def review_registry(tools: tuple[RegisteredTool, ...]) -> list[str]:
         if not cmd or tool.description != cmd.summary:
             errors.append(f"{tool.name} description differs from naming.py")
         meta = tool.meta
-        if meta.annotations.destructive_hint and (
-            meta.annotations.read_only_hint or meta.lane != "write"
+        if (
+            meta.delegates_write_lane
+            and (meta.annotations.read_only_hint or meta.lane == "write")
+        ) or (
+            meta.annotations.destructive_hint
+            and (
+                meta.annotations.read_only_hint
+                or (meta.lane != "write" and not meta.delegates_write_lane)
+            )
         ):
             errors.append(f"Conflicting safety flags: {tool.name}")
         if meta.offline_if_present and not meta.requires_live_eda:
@@ -173,7 +180,10 @@ def review(*, write: bool = False, tokens: bool = False) -> tuple[dict[str, Any]
     errors.extend(
         review_references({tool.name for tool in tools} | set(app.catalog.dispatch_tools))
     )
-    if not errors and not update_document(render_catalog(tools), write=write):
+    if (
+        naming.MCP_COMMANDS.keys() <= {tool.name for tool in tools}
+        and not update_document(render_catalog(tools), write=write and not errors)
+    ):
         errors.append("Run python scripts/check_tool_contract.py --write and review the table.")
     initial = app.catalog.listed_tools(app.runtime)
     if {tool.name for tool in initial} != DYNAMIC_DISCOVERY_TOOL_NAMES:

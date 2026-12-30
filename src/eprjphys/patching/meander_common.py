@@ -21,8 +21,10 @@ from eprjphys.patching.line_edits import line_values
 from eprjphys.patching.models import AdditivePatch, PatchKind
 from eprjphys.patching.virtual_apply import _discretize_arc_mm, apply_patches_to_geometry
 from eprjphys.solvers.impedance import (
-    _resolve_layer_transmission_geometry,
     propagation_delay_ps,
+)
+from eprjphys.solvers.impedance import (
+    resolve_layer_transmission_geometry as _resolve_layer_transmission_geometry,
 )
 from eprjphys.solvers.stitch_coverage import pad_shape
 

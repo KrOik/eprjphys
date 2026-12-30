@@ -21,14 +21,12 @@ from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.orchestration.comparison import _comparison_origin
+from eprjphys.orchestration.comparison import comparison_origin as _comparison_origin
 from eprjphys.patching.line_edits import LINE_KINDS
 from eprjphys.patching.models import PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
-    _bundle_metrics_dict,
-    _safe_load_power_intent,
     inspect_rail_roles,
     intent_from_dict,
     intent_to_dict,
@@ -39,6 +37,12 @@ from eprjphys.pipeline import (
     run_what_if,
     save_intent,
     scan_all_rails,
+)
+from eprjphys.pipeline import (
+    bundle_metrics_dict as _bundle_metrics_dict,
+)
+from eprjphys.pipeline import (
+    safe_load_power_intent as _safe_load_power_intent,
 )
 from eprjphys.server.progressive_jobs import job_stages
 from eprjphys.solvers.field_whatif import evaluate_whatif_local_roi
@@ -65,6 +69,7 @@ from .common import (
     _stamp_performance_metadata,
     _vcs_opt_str,
 )
+from .context import DomainController
 from .findings import (
     _compute_what_if_delta_metrics,
     _format_patches_payload,
@@ -87,16 +92,16 @@ if TYPE_CHECKING:
     from .server import BridgeServer
 
 
-class _WhatIfHandlersMixin:
-    """HTTP mixin for previews, what-if, recheck, comparison, rail scan, and intent."""
+class WhatIfController(DomainController):
+    """Domain controller for previews, what-if, recheck, comparison, rail scan, and intent."""
 
     if TYPE_CHECKING:
         server: BridgeServer
 
     def _handle_study_preview(self, body: bytes, *, dc: bool) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        entry = self._require_cached_entry(data.get("board_token"))
-        perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board)
+        entry = self.ctx.board._require_cached_entry(data.get("board_token"))
+        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(data, entry.board)
         with (
             self._maybe_enforce_session_routing(data),
             self.server.solve_semaphore,
@@ -119,7 +124,7 @@ class _WhatIfHandlersMixin:
 
     def _handle_what_if(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        entry = self._require_cached_entry(data.get("board_token"))
+        entry = self.ctx.board._require_cached_entry(data.get("board_token"))
         target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(entry, data)
         dx_mm = _parse_finite_float(
             data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
@@ -135,7 +140,9 @@ class _WhatIfHandlersMixin:
             data.get("top_n", 10), "top_n", min_val=MIN_TOP_N, max_val=MAX_TOP_N
         )
         p3 = _extract_phase3_request_options(entry, data, target_net)
-        perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board, dx_mm=dx_mm)
+        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(
+            data, entry.board, dx_mm=dx_mm
+        )
 
         candidate_vias: list[dict[str, Any]] = []
         raw_patch_items: list[dict[str, Any]] = []
@@ -186,7 +193,7 @@ class _WhatIfHandlersMixin:
                 for pid in raw_patch_ids
                 if str(pid).strip() and str(pid).strip() not in seen_patch_ids
             }
-            known_patches = entry.last_patches.get(target_net) or []
+            known_patches = entry.get_last_patches(target_net) or []
             for p_item in known_patches:
                 pid = str(p_item.get("patch_id") or "").strip()
                 if pid not in wanted_ids or pid in seen_patch_ids:
@@ -496,14 +503,14 @@ class _WhatIfHandlersMixin:
         data = self._decode_json_object(body)
         before_tok = _vcs_opt_str(data, "before_board_token")
         before_entry = (
-            self._require_cached_entry(before_tok, field_name="before_board_token")
+            self.ctx.board._require_cached_entry(before_tok, field_name="before_board_token")
             if before_tok
             else None
         )
         if data.get("content_base64"):
-            after_entry = self._decode_base64_board_entry(data, before_entry)
+            after_entry = self.ctx.board._decode_base64_board_entry(data, before_entry)
         else:
-            after_entry = self._require_cached_entry(data.get("board_token"))
+            after_entry = self.ctx.board._require_cached_entry(data.get("board_token"))
 
         target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(
             after_entry, data
@@ -528,14 +535,14 @@ class _WhatIfHandlersMixin:
             max_val=MAX_AMBIENT_TEMP_C,
         )
         p3 = _extract_phase3_request_options(after_entry, data, target_net)
-        perf_enabled, perf_ratio = self._resolve_performance_mode(
+        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(
             data, after_entry.board, dx_mm=dx_mm
         )
 
         with performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget:
             before_obj: BoardAnalysisBundle | Mapping[str, Any] | None = None
             if before_entry is not None:
-                before_obj = before_entry.last_bundles.get(target_net)
+                before_obj = before_entry.get_last_bundle(target_net)
                 if before_obj is None:
                     before_temp_c = (
                         ambient_temp_c
@@ -571,7 +578,7 @@ class _WhatIfHandlersMixin:
             elif isinstance(data.get("before_summary"), Mapping):
                 before_obj = data["before_summary"]
             else:
-                prev_bundle = after_entry.last_bundles.get(target_net)
+                prev_bundle = after_entry.get_last_bundle(target_net)
                 if prev_bundle is not None:
                     before_obj = prev_bundle
 
@@ -600,7 +607,7 @@ class _WhatIfHandlersMixin:
                     key_lock_getter=self.server.get_key_lock,
                 )
 
-            after_bundle = after_entry.last_bundles.get(target_net)
+            after_bundle = after_entry.get_last_bundle(target_net)
             if after_bundle is None:
                 raise BridgeValidationError("Failed to compute updated analysis bundle.")
             if before_obj is None:
@@ -659,7 +666,7 @@ class _WhatIfHandlersMixin:
     def _handle_report_comparison(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         after_tok = data.get("after_board_token") or data.get("board_token")
-        after_entry = self._require_cached_entry(after_tok, field_name="board_token")
+        after_entry = self.ctx.board._require_cached_entry(after_tok, field_name="board_token")
         target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(
             after_entry, data
         )
@@ -678,7 +685,7 @@ class _WhatIfHandlersMixin:
         comparison_mode = str(data.get("comparison_mode") or "post_patch")
         fmt = str(data.get("format") or "html").strip().lower()
 
-        after_bundle = after_entry.last_bundles.get(target_net)
+        after_bundle = after_entry.get_last_bundle(target_net)
         if after_bundle is None or bool(data.get("force_refresh", False)):
             after_bundle = run_board_analysis(
                 after_entry.board,
@@ -705,13 +712,15 @@ class _WhatIfHandlersMixin:
                 thermal_env=p3["thermal_env"],
                 device_thermal_overrides=p3["device_thermal_overrides"],
             )
-            after_entry.last_bundles[target_net] = after_bundle
+            after_entry.set_last_bundle(target_net, after_bundle)
 
         before_obj: BoardAnalysisBundle | Mapping[str, Any]
         before_tok = data.get("before_board_token")
         if isinstance(before_tok, str) and before_tok.strip():
-            before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
-            found_b = before_entry.last_bundles.get(target_net)
+            before_entry = self.ctx.board._require_cached_entry(
+                before_tok, field_name="before_board_token"
+            )
+            found_b = before_entry.get_last_bundle(target_net)
             if found_b is None:
                 before_cmp_temp = (
                     ambient_temp_c
@@ -775,13 +784,15 @@ class _WhatIfHandlersMixin:
         return {"ok": True, "filename": filename, "format": "html"}
 
     def _handle_scan_rails(self, data: dict[str, Any]) -> dict[str, Any]:
-        entry = self._require_cached_entry(data.get("board_token"))
+        entry = self.ctx.board._require_cached_entry(data.get("board_token"))
         dx_mm = _parse_finite_float(
             data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
         )
         coupled = bool(data.get("coupled", False))
         include_loop_gnd = bool(data.get("include_loop_gnd", False))
-        perf_enabled, perf_ratio = self._resolve_performance_mode(data, entry.board, dx_mm=dx_mm)
+        perf_enabled, perf_ratio = self.ctx.board._resolve_performance_mode(
+            data, entry.board, dx_mm=dx_mm
+        )
         raw_max_rails = data.get("max_rails")
         max_rails = (
             _parse_bounded_int(raw_max_rails, "max_rails", min_val=1, max_val=100)
@@ -853,7 +864,7 @@ class _WhatIfHandlersMixin:
                     "ambient_temp_c": ambient_temp_c, **result,
                 }
                 _stamp_performance_metadata(payload, perf_budget)
-                return self._seal_power_result(payload)
+                return self.ctx.board._seal_power_result(payload)
 
             def _solve(job=None):
                 with self.server.solve_semaphore:
@@ -904,7 +915,7 @@ class _WhatIfHandlersMixin:
                     include_loop_gnd=include_loop_gnd,
                     rail_count=max(1, count),
                 )
-                return self._start_progressive("scan-rails", stages, _solve)
+                return self.ctx.board._start_progressive("scan-rails", stages, _solve)
             payload = _solve()
         self._send_json(HTTPStatus.OK, payload)
         return payload
@@ -915,7 +926,7 @@ class _WhatIfHandlersMixin:
         raw_path = (query.get("intent_path", [""])[0] or "").strip() or None
         reset_draft = (query.get("reset", [""])[0] or "").strip().lower() in {"1", "true", "yes"}
 
-        entry = self._require_cached_entry(token) if token else None
+        entry = self.ctx.board._require_cached_entry(token) if token else None
         intent_path = (
             None
             if reset_draft
@@ -999,7 +1010,7 @@ class _WhatIfHandlersMixin:
 
         data = self._decode_json_object(body)
         raw_tok = data.get("board_token")
-        entry = self._require_cached_entry(raw_tok) if raw_tok else None
+        entry = self.ctx.board._require_cached_entry(raw_tok) if raw_tok else None
         net = data.get("net")
         net_str = net.strip() if isinstance(net, str) and net.strip() else None
 
@@ -1134,3 +1145,6 @@ class _WhatIfHandlersMixin:
         }
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "saved_to_disk": saved_path is not None}
+
+
+_WhatIfHandlersMixin = WhatIfController

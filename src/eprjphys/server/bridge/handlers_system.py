@@ -37,14 +37,15 @@ from .common import (
     is_null_origin_explicitly_allowed,
     is_opaque_null_origin,
 )
+from .context import DomainController
 from .workspace import _default_owner_identity
 
 if TYPE_CHECKING:
     from .server import BridgeServer
 
 
-class _SystemHandlersMixin:
-    """HTTP mixin for health, status, diagnostics, telemetry, OTA, and sessions."""
+class SystemController(DomainController):
+    """Domain controller for health, status, diagnostics, telemetry, OTA, and sessions."""
 
     if TYPE_CHECKING:
         server: BridgeServer
@@ -955,3 +956,6 @@ class _SystemHandlersMixin:
         }
         self._send_json(HTTPStatus.OK if outcome.accepted else HTTPStatus.CONFLICT, payload)
         return payload
+
+
+_SystemHandlersMixin = SystemController

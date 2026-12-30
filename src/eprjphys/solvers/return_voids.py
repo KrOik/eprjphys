@@ -15,11 +15,12 @@ from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.ir import BoardGeometry, TraceSegment
 from eprjphys.core.net_classification import is_unassigned_net_name
+from eprjphys.core.units import MM_TO_MIL
 
 PlaneSources = dict[str, list[tuple[str, BaseGeometry]]]
 TraceGaps = tuple[TraceSegment, float, list[LineString]]
 _EPS = 1e-6  # mm, also used for endpoint identity
-_MIL_PER_MM = 1.0 / 0.0254
+_MIL_PER_MM = MM_TO_MIL
 _Edge = tuple[int, int]
 _Node = tuple[str, str, float, float]
 

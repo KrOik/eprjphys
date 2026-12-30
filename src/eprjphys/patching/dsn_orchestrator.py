@@ -23,15 +23,16 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.core.net_classification import is_ground_like_net
+from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch, PatchKind
 
 VIRTUAL_ANCHOR_PREFIX = "__eprj_anchor_"
 _UNIT_MM: dict[str, float] = {
     "mm": 1.0,
     "um": 1.0e-3,
-    "mil": 0.0254,
-    "inch": 25.4,
-    "in": 25.4,
+    "mil": MIL_TO_MM,
+    "inch": 1000.0 * MIL_TO_MM,
+    "in": 1000.0 * MIL_TO_MM,
     "cm": 10.0,
 }
 

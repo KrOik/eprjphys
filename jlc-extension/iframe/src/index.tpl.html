@@ -138,28 +138,28 @@
 @@include js/shell_chrome.js
     return {
       clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
-      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+      downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
+      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
       vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
     };
   }
   const {
     clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
-    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLockState,
-    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch,
+    downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
+    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
     vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsRecordReviewSignoff, vcsImportReviewBundle,
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -199,7 +199,7 @@
       getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
       syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
       buildRuleOverridesPayload,
-      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
+      openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
     };
   }
   const {
@@ -210,7 +210,7 @@
     getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
     syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
     buildRuleOverridesPayload,
-    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
+    openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
   } = createRulesModule();
 
   function createAnalysisModule() {
@@ -234,11 +234,13 @@
       scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
       savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
       sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-      handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+      importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
       getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-      cancelAnalysis
+      cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+      shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
     };
   }
   const {
@@ -254,11 +256,13 @@
     scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
     savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
     sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-    handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+    importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
     getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-    cancelAnalysis
+    cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+    shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
   } = createAnalysisModule();
 
   function createCanvasModule() {
@@ -269,13 +273,13 @@
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
     return {
-      PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+      PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
       ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
       formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
-    PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+    PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
     ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
     formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();
@@ -290,6 +294,7 @@
 
   function createRenderingModule() {
 @@include js/canvas_scale_popover.js
+@@include js/physics_export.js
 @@include js/physics_heatmap_overlays.js
 @@include js/physics_heatmap.js
 @@include js/physics_patching.js
@@ -305,11 +310,12 @@
 @@include js/physics_thermal.js
 @@include js/physics_comparison.js
     return {
+      PhysicsExport, exportPhysicsHeatmapPng,
       computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
       refreshPhysicsCanvasGuide,
-      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
@@ -318,15 +324,16 @@
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
       fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
     };
   }
   const {
+    PhysicsExport, exportPhysicsHeatmapPng,
     computeDropPct, syncPhysicsParamStaleTag, renderKpis, physicsLayerNames, renderLayerTabs,
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
     refreshPhysicsCanvasGuide,
-    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
@@ -335,7 +342,7 @@
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
     fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy
+    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
   } = createRenderingModule();
 
   function createReviewModule() {

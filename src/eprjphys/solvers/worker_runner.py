@@ -167,14 +167,14 @@ if sys.platform == "win32":
         ]
 
 
-class _Win32JobGuard:
+class Win32JobGuard:
     """Best-effort Win32 Job Object applying process memory cap and kill-on-close."""
 
     def __init__(self, handle: int | None) -> None:
         self._handle = handle
 
     @classmethod
-    def attach(cls, proc: subprocess.Popen[bytes], memory_limit_mb: int | None) -> _Win32JobGuard:
+    def attach(cls, proc: subprocess.Popen[bytes], memory_limit_mb: int | None) -> Win32JobGuard:
         if sys.platform != "win32":
             return cls(None)
         try:
@@ -1055,6 +1055,9 @@ def get_default_solver_runner() -> TerminableSolverRunner:
         return _DEFAULT_RUNNER
 
 
+_Win32JobGuard = Win32JobGuard
+
+
 __all__ = [
     "DEFAULT_MAX_WORKERS",
     "DEFAULT_MEMORY_LIMIT_MB",
@@ -1065,6 +1068,7 @@ __all__ = [
     "MIN_WORKER_TIMEOUT_MS",
     "SolverWorkerError",
     "TerminableSolverRunner",
+    "Win32JobGuard",
     "get_default_solver_runner",
     "lower_current_process_priority",
     "validate_worker_timeout_ms",

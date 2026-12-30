@@ -423,7 +423,8 @@ def _bulk_package_from_text(text: str) -> str | None:
 _PACKAGE_CODE = re.compile(r"(?<!\d)(\d{4})(?!\d)(\s*(?:metric|公制))?", re.I)
 
 
-def _size(text):
+def package_size(text):
+    """Infer standardized passive/MLCC/bulk package code from footprint or text."""
     pkg = _effective_package()
     # Check explicit bulk/tantalum/electrolytic packages BEFORE 4-digit EIA scan so
     # e.g. "CASE-B_3528" or "CAP-SMD_L3.5-W2.8-FD" is not misread as an MLCC.
@@ -447,6 +448,9 @@ def _size(text):
         if key in _TANT_EIA_CODE_MAP:
             return _TANT_EIA_CODE_MAP[key]
     return None
+
+
+_size = package_size
 
 
 def matches_capacitor_site(comp: Component, package: str | None) -> bool:
