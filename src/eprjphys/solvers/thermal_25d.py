@@ -1130,7 +1130,7 @@ def _blend_mixed_convection_h(
     return np.asarray(blended, dtype=np.float64)
 
 
-def _heat_balance_ok(th_res: Thermal25DResult) -> bool:
+def heat_balance_ok(th_res: Thermal25DResult) -> bool:
     """Check whether thermal global heat balance error is within tolerance."""
     err = float(th_res.heat_balance_error_w)
     if not math.isfinite(err):
@@ -7542,7 +7542,7 @@ def solve_coupled_electro_thermal_25d(
                 trace=trace,
             )
 
-        if raw_diff <= tol_c and th_res.boundary_converged and _heat_balance_ok(th_res):
+        if raw_diff <= tol_c and th_res.boundary_converged and heat_balance_ok(th_res):
             via_report = check_via_currents(ir_res.via_currents, ambient_temp_c=ambient_temp_c)
             return CoupledElectroThermal25DResult(
                 converged=True,

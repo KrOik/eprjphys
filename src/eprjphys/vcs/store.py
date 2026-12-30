@@ -1159,6 +1159,8 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
         }
 
 
+atomic_write_json = _atomic_write_json
+
 __all__ = [
     "EXPERIMENTS_SCHEMA_VERSION",
     "LOCKS_SCHEMA_VERSION",
@@ -1181,6 +1183,7 @@ __all__ = [
     "_VALID_CHECK_STATUSES",
     "_atomic_write_bytes",
     "_atomic_write_json",
+    "atomic_write_json",
     "_check_ref_path_collision",
     "_pack_directory_zip_bytes",
     "_parse_utc",

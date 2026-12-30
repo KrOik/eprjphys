@@ -41,9 +41,21 @@ import numpy as np
 from eprjphys.core.gate_findings import GateFinding, GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.schematic_ir import BBox, Component3DAnchor, Mesh3DSnapshot
+from eprjphys.core.solid_3d import (
+    WELD_TOLERANCE_MM,
+    Solid3D,
+)
+from eprjphys.core.solid_3d import (
+    check_solid_manifold as check_solid_manifold,
+)
+from eprjphys.core.solid_3d import (
+    signed_tetrahedral_volume as _signed_tetrahedral_volume,
+)
+from eprjphys.core.solid_3d import (
+    weld_mesh as _weld_mesh,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 
-WELD_TOLERANCE_MM: float = 1e-5
 PAD_EXPAND_MM: float = 0.8
 ORIGIN_TIEBREAK_CAP_MM: float = 0.5
 ORIGIN_TIEBREAK_FACTOR: float = 0.25
@@ -72,93 +84,6 @@ _MAX_VOXELS: int = 256_000
 # Reference ``coarseOverlap``: cell = max(maxDim / 8, 0.05 mm), 1..9 samples per axis.
 _COARSE_MIN_CELL_MM: float = 0.05
 _COARSE_MAX_SAMPLES: int = 9
-
-
-@dataclass(slots=True, eq=False)
-class Solid3D:
-    """One welded, connected triangle-mesh solid in board millimetres."""
-
-    solid_id: int
-    vertices: np.ndarray
-    faces: np.ndarray
-    aabb_min: tuple[float, float, float]
-    aabb_max: tuple[float, float, float]
-    xy_area_mm2: float
-    signed_volume_mm3: float
-    name: str = ""
-    color_rgb: tuple[float, float, float] | None = None
-    material_tag: str = ""
-    refdes: str = ""
-    is_manifold: bool = True
-
-    @property
-    def volume_mm3(self) -> float:
-        return abs(self.signed_volume_mm3)
-
-    @property
-    def vertex_count(self) -> int:
-        return int(self.vertices.shape[0])
-
-    @property
-    def face_count(self) -> int:
-        return int(self.faces.shape[0])
-
-    @property
-    def center_mm(self) -> tuple[float, float, float]:
-        return (
-            0.5 * (self.aabb_min[0] + self.aabb_max[0]),
-            0.5 * (self.aabb_min[1] + self.aabb_max[1]),
-            0.5 * (self.aabb_min[2] + self.aabb_max[2]),
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "solid_id": self.solid_id,
-            "vertex_count": self.vertex_count,
-            "face_count": self.face_count,
-            "aabb_min": [round(v, 4) for v in self.aabb_min],
-            "aabb_max": [round(v, 4) for v in self.aabb_max],
-            "xy_area_mm2": round(self.xy_area_mm2, 4),
-            "signed_volume_mm3": round(self.signed_volume_mm3, 6),
-            "volume_mm3": round(self.volume_mm3, 6),
-        }
-        if self.name:
-            out["name"] = self.name
-        if self.color_rgb is not None:
-            out["color_rgb"] = [round(float(c), 4) for c in self.color_rgb]
-        if self.material_tag:
-            out["material_tag"] = self.material_tag
-        if self.refdes:
-            out["refdes"] = self.refdes
-        if not self.is_manifold:
-            out["is_manifold"] = False
-        return out
-
-
-def check_solid_manifold(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-) -> tuple[bool, int, int]:
-    """Check whether a triangle mesh is closed and edge-manifold.
-
-    Returns ``(is_manifold, boundary_edge_count, non_manifold_edge_count)``.
-    A watertight 2-manifold solid has every undirected edge shared by exactly
-    two triangles (``boundary_edge_count == 0`` and ``non_manifold_edge_count == 0``).
-    """
-    verts = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
-    tris = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-    if verts.shape[0] < 4 or tris.shape[0] < 4:
-        return False, int(tris.shape[0] * 3), 0
-    e0 = tris[:, [0, 1]]
-    e1 = tris[:, [1, 2]]
-    e2 = tris[:, [2, 0]]
-    edges = np.vstack((e0, e1, e2))
-    edges.sort(axis=1)
-    _, counts = np.unique(edges, axis=0, return_counts=True)
-    boundary_edges = int(np.count_nonzero(counts == 1))
-    non_manifold_edges = int(np.count_nonzero(counts > 2))
-    is_manifold = boundary_edges == 0 and non_manifold_edges == 0
-    return is_manifold, boundary_edges, non_manifold_edges
 
 
 def solid_surface_area_mm2(solid: Solid3D) -> float:
@@ -341,54 +266,6 @@ class Collision3DResult:
 # ---------------------------------------------------------------------------
 # Stage 1: Vertex welding + Union-Find connected-component segmentation
 # ---------------------------------------------------------------------------
-
-
-def _weld_mesh(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-    tolerance_mm: float = WELD_TOLERANCE_MM,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize vertices to ``tolerance_mm`` and weld duplicates."""
-    if vertices.size == 0 or faces.size == 0:
-        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
-
-    finite = np.all(np.isfinite(vertices), axis=1)
-    if not bool(np.all(finite)):
-        # Non-finite coordinates cannot be quantized; drop the faces that touch them.
-        faces = faces[np.all(finite[faces], axis=1)]
-        vertices = np.where(finite[:, None], vertices, 0.0)
-        if faces.size == 0:
-            return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
-
-    inv_tol = 1.0 / tolerance_mm
-    quantized = np.ascontiguousarray(np.rint(vertices * inv_tol), dtype=np.int64)
-    row_dtype = np.dtype((np.void, quantized.dtype.itemsize * 3))
-    q_view = quantized.view(row_dtype).ravel()
-    _, first_idx, inverse = np.unique(q_view, return_index=True, return_inverse=True)
-
-    welded_verts = np.ascontiguousarray(vertices[first_idx], dtype=np.float64)
-    welded_faces = np.ascontiguousarray(inverse[faces], dtype=np.int64)
-
-    # Drop degenerate triangles whose vertices collapsed after welding.
-    valid = (
-        (welded_faces[:, 0] != welded_faces[:, 1])
-        & (welded_faces[:, 1] != welded_faces[:, 2])
-        & (welded_faces[:, 2] != welded_faces[:, 0])
-    )
-    welded_faces = welded_faces[valid]
-    return welded_verts, welded_faces
-
-
-def _signed_tetrahedral_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
-    """Compute signed tetrahedral volume of a triangle mesh (origin-shifted)."""
-    if faces.shape[0] == 0:
-        return 0.0
-    origin = vertices[faces[0, 0]]
-    v0 = vertices[faces[:, 0]] - origin
-    v1 = vertices[faces[:, 1]] - origin
-    v2 = vertices[faces[:, 2]] - origin
-    cross = np.cross(v1, v2)
-    return float(np.einsum("ij,ij->i", v0, cross).sum() / 6.0)
 
 
 def segment_solids(

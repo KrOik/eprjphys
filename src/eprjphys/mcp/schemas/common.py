@@ -16,7 +16,7 @@ from eprjphys.core.pagination import (
     encode_offset_cursor,
     paginate_sequence,
 )
-from eprjphys.mcp.path_anchoring import (
+from eprjphys.core.path_anchoring import (
     PATH_KIND_ARTIFACT_OR_PATH,
     PATH_KIND_ARTIFACT_OR_PATH_LIST,
     PATH_KIND_PATH,
@@ -65,11 +65,11 @@ class TargetRoutingMixin(ResultDetailMixin):
 
     target_client_id: str | None = Field(
         default=None,
-        description="EDA tab client ID.",
+        description="Client ID.",
     )
     target_document_uuid: str | None = Field(
         default=None,
-        description="Expected PCB document UUID.",
+        description="Doc UUID.",
     )
 
 
@@ -122,20 +122,20 @@ class BoardSourceMixin(ResultDetailMixin):
             }[kind]
         schema["if"] = {"properties": empty}
         schema["then"] = False
-        props["board_path"]["description"] += " One of " + "/".join(labels) + "."
+        props["board_path"]["description"] += " Or " + "/".join(labels) + "."
 
     board_path: str | None = Field(
         default=None,
-        description="PCB/project file.",
+        description="PCB.",
         json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
-        description="PCB snapshot c_*.",
+        description="c_* ref.",
     )
     board_token: str | None = Field(
         default=None,
-        description="Workspace token.",
+        description="Token.",
     )
 
 

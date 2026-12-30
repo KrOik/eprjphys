@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import naming
-from eprjphys.mcp.path_anchoring import anchor_arguments_from_schema
+from eprjphys.core.path_anchoring import anchor_arguments_from_schema
 
 from .common import add_engine_args, validate_distinct_outputs
 

@@ -23,12 +23,16 @@ from typing import Any
 
 import numpy as np
 
-from eprjphys.solvers.collision_3d import (
+from eprjphys.core.solid_3d import (
     WELD_TOLERANCE_MM,
     Solid3D,
-    _signed_tetrahedral_volume,
-    _weld_mesh,
     check_solid_manifold,
+)
+from eprjphys.core.solid_3d import (
+    signed_tetrahedral_volume as _signed_tetrahedral_volume,
+)
+from eprjphys.core.solid_3d import (
+    weld_mesh as _weld_mesh,
 )
 
 

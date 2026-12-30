@@ -13,7 +13,8 @@ from eprjphys.solvers.electro_thermal import is_electro_thermal_diverging
 from eprjphys.solvers.loop_ir import build_return_model
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.solvers.thermal_25d import CachedThermalModel, Thermal25DResult, _heat_balance_ok
+from eprjphys.solvers.thermal_25d import CachedThermalModel, Thermal25DResult
+from eprjphys.solvers.thermal_25d import heat_balance_ok as _heat_balance_ok
 from eprjphys.solvers.thermal_runtime import initial_board_rise
 
 _MAX_ITERATIONS = 30

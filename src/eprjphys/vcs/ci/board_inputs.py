@@ -122,3 +122,6 @@ def _resolve_intent_path(
             return candidate
     candidate = board_path.parent / raw
     return candidate if candidate.is_file() else None
+
+
+resolve_design_json = _resolve_design_json
