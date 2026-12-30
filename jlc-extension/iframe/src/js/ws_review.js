@@ -35,6 +35,8 @@
       themeRev: 0,
       selectedEcnId: null,
       selectedPinId: null,
+      disposeCanvasInteraction: null,
+      invalidateRects: null,
       cache: {
         base: { canvas: null, diff: null, key: null, meta: null },
         head: { canvas: null, diff: null, key: null, meta: null },
@@ -52,6 +54,96 @@
     const MAX_OFFSCREEN_PIXELS = 4096 * 4096;
     const geomBoundsCache = new WeakMap();
     const diffOverlayBoundsCache = new WeakMap();
+    const diffSpatialCache = new WeakMap();
+
+    function computeDiffSpatialBbox(diff) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      const includePt = (x, y) => {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      };
+      const includeBox = (bb) => {
+        if (!bb || bb.length !== 4) return;
+        includePt(bb[0], bb[1]);
+        includePt(bb[2], bb[3]);
+      };
+      const scanGeom = (g) => {
+        if (!g) return;
+        const vias = g.vias || [];
+        for (let i = 0; i < vias.length; i++) includePt(vias[i].x_mm || 0, vias[i].y_mm || 0);
+        const pads = g.pads || [];
+        for (let i = 0; i < pads.length; i++) includePt(pads[i].x_mm || 0, pads[i].y_mm || 0);
+      };
+      scanGeom(diff.head_geometry);
+      scanGeom(diff.base_geometry);
+      const ecns = diff.ecn_items || [];
+      for (let i = 0; i < ecns.length; i++) includeBox(ecns[i].bbox_mm);
+      const comps = (diff.head_geometry && diff.head_geometry.components) || [];
+      for (let i = 0; i < comps.length; i++) includeBox(comps[i].bbox_mm);
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+        const fallback = state.vcs && state.vcs.diffBoardBbox;
+        if (Array.isArray(fallback) && fallback.length === 4) return fallback;
+        return [0, 0, 1, 1];
+      }
+      return [minX, minY, maxX, maxY];
+    }
+
+    function spatialPointBounds(item) {
+      if (!item) return null;
+      const x = item.x_mm || 0;
+      const y = item.y_mm || 0;
+      return (Number.isFinite(x) && Number.isFinite(y)) ? [x, y, x, y] : null;
+    }
+
+    function spatialBboxBounds(item) {
+      const bb = item && item.bbox_mm;
+      if (!bb || bb.length !== 4) return null;
+      const x0 = bb[0];
+      const y0 = bb[1];
+      const x1 = bb[2];
+      const y1 = bb[3];
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return null;
+      return (x0 <= x1 && y0 <= y1)
+        ? [x0, y0, x1, y1]
+        : [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    }
+
+    function buildIndexSpatialGrid(bbox, list, getItemBounds) {
+      if (!Array.isArray(list) || list.length === 0) return null;
+      const indices = new Array(list.length);
+      for (let i = 0; i < list.length; i++) indices[i] = i;
+      return PcbCanvasRender.createSpatialGrid(bbox, indices, (idx) => getItemBounds(list[idx]));
+    }
+
+    function ensureDiffSpatial(diff) {
+      if (!diff || typeof diff !== 'object') return null;
+      if (typeof PcbCanvasRender === 'undefined' || !PcbCanvasRender ||
+          typeof PcbCanvasRender.createSpatialGrid !== 'function' ||
+          typeof PcbCanvasRender.querySpatialRange !== 'function') {
+        return null;
+      }
+      let cached = diffSpatialCache.get(diff);
+      if (cached) return cached;
+      const bbox = computeDiffSpatialBbox(diff);
+      const head = diff.head_geometry || null;
+      const base = diff.base_geometry || null;
+      cached = {
+        headVias: buildIndexSpatialGrid(bbox, head && head.vias, spatialPointBounds),
+        headPads: buildIndexSpatialGrid(bbox, head && head.pads, spatialPointBounds),
+        baseVias: buildIndexSpatialGrid(bbox, base && base.vias, spatialPointBounds),
+        basePads: buildIndexSpatialGrid(bbox, base && base.pads, spatialPointBounds),
+        ecnItems: buildIndexSpatialGrid(bbox, diff.ecn_items, spatialBboxBounds),
+        headComps: buildIndexSpatialGrid(bbox, head && head.components, spatialBboxBounds),
+      };
+      diffSpatialCache.set(diff, cached);
+      return cached;
+    }
 
     function isGestureActive() {
       return Boolean(revUi.panInteracting || revUi.wheelInteracting || state.vcs.diffTargetCam);
@@ -1757,34 +1849,107 @@
     function findSnapPoint(diff, wx, wy) {
       if (!diff) return null;
       const tol = 10 / Math.max(state.vcs.diffCam.scale, 1);
+      const spatial = ensureDiffSpatial(diff);
+      const query = spatial ? PcbCanvasRender.querySpatialRange : null;
       let bestDist = tol;
+      let bestPass = Infinity;
+      let bestIdx = Infinity;
       let best = null;
-      const checkGeom = (geom) => {
-        if (!geom) return;
-        if (kindVisible('vias')) {
-          for (const v of (geom.vias || [])) {
+      const qx0 = wx - tol;
+      const qy0 = wy - tol;
+      const qx1 = wx + tol;
+      const qy1 = wy + tol;
+
+      const checkVias = (vias, grid, pass) => {
+        if (!vias || !vias.length) return;
+        const indices = (grid && query) ? query(grid, qx0, qy0, qx1, qy1) : null;
+        if (indices) {
+          for (let k = 0; k < indices.length; k++) {
+            const idx = indices[k];
+            const v = vias[idx];
             if (!layerVisible(v.layer)) continue;
-            const d = Math.hypot((v.x_mm || 0) - wx, (v.y_mm || 0) - wy);
-            if (d < bestDist) {
+            const dx = (v.x_mm || 0) - wx;
+            if (Math.abs(dx) > bestDist) continue;
+            const dy = (v.y_mm || 0) - wy;
+            if (Math.abs(dy) > bestDist) continue;
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist || (best !== null && d === bestDist && pass === bestPass && idx < bestIdx)) {
               bestDist = d;
+              bestPass = pass;
+              bestIdx = idx;
               best = { x: Number(v.x_mm), y: Number(v.y_mm), label: v.net ? ('Via ' + v.net) : 'Via' };
             }
           }
+          return;
         }
-        if (kindVisible('pads')) {
-          for (const p of (geom.pads || [])) {
+        for (let idx = 0; idx < vias.length; idx++) {
+          const v = vias[idx];
+          if (!layerVisible(v.layer)) continue;
+          const dx = (v.x_mm || 0) - wx;
+          if (Math.abs(dx) > bestDist) continue;
+          const dy = (v.y_mm || 0) - wy;
+          if (Math.abs(dy) > bestDist) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPass = pass;
+            bestIdx = idx;
+            best = { x: Number(v.x_mm), y: Number(v.y_mm), label: v.net ? ('Via ' + v.net) : 'Via' };
+          }
+        }
+      };
+
+      const checkPads = (pads, grid, pass) => {
+        if (!pads || !pads.length) return;
+        const indices = (grid && query) ? query(grid, qx0, qy0, qx1, qy1) : null;
+        if (indices) {
+          for (let k = 0; k < indices.length; k++) {
+            const idx = indices[k];
+            const p = pads[idx];
             if (!layerVisible(p.layer)) continue;
-            const d = Math.hypot((p.x_mm || 0) - wx, (p.y_mm || 0) - wy);
-            if (d < bestDist) {
+            const dx = (p.x_mm || 0) - wx;
+            if (Math.abs(dx) > bestDist) continue;
+            const dy = (p.y_mm || 0) - wy;
+            if (Math.abs(dy) > bestDist) continue;
+            const d = Math.hypot(dx, dy);
+            if (d < bestDist || (best !== null && d === bestDist && pass === bestPass && idx < bestIdx)) {
               bestDist = d;
+              bestPass = pass;
+              bestIdx = idx;
               const lbl = p.refdes && p.pin ? (p.refdes + '.' + p.pin) : (p.net || 'Pad');
               best = { x: Number(p.x_mm), y: Number(p.y_mm), label: lbl };
             }
           }
+          return;
+        }
+        for (let idx = 0; idx < pads.length; idx++) {
+          const p = pads[idx];
+          if (!layerVisible(p.layer)) continue;
+          const dx = (p.x_mm || 0) - wx;
+          if (Math.abs(dx) > bestDist) continue;
+          const dy = (p.y_mm || 0) - wy;
+          if (Math.abs(dy) > bestDist) continue;
+          const d = Math.hypot(dx, dy);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPass = pass;
+            bestIdx = idx;
+            const lbl = p.refdes && p.pin ? (p.refdes + '.' + p.pin) : (p.net || 'Pad');
+            best = { x: Number(p.x_mm), y: Number(p.y_mm), label: lbl };
+          }
         }
       };
-      checkGeom(diff.head_geometry);
-      checkGeom(diff.base_geometry);
+
+      const viasOn = kindVisible('vias');
+      const padsOn = kindVisible('pads');
+      if (diff.head_geometry) {
+        if (viasOn) checkVias(diff.head_geometry.vias, spatial && spatial.headVias, 0);
+        if (padsOn) checkPads(diff.head_geometry.pads, spatial && spatial.headPads, 1);
+      }
+      if (diff.base_geometry) {
+        if (viasOn) checkVias(diff.base_geometry.vias, spatial && spatial.baseVias, 2);
+        if (padsOn) checkPads(diff.base_geometry.pads, spatial && spatial.basePads, 3);
+      }
       return best;
     }
 
@@ -2140,19 +2305,65 @@
           return { kind: 'pin', item: p, index: i + 1 };
         }
       }
+      const spatial = ensureDiffSpatial(diff);
+      const query = spatial ? PcbCanvasRender.querySpatialRange : null;
       const tol = 8 / Math.max(state.vcs.diffCam.scale, 1);
-      for (const ecn of (diff.ecn_items || [])) {
-        const bb = ecn.bbox_mm;
-        if (!bb || bb.length !== 4) continue;
-        if (wx >= bb[0] - tol && wx <= bb[2] + tol && wy >= bb[1] - tol && wy <= bb[3] + tol) {
-          return { kind: 'ecn', item: ecn };
+      const ecnItems = diff.ecn_items || [];
+      if (ecnItems.length) {
+        const ecnIndices = (spatial && spatial.ecnItems && query)
+          ? query(spatial.ecnItems, wx - tol, wy - tol, wx + tol, wy + tol)
+          : null;
+        if (ecnIndices) {
+          let bestIdx = Infinity;
+          for (let k = 0; k < ecnIndices.length; k++) {
+            const idx = ecnIndices[k];
+            if (idx >= bestIdx) continue;
+            const ecn = ecnItems[idx];
+            const bb = ecn.bbox_mm;
+            if (!bb || bb.length !== 4) continue;
+            if (wx >= bb[0] - tol && wx <= bb[2] + tol && wy >= bb[1] - tol && wy <= bb[3] + tol) {
+              bestIdx = idx;
+            }
+          }
+          if (bestIdx < Infinity) return { kind: 'ecn', item: ecnItems[bestIdx] };
+        } else {
+          for (let i = 0; i < ecnItems.length; i++) {
+            const ecn = ecnItems[i];
+            const bb = ecn.bbox_mm;
+            if (!bb || bb.length !== 4) continue;
+            if (wx >= bb[0] - tol && wx <= bb[2] + tol && wy >= bb[1] - tol && wy <= bb[3] + tol) {
+              return { kind: 'ecn', item: ecn };
+            }
+          }
         }
       }
-      for (const c of ((diff.head_geometry || {}).components || [])) {
-        const bb = c.bbox_mm;
-        if (!bb || bb.length !== 4) continue;
-        if (wx >= bb[0] && wx <= bb[2] && wy >= bb[1] && wy <= bb[3]) {
-          return { kind: 'comp', item: c };
+      const comps = (diff.head_geometry || {}).components || [];
+      if (comps.length) {
+        const compIndices = (spatial && spatial.headComps && query)
+          ? query(spatial.headComps, wx, wy, wx, wy)
+          : null;
+        if (compIndices) {
+          let bestIdx = Infinity;
+          for (let k = 0; k < compIndices.length; k++) {
+            const idx = compIndices[k];
+            if (idx >= bestIdx) continue;
+            const c = comps[idx];
+            const bb = c.bbox_mm;
+            if (!bb || bb.length !== 4) continue;
+            if (wx >= bb[0] && wx <= bb[2] && wy >= bb[1] && wy <= bb[3]) {
+              bestIdx = idx;
+            }
+          }
+          if (bestIdx < Infinity) return { kind: 'comp', item: comps[bestIdx] };
+        } else {
+          for (let i = 0; i < comps.length; i++) {
+            const c = comps[i];
+            const bb = c.bbox_mm;
+            if (!bb || bb.length !== 4) continue;
+            if (wx >= bb[0] && wx <= bb[2] && wy >= bb[1] && wy <= bb[3]) {
+              return { kind: 'comp', item: c };
+            }
+          }
         }
       }
       return null;
@@ -3420,6 +3631,7 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const prevMode = state.vcs.diffMode || 'overlay';
         state.vcs.diffMode = nextMode;
+        revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
           Router.refreshActive();
@@ -3960,6 +4172,9 @@
     }
 
     function bindCanvasInteraction(panel) {
+      revUi.disposeCanvasInteraction?.();
+      revUi.disposeCanvasInteraction = null;
+      revUi.invalidateRects = null;
       const cv = panel.querySelector('#wsRevCanvas');
       const stage = panel.querySelector('#wsRevStage');
       const hud = panel.querySelector('#wsRevHud');
@@ -3967,10 +4182,54 @@
       const swipeHandle = panel.querySelector('#wsRevSwipeHandle');
       revUi.stageObserver?.disconnect();
       if (!cv || !stage) return;
+
+      const cvA = panel.querySelector('#wsRevCanvasA');
+      const cvB = panel.querySelector('#wsRevCanvasB');
+      const boundCanvases = [cv, cvA, cvB].filter(Boolean);
+      let cachedStageRect = null;
+      const cachedCanvasRects = new WeakMap();
+      const cancelPendingMoves = [];
+
+      const invalidateRects = () => {
+        cachedStageRect = null;
+        for (let i = 0; i < boundCanvases.length; i++) {
+          cachedCanvasRects.delete(boundCanvases[i]);
+        }
+      };
+      const getStageRect = () => {
+        if (!cachedStageRect) cachedStageRect = stage.getBoundingClientRect();
+        return cachedStageRect;
+      };
+      const getCanvasRect = (targetCv) => {
+        let r = cachedCanvasRects.get(targetCv);
+        if (!r) {
+          r = targetCv.getBoundingClientRect();
+          cachedCanvasRects.set(targetCv, r);
+        }
+        return r;
+      };
+
+      revUi.invalidateRects = invalidateRects;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', invalidateRects, { passive: true });
+        window.addEventListener('scroll', invalidateRects, { passive: true, capture: true });
+      }
+      revUi.disposeCanvasInteraction = () => {
+        for (let i = 0; i < cancelPendingMoves.length; i++) {
+          cancelPendingMoves[i]();
+        }
+        invalidateRects();
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('resize', invalidateRects);
+          window.removeEventListener('scroll', invalidateRects, true);
+        }
+      };
+
       // Opening the inspector or the comparison settings resizes the drawing
       // without resizing the window. Keep the pixel grid and hit testing aligned.
       if (typeof ResizeObserver !== 'undefined') {
         revUi.stageObserver = new ResizeObserver(() => {
+          invalidateRects();
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
@@ -4028,57 +4287,22 @@
       const bindSingleCanvas = (targetCv) => {
         let lastHudKey = null;
         let lastHudItem = null;
-        targetCv.addEventListener('mousedown', (ev) => {
-          if (!state.vcs.diffData) return;
-          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-          const ctrl = reviewControls();
-          revActiveBtn = ev.button;
-          revUi.dragMoved = false;
-          const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
-            || (ev.button === 1 && ctrl.middleDrag === 'pan')
-            || (ev.button === 2 && ctrl.rightDrag === 'pan');
-          if (!isPanBtn) return;
-          pushRevHist();
-          revUi.dragging = true;
-          state.vcs.diffTargetCam = null;
-          stage.classList.add('dragging');
-          revUi.dragStart = {
-            x: ev.clientX,
-            y: ev.clientY,
-            ox: state.vcs.diffCam.ox,
-            oy: state.vcs.diffCam.oy,
-          };
-        });
-        targetCv.addEventListener('mouseup', (ev) => {
-          if (ev.button === 3 || ev.button === 4) ev.preventDefault();
-          const btn = revActiveBtn;
-          revActiveBtn = -1;
-          if (revUi.dragMoved) {
-            pushRevHist();
-            return;
+        let moveFrame = 0;
+        let pendingMove = null;
+        const cancelPendingMove = () => {
+          if (moveFrame) {
+            cancelAnimationFrame(moveFrame);
+            moveFrame = 0;
           }
-          if (btn >= 1 && ev.button === btn) {
-            const ctrl = reviewControls();
-            const act = btn === 1 ? ctrl.middleClick
-              : btn === 2 ? ctrl.rightClick
-              : btn === 3 ? ctrl.sideBackClick
-              : btn === 4 ? ctrl.sideForwardClick : 'none';
-            runRevAuxAction(act);
-          }
-        });
-        targetCv.addEventListener('auxclick', (ev) => {
-          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
-        });
-        targetCv.addEventListener('contextmenu', (ev) => {
-          const ctrl = reviewControls();
-          if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
-        });
+          pendingMove = null;
+        };
+        cancelPendingMoves.push(cancelPendingMove);
 
-        targetCv.addEventListener('mousemove', (ev) => {
+        const processMouseMove = (ev) => {
           const diff = vcsCurrentDiff();
           if (!diff) return;
-          const rect = targetCv.getBoundingClientRect();
-          const stageRect = stage.getBoundingClientRect();
+          const rect = getCanvasRect(targetCv);
+          const stageRect = getStageRect();
           const sx = ev.clientX - rect.left;
           const sy = ev.clientY - rect.top;
           if (revUi.dragging) {
@@ -4136,9 +4360,75 @@
               hud.classList.remove('show');
             }
           }
+        };
+
+        targetCv.addEventListener('mouseenter', invalidateRects);
+        targetCv.addEventListener('mousedown', (ev) => {
+          if (!state.vcs.diffData) return;
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+          const ctrl = reviewControls();
+          revActiveBtn = ev.button;
+          revUi.dragMoved = false;
+          const isPanBtn = (ev.button === 0 && ctrl.leftDrag === 'pan')
+            || (ev.button === 1 && ctrl.middleDrag === 'pan')
+            || (ev.button === 2 && ctrl.rightDrag === 'pan');
+          if (!isPanBtn) return;
+          pushRevHist();
+          revUi.dragging = true;
+          state.vcs.diffTargetCam = null;
+          stage.classList.add('dragging');
+          revUi.dragStart = {
+            x: ev.clientX,
+            y: ev.clientY,
+            ox: state.vcs.diffCam.ox,
+            oy: state.vcs.diffCam.oy,
+          };
+        });
+        targetCv.addEventListener('mouseup', (ev) => {
+          if (ev.button === 3 || ev.button === 4) ev.preventDefault();
+          if (revUi.dragging && pendingMove) {
+            const next = pendingMove;
+            cancelPendingMove();
+            processMouseMove(next);
+          }
+          const btn = revActiveBtn;
+          revActiveBtn = -1;
+          if (revUi.dragMoved) {
+            pushRevHist();
+            return;
+          }
+          if (btn >= 1 && ev.button === btn) {
+            const ctrl = reviewControls();
+            const act = btn === 1 ? ctrl.middleClick
+              : btn === 2 ? ctrl.rightClick
+              : btn === 3 ? ctrl.sideBackClick
+              : btn === 4 ? ctrl.sideForwardClick : 'none';
+            runRevAuxAction(act);
+          }
+        });
+        targetCv.addEventListener('auxclick', (ev) => {
+          if (ev.button === 1 || ev.button === 3 || ev.button === 4) ev.preventDefault();
+        });
+        targetCv.addEventListener('contextmenu', (ev) => {
+          const ctrl = reviewControls();
+          if (ctrl.rightDrag !== 'none' || ctrl.rightClick !== 'none') ev.preventDefault();
+        });
+
+        targetCv.addEventListener('mousemove', (ev) => {
+          if (!vcsCurrentDiff()) return;
+          pendingMove = { clientX: ev.clientX, clientY: ev.clientY };
+          if (!moveFrame) {
+            moveFrame = requestAnimationFrame(() => {
+              moveFrame = 0;
+              const next = pendingMove;
+              pendingMove = null;
+              if (next) processMouseMove(next);
+            });
+          }
         });
 
         targetCv.addEventListener('mouseleave', () => {
+          cancelPendingMove();
           lastHudKey = null;
           lastHudItem = null;
           state.vcs.diffCursorWorld = null;
@@ -4231,9 +4521,7 @@
         }, { passive: false });
       };
 
-      const cvA = panel.querySelector('#wsRevCanvasA');
-      const cvB = panel.querySelector('#wsRevCanvasB');
-      [cv, cvA, cvB].filter(Boolean).forEach(bindSingleCanvas);
+      boundCanvases.forEach(bindSingleCanvas);
 
       if (swipeHandle) {
         swipeHandle.addEventListener('mousedown', (ev) => {
@@ -4448,6 +4736,9 @@
         revUi.panInteracting = false;
         revUi.wheelInteracting = false;
         revUi.swipeDragging = false;
+        revUi.disposeCanvasInteraction?.();
+        revUi.disposeCanvasInteraction = null;
+        revUi.invalidateRects = null;
         revUi.drawerSplitter?.destroy?.();
         revUi.drawerSplitter = null;
         revUi.stageObserver?.disconnect();
