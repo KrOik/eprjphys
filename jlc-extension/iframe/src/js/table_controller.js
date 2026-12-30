@@ -21,6 +21,69 @@
       return typeof escapeHtml === 'function' ? escapeHtml(v) : String(v == null ? '' : v);
     }
 
+    function escSel(v) {
+      const s = String(v == null ? '' : v);
+      if (typeof CSS !== 'undefined' && CSS && typeof CSS.escape === 'function') {
+        return CSS.escape(s);
+      }
+      return s.replace(/["\\]/g, '\\$&');
+    }
+
+    function focusElementSafe(el, selStart, selEnd) {
+      if (!el || typeof el.focus !== 'function') return false;
+      try {
+        el.focus({ preventScroll: true });
+      } catch (_e) {
+        try {
+          el.focus();
+        } catch (_e2) {
+          return false;
+        }
+      }
+      if (typeof selStart === 'number' && typeof el.setSelectionRange === 'function') {
+        try {
+          el.setSelectionRange(selStart, typeof selEnd === 'number' ? selEnd : selStart);
+        } catch (_e3) {}
+      }
+      return true;
+    }
+
+    function preserveFocus(root, selector, renderFn, opts) {
+      const o = opts || {};
+      const doc = root && root.ownerDocument ? root.ownerDocument : (typeof document !== 'undefined' ? document : null);
+      const active = doc ? doc.activeElement : null;
+      let selStart = typeof o.selectionStart === 'number' ? o.selectionStart : null;
+      let selEnd = typeof o.selectionEnd === 'number' ? o.selectionEnd : null;
+      const hadFocus = Boolean(
+        o.force ||
+        (active && root && typeof root.contains === 'function' && root.contains(active) &&
+          (!selector || (typeof active.matches === 'function' && active.matches(selector))))
+      );
+      if (selStart === null && active && typeof active.selectionStart === 'number') {
+        try {
+          selStart = active.selectionStart;
+          selEnd = typeof active.selectionEnd === 'number' ? active.selectionEnd : selStart;
+        } catch (_e) {
+          selStart = null;
+          selEnd = null;
+        }
+      }
+      const result = typeof renderFn === 'function' ? renderFn() : undefined;
+      if (o.preserveFocus === false) return result;
+      if (!root || !selector || typeof root.querySelector !== 'function') return result;
+      const nextActive = doc ? doc.activeElement : null;
+      const focusLost = !nextActive ||
+        (doc && (nextActive === doc.body || nextActive === doc.documentElement)) ||
+        (active && !active.isConnected);
+      if (hadFocus || o.force || focusLost) {
+        const nextEl = root.querySelector(selector);
+        if (nextEl) {
+          focusElementSafe(nextEl, selStart, selEnd);
+        }
+      }
+      return result;
+    }
+
     function scopeKey(tabKey, scopeExtra) {
       const st = typeof state !== 'undefined' && state ? state : {};
       return JSON.stringify([st.boardToken || '', st.geometryHash || '', scopeExtra || '', tabKey]);
@@ -115,9 +178,11 @@
           if (isActive) clsList.push('is-sorted');
           const ariaSort = isActive ? (sortState.dir === 'asc' ? 'ascending' : 'descending') : 'none';
           const defDir = col.defaultDir || (col.type === 'number' || col.type === 'severity' ? 'desc' : 'asc');
-          return '<th class="' + clsList.join(' ') + '" data-sort-key="' + esc(col.key) + '" data-default-dir="' + esc(defDir) + '" aria-sort="' + ariaSort + '" tabindex="0"' + titleAttr + '>' +
-            '<span class="th-sort-label">' + esc(col.label) + '</span>' +
-            renderSortIndicator(col.key, sortState) +
+          return '<th class="' + clsList.join(' ') + '" data-sort-key="' + esc(col.key) + '" aria-sort="' + ariaSort + '"' + titleAttr + '>' +
+            '<button type="button" class="th-sort-btn" data-sort-key="' + esc(col.key) + '" data-default-dir="' + esc(defDir) + '">' +
+              '<span class="th-sort-label">' + esc(col.label) + '</span>' +
+              renderSortIndicator(col.key, sortState) +
+            '</button>' +
             '</th>';
         }
         const clsAttr = clsList.length ? ' class="' + clsList.join(' ') + '"' : '';
@@ -135,22 +200,34 @@
       }
     }
 
-    function bindSortHeaders(container, tabState, onSortChange) {
+    function bindSortHeaders(container, tabState, onSortChange, opts) {
       if (!container || !tabState) return;
-      container.querySelectorAll('th.sortable[data-sort-key]').forEach((th) => {
+      const o = opts || {};
+      const focusRoot = o.focusRoot || container;
+      const scopePrefix = o.scopeSelector ? (o.scopeSelector + ' ') : '';
+      container.querySelectorAll('th.sortable button[data-sort-key]').forEach((btn) => {
         const activate = () => {
-          const key = th.getAttribute('data-sort-key');
-          const defDir = th.getAttribute('data-default-dir') || 'desc';
+          const key = btn.getAttribute('data-sort-key');
+          const defDir = btn.getAttribute('data-default-dir') || 'desc';
           if (!key) return;
           toggleSort(tabState, key, defDir);
-          if (typeof onSortChange === 'function') onSortChange(tabState.sort);
+          const selector = scopePrefix + 'button[data-sort-key="' + escSel(key) + '"]';
+          preserveFocus(
+            focusRoot,
+            selector,
+            () => {
+              if (typeof onSortChange === 'function') onSortChange(tabState.sort);
+            },
+            { preserveFocus: o.preserveFocus }
+          );
         };
-        th.addEventListener('click', activate);
-        th.addEventListener('keydown', (ev) => {
-          if (ev.key !== 'Enter' && ev.key !== ' ') return;
-          ev.preventDefault();
-          activate();
-        });
+        btn.addEventListener('click', activate);
+        const th = btn.closest('th.sortable');
+        if (th) {
+          th.addEventListener('click', (ev) => {
+            if (ev.target === th) btn.click();
+          });
+        }
       });
     }
 
@@ -218,20 +295,17 @@
 
     function restoreSearchFocus(container, tabKey, selStart, selEnd) {
       if (!container || !tabKey) return;
-      const nextInput = /** @type {HTMLInputElement | null} */ (container.querySelector('[data-tbl-search="' + tabKey + '"]'));
+      const nextInput = /** @type {HTMLInputElement | null} */ (container.querySelector('[data-tbl-search="' + escSel(tabKey) + '"]'));
       if (!nextInput) return;
-      try {
-        nextInput.focus({ preventScroll: true });
-        if (typeof selStart === 'number' && typeof nextInput.setSelectionRange === 'function') {
-          nextInput.setSelectionRange(selStart, typeof selEnd === 'number' ? selEnd : selStart);
-        }
-      } catch (_e) {}
+      focusElementSafe(nextInput, selStart, selEnd);
     }
 
     function bindToolbar(container, tabKey, tabState, onChange, opts) {
       if (!container || !tabState) return;
       const o = opts || {};
-      const toolbar = container.querySelector('[data-tbl-toolbar="' + tabKey + '"]');
+      const focusRoot = o.focusRoot || container;
+      const toolbarSelector = '[data-tbl-toolbar="' + escSel(tabKey) + '"]';
+      const toolbar = container.querySelector(toolbarSelector);
       if (!toolbar) return;
 
       const searchEl = /** @type {HTMLInputElement | null} */ (toolbar.querySelector('[data-tbl-search]'));
@@ -243,10 +317,16 @@
           const selEnd = searchEl.selectionEnd;
           tabState.q = searchEl.value;
           const fire = () => {
-            if (typeof onChange === 'function') onChange({ reason: 'search' });
-            if (o.preserveFocus !== false) {
-              restoreSearchFocus(o.focusRoot || container, tabKey, selStart, selEnd);
-            }
+            const curStart = typeof searchEl.selectionStart === 'number' ? searchEl.selectionStart : selStart;
+            const curEnd = typeof searchEl.selectionEnd === 'number' ? searchEl.selectionEnd : selEnd;
+            preserveFocus(
+              focusRoot,
+              '[data-tbl-search="' + escSel(tabKey) + '"]',
+              () => {
+                if (typeof onChange === 'function') onChange({ reason: 'search' });
+              },
+              { preserveFocus: o.preserveFocus, selectionStart: curStart, selectionEnd: curEnd }
+            );
           };
           if (o.debounceMs > 0) timer = setTimeout(fire, o.debounceMs);
           else fire();
@@ -261,7 +341,14 @@
           if (!key) return;
           tabState[key] = sel.value;
           sel.title = sel.selectedOptions[0]?.textContent || '';
-          if (typeof onChange === 'function') onChange({ reason: 'filter', key });
+          preserveFocus(
+            focusRoot,
+            toolbarSelector + ' [data-tbl-filter="' + escSel(key) + '"]',
+            () => {
+              if (typeof onChange === 'function') onChange({ reason: 'filter', key });
+            },
+            { preserveFocus: o.preserveFocus }
+          );
         });
       });
 
@@ -269,7 +356,14 @@
       if (hideWaivedEl) {
         hideWaivedEl.addEventListener('change', () => {
           tabState.hideWaived = Boolean(hideWaivedEl.checked);
-          if (typeof onChange === 'function') onChange({ reason: 'hide_waived' });
+          preserveFocus(
+            focusRoot,
+            toolbarSelector + ' [data-tbl-hide-waived]',
+            () => {
+              if (typeof onChange === 'function') onChange({ reason: 'hide_waived' });
+            },
+            { preserveFocus: o.preserveFocus }
+          );
         });
       }
 
@@ -284,7 +378,14 @@
           tabState.kind = '';
           tabState.net = '';
           if (o.resetHideWaived) tabState.hideWaived = false;
-          if (typeof onChange === 'function') onChange({ reason: 'reset' });
+          preserveFocus(
+            focusRoot,
+            '[data-tbl-reset="' + escSel(tabKey) + '"]',
+            () => {
+              if (typeof onChange === 'function') onChange({ reason: 'reset' });
+            },
+            { preserveFocus: o.preserveFocus }
+          );
         });
       }
     }
@@ -309,6 +410,7 @@
       buildSelectOptions,
       renderToolbar,
       bindToolbar,
+      preserveFocus,
       restoreSearchFocus,
       matchesQuery,
     };

@@ -37,6 +37,41 @@ def add_arguments(parser):
         action="store_true",
         help="Add a two-mesh, two-terminal incremental heating estimate without changing status.",
     )
+    parser.add_argument(
+        "--pulse-current",
+        type=float,
+        default=None,
+        help="Opt-in pulse current amplitude in amperes (bypasses 35 A DC correlation cap).",
+    )
+    parser.add_argument(
+        "--pulse-duration-ms",
+        type=float,
+        default=None,
+        help="Opt-in pulse duration in milliseconds.",
+    )
+    parser.add_argument(
+        "--pulse-i2t",
+        type=float,
+        default=None,
+        help="Opt-in explicit pulse action integral I^2*t in A^2*s.",
+    )
+    parser.add_argument(
+        "--pulse-ambient-c",
+        type=float,
+        default=25.0,
+        help="Initial copper temperature in deg C for pulse screening (default: 25.0).",
+    )
+    parser.add_argument(
+        "--pulse-tg-c",
+        type=float,
+        default=135.0,
+        help="FR4 glass-transition temperature Tg in deg C for pulse screening (default: 135.0).",
+    )
+    parser.add_argument(
+        "--no-pulse-coupled",
+        action="store_true",
+        help="Skip coupled nonlinear rho(T) copper-FR4 transient diffusion (adiabatic bound only).",
+    )
     parser.add_argument("--strict", action="store_true", help="Return 1 on fail, 2 on unknown.")
     parser.add_argument("--pretty", action="store_true")
 
@@ -54,6 +89,9 @@ def _parse_mapping(items):
 def execute(args):
     from eprjphys.services.layout_audit_service import run_ampacity_screen
 
+    pulse_duration_s = (
+        args.pulse_duration_ms * 1.0e-3 if args.pulse_duration_ms is not None else None
+    )
     result = run_ampacity_screen(
         args.board,
         sheet=args.sheet,
@@ -65,6 +103,12 @@ def execute(args):
         layer_um=_parse_mapping(args.layer_um),
         plating_um=args.plating_um,
         local_heating=args.local_heating,
+        pulse_current_a=args.pulse_current,
+        pulse_duration_s=pulse_duration_s,
+        pulse_i2t_a2s=args.pulse_i2t,
+        pulse_ambient_c=args.pulse_ambient_c,
+        pulse_tg_c=args.pulse_tg_c,
+        pulse_coupled=not args.no_pulse_coupled,
         strict=args.strict,
     )
     print(

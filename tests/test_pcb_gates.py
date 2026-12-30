@@ -664,3 +664,19 @@ def test_cli_gates_propagate_pcb_index_and_reject_out_of_bounds(
         with pytest.raises(ValueError, match="pcb_index"):
             gate_service.run_ci_signoff(board_path=project, pcb_index=bad_idx)
 
+
+def test_cli_assertions_not_runnable_without_declarations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from eprjphys.cli.main import main
+    from eprjphys.core.gate_findings import EXIT_NOT_RUNNABLE
+
+    project = _make_dual_board_gate_fixture(tmp_path)
+    code = main(["ci", "assertions", str(project), "--pcb-index", "1"])
+    assert code == EXIT_NOT_RUNNABLE
+    out = json.loads(capsys.readouterr().out)
+    assert out["runnable"] is False
+    assert out["ok"] is False
+    assert out["passed"] is False
+    assert out["verdict"] == "not_runnable"
+

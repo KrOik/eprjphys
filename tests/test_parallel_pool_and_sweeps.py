@@ -278,7 +278,11 @@ def test_grid_lru_single_flight_and_release_on_eviction():
     entry.get_discretization(1)
     assert entry.get_discretization(0.5) is grid
     entry.get_discretization(2)
-    assert list(entry.discretizations) == [(1, 500_000), (0.5, 500_000), (2, 500_000)]
+    assert list(entry.discretizations) == [
+        (1, 500_000, None),
+        (0.5, 500_000, None),
+        (2, 500_000, None),
+    ]
     ref = weakref.ref(grid)
     del grid, graphs
     cache.put(_entry("b"))
@@ -352,7 +356,8 @@ def test_live_bridge_reuses_operators_across_distinct_requests(tmp_path, budget)
         first = post("analyze", **common, current_a=0.3)
         second = post("analyze", **common, current_a=0.7)
         assert not first["cache"]["hit"] and not second["cache"]["hit"]
-        dc_grid = entry.discretizations[1, budget.max_grid_cells]
+        dc_preset = entry._normalize_grid_preset(entry.intent.stackup_preset)
+        dc_grid = entry.discretizations[1, budget.max_grid_cells, dc_preset]
         # Forward DC (1.0 mm, budget cap) + envelope coarse (1.0 mm, 500k cap) and refined (0.5 mm)
         # are built on the first analyze and reused on the second.
         assert (dc_grid.graph_builds, dc_grid.graph_hits) == (3, 2)
@@ -365,7 +370,7 @@ def test_live_bridge_reuses_operators_across_distinct_requests(tmp_path, budget)
         for f_max in (1e6, 1e7):
             scan = post("gnd-return/scan", f_max_hz=f_max, **cfg)
             assert verify_structured_dict(scan).surface == "ext_ui"
-        ac_grid = entry.discretizations[2, budget.max_ac_cells]
+        ac_grid = entry.discretizations[2, budget.max_ac_cells, None]
         assert (ac_grid.graph_builds, ac_grid.graph_hits) == (1, 1)
         assert (entry.grid_hits, entry.grid_misses) == (4, 2)
         post("cache/clear", clear_boards=False)

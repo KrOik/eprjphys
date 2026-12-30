@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
@@ -12,7 +13,9 @@ from mcp import ClientSession
 from mcp.shared.exceptions import MCPError
 from mcp.shared.memory import create_client_server_memory_streams
 
+from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, Pad, StackupLayer
+from eprjphys.core.vault_crypto import vault_key_scope
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp.artifacts import ArtifactNotFoundError, ArtifactResourceStore
 from eprjphys.mcp.context import (
@@ -29,6 +32,8 @@ from eprjphys.mcp.resources import (
 )
 from eprjphys.mcp.server import create_mcp_server
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
+from eprjphys.orchestration.bridge_cache import CachedBoardEntry
+from eprjphys.server.http_bridge import create_bridge_server
 
 
 @asynccontextmanager
@@ -216,7 +221,8 @@ def test_bridge_board_cache_fallback_rejects_c_handles() -> None:
             )
         ],
     )
-    fake_bridge = SimpleNamespace(_board_cache={"c_0123456789": SimpleNamespace(board=board)})
+    entries = {"c_0123456789": SimpleNamespace(board=board)}
+    fake_bridge = SimpleNamespace(board_cache=SimpleNamespace(get=entries.get))
     runtime = McpRuntimeContext(bridge_server=fake_bridge)
 
     with session_scope("sess_b"):
@@ -224,6 +230,95 @@ def test_bridge_board_cache_fallback_rejects_c_handles() -> None:
         with pytest.raises(MCPError) as exc:
             read_eprjphys_resource("eprjphys://boards/c_0123456789/summary", runtime=runtime)
         assert exc.value.data["error_code"] == "BOARD_NOT_FOUND"
+
+
+def test_bridge_server_board_cache_fallback_reads_summary_and_net_with_vault_isolation(
+    tmp_path: Path,
+) -> None:
+    board = BoardGeometry(
+        name="bridge_cached_board",
+        source_eda="test",
+        stackup=[StackupLayer(name="F.Cu", index=0, kind="copper", thickness_m=35e-6)],
+        pads=[
+            Pad(
+                refdes="U1",
+                pin="1",
+                net="VCC",
+                layer="F.Cu",
+                x_mm=1.0,
+                y_mm=2.0,
+                width_mm=1.0,
+                height_mm=1.0,
+            )
+        ],
+        nets={"VCC": []},
+    )
+    vault_a = b"a" * 32
+    vault_b = b"b" * 32
+    board_token = "tok_demo_12345"
+
+    bridge = create_bridge_server("127.0.0.1", 0, cache_dir=tmp_path / "cache", quiet=True)
+    try:
+        with vault_key_scope(vault_a):
+            bridge.board_cache.put(
+                CachedBoardEntry(board_token, "bridge_cached_board.epro2", board, PowerIntent())
+            )
+
+        # Reading summary on a fresh runtime populates from BridgeServer.board_cache.
+        with vault_key_scope(vault_a):
+            runtime_summary = McpRuntimeContext(bridge_server=bridge)
+            summary_res = read_eprjphys_resource(
+                f"eprjphys://boards/{board_token}/summary", runtime=runtime_summary
+            )
+            summary = json.loads(summary_res.contents[0].text)
+            assert summary["board_ref"] == board_token
+            assert summary["name"] == "bridge_cached_board"
+
+            net_res = read_eprjphys_resource(
+                f"eprjphys://boards/{board_token}/nets/VCC", runtime=runtime_summary
+            )
+            net_payload = json.loads(net_res.contents[0].text)
+            assert net_payload["board_ref"] == board_token
+            assert net_payload["net_name"] == "VCC"
+            assert net_payload["counts"]["pads"] == 1
+
+            # Reading a net URI first (before summary) also populates via board_cache fallback.
+            runtime_net_first = McpRuntimeContext(bridge_server=bridge)
+            net_first_res = read_eprjphys_resource(
+                f"eprjphys://boards/{board_token}/nets/VCC", runtime=runtime_net_first
+            )
+            net_first_payload = json.loads(net_first_res.contents[0].text)
+            assert net_first_payload["board_ref"] == board_token
+            assert net_first_payload["net_name"] == "VCC"
+            assert net_first_payload["counts"]["pads"] == 1
+
+        # A mismatched vault_key_scope must suppress VaultAccessDeniedError and return not found.
+        with vault_key_scope(vault_b):
+            runtime_other_vault = McpRuntimeContext(bridge_server=bridge)
+            assert not _try_populate_from_bridge_board_cache(runtime_other_vault, board_token)
+            with pytest.raises(MCPError) as summary_exc:
+                read_eprjphys_resource(
+                    f"eprjphys://boards/{board_token}/summary", runtime=runtime_other_vault
+                )
+            assert summary_exc.value.data["error_code"] == "BOARD_NOT_FOUND"
+
+            with pytest.raises(MCPError) as net_exc:
+                read_eprjphys_resource(
+                    f"eprjphys://boards/{board_token}/nets/VCC", runtime=runtime_other_vault
+                )
+            assert net_exc.value.data["error_code"] == "BOARD_NET_NOT_FOUND"
+    finally:
+        bridge.server_close()
+
+    # Edge cases: missing bridge_server, missing board_cache, or non-BoardGeometry entry.
+    assert not _try_populate_from_bridge_board_cache(McpRuntimeContext(bridge_server=None), board_token)
+    assert not _try_populate_from_bridge_board_cache(
+        McpRuntimeContext(bridge_server=SimpleNamespace(board_cache=None)), board_token
+    )
+    bad_cache = SimpleNamespace(get=lambda _tok: SimpleNamespace(board="not-a-board"))
+    assert not _try_populate_from_bridge_board_cache(
+        McpRuntimeContext(bridge_server=SimpleNamespace(board_cache=bad_cache)), board_token
+    )
 
 
 @pytest.mark.integration

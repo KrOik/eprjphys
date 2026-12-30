@@ -1608,6 +1608,7 @@
 .eds-mc-tooltip.eds-result-hover {
   position: fixed;
   z-index: 1000;
+  pointer-events: auto;
   max-width: min(420px, 90vw);
   max-height: 80vh;
   overflow: hidden;

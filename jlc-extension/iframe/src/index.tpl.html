@@ -166,18 +166,22 @@
     checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome, VcsClient
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
+  const IS_STORE_BUILD = EXT_IS_STORE_BUILD;
 @@panel-focus
   (() => {
+    if (EXT_IS_STORE_BUILD) return;
     const layoutFrame = localPanelFrame();
     if (!layoutFrame || !layoutFrame.closest('[id$="eprjphys_main_panel_dialog_box"], .eda-dialog, [role="dialog"]')) return;
 @@panel-layout
     const panelId = 'eprjphys_main_panel';
     sanitizePanelStorage(window);
+    /* @@BEGIN_DEV_HOST_DOM */
     layoutFrame.setAttribute('data-eprjphys-panel-id', panelId);
     scheduleAttachHeaderPointerTracker(panelId);
     window.addEventListener('pagehide', () => {
       handlePanelCloseCleanup(panelId, { releaseFocus: false, fromPagehide: true });
     }, { once: true });
+    /* @@END_DEV_HOST_DOM */
   })();
   // End same-origin fallback
 

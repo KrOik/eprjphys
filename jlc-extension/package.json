@@ -7,6 +7,7 @@
   },
   "scripts": {
     "build": "uv run --no-project --python \">=3.11\" python build_eext.py --check-only --precheck",
+    "build:store": "uv run --no-project --python \">=3.11\" python build_eext.py --precheck --watermark-channel store",
     "typecheck": "node tools/dom-types.mjs && tsc --checkJs --noEmit",
     "lint": "eslint src iframe/src/js task_module.js hot_update.js precheck_task_module.mjs tools tests vitest.config.mjs",
     "test:node": "node --test tests/*.node.mjs",

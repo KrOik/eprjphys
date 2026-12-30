@@ -265,13 +265,16 @@ def _release_review(report: Mapping[str, Any]) -> dict[str, Any]:
 
 def _ci_conditions(target_cfg: TargetConfig) -> dict[str, Any]:
     """Operating conditions of a CI target (feeds ledger `conditions_hash`)."""
-    return {
+    cond: dict[str, Any] = {
         "target": target_cfg.name,
         "dx_mm": float(target_cfg.dx_mm),
         "coupled": bool(target_cfg.coupled),
         "include_return_path": bool(target_cfg.include_return_path),
         "include_impedance": bool(target_cfg.include_impedance),
     }
+    if getattr(target_cfg, "include_loop_gnd", False):
+        cond["include_loop_gnd"] = True
+    return cond
 
 
 _STAGE_ERROR_COUNT_METRICS: tuple[str, ...] = (

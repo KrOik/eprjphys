@@ -14,6 +14,7 @@ from eprjphys.vcs.semantic_diff_geometry import (
     _q,
     _q_opt,
     _q_pt,
+    normalize_via_layers,
 )
 
 
@@ -58,7 +59,7 @@ def snapshot_from_board_geometry(
         )
 
     # Pre-quantize pads once before sorting to avoid redundant quantization inside sort keys.
-    net_pins: dict[str, set[str]] = {}
+    net_pins: dict[str, set[str]] = {net: set() for net in board.nets if net}
     pad_items: list[tuple[Any, ...]] = []
     for p in board.pads:
         cp_list: list[dict[str, Any]] = []
@@ -161,6 +162,7 @@ def snapshot_from_board_geometry(
         for idx, (layer, net, width, p0, p1) in enumerate(trace_items, start=1)
     ]
 
+    copper_order = [layer.name for layer in board.copper_layers()]
     via_items = [
         (
             v.net,
@@ -168,15 +170,19 @@ def snapshot_from_board_geometry(
             _q(v.y_mm),
             _q(v.drill_mm),
             _q(v.pad_mm),
-            v.start_layer,
-            v.end_layer,
+            tuple(
+                normalize_via_layers(
+                    start_layer=v.start_layer,
+                    end_layer=v.end_layer,
+                    copper_order=copper_order,
+                )
+            ),
         )
         for v in board.vias
     ]
     via_items.sort()
     vias_out: list[dict[str, Any]] = []
-    for idx, (net, vx, vy, drill, outer, start_layer, end_layer) in enumerate(via_items, start=1):
-        layers = [start_layer, end_layer] if start_layer != end_layer else [start_layer]
+    for idx, (net, vx, vy, drill, outer, layers) in enumerate(via_items, start=1):
         vias_out.append(
             {
                 "id": f"V{idx:05d}",
@@ -185,7 +191,7 @@ def snapshot_from_board_geometry(
                 "y_mm": vy,
                 "drill_mm": drill,
                 "outer_mm": outer,
-                "layers": [lyr for lyr in layers if lyr],
+                "layers": list(layers),
             }
         )
 

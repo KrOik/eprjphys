@@ -16,6 +16,16 @@ from eprjphys.core.pagination import (
     encode_offset_cursor,
     paginate_sequence,
 )
+from eprjphys.mcp.path_anchoring import (
+    PATH_KIND_ARTIFACT_OR_PATH,
+    PATH_KIND_ARTIFACT_OR_PATH_LIST,
+    PATH_KIND_PATH,
+    PATH_KIND_PATH_LIST,
+    PATH_KIND_PLAN_STEPS,
+    PATH_KIND_VCS_REF_OR_PATH,
+    PATH_METADATA_KEY,
+    path_extra,
+)
 
 ResponseDetail = Literal["compact", "standard", "full"]
 
@@ -117,6 +127,7 @@ class BoardSourceMixin(ResultDetailMixin):
     board_path: str | None = Field(
         default=None,
         description="PCB/project file.",
+        json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
@@ -307,6 +318,13 @@ __all__ = [
     "ArtifactSpillEnvelope",
     "BoardSourceMixin",
     "IndexedBoardSourceMixin",
+    "PATH_KIND_ARTIFACT_OR_PATH",
+    "PATH_KIND_ARTIFACT_OR_PATH_LIST",
+    "PATH_KIND_PATH",
+    "PATH_KIND_PATH_LIST",
+    "PATH_KIND_PLAN_STEPS",
+    "PATH_KIND_VCS_REF_OR_PATH",
+    "PATH_METADATA_KEY",
     "ResultDetailMixin",
     "CursorPageRequest",
     "EmptyToolRequest",
@@ -321,4 +339,5 @@ __all__ = [
     "decode_offset_cursor",
     "encode_offset_cursor",
     "paginate_sequence",
+    "path_extra",
 ]
