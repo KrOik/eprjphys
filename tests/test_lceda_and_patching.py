@@ -1085,6 +1085,178 @@ def test_uncertain_rollback_isolates_adapter_and_halts_batch(
     assert unc_dict["rollback_verified"] is False
 
 
+@pytest.mark.parametrize(
+    ("failure_mode", "expected_exc"),
+    [
+        ("undo_false", LcedaCliError),
+        ("undo_raises", LcedaCliError),
+        ("restore_false", LcedaCliCrashError),
+        ("restore_oserror", OSError),
+    ],
+)
+def test_rollback_patch_fences_all_failure_modes_and_blocks_followup_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+    expected_exc: type[Exception],
+) -> None:
+    from eprjphys.patching.gate import PatchGate
+
+    epcb2 = tmp_path / f"rollback_{failure_mode}.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-rb-1"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8")
+
+    p1 = AdditivePatch(
+        patch_id="p_rb_1",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert via 1.",
+    )
+    p2 = AdditivePatch(
+        patch_id="p_rb_2",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 20.0, "y_mm": 20.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert via 2.",
+    )
+
+    class _RollbackClient:
+        def __init__(self) -> None:
+            self.invoked: list[str] = []
+            self.save_calls = 0
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            if method == LCEDA_API_METHODS["doc_undo_last_command_group"]:
+                if failure_mode == "undo_raises":
+                    raise LcedaCliError("editor undo crashed")
+                if failure_mode == "undo_false":
+                    return type("Resp", (), {"ok": True, "value": False})()
+                return type("Resp", (), {"ok": True, "value": True})()
+            if method.startswith("patch:"):
+                epcb2.write_text(original_text + '{"type":"VIA"}||{}|\n', encoding="utf-8")
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 1
+
+        def save_document(self, sid: str) -> bool:
+            self.save_calls += 1
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+        def run_detailed_drc(self, sid: str) -> DrcReport:
+            return DrcReport(passed=True, issues=[])
+
+    # 1. Direct rollback_patch call sets _uncertain, attempts best-effort cleanup, raises, and blocks follow-up writes
+    client = _RollbackClient()
+    adapter = LcedaCliAdapter(client, epcb2_path=epcb2, session_id="s-rb-direct")
+    adapter.apply_patch(p1)
+    assert client.save_calls == 1
+    assert p1.patch_id in adapter._snapshots
+
+    if failure_mode == "restore_false":
+        monkeypatch.setattr("eprjphys.adapters.lceda_cli.restore_snapshot", lambda _snap: False)
+    elif failure_mode == "restore_oserror":
+
+        def _raise_perm(_src: Any, _dst: Any) -> None:
+            raise PermissionError("file locked during restore")
+
+        monkeypatch.setattr("eprjphys.adapters.lceda_cli.os.replace", _raise_perm)
+
+    with pytest.raises(expected_exc):
+        adapter.rollback_patch(p1)
+
+    assert adapter._uncertain is True
+    # Best-effort editor undo still ran even when disk snapshot restore failed
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in client.invoked
+
+    # Follow-up apply_patch and rollback_patch are fenced and never save to disk
+    saves_before = client.save_calls
+    invokes_before = len(client.invoked)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.apply_patch(p2)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.rollback_patch(p2)
+    assert client.save_calls == saves_before
+    assert len(client.invoked) == invokes_before
+
+    # 2. PatchGate._safe_rollback observes the raised error and records write uncertainty
+    epcb2.write_text(original_text, encoding="utf-8")
+    gate_client = _RollbackClient()
+    gate_adapter = LcedaCliAdapter(gate_client, epcb2_path=epcb2, session_id="s-rb-gate")
+    gate_adapter.apply_patch(p1)
+    gate = PatchGate(gate_adapter, target_id=f"pcb-{failure_mode}")
+    err = gate._safe_rollback(p1, DrcReport(passed=True, issues=[]))
+    assert err is not None
+    assert gate_adapter._uncertain is True
+    assert gate.guard.is_isolated(f"pcb-{failure_mode}") is True
+
+
+def test_rollback_patch_succeeds_cleanly_when_restore_and_undo_pass(tmp_path: Path) -> None:
+    epcb2 = tmp_path / "rollback_ok.epcb2"
+    original_text = '{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"pcb-rb-ok"}|\n'
+    epcb2.write_text(original_text, encoding="utf-8")
+    orig_sha = compute_sha256(epcb2.read_bytes())
+
+    p1 = AdditivePatch(
+        patch_id="p_rb_ok_1",
+        kind=PatchKind.ADD_STITCHING_VIA,
+        net="GND",
+        layer="TopLayer",
+        params={"x_mm": 10.0, "y_mm": 10.0, "drill_mm": 0.25, "pad_mm": 0.5},
+        fallback_advice="Revert via.",
+    )
+
+    class _OkClient:
+        def __init__(self) -> None:
+            self.invoked: list[str] = []
+
+        def invoke(
+            self,
+            sid: str,
+            method: str,
+            *,
+            args: Any = None,
+            code: str | None = None,
+        ) -> Any:
+            self.invoked.append(method)
+            if method.startswith("patch:"):
+                epcb2.write_text(original_text + '{"type":"VIA"}||{}|\n', encoding="utf-8")
+            return type("Resp", (), {"ok": True, "value": True})()
+
+        def rebuild_copper_pours(self, sid: str) -> int:
+            return 1
+
+        def save_document(self, sid: str) -> bool:
+            return True
+
+        def validate_format(self, path: Path) -> Any:
+            return type("Val", (), {"ok": True, "error_count": 0, "problems": []})()
+
+    client = _OkClient()
+    adapter = LcedaCliAdapter(client, epcb2_path=epcb2, session_id="s-rb-ok")
+    adapter.apply_patch(p1)
+    assert adapter.rollback_patch(p1) is None
+    assert adapter._uncertain is False
+    assert compute_sha256(epcb2.read_bytes()) == orig_sha
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] in client.invoked
+    # Adapter remains unfenced for subsequent patches
+    adapter.apply_patch(p1)
+
+
 # ---------------------------------------------------------------------------
 # 2. Full-board high-speed return-path scanner
 # ---------------------------------------------------------------------------
