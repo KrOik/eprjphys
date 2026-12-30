@@ -464,6 +464,7 @@
       managedBoardPath: '',
       owner: 'human:engineer',
       lockReason: '',
+      releaseLockOnCommit: false,
       initialized: false,
       branch: null,
       headCommit: null,

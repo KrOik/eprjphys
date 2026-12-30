@@ -332,14 +332,17 @@ interface PanelTags {
   "btnWsvForceUnlock": "button";
   "btnWsvHideSidebar": "button";
   "btnWsvInsAcquireLock": "button";
+  "btnWsvInsBranchFromCommit": "button";
   "btnWsvInsCommitFromWorkdir": "button";
   "btnWsvInsCompareWorkdir": "button";
   "btnWsvInsReleaseLock": "button";
+  "btnWsvInsRenewLock": "button";
   "btnWsvInsTagCommit": "button";
   "btnWsvInsViewAnalytics": "button";
   "btnWsvNewBranch": "button";
   "btnWsvNewTag": "button";
   "btnWsvReleaseLock": "button";
+  "btnWsvRenewLock": "button";
   "btnWsvResumeEditorSync": "button";
   "btnWsvSubmitBranch": "button";
   "btnWsvSubmitCommit": "button";
@@ -426,6 +429,7 @@ interface PanelTags {
   "chkSoCollisionStrict": "input";
   "chkTopoPassSeries": "input";
   "chkWsaMergeRev": "input";
+  "chkWsvReleaseLockOnCommit": "input";
   "chkWsvTagGate": "input";
   "chkWsvTagWaiver": "input";
   "connPill": "span";
@@ -1211,6 +1215,8 @@ interface PanelTags {
   "wsvBranchNameInput": "input";
   "wsvCommitMsgInput": "input";
   "wsvCompareSelect": "select";
+  "wsvInsLockReasonInput": "input";
+  "wsvLockReasonInput": "input";
   "wsvLockTtlSelect": "select";
   "wsvTagGateTarget": "select";
   "wsvTagNameInput": "input";
