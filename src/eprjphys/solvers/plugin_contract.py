@@ -65,6 +65,8 @@ from eprjphys.solvers.thermal_25d import (
     CoupledElectroThermal25DResult,
     DeviceThermalResult,
     HeatSourceSpec,
+    InterconnectConfig,
+    PadContactGroups,
     Thermal25DResult,
     ThermalLayerSpec,
     ThermalMaterialProps,
@@ -618,6 +620,54 @@ def _coerce_heat_sources(raw: Sequence[Any]) -> list[HeatSourceSpec]:
                         if item.get("theta_ja_c_per_w") is None
                         else float(item["theta_ja_c_per_w"])
                     ),
+                    theta_jc_bottom_c_per_w=(
+                        None
+                        if item.get("theta_jc_bottom_c_per_w") is None
+                        else float(item["theta_jc_bottom_c_per_w"])
+                    ),
+                    psi_jt_c_per_w=(
+                        None
+                        if item.get("psi_jt_c_per_w") is None
+                        else float(item["psi_jt_c_per_w"])
+                    ),
+                    psi_jb_c_per_w=(
+                        None
+                        if item.get("psi_jb_c_per_w") is None
+                        else float(item["psi_jb_c_per_w"])
+                    ),
+                    pad_groups=(
+                        None
+                        if item.get("pad_groups") is None
+                        else (
+                            item["pad_groups"]
+                            if isinstance(item["pad_groups"], PadContactGroups)
+                            else PadContactGroups(
+                                package_kind=item["pad_groups"].get("package_kind", "generic"),
+                                epad_wkb_hex=item["pad_groups"].get("epad_wkb_hex"),
+                                epad_area_mm2=float(item["pad_groups"].get("epad_area_mm2", 0.0)),
+                                lead_wkb_hex=item["pad_groups"].get("lead_wkb_hex"),
+                                lead_count=int(item["pad_groups"].get("lead_count", 0)),
+                                lead_area_mm2=float(item["pad_groups"].get("lead_area_mm2", 0.0)),
+                                lead_pad_wkbs=tuple(item["pad_groups"].get("lead_pad_wkbs") or ()),
+                                bga_inner_wkb_hex=item["pad_groups"].get("bga_inner_wkb_hex"),
+                                bga_outer_wkb_hex=item["pad_groups"].get("bga_outer_wkb_hex"),
+                                bga_inner_count=int(item["pad_groups"].get("bga_inner_count", 0)),
+                                bga_outer_count=int(item["pad_groups"].get("bga_outer_count", 0)),
+                                bga_mean_pad_radius_mm=float(
+                                    item["pad_groups"].get("bga_mean_pad_radius_mm", 0.0)
+                                ),
+                            )
+                        )
+                    ),
+                    interconnect=(
+                        None
+                        if item.get("interconnect") is None
+                        else (
+                            item["interconnect"]
+                            if isinstance(item["interconnect"], InterconnectConfig)
+                            else InterconnectConfig(**item["interconnect"])
+                        )
+                    ),
                 )
             )
         else:
@@ -782,7 +832,7 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             out["joule_power_map_w"] = _ndarray_to_json(value.joule_power_map_w)
         return out
     if isinstance(value, DeviceThermalResult):
-        return {
+        out_dev: dict[str, Any] = {
             "refdes": value.refdes,
             "layer": value.layer,
             "power_w": _json_safe_float(value.power_w),
@@ -798,7 +848,24 @@ def serialize_solver_result(value: Any, *, include_fields: bool = False) -> Any:
             "heat_to_top_w": _json_safe_float(value.heat_to_top_w),
             "heat_to_board_ratio": _json_safe_float(value.heat_to_board_ratio),
             "model_kind": value.model_kind,
+            "network_topology": value.network_topology,
         }
+        for opt_key in (
+            "case_top_temp_c",
+            "heat_to_epad_w",
+            "heat_to_leads_w",
+            "heat_to_balls_inner_w",
+            "heat_to_balls_outer_w",
+            "psi_jt_implied_c_per_w",
+            "psi_jb_implied_c_per_w",
+            "psi_jt_spec_c_per_w",
+            "psi_jb_spec_c_per_w",
+            "energy_balance_rel_err",
+        ):
+            opt_val = getattr(value, opt_key, None)
+            if opt_val is not None:
+                out_dev[opt_key] = _json_safe_float(opt_val)
+        return out_dev
     if isinstance(value, Thermal25DResult):
         out = {
             "layer_names": list(value.layer_names),
