@@ -298,12 +298,12 @@ describe('branch pickers, filterable/sortable BOM drawer, CSV export, and netlis
     nextSearch.dispatchEvent(new Event('input', { bubbles: true }));
     vi.advanceTimersByTime(120);
 
-    body.querySelector('[data-bom-sort="ref"]').click();
+    body.querySelector('button[data-sort-key="ref"]').click();
     const ascRefs = [...body.querySelectorAll('tbody tr[data-bom-ref]')].map((tr) => tr.getAttribute('data-bom-ref'));
     expect(ascRefs[0]).toBe('C15');
     expect(body.querySelector('th[aria-sort="ascending"]')).toBeTruthy();
 
-    body.querySelector('[data-bom-sort="ref"]').click();
+    body.querySelector('button[data-sort-key="ref"]').click();
     const descRefs = [...body.querySelectorAll('tbody tr[data-bom-ref]')].map((tr) => tr.getAttribute('data-bom-ref'));
     expect(descRefs[0]).toBe(ascRefs[ascRefs.length - 1]);
     expect(body.querySelector('th[aria-sort="descending"]')).toBeTruthy();
