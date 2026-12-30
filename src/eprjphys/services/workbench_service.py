@@ -15,6 +15,7 @@ from typing import Any
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
+from eprjphys.core.units import MIL_TO_MM, MM_TO_MIL
 from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.services.board_snapshot import (
     _cached_board_entry,
@@ -719,7 +720,7 @@ def _build_meander_config(args: Mapping[str, Any], *, extra_keepouts_mm: Sequenc
 def _meander_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str, Any]:
     kind = str(patch_dict.get("kind") or "meander_trace").strip().lower()
     params = patch_dict.get("params") if isinstance(patch_dict.get("params"), dict) else {}
-    mm_to_mil = 1.0 / 0.0254
+    mm_to_mil = MM_TO_MIL
 
     if kind == "move_stitching_via":
         from_mm = patch_dict.get("from_mm") or params.get("from_mm")
@@ -900,7 +901,7 @@ def _anchor_span_patch_to_native_mil(patch_dict: Mapping[str, Any]) -> dict[str,
         return _meander_patch_to_native_mil(patch_dict)
 
     params = patch_dict.get("params") if isinstance(patch_dict.get("params"), dict) else {}
-    mm_to_mil = 1.0 / 0.0254
+    mm_to_mil = MM_TO_MIL
 
     raw_lock = patch_dict.get("lock") if "lock" in patch_dict else params.get("lock")
     lock = True if raw_lock is None else bool(raw_lock)
@@ -1067,7 +1068,7 @@ def _extract_conflict_keepouts_mm(
         return []
     keepouts: list[tuple[float, float, float]] = []
     for sample in samples:
-        scale = 0.0254
+        scale = MIL_TO_MM
         try:
             if isinstance(sample, dict):
                 if "x_mm" in sample or "y_mm" in sample:

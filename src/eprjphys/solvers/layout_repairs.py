@@ -10,6 +10,7 @@ import shapely as sh
 from shapely import affinity
 
 from eprjphys.core.pcb_geometry import placement_faces
+from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 
 from .analytical import ipc2152_approx_current_a
 from .stitch_coverage import pad_shape
@@ -146,7 +147,7 @@ def _widen(board, power):
             if power["rise_c"] > 100 or share > (17.5 if internal else 35):
                 continue
             unit = ipc2152_approx_current_a(
-                span["copper_um"] / 25.4 / 0.0254, power["rise_c"], internal
+                span["copper_um"] * MM_TO_METERS / MIL_TO_MM**2, power["rise_c"], internal
             )
             target = math.ceil((share / unit) ** (1 / 0.725) * 1000) / 1000
             if target <= span["width_mm"]:

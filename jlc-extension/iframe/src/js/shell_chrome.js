@@ -1,6 +1,16 @@
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
+  let uiScalePct = 100;
   let inspectorUserCollapsed = null; // null = auto by width; true/false = explicit user choice
+
+  function getUiScale() {
+    const scale = uiScalePct / 100;
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+  }
+
+  function isInspectorNarrowViewport() {
+    return (window.innerWidth / getUiScale()) < INSPECTOR_COLLAPSE_BREAKPOINT;
+  }
   let panelFoldedState = false;
   let wasPanelCollapsed = false;
 
@@ -196,13 +206,14 @@
 
   window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
     foldWorkbenchToPcb,
+    getUiScale,
     isPanelCollapsed, markPanelExpanded, releaseFocusToHostCanvas,
   });
 
   function syncInspectorCollapseState() {
     const aside = $('edsInspector');
     if (!aside) return;
-    const narrow = window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT;
+    const narrow = isInspectorNarrowViewport();
     const shouldCollapse = typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard()
       ? WorkspaceLayout.collapsed()
       : inspectorUserCollapsed != null ? inspectorUserCollapsed : narrow;
@@ -353,7 +364,6 @@
       cfgRepoRoot: $('cfgRepoRoot') ? String($('cfgRepoRoot').value) : '',
       cfgBoardPath: $('cfgBoardPath') ? String($('cfgBoardPath').value) : '',
       cfgOwner: $('cfgOwner') ? String($('cfgOwner').value) : '',
-      bridgeUrl: $('bridgeUrl') ? String($('bridgeUrl').value) : '',
     };
   }
 
@@ -765,13 +775,14 @@
     }
     if (typeof syncBridgeUrlInputDisplay === 'function') {
       syncBridgeUrlInputDisplay();
-    } else if ($('cfgTechSummary')) {
-      $('cfgTechSummary').textContent = '引擎地址：' + getValidatedBridgeBase();
+    } else {
+      const fallbackSummary = '引擎地址：' + getValidatedBridgeBase();
+      if ($('cfgTechSummary')) $('cfgTechSummary').textContent = fallbackSummary;
+      if ($('cfgConnectEndpointSummary')) $('cfgConnectEndpointSummary').textContent = fallbackSummary;
     }
     if (typeof renderBuildTrustUi === 'function') {
       renderBuildTrustUi();
     }
-    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = snapshotConnectDrawerValues();
     if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
@@ -787,14 +798,14 @@
     if (!el) return;
     if (!msg) {
       el.textContent = '';
-      if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = true;
+      if ('hidden' in el) el.hidden = true;
       else el.style.display = 'none';
       el.style.color = '';
       el.removeAttribute('data-tone');
       return;
     }
     el.textContent = msg;
-    if ('hidden' in el && statusId !== 'cfgBridgeCheckStatus') el.hidden = false;
+    if ('hidden' in el) el.hidden = false;
     else el.style.display = 'block';
     el.setAttribute('data-tone', tone || 'info');
     if (tone === 'ok') el.style.color = 'var(--verdict-pass-fg)';
@@ -810,9 +821,9 @@
     }
   }
 
-  function resetBridgeEndpointCheck(key = 'settings', opts) {
-    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
-    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+  function resetBridgeEndpointCheck(key = 'engine', opts) {
+    const buttonId = opts?.buttonId || 'engineBtnCheck';
+    const statusId = opts?.statusId || 'engineBridgeCheckStatus';
     const check = bridgeEndpointChecks.get(key);
     bridgeEndpointChecks.delete(key);
     check?.controller.abort();
@@ -821,15 +832,11 @@
     setBridgeEndpointCheckStatus(statusId, '', '');
   }
 
-  function resetSettingsBridgeCheck() {
-    resetBridgeEndpointCheck('settings', { buttonId: 'btnCheck', statusId: 'cfgBridgeCheckStatus' });
-  }
-
   async function checkBridgeEndpointDraft(opts) {
-    const key = opts?.key || 'settings';
-    const inputId = opts?.inputId || (key === 'engine' ? 'engineBridgeUrl' : 'bridgeUrl');
-    const buttonId = opts?.buttonId || (key === 'engine' ? 'engineBtnCheck' : 'btnCheck');
-    const statusId = opts?.statusId || (key === 'engine' ? 'engineBridgeCheckStatus' : 'cfgBridgeCheckStatus');
+    const key = opts?.key || 'engine';
+    const inputId = opts?.inputId || 'engineBridgeUrl';
+    const buttonId = opts?.buttonId || 'engineBtnCheck';
+    const statusId = opts?.statusId || 'engineBridgeCheckStatus';
     if (bridgeEndpointChecks.has(key)) return;
     const inputEl = /** @type {HTMLInputElement | null} */ ($(inputId));
     if (!inputEl) return;
@@ -900,17 +907,7 @@
     }
   }
 
-  async function handleSettingsCheckBridge() {
-    return checkBridgeEndpointDraft({
-      key: 'settings',
-      inputId: 'bridgeUrl',
-      buttonId: 'btnCheck',
-      statusId: 'cfgBridgeCheckStatus',
-    });
-  }
-
   function closeConnectDrawer() {
-    resetSettingsBridgeCheck();
     setPathEditUnlocked(false);
     connectDrawerInitialValues = null;
     const bd = $('edsConnectBackdrop');
@@ -952,19 +949,6 @@
   }
 
   async function saveConnectDrawerAndRefresh() {
-    resetSettingsBridgeCheck();
-    let bridgeChanged = false;
-    if ($('bridgeUrl') && typeof confirmAndApplyBridgeUrl === 'function') {
-      let bridgeRes;
-      try {
-        bridgeRes = await confirmAndApplyBridgeUrl($('bridgeUrl').value);
-      } catch (err) {
-        showErrorBanner(err, '引擎地址校验失败');
-        return;
-      }
-      if (!bridgeRes || !bridgeRes.accepted) return;
-      bridgeChanged = Boolean(bridgeRes.changed);
-    }
     const prevRepo = state.vcs.repoRoot;
     const prevBoard = state.vcs.boardPath;
     const prevOwner = state.vcs.owner;
@@ -999,9 +983,6 @@
     closeConnectDrawer();
     if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
       AppStore.refresh();
-    }
-    if (bridgeChanged && typeof EngineController !== 'undefined' && EngineController && typeof EngineController.retryNow === 'function') {
-      EngineController.retryNow();
     }
     try {
       if (state.vcs.repoRoot && typeof vcsRefreshAll === 'function') {
@@ -1426,7 +1407,7 @@
     }
 
     $('edsMainCol').addEventListener('click', (event) => {
-      if (window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT && !$('edsInspector').classList.contains('collapsed') &&
+      if (isInspectorNarrowViewport() && !$('edsInspector').classList.contains('collapsed') &&
           event.target instanceof Element && !event.target.closest('button, input, select, textarea, a, label, canvas, [role="button"]')) {
         setInspectorCollapsed(true);
       }
@@ -1522,11 +1503,6 @@
         this.disabled = false;
       }
     });
-    if ($('bridgeUrl')) $('bridgeUrl').addEventListener('input', () => {
-      resetSettingsBridgeCheck();
-      syncDaemonLogHint($('bridgeUrl').value);
-    });
-    if ($('btnCheck')) $('btnCheck').addEventListener('click', handleSettingsCheckBridge);
     setupMaskedPathControl($('cfgRepoRoot'), $('btnToggleRepoMask'));
     setupMaskedPathControl($('cfgBoardPath'), $('btnToggleBoardMask'));
     setPathEditUnlocked(false);
@@ -1556,6 +1532,14 @@
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
+    if ($('btnEditEngineEndpoint')) {
+      $('btnEditEngineEndpoint').addEventListener('click', () => {
+        closeConnectDrawer();
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open({ focusEndpoint: true });
+        }
+      });
+    }
     if ($('btnOpenEngineDrawer')) {
       $('btnOpenEngineDrawer').addEventListener('click', () => {
         closeConnectDrawer();
@@ -1655,7 +1639,6 @@
     const UI_SCALE_MIN = 75;
     const UI_SCALE_MAX = 130;
     const UI_SCALE_STEP = 5;
-    let uiScalePct = 100;
     let resizeRafId = null;
 
     function triggerActiveCanvasRedraw() {
@@ -1679,6 +1662,9 @@
       const clamped = Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, Math.round(Number(nextPct) || 100)));
       uiScalePct = clamped;
       const scale = clamped / 100;
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.style.setProperty('--eds-ui-scale', String(scale));
+      }
       const appEl = $('edsApp');
       if (appEl) {
         appEl.style.zoom = '';
@@ -1706,6 +1692,12 @@
         } catch (_eScale) {
           // Ignore storage errors
         }
+      }
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.hideResultHover === 'function') {
+        EDS.hideResultHover();
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+        Bus.emit('ui:scale', { pct: clamped, scale });
       }
       syncInspectorCollapseState();
       triggerActiveCanvasRedraw();

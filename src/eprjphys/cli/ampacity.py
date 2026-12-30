@@ -2,18 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
+import json
 from pathlib import Path
-
-from eprjphys.solvers.ampacity import (
-    positive_float as _positive,
-)
-from eprjphys.solvers.ampacity import (
-    screen_board,
-)
-from eprjphys.solvers.ampacity import (
-    sheet_ratings as _sheet_ratings,
-)
 
 
 def metal_arguments(parser):
@@ -51,59 +41,41 @@ def add_arguments(parser):
     parser.add_argument("--pretty", action="store_true")
 
 
+def _parse_mapping(items):
+    result = {}
+    for item in items:
+        ref, sep, val = item.partition("=")
+        if not sep or not ref or ref in result:
+            raise ValueError("expected unique REF=AMPS entries")
+        result[ref] = val
+    return result
+
+
 def execute(args):
-    import json
+    from eprjphys.services.layout_audit_service import run_ampacity_screen
 
-    from eprjphys.adapters import load_board
-    from eprjphys.adapters.jlc_schematic import extract_project_pinout
-
-    def mapping(items):
-        result = {}
-        for item in items:
-            ref, sep, val = item.partition("=")
-            if not sep or not ref or ref in result:
-                raise ValueError("expected unique REF=AMPS entries")
-            result[ref] = _positive(val)
-        return result
-
-    from eprjphys.adapters.kicad_project import resolve_source_path as _resolve_source_path
-
-    path = _resolve_source_path(args.board) if args.board.suffix == ".kicad_pro" else args.board
-    digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-    board = load_board(args.board)
-    descriptions = {}
-    if args.sheet:
-        sheet = args.board.parent / args.sheet
-        if (
-            sheet.name != args.sheet
-            or sheet.suffix != ".kicad_sch"
-            or sheet.resolve().parent != args.board.resolve().parent
-            or sheet.is_symlink()
-        ):
-            raise ValueError("sheet must be a local .kicad_sch basename")
-        descriptions = _sheet_ratings(board, sheet)
-    pinout = extract_project_pinout(args.board, board=board)
-    report = screen_board(
-        board,
-        ratings=mapping(args.rating),
-        loads=mapping(args.load),
+    result = run_ampacity_screen(
+        args.board,
+        sheet=args.sheet,
+        ratings=_parse_mapping(args.rating),
+        loads=_parse_mapping(args.load),
         paths=args.path,
         rise_c=args.rise_c,
         copper_um=args.copper_um,
-        layer_um=mapping(args.layer_um),
+        layer_um=_parse_mapping(args.layer_um),
         plating_um=args.plating_um,
-        pinout=pinout,
-        descriptions=descriptions,
-        heating=args.local_heating,
+        local_heating=args.local_heating,
+        strict=args.strict,
     )
-    if digest is not None:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError("board changed during ampacity screen")
-        report["board_sha256"] = digest
     print(
-        json.dumps(report, ensure_ascii=False, indent=2 if args.pretty else None, allow_nan=False)
+        json.dumps(
+            result.report,
+            ensure_ascii=False,
+            indent=2 if args.pretty else None,
+            allow_nan=False,
+        )
     )
-    return {"pass": 0, "fail": 1, "unknown": 2}[report["status"]] if args.strict else 0
+    return result.exit_code
 
 
 if __name__ == "__main__":

@@ -6,6 +6,9 @@
 [data-theme="light"] {
   color-scheme: light;
 }
+:root {
+  --eds-ui-scale: 1;
+}
 :root[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
@@ -278,7 +281,10 @@ select optgroup {
   left: calc(var(--rail-w) + 6px);
   bottom: calc(var(--status-h) + 6px);
   min-width: 224px;
-  max-width: min(268px, calc(100vw - var(--rail-w) - 16px));
+  max-width: min(268px, calc(100vw / var(--eds-ui-scale, 1) - var(--rail-w) - 16px));
+  max-height: calc(100vh / var(--eds-ui-scale, 1) - var(--status-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--sp-1);
   background: var(--bg-header);
   border: 1px solid var(--border-control-hi, var(--border-control));

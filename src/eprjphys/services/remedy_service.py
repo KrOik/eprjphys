@@ -15,6 +15,7 @@ from typing import Any
 
 from eprjphys import pipeline
 from eprjphys.core.payload import normalize_path_str
+from eprjphys.core.units import MM_TO_MIL
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.orchestration.handle_store import HandleStoreError
@@ -762,7 +763,7 @@ def _extract_esd_pin_pairs_payload(board: Any) -> tuple[list[dict[str, Any]], li
         except Exception:
             pairs = []
 
-    mm_to_mil = 1.0 / 0.0254
+    mm_to_mil = MM_TO_MIL
     mm_items: list[dict[str, Any]] = []
     mil_items: list[dict[str, Any]] = []
     for ep in pairs:

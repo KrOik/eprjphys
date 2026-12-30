@@ -17,6 +17,7 @@ import numpy as np
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
+from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import PatchKind, widening_disabled
 from eprjphys.pipeline import BoardAnalysisBundle
 from eprjphys.report.summary import layer_display_name
@@ -60,13 +61,13 @@ def _parse_study_via_specs(
         if item.get("x_mm") is not None:
             x_mm = _parse_finite_float(item.get("x_mm"), f"candidate_vias[{idx}].x_mm")
         elif item.get("x_mil") is not None:
-            x_mm = _parse_finite_float(item.get("x_mil"), f"candidate_vias[{idx}].x_mil") * 0.0254
+            x_mm = _parse_finite_float(item.get("x_mil"), f"candidate_vias[{idx}].x_mil") * MIL_TO_MM
         else:
             raise BridgeValidationError(f"candidate_vias[{idx}] missing x_mm/x_mil.")
         if item.get("y_mm") is not None:
             y_mm = _parse_finite_float(item.get("y_mm"), f"candidate_vias[{idx}].y_mm")
         elif item.get("y_mil") is not None:
-            y_mm = _parse_finite_float(item.get("y_mil"), f"candidate_vias[{idx}].y_mil") * 0.0254
+            y_mm = _parse_finite_float(item.get("y_mil"), f"candidate_vias[{idx}].y_mil") * MIL_TO_MM
         else:
             raise BridgeValidationError(f"candidate_vias[{idx}] missing y_mm/y_mil.")
         if item.get("drill_mm") is not None:
@@ -84,7 +85,7 @@ def _parse_study_via_specs(
                     min_val=2.0,
                     max_val=400.0,
                 )
-                * 0.0254
+                * MIL_TO_MM
             )
         else:
             drill_mm = 0.3
@@ -100,7 +101,7 @@ def _parse_study_via_specs(
                     min_val=0.0,
                     max_val=800.0,
                 )
-                * 0.0254
+                * MIL_TO_MM
             )
         else:
             pad_mm = max(drill_mm * 2.0, 0.6)
@@ -500,7 +501,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         if not isinstance(data.get("patch_ids"), list):
             raise BridgeValidationError("Parameter 'patch_ids' must be a list of strings.")
         wanted = {str(pid).strip() for pid in data["patch_ids"] if str(pid).strip()}
-        for p_item in entry.last_patches.get(target_net) or []:
+        for p_item in entry.get_last_patches(target_net) or []:
             pid = str(p_item.get("patch_id") or "").strip()
             if pid in wanted and _is_widen_patch_dict(p_item):
                 widen_patches.append(p_item)

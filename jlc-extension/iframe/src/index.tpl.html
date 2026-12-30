@@ -146,7 +146,7 @@
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
     };
   }
   const {
@@ -159,7 +159,7 @@
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -232,11 +232,13 @@
       scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
       savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
       sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-      handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+      importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
       getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-      cancelAnalysis
+      cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+      shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
     };
   }
   const {
@@ -252,11 +254,13 @@
     scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
     savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
     sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
-    handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
+    importLocalBoardFile, handleLocalFileChange, bindWorkspaceBoardDrop, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
     getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-    cancelAnalysis
+    cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+    shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
   } = createAnalysisModule();
 
   function createCanvasModule() {
@@ -307,7 +311,7 @@
       syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
       setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
       refreshPhysicsCanvasGuide,
-      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+      canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
       extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
       handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
       runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,
@@ -324,7 +328,7 @@
     syncModeTabs, colorRamp, bindHeatmapTelemetryOnce, fitPcbCanvasView, focusPcbCanvasAt,
     setPcbOverlayVisible, setPcbHighlightCategory, layerNamesMatch, renderHeatmap,
     refreshPhysicsCanvasGuide,
-    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, showCanvasPatchTooltip,
+    canvasEventToCoords, bindCanvasLegend, syncPhysicsProbeReadout, updateLegendPointer, hitTestCanvasPatch, hideCanvasTooltip, invalidateCanvasTooltipLayout, showCanvasPatchTooltip,
     extractDrcInfo, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
     handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
     runPostPatchAutoRecheck, handleExportComparisonHtml, applyStitchPlan,

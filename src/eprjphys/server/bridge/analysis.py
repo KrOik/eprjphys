@@ -1738,10 +1738,10 @@ def _compute_full_analysis_payload(
         stored_b._envelope = bundle._envelope
         with entry._rail_cache_lock:
             entry.rail_solves[rail_solve_key] = (stored_b, heatmaps_payload)
-            while len(entry.rail_solves) > 8:
+            while len(entry.rail_solves) > entry.MAX_RAIL_CACHE_ENTRIES:
                 entry.rail_solves.popitem(last=False)
-    entry.last_bundles[target_net] = bundle
-    entry.last_patches[target_net] = full_payload["patches"]
+    entry.set_last_bundle(target_net, bundle)
+    entry.set_last_patches(target_net, full_payload["patches"])
     return full_payload, round((time.perf_counter() - t0) * 1000.0, 2)
 
 

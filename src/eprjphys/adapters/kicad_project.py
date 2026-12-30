@@ -252,4 +252,5 @@ __all__ = [
     "_project_data",
     "_resolve_source_path",
     "_schematic_fields",
+    "resolve_source_path",
 ]
