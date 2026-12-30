@@ -219,6 +219,13 @@
       scheduleHeatmapRender();
     });
   }
+  if ($('chkHideWaived')) {
+    $('chkHideWaived').checked = Boolean(state.hideWaived);
+    $('chkHideWaived').addEventListener('change', (ev) => {
+      state.hideWaived = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
+      renderRightPane();
+    });
+  }
 
   if ($('btnThemeToggle')) $('btnThemeToggle').addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';

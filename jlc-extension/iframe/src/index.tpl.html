@@ -189,10 +189,12 @@
 @@include js/manifest_rules_intent.js
 @@include js/manifest_rules_editor.js
 @@include js/rules_config.js
+@@include js/waiver_popover.js
+@@include js/table_controller.js
     return {
       TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
       EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-      ManifestRulesIntent, ManifestRulesEditor,
+      ManifestRulesIntent, ManifestRulesEditor, WaiverPopover, PhysicsTableController,
       DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
       getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
       syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
@@ -203,7 +205,7 @@
   const {
     TopologyStyles, renderTopologyEditor, closeTopologyColorPicker,
     EpConfigBus, EpOtaCatalogs, EpIntentPresets, EpProvenance,
-    ManifestRulesIntent, ManifestRulesEditor,
+    ManifestRulesIntent, ManifestRulesEditor, WaiverPopover, PhysicsTableController,
     DEFAULT_CANVAS_CONTROLS, normalizeCanvasControls,
     getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
     syncAmbientTempOverrideUi, setCanonicalAmbientTempC,

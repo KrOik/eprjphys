@@ -42,9 +42,10 @@
 .std-physics #stdVerdict strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; flex:1; }
 .std-physics #stdVerdict .overview-head-row { flex-wrap:nowrap; }
 .std-physics .ws-phy-issues:has(.std-summary) { flex:0 0 auto; max-height:48%; }
-.std-physics .ws-phy-issues:has(.std-summary) .hide-passed-toggle { display:none; }
+.std-physics .ws-phy-issues:has(.std-summary) .hide-passed-toggle,
+.std-physics .ws-phy-issues:has(.std-summary) .hide-waived-toggle { display:none; }
 .std-physics #rightBody.std-summary, .std-physics.std-preview #rightBody { container-type:inline-size; }
-.std-physics.std-preview :is(#edsWsPrimarySlot,.hide-passed-toggle),
+.std-physics.std-preview :is(#edsWsPrimarySlot,.hide-passed-toggle,.hide-waived-toggle),
 .std-physics.std-preview #stdActions > [data-std-click] { display:none; }
 .std-physics.std-planning .ws-phy-hero { flex:1 1 0; }
 .std-physics.std-preview #stdExportTrial { margin-left:auto; }
