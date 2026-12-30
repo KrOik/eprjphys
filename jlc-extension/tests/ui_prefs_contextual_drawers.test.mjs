@@ -97,7 +97,7 @@ describe('UI preferences split & contextual workspace drawers', () => {
     mod.openSettingsDrawer();
 
     const controls = document.querySelectorAll('#cfgCanvasControlsBody [data-ckey]');
-    expect(controls.length).toBe(11);
+    expect(controls.length).toBe(12);
 
     const middleClickSel = /** @type {HTMLSelectElement} */ (document.querySelector('#cfgCanvasControlsBody [data-ckey="middleClick"]'));
     expect(middleClickSel).not.toBeNull();

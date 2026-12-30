@@ -42,6 +42,7 @@ interface PanelTags {
   "btnClosePanelModalX": "button";
   "btnCloseScalePreview": "button";
   "btnCloseSettingsDrawer": "button";
+  "btnCloseShortcutsDialog": "button";
   "btnConfirmApplyTransaction": "button";
   "btnConfirmCancel": "button";
   "btnConfirmExport3d": "button";
@@ -49,6 +50,7 @@ interface PanelTags {
   "btnConfirmPanelExport": "button";
   "btnCtxResync": "button";
   "btnDcViaStudy": "button";
+  "btnDismissShortcutsDialog": "button";
   "btnDrawerInitRepo": "button";
   "btnDriftRecal": "button";
   "btnDropProbeClear": "button";
@@ -137,6 +139,7 @@ interface PanelTags {
   "btnOpenPanelModal": "button";
   "btnOpenScalePreview": "button";
   "btnOpenSettings": "button";
+  "btnOpenShortcuts": "button";
   "btnParseWarningsDismiss": "button";
   "btnParseWarningsToggle": "button";
   "btnPatchStitch": "button";
@@ -211,6 +214,7 @@ interface PanelTags {
   "btnSceConfirmSafe": "button";
   "btnSceEnterCurrent": "button";
   "btnSelectJointGeom": "button";
+  "btnShortcutsReplayGuide": "button";
   "btnSideBottom": "button";
   "btnSideTop": "button";
   "btnSignalReturnMenu": "button";
@@ -480,6 +484,15 @@ interface PanelTags {
   "edsSettingsGeneralHeading": "h3";
   "edsSettingsSolverHeading": "h3";
   "edsSettingsTitle": "h2";
+  "edsShortcutsCanvasHeading": "h3";
+  "edsShortcutsDialog": "dialog";
+  "edsShortcutsHelpHeading": "h3";
+  "edsShortcutsNavHeading": "h3";
+  "edsShortcutsPhysicsHeading": "h3";
+  "edsShortcutsReviewHeading": "h3";
+  "edsShortcutsSubtitle": "p";
+  "edsShortcutsTitle": "h2";
+  "edsShortcutsZoomHeading": "h3";
   "edsStatusBar": "footer";
   "edsStatusDotCanvas": "canvas";
   "edsStatusDotField": "div";

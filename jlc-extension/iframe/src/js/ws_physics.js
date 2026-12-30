@@ -228,13 +228,12 @@
     const attempted = new WeakSet();
     return (manual = false) => {
       if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel.standard()) {
-        if (!manual) return;
         steps[0].target = state.boardToken ? '#railSelect' : '#phyCanvasGuideOverlay';
       } else steps[0].target = '#railQuickBar';
       const guide = typeof EDS !== 'undefined' && EDS?.SpotlightGuide;
       if (!manual) {
         if (shown || !state.analysis || attempted.has(state.analysis) || Router.current() !== 'physics') return;
-        if (document.querySelector('dialog[open], .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show, #readinessDrawer.show')) return;
+        if (document.querySelector('dialog[open], dialog.open, .eds-drawer-backdrop.show, .eds-drawer-backdrop.open, #stitchDrawer.show, #advBar.show, #intentDrawer.show, #readinessDrawer.show')) return;
         attempted.add(state.analysis);
         if (guide?.maybeAutoStart) {
           shown = guide.maybeAutoStart('physics_v1', steps) !== false;

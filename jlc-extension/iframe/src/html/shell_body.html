@@ -234,6 +234,7 @@
       <button id="btnUiZoomIn" class="eds-status-btn" type="button" title="放大界面（Ctrl++）" aria-label="放大界面">+</button>
     </span>
     <span class="v-sep v-sep-sm" aria-hidden="true"></span>
+    <button id="btnOpenShortcuts" class="eds-status-btn" type="button" title="打开快捷键速查（? 或 Ctrl+/）" aria-keyshortcuts="? Control+/">快捷键 (?)</button>
     <button id="btnOpenSettings" class="eds-status-btn" type="button" title="工作台偏好、求解器选项与本地维护设置">设置</button>
   </footer>
 </div>
@@ -458,6 +459,125 @@
       <span class="spacer"></span>
       <button type="button" class="btn" id="btnConfirmCancel">取消</button>
       <button type="button" class="btn btn-primary" id="btnConfirmOk">确认</button>
+    </div>
+  </div>
+</dialog>
+<!-- Keyboard Shortcuts Cheat Sheet Modal (? or Ctrl+/) -->
+<dialog class="eds-dialog eds-shortcuts-dialog" id="edsShortcutsDialog" aria-labelledby="edsShortcutsTitle" aria-describedby="edsShortcutsSubtitle">
+  <div class="eds-drawer">
+    <div class="eds-drawer-head eds-shortcuts-head">
+      <div class="eds-shortcuts-head-text">
+        <h2 id="edsShortcutsTitle">快捷键速查</h2>
+        <p id="edsShortcutsSubtitle" class="eds-shortcuts-subtitle">按 ? 或 Ctrl+/ 随时打开 · Esc 关闭</p>
+      </div>
+      <button type="button" class="btn btn-xs btn-ghost" id="btnCloseShortcutsDialog" aria-label="关闭">✕</button>
+    </div>
+    <div class="eds-drawer-body eds-shortcuts-body">
+      <div class="eds-shortcuts-grid">
+        <div class="eds-shortcuts-col">
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsNavHeading">
+            <h3 id="edsShortcutsNavHeading" class="eds-shortcuts-group-title">工作区切换</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>切换核心工作区</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Alt+1..5</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>打开分析与工具</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Alt+6..9</kbd></span>
+              </div>
+            </div>
+          </section>
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsCanvasHeading">
+            <h3 id="edsShortcutsCanvasHeading" class="eds-shortcuts-group-title">画布交互</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>适应画布</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="fitKey">k</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>切换探针模式</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="probeKey">m</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>清除选中</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="clearKey">Esc</kbd></span>
+              </div>
+            </div>
+          </section>
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsZoomHeading">
+            <h3 id="edsShortcutsZoomHeading" class="eds-shortcuts-group-title">界面缩放</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>放大或缩小界面</span>
+                <span class="eds-shortcuts-keys">
+                  <kbd class="eds-kbd">Ctrl+=</kbd>
+                  <span class="eds-shortcuts-sep">/</span>
+                  <kbd class="eds-kbd">Ctrl+-</kbd>
+                </span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>重置为 100%</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Ctrl+0</kbd></span>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="eds-shortcuts-col">
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsReviewHeading">
+            <h3 id="edsShortcutsReviewHeading" class="eds-shortcuts-group-title">设计审查</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>切换上一条或下一条 ECN</span>
+                <span class="eds-shortcuts-keys">
+                  <kbd class="eds-kbd">[</kbd>
+                  <span class="eds-shortcuts-sep">/</span>
+                  <kbd class="eds-kbd">]</kbd>
+                </span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>切换测距尺</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">M</kbd></span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>清除测距与隔离</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Esc</kbd></span>
+              </div>
+            </div>
+          </section>
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsPhysicsHeading">
+            <h3 id="edsShortcutsPhysicsHeading" class="eds-shortcuts-group-title">物理分析</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>参数修改后重新求解</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Enter</kbd></span>
+              </div>
+            </div>
+          </section>
+          <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsHelpHeading">
+            <h3 id="edsShortcutsHelpHeading" class="eds-shortcuts-group-title">引导与帮助</h3>
+            <div class="eds-shortcuts-list">
+              <div class="eds-shortcuts-row">
+                <span>打开快捷键速查</span>
+                <span class="eds-shortcuts-keys">
+                  <kbd class="eds-kbd">?</kbd>
+                  <span class="eds-shortcuts-sep">/</span>
+                  <kbd class="eds-kbd">Ctrl+/</kbd>
+                </span>
+              </div>
+              <div class="eds-shortcuts-row">
+                <span>关闭弹窗或引导</span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">Esc</kbd></span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+    <div class="eds-drawer-foot eds-shortcuts-foot">
+      <button type="button" class="btn btn-xs btn-ghost eds-shortcuts-replay" id="btnShortcutsReplayGuide">↺ 重放快速引导</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="btnDismissShortcutsDialog">关闭</button>
     </div>
   </div>
 </dialog>
