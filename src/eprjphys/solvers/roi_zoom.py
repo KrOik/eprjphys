@@ -22,6 +22,7 @@ from eprjphys.solvers.dc_ir_core import (
 from eprjphys.solvers.dc_types import (
     ContactCalibration,
     CoupledRoiConfig,
+    Roi3DConfig,
     RoiBcMode,
     RoiBox,
     RoiRefinedIrResult,
@@ -854,6 +855,8 @@ def solve_roi_refined_ir(
     ignore_disconnected_sinks: bool = False,
     bc_mode: RoiBcMode = "flux_matched",
     contact_calibration: ContactCalibration | None = None,
+    use_3d_fem: bool = False,
+    roi_3d_config: Roi3DConfig | None = None,
 ) -> RoiRefinedIrResult:
     """Run 2-level coarse + fine hotspot ROI submodel 2.5D DC IR-Drop analysis."""
     if bc_mode == "schur":
@@ -938,6 +941,19 @@ def solve_roi_refined_ir(
             roi_half_size_mm=roi_half_size_mm,
         )
 
+    run_3d = bool(use_3d_fem or roi_3d_config is not None)
+    cfg_3d: Roi3DConfig | None = None
+    solve_dc_fem_3d_roi = None
+    if run_3d:
+        from eprjphys.solvers.dc_fem_3d import solve_dc_fem_3d_roi as _solve_3d_roi
+
+        solve_dc_fem_3d_roi = _solve_3d_roi
+        cfg_3d = roi_3d_config or Roi3DConfig(
+            dx_mm=dx_fine_mm,
+            dy_mm=dy_fine_mm,
+            bc_mode=bc_mode,  # type: ignore[arg-type]
+        )
+
     sub_results: list[RoiSubmodelResult] = []
     for idx, rb in enumerate(roi_boxes):
         sub = _solve_single_roi(
@@ -960,6 +976,29 @@ def solve_roi_refined_ir(
             bc_mode=bc_mode,
         )
         if sub is not None:
+            if run_3d and solve_dc_fem_3d_roi is not None and cfg_3d is not None:
+                fem_3d = solve_dc_fem_3d_roi(
+                    board=board,
+                    net=net,
+                    coarse_result=coarse_result,
+                    roi_box=sub.roi_box,
+                    resolved_sources=resolved_sources,
+                    resolved_sinks=resolved_sinks,
+                    temp_c=temp_c,
+                    subtract_foreign_via_antipads=subtract_foreign_via_antipads,
+                    antipad_clearance_mm=antipad_clearance_mm,
+                    default_board_thickness_mm=default_board_thickness_mm,
+                    config=cfg_3d,
+                    bc_mode=bc_mode,  # type: ignore[arg-type]
+                )
+                if fem_3d is not None:
+                    sub.fem_3d_result = fem_3d
+                    sub.fine_peak_j_a_per_mm2 = max(
+                        sub.fine_peak_j_a_per_mm2, fem_3d.peak_current_density_3d_a_per_mm2
+                    )
+                    sub.fine_roi_drop_mv = fem_3d.max_voltage_drop_v * 1.0e3
+                    sub.delta_v_correction_mv = sub.fine_roi_drop_mv - sub.coarse_roi_drop_mv
+                    sub.fine_joule_power_w = fem_3d.joule_power_w
             sub_results.append(sub)
 
     coarse_max_drop_mv = coarse_result.max_ir_drop_v * 1.0e3
@@ -982,7 +1021,14 @@ def solve_roi_refined_ir(
 
     refined_max_drop_mv = max(
         [max_drop_mv(coarse_result.voltage_v[outside_mask])]
-        + [max_drop_mv(r.fine_result.voltage_v[r.fine_result.active_mask]) for r in sub_results]
+        + [
+            max_drop_mv(
+                r.fem_3d_result.node_voltage_v
+                if r.fem_3d_result is not None
+                else r.fine_result.voltage_v[r.fine_result.active_mask]
+            )
+            for r in sub_results
+        ]
     ) if sub_results else coarse_max_drop_mv
     total_dv_corr_mv = refined_max_drop_mv - coarse_max_drop_mv
     coarse_out_j = (

@@ -236,6 +236,7 @@ class RoiSubmodelResult:
     hotspots: list[CurrentHotspot]
     interface_currents_a: tuple[float, ...] = ()
     interface_voltages_v: tuple[float, ...] = ()
+    fem_3d_result: DcFem3DResult | None = None
 
     @property
     def refinement_reasons(self) -> tuple[str, ...]:
@@ -257,7 +258,7 @@ class RoiSubmodelResult:
         return tuple(reasons)
 
     def to_summary_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "roi_index": self.roi_index,
             "refine_again": bool(self.refinement_reasons),
             "refinement_reasons": list(self.refinement_reasons),
@@ -277,6 +278,9 @@ class RoiSubmodelResult:
             "delta_v_correction_mv": round(self.delta_v_correction_mv, 3),
             "bc_mode": self.bc_mode,
         }
+        if self.fem_3d_result is not None:
+            out["fem_3d"] = self.fem_3d_result.to_summary_dict()
+        return out
 
 
 @dataclass(slots=True)
@@ -340,6 +344,16 @@ class RoiRefinedIrResult:
                 ),
                 balance_passed=bool(dc.balance and dc.balance.passed),
             )
+        fem_3d_rois = [r.fem_3d_result for r in self.rois if r.fem_3d_result is not None]
+        if fem_3d_rois:
+            out["fem_3d_roi_count"] = len(fem_3d_rois)
+            out["max_vertical_drop_mv"] = round(
+                max(r.vertical_voltage_drop_v for r in fem_3d_rois) * 1.0e3, 4
+            )
+            out["peak_j_3d_a_per_mm2"] = round(
+                max(r.peak_current_density_3d_a_per_mm2 for r in fem_3d_rois), 3
+            )
+            out["fem_3d_balance_passed"] = all(r.balance.passed for r in fem_3d_rois)
         return out
 
 
@@ -434,3 +448,94 @@ class CoupledRoiConfig:
                     raise ValueError("Fine spacing must be positive and below coarse spacing.")
                 factors.append(math.ceil(h / hf - 1e-10))
         return cls(factor=max(factors) if len(factors) > 1 else 4, **kwargs)
+
+
+Roi3DBcMode = Literal["flux_matched", "dirichlet"]
+
+
+@dataclass(frozen=True, slots=True)
+class Roi3DConfig:
+    """Configuration for local 3D volumetric DC FEM ROI submodels."""
+
+    dx_mm: float | None = None
+    dy_mm: float | None = None
+    nz_copper: int = 4
+    nz_via: int = 4
+    max_dofs_3d: int = 50_000
+    bc_mode: Roi3DBcMode = "flux_matched"
+    strict_dof_limit: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("dx_mm", "dy_mm"):
+            val = getattr(self, name)
+            if val is not None and (not math.isfinite(val) or val <= 0.0):
+                raise ValueError(f"{name} must be positive and finite.")
+        for name, lo in (("nz_copper", 1), ("nz_via", 1), ("max_dofs_3d", 8)):
+            val = getattr(self, name)
+            if type(val) is not int or val < lo:
+                raise ValueError(f"{name} must be an integer >= {lo}.")
+        if self.bc_mode not in ("flux_matched", "dirichlet"):
+            raise ValueError(f"Unsupported 3D ROI bc_mode: {self.bc_mode!r}")
+
+
+@dataclass(slots=True)
+class DcFem3DResult:
+    """3D volumetric steady-state DC conduction FEM solution for a local ROI."""
+
+    roi_box: RoiBox
+    layer_names: tuple[str, ...]
+    layer_thicknesses_m: tuple[float, ...]
+    layer_z_mm: tuple[float, ...]
+    dx_mm: float
+    dy_mm: float
+    nz_copper: int
+    nz_via: int
+    n_dofs: int
+    n_elements: int
+    effective_resistance_ohm: float
+    max_voltage_drop_v: float
+    vertical_voltage_drop_v: float
+    peak_current_density_3d_a_per_mm2: float
+    via_peak_current_density_3d_a_per_mm2: float
+    joule_power_w: float
+    total_current_a: float
+    source_current_a: float
+    bc_mode: str
+    solver_used: str
+    residual_norm: float
+    balance: DcBalance
+    node_coords_mm: np.ndarray
+    node_voltage_v: np.ndarray
+    element_centers_mm: np.ndarray
+    element_j_mag_a_per_mm2: np.ndarray
+    element_joule_power_w: np.ndarray
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "bounds_mm": [
+                round(self.roi_box.xmin_mm, 3),
+                round(self.roi_box.ymin_mm, 3),
+                round(self.roi_box.xmax_mm, 3),
+                round(self.roi_box.ymax_mm, 3),
+            ],
+            "dx_mm": round(self.dx_mm, 4),
+            "dy_mm": round(self.dy_mm, 4),
+            "nz_copper": self.nz_copper,
+            "nz_via": self.nz_via,
+            "n_dofs": self.n_dofs,
+            "n_elements": self.n_elements,
+            "effective_resistance_mohm": round(self.effective_resistance_ohm * 1.0e3, 4),
+            "max_voltage_drop_mv": round(self.max_voltage_drop_v * 1.0e3, 4),
+            "vertical_voltage_drop_mv": round(self.vertical_voltage_drop_v * 1.0e3, 4),
+            "peak_current_density_3d_a_per_mm2": round(
+                self.peak_current_density_3d_a_per_mm2, 3
+            ),
+            "via_peak_current_density_3d_a_per_mm2": round(
+                self.via_peak_current_density_3d_a_per_mm2, 3
+            ),
+            "joule_power_w": round(self.joule_power_w, 6),
+            "total_current_a": round(self.total_current_a, 6),
+            "bc_mode": self.bc_mode,
+            "solver_used": self.solver_used,
+            "balance_passed": self.balance.passed,
+        }
