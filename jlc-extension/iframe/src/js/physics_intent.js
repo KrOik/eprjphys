@@ -868,6 +868,12 @@
   }
 
   async function saveIntentToBridge() {
+    if (state.offlineDemo && !state.connected) {
+      if (typeof promptConnectEngineForLiveAction === 'function') {
+        promptConnectEngineForLiveAction('保存供电意图配置');
+      }
+      return;
+    }
     if (!state.boardToken) {
       showBanner('同步 PCB 后可保存电源意图。', 'warn');
       return;

@@ -300,6 +300,21 @@
 
     renderConditionsChip(c);
 
+    const offlineBadge = $('ctxOfflineDemoBadge');
+    if (offlineBadge) {
+      const showOffline = Boolean(state.offlineDemo);
+      offlineBadge.hidden = !showOffline;
+      const connectBtn = $('btnOfflineDemoConnect');
+      if (connectBtn && !connectBtn.dataset.offlineBound) {
+        connectBtn.dataset.offlineBound = '1';
+        connectBtn.addEventListener('click', () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open({ expandSetup: true });
+          }
+        });
+      }
+    }
+
     const lockEl = $('ctxLockChip');
     if (lockEl) {
       if (c.lock.status === 'mine') {

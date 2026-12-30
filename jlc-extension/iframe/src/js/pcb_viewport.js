@@ -108,6 +108,9 @@
   async function ensureBoardScene(boardToken, opts) {
     const token = boardToken || state.boardToken;
     if (!token) return null;
+    if (state.offlineDemo && state.pcbScene) {
+      return state.pcbScene;
+    }
     const o = opts || {};
     const key = boardSceneKey(token);
     if (!o.force && state.pcbScene && state.pcbSceneToken === key) {

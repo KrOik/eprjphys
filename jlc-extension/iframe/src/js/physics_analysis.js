@@ -549,6 +549,12 @@
   }
 
   async function handleAnalyze(opts) {
+    if (state.offlineDemo && !state.connected) {
+      if (typeof promptConnectEngineForLiveAction === 'function') {
+        promptConnectEngineForLiveAction('修改参数并重新求解');
+      }
+      return;
+    }
     if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.analysisRun) return;
     const forceRefresh = Boolean((opts && opts.forceRefresh) || state.rulesDirty);

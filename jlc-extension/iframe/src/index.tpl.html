@@ -40,6 +40,7 @@
 @@include js/about_export_3d_catalog.js
 @@metric-catalog
 @@provenance-copy
+@@demo-snapshot
 
   function createFoundationModule() {
 @@include js/core_state.js
@@ -232,6 +233,7 @@
       scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
       savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
       sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
+      promptConnectEngineForLiveAction,
       handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
       getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
@@ -252,6 +254,7 @@
     scheduleCanvasCheck, listenForCanvasChanges, inspectBoardBase64, SESSION_POINTER_KEY,
     savePanelSessionPointer, restoreCachedSession, syncRailProvenanceChips, syncRailInputs,
     sanitizeExportBaseName, handleReadCurrentPcb, autoLoadOpenPcbIfReady, handleOpenBuiltinDemo,
+    promptConnectEngineForLiveAction,
     handleLocalFileChange, readHostProjectPinoutSafe, exportProjectPinout, openPinoutPreview,
     getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
@@ -267,13 +270,13 @@
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
     return {
-      PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+      PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, setViewportScene, bindPcbViewport, boardSceneKey,
       ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
       formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
-    PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+    PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, setViewportScene, bindPcbViewport, boardSceneKey,
     ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
     formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();

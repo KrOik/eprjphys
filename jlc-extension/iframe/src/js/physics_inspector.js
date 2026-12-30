@@ -166,15 +166,20 @@
       ? '已读取 PCB（' + escapeHtml(state.filename || '当前板卡') + '），核对电压和负载电流后点击「同步并检查」。'
       : connected
         ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验内置示例板。'
-        : '引擎连接后，可一键同步当前 PCB、打开本地文件或体验内置示例板。';
+        : '引擎未连接时可直接离线预览内置示例板；连接引擎后可一键同步当前 PCB 或打开本地文件。';
 
     const syncIdAttr = surface === 'canvas' ? ' id="btnPhyGuideSync"' : '';
     const demoIdAttr = surface === 'canvas' ? ' id="btnPhyGuideDemo"' : ' id="btnOpenBuiltinDemo"';
     const disabledAttr = (!connected || busy) ? ' disabled' : '';
     const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
+    const demoDisabledAttr = busy ? ' disabled' : '';
+    const demoTitle = connected
+      ? ' title="一键加载内置 STM32F103 示例板"'
+      : ' title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"';
     const syncBtnClass = connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
+    const demoBtnClass = !connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
     const syncLabel = connected ? '同步并检查' : '同步并检查（需先连接引擎）';
-    const demoLabel = connected ? '体验示例板' : '体验示例板（需先连接引擎）';
+    const demoLabel = connected ? '体验示例板' : '体验示例板（离线预览）';
     const showFileBtn = isStandard || Boolean($('btnLocalFile'));
 
     const cardHtml =
@@ -190,7 +195,7 @@
             ? '<button type="button" class="btn btn-xs" data-empty-action="file"' + disabledAttr + disabledTitle + '>打开文件…</button>'
             : '') +
           (!hasBoard
-            ? '<button type="button"' + demoIdAttr + ' class="btn btn-xs" data-empty-action="demo"' + disabledAttr + disabledTitle + '>' + demoLabel + '</button>'
+            ? '<button type="button"' + demoIdAttr + ' class="' + demoBtnClass + '" data-empty-action="demo"' + demoDisabledAttr + demoTitle + '>' + demoLabel + '</button>'
             : '') +
         '</div>' +
       '</div>';
@@ -237,7 +242,7 @@
     const demoBtn = container.querySelector('[data-empty-action="demo"]');
     if (demoBtn) {
       demoBtn.addEventListener('click', () => {
-        if (!state.connected || state.txRunning || state.activeBusyTasks > 0) return;
+        if (state.txRunning || state.activeBusyTasks > 0) return;
         if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
       });
     }

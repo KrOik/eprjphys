@@ -33,6 +33,7 @@
 
   function getPhysicsParamsStaleReason() {
     if (typeof state === 'undefined' || !state || !state.analysis) return null;
+    if (state.offlineDemo) return null;
     if (state.analysisRun || state.analysisProgress || state.boardDirty) return null;
     const s = state.analysis.summary || {};
     const provCond = (state.analysis.provenance && state.analysis.provenance.conditions) || {};

@@ -122,6 +122,11 @@
       <span class="eds-ctx-chip ctx-fixed" id="ctxConditionsChip" title="当前求解工况">2.0 A · 3.3 V · 25 °C</span>
     </div>
     <div class="eds-ctx-right">
+      <span class="eds-ctx-chip offline-demo" id="ctxOfflineDemoBadge" hidden role="status" title="当前正在浏览离线预计算示例板快照，连接本地引擎后可修改参数并分析自己的 PCB">
+        <span class="eds-offline-dot" aria-hidden="true"></span>
+        <span>演示预览模式 · 离线快照</span>
+        <button type="button" class="btn btn-xs btn-primary eds-ctx-resync-btn" id="btnOfflineDemoConnect" title="打开本地引擎设置并升级为实时求解">连接本地引擎</button>
+      </span>
       <span class="eds-ctx-chip" id="ctxLockChip" title="二进制文件锁状态">未加锁</span>
       <span class="eds-ctx-chip stale" id="ctxStaleChip" hidden role="status" title="画布已修改，请重新同步并检查">
         <span id="ctxStaleText">⚠ 画布已变更</span>
