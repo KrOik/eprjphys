@@ -1720,7 +1720,7 @@ class _BoardHandlersMixin:
 
         entry = self._require_cached_entry(data.get("board_token"))
         index = data.get("index")
-        with entry.study_lock:
+        with entry.stitch_lock:
             maps = entry.stitch_fields.get(str(data.get("map_id"))) or ()
         if type(index) is not int or not 0 <= index < len(maps):
             raise BridgeValidationError("覆盖图已失效，请重新检查覆盖。")
@@ -1799,7 +1799,7 @@ class _BoardHandlersMixin:
                 raise BridgeValidationError(f"Expected an array of names for {key}")
         steps = options.get("steps", ("pad", "power", "return", "ground"))
         if review:
-            with entry.study_lock:
+            with entry.stitch_lock:
                 snapshot = entry.stitch_previews.get(str(data.get("preview_id")))
             if snapshot is None:
                 raise BridgeValidationError("方案已失效，请重新规划。")
@@ -1842,7 +1842,7 @@ class _BoardHandlersMixin:
                 if job:
                     job.check()
                 payload = {"board_token": entry.board_token, **result}
-                with entry.study_lock:
+                with entry.stitch_lock:
                     for name, cache, value in (
                         ("map_id", entry.stitch_fields, fields),
                         ("preview_id", entry.stitch_previews, previews[0] if previews else None),
