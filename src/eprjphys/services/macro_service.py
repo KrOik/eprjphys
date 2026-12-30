@@ -13,7 +13,6 @@ from typing import Any
 
 import mcp.types as types
 from pydantic import BaseModel
-from pydantic import ValidationError as PydanticValidationError
 
 from eprjphys.orchestration.design_plan import (
     DENIED_TOOLS,
@@ -190,7 +189,7 @@ def _invoke_catalog_step(
 
     try:
         bound_fn, is_async = reg_tool.prepare_invocation(step_args, runtime, inner_ctx)
-    except PydanticValidationError as exc:
+    except Exception as exc:
         payload = _map_step_exception(
             eff_hooks,
             exc,

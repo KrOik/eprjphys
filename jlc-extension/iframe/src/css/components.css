@@ -1139,7 +1139,6 @@
 
 /* --- 13. Shared Sortable Table Headers & Inline Waiver Popover --- */
 th.sortable {
-  cursor: pointer;
   user-select: none;
   white-space: nowrap;
   transition: background-color var(--dur-fast), color var(--dur-fast);
@@ -1150,14 +1149,34 @@ th.sortable:hover {
   color: var(--text-primary);
 }
 
-th.sortable:focus-visible {
-  outline: 2px solid var(--int-focus);
-  outline-offset: -2px;
-}
-
 th.sortable.is-sorted {
   color: var(--text-primary);
   font-weight: var(--fw-strong);
+}
+
+.th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  white-space: inherit;
+  cursor: pointer;
+  border-radius: 2px;
+}
+
+.th-sort-btn:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: -2px;
 }
 
 .th-sort-label {

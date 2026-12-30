@@ -13,6 +13,7 @@ from eprjphys.mcp.schemas.common import (
     McpRequestModel,
     ResponseDetail,
     TargetRoutingMixin,
+    path_extra,
 )
 from eprjphys.mcp.schemas.gate_inputs import (
     GateIntent,
@@ -90,6 +91,7 @@ class WorkbenchMirrorRequest(TargetRoutingMixin):
         default=None,
         min_length=1,
         description="Absolute single-PCB .epro2 path for local bridge import.",
+        json_schema_extra=path_extra(),
     )
 
 
@@ -209,6 +211,7 @@ class WorkbenchThresholdsRequest(TargetRoutingMixin):
         default=None,
         min_length=1,
         description="Saved Hardware VCS repository root (mutually exclusive with live selectors).",
+        json_schema_extra=path_extra(),
     )
     project_uuid: str | None = Field(
         default=None,
@@ -259,6 +262,7 @@ class WorkbenchSavepointRequest(McpRequestModel):
         default=None,
         min_length=1,
         description="Synced PCB path.",
+        json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
@@ -274,6 +278,7 @@ class WorkbenchSavepointRequest(McpRequestModel):
         default=None,
         min_length=1,
         description="Repository root (auto-inferred for managed boards).",
+        json_schema_extra=path_extra(),
     )
     expected_head: str = Field(
         min_length=1,
@@ -306,6 +311,7 @@ class WorkbenchSavepointRequest(McpRequestModel):
         None,
         min_length=1,
         description="Power-intent YAML path.",
+        json_schema_extra=path_extra(),
     )
     rule_overrides: RuleOverrides | None = Field(
         default=None,
@@ -353,7 +359,10 @@ class LiveRouteRequest(TargetRoutingMixin):
         None, min_length=1, description="Expected live PCB token. Reject edits after a new sync."
     )
     board_path: str | None = Field(
-        None, min_length=1, description="Saved PCB used for planning the live edit."
+        None,
+        min_length=1,
+        description="Saved PCB used for planning the live edit.",
+        json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         None, min_length=1, description="Cached planning snapshot from eprjphys_workbench_sync."

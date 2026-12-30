@@ -1022,24 +1022,32 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 placement_review=placement_review,
                 design_intent=design_intent,
                 schematic=schematic,
+                strict=strict,
             )
             payload = res.to_dict()
+            runnable = bool(payload.get("runnable", False))
             summary = payload.get("summary") or {}
             errs = int(summary.get("errors", 0) or 0)
             warns = int(summary.get("warnings", 0) or 0)
             blocking = errs > 0 or (strict and warns > 0)
             payload["schema"] = "eprjphys-gate-assertions/1"
             payload["gate"] = "assertions"
-            payload["ok"] = not blocking
-            payload["runnable"] = True
+            payload["runnable"] = runnable
             payload["strict"] = strict
-            payload["verdict"] = (
-                "fail"
-                if blocking
-                else ("conditional" if (warns > 0 or payload.get("skipped")) else "pass")
-            )
+            payload["ok"] = runnable and not blocking
+            payload["passed"] = runnable and not blocking
+            if not runnable:
+                payload["verdict"] = "not_runnable"
+            else:
+                payload["verdict"] = (
+                    "fail"
+                    if blocking
+                    else ("conditional" if (warns > 0 or payload.get("skipped")) else "pass")
+                )
             print(dumps_canonical(seal_cli_gate_json(payload), pretty=pretty))
-            return EXIT_BLOCKING if blocking else EXIT_OK
+            if not runnable:
+                return EXIT_NOT_RUNNABLE
+            return EXIT_BLOCKING if blocking else gate_exit_code(payload)
 
         if action == "electrical":
             from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot

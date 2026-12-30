@@ -522,3 +522,148 @@ def test_solver_never_imports_adapters() -> None:
             assert "adapters" not in node.module
         elif isinstance(node, ast.Import):
             assert all("adapters" not in a.name for a in node.names)
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed regression tests (I001, I008, non-runnable)
+# ---------------------------------------------------------------------------
+
+
+def test_roles_missing_part_and_floating_pin_emit_i008_fail_closed() -> None:
+    board = _board()
+    board.pads.append(Pad("U1", "6", "", "TopLayer", 21.5, 15.0, 0.8, 0.8))
+    design = {
+        "parts": [
+            {
+                "id": "U_MISSING",
+                "roles": {"VDD": "3V3", "GND": "GND"},
+                "pinRoles": {"VDD": "1", "GND": "2"},
+            },
+            {
+                "id": "U1",
+                "roles": {"VDD": "3V3", "RST": "3V3", "NC_PIN": "GND"},
+                "pinRoles": {"VDD": "1", "RST": "6", "NC_PIN": "99"},
+            },
+        ]
+    }
+    res_a = run_declarative_assertions(board, design=design)
+    res_b = run_declarative_assertions(board, design=design)
+    assert res_a.report == res_b.report
+    assert res_a.report["ok"] is False
+    assert res_a.passed is False
+    assert res_a.to_dict()["passed"] is False
+
+    i008 = [f for f in res_a.report["findings"] if f["code"] == "I008"]
+    missing_part_findings = [f for f in i008 if f["refdes"] == ["U_MISSING"]]
+    assert len(missing_part_findings) == 1
+    assert "not found in the netlist" in missing_part_findings[0]["message"]
+
+    u1_findings = [f for f in i008 if f["refdes"] == ["U1"]]
+    assert len(u1_findings) == 2
+    assert all("unconnected" in f["message"] for f in u1_findings)
+    assert any("pin 6" in f["message"] for f in u1_findings)
+    assert any("pin 99" in f["message"] for f in u1_findings)
+
+
+def test_polarity_minus_on_declared_and_inferred_positive_rails_and_dedup() -> None:
+    # 1) '-' on declared 'up' positive rail with '+' on non-ground net.
+    design_declared = {
+        "powers": {"3V3": "up", "GND": "down"},
+        "parts": [
+            {"id": "C_REV", "pins": {"1": "SIG_NODE", "2": "3V3"}, "polarity": {"1": "+", "2": "-"}},
+            {"id": "D_SHUNT", "pins": {"1": "GND", "2": "3V3"}, "polarity": {"1": "+", "2": "-"},
+             "role": "shunt"},
+        ],
+    }
+    res_decl = run_declarative_assertions(None, design=design_declared)
+    assert res_decl.passed is False
+    assert res_decl.report["ok"] is False
+    i001_decl = [f for f in res_decl.report["findings"] if f["code"] == "I001"]
+    assert len(i001_decl) == 1
+    assert i001_decl[0]["refdes"] == ["C_REV"]
+    assert i001_decl[0]["nets"] == ["3V3"]
+
+    # 2) '-' on inferred positive rail (no 'powers' declared) — both naming rule and NetInfo.is_power.
+    board = _board()
+    board.nets["CUSTOM_POS_RAIL"] = NetInfo("CUSTOM_POS_RAIL", is_power=True)
+    board.pads.extend([
+        Pad("C2", "1", "SIG_A", "TopLayer", 10.0, 10.0, 0.8, 0.8),
+        Pad("C2", "2", "3V3", "TopLayer", 11.0, 10.0, 0.8, 0.8),
+        Pad("C3", "1", "SIG_B", "TopLayer", 12.0, 10.0, 0.8, 0.8),
+        Pad("C3", "2", "CUSTOM_POS_RAIL", "TopLayer", 13.0, 10.0, 0.8, 0.8),
+    ])
+    design_inferred = {
+        "parts": [
+            {"id": "C2", "polarity": {"1": "+", "2": "-"}},
+            {"id": "C3", "polarity": {"1": "+", "2": "-"}},
+            # D2 has both pin 1 ('+') on GND and pin 2 ('-') on 3V3 -> single deduplicated I001.
+            {"id": "D2", "polarity": {"1": "+", "2": "-"}},
+        ]
+    }
+    res_inf = run_declarative_assertions(board, design=design_inferred)
+    assert res_inf.passed is False
+    i001_inf = [f for f in res_inf.report["findings"] if f["code"] == "I001"]
+    assert [f["refdes"] for f in i001_inf] == [["C2"], ["C3"], ["D2"]]
+    d2_finding = next(f for f in i001_inf if f["refdes"] == ["D2"])
+    assert "GND" in d2_finding["nets"] and "3V3" in d2_finding["nets"]
+
+
+def test_polarity_inferred_positive_rails_excludes_negative_ground_and_control_signals() -> None:
+    board = _board()
+    safe_minus_nets = (
+        "-5V",
+        "-12V",
+        "VEE",
+        "AVEE",
+        "VSS",
+        "AVSS",
+        "N12V",
+        "NEG_5V",
+        "BAT-",
+        "GND",
+        "AGND",
+        "3V3_EN",
+        "5V_PGOOD",
+        "VDD_FB",
+        "VBUS_DET",
+        "5V_SW",
+    )
+    parts: list[dict[str, Any]] = []
+    for idx, net in enumerate(safe_minus_nets, start=1):
+        ref = f"C{idx + 10}"
+        board.nets[net] = NetInfo(net, is_power=(net == "VEE"), is_ground=(net in {"GND", "AGND"}))
+        board.pads.extend([
+            Pad(ref, "1", "SIG_POS", "TopLayer", 1.0 * idx, 1.0, 0.8, 0.8),
+            Pad(ref, "2", net, "TopLayer", 1.0 * idx, 2.0, 0.8, 0.8),
+        ])
+        parts.append({"id": ref, "polarity": {"1": "+", "2": "-"}})
+
+    res = run_declarative_assertions(board, design={"parts": parts})
+    assert [f for f in res.report["findings"] if f["code"] == "I001"] == []
+    assert res.passed is True
+
+
+def test_not_runnable_declarative_assertions_result_is_fail_closed() -> None:
+    res = run_declarative_assertions(board=None, design={})
+    assert res.report["runnable"] is False
+    assert res.report["ok"] is False
+    assert res.passed is False
+    out = res.to_dict()
+    assert out["runnable"] is False
+    assert out["ok"] is False
+    assert out["passed"] is False
+    assert exit_code(out) == 2
+
+
+def test_rule_catalog_i001_and_i008_reflect_fail_closed_semantics() -> None:
+    from eprjphys.report.rule_catalog import get_rule
+
+    i001 = get_rule("I001")
+    assert i001 is not None
+    assert "正极" in i001.limit_text and "负极" in i001.limit_text
+    assert "正电源" in i001.limit_text or "正电源" in i001.why
+
+    i008 = get_rule("I008")
+    assert i008 is not None
+    assert "缺失" in i008.name and "悬空" in i008.name
+    assert "网表" in i008.why and "悬空" in i008.why

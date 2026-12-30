@@ -1334,7 +1334,12 @@ def render_interactive_html_report(
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" class="ctrl-btn" id="btn-theme-toggle">浅色主题</button>
+      <button
+        type="button"
+        class="ctrl-btn"
+        id="btn-theme-toggle"
+        aria-pressed="false"
+      >浅色主题</button>
       <button type="button" class="ctrl-btn" id="btn-print-report">打印 / PDF</button>
     </div>
   </header>

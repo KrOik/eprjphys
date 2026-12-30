@@ -61,7 +61,7 @@ from eprjphys.orchestration.summaries import (
     bundle_to_compact_dict,
 )
 from eprjphys.patching.line_edits import is_line_plan
-from eprjphys.patching.models import PatchKind, widening_disabled
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.report.browser_runtime import inspect_browser_runtime
 from eprjphys.report.html_report import write_interactive_html_report
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
@@ -713,29 +713,55 @@ def run_patch(
     client: LcedaCliClient | None = None,
     patch_writer: Any | None = None,
     surface: str = "cli",
+    selected_patches: Sequence[AdditivePatch] | None = None,
+    pcb_index: int | None = None,
 ) -> dict[str, Any]:
     effective_apply = (not dry_run) if dry_run is not None else bool(apply)
     bundle = run_board_analysis(
-        board_path, **forward_arguments(locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS)
+        board_path,
+        pcb_index=pcb_index,
+        **forward_arguments(locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS),
     )
-    patch_res = generate_patches_for_bundle(bundle)
-    kept_patches, patches_omitted = truncate_top_n(
-        patch_res.patches,
-        top_n,
-        sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
-    )
-    kept_downgrades, downgrades_omitted = truncate_top_n(
-        patch_res.downgrade_advice,
-        top_n,
-        sort_key=lambda d: (
-            d.kind.value,
-            d.net,
-            d.layer,
-            quantize_float(d.x_mm, PREC_MM) or 0.0,
-            quantize_float(d.y_mm, PREC_MM) or 0.0,
-            d.candidate_id,
-        ),
-    )
+
+    using_selected = selected_patches is not None and (effective_apply or len(selected_patches) > 0)
+    if using_selected:
+        assert selected_patches is not None
+        validated_selected: list[AdditivePatch] = []
+        for item in selected_patches:
+            if not isinstance(item, AdditivePatch):
+                raise TypeError(
+                    f"selected_patches entries must be AdditivePatch, got {type(item)!r}"
+                )
+            if widening_disabled(item.kind):
+                raise ValueError(f"Unsupported patch kind: {item.kind!r}")
+            validated_selected.append(item)
+        all_patches: list[AdditivePatch] = validated_selected
+        kept_patches = list(validated_selected)
+        patches_omitted = 0
+        kept_downgrades: list[Any] = []
+        downgrades_omitted = 0
+        downgrade_count = 0
+    else:
+        patch_res = generate_patches_for_bundle(bundle)
+        all_patches = list(patch_res.patches)
+        kept_patches, patches_omitted = truncate_top_n(
+            patch_res.patches,
+            top_n,
+            sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
+        )
+        kept_downgrades, downgrades_omitted = truncate_top_n(
+            patch_res.downgrade_advice,
+            top_n,
+            sort_key=lambda d: (
+                d.kind.value,
+                d.net,
+                d.layer,
+                quantize_float(d.x_mm, PREC_MM) or 0.0,
+                quantize_float(d.y_mm, PREC_MM) or 0.0,
+                d.candidate_id,
+            ),
+        )
+        downgrade_count = len(patch_res.downgrade_advice)
 
     tx_summary = apply_patches_transactionally(
         board_path,
@@ -745,6 +771,7 @@ def run_patch(
         adapter=adapter,
         client=client,
         patch_writer=patch_writer,
+        pcb_index=pcb_index,
     )
 
     result: dict[str, Any] = {
@@ -753,8 +780,8 @@ def run_patch(
         "dry_run": tx_summary["dry_run"],
         "applied": tx_summary["applied"],
         "apply_status": tx_summary["apply_status"],
-        "proposed_count": len(patch_res.patches),
-        "downgrade_count": len(patch_res.downgrade_advice),
+        "proposed_count": len(all_patches),
+        "downgrade_count": downgrade_count,
         "patches": [p.to_compact_dict() for p in kept_patches],
         "downgrade_advice": [d.to_compact_dict() for d in kept_downgrades],
         "recommended_rules": build_recommended_rules(
@@ -762,9 +789,12 @@ def run_patch(
             target_net=bundle.target_net,
             current_a=bundle.current_a,
             max_drop_mv=bundle.ir_result.max_ir_drop_v * 1000.0,
-            patches=patch_res.patches,
+            patches=all_patches,
         ),
     }
+    if using_selected:
+        result["patch_source"] = "selected_patches"
+        result["selected_patch_ids"] = [p.patch_id for p in kept_patches]
     adaptive = _adaptive_summary(bundle)
     result.update(adaptive)
     if effective_apply:

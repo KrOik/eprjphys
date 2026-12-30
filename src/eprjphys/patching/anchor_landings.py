@@ -17,11 +17,11 @@ def _through(pad):
     return bool(pad.drill_mm or pad.drill_outline_mm or _multi(pad.layer))
 
 
-def _pad_layers(pad, layers):
+def _pad_layers(pad, layers, *, board=None):
     if not pad.is_conductive or any(cp.net and cp.net != pad.net for cp in pad.copper_polygons):
         return set()
     if not _through(pad):
-        return {layers.get(canonical_layer(pad.layer))} - {None}
+        return {layers.get(canonical_layer(pad.layer, board=board))} - {None}
     if pad.plated is not True or not math.isfinite(pad.drill_mm) or pad.drill_mm <= 0:
         return set()
     hole = sh.Polygon(pad.drill_outline_mm) if pad.drill_outline_mm else pad_drill_polygon(pad)
@@ -42,12 +42,12 @@ def _pad_layers(pad, layers):
             return set()
         if _multi(name):
             result.update(layers.values())
-        elif canonical_layer(name) in layers:
-            result.add(layers[canonical_layer(name)])
+        elif (canon := canonical_layer(name, board=board)) in layers:
+            result.add(layers[canon])
         else:
             return set()
     if not _multi(pad.layer):
-        result.intersection_update([layers.get(canonical_layer(pad.layer))])
+        result.intersection_update([layers.get(canonical_layer(pad.layer, board=board))])
     return result
 
 
@@ -74,7 +74,7 @@ def span_layer(board, start, end, nodes, default):
         return initial, None
 
     copper = board.copper_layers()
-    layers = {canonical_layer(s.name): s.name for s in copper}
+    layers = {canonical_layer(s.name, board=board): s.name for s in copper}
     if len(layers) != len(copper) or not layers or any(not s or _multi(s) for s in layers):
         return default, "Missing or ambiguous physical copper layers."
     ends = []
@@ -84,7 +84,7 @@ def span_layer(board, start, end, nodes, default):
             allowed.intersection_update([ep.layer])
         for p in ep.pads:
             try:
-                allowed &= _pad_layers(p, layers)
+                allowed &= _pad_layers(p, layers, board=board)
             except (ValueError, sh.errors.GEOSException):
                 allowed.clear()
             if not allowed:
