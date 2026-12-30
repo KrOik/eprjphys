@@ -6,7 +6,7 @@ workspace repository.
 
 from __future__ import annotations
 
-import importlib.util
+import ast
 import subprocess
 import sys
 from pathlib import Path
@@ -15,16 +15,9 @@ from typing import Any
 import pytest
 
 from eprjphys.server import build_info, release_trust
+from script_loader import load_script_module
 
-
-def _load_script_module(name: str, rel_path: str) -> Any:
-    script_path = Path(__file__).resolve().parents[1] / rel_path
-    spec = importlib.util.spec_from_file_location(name, script_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _init_temp_git_repo(
@@ -166,7 +159,6 @@ def test_release_trust_shallow_file_path_does_not_raise_index_error(
 
 
 def test_hygiene_catches_non_ascii_forbidden_files_under_quotepath(tmp_path: Path) -> None:
-    hygiene = _load_script_module("check_repo_hygiene_test", "scripts/check_repo_hygiene.py")
     repo = tmp_path / "hygiene_repo"
     _init_temp_git_repo(repo, quotepath=True)
 
@@ -178,13 +170,16 @@ def test_hygiene_catches_non_ascii_forbidden_files_under_quotepath(tmp_path: Pat
 
     subprocess.run(["git", "add", "-f", "-A"], cwd=repo, check=True, capture_output=True)
 
-    staged = hygiene._git_files(repo, staged=True)
-    assert ".local/秘密.txt" in staged  # layout: allow-local-path
-    assert "中文板子.eprj3" in staged
-    assert "私钥.pem" in staged
-    assert "敏感文档.txt" in staged
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_repo_hygiene.py", module_name="check_repo_hygiene_test"
+    ) as hygiene:
+        staged = hygiene._git_files(repo, staged=True)
+        assert ".local/秘密.txt" in staged  # layout: allow-local-path
+        assert "中文板子.eprj3" in staged
+        assert "私钥.pem" in staged
+        assert "敏感文档.txt" in staged
 
-    violations = hygiene.check_paths(repo, staged)
+        violations = hygiene.check_paths(repo, staged)
     joined = "\n".join(violations)
     assert "[FORBIDDEN_DIR] .local/秘密.txt" in joined
     assert "[PRIVATE_EDA] 中文板子.eprj3" in joined
@@ -195,16 +190,18 @@ def test_hygiene_catches_non_ascii_forbidden_files_under_quotepath(tmp_path: Pat
 def test_hygiene_missing_git_fails_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hygiene = _load_script_module("check_repo_hygiene_test", "scripts/check_repo_hygiene.py")
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_repo_hygiene.py", module_name="check_repo_hygiene_test"
+    ) as hygiene:
 
-    def _raise_missing(*_args: Any, **_kwargs: Any) -> Any:
-        raise FileNotFoundError("git missing")
+        def _raise_missing(*_args: Any, **_kwargs: Any) -> Any:
+            raise FileNotFoundError("git missing")
 
-    monkeypatch.setattr(hygiene.subprocess, "run", _raise_missing)
-    with pytest.raises(RuntimeError, match="git executable not found"):
-        hygiene._git_files(tmp_path, staged=False)
+        monkeypatch.setattr(hygiene.subprocess, "run", _raise_missing)
+        with pytest.raises(RuntimeError, match="git executable not found"):
+            hygiene._git_files(tmp_path, staged=False)
 
-    assert hygiene.main(["--repo", str(tmp_path), "--tracked"]) == 1
+        assert hygiene.main(["--repo", str(tmp_path), "--tracked"]) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -215,34 +212,120 @@ def test_hygiene_missing_git_fails_cleanly(
 def test_ota_publish_upload_uses_separator_utf8_and_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ota_mod = _load_script_module("ota_publish_test", "scripts/ota_publish.py")
     (tmp_path / "manifest.json").write_text("{}\n", encoding="utf-8")
 
-    monkeypatch.setattr(ota_mod.shutil, "which", lambda _name: "gh")
-    captured: dict[str, Any] = {}
+    with load_script_module(
+        REPO_ROOT / "scripts" / "ota_publish.py", module_name="ota_publish_test"
+    ) as ota_mod:
+        monkeypatch.setattr(ota_mod.shutil, "which", lambda _name: "gh")
+        captured: dict[str, Any] = {}
 
-    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["cmd"] = cmd
-        captured["kwargs"] = kwargs
-        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+        def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(ota_mod.subprocess, "run", _fake_run)
-    uploaded = ota_mod.upload_to_github_release(
-        out_dir=tmp_path, tag="v0.1.0", repo="KrOik/eprjphys"
+        monkeypatch.setattr(ota_mod.subprocess, "run", _fake_run)
+        uploaded = ota_mod.upload_to_github_release(
+            out_dir=tmp_path, tag="v0.1.0", repo="KrOik/eprjphys"
+        )
+        assert uploaded == ["manifest.json"]
+        cmd = captured["cmd"]
+        assert cmd.index("--clobber") < cmd.index("--")
+        assert cmd.index("--repo") < cmd.index("--")
+        assert cmd[cmd.index("--") + 1] == "v0.1.0"
+        assert captured["kwargs"]["encoding"] == "utf-8"
+        assert captured["kwargs"]["errors"] == "replace"
+        assert captured["kwargs"]["timeout"] == 120
+        assert captured["kwargs"]["stdin"] == subprocess.DEVNULL
+
+        def _raise_timeout(*_args: Any, **_kwargs: Any) -> Any:
+            raise subprocess.TimeoutExpired(cmd="gh", timeout=120)
+
+        monkeypatch.setattr(ota_mod.subprocess, "run", _raise_timeout)
+        with pytest.raises(RuntimeError, match="timed out"):
+            ota_mod.upload_to_github_release(out_dir=tmp_path, tag="v0.1.0")
+
+
+# ---------------------------------------------------------------------------
+# 4. Test harness AST hygiene (no unguarded sys.path / sys.modules mutations)
+# ---------------------------------------------------------------------------
+
+
+def _is_sys_attr(node: ast.AST, attr: str) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == attr
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
     )
-    assert uploaded == ["manifest.json"]
-    cmd = captured["cmd"]
-    assert cmd.index("--clobber") < cmd.index("--")
-    assert cmd.index("--repo") < cmd.index("--")
-    assert cmd[cmd.index("--") + 1] == "v0.1.0"
-    assert captured["kwargs"]["encoding"] == "utf-8"
-    assert captured["kwargs"]["errors"] == "replace"
-    assert captured["kwargs"]["timeout"] == 120
-    assert captured["kwargs"]["stdin"] == subprocess.DEVNULL
 
-    def _raise_timeout(*_args: Any, **_kwargs: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd="gh", timeout=120)
 
-    monkeypatch.setattr(ota_mod.subprocess, "run", _raise_timeout)
-    with pytest.raises(RuntimeError, match="timed out"):
-        ota_mod.upload_to_github_release(out_dir=tmp_path, tag="v0.1.0")
+def _is_sys_path_insert_call(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "insert"
+        and _is_sys_attr(node.func.value, "path")
+    )
+
+
+def _is_sys_modules_subscript(node: ast.AST) -> bool:
+    return isinstance(node, ast.Subscript) and _is_sys_attr(node.value, "modules")
+
+
+def _body_touches_sys_attr(stmts: list[ast.stmt], attr: str) -> bool:
+    return any(_is_sys_attr(sub, attr) for stmt in stmts for sub in ast.walk(stmt))
+
+
+def _collect_unguarded_import_mutations(tree: ast.Module) -> list[tuple[int, str]]:
+    """Return ``(lineno, reason)`` for unguarded ``sys.path.insert`` or ``sys.modules[...]=``."""
+    violations: list[tuple[int, str]] = []
+
+    def _scan_block(stmts: list[ast.stmt]) -> None:
+        for idx, stmt in enumerate(stmts):
+            next_stmt = stmts[idx + 1] if idx + 1 < len(stmts) else None
+            has_path_finally = (
+                isinstance(next_stmt, ast.Try)
+                and bool(next_stmt.finalbody)
+                and _body_touches_sys_attr(next_stmt.finalbody, "path")
+            )
+            has_modules_finally = (
+                isinstance(next_stmt, ast.Try)
+                and bool(next_stmt.finalbody)
+                and _body_touches_sys_attr(next_stmt.finalbody, "modules")
+            )
+
+            # Check direct expressions/assignments in this statement (not nested blocks).
+            if isinstance(stmt, ast.Expr) and _is_sys_path_insert_call(stmt.value):
+                if not has_path_finally:
+                    violations.append((stmt.lineno, "unguarded sys.path.insert(...)"))
+            elif isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if any(_is_sys_modules_subscript(t) for t in targets) and not has_modules_finally:
+                    violations.append((stmt.lineno, "unguarded sys.modules[...] assignment"))
+
+            # Recurse into child statement blocks.
+            for field in ("body", "orelse", "finalbody"):
+                child = getattr(stmt, field, None)
+                if isinstance(child, list) and child and isinstance(child[0], ast.stmt):
+                    _scan_block(child)
+            if isinstance(stmt, ast.Try):
+                for handler in stmt.handlers:
+                    _scan_block(handler.body)
+
+    _scan_block(tree.body)
+    return violations
+
+
+def test_no_unguarded_sys_path_or_sys_modules_mutations_in_tests() -> None:
+    """All tests/**/test_*.py files must use script_loader or try/finally for import state."""
+    tests_dir = REPO_ROOT / "tests"
+    found: list[str] = []
+    for file_path in sorted(tests_dir.rglob("test_*.py")):
+        source = file_path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=file_path.as_posix())
+        for lineno, reason in _collect_unguarded_import_mutations(tree):
+            rel = file_path.relative_to(REPO_ROOT).as_posix()
+            found.append(f"{rel}:{lineno}: {reason}")
+    assert found == [], "Unguarded global import mutations in test modules:\n" + "\n".join(found)

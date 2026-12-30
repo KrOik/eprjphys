@@ -33,6 +33,7 @@ from eprjphys.vcs.ci.board_inputs import (  # noqa: F401 - compatible re-exports
     _is_jlc_container_path,
     _resolve_design_json,
     _resolve_intent_path,
+    compute_path_sha256,
 )
 from eprjphys.vcs.ci.catalog import (  # noqa: F401 - compatible re-exports
     _RULE_DESCRIPTIONS,
@@ -774,6 +775,7 @@ __all__ = [
     "SIGNOFF_BLOCKING_POLICY",
     "SIGNOFF_LEVELS",
     "STAGE_IDS",
+    "compute_path_sha256",
     "emit_ci_json",
     "emit_junit_xml",
     "emit_pr_comment_markdown",

@@ -6,6 +6,9 @@
 [data-theme="light"] {
   color-scheme: light;
 }
+:root {
+  --eds-ui-scale: 1;
+}
 :root[data-theme="dark"],
 [data-theme="dark"] {
   color-scheme: dark;
@@ -278,7 +281,10 @@ select optgroup {
   left: calc(var(--rail-w) + 6px);
   bottom: calc(var(--status-h) + 6px);
   min-width: 224px;
-  max-width: min(268px, calc(100vw - var(--rail-w) - 16px));
+  max-width: min(268px, calc(100vw / var(--eds-ui-scale, 1) - var(--rail-w) - 16px));
+  max-height: calc(100vh / var(--eds-ui-scale, 1) - var(--status-h) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--sp-1);
   background: var(--bg-header);
   border: 1px solid var(--border-control-hi, var(--border-control));
@@ -509,6 +515,56 @@ select optgroup {
   padding: 0 6px;
   font-size: var(--fs-meta);
   line-height: 1;
+}
+
+.eds-ctx-chip.offline-demo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  background: var(--verdict-warn-bg);
+  color: var(--verdict-warn-fg);
+  border-color: var(--verdict-warn-border);
+  font-weight: var(--fw-strong);
+  padding-right: 4px;
+}
+.eds-ctx-chip.offline-demo[hidden] {
+  display: none;
+}
+.eds-offline-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--verdict-warn);
+  flex-shrink: 0;
+}
+.phy-offline-lock-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-2);
+  border: 1px solid var(--verdict-warn-border);
+  border-radius: var(--radius);
+  background: var(--verdict-warn-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+}
+.phy-offline-lock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-family: var(--font-mono);
+  font-weight: var(--fw-strong);
+  color: var(--verdict-warn-fg);
+}
+.phy-offline-lock-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  color: var(--text-secondary);
 }
 
 .eds-ctx-chip.lock-mine {
@@ -1352,6 +1408,124 @@ dialog.eds-drawer-dialog {
 dialog.eds-confirm-dialog {
   width: min(420px, 92vw);
   max-height: 80vh;
+}
+
+dialog.eds-shortcuts-dialog {
+  width: min(740px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+}
+
+.eds-shortcuts-head {
+  align-items: flex-start;
+}
+
+.eds-shortcuts-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.eds-shortcuts-head-text h2 {
+  margin: 0;
+}
+
+.eds-shortcuts-subtitle {
+  margin: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.eds-shortcuts-body {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+.eds-shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.eds-shortcuts-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.eds-shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.eds-shortcuts-group-title {
+  margin: 0 0 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  color: var(--text-secondary);
+}
+
+.eds-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eds-shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 28px;
+  font-size: var(--fs-body);
+  color: var(--text-primary);
+}
+
+.eds-shortcuts-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.eds-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-control);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.eds-shortcuts-sep {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+}
+
+.eds-shortcuts-foot {
+  align-items: center;
+}
+
+.eds-shortcuts-replay {
+  color: var(--accent);
+}
+
+@media (max-width: 640px) {
+  .eds-shortcuts-grid {
+    grid-template-columns: 1fr;
+    gap: var(--sp-3);
+  }
 }
 
 .eds-confirm-body-text {

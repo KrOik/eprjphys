@@ -22,7 +22,7 @@ def _compute_file_sha256(file_path: Path) -> str:
     return hasher.hexdigest()
 
 
-def _compute_path_sha256(target: Path) -> str:
+def compute_path_sha256(target: Path) -> str:
     """Compute a strictly read-only deterministic SHA-256 for a file or directory."""
     if target.is_file():
         return _compute_file_sha256(target)
@@ -38,6 +38,9 @@ def _compute_path_sha256(target: Path) -> str:
             tree_hasher.update(f"{rel}\0{size}\0{file_hash}\n".encode())
         return tree_hasher.hexdigest()
     raise FileNotFoundError(f"Board path not found: {target}")
+
+
+_compute_path_sha256 = compute_path_sha256
 
 
 def _bom_rows_from_board(board: BoardGeometry) -> list[dict[str, Any]]:

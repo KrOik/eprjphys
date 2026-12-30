@@ -83,10 +83,11 @@ class _CoupledStack:
         refs = []
         for layers, side in ((reversed(self.z), -1), (self.z, 1)):
             for name in layers:
-                if (self.z[name] < lo if side < 0 else self.z[name] > hi):
-                    if self.copper.covering_by_net(name, footprint):
-                        refs.append(name)
-                        break
+                if (self.z[name] < lo if side < 0 else self.z[name] > hi) and self.copper.covering_by_net(
+                    name, footprint
+                ):
+                    refs.append(name)
+                    break
         return refs
 
     def broadside(self, a, b, gap, refs, geometry):

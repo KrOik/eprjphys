@@ -413,7 +413,9 @@ let ws, root = {scrollTop:0};
 const panelListeners = {};
 const node = (value, kind) => {
   const el = {
-    getAttribute: (attr) => attr === 'data-stage-filter' || attr === 'data-stage-id' || attr === 'data-fid' ? value : null,
+    getAttribute: (attr) => (
+      attr === 'data-stage-filter' || attr === 'data-stage-id' || attr === 'data-fid' ? value : null
+    ),
     addEventListener(k, fn) { this[k] = fn; },
     classList: {add() {}, remove() {}, toggle() {}},
     closest(sel) {

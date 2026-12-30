@@ -1,11 +1,12 @@
 """HTTP bridge tests for /api/v1/impedance, KiCad parse warnings, widen_trace, and what-if."""
 
 from __future__ import annotations
-import pytest
 
 import base64
 import copy
 import json
+
+import pytest
 
 from bridge_helpers import KICAD_V03_BOARD, _http, _post_json, _serve
 from eprjphys.server.http_bridge import CACHE_SCHEMA_VERSION, BridgeServer

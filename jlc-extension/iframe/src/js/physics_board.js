@@ -245,6 +245,17 @@
     renderRightPane();
     AppStore.refresh();
 
+    if (state.offlineDemo && !state.connected) {
+      const snap = getOfflineDemoSnapshot();
+      const precomputed = snap && snap.analyses && snap.analyses[net];
+      if (precomputed) {
+        applyAnalysisResult(cloneOfflinePayload(precomputed), 'offline_snapshot', net, true, { silentBanner: true });
+        return true;
+      }
+      promptConnectEngineForLiveAction('切换并重算「' + net + '」网络');
+      return true;
+    }
+
     if (!canAnalyze) {
       const reason = rail.analyzable === false
         ? rail.unanalysable_reason || '无法形成供电回路'
@@ -583,8 +594,13 @@
       const prevGeom = state.geometryHash;
       if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
       const switchingBoards = Boolean(state.boardToken && !keepInputs && !keepAnalysis);
+      if (switchingBoards && typeof shouldClearDcBaselineForBoard === 'function' &&
+          shouldClearDcBaselineForBoard(identity, data.filename || filename)) {
+        state.dcBaseline = null;
+      }
       if (!keepInputs && !keepAnalysis) clearBoardPowerIntent();
       state.boardToken = data.board_token;
+      state.offlineDemo = false;
       TopologyWorkbench.invalidate();
       state.geometryHash = data.geometry_hash || data.board_token;
       state.filename = data.filename || filename;
@@ -884,6 +900,10 @@
       projectName: '',
     };
     if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
+    if (typeof shouldClearDcBaselineForBoard === 'function' &&
+        shouldClearDcBaselineForBoard(restoredIdentity, data.filename || resp.filename || '')) {
+      state.dcBaseline = null;
+    }
     clearBoardPowerIntent();
     state.boardToken = boardToken;
     TopologyWorkbench.invalidate();
@@ -1167,7 +1187,7 @@
     const projPart = ctx.projectName ? '「' + truncateErrorText(ctx.projectName, 48) + '」' : '';
     const msg = (projPart ? '当前工程' + projPart + '。' : '') +
       '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
-    const hints = ['也可通过「打开文件…」导入本地 .epro2 / .epcb2 工程文件。'];
+    const hints = ['也可通过「打开文件…」或拖放导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件。'];
     const bannerOpts = { title, hints };
     if (rawErr && !o.auto) {
       bannerOpts.detail = truncateErrorText(rawErr, MAX_ERROR_DETAIL_CHARS);
@@ -1202,9 +1222,13 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     if (state.txRunning || (state.requireManualBoardRead && o.auto)) return null;
     if (!state.connected && !o.silent) {
+      if (state.offlineDemo) {
+        promptConnectEngineForLiveAction('同步当前 PCB');
+        return null;
+      }
       showBanner('引擎未连接，请启动服务或检查引擎地址后再同步 PCB。', 'warn', {
         recovery: 'engine', actionLabel: '打开引擎状态',
-        onAction: () => EngineController.open(),
+        onAction: () => EngineController.open({ expandSetup: true }),
       });
       return null;
     }
@@ -1220,7 +1244,7 @@
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
         if (!o.auto && !o.silent) {
           showBanner(
-            '当前在独立浏览器预览模式，无法直接读取 EDA 打开的文档。请点击「打开本地文件...」选择 .epro2 / .epcb2 / .epru 文件。',
+            '当前在独立浏览器预览模式，无法直接读取 EDA 打开的文档。请点击「打开本地文件...」或拖放选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件。',
             'warn',
             { title: '未检测到嘉立创 EDA 宿主环境' }
           );
@@ -1473,23 +1497,197 @@
     }
   }
 
+  function getOfflineDemoSnapshot() {
+    if (typeof BUILT_IN_DEMO_SNAPSHOT === 'undefined' || !BUILT_IN_DEMO_SNAPSHOT || typeof BUILT_IN_DEMO_SNAPSHOT !== 'object') {
+      return null;
+    }
+    return BUILT_IN_DEMO_SNAPSHOT;
+  }
+
+  function cloneOfflinePayload(obj) {
+    return obj == null ? null : JSON.parse(JSON.stringify(obj));
+  }
+
+  function promptConnectEngineForLiveAction(actionLabel) {
+    const label = actionLabel ? String(actionLabel) : '执行实时求解操作';
+    if (typeof showBanner === 'function') {
+      showBanner('当前为演示预览模式（离线快照），' + label + '需连接本地计算引擎。', 'warn', {
+        recovery: 'engine',
+        actionLabel: '连接本地引擎',
+        onAction: () => {
+          if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+            EngineController.open({ expandSetup: true });
+          }
+        },
+      });
+    }
+    return false;
+  }
+
+  let offlineParamGuardsBound = false;
+  function bindOfflineDemoParamGuards() {
+    if (offlineParamGuardsBound || typeof document === 'undefined') return;
+    offlineParamGuardsBound = true;
+    for (const id of ['inputCurrent', 'inputVoltage', 'phyAdvAmbientTempC']) {
+      const el = $(id);
+      if (!el || typeof el.addEventListener !== 'function') continue;
+      el.addEventListener('change', () => {
+        if (state.offlineDemo && !state.connected) {
+          promptConnectEngineForLiveAction('修改求解参数并重算');
+        }
+      });
+    }
+  }
+
+  function loadOfflineDemoSnapshot(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const snap = getOfflineDemoSnapshot();
+    if (!snap || !snap.inspect || !snap.scene || !snap.analyses) {
+      return null;
+    }
+    bindOfflineDemoParamGuards();
+    const insp = cloneOfflinePayload(snap.inspect);
+    const scene = cloneOfflinePayload(snap.scene);
+    const analyses = snap.analyses;
+    const requestedNet = o.net && analyses[o.net] ? o.net : null;
+    const defaultNet = requestedNet ||
+      (snap.default_rail && analyses[snap.default_rail] ? snap.default_rail : null) ||
+      (insp.default_rail && analyses[insp.default_rail] ? insp.default_rail : null) ||
+      Object.keys(analyses)[0] || '';
+
+    state.boardReadVersion += 1;
+    state.requestGen += 1;
+    state.requireManualBoardRead = false;
+    state.boardDirty = false;
+    state.offlineDemo = true;
+    state.boardToken = insp.board_token || 'offline-demo-stm32f103';
+    state.geometryHash = insp.geometry_hash || state.boardToken;
+    state.filename = insp.filename || '立创地阔星STM32F103示例板.epro2';
+    state.sample = insp.sample || { kind: 'builtin', offline_snapshot: true };
+    state.loadedBoardIdentity = null;
+    state.loadedDocumentUuid = null;
+    state.workspaceError = '';
+    state.workspaceErrorDetail = '';
+    state.rails = Array.isArray(insp.rails) ? insp.rails : [];
+    state.boardSummary = insp.board_summary || null;
+    setParseWarnings('inspect', insp.parse_warnings);
+
+    AppStore.clearSelection('physics');
+    resetBoardAnalysisState();
+    state.pcbScene = scene;
+    state.pcbSceneToken = boardSceneKey(state.boardToken);
+    if (typeof getPcbCanvasEngine === 'function' && typeof setViewportScene === 'function') {
+      const engine = getPcbCanvasEngine();
+      if (engine) setViewportScene(engine, scene);
+    }
+
+    const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
+      ? state.boardSummary.layers.length
+      : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers)
+        || (state.boardSummary && state.boardSummary.copper_layer_count)
+        || (Array.isArray(scene.layers) ? scene.layers.length : 0);
+    const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
+    if ($('boardInfo')) {
+      $('boardInfo').textContent = infoText;
+      $('boardInfo').title = infoText;
+    }
+
+    const sel = $('railSelect');
+    if (sel) {
+      renderRailOptions(sel, defaultNet);
+      sel.disabled = state.rails.length === 0;
+    }
+    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.rails.length === 0;
+    if ($('btnScanRails')) $('btnScanRails').disabled = state.rails.length === 0;
+    state.railRolesByNet = seedRailRolesFromRails(state.rails);
+    state.intentDirty = false;
+    state.intentSource = 'draft';
+    syncRailInputs(false);
+    if (defaultNet) state.activeTarget = { net: defaultNet };
+    focusRailPrimaryLayer();
+    renderRailQuickBar();
+
+    const initialAnalysis = defaultNet && analyses[defaultNet] ? cloneOfflinePayload(analyses[defaultNet]) : null;
+    if (initialAnalysis) {
+      state.activeMode = 'temp_c';
+      if (typeof syncModeTabs === 'function') syncModeTabs();
+      applyAnalysisResult(initialAnalysis, 'offline_snapshot', defaultNet, true, { silentBanner: true });
+    } else {
+      renderKpis();
+      renderLayerTabs();
+      renderHeatmap();
+      renderRightPane();
+      AppStore.refresh();
+    }
+    if (typeof renderContextBar === 'function') renderContextBar();
+    if (!o.silent && typeof showBanner === 'function') {
+      showBanner(
+        '已进入演示预览模式（离线快照）：' + state.filename + '，可自由缩放、切换铜层与温度/压降视图。',
+        'info',
+        {
+          actionLabel: '连接本地引擎',
+          onAction: () => {
+            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+              EngineController.open({ expandSetup: true });
+            }
+          },
+        }
+      );
+    }
+    return insp;
+  }
+
+  let offlineUpgradeInFlight = false;
+  if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+    Bus.on('conn:status', (ev) => {
+      if (!ev || !ev.connected || ev.wasConnected || !state.offlineDemo || offlineUpgradeInFlight) return;
+      offlineUpgradeInFlight = true;
+      const activeNet = $('railSelect') ? $('railSelect').value : '';
+      Promise.resolve()
+        .then(async () => {
+          state.offlineDemo = false;
+          if (typeof renderContextBar === 'function') renderContextBar();
+          await inspectBoardBase64('EprjPhys示例板.epro2', null, {
+            sample: 'builtin',
+            autoAnalyze: true,
+            silent: true,
+          });
+          if (activeNet && $('railSelect') && $('railSelect').value !== activeNet &&
+              state.rails.some((r) => r.net === activeNet)) {
+            await selectPhysicsRail(activeNet, { autoAnalyze: true });
+          }
+          if (typeof showBanner === 'function') {
+            showBanner('已连接本地引擎，示例板已无缝升级为实时求解模式。', 'ok');
+          }
+        })
+        .catch(() => {
+          // Keep current workspace intact if live upgrade fails transiently
+        })
+        .finally(() => {
+          offlineUpgradeInFlight = false;
+        });
+    });
+  }
+
   async function handleOpenBuiltinDemo(opts) {
     const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
     if (state.txRunning || state.activeBusyTasks > 0) return null;
     if (!state.connected) {
+      const hydrated = loadOfflineDemoSnapshot(o);
+      if (hydrated) return hydrated;
       if (!o.silent && typeof showBanner === 'function') {
         showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',
           actionLabel: '打开引擎状态',
           onAction: () => {
             if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-              EngineController.open();
+              EngineController.open({ expandSetup: true });
             }
           },
         });
       }
       if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-        EngineController.open();
+        EngineController.open({ expandSetup: true });
       }
       return null;
     }
@@ -1502,23 +1700,147 @@
     }
   }
 
-  async function handleLocalFileChange(ev) {
-    const file = ev.target.files && ev.target.files[0];
-    ev.target.value = '';
-    if (!file || state.txRunning) return;
+  function isSupportedBoardFileName(name) {
+    const proto = _getBoardBridgeProtocol();
+    const re = (proto && proto.EXPORT_EXT_RE instanceof RegExp)
+      ? proto.EXPORT_EXT_RE
+      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+    return re.test(String(name || '').trim());
+  }
+
+  async function importLocalBoardFile(file) {
+    if (!file || state.txRunning || state.activeBusyTasks > 0) return null;
+    const fileName = String((file && file.name) || '').trim();
+    if (!fileName || !isSupportedBoardFileName(fileName)) {
+      if (typeof showBanner === 'function') {
+        showBanner(
+          '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
+          'warn',
+          { title: '文件格式不支持' },
+        );
+      }
+      return null;
+    }
     const readVersion = ++state.boardReadVersion;
     try {
       const buffer = await exportedFileBytes(file);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return;
+      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
       const b64 = await fileOrBlobToBase64(buffer);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return;
-      await inspectBoardBase64(file.name, b64, {
+      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
+      return await inspectBoardBase64(fileName, b64, {
         readVersion,
         rawBytes: buffer,
         autoAnalyze: state.autoAnalyzeOnLoad !== false,
       });
     } catch (err) {
       if (readVersion === state.boardReadVersion) showErrorBanner(err, '打开本地工程失败');
+      return null;
     }
+  }
+
+  async function handleLocalFileChange(ev) {
+    const target = ev && ev.target ? /** @type {HTMLInputElement} */ (ev.target) : null;
+    const file = target && target.files && target.files[0];
+    if (target) target.value = '';
+    if (!file) return null;
+    return await importLocalBoardFile(file);
+  }
+
+  /**
+   * @param {HTMLElement | null} hostEl
+   */
+  function bindWorkspaceBoardDrop(hostEl) {
+    if (!hostEl || (hostEl.dataset && hostEl.dataset.boardDropBound === '1')) return;
+    if (hostEl.dataset) hostEl.dataset.boardDropBound = '1';
+
+    let overlay = hostEl.querySelector(':scope > .eds-board-drop-overlay');
+    if (!overlay && typeof document !== 'undefined') {
+      overlay = document.createElement('div');
+      overlay.className = 'eds-board-drop-overlay';
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.innerHTML =
+        '<div class="eds-board-drop-overlay-card">' +
+          '<div class="eds-board-drop-overlay-title">释放以导入 PCB 文件</div>' +
+          '<div class="eds-board-drop-formats">' +
+            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+            '<span class="eds-board-format-chip">.epro2</span>' +
+            '<span class="eds-board-format-chip">.epcb2</span>' +
+            '<span class="eds-board-format-chip">.epru</span>' +
+            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '</div>' +
+        '</div>';
+      hostEl.appendChild(overlay);
+    }
+
+    let dragDepth = 0;
+
+    function isInsideSilkPreview(ev) {
+      const target = ev && ev.target;
+      return Boolean(target && typeof target.closest === 'function' && target.closest('#silkPreviewStage'));
+    }
+
+    function isBoardBusy() {
+      return Boolean(state.txRunning || state.activeBusyTasks > 0);
+    }
+
+    function hasFileTransfer(ev) {
+      const dt = ev && ev.dataTransfer;
+      if (!dt) return false;
+      if (dt.files && dt.files.length > 0) return true;
+      if (dt.types) {
+        const types = Array.from(dt.types);
+        return types.includes('Files') || types.includes('application/x-moz-file');
+      }
+      return false;
+    }
+
+    function setDragActive(active) {
+      hostEl.classList.toggle('is-board-drag-over', Boolean(active));
+    }
+
+    hostEl.addEventListener('dragenter', (ev) => {
+      if (isInsideSilkPreview(ev) || isBoardBusy() || !hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      setDragActive(true);
+    });
+
+    hostEl.addEventListener('dragover', (ev) => {
+      if (isInsideSilkPreview(ev) || isBoardBusy() || !hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      setDragActive(true);
+    });
+
+    hostEl.addEventListener('dragleave', (ev) => {
+      if (isInsideSilkPreview(ev)) return;
+      if (dragDepth > 0) dragDepth -= 1;
+      if (dragDepth <= 0) {
+        dragDepth = 0;
+        setDragActive(false);
+      }
+    });
+
+    hostEl.addEventListener('drop', (ev) => {
+      if (isInsideSilkPreview(ev)) return;
+      dragDepth = 0;
+      setDragActive(false);
+      if (!hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      if (isBoardBusy()) return;
+      const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
+      if (files.length === 0) return;
+      if (files.length > 1) {
+        if (typeof showBanner === 'function') {
+          showBanner(
+            '一次仅支持拖放导入单个 PCB 文件（.kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3）。',
+            'warn',
+            { title: '请拖放单个文件' },
+          );
+        }
+        return;
+      }
+      void importLocalBoardFile(files[0]);
+    });
   }
 

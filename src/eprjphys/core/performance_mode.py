@@ -107,7 +107,7 @@ def _cgroup_memory_mb(membership: Path, root: Path) -> tuple[int, int] | None:
     return min(v[0] for v in limits) // 2**20, min(v[1] for v in limits) // 2**20
 
 
-def _detect_system_memory_mb() -> tuple[int, int]:
+def detect_system_memory_mb() -> tuple[int, int]:
     """Return `(total_ram_mb, available_ram_mb)` via psutil with safe fallbacks."""
     try:
         import psutil
@@ -123,6 +123,9 @@ def _detect_system_memory_mb() -> tuple[int, int]:
             total_mb = min(total_mb, group[0])
             avail_mb = min(avail_mb, group[1])
     return total_mb, min(avail_mb, total_mb)
+
+
+_detect_system_memory_mb = detect_system_memory_mb
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,20 +244,14 @@ def assess_large_project(
         vias = max(0, int(board_or_counts.get("vias") or 0))
         polygons = max(0, int(board_or_counts.get("polygons") or 0))
         raw_total = board_or_counts.get("total_primitives")
-        if raw_total is not None:
-            total_primitives = max(0, int(raw_total))
-        else:
-            total_primitives = traces + pads + vias + polygons
+        total_primitives = max(0, int(raw_total)) if raw_total is not None else traces + pads + vias + polygons
         if resolved_bbox is None:
             raw_bbox = board_or_counts.get("bbox_mm")
             if isinstance(raw_bbox, Sequence) and len(raw_bbox) == 4:
                 resolved_bbox = raw_bbox
     else:
         copper_fn = getattr(board_or_counts, "copper_layers", None)
-        if callable(copper_fn):
-            copper_layers = max(0, len(copper_fn()))
-        else:
-            copper_layers = max(0, int(copper_fn or 0))
+        copper_layers = max(0, len(copper_fn())) if callable(copper_fn) else max(0, int(copper_fn or 0))
         nets = len(getattr(board_or_counts, "nets", ()) or ())
         traces = len(getattr(board_or_counts, "traces", ()) or ())
         pads = len(getattr(board_or_counts, "pads", ()) or ())
@@ -418,6 +415,7 @@ __all__ = [
     "assess_large_project",
     "compute_performance_budget",
     "current_performance_budget",
+    "detect_system_memory_mb",
     "lower_current_process_priority",
     "performance_budget_scope",
 ]

@@ -6,11 +6,10 @@ import json
 import re
 import secrets
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from bridge_helpers import post_bridge_json
+from bridge_helpers import post_json as _post_json
 from eprjphys.core.vault_crypto import is_sealed_bytes
 from eprjphys.vcs.semantic_diff import compute_semantic_diff_from_files
 from eprjphys.vcs.store import HardwareRepo, VcsError
@@ -62,11 +61,6 @@ KICAD_REV2 = """(kicad_pcb (version 20240108) (generator "review_test")
   )
 )
 """.strip()
-
-
-def _post_json(base_url: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    status, _hdrs, payload = post_bridge_json(base_url, path, body)
-    return status, payload
 
 
 @pytest.mark.unit
@@ -272,6 +266,7 @@ def test_review_bundle_deterministic_merge_no_duplicates_and_preserves_newer(
 
 
 @pytest.mark.e2e
+@pytest.mark.integration
 def test_bridge_reviews_endpoint_and_visual_diff_embedding(
     tmp_path: Path, shared_bridge_url: str
 ) -> None:

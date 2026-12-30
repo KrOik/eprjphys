@@ -18,7 +18,6 @@ from conftest import STANDARD_TOOL_NAMES, McpSyncTestClient, parse_call_tool_dic
 from eprjphys import pipeline
 from eprjphys.adapters import load_board
 from eprjphys.core.intent import draft_power_intent_from_board
-from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp import project_cache
@@ -132,11 +131,8 @@ def workflow_example(name):
 
 
 @pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
+def _use_isolated_home(isolated_home):
     global _CLIENT
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    reset_default_tracker()
     project_cache.clear_projects()
     _CLIENT = McpSyncTestClient()
     board = Path(demo_board_path())
@@ -145,7 +141,6 @@ def isolated(tmp_path, monkeypatch):
     yield
     project_cache.clear_projects()
     _CLIENT = None
-    reset_default_tracker()
     assert [hashlib.sha256(p.read_bytes()).digest() for p in inputs] == before
 
 

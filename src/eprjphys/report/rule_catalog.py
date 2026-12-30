@@ -762,7 +762,7 @@ _SIGNOFF_RULES: tuple[RuleInfo, ...] = (
         "板文件在检查中被修改",
         "签核",
         why="检查过程中板文件发生了变化，结果不可信。",
-        fix_hint="保存设计后重新运行签核。",
+        fix_hint="保存设计后重新运行预检。",
     ),
     RuleInfo(
         "INTEGRITY_PARSE_ERROR",

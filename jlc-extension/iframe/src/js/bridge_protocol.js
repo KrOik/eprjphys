@@ -1090,6 +1090,7 @@
       LARGE_CANONICAL_LIMIT_BYTES,
       DEFAULT_BRIDGE_URL,
       OFFICIAL_RELEASE_KEY_ID,
+      EXPORT_EXT_RE,
       packJsonEnvelope,
       unpackJsonEnvelope,
       sanitizeExportBaseName,

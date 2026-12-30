@@ -27,8 +27,7 @@ ROUTE = "/api/v1/topology/extract"
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+def _use_isolated_home(isolated_home, monkeypatch):
     for key in (
         "DO_NOT_TRACK",
         "EPRJPHYS_TELEMETRY",
@@ -39,8 +38,6 @@ def isolated_home(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     reset_default_tracker()
     get_telemetry_tracker().set_privacy(enabled=True)
-    yield
-    reset_default_tracker()
 
 
 def test_cli_and_mcp_decoupling_radius_share_the_same_project_scope(capsys):

@@ -10,29 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from node_helpers import run_node_json
 from test_iframe_dialog_surfaces import _find_playwright_module
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_JS = ROOT / "jlc-extension" / "iframe" / "src" / "js"
-
-
-def _run_node(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-e", script],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        cwd=ROOT,
-        check=False,
-        timeout=30,
-    )
-    assert proc.returncode == 0, (
-        f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    )
-    return json.loads(proc.stdout.strip())
 
 
 def _run_playwright(script: str) -> None:
@@ -172,7 +154,7 @@ console.log(JSON.stringify({{
   }},
 }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script, cwd=ROOT, use_eval=True, timeout=30)
     assert res["teardrop"]["isInstance"] is True
     assert res["teardrop"]["id"] == "patch_td_bridge_1"
     assert res["teardrop"]["xMm"] == pytest.approx(12.0)

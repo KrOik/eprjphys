@@ -1140,8 +1140,8 @@ def auto_identify_gnd_noise_setup(
 
     # Pre-cache component catalog matches ONCE per candidate active/clock component
     # (skip obvious passive R/C/L/FB/D/J/CN/TP/H/SW/LED to avoid 5x redundant regex scans).
-    _REG_CATS = frozenset({"power_regulator", "ldo", "charger_pmic", "load_switch", "usb_pd"})
-    _AGG_CATS = frozenset(
+    reg_cats = frozenset({"power_regulator", "ldo", "charger_pmic", "load_switch", "usb_pd"})
+    agg_cats = frozenset(
         {
             "power_regulator",
             "motor_gate_driver",
@@ -1153,10 +1153,10 @@ def auto_identify_gnd_noise_setup(
             "charger_pmic",
         }
     )
-    _VIC_CATS = frozenset(
+    vic_cats = frozenset(
         {"analog_adc_dac", "opamp_vref", "sensor", "audio", "rf_wireless", "clock_osc"}
     )
-    _LOAD_CATS = frozenset(
+    load_cats = frozenset(
         {
             "mcu_soc",
             "fpga",
@@ -1180,25 +1180,25 @@ def auto_identify_gnd_noise_setup(
 
     def _cached_reg_spec(ref: str) -> ComponentSpecMatch | None:
         s = catalog_spec_by_ref.get(ref)
-        if s is not None and (s.category in _REG_CATS or "source" in s.roles):
+        if s is not None and (s.category in reg_cats or "source" in s.roles):
             return s
         return None
 
     def _cached_agg_spec(ref: str) -> ComponentSpecMatch | None:
         s = catalog_spec_by_ref.get(ref)
-        if s is not None and ("aggressor" in s.roles or "clock" in s.roles or s.category in _AGG_CATS):
+        if s is not None and ("aggressor" in s.roles or "clock" in s.roles or s.category in agg_cats):
             return s
         return None
 
     def _cached_vic_spec(ref: str) -> ComponentSpecMatch | None:
         s = catalog_spec_by_ref.get(ref)
-        if s is not None and ("victim" in s.roles or s.category in _VIC_CATS):
+        if s is not None and ("victim" in s.roles or s.category in vic_cats):
             return s
         return None
 
     def _cached_load_spec(ref: str) -> ComponentSpecMatch | None:
         s = catalog_spec_by_ref.get(ref)
-        if s is not None and ("load" in s.roles or s.category in _LOAD_CATS):
+        if s is not None and ("load" in s.roles or s.category in load_cats):
             return s
         return None
 
@@ -1244,7 +1244,7 @@ def auto_identify_gnd_noise_setup(
         has_diode = any(_DIODE_ESD_REF_RE.match(r) for r in on_net)
         return has_diode and any(_IC_REF_RE.match(r) for r in on_net)
 
-    _MAGNETIC_SIG_NET_RE = re.compile(r"(?:^|[_.\-])(?:MDI|TX\d|RX\d|RJ45|ETH)", re.I)
+    magnetic_sig_net_re = re.compile(r"(?:^|[_.\-])(?:MDI|TX\d|RX\d|RJ45|ETH)", re.I)
     inductor_refs_by_net: dict[str, list[str]] = {}
     inductor_other_nets: dict[str, set[str]] = {}
     inductor_bridges_supply: set[str] = set()
@@ -1263,7 +1263,7 @@ def auto_identify_gnd_noise_setup(
             if p.net and not is_unassigned_net_name(p.net) and p.net not in gnd_nets
         ]
         uniq_l_nets = sorted(set(l_nets))
-        if len(uniq_l_nets) > 2 or any(_MAGNETIC_SIG_NET_RE.search(n) for n in uniq_l_nets):
+        if len(uniq_l_nets) > 2 or any(magnetic_sig_net_re.search(n) for n in uniq_l_nets):
             continue
         touches_gnd = any(p.net in gnd_nets for p in l_pads)
         has_supply_side = any(_is_dc_supply_rail_net(board, n, eff_intent) for n in uniq_l_nets)
@@ -1749,7 +1749,10 @@ def auto_identify_gnd_noise_setup(
         prev = best_by_phase.get(spec.associated_net)
         if prev is None or rank_key < prev[0]:
             best_by_phase[spec.associated_net] = (rank_key, spec)
-    for rank_key, spec in sorted(best_by_phase.values(), key=lambda item: (item[0][0], natural_sort_key(item[1].refdes))):
+    for _rank_key, spec in sorted(
+        best_by_phase.values(),
+        key=lambda item: (item[0][0], natural_sort_key(item[1].refdes)),
+    ):
         spec.enabled = sum(1 for a in aggressors if a.enabled) < 3
         aggressors.append(spec)
         used_agg_refs.add(spec.refdes)
@@ -2002,7 +2005,7 @@ def auto_identify_gnd_noise_setup(
     #     through primary_gnd (never teleporting a half-bridge on another ground domain).
     shunt_nets: set[str] = set(primary_shunt_nets)
     driver_fsw_hz: float | None = None
-    for d_ref, d_comp in comp_map.items():
+    for d_ref, _d_comp in comp_map.items():
         d_spec = catalog_spec_by_ref.get(d_ref)
         if d_spec is not None and d_spec.category == "motor_gate_driver":
             parsed_pwm, _ = _parse_fsw_hz(d_spec.params.get("fsw_khz"))
@@ -2491,7 +2494,11 @@ def auto_identify_gnd_noise_setup(
             if ref_polys:
                 target_poly = max(ref_polys, key=lambda g: g.area)
                 rp_bb = target_poly.bounds
-                ext_pts = list(getattr(target_poly, "exterior", target_poly).coords) if hasattr(target_poly, "exterior") else []
+                ext_pts = (
+                    list(getattr(target_poly, "exterior", target_poly).coords)
+                    if hasattr(target_poly, "exterior")
+                    else []
+                )
                 if ext_pts:
                     cx_p, cy_p = target_poly.centroid.x, target_poly.centroid.y
                     far_v = max(ext_pts, key=lambda pt: (pt[0] - ax) ** 2 + (pt[1] - ay) ** 2)

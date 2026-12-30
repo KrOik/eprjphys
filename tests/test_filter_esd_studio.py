@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from node_helpers import run_node_json
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = REPO_ROOT / "jlc-extension"
@@ -213,26 +212,14 @@ process.stdout.write(JSON.stringify({
 """
 
 
-def _run_node(tmp_path: Path, filename: str, script: str, *args: Path) -> dict:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    harness = tmp_path / filename
-    harness.write_text(script, encoding="utf-8")
-    proc = subprocess.run(
-        [node, str(harness), *(str(a) for a in args)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
-    return json.loads(proc.stdout.strip())
-
-
 @pytest.mark.node
 def test_filter_esd_calc_engine(tmp_path: Path) -> None:
-    result = _run_node(tmp_path, "filter_calc_harness.cjs", _FILTER_CALC_HARNESS, FILTER_CALC_JS)
+    result = run_node_json(
+        _FILTER_CALC_HARNESS,
+        script_path=tmp_path / "filter_calc_harness.cjs",
+        args=(FILTER_CALC_JS,),
+        timeout=60,
+    )
     assert result["ok"] is True
     assert result["notch50Db"] < -20.0
     assert result["rc3FcHz"] < result["rc2FcHz"] < result["rc1FcHz"]
@@ -550,12 +537,11 @@ process.stdout.write(JSON.stringify({ ok: true, addedId: added.id }) + '\n');
 
 @pytest.mark.node
 def test_filter_custom_preset_flows_and_persistence(tmp_path: Path) -> None:
-    result = _run_node(
-        tmp_path,
-        "filter_custom_preset_harness.cjs",
+    result = run_node_json(
         _CUSTOM_PRESET_HARNESS,
-        FILTER_CALC_JS,
-        FILTER_WORKBENCH_JS,
+        script_path=tmp_path / "filter_custom_preset_harness.cjs",
+        args=(FILTER_CALC_JS, FILTER_WORKBENCH_JS),
+        timeout=60,
     )
     assert result["ok"] is True
     assert str(result["addedId"]).startswith("custom_")

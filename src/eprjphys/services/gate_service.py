@@ -23,18 +23,6 @@ from eprjphys.core.vault_crypto import MAGIC_EPV1, vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
-from eprjphys.services.runtime_contracts import (
-    RuntimeContextProtocol as McpRuntimeContext,
-)
-from eprjphys.services.runtime_contracts import (
-    ServiceError as McpToolError,
-)
-from eprjphys.services.runtime_contracts import (
-    ToolCallContextProtocol as ToolCallContext,
-)
-from eprjphys.services.runtime_contracts import (
-    current_bridge,
-)
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,
     resolve_board_selector,
@@ -59,6 +47,7 @@ from eprjphys.vcs import (
     load_manifest,
     run_ci_pipeline,
 )
+from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 from eprjphys.vcs.report_queries import finding_page, read_gate
 
 _REPORT_SELECTOR_KEYS = ("repo_root", "commit_id", "report_id", "target")
@@ -75,10 +64,7 @@ def _load_design_spec_dict(
         if not path.is_file():
             raise FileNotFoundError(f"Design spec file not found: {path}")
         raw_text = path.read_text(encoding="utf-8")
-        if path.suffix.lower() in {".yaml", ".yml"}:
-            parsed = yaml.safe_load(raw_text)
-        else:
-            parsed = json.loads(raw_text)
+        parsed = yaml.safe_load(raw_text) if path.suffix.lower() in {".yaml", ".yml"} else json.loads(raw_text)
         if not isinstance(parsed, dict):
             raise ValueError(f"Design spec must be a JSON/YAML object: {path}")
         merged.update(parsed)
@@ -112,6 +98,8 @@ def run_pcb_gate(
     rules: dict[str, Any] | None = None,
     design: dict[str, Any] | None = None,
     min_score: float | None = None,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Execute `padcheck` or `dfm` against a single selected PCB in `path`."""
     selected = project.select(pcb_index) if project else project_cache.read_project(path, pcb_index)
@@ -134,6 +122,18 @@ def run_pcb_gate(
                 report.update(ok=False, verdict="fail")
     else:
         raise ValueError("Expected padcheck or dfm.")
+    waivers, fail_on_expired = load_gate_manifest_waivers(
+        manifest_path=manifest_path,
+        repo_root=repo_root,
+        board_path=path,
+    )
+    report = apply_gate_waivers(
+        action,
+        report,
+        waivers,
+        fail_on_expired_waivers=fail_on_expired,
+        min_score=min_score if action == "dfm" else None,
+    )
     return {**report, **selected.scope, "board_name": board.name, "board_modified_on_disk": False}
 
 

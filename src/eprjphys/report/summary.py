@@ -125,10 +125,7 @@ def grade_ir_drop(
     thresholds: RuleThresholds | None = None,
 ) -> tuple[str, float]:
     """Grade IR-drop using relative percentage of rail voltage."""
-    if nominal_voltage_v > 0.0:
-        pct = (float(drop_mv) / (float(nominal_voltage_v) * 1000.0)) * 100.0
-    else:
-        pct = 0.0
+    pct = float(drop_mv) / (float(nominal_voltage_v) * 1000.0) * 100.0 if nominal_voltage_v > 0.0 else 0.0
     pct_r = round(max(0.0, pct), 2)
     err_pct = thresholds.drop_error_pct if thresholds is not None else IR_DROP_ERROR_PCT
     warn_pct = thresholds.drop_warn_pct if thresholds is not None else IR_DROP_WARN_PCT

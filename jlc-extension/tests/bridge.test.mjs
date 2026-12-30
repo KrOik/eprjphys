@@ -12,7 +12,7 @@ beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal('renderHeatmap', () => {});
   document.body.innerHTML =
-    '<input id="bridgeUrl"><span id="cfgTechSummary"></span>' +
+    '<input id="engineBridgeUrl"><span id="cfgTechSummary"></span><div id="cfgConnectEndpointSummary"></div>' +
     '<div id="banner"><div id="bannerBody"></div><div id="bannerActions"></div></div>';
 });
 afterEach(() => vi.useRealTimers());
@@ -88,6 +88,7 @@ test('remote consent is session-only by default, remembered per origin, cleared 
   }));
   expect(api.getValidatedBridgeBase()).toBe(remoteSession);
   expect(document.querySelector('#cfgTechSummary').textContent).toContain('仅本次会话');
+  expect(document.querySelector('#cfgConnectEndpointSummary').textContent).toContain('仅本次会话');
   expect(localStorage.getItem(remember)).toBeNull();
   api.initBridgeUrl();
   expect(api.getValidatedBridgeBase()).toBe(home);
@@ -97,8 +98,9 @@ test('remote consent is session-only by default, remembered per origin, cleared 
   vi.resetModules();
   const next = await import('panel:bridge');
   next.initBridgeUrl();
-  expect(document.querySelector('#bridgeUrl').value).toBe(remote);
+  expect(document.querySelector('#engineBridgeUrl').value).toBe(remote);
   expect(document.querySelector('#cfgTechSummary').textContent).toContain('已记住');
+  expect(document.querySelector('#cfgConnectEndpointSummary').textContent).toContain('已记住');
   expect((await next.confirmAndApplyBridgeUrl(remote)).persisted).toBe(true);
   expect(modal).toHaveBeenCalledTimes(2);
   await next.confirmAndApplyBridgeUrl(home);

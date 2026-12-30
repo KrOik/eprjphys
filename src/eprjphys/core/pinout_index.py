@@ -238,10 +238,7 @@ class PinoutIndex:
         if needle:
             positions = [i for i in positions if needle in self.text[i]]
         if not view:
-            if filtered or fmt == "csv":
-                view = "pins"
-            else:
-                view = "pages" if len(self.netlist.pages) > 1 else "parts"
+            view = "pins" if filtered or fmt == "csv" else "pages" if len(self.netlist.pages) > 1 else "parts"
         paging = dict(offset=offset, limit=limit, full=full, projection=columns)
         if fmt == "csv":
 

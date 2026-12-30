@@ -549,6 +549,7 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
         editor_source_blob: str | None = None,
         board=None,
         precomputed_snapshot: dict[str, Any] | None = None,
+        release_lock: bool = False,
     ) -> dict[str, Any]:
         """Snapshot and commit a board revision into the content-addressed store."""
         self._require_initialized()
@@ -704,19 +705,26 @@ class HardwareRepo(_HardwareRepoLocksMixin, _HardwareRepoLedgerMixin, _HardwareR
             _atomic_write_bytes(self.head_file, f"{commit_id}\n".encode())
 
         # Advance the active lock's base_sha256 to the newly committed revision so the
-        # lock holder can continue editing and committing without releasing/re-acquiring.
+        # lock holder can continue editing and committing without releasing/re-acquiring,
+        # or atomically release the caller's matched lock when release_lock=True.
         if matched_lock is not None:
             new_base_sha = snapshot["source_sha256"]
+            matched_lock_id = matched_lock.get("lock_id")
             with sidecar_write_lock(self.locks_file):
                 locks = self._read_locks_raw()
-                updated = False
-                for item in locks:
-                    if item.get("lock_id") == matched_lock.get("lock_id"):
-                        item["base_sha256"] = new_base_sha
-                        updated = True
-                        break
-                if updated:
-                    self._write_locks_raw(locks)
+                if release_lock:
+                    kept = [item for item in locks if item.get("lock_id") != matched_lock_id]
+                    if len(kept) != len(locks):
+                        self._write_locks_raw(kept)
+                else:
+                    updated = False
+                    for item in locks:
+                        if item.get("lock_id") == matched_lock_id:
+                            item["base_sha256"] = new_base_sha
+                            updated = True
+                            break
+                    if updated:
+                        self._write_locks_raw(locks)
 
         return commit_record
 

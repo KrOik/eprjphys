@@ -34,7 +34,6 @@ from eprjphys.mcp.schemas.vcs import (
     VcsUnlockResponse,
 )
 from eprjphys.services.vcs_service import (
-    _wrap_vcs_error,
     run_mcp_vcs_commit,
     run_mcp_vcs_diff,
     run_mcp_vcs_lock,
@@ -43,6 +42,9 @@ from eprjphys.services.vcs_service import (
     run_mcp_vcs_status,
     run_mcp_vcs_unlock,
     validate_output_path,
+)
+from eprjphys.services.vcs_service import (
+    wrap_vcs_error as _wrap_vcs_error,
 )
 from eprjphys.services.workbench_service import run_workbench_savepoint
 from eprjphys.vcs.lifecycle import initialize

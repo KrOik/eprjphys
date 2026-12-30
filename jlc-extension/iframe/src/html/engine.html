@@ -56,12 +56,12 @@
       <summary>引擎地址与远程连接</summary>
       <label class="engineEndpointLabel" for="engineBridgeUrl">引擎地址</label>
       <div class="engineEndpointRow">
-        <input id="engineBridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 http(s)://host:port" spellcheck="false" title="远程地址格式为 http(s)://host:port" />
+        <input id="engineBridgeUrl" type="text" value="http://127.0.0.1:49620" placeholder="http://127.0.0.1:49620 或 https://host:port" spellcheck="false" title="本机使用 http://127.0.0.1:49620，远程地址必须使用 https://host:port" />
         <button type="button" class="btn" id="engineBtnCheck">检测服务</button>
         <button type="button" class="btn btn-primary" id="engineBtnApplyUrl">应用地址</button>
       </div>
       <p id="engineBridgeCheckStatus" class="engineEndpointStatus" role="status" aria-live="polite" hidden></p>
-      <p class="engineEndpointHint">默认本机回环 <code>http://127.0.0.1:49620</code>（省略 <code>http://</code> 或仅填端口会自动补全）。外部地址需二次确认，可在弹窗中勾选保存并记住。</p>
+      <p class="engineEndpointHint">本机使用 <code>http://127.0.0.1:49620</code>，远程地址必须使用 <code>https://host:port</code>（本机可省略 <code>http://</code> 或仅填端口）。外部地址需二次确认，可在弹窗中勾选保存并记住。</p>
     </details>
   </div>
   <div id="enginePanelAdvanced" role="tabpanel" aria-labelledby="engineTabAdvanced" hidden>
@@ -109,6 +109,8 @@
       <summary>连接排查</summary>
       <p>连接异常时，可将下方信息提供给技术支持。重启前请确认其他客户端已停止计算。</p>
       <p id="engineTechnical"></p>
+      <p id="cfgDaemonLog" class="engineDiagLog"></p>
+      <p id="cfgLauncherLog" class="engineDiagLog" hidden>Windows 静默启动器未连接错误输出时，诊断日志位于 <code style="user-select:text;overflow-wrap:anywhere">%TEMP%\eprjphys-launcher.log</code>。</p>
     </details>
   </div>
 </dialog>

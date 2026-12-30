@@ -13,7 +13,7 @@ import numpy as np
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry, Pad
 from eprjphys.core.net_classification import is_ground_net
-from eprjphys.core.net_layers import _polygon_area
+from eprjphys.core.net_layers import polygon_area as _polygon_area
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
     CurrentHotspot,

@@ -66,9 +66,7 @@ from eprjphys.solvers.gnd_decap_helpers import (
 from eprjphys.solvers.gnd_decap_helpers import (
     ConfidenceLevel,
     DecapElement,
-    _is_capacitor_component,
     _is_dc_supply_rail_net,
-    _is_mechanical_component,
     auto_detect_decaps,
     dielectric_between_layers,
     is_connector_component,
@@ -89,7 +87,6 @@ from eprjphys.solvers.gnd_field_assembly import (
     _cell_current_density,
     _ScanSetup,
     _via_impedance_ohm_vec,
-    _ViaTransfer,
     build_frequency_pattern,
     build_gnd_mesh,
     build_trace_mutual_stencils,
@@ -121,11 +118,13 @@ from eprjphys.solvers.gnd_identification import (
     WaveformMode,
     WaveformSource,
     _confidence_level_from_score,
-    _is_plausible_ground_net as _is_plausible_ground_net,
     parse_resistance_ohms,
 )
 from eprjphys.solvers.gnd_identification import (
     GndPortCache as _BaseGndPortCache,
+)
+from eprjphys.solvers.gnd_identification import (
+    _is_plausible_ground_net as _is_plausible_ground_net,
 )
 from eprjphys.solvers.gnd_identification import (
     auto_identify_gnd_noise_setup as _auto_identify_gnd_noise_setup_impl,
@@ -683,10 +682,7 @@ def _assemble_and_solve_frequency(
             sol, local, residual = sweep.solve(matrix, rhs, weights, freq_hz)
         else:
             a, b = pattern.project(matrix, weights), pattern.restrict(rhs)
-            if freq_hz == 0:
-                x = ScaledLU(a.real).solve(b.real).astype(complex)
-            else:
-                x = ScaledLU(a).solve(b)
+            x = ScaledLU(a.real).solve(b.real).astype(complex) if freq_hz == 0 else ScaledLU(a).solve(b)
             sol, local = pattern.recover(x)
             residual = pattern.residual(matrix, weights, rhs, sol, local)
 

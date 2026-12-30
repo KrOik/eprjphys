@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import json
-import threading
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 import yaml
 
+from bridge_helpers import http_json
+from bridge_helpers import post_json as _post_json
+from bridge_helpers import running_bridge as _running_bridge
 from eprjphys.core.intent import (
     DevicePowerIntent,
     PowerIntent,
@@ -23,12 +24,11 @@ from eprjphys.core.intent import (
     normalize_regulator_kind,
     parse_power_intent_dict,
 )
-from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.manifest import default_manifest, save_manifest
 from eprjphys.vcs.store import HardwareRepo
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    pass
 
 KICAD_INTENT_REV1 = """(kicad_pcb (version 20240108) (generator "eprjphys_intent_sync_test")
   (general (thickness 1.6))
@@ -69,59 +69,10 @@ KICAD_INTENT_REV1 = """(kicad_pcb (version 20240108) (generator "eprjphys_intent
 KICAD_INTENT_REV2 = KICAD_INTENT_REV1.replace("(width 0.8)", "(width 0.25)")
 
 
-@contextmanager
-def _running_bridge(tmp_path: Path) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        quiet=True,
-        cache_dir=tmp_path / "_bridge_cache",
-    )
-    host, port = server.server_address[:2]
-
-    def _run() -> None:
-        try:
-            server.serve_forever(poll_interval=0.05)
-        finally:
-            server.server_close()
-
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5.0)
-
-
-def _post_json(
-    base_url: str,
-    path: str,
-    body: dict[str, Any] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    payload = json.dumps(body).encode("utf-8") if body is not None else b""
-    req = urllib.request.Request(
-        f"{base_url}{path}",
-        data=payload,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=45.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
 
 
 def _get_json(base_url: str, path: str) -> tuple[int, dict[str, Any]]:
-    req = urllib.request.Request(f"{base_url}{path}", method="GET")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=30.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
+    return http_json(f"{base_url}{path}", method="GET", timeout=30.0)
 
 
 def _post_bytes(

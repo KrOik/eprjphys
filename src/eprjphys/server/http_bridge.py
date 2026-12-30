@@ -46,6 +46,7 @@ from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -70,6 +71,12 @@ from eprjphys.adapters.obj_mesh_loader import (
     resolve_obj_mesh_snapshot,
 )
 from eprjphys.adapters.topology import complete_rail_roles
+from eprjphys.core.atomic_io import (  # noqa: F401
+    atomic_write_bytes as _atomic_write_bytes,
+)
+from eprjphys.core.atomic_io import (  # noqa: F401
+    atomic_write_json as _atomic_write_json,
+)
 from eprjphys.core.dc_precheck import (
     DCPrecheck,
     EnvelopePolicy,
@@ -190,10 +197,6 @@ from eprjphys.pipeline import (
     BoardAnalysisBundle,
     RailScanItem,
     RailScanReport,
-    _bundle_metrics_dict,
-    _extract_loop_drop_mv,
-    _safe_load_power_intent,
-    _serialize_optional_solver_result,
     clear_gnd_scan_cache,
     compute_geometry_hash,
     generate_patches_for_bundle,
@@ -212,6 +215,18 @@ from eprjphys.pipeline import (
     run_what_if,
     save_intent,
     scan_all_rails,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    bundle_metrics_dict as _bundle_metrics_dict,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    extract_loop_drop_mv as _extract_loop_drop_mv,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    safe_load_power_intent as _safe_load_power_intent,
+)
+from eprjphys.pipeline import (  # noqa: F401
+    serialize_optional_solver_result as _serialize_optional_solver_result,
 )
 from eprjphys.report.board_view import build_pcb_scene
 from eprjphys.report.rule_catalog import (
@@ -524,7 +539,48 @@ from eprjphys.server.progressive_jobs import (
 )
 from eprjphys.server.release_trust import BuildTrustResult, get_runtime_build_trust
 from eprjphys.server.result_pages import ResultPages
-from importlib import import_module
+from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
+from eprjphys.vcs.ci_runner import (
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    run_ci_pipeline,
+)
+from eprjphys.vcs.lifecycle import (
+    acknowledge_restore,
+    capture_source,
+    editor_source,
+    guard_upload,
+    read_fence,
+    rebuilt_copper_summary,
+    same_pcb_source,
+    stable_pcb_headers,
+    verified_reexport,
+    workspace_lock,
+)
+from eprjphys.vcs.manifest import (
+    default_manifest,
+    generate_ci_workflow_templates,
+    generate_starter_manifest,
+    load_manifest,
+    parse_manifest_dict,
+    save_manifest,
+    validate_manifest,
+)
+from eprjphys.vcs.metric_catalog import catalog_as_dict, conditions_hash
+from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
+from eprjphys.vcs.store import (
+    HardwareRepo,
+    IntegrityError,
+    LockConflictError,
+    ProtectedBranchError,
+    RefNotFoundError,
+    RepoNotInitializedError,
+    StaleBaseError,
+    TagGateError,
+    VcsError,
+)
+from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 _LAZY_EXPORTS = {
     "ChannelCache": "eprjphys.solvers.board_studies",
@@ -580,50 +636,6 @@ def __getattr__(name: str):
         return value
     raise AttributeError(name)
 
-from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
-from eprjphys.vcs.ci_runner import (
-    emit_junit_xml,
-    emit_pr_comment_markdown,
-    emit_sarif_210,
-    run_ci_pipeline,
-)
-from eprjphys.vcs.lifecycle import (
-    acknowledge_restore,
-    capture_source,
-    editor_source,
-    guard_upload,
-    read_fence,
-    rebuilt_copper_summary,
-    same_pcb_source,
-    stable_pcb_headers,
-    verified_reexport,
-    workspace_lock,
-)
-from eprjphys.vcs.manifest import (
-    default_manifest,
-    generate_ci_workflow_templates,
-    generate_starter_manifest,
-    load_manifest,
-    parse_manifest_dict,
-    save_manifest,
-    validate_manifest,
-)
-from eprjphys.vcs.metric_catalog import catalog_as_dict, conditions_hash
-from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
-from eprjphys.vcs.store import (
-    HardwareRepo,
-    IntegrityError,
-    LockConflictError,
-    ProtectedBranchError,
-    RefNotFoundError,
-    RepoNotInitializedError,
-    StaleBaseError,
-    TagGateError,
-    VcsError,
-    _atomic_write_bytes,
-    _atomic_write_json,
-)
-from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 # Canonical telemetry & watermark contract routes/events exposed by the bridge.
 TELEMETRY_INGEST_ROUTE: str = "/api/v1/telemetry/ingest"

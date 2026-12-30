@@ -56,6 +56,36 @@
     };
 
     let statusTimer = null;
+    let offContext = null;
+    let offSceneReady = null;
+    let chartGridEl = null;
+    let chartGridObserver = null;
+    let chartResizeRafId = 0;
+    let pagehideBound = false;
+
+    function cancelChartResizeRaf() {
+      if (chartResizeRafId) {
+        cancelAnimationFrame(chartResizeRafId);
+        chartResizeRafId = 0;
+      }
+    }
+
+    function disconnectChartGridObserver() {
+      cancelChartResizeRaf();
+      if (chartGridObserver) {
+        chartGridObserver.disconnect();
+      }
+    }
+
+    function connectChartGridObserver() {
+      if (!chartGridObserver) return;
+      if (!chartGridEl || !chartGridEl.isConnected) {
+        chartGridEl = document.querySelector('#fltViewFilter .flt-charts-grid');
+      }
+      if (chartGridEl) {
+        chartGridObserver.observe(chartGridEl);
+      }
+    }
 
     function showStatus(msg, tone) {
       const bar = $('fltStatusBar');
@@ -1698,6 +1728,7 @@
     }
 
     function deactivate() {
+      disconnectChartGridObserver();
       if (!fState.opened) return;
       toggle(false);
     }
@@ -1705,9 +1736,33 @@
     function activate() {
       if (fState.opened) return;
       toggle(true);
+      connectChartGridObserver();
       refreshDetectedPorts();
       if (fState.mode === 'filter') renderFilterView();
       else renderEsdView();
+    }
+
+    function dispose() {
+      disconnectChartGridObserver();
+      chartGridObserver = null;
+      chartGridEl = null;
+      if (statusTimer) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      if (typeof offContext === 'function') {
+        offContext();
+        offContext = null;
+      }
+      if (typeof offSceneReady === 'function') {
+        offSceneReady();
+        offSceneReady = null;
+      }
+      if (pagehideBound && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pagehide', dispose);
+        pagehideBound = false;
+      }
+      if (fState.opened) toggle(false);
     }
 
     function close() {
@@ -2078,33 +2133,46 @@
       }
 
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-        Bus.on('context', refreshDetectedPorts);
-        Bus.on('pcb-scene-ready', () => {
+        if (typeof offContext === 'function') offContext();
+        if (typeof offSceneReady === 'function') offSceneReady();
+        offContext = Bus.on('context', refreshDetectedPorts);
+        offSceneReady = Bus.on('pcb-scene-ready', () => {
           if (fState.opened && fState.mode === 'esd') refreshDetectedPorts();
         });
       }
 
       if (typeof ResizeObserver !== 'undefined') {
-        const chartGrid = document.querySelector('#fltViewFilter .flt-charts-grid');
-        if (chartGrid) {
-          let rafId = 0;
-          const ro = new ResizeObserver(() => {
+        disconnectChartGridObserver();
+        chartGridEl = document.querySelector('#fltViewFilter .flt-charts-grid');
+        if (chartGridEl) {
+          chartGridObserver = new ResizeObserver(() => {
             if (!fState.opened || fState.mode !== 'filter' || !fState.lastFilterResult) return;
-            if (rafId) cancelAnimationFrame(rafId);
-            rafId = requestAnimationFrame(() => {
-              rafId = 0;
+            if (chartResizeRafId) cancelAnimationFrame(chartResizeRafId);
+            chartResizeRafId = requestAnimationFrame(() => {
+              chartResizeRafId = 0;
+              if (!fState.opened || fState.mode !== 'filter' || !fState.lastFilterResult) return;
               renderBodeSvg(fState.lastFilterResult);
               renderStepSvg(fState.lastFilterResult);
             });
           });
-          ro.observe(chartGrid);
+          if (fState.opened) {
+            chartGridObserver.observe(chartGridEl);
+          }
         }
+      }
+
+      if (!pagehideBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', dispose);
+        pagehideBound = true;
       }
     }
 
     return {
       open,
       close,
+      activate,
+      deactivate,
+      dispose,
       bind,
       redraw,
       setMode,

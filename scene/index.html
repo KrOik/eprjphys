@@ -30,6 +30,7 @@
       <a class="guide-link" href="./getting-started/quickstart.html"><svg aria-hidden="true"><use href="#book"/></svg>快速上手</a>
       <a class="privacy-link" href="/privacy-policy">隐私政策</a>
       <a class="repository" href="https://github.com/KrOik/eprjphys" target="_blank" rel="noopener noreferrer">GitHub<svg aria-hidden="true"><use href="#external"/></svg></a>
+      <button type="button" class="demo-launch" id="btnInteractiveDemo" aria-haspopup="dialog" aria-controls="demoViewer">在线体验</button>
       <a class="download" href="https://github.com/KrOik/eprjphys/releases" target="_blank" rel="noopener noreferrer" title="在 GitHub Releases 选择已发布的版本"><svg aria-hidden="true"><use href="#download"/></svg>立即下载</a>
     </div>
   </header>
@@ -159,6 +160,73 @@
     </header>
     <figure class="photo" data-zoomed="false"></figure>
     <section class="caption" aria-labelledby="viewer-topic"></section>
+  </dialog>
+
+  <dialog id="demoViewer" class="demo-dialog" aria-labelledby="demoDialogTitle">
+    <header class="demo-head">
+      <div class="demo-head-left">
+        <span class="demo-brand" id="demoDialogTitle">EprjPhys</span>
+        <span class="demo-sep" aria-hidden="true">/</span>
+        <span class="demo-board-title" id="demoBoardTitle">立创地阔星STM32F103示例板.epro2 · 2层</span>
+      </div>
+      <div class="demo-seg-group" id="demoRailTabs" role="group" aria-label="选择电源网络"></div>
+      <div class="demo-head-right">
+        <span class="demo-offline-badge" role="status"><i aria-hidden="true"></i>演示预览模式 · 离线快照</span>
+        <a class="demo-download-btn" href="https://github.com/KrOik/eprjphys/releases" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#download"/></svg>下载扩展</a>
+        <button type="button" class="round close demo-close" aria-label="关闭交互式演示"><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+    </header>
+    <div class="demo-body">
+      <section class="demo-stage" aria-label="交互式 PCB 物理场画布">
+        <div class="demo-toolbar">
+          <div class="demo-toolbar-left">
+            <div class="demo-seg-group demo-seg-float" id="demoLayerTabs" role="group" aria-label="切换铜层"></div>
+            <div class="demo-seg-group demo-seg-float" id="demoModeTabs" role="group" aria-label="切换物理场视图">
+              <button type="button" class="demo-seg-btn is-active" data-demo-mode="temp_c" aria-pressed="true">温度 °C</button>
+              <button type="button" class="demo-seg-btn" data-demo-mode="drop_mv" aria-pressed="false">压降 mV</button>
+            </div>
+          </div>
+          <button type="button" class="demo-fit-btn" id="demoFitBtn" title="适应画布">适应画布</button>
+        </div>
+        <div class="demo-canvas-wrap">
+          <canvas id="demoPcbCanvas"></canvas>
+        </div>
+        <div class="demo-readout-bar">
+          <span class="demo-coord" id="demoCoordReadout">正在加载示例板…</span>
+          <div class="demo-legend">
+            <span id="demoLegendMin">—</span>
+            <span class="demo-legend-bar" aria-hidden="true"></span>
+            <span id="demoLegendMax">—</span>
+          </div>
+        </div>
+      </section>
+      <aside class="demo-inspector" aria-label="示例板仿真摘要与热点列表">
+        <div class="demo-section-label">仿真摘要</div>
+        <div class="demo-kpi-grid">
+          <div class="demo-kpi-card">
+            <span class="demo-kpi-name">最高温度</span>
+            <strong class="demo-kpi-val is-accent" id="demoMetricTemp">—</strong>
+          </div>
+          <div class="demo-kpi-card">
+            <span class="demo-kpi-name">最大压降</span>
+            <strong class="demo-kpi-val" id="demoMetricDrop">—</strong>
+          </div>
+          <div class="demo-kpi-card">
+            <span class="demo-kpi-name">温升</span>
+            <strong class="demo-kpi-val" id="demoMetricRise">—</strong>
+          </div>
+        </div>
+        <div class="demo-lock-card">
+          <div class="demo-lock-head">
+            <span id="demoLockedCond">室温 25 °C · 预设负载</span>
+            <span aria-hidden="true">🔒</span>
+          </div>
+          <p>下载扩展并连接本地引擎后可修改参数、同步自己的 PCB 并实时重算。</p>
+        </div>
+        <div class="demo-section-label">热点列表</div>
+        <div class="demo-hotspot-list" id="demoHotspotList"></div>
+      </aside>
+    </div>
   </dialog>
   <script type="module" src="./main.js"></script>
 </body>

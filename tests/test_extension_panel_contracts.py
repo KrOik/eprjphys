@@ -4,34 +4,17 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from node_helpers import run_node_json
+from script_loader import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_CSS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "css"
 SRC_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js"
 SRC_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "html"
-
-
-def _run_node(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-e", script],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=20,
-    )
-    assert proc.returncode == 0, (
-        f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    )
-    return json.loads(proc.stdout.strip())
 
 
 @pytest.mark.node
@@ -104,7 +87,7 @@ vm.runInContext(fs.readFileSync({ws_physics_path}, 'utf8'), sandbox);
   console.log(JSON.stringify({{ calls, finalToken: sandbox.state.boardToken }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["calls"] == [
         ["analyze", "tok_doc_1", {"forceRefresh": False}],
         ["read", {"autoAnalyze": False, "forceRefresh": False}],
@@ -272,7 +255,7 @@ sandbox.showBanner = (msg, level) => banners.push({{ msg, level }});
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["hasCard"] is True
     assert res["cardStored"] is True
     assert res["rebuildBanner"]["level"] == "warn"
@@ -432,7 +415,7 @@ sandbox.__Topo.bind();
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["countInFlight"] == 1
     assert res["disabledWhileInFlight"] is True
     assert res["reEnabledAfter"] is True
@@ -553,7 +536,7 @@ console.log(JSON.stringify({{
   afterWrapFwd, pulledBack, afterPull, afterClose,
 }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res == {
         "afterOpen": "btnRulesMaximize",
         "wrapBack": True,
@@ -643,7 +626,7 @@ console.log(JSON.stringify({{
   insHtml,
 }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     panel_btns = re.findall(r"<button[^>]*>(.*?)</button>", res["panelHtml"], re.S)
     ins_btns = re.findall(r"<button[^>]*>(.*?)</button>", res["insHtml"], re.S)
     all_labels = [res["primaryLabel"], *res["secBtns"], *panel_btns, *ins_btns]
@@ -753,7 +736,7 @@ console.log(JSON.stringify({{
   persisted: storage.has('eprjphys_spotlight_physics_v1'),
 }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res == {
         "started": True,
         "activeBefore": True,
@@ -864,7 +847,7 @@ const afterEsc = [pop.classList.contains('open'), btnMenu.getAttribute('aria-exp
 
 console.log(JSON.stringify({{ openState, afterItem, afterOutside, afterEsc }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["openState"] == [True, "true"]
     assert res["afterItem"] == [False, "false"]
     assert res["afterOutside"] == [False, "false"]
@@ -873,17 +856,11 @@ console.log(JSON.stringify({{ openState, afterItem, afterOutside, afterEsc }}));
 
 def test_defect9_intent_presets_js_passes_ui_spec() -> None:
     """intent_presets.js has zero check_ui_spec violations and preserves metadata."""
-    import sys
-
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    import check_ui_spec as ui_spec
-
-    expected = ui_spec._load_tokens_css(REPO_ROOT)
-    rel = "jlc-extension/iframe/src/js/intent_presets.js"
-    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-    violations = ui_spec.lint_ui_text(rel, text, "js", expected)
+    with load_script_module(REPO_ROOT / "scripts" / "check_ui_spec.py") as ui_spec:
+        expected = ui_spec._load_tokens_css(REPO_ROOT)
+        rel = "jlc-extension/iframe/src/js/intent_presets.js"
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        violations = ui_spec.lint_ui_text(rel, text, "js", expected)
     assert violations == [], f"Unexpected UI-spec violations: {violations}"
     assert "5V CMOS & 5V Logic Standard" in text
 
@@ -969,7 +946,7 @@ const mod = sandbox.eprjphysTaskModule;
   console.log(JSON.stringify({{ ok: true, viaDeletes }}));
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["ok"] is True
     assert res["viaDeletes"] == 0
 
@@ -1083,7 +1060,7 @@ assert.equal(typeof capturedPreviewFn, 'function');
   console.log(JSON.stringify({{ ok: true, previewCalls }}));
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["ok"] is True
     assert res["previewCalls"] == 2
 
@@ -1149,7 +1126,7 @@ vm.runInContext(fs.readFileSync({ed_path}, 'utf8') + '\\nthis.MRE = ManifestRule
   console.log(JSON.stringify({{ ok: true, readCalls }}));
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
-    res = _run_node(script)
+    res = run_node_json(script, use_eval=True, timeout=20)
     assert res["ok"] is True
     assert res["readCalls"] == 2
 
@@ -1290,7 +1267,7 @@ win.dispatch('pointerup', {{}});
 
 console.log(JSON.stringify({{ desktopWidth, desktopHeight, narrowWidth, narrowHeight }}));
 """
-    resize_res = _run_node(script)
+    resize_res = run_node_json(script, use_eval=True, timeout=20)
     assert resize_res["desktopWidth"] == "360px"
     assert resize_res["desktopHeight"] == "420px"
     assert resize_res["narrowWidth"] == "316px"

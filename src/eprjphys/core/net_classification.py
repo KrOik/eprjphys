@@ -213,10 +213,7 @@ def guess_voltage_from_net_name(net: str) -> float | None:
         if not match:
             continue
         try:
-            if is_v_frac:
-                val = float(f"{match.group(1)}.{match.group(2)}")
-            else:
-                val = float(match.group(1))
+            val = float(f"{match.group(1)}.{match.group(2)}") if is_v_frac else float(match.group(1))
         except ValueError:
             continue
         if 0.3 <= val <= 100.0:
