@@ -37,6 +37,7 @@
     let heightDebounceTimer = 0;
     let lastTableGeom = null;
     let lastWireframeGeom = null;
+    let panelTabsCtrl = null;
 
     function escHtml(str) {
       return AboutGeometryUtils.escHtml(str);
@@ -540,12 +541,14 @@
         '      <button class="btn btn-xs btn-ghost" id="btnClosePanelModalX" type="button" aria-label="关闭">×</button>',
         '    </div>',
         '  </div>',
-        '  <div class="jlc-rules-tabs" role="tablist">',
-        '    <button class="jlc-rules-tab active" id="btnAboutSideTop" type="button" role="tab" aria-selected="true">顶板</button>',
-        '    <button class="jlc-rules-tab" id="btnAboutSideBottom" type="button" role="tab" aria-selected="false">背板</button>',
+        '  <div class="jlc-rules-tabs-bar">',
+        '    <div id="panelSideTabs" class="jlc-rules-tabs" role="tablist" aria-label="面板视图">',
+        '      <button class="jlc-rules-tab active" id="btnAboutSideTop" type="button" role="tab" aria-selected="true" tabindex="0" aria-controls="panelExportTabPanel" data-panel-side="top">顶板</button>',
+        '      <button class="jlc-rules-tab" id="btnAboutSideBottom" type="button" role="tab" aria-selected="false" tabindex="-1" aria-controls="panelExportTabPanel" data-panel-side="bottom">背板</button>',
+        '    </div>',
         '    <span id="panelMirrorBadge" class="ep-mirror-badge">正面视图</span>',
         '  </div>',
-        '  <div class="about-modal-body">',
+        '  <div id="panelExportTabPanel" class="about-modal-body" role="tabpanel" aria-labelledby="btnAboutSideTop">',
         '    <div class="about-modal-toolbar">',
         '      <div class="about-chk-row" aria-label="开口类别">',
         '        <label><input type="checkbox" checked data-about-cat="button" />按钮</label>',
@@ -635,10 +638,19 @@
       if (topBtn) {
         topBtn.classList.toggle('active', moduleState.side === 'top');
         topBtn.setAttribute('aria-selected', moduleState.side === 'top' ? 'true' : 'false');
+        topBtn.setAttribute('tabindex', moduleState.side === 'top' ? '0' : '-1');
       }
       if (botBtn) {
         botBtn.classList.toggle('active', moduleState.side === 'bottom');
         botBtn.setAttribute('aria-selected', moduleState.side === 'bottom' ? 'true' : 'false');
+        botBtn.setAttribute('tabindex', moduleState.side === 'bottom' ? '0' : '-1');
+      }
+      if (panelTabsCtrl) {
+        panelTabsCtrl.sync(moduleState.side === 'bottom' ? botBtn : topBtn);
+      }
+      const tabPanel = document.getElementById('panelExportTabPanel');
+      if (tabPanel) {
+        tabPanel.setAttribute('aria-labelledby', moduleState.side === 'bottom' ? 'btnAboutSideBottom' : 'btnAboutSideTop');
       }
 
       const mirrorBadge = document.getElementById('panelMirrorBadge');
@@ -789,6 +801,12 @@
         if (ev.target === modal) close();
       });
 
+      const sideTabs = modal.querySelector('#panelSideTabs');
+      if (sideTabs && typeof EDS !== 'undefined' && EDS && typeof EDS.attachTablist === 'function') {
+        panelTabsCtrl = EDS.attachTablist(sideTabs, {
+          onSelect: (tabEl) => setSide(tabEl.getAttribute('data-panel-side') === 'bottom' ? 'bottom' : 'top'),
+        });
+      }
       const topTab = modal.querySelector('#btnAboutSideTop');
       const botTab = modal.querySelector('#btnAboutSideBottom');
       if (topTab) topTab.addEventListener('click', () => setSide('top'));

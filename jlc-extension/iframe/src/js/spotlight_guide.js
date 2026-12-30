@@ -128,13 +128,17 @@
     }
 
     function onKey(ev) {
-      if (ev.key === 'Escape' && !ev.isComposing && !blocked()) dismiss(true);
+      if (ev.key === 'Escape' && !ev.isComposing && !ev.defaultPrevented && !blocked()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dismiss(true);
+      }
     }
 
     /** @param {'addEventListener' | 'removeEventListener'} method */
-    function listen(method) {
+    function listen(method, useFallbackKey) {
       document[method]('click', onClick, true);
-      document[method]('keydown', onKey, true);
+      if (useFallbackKey) document[method]('keydown', onKey, true);
       document[method]('scroll', schedule, true);
       window[method]('resize', schedule);
       window.visualViewport?.[method]('resize', schedule);
@@ -145,11 +149,12 @@
       const g = active;
       if (!g) return;
       active = null;
-      listen('removeEventListener');
+      listen('removeEventListener', !g.overlay);
       if (frame != null) window.cancelAnimationFrame(frame);
       frame = null;
       g.resize?.disconnect();
       g.mutations?.disconnect();
+      g.overlay?.detach({ restoreFocus: 'if-inside' });
       g.ring.remove();
       g.card.remove();
       if (markDone) {
@@ -164,6 +169,7 @@
       const visible = steps.filter(targetFor);
       if (!visible.length) return false;
       dismiss(false);
+      const priorFocus = document.activeElement;
       const ring = element(document.body, 'div', 'eds-spotlight-ring');
       ring.setAttribute('aria-hidden', 'true');
       const card = element(document.body, 'section', 'eds-spotlight-card');
@@ -184,11 +190,18 @@
       skip.setAttribute('data-ep-track', 'spotlight_skip');
       skip.addEventListener('click', () => dismiss(true));
       next.addEventListener('click', advance);
-      active = { id, steps: visible, index: 0, opts, ring, card, copy, count, title, body, next,
+      const overlay = EDS.DialogFocus?.attachOverlay
+        ? EDS.DialogFocus.attachOverlay(card, {
+          opener: priorFocus,
+          isOpen: () => active !== null && active.card === card && card.isConnected,
+          close: () => dismiss(true),
+        })
+        : null;
+      active = { id, steps: visible, index: 0, opts, ring, card, copy, count, title, body, next, overlay,
         resize: /** @type {ResizeObserver | null} */ (null),
         mutations: /** @type {MutationObserver | null} */ (null),
       };
-      listen('addEventListener');
+      listen('addEventListener', !overlay);
       if (window.ResizeObserver) {
         active.resize = new window.ResizeObserver(schedule);
         active.resize.observe(card);

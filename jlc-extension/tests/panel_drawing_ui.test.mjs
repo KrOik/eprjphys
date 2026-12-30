@@ -141,3 +141,65 @@ test('explicit expandWireframe: false still opens collapsed and no-board state k
   expect(styleEl?.textContent).toContain('#panelExportModal .about-modal-body > *');
   expect(styleEl?.textContent).toContain('flex-shrink: 0;');
 });
+
+test('panel export tablist keeps #panelMirrorBadge outside role="tablist", exposes aria-label/aria-controls, and supports arrow keys', () => {
+  const tpl = read('../iframe/src/index.tpl.html');
+  const includes = [...tpl.matchAll(/^@@include js\/(about_(?:modal|geometry_utils|panel_drawing\w*)\.js)$/gm)]
+    .map(m => m[1]);
+  const source = ['core_utils.js', 'components.js', 'dialog_focus.js', ...includes]
+    .map(name => read('../iframe/src/js/' + name)).join('\n');
+  const { AboutPanelDrawing } = new Function(source + '\nreturn { AboutPanelDrawing };')();
+
+  AboutPanelDrawing.bind();
+  AboutPanelDrawing.open({ boardSource: makeSampleBoard() });
+
+  const tablist = document.getElementById('panelSideTabs');
+  const mirrorBadge = document.getElementById('panelMirrorBadge');
+  const topTab = document.getElementById('btnAboutSideTop');
+  const botTab = document.getElementById('btnAboutSideBottom');
+  const tabPanel = document.getElementById('panelExportTabPanel');
+
+  expect(tablist?.getAttribute('role')).toBe('tablist');
+  expect(tablist?.getAttribute('aria-label')).toBeTruthy();
+  expect(mirrorBadge).not.toBeNull();
+  expect(tablist?.contains(mirrorBadge)).toBe(false);
+  expect(tabPanel?.getAttribute('role')).toBe('tabpanel');
+  expect(topTab?.getAttribute('aria-controls')).toBe('panelExportTabPanel');
+  expect(botTab?.getAttribute('aria-controls')).toBe('panelExportTabPanel');
+  expect(topTab?.getAttribute('aria-selected')).toBe('true');
+  expect(topTab?.getAttribute('tabindex')).toBe('0');
+  expect(botTab?.getAttribute('aria-selected')).toBe('false');
+  expect(botTab?.getAttribute('tabindex')).toBe('-1');
+
+  // ArrowRight switches from Top to Bottom and updates roving tabindex & aria-labelledby
+  topTab?.focus();
+  topTab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(botTab);
+  expect(botTab?.getAttribute('aria-selected')).toBe('true');
+  expect(botTab?.getAttribute('tabindex')).toBe('0');
+  expect(topTab?.getAttribute('aria-selected')).toBe('false');
+  expect(topTab?.getAttribute('tabindex')).toBe('-1');
+  expect(tabPanel?.getAttribute('aria-labelledby')).toBe('btnAboutSideBottom');
+  expect(mirrorBadge?.classList.contains('is-mirror')).toBe(true);
+
+  // Home returns to Top tab
+  botTab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(topTab);
+  expect(topTab?.getAttribute('aria-selected')).toBe('true');
+  expect(topTab?.getAttribute('tabindex')).toBe('0');
+  expect(tabPanel?.getAttribute('aria-labelledby')).toBe('btnAboutSideTop');
+
+  // End jumps to Bottom tab
+  topTab?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(botTab);
+  expect(botTab?.getAttribute('aria-selected')).toBe('true');
+  expect(botTab?.getAttribute('tabindex')).toBe('0');
+
+  // Programmatic setSide syncs roving tabindex
+  AboutPanelDrawing.setSide('top');
+  expect(topTab?.getAttribute('aria-selected')).toBe('true');
+  expect(topTab?.getAttribute('tabindex')).toBe('0');
+  expect(botTab?.getAttribute('tabindex')).toBe('-1');
+
+  AboutPanelDrawing.close();
+});
