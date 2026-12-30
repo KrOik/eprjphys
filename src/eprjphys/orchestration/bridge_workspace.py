@@ -21,6 +21,12 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys.adapters.topology import complete_rail_roles
+from eprjphys.core.atomic_io import (
+    atomic_write_bytes as _atomic_write_bytes,
+)
+from eprjphys.core.atomic_io import (
+    atomic_write_json as _atomic_write_json,
+)
 from eprjphys.core.build_info import detect_git_revision
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.vault_crypto import (
@@ -32,7 +38,7 @@ from eprjphys.core.vault_crypto import (
 )
 from eprjphys.demo import DEMO_BOARD_FILENAME
 from eprjphys.patching.models import PatchKind
-from eprjphys.pipeline import _safe_load_power_intent
+from eprjphys.pipeline import safe_load_power_intent as _safe_load_power_intent
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.lifecycle import (
     acknowledge_restore,
@@ -45,7 +51,7 @@ from eprjphys.vcs.lifecycle import (
     workspace_lock,
     workspace_lock_for,
 )
-from eprjphys.vcs.store import HardwareRepo, VcsError, _atomic_write_bytes, _atomic_write_json
+from eprjphys.vcs.store import HardwareRepo, VcsError
 
 from .bridge_cache import CachedBoardEntry
 from .bridge_common import WORKSPACES_DIR_ENV, _KeyLock, _sanitize_upload_filename

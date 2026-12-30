@@ -359,8 +359,9 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
         "hotspots": hotspots_payload,
     }
     if data.adaptive_dc:
-        from eprjphys.core.payload import _json_sanitize
-        payload["adaptive_dc"] = _json_sanitize(data.adaptive_dc)
+        from eprjphys.core.payload import json_sanitize
+
+        payload["adaptive_dc"] = json_sanitize(data.adaptive_dc)
     if data.patch_vias:
         sorted_pv = sorted(
             data.patch_vias,

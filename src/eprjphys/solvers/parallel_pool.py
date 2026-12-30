@@ -29,10 +29,12 @@ from threadpoolctl import threadpool_limits
 
 from eprjphys.core.performance_mode import (
     DEFAULT_UI_RAM_HEADROOM_MB,
-    _detect_system_memory_mb,
     active_solve_count,
     current_performance_budget,
     lower_current_process_priority,
+)
+from eprjphys.core.performance_mode import (
+    detect_system_memory_mb as _detect_system_memory_mb,
 )
 from eprjphys.core.telemetry import get_telemetry_tracker
 

@@ -56,12 +56,14 @@ from eprjphys.solvers.diff_geometry_rules import (
     with_declared_pairs,
 )
 from eprjphys.solvers.impedance import (
-    _resolve_layer_transmission_geometry,
     detect_differential_pairs,
     infer_target_diff_impedance_ohm,
     microstrip_z0_ohm,
     stripline_z0_ohm,
     suggest_se_width_mm,
+)
+from eprjphys.solvers.impedance import (
+    resolve_layer_transmission_geometry as _resolve_layer_transmission_geometry,
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 

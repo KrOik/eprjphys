@@ -49,8 +49,8 @@ from eprjphys.mcp.schemas.board import (
     BoardTopologyResponse,
 )
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
-from eprjphys.services.board_selector import (
-    _FALLBACK_HANDLES_ATTR as _FALLBACK_HANDLES_ATTR,
+from eprjphys.services.board_selector import (  # noqa: F401
+    FALLBACK_HANDLES_ATTR as _FALLBACK_HANDLES_ATTR,
 )
 from eprjphys.services.board_selector import (
     ResolvedBoardSource,
@@ -816,7 +816,7 @@ def handle_board_neighborhood(
 
 
 def _resolve_audit_board_file(path: Path, *, pcb_index: int | None) -> Path:
-    from eprjphys.adapters.kicad_project import _resolve_source_path
+    from eprjphys.adapters.kicad_project import resolve_source_path as _resolve_source_path
 
     if pcb_index is None and (
         path.suffix.lower() in {".kicad_pcb", ".kicad_pro"}
@@ -903,7 +903,8 @@ def handle_board_ampacity(
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
     from eprjphys.adapters.jlc_schematic import extract_project_pinout
-    from eprjphys.solvers.ampacity import _positive, screen_board
+    from eprjphys.solvers.ampacity import positive_float as _positive
+    from eprjphys.solvers.ampacity import screen_board
 
     source = resolve_request_board_source(
         runtime,

@@ -1895,7 +1895,7 @@ def _measurement_scope(
     """Validate the physical route before drawing conclusions from lane timing."""
     from eprjphys.patching.meander_path import trace_path_error
     from eprjphys.solvers.layout_model import LayoutContext
-    from eprjphys.solvers.route_quality import _SHUNT
+    from eprjphys.solvers.route_quality import SHUNT_CATEGORIES as _SHUNT
     from eprjphys.solvers.si_route import RouteIndex
 
     routed = {t.net for t in board.traces if t.width_mm > 0 and t.start_mm != t.end_mm}

@@ -126,7 +126,7 @@ def _default_clearance(board_path):
 
 def _report(args):
     from eprjphys.adapters import load_board
-    from eprjphys.adapters.kicad_project import _resolve_source_path
+    from eprjphys.adapters.kicad_project import resolve_source_path as _resolve_source_path
 
     path = args.board
     if args.resolutions and not args.gate:

@@ -126,10 +126,16 @@ def _parse_study_via_specs(
 def _study_copper_edits(board, data, net, patches=()):
     """Bind width edits to the immutable baseline. Edits never enter the study cache key."""
     from eprjphys.patching.virtual_apply import (
-        _ENDPOINT_MATCH_TOL_MM,
-        _endpoint_mismatch,
-        _find_trace_index,
-        _point_segment_distance,
+        ENDPOINT_MATCH_TOL_MM as _ENDPOINT_MATCH_TOL_MM,
+    )
+    from eprjphys.patching.virtual_apply import (
+        endpoint_mismatch as _endpoint_mismatch,
+    )
+    from eprjphys.patching.virtual_apply import (
+        find_trace_index as _find_trace_index,
+    )
+    from eprjphys.patching.virtual_apply import (
+        point_segment_distance as _point_segment_distance,
     )
 
     raw = data.get("copper_cells", [])

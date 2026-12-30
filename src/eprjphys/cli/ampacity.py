@@ -5,7 +5,15 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from eprjphys.solvers.ampacity import _positive, _sheet_ratings, screen_board
+from eprjphys.solvers.ampacity import (
+    positive_float as _positive,
+)
+from eprjphys.solvers.ampacity import (
+    screen_board,
+)
+from eprjphys.solvers.ampacity import (
+    sheet_ratings as _sheet_ratings,
+)
 
 
 def metal_arguments(parser):
@@ -58,7 +66,7 @@ def execute(args):
             result[ref] = _positive(val)
         return result
 
-    from eprjphys.adapters.kicad_project import _resolve_source_path
+    from eprjphys.adapters.kicad_project import resolve_source_path as _resolve_source_path
 
     path = _resolve_source_path(args.board) if args.board.suffix == ".kicad_pro" else args.board
     digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None

@@ -1288,7 +1288,7 @@ def _dielectric_between(
     return thickness, eps_sum, eps_w
 
 
-def _resolve_layer_transmission_geometry(
+def resolve_layer_transmission_geometry(
     board: BoardGeometry,
     layer_name: str,
     default_er: float = 4.2,
@@ -3014,6 +3014,9 @@ def scan_board_impedance(
     )
 
 
+_resolve_layer_transmission_geometry = resolve_layer_transmission_geometry
+
+
 __all__ = [
     "DEFAULT_ETCH_FACTOR",
     "DEFAULT_SOLDERMASK_C1_MM",
@@ -3037,6 +3040,7 @@ __all__ = [
     "infer_target_diff_impedance_ohm",
     "microstrip_z0_ohm",
     "propagation_delay_ps",
+    "resolve_layer_transmission_geometry",
     "scan_board_impedance",
     "solve_jlc_trace_width",
     "stripline_z0_ohm",

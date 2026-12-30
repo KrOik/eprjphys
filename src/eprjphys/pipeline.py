@@ -136,7 +136,9 @@ from eprjphys.orchestration.analysis import (
     _run_roi_refinement_if_requested,
     _serialize_optional_solver_result,
     analyze_board,
+    extract_loop_drop_mv,
     run_board_analysis,
+    serialize_optional_solver_result,
 )
 from eprjphys.orchestration.board_cache import (
     _BOARD_GEOMETRY_CACHE,
@@ -180,6 +182,7 @@ from eprjphys.orchestration.comparison import (
     _trial_conditions,
     _trial_values,
     build_before_after_comparison,
+    bundle_metrics_dict,
     comparison_to_dict,
 )
 from eprjphys.orchestration.gnd_scan import (
@@ -212,6 +215,7 @@ from eprjphys.orchestration.intent_io import (
     load_or_draft_intent,
     resolve_rail_inputs,
     resolve_rail_inputs_with_provenance,
+    safe_load_power_intent,
     save_intent,
 )
 from eprjphys.orchestration.patch_apply import (
@@ -363,10 +367,12 @@ __all__ = [
     "apply_patches_transactionally",
     "build_before_after_comparison",
     "build_html_report_data",
+    "bundle_metrics_dict",
     "bundle_to_compact_dict",
     "clear_gnd_scan_cache",
     "comparison_to_dict",
     "compute_geometry_hash",
+    "extract_loop_drop_mv",
     "generate_patches_for_bundle",
     "get_board_cache",
     "get_cached_gnd_noise_scan",
@@ -395,7 +401,9 @@ __all__ = [
     "run_report",
     "run_validate",
     "run_what_if",
+    "safe_load_power_intent",
     "save_intent",
     "scan_all_rails",
+    "serialize_optional_solver_result",
     "solver_cache_inputs",
 ]
