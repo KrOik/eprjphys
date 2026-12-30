@@ -370,8 +370,10 @@
       try {
         dlg.showModal();
       } catch (_e) {
-        dlg.setAttribute?.('open', 'open');
+        dlg.setAttribute?.('open', '');
       }
+    } else if (!dlg.hasAttribute?.('open')) {
+      dlg.setAttribute?.('open', '');
     }
   }
 
@@ -382,9 +384,95 @@
       try {
         dlg.close();
       } catch (_e) {}
-    } else if (typeof dlg.removeAttribute === 'function') {
+    }
+    if (typeof dlg.removeAttribute === 'function') {
       dlg.removeAttribute('open');
     }
+  }
+
+  function isShortcutsDialogOpen() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return false;
+    return dlg.classList.contains('open') || dlg.hasAttribute('open') || Boolean(dlg.open);
+  }
+
+  function formatShortcutKeyLabel(raw, fallback) {
+    const val = String(raw || fallback || '').trim();
+    if (!val) return String(fallback || '');
+    if (val.toLowerCase() === 'escape') return 'Esc';
+    return val;
+  }
+
+  function syncShortcutsDialogKeys() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    const cc = typeof getCanvasControls === 'function'
+      ? getCanvasControls()
+      : { fitKey: 'k', probeKey: 'm', clearKey: 'Escape' };
+    const map = {
+      fitKey: formatShortcutKeyLabel(cc.fitKey, 'k'),
+      probeKey: formatShortcutKeyLabel(cc.probeKey, 'm'),
+      clearKey: formatShortcutKeyLabel(cc.clearKey, 'Escape'),
+    };
+    dlg.querySelectorAll('[data-shortcut-key]').forEach((el) => {
+      const k = el.getAttribute('data-shortcut-key');
+      if (k && Object.prototype.hasOwnProperty.call(map, k)) {
+        el.textContent = map[k];
+      }
+    });
+  }
+
+  function openShortcutsDialog() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    syncShortcutsDialogKeys();
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.open(dlg);
+      if (!dlg.hasAttribute('open')) dlg.setAttribute('open', '');
+    } else {
+      showNativeDialog(dlg);
+      const focusEl = $('btnDismissShortcutsDialog') || $('btnCloseShortcutsDialog');
+      if (focusEl) focusEl.focus({ preventScroll: true });
+    }
+  }
+
+  function closeShortcutsDialog() {
+    const dlg = $('edsShortcutsDialog');
+    if (!dlg) return;
+    if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+      EDS.DialogFocus.close(dlg);
+      dlg.classList.remove('open');
+      dlg.removeAttribute('open');
+    } else {
+      closeNativeDialog(dlg);
+    }
+  }
+
+  function toggleShortcutsDialog() {
+    if (isShortcutsDialogOpen()) closeShortcutsDialog();
+    else openShortcutsDialog();
+  }
+
+  function isEditableShortcutTarget(target) {
+    const check = (node) => {
+      if (!node) return false;
+      if (node instanceof HTMLElement && node.isContentEditable) return true;
+      if (node instanceof Element) {
+        if (node.closest('input, textarea, select, [role="textbox"], [contenteditable=""], [contenteditable="true"]')) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return check(target) || check(document.activeElement);
+  }
+
+  function isShortcutsToggleKey(ev) {
+    if (ev.isComposing || ev.defaultPrevented) return false;
+    if (isEditableShortcutTarget(ev.target)) return false;
+    if (ev.key === '?' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return true;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === '/' || ev.code === 'Slash')) return true;
+    return false;
   }
 
   function settlePendingConfirmModal() {
@@ -645,6 +733,7 @@
           sideBackClick: 'view_back',
           sideForwardClick: 'view_forward',
           fitKey: 'k',
+          probeKey: 'm',
           clearKey: 'Escape',
         };
     const optHtml = (choices, current) => choices.map(([val, label]) =>
@@ -715,6 +804,7 @@
       ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
       ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
       ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
+      ['切换探针模式快捷键', makeInput('切换探针模式快捷键', 'probeKey', cc.probeKey, 'm')],
       ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
     ];
     body.innerHTML =
@@ -1375,6 +1465,11 @@
           closeSettingsConfirmModal(false);
           return;
         }
+        if (isShortcutsDialogOpen()) {
+          ev.preventDefault();
+          closeShortcutsDialog();
+          return;
+        }
         const backdrop = $('edsConnectBackdrop');
         if (backdrop && backdrop.classList.contains('open')) {
           ev.preventDefault();
@@ -1391,6 +1486,11 @@
           ev.preventDefault();
           setToolsPopoverOpen(false, { restoreFocus: true });
         }
+        return;
+      }
+      if (isShortcutsToggleKey(ev)) {
+        ev.preventDefault();
+        toggleShortcutsDialog();
         return;
       }
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
@@ -1555,6 +1655,39 @@
     if ($('btnResetBoardPath')) $('btnResetBoardPath').addEventListener('click', () => restoreDefaultPaths('board'));
     syncWatermarkSettingsUi();
     if ($('ctxProjectBtn')) $('ctxProjectBtn').addEventListener('click', openConnectDrawer);
+    if ($('btnOpenShortcuts')) $('btnOpenShortcuts').addEventListener('click', toggleShortcutsDialog);
+    if ($('btnCloseShortcutsDialog')) $('btnCloseShortcutsDialog').addEventListener('click', closeShortcutsDialog);
+    if ($('btnDismissShortcutsDialog')) $('btnDismissShortcutsDialog').addEventListener('click', closeShortcutsDialog);
+    if ($('btnShortcutsReplayGuide')) {
+      $('btnShortcutsReplayGuide').addEventListener('click', () => {
+        closeShortcutsDialog();
+        if (typeof Router !== 'undefined' && Router && typeof Router.current === 'function' && Router.current() !== 'physics' && typeof Router.navigate === 'function') {
+          Router.navigate('physics', { trigger: 'shortcuts_guide' });
+        }
+        if (typeof showPhysicsGuide === 'function') {
+          showPhysicsGuide(true);
+        }
+      });
+    }
+    if ($('edsShortcutsDialog')) {
+      const shortcutsDlg = $('edsShortcutsDialog');
+      if (typeof EDS !== 'undefined' && EDS?.DialogFocus) {
+        EDS.DialogFocus.configure(shortcutsDlg, 'btnDismissShortcutsDialog', 'btnOpenShortcuts', closeShortcutsDialog, { visibility: 'class' });
+      }
+      shortcutsDlg.addEventListener('click', (ev) => {
+        if (ev.target === shortcutsDlg) closeShortcutsDialog();
+      });
+      shortcutsDlg.addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeShortcutsDialog();
+      });
+      shortcutsDlg.addEventListener('keydown', (ev) => {
+        if (isShortcutsToggleKey(ev)) {
+          ev.preventDefault();
+          closeShortcutsDialog();
+        }
+      });
+    }
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', openSettingsDrawer);
     if ($('btnOpenEngineDrawer')) {
       $('btnOpenEngineDrawer').addEventListener('click', () => {

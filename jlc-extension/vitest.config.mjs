@@ -277,6 +277,20 @@ const groups = {
     exports: ['state', 'Router', 'AppStore', 'Bus'],
     mocks: ['vcsCurrentDiff'],
   },
+  'panel:onboarding': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'spotlight_guide',
+      'router', 'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
+      'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config', 'shell_chrome', 'ws_physics', 'physics_standard',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EDS', 'PhysicsPanel', 'showPhysicsGuide',
+      'bindShellChrome', 'openShortcutsDialog', 'closeShortcutsDialog', 'toggleShortcutsDialog',
+      'isShortcutsDialogOpen', 'openSettingsDrawer', 'closeSettingsDrawer',
+      'getCanvasControls', 'updateCanvasControls',
+    ],
+  },
 };
 
 export default defineConfig({
