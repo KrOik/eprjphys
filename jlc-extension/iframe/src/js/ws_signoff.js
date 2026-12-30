@@ -1,7 +1,7 @@
   // ===== Sign-off Workspace (owned by @signoff) =====
   // Implements EDS §4.4 graded verdicts, StageCards S0-S5, blockers-first findings with
   // blocking-reason labels & deep links to 审查 / 物理, MetricAtom Inspector, PrimaryAction
-  // state machine (运行签核 -> 定位首个阻断项 -> 导出签核报告), and secondary menu for CI templates.
+  // state machine (运行预检 -> 定位首个阻断项 -> 导出预检报告), and secondary menu for CI templates.
   (() => {
     const STAGE_LABELS = {
       'S6:netcheck': '原理图到 PCB 网络一致性',
@@ -865,7 +865,7 @@
         if (!await confirmSignoffExport()) return;
         const rep = completedSignoffReport();
         if (!rep) {
-          showBanner('尚无可导出的签核报告，请先运行签核。', 'warn');
+          showBanner('尚无可导出的预检报告，请先运行预检。', 'warn');
           return;
         }
         const em = state.vcs.ciEmitters || {};
@@ -873,12 +873,12 @@
         const target = rep.target || state.vcs.ciTarget || 'signoff';
         if (em.pr_comment_md) {
           downloadTextBlob(em.pr_comment_md, 'eprjphys-signoff-' + boardBase + '-' + target + '.md', 'text/markdown;charset=utf-8');
-          showBanner('已导出签核报告（Markdown 汇总）。', 'ok');
+          showBanner('已导出预检报告（Markdown 汇总）。', 'ok');
         } else {
           downloadTextBlob(JSON.stringify(rep, null, 2), 'eprjphys-signoff-' + boardBase + '-' + target + '.json', 'application/json;charset=utf-8');
-          showBanner('已导出签核报告（JSON）。', 'ok');
+          showBanner('已导出预检报告（JSON）。', 'ok');
         }
-      }, '导出签核报告失败');
+      }, '导出预检报告失败');
     }
 
     function focusFirstBlocker(panel) {
@@ -1907,8 +1907,8 @@
     function renderDefaultSignoffInspector(report, signoff, ctx) {
       if (!report || !signoff) {
         return EDS.EmptyState({
-          title: '未运行签核',
-          description: '点击工具条右侧「运行签核」执行 多阶段检查；点击任意阶段卡或发现条目在此查看详情。',
+          title: '未运行预检',
+          description: '点击工具条右侧「运行预检」执行多阶段检查；点击任意阶段卡或发现条目在此查看详情。',
         });
       }
       const prov = buildCiProvenance(report, ctx);
@@ -2633,15 +2633,21 @@
       return '<p class="so-disclaimer-footer">' + escapeHtml(disclaimer) + '</p>';
     }
 
+    function provenanceLabel(key, fallback) {
+      return (typeof EDS_PROVENANCE_COPY !== 'undefined' && EDS_PROVENANCE_COPY && EDS_PROVENANCE_COPY.labels && EDS_PROVENANCE_COPY.labels[key])
+        ? EDS_PROVENANCE_COPY.labels[key]
+        : fallback;
+    }
+
     Router.register('signoff', {
-      title: '投板预检',
+      title: provenanceLabel('precheck_zh', '投板预检'),
       getSubtitle(ctx) {
-        if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 签核中';
+        if (state.vcs.ciBusy) return checkTargetLabel(state.vcs.ciTarget) + ' · 预检中';
         const rep = completedSignoffReport();
         if (!rep) {
           return ctx.board.displayName
-            ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行签核')
-            : '流水线阶段 · 分级签核判定 · 阻断项定位';
+            ? ('方案 ' + checkTargetLabel(state.vcs.ciTarget) + ' · 待运行预检')
+            : '流水线阶段 · 分级预检判定 · 阻断项定位';
         }
         const base = checkTargetLabel(rep.target || state.vcs.ciTarget);
         return state.boardDirty ? (base + ' · 画布已变更（上次结果）') : base;
@@ -2653,18 +2659,18 @@
             ? Math.round(Number(state.vcs.ciProgress.percent))
             : null;
           return {
-            label: '运行签核',
+            label: '运行预检',
             busy: true,
-            busyLabel: pct >= 100 ? '正在整理签核报告…' : (pct != null ? ('签核中 ' + pct + '%…') : '签核运行中…'),
+            busyLabel: pct >= 100 ? '正在整理预检报告…' : (pct != null ? ('预检中 ' + pct + '%…') : '预检运行中…'),
           };
         }
         const rep = completedSignoffReport();
         if (!rep) {
           return {
-            label: '运行签核',
+            label: '运行预检',
             disabled: !hasBoard,
             disabledReason: '请先在「连接工程」中指定板文件',
-            title: '执行多阶段硬件预检流水线',
+            title: '执行多阶段' + provenanceLabel('hardware_precheck_zh', '硬件预检') + '流水线',
             onClick: () => {
               if (!hasBoard) EDS.openConnectWizard();
               else vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' });
@@ -2673,9 +2679,9 @@
         }
         if (state.boardDirty) {
           return {
-            label: '同步并重新签核',
+            label: '同步并重新预检',
             disabled: !hasBoard,
-            title: '画布已变更，重新同步 PCB 并运行签核',
+            title: '画布已变更，重新同步 PCB 并运行预检',
             onClick: () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }),
           };
         }
@@ -2684,20 +2690,20 @@
         if ((so.level === 'fail' || so.level === 'error') && groups.blockers.length > 0) {
           return {
             label: '定位首个阻断项',
-            title: '高亮并检视首个阻断签核的违例项',
+            title: '高亮并检视首个阻断预检的违例项',
             onClick: () => focusFirstBlocker(),
           };
         }
         if (so.level === 'fail' || so.level === 'error') {
           return {
-            label: '重新运行签核',
+            label: '重新运行预检',
             disabled: !hasBoard,
             onClick: () => vcsRunCiPipeline({ target: state.vcs.ciTarget || 'pr-fast' }),
           };
         }
         return {
-          label: '导出签核报告',
-          title: '下载本次签核的 Markdown / JSON 报告',
+          label: '导出预检报告',
+          title: '下载本次预检的 Markdown / JSON 报告',
           busy: Boolean(ui.exportBusy),
           busyLabel: '导出中…',
           onClick: exportSignoffReport,
@@ -2736,12 +2742,12 @@
           '<button type="button" class="btn btn-xs" id="btnSoMechanicalExport" title="打开机械导出（3D 模型、顶/背板图纸与 1:1 尺寸预览）">机械导出</button>' +
           '<button type="button" class="btn btn-xs" id="btnSoEditRules">编辑项目规则</button>' +
           (rep
-            ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新签核</button>'
+            ? '<button type="button" class="btn btn-xs" id="btnSoRerun"' + (state.vcs.ciBusy || !hasBoard ? ' disabled' : '') + '>重新预检</button>'
             : '') +
           '<div class="so-menu-wrap">' +
             '<button type="button" class="btn btn-xs" id="btnSoMoreMenu" aria-haspopup="menu" aria-expanded="' + (ui.menuOpen ? 'true' : 'false') + '">更多 ▾</button>' +
             '<div class="so-menu-pop' + (ui.menuOpen ? ' open' : '') + '" id="soMoreMenuPop" role="menu">' +
-              '<div class="so-menu-heading">签核产物</div>' +
+              '<div class="so-menu-heading">预检产物</div>' +
               '<button type="button" class="so-menu-item" id="btnSoCopyPrMd" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>复制 PR 评审汇总</span><span class="mono">MD</span></button>' +
               '<button type="button" class="so-menu-item" id="btnSoDlSarif" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 SARIF 2.1.0</span><span class="mono">.sarif</span></button>' +
               '<button type="button" class="so-menu-item" id="btnSoDlJunit" role="menuitem"' + exportDisabledAttr + exportAriaBusyAttr + '><span>下载 JUnit XML</span><span class="mono">.xml</span></button>' +
@@ -2884,10 +2890,10 @@
               description: hasBoard
                 ? (state.vcs.ciReport
                   ? '已保留上次签核结果。切回「' + checkTargetLabel(state.vcs.ciReport.target || state.vcs.ciBinding?.target) + '」即可查看。'
-                  : '点击「运行签核」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
+                  : '点击「运行预检」执行所选检查。可在设计规则的「检查方案」中调整检查项。')
                 : '同步当前 PCB、打开本地工程或体验内置示例板后，即可运行投板预检。',
               actionHtml: hasBoard
-                ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行签核</button>'
+                ? '<button type="button" class="btn btn-primary" id="btnSoEmptyRun">运行预检</button>'
                 : (typeof EDS.BoardLoadActions === 'function' ? EDS.BoardLoadActions({ autoAnalyze: false }) : ''),
             }) +
             renderPipelineGuideCard(panel) +
@@ -2938,7 +2944,7 @@
         const sel = AppStore.selection && AppStore.selection.ws === 'signoff' ? AppStore.selection : null;
         const skippedS6 = rep._live ? null : findSkippedS6Stage(rep);
         const staleStrip = !rep._live && state.boardDirty
-          ? '<div class="si-warn-strip so-stale-strip" role="status" aria-live="polite" style="margin-bottom:var(--sp-2);"><span class="badge warn">画布已变更</span><span>当前显示上次签核结果（仅供参考），点击右上角「同步并重新签核」以同步最新画布并导出。</span></div>'
+          ? '<div class="si-warn-strip so-stale-strip" role="status" aria-live="polite" style="margin-bottom:var(--sp-2);"><span class="badge warn">画布已变更</span><span>当前显示上次预检结果（仅供参考），点击右上角「同步并重新预检」以同步最新画布并导出。</span></div>'
           : '';
         const header = rep._live
           ? renderLiveProgressBanner()

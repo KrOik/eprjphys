@@ -947,7 +947,7 @@
             title: '确认保存 EDA 重建的覆铜',
             message: '走线、元件、规则及覆铜边界与目标一致。重建涉及 ' + c.contours +
               ' 个轮廓，差异面积合计约 ' + c.difference_mm2.toPrecision(4) +
-              ' mm²。保存将保留历史原件，发布前请重新签核。',
+              ' mm²。保存将保留历史原件，发布前请重新预检。',
             confirmLabel: '接受重建并保存',
           })) throw new Error('已取消保存重建的覆铜。可核对画布后继续同步。');
           check();
@@ -1647,7 +1647,7 @@
       : null;
     const boardPath = String(state.vcs.boardPath || '').trim();
     if (!boardPath && !state.boardToken) {
-      showBanner('运行签核前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
+      showBanner('运行预检前请先读取当前 PCB 或在「连接工程」中指定板文件。', 'warn');
       if (typeof openConnectDrawer === 'function') openConnectDrawer();
       return null;
     }
