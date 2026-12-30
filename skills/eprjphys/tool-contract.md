@@ -225,6 +225,7 @@ yaml_lifecycle: restore
 | `eprjphys telemetry export` | — | Export an offline telemetry report. 导出遥测 | — |
 | `eprjphys telemetry flush` | — | Send queued telemetry to the configured backend. 发送遥测 | — |
 | `eprjphys telemetry privacy` | `eprjphys_telemetry_privacy` | Read or update telemetry preferences and exporter settings. 隐私设置 | 写入 |
+| `eprjphys telemetry purge` | — | Delete local telemetry spool/stats and optionally request remote erasure. 清除遥测、删除遥测 | — |
 | `eprjphys telemetry summary` | `eprjphys_telemetry_summary` | Inspect local usage totals and telemetry queue status. 遥测汇总 | 只读 |
 | — | `eprjphys_unsafe_check_eda_api` | Check EDA API arguments against policy without contacting the editor. 接口策略 | 只读，需单独启用 |
 | — | `eprjphys_unsafe_run_solver` | Invoke a raw solver plugin with policy checks. 底层求解器 | 写入，可能覆盖或删除，需单独启用 |
