@@ -233,12 +233,7 @@
     };
 
     function esc(v) {
-      if (typeof escapeHtml === 'function') return escapeHtml(v);
-      return String(v == null ? '' : v)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+      return EscapeUtils.escapeHtml(v);
     }
 
     function normalize(prov, fallbackSource, fallbackBasis) {

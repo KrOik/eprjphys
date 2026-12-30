@@ -38,25 +38,15 @@
     }
 
     function escapeHtmlText(str) {
-      return String(str == null ? '' : str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+      return EscapeUtils.escapeHtml(str);
     }
 
     function escHtml(str) {
-      if (typeof escapeHtml === 'function') return escapeHtml(String(str == null ? '' : str));
-      return escapeHtmlText(str);
+      return EscapeUtils.escapeHtml(str);
     }
 
     function escXml(str) {
-      return String(str == null ? '' : str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
+      return EscapeUtils.escapeXml(str);
     }
 
     function polygonSignedArea(pts) {

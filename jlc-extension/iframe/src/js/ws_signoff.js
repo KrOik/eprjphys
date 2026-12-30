@@ -363,7 +363,7 @@
         const spanH = Math.max(Math.abs(bboxMm[3] - bboxMm[1]), 0.5);
         const padMm = Math.max(1.5, Math.min(Math.max(spanW, spanH) * 0.6, 4.0));
         focusSpanMm = Math.max(6.0, Math.min(Math.max(spanW, spanH) + padMm * 2.0, 24.0));
-        const milPerMm = typeof MIL_PER_MM === 'number' ? MIL_PER_MM : 39.37007874;
+        const milPerMm = UnitUtils.MIL_PER_MM;
         zoomBoxMil = [
           (bboxMm[0] - padMm) * milPerMm,
           (bboxMm[2] + padMm) * milPerMm,

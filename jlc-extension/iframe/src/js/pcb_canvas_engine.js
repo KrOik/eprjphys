@@ -2108,7 +2108,7 @@
         const p = this.probe;
         if (!p || !p.a) return null;
         const o = opts || {};
-        const milPerMm = 1000 / 25.4;
+        const milPerMm = UnitUtils.MIL_PER_MM;
         const sampler = typeof o.sampleFn === 'function'
           ? o.sampleFn
           : (x, y, pt) => this.sampleOverlayAtWorld(x, y, pt);

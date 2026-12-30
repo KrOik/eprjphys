@@ -455,18 +455,14 @@
         showBanner('当前没有可导出的历史趋势数据。', 'warn');
         return;
       }
-      const escCsv = (s) => {
-        const str = String(s == null ? '' : s);
-        return /[",\n]/.test(str) ? ('"' + str.replace(/"/g, '""') + '"') : str;
-      };
       const header = ['revision', 'tag', 'branch', 'target', 'status', 'scope', 'conditions_hash', 'timestamp_utc'].concat(keys);
-      const lines = [header.map(escCsv).join(',')];
+      const lines = [header.map(EscapeUtils.escapeCsv).join(',')];
       for (let i = 0; i < entries.length; i += 1) {
         const e = entries[i];
         const row = [
           e.commitId, e.tag || '', e.branch, e.target, e.status, e.scope, e.rawConditionsHash || '', e.timestampUtc,
         ].concat(keys.map((k) => (e.metrics[k] != null ? e.metrics[k] : '')));
-        lines.push(row.map(escCsv).join(','));
+        lines.push(row.map(EscapeUtils.escapeCsv).join(','));
       }
       downloadTextBlob(lines.join('\n') + '\n', 'eprjphys_qor_trends.csv', 'text/csv;charset=utf-8');
       showBanner('已导出 QoR 历史趋势 CSV（共 ' + sampleCount(entries) + '）。', 'ok');

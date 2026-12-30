@@ -43,11 +43,13 @@
 @@demo-snapshot
 
   function createFoundationModule() {
+@@include js/core_utils.js
 @@include js/core_state.js
 @@include js/sha256_fallback.js
 @@include js/vault_security.js
 @@include js/store.js
     return {
+      LayerUtils, UnitUtils, EscapeUtils,
       MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
       BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
       VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,
@@ -64,6 +66,7 @@
     };
   }
   const {
+    LayerUtils, UnitUtils, EscapeUtils,
     MIL_PER_MM, ZOOM_HALF_MIL, WORKBENCH_PANEL_ID, THEME_STORAGE_KEY, BRIDGE_URL_STORAGE_KEY,
     BRIDGE_URL_REMEMBER_REMOTE_KEY, VCS_REPO_STORAGE_KEY, VCS_BOARD_STORAGE_KEY,
     VCS_OWNER_STORAGE_KEY, VCS_OVERRIDE_STORAGE_PREFIX, AUTO_ANALYZE_STORAGE_KEY,

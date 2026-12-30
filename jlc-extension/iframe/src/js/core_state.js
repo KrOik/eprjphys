@@ -1,5 +1,5 @@
 
-  const MIL_PER_MM = 39.37007874;
+  const MIL_PER_MM = UnitUtils.MIL_PER_MM;
   const ZOOM_HALF_MIL = 120;
   const WORKBENCH_PANEL_ID = 'eprjphys_main_panel';
   const THEME_STORAGE_KEY = 'eprjphys_ui_theme';
@@ -533,12 +533,7 @@
   }
 
   function escapeHtml(val) {
-    return String(val == null ? '' : val)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return EscapeUtils.escapeHtml(val);
   }
 
   function fmtNum(v, digits) {
@@ -555,15 +550,7 @@
   }
 
   function formatLayerDisplay(layerName, providedDisplay) {
-    if (providedDisplay && String(providedDisplay).trim()) return String(providedDisplay).trim();
-    const raw = String(layerName || '').trim();
-    if (!raw) return '-';
-    const low = raw.toLowerCase();
-    if (low === 'toplayer' || low === 'top' || low === 'f.cu' || low === 'l1') return '顶层 (' + raw + ')';
-    if (low === 'bottomlayer' || low === 'bottom' || low === 'b.cu') return '底层 (' + raw + ')';
-    const m = /^(?:inner|in|signal|plane|mid|l)[\s_-]?(\d+)$/i.exec(raw);
-    if (m) return '内层 ' + m[1] + ' (' + raw + ')';
-    return raw;
+    return LayerUtils.formatLayerDisplay(layerName, providedDisplay);
   }
 
   function splitTargetId(item) {

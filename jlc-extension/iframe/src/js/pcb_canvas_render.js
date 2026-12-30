@@ -353,7 +353,7 @@
 
       _rulerMetrics() {
         const unit = typeof getActiveDesignRules === 'function' && getActiveDesignRules().rulerUnit === 'mil' ? 'mil' : 'mm';
-        const mmPerUnit = unit === 'mil' ? 0.0254 : 1;
+        const mmPerUnit = unit === 'mil' ? UnitUtils.MM_PER_MIL : 1;
         const scale = Number.isFinite(this.cam.scale) && this.cam.scale > 0 ? this.cam.scale : 1;
         // Choose a 1/2/5 interval with room for a coordinate between major ticks.
         const target = 64 / (scale * mmPerUnit);

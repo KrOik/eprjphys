@@ -337,7 +337,7 @@
       });
       const rows = list.rows.filter(r => ui.filter === 'all' ||
         (ui.filter === 'missing' ? r.status !== 'bound' : unconfirmed.has(r.refdes)));
-      const esc = AboutGeometryUtils.escapeHtmlText;
+      const esc = EscapeUtils.escapeHtml;
       byId('export3dTableBody').innerHTML = rows.map(r => {
         const label = r.status === 'bound' ? (unconfirmed.has(r.refdes) ? '未核到' : '已登记') :
           r.status === 'suspect' ? '异常' : r.status === 'missing' ? '未绑定' : '未核实';

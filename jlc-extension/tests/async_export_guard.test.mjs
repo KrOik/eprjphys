@@ -350,6 +350,7 @@ describe('Silkscreen workbench async PNG export guard', () => {
       hasEda: () => false,
     });
 
+    vm.runInContext(read('../iframe/src/js/core_utils.js'), ctx, { filename: 'core_utils.js' });
     vm.runInContext(read('../iframe/src/js/components.js'), ctx, { filename: 'components.js' });
     vm.runInContext(read('../iframe/src/js/silkscreen_catalog.js'), ctx, { filename: 'silkscreen_catalog.js' });
     vm.runInContext(read('../iframe/src/js/silkscreen_renderer.js'), ctx, { filename: 'silkscreen_renderer.js' });
@@ -493,6 +494,7 @@ describe('Signoff workspace async export guard', () => {
       },
     });
 
+    vm.runInContext(read('../iframe/src/js/core_utils.js'), ctx, { filename: 'core_utils.js' });
     vm.runInContext(read('../iframe/src/js/core_state.js'), ctx, { filename: 'core_state.js' });
     ctx.hasEda = () => true;
     vm.runInContext(read('../iframe/src/js/components.js'), ctx, { filename: 'components.js' });
