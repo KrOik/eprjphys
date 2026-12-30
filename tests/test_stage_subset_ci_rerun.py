@@ -702,6 +702,7 @@ const fs = require('node:fs');
   let cancelClick = null;
   const cancelBtn = {
     disabled: false,
+    dataset: {},
     textContent: '取消签核',
     getAttribute: () => 'ci_live_77',
     addEventListener(ev, fn) { if (ev === 'click') cancelClick = fn; },
@@ -709,7 +710,7 @@ const fs = require('node:fs');
   const livePanel = {
     innerHTML: '',
     addEventListener() {},
-    querySelector: (sel) => (sel === '#btnSoCancelCi' ? cancelBtn : null),
+    querySelector: (sel) => (sel.includes('#btnSoCancelCi') ? cancelBtn : null),
     querySelectorAll: () => [],
   };
   ws.render(livePanel, ctx);
