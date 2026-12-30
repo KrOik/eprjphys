@@ -227,12 +227,16 @@
       return s;
     }
 
-    function normalizeGateFinding(row, kind, absIndex, deps, ruleCatalog) {
+    function normalizeGateFinding(row, kind, absIndex, deps, ruleCatalog, opts) {
       const d = resolveDeps(deps);
       const numFn = d.edsNum;
       const r = row && typeof row === 'object' ? row : {};
       const m = r.metrics && typeof r.metrics === 'object' ? r.metrics : {};
+      const isWaived = Boolean((opts && opts.waived) || r._waived || r.waived_by);
       const code = String(r.code || r.rule_id || '').trim().toUpperCase();
+      const canonicalRuleId = (kind === 'padcheck' && code && !code.startsWith('PADCHECK_'))
+        ? ('PADCHECK_' + code)
+        : (code || r.code || kind.toUpperCase());
       const catEntry = (ruleCatalog && typeof ruleCatalog === 'object' && code && ruleCatalog[code] && typeof ruleCatalog[code] === 'object')
         ? ruleCatalog[code]
         : null;
@@ -366,12 +370,14 @@
       const whyZh = typeof d.stripStandardCitations === 'function' ? d.stripStandardCitations(rawWhyZh) : rawWhyZh;
       const fixZh = String(m.fix_zh || (catEntry && catEntry.fix_zh) || r.fix_hint || (spec && spec.fix) || (ruleSpec && ruleSpec.fix_hint) || (/[\u4e00-\u9fff]/.test(String(r.fix || '')) ? r.fix : '') || '').trim();
       const sev = String(r.severity || 'warning').toLowerCase();
-      const fid = 'gate_' + kind + '_' + absIndex + '_' + (code || 'item');
+      const fid = (isWaived ? 'gate_w_' : 'gate_') + kind + '_' + absIndex + '_' + (code || 'item');
 
       return Object.assign({}, r, {
         _fid: fid,
         _gateIndex: absIndex,
-        rule_id: code || r.code || kind.toUpperCase(),
+        _waived: isWaived,
+        waived_by: r.waived_by || undefined,
+        rule_id: canonicalRuleId,
         rule_name: ruleDisplay,
         ruleTitleZh,
         headline: displayMessage,
@@ -382,9 +388,9 @@
         x_mm: coords ? coords[0] : null,
         y_mm: coords ? coords[1] : null,
         bbox_mm: bboxMm || undefined,
-        net: nets.join(', '),
+        net: nets.join(','),
         nets,
-        refdes: refs.join(', '),
+        refdes: refs.join(','),
         refdes_list: refs,
         layer: layerRaw || null,
         layerDisp,
@@ -396,7 +402,8 @@
         why: whyZh || undefined,
         fix_hint: fixZh || r.fix || (catEntry && catEntry.fix) || undefined,
         stage: 'S4:constraints',
-        blocks_signoff: sev === 'error',
+        blocks_signoff: isWaived ? false : sev === 'error',
+        blocking_reason: isWaived ? 'waived' : (sev === 'error' ? 'severity_error' : 'severity_below_error'),
         location_scope: isBoardGlobal ? 'board_global' : 'point',
         isBoardGlobal,
         noLocateReasonZh,
@@ -408,6 +415,15 @@
       const st = d.state || {};
       if (st.boardToken) return { board_token: st.boardToken };
       return st.vcs && st.vcs.boardPath ? { board_path: st.vcs.boardPath } : null;
+    }
+
+    function gateManifestParams(deps) {
+      const d = resolveDeps(deps);
+      const vcs = (d.state && d.state.vcs) || {};
+      const params = {};
+      if (vcs.repoRoot) params.repo_root = vcs.repoRoot;
+      if (vcs.manifestPath) params.manifest_path = vcs.manifestPath;
+      return params;
     }
 
     function gateCurrent(run, deps) {
@@ -484,6 +500,7 @@
       try {
         const full = await d.bridgeRequest('/api/v1/gate/' + run.kind, 'POST', {
           ...source,
+          ...gateManifestParams(d),
           paged: false,
         }, { signal: controller.signal, timeoutMs: 120000 });
         if (!gateCurrent(run, d) || run.opGen !== opGen || controller.signal.aborted) return;
@@ -594,24 +611,36 @@
       const ui = d.ui || {};
       const counts = r.summary || {};
       const rows = Array.isArray(run.rows) ? run.rows : [];
+      const waivedRaw = Array.isArray(r.waived_findings) ? r.waived_findings : [];
       const total = r.findings_slice?.total ?? (run.localRows ? run.localRows.length : (Array.isArray(r.findings) ? r.findings.length : rows.length));
       const size = run.showAllLocal ? (total || 1) : (r.page_size || Math.max(total, rows.length, 1));
       const start = run.showAllLocal ? 0 : (run.page * size);
       const pages = run.showAllLocal ? 1 : Math.max(1, Math.ceil(total / size));
       const remaining = Math.max(0, total - rows.length);
-      const label = r.runnable === false ? '条件不足' : (r.passed ? '无阻断项' : '存在阻断项');
       const errCount = counts.errors != null
         ? Number(counts.errors)
         : rows.filter((x) => String((x && x.severity) || '').toLowerCase() === 'error').length;
       const warnCount = counts.warnings != null
         ? Number(counts.warnings)
         : rows.filter((x) => /^warn/i.test(String((x && x.severity) || ''))).length;
+      const waivedCount = counts.waived != null ? Number(counts.waived) : waivedRaw.length;
+      const label = r.runnable === false
+        ? '条件不足'
+        : (!r.passed
+            ? '存在阻断项'
+            : (waivedCount > 0 ? '已豁免通过' : '无阻断项'));
+
+      const validGateFilters = ['all', 'active', 'waived'];
+      const gateFilter = waivedCount > 0 && validGateFilters.includes(ui.gateFilter)
+        ? ui.gateFilter
+        : 'all';
 
       let html = '<div class="so-gate-summary-bar">' +
         '<div class="so-gate-actions" style="margin:0;">' +
           '<strong>' + esc(gateNames[run.kind] + ' · ' + label) + '</strong>' +
           '<span class="so-verdict-chip' + (errCount > 0 ? ' is-fail' : '') + '">错误 ' + errCount + '</span>' +
           '<span class="so-verdict-chip' + (warnCount > 0 ? ' is-warn' : '') + '">警告 ' + warnCount + '</span>' +
+          (waivedCount > 0 ? '<span class="so-verdict-chip is-waived">已豁免 ' + waivedCount + '</span>' : '') +
           '<span class="so-verdict-chip mono">共 ' + total + ' 项（当前显示 ' + rows.length + ' 项）</span>' +
           (counts.score != null ? '<span class="so-verdict-chip mono">DFM 评分 ' + Number(counts.score) + ' / 100</span>' : '') +
         '</div>' +
@@ -626,7 +655,15 @@
       '</div>' +
       '<div class="so-gate-results-body' + (ui.gateResultsCollapsed ? ' is-collapsed' : '') + '">';
 
-      if (pages > 1 && (r.page_id || (run.localRows && !run.showAllLocal))) {
+      if (waivedCount > 0) {
+        html += '<div class="so-findings-controls" role="tablist" aria-label="制板检查筛选">' +
+          '<button type="button" class="so-filter-pill' + (gateFilter === 'all' ? ' active' : '') + '" role="tab" aria-selected="' + (gateFilter === 'all' ? 'true' : 'false') + '" data-gate-filter="all">全部（' + (total + waivedCount) + '）</button>' +
+          '<button type="button" class="so-filter-pill' + (gateFilter === 'active' ? ' active' : '') + '" role="tab" aria-selected="' + (gateFilter === 'active' ? 'true' : 'false') + '" data-gate-filter="active">有效（' + total + '）</button>' +
+          '<button type="button" class="so-filter-pill' + (gateFilter === 'waived' ? ' active' : '') + '" role="tab" aria-selected="' + (gateFilter === 'waived' ? 'true' : 'false') + '" data-gate-filter="waived">已豁免（' + waivedCount + '）</button>' +
+        '</div>';
+      }
+
+      if (gateFilter !== 'waived' && pages > 1 && (r.page_id || (run.localRows && !run.showAllLocal))) {
         html += '<div class="so-gate-actions"><button class="btn btn-xs" type="button" data-gate-prev' +
           (run.busy || !run.page ? ' disabled' : '') + '>上一页</button>' +
           '<label>第 <input type="number" class="num-input" min="1" max="' + pages +
@@ -637,61 +674,99 @@
 
       const names = { error: '错误', warning: '警告', warn: '警告', info: '提示' };
       const ruleCatalog = r.rule_catalog && typeof r.rule_catalog === 'object' ? r.rule_catalog : null;
-      const normalizedRows = rows.map((row, i) => normalizeGateFinding(row, run.kind, start + i, d, ruleCatalog));
+      const normalizedRows = rows.map((row, i) => normalizeGateFinding(row, run.kind, start + i, d, ruleCatalog, { waived: false }));
+      const normalizedWaivedRows = waivedRaw.map((row, i) => normalizeGateFinding(row, run.kind, i, d, ruleCatalog, { waived: true }));
       run.normalizedRows = normalizedRows;
+      run.normalizedWaivedRows = normalizedWaivedRows;
 
-      if (normalizedRows.length === 0) {
-        html += '<div class="so-pass-notice"><span>✓ ' + esc(gateNames[run.kind]) + '全部通过，未发现违规或警告项。</span><span class="mono">0 错误 · 0 警告</span></div>';
-      } else {
-        html += '<div class="so-gate-rows">' + normalizedRows.map((norm, i) => {
-          const sev = String(norm.severity || 'warning').toLowerCase();
-          const rowCls = sev === 'error' ? 'is-blocker' : (sev === 'info' ? 'is-info' : 'is-warn');
-          const sevName = names[sev] || norm.severity || '警告';
-          const isSel = ui.gateSelectedId === norm._fid || (d.AppStore && d.AppStore.selection && d.AppStore.selection.id === norm._fid);
-          const canLoc = typeof d.canCrossProbeFinding === 'function' ? d.canCrossProbeFinding(norm) : false;
-          const metaTokens = [
-            norm.objectId ? ('对象 ' + norm.objectId) : '',
-            norm.nets && norm.nets.length ? ('网络 ' + norm.nets.join('/')) : '',
-            norm.layerDisp ? ('层 ' + norm.layerDisp) : '',
-            norm.coordText ? ('坐标 ' + norm.coordText) : (norm.isBoardGlobal ? '范围 全板级（无局部坐标）' : ''),
-            norm.measured_text || '',
-          ].filter(Boolean);
+      const renderGateRowItem = (norm, rowKey, numLabel) => {
+        const isWaived = Boolean(norm._waived);
+        const sev = String(norm.severity || 'warning').toLowerCase();
+        const rowCls = isWaived ? 'is-waived' : (sev === 'error' ? 'is-blocker' : (sev === 'info' ? 'is-info' : 'is-warn'));
+        const sevName = isWaived ? '已豁免' : (names[sev] || norm.severity || '警告');
+        const isSel = ui.gateSelectedId === norm._fid || (d.AppStore && d.AppStore.selection && d.AppStore.selection.id === norm._fid);
+        const canLoc = typeof d.canCrossProbeFinding === 'function' ? d.canCrossProbeFinding(norm) : false;
+        const metaTokens = [
+          norm.objectId ? ('对象 ' + norm.objectId) : '',
+          norm.nets && norm.nets.length ? ('网络 ' + norm.nets.join('/')) : '',
+          norm.layerDisp ? ('层 ' + norm.layerDisp) : '',
+          norm.coordText ? ('坐标 ' + norm.coordText) : (norm.isBoardGlobal ? '范围 全板级（无局部坐标）' : ''),
+          norm.measured_text || '',
+        ].filter(Boolean);
+        const expText = isWaived && norm.waived_by && norm.waived_by.expires_on
+          ? ('到期 ' + norm.waived_by.expires_on)
+          : '';
+        const waivedBadge = isWaived && d.EDS && typeof d.EDS.VerdictBadge === 'function'
+          ? d.EDS.VerdictBadge('waived', { label: '已豁免' })
+          : '';
 
-          const actionHtml = canLoc
-            ? '<button type="button" class="btn btn-xs so-gate-locate-btn" data-gate-locate="' + i + '" title="在 PCB 画布聚焦并跳转定位到该坐标/对象">定位 / 跳转 EDA</button>'
-            : '<span class="so-verdict-chip" title="' + esc(norm.noLocateReasonZh) + '">全板级 · 无局部坐标</span>';
+        const actionHtml = canLoc
+          ? '<button type="button" class="btn btn-xs so-gate-locate-btn" data-gate-locate="' + esc(rowKey) + '" title="在 PCB 画布聚焦并跳转定位到该坐标/对象">定位 / 跳转 EDA</button>'
+          : '<span class="so-verdict-chip" title="' + esc(norm.noLocateReasonZh) + '">全板级 · 无局部坐标</span>';
 
-          const detailHtml = isSel && (norm.why || norm.fix_hint)
-            ? '<div class="so-gate-row-detail">' +
-                (norm.why ? '<div><strong>规则说明：</strong>' + esc(norm.why) + '</div>' : '') +
-                (norm.fix_hint ? '<div><strong>整改建议：</strong>' + esc(norm.fix_hint) + '</div>' : '') +
-              '</div>'
-            : '';
+        const detailHtml = isSel && (norm.why || norm.fix_hint)
+          ? '<div class="so-gate-row-detail">' +
+              (norm.why ? '<div><strong>规则说明：</strong>' + esc(norm.why) + '</div>' : '') +
+              (norm.fix_hint ? '<div><strong>整改建议：</strong>' + esc(norm.fix_hint) + '</div>' : '') +
+            '</div>'
+          : '';
 
-          return '<div class="so-gate-row ' + rowCls + (isSel ? ' selected' : '') + '" data-gate-row="' + i + '" data-fid="' + esc(norm._fid) + '" tabindex="0" role="button">' +
-            '<div class="so-finding-head">' +
-              '<div class="so-finding-title">' +
-                '<strong class="mono">' + (start + i + 1) + ' · ' + esc(sevName + ' ' + (norm.code || norm.rule_id)) + '</strong>' +
-                (norm.ruleTitleZh ? '<span>' + esc(norm.ruleTitleZh) + '</span>' : '') +
-                (norm.objectId ? '<span class="so-verdict-chip mono">' + esc(norm.objectId) + '</span>' : '') +
-                (norm.coordText ? '<span class="so-verdict-chip mono">' + esc(norm.coordText) + '</span>' : '') +
-              '</div>' +
-              '<span class="so-finding-links">' + actionHtml + '</span>' +
+        return '<div class="so-gate-row ' + rowCls + (isSel ? ' selected' : '') + '" data-gate-row="' + esc(rowKey) + '" data-fid="' + esc(norm._fid) + '" tabindex="0" role="button">' +
+          '<div class="so-finding-head">' +
+            '<div class="so-finding-title">' +
+              waivedBadge +
+              '<strong class="mono">' + numLabel + ' · ' + esc((isWaived ? '' : (sevName + ' ')) + (norm.code || norm.rule_id)) + '</strong>' +
+              (norm.ruleTitleZh ? '<span>' + esc(norm.ruleTitleZh) + '</span>' : '') +
+              (norm.objectId ? '<span class="so-verdict-chip mono">' + esc(norm.objectId) + '</span>' : '') +
+              (norm.coordText ? '<span class="so-verdict-chip mono">' + esc(norm.coordText) + '</span>' : '') +
+              (expText ? '<span class="so-verdict-chip mono">' + esc(expText) + '</span>' : '') +
             '</div>' +
-            '<div class="so-finding-msg">' + esc(norm.displayMessage) + '</div>' +
-            (metaTokens.length > 0 ? '<div class="so-finding-foot"><span class="so-finding-meta">' + esc(metaTokens.join(' · ')) + '</span></div>' : '') +
-            detailHtml +
-          '</div>';
-        }).join('') + '</div>';
+            '<span class="so-finding-links">' + actionHtml + '</span>' +
+          '</div>' +
+          '<div class="so-finding-msg">' + esc(norm.displayMessage) + '</div>' +
+          (metaTokens.length > 0 ? '<div class="so-finding-foot"><span class="so-finding-meta">' + esc(metaTokens.join(' · ')) + '</span></div>' : '') +
+          detailHtml +
+        '</div>';
+      };
+
+      if (gateFilter !== 'waived') {
+        if (normalizedRows.length === 0) {
+          html += '<div class="so-pass-notice"><span>✓ ' + esc(gateNames[run.kind]) +
+            (waivedCount > 0 ? ('无未豁免违规项（已豁免 ' + waivedCount + ' 项）。') : '全部通过，未发现违规或警告项。') +
+            '</span><span class="mono">0 错误 · 0 警告' + (waivedCount > 0 ? (' · ' + waivedCount + ' 已豁免') : '') + '</span></div>';
+        } else {
+          html += '<div class="so-gate-rows">' + normalizedRows.map((norm, i) => renderGateRowItem(norm, String(i), String(start + i + 1))).join('') + '</div>';
+        }
       }
 
-      if (remaining > 0) {
+      if (normalizedWaivedRows.length > 0 && gateFilter !== 'active') {
+        const openWaived = gateFilter === 'waived' || normalizedRows.length === 0;
+        html += '<details class="so-finding-group" data-gate-group="waived"' + (openWaived ? ' open' : '') + '>' +
+          '<summary data-so-group-count="waived">已豁免（' + normalizedWaivedRows.length + '）</summary>' +
+          '<div class="so-gate-rows" data-so-finding-list="waived">' +
+            normalizedWaivedRows.map((norm, i) => renderGateRowItem(norm, 'w_' + i, 'W' + (i + 1))).join('') +
+          '</div>' +
+        '</details>';
+      }
+
+      if (gateFilter !== 'waived' && remaining > 0) {
         html += '<div class="so-gate-actions"><button class="btn btn-xs" type="button" data-gate-expand-all' +
           (run.busy ? ' disabled' : '') + '>展开全部（共 ' + total + ' 项，还有 ' + remaining + ' 项）</button></div>';
       }
       html += '</div>';
 
       list.innerHTML = html;
+      const rowLookup = new Map();
+      normalizedRows.forEach((norm, i) => rowLookup.set(String(i), norm));
+      normalizedWaivedRows.forEach((norm, i) => rowLookup.set('w_' + i, norm));
+
+      list.querySelectorAll('[data-gate-filter]').forEach((btn) => {
+        btn.onclick = () => {
+          const next = btn.getAttribute('data-gate-filter') || 'all';
+          ui.gateFilter = (ui.gateFilter === next && next !== 'all') ? 'all' : next;
+          paintGeometryGate(d);
+        };
+      });
       const toggleGateBtn = typeof list.querySelector === 'function' ? list.querySelector('[data-gate-toggle-collapse]') : null;
       if (toggleGateBtn) {
         toggleGateBtn.onclick = () => {
@@ -718,8 +793,8 @@
       list.querySelectorAll('.so-gate-locate-btn[data-gate-locate]').forEach((btn) => {
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const idx = Number(btn.getAttribute('data-gate-locate'));
-          const norm = normalizedRows[idx];
+          const key = String(btn.getAttribute('data-gate-locate') || '');
+          const norm = rowLookup.get(key);
           if (norm) {
             ui.gateSelectedId = norm._fid;
             d.AppStore?.select?.({ ws: 'signoff', kind: 'check_finding', id: norm._fid, item: norm, label: norm.rule_name });
@@ -728,8 +803,8 @@
         });
       });
       list.querySelectorAll('.so-gate-row[data-gate-row]').forEach((rowEl) => {
-        const idx = Number(rowEl.getAttribute('data-gate-row'));
-        const norm = normalizedRows[idx];
+        const key = String(rowEl.getAttribute('data-gate-row') || '');
+        const norm = rowLookup.get(key);
         if (!norm) return;
         const pickRow = () => {
           const selectedFid = norm._fid;
@@ -743,8 +818,7 @@
             ? Array.from(list.querySelectorAll('.so-gate-row[data-gate-row]'))
             : [];
           const restoredRow = allRows.find((el) => typeof el.getAttribute === 'function' && el.getAttribute('data-fid') === selectedFid)
-            || allRows[idx]
-            || (typeof list.querySelector === 'function' ? list.querySelector('.so-gate-row[data-gate-row="' + idx + '"]') : null);
+            || (typeof list.querySelector === 'function' ? list.querySelector('.so-gate-row[data-gate-row="' + key + '"]') : null);
           if (restoredRow && typeof restoredRow.focus === 'function') {
             try {
               restoredRow.focus({ preventScroll: true });
@@ -854,7 +928,7 @@
       try {
         const result = await d.ProgressiveRunner.run({
           endpoint: '/api/v1/gate/' + kind,
-          payload: { ...source, paged: true },
+          payload: { ...source, ...gateManifestParams(d), paged: true },
           signal: controller.signal,
           timeoutMs: 120000,
           onProgress: (p) => {
@@ -879,6 +953,22 @@
         }
         run.error = null;
         run.message = '';
+        // Keep right-hand inspector synced if the selected finding moved to waived_findings.
+        const sel = d.AppStore && d.AppStore.selection;
+        if (sel && sel.ws === 'signoff' && sel.kind === 'check_finding' && sel.item && String(sel.item._fid || '').startsWith('gate_')) {
+          const prevItem = sel.item;
+          const ruleCatalog = result && result.rule_catalog && typeof result.rule_catalog === 'object' ? result.rule_catalog : null;
+          const normActive = run.rows.map((row, i) => normalizeGateFinding(row, run.kind, i, d, ruleCatalog, { waived: false }));
+          const normWaived = (Array.isArray(result && result.waived_findings) ? result.waived_findings : [])
+            .map((row, i) => normalizeGateFinding(row, run.kind, i, d, ruleCatalog, { waived: true }));
+          const allNorm = normActive.concat(normWaived);
+          const matched = allNorm.find((it) => it._fid === prevItem._fid)
+            || allNorm.find((it) => it.rule_id === prevItem.rule_id && String(it.refdes || '') === String(prevItem.refdes || '') && String(it.net || '') === String(prevItem.net || ''));
+          if (matched) {
+            if (d.ui) d.ui.gateSelectedId = matched._fid;
+            d.AppStore?.select?.({ ws: 'signoff', kind: 'check_finding', id: matched._fid, item: matched, label: matched.rule_name });
+          }
+        }
       } catch (err) {
         if (!gateCurrent(run, d)) return;
         if ((err && (err.cancelled || err.canceled || err.name === 'AbortError')) || controller.signal.aborted) {
@@ -916,12 +1006,26 @@
       paintGeometryGate(d);
     }
 
+    function hasActiveGate(deps) {
+      const d = resolveDeps(deps);
+      return Boolean(gateView && gateView.result && gateCurrent(gateView, d));
+    }
+
+    function refreshActiveGate(deps) {
+      const d = resolveDeps(deps);
+      if (!gateView || gateView.busy || !gateView.result || !gateCurrent(gateView, d)) return false;
+      runGeometryGate(gateView.kind, d);
+      return true;
+    }
+
     return {
       DFM_GATE_SPECS_ZH,
       PADCHECK_GATE_SPECS_ZH,
       normalizeGateFinding,
       gateSource,
       gateCurrent,
+      hasActiveGate,
+      refreshActiveGate,
       renderGeometryGates,
       expandAllGateRows,
       paintGeometryGate,

@@ -26,6 +26,7 @@ from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 
 from .cache import CachedBoardEntry
 from .common import BridgeValidationError, _vcs_opt_dict, _vcs_opt_str, _vcs_resolve_path
@@ -267,6 +268,7 @@ class GateController(DomainController):
         if job:
             job.check()
         if gate == "padcheck":
+            min_score = None
             result = run_padcheck(board, strict=strict, rules=rules)
         else:
             design = self._resolve_gate_design(data, base_root=board_p.parent if board_p else None)
@@ -282,6 +284,18 @@ class GateController(DomainController):
                     result.update(ok=False, verdict="fail")
         if job:
             job.check()
+        waivers, fail_on_expired = load_gate_manifest_waivers(
+            manifest_path=_vcs_opt_str(data, "manifest_path"),
+            repo_root=_vcs_opt_str(data, "repo_root"),
+            board_path=board_p,
+        )
+        result = apply_gate_waivers(
+            gate,
+            result,
+            waivers,
+            fail_on_expired_waivers=fail_on_expired,
+            min_score=min_score,
+        )
         raw = {**result, "ok": True, "passed": bool(result.get("ok", False))}
         if token:
             raw["board_token"] = token
@@ -392,6 +406,17 @@ class GateController(DomainController):
             "face_count": mesh.face_count,
             **result.to_dict(),
         }
+        waivers, fail_on_expired = load_gate_manifest_waivers(
+            manifest_path=_vcs_opt_str(data, "manifest_path"),
+            repo_root=repo_root or base_root,
+            board_path=board_p or project_path,
+        )
+        raw_payload = apply_gate_waivers(
+            "collision",
+            raw_payload,
+            waivers,
+            fail_on_expired_waivers=fail_on_expired,
+        )
         if token:
             raw_payload["board_token"] = token
         payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
@@ -399,10 +424,10 @@ class GateController(DomainController):
         tprops = {
             "gate": "collision",
             "strict": strict,
-            "verdict_status": result.verdict_status,
-            "passed": result.passed,
+            "verdict_status": raw_payload["verdict_status"],
+            "passed": raw_payload["passed"],
             "solids_bucket": bucket_count(result.solids_count),
-            "findings_bucket": bucket_count(len(result.findings)),
+            "findings_bucket": bucket_count(len(raw_payload.get("findings", []))),
         }
         return "completed", {"ok": True, **tprops}, tprops, None
 

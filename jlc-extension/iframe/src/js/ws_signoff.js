@@ -2597,11 +2597,22 @@
       EpConfigBus.registerHandler('signoff', ['manifest', 'design_rules', 'layout_limits', 'power_intent'], (ev) => {
         Router.updateToolbar();
         const hasBoard = Boolean(state.boardToken || String(state.vcs.boardPath || state.filename || '').trim());
+        const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+        const hasManifest = domains.includes('manifest');
         const rep = completedSignoffReport();
+        let triggeredStandalone = false;
+        if (hasManifest) {
+          const dfm = dfmMod();
+          if (dfm && typeof dfm.refreshActiveGate === 'function' && dfm.refreshActiveGate(buildSubmoduleDeps())) {
+            triggeredStandalone = true;
+          }
+          if (ui.collision3dResult && !ui.collision3dBusy) {
+            runCollision3DCheck({ force: true, reuseMesh: true });
+            triggeredStandalone = true;
+          }
+        }
         if (hasBoard && rep && !state.vcs.ciBusy) {
           const target = state.vcs.ciTarget || 'pr-fast';
-          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
-          const hasManifest = domains.includes('manifest');
           const stages = [];
           if (!hasManifest && domains.length > 0) {
             if (domains.includes('design_rules') || domains.includes('layout_limits')) {
@@ -2620,7 +2631,7 @@
             runOpts.baseJobId = baseJobId;
           }
           vcsRunCiPipeline(runOpts);
-        } else if (Router.current() === 'signoff') {
+        } else if (!triggeredStandalone && Router.current() === 'signoff') {
           Router.refreshActive();
         }
       });
