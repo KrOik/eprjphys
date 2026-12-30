@@ -20,8 +20,7 @@ from eprjphys.adapters.obj_mesh_loader import resolve_obj_mesh_snapshot
 from eprjphys.core.pagination import decode_offset_cursor, encode_offset_cursor
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.vault_crypto import MAGIC_EPV1, vault_key_fingerprint
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,
@@ -381,7 +380,7 @@ def run_gate_padcheck(
             pcb_index=eff_pcb_index,
             board_name=str(out.get("board_name") or resolved_board.name),
         )
-    return seal_structured_dict(out, build_watermark_payload(surface="mcp"))
+    return maybe_seal_structured_dict(out, surface="mcp")
 
 
 def run_gate_dfm(
@@ -425,7 +424,7 @@ def run_gate_dfm(
             pcb_index=eff_pcb_index,
             board_name=str(out.get("board_name") or resolved_board.name),
         )
-    return seal_structured_dict(out, build_watermark_payload(surface="mcp"))
+    return maybe_seal_structured_dict(out, surface="mcp")
 
 
 def run_gate_collision(
@@ -499,7 +498,7 @@ def run_gate_collision(
             board_name=board.name if board is not None else resolved_board.name,
             board=board,
         )
-    return seal_structured_dict(payload, build_watermark_payload(surface="mcp"))
+    return maybe_seal_structured_dict(payload, surface="mcp")
 
 
 def run_gate_assertions(
@@ -555,7 +554,7 @@ def run_gate_assertions(
             board_name=board.name if board is not None else resolved_board.name,
             board=board,
         )
-    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+    return maybe_seal_structured_dict({"ok": True, **out}, surface="mcp")
 
 
 def run_gate_electrical(
@@ -615,7 +614,7 @@ def run_gate_electrical(
             board_name=board.name if board is not None else resolved_board.name,
             board=board,
         )
-    return seal_structured_dict({"ok": True, **out}, build_watermark_payload(surface="mcp"))
+    return maybe_seal_structured_dict({"ok": True, **out}, surface="mcp")
 
 
 def _read_active_ci_job(

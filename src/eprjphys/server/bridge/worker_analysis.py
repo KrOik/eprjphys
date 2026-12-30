@@ -12,8 +12,7 @@ from typing import Any
 from eprjphys.core.dc_precheck import EnvelopePolicy, envelope_spec
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.patching.generator import (
     IrDropHotspot,
     OverloadedViaSpec,
@@ -851,4 +850,4 @@ def _analyze_cached_board_via_worker(
         ),
     }
     _stamp_performance_metadata(payload, perf_budget)
-    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
+    return maybe_seal_structured_dict(payload, surface="ext_ui")

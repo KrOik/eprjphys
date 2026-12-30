@@ -485,7 +485,7 @@ def test_stage_privacy_and_opt_out(tmp_path, monkeypatch):
 
 
 @pytest.mark.integration
-def test_official_board_cli_mcp_and_offline_report(tmp_path, capsys):
+def test_official_board_cli_mcp_and_offline_report(enable_auto_watermark, tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
     from eprjphys.pipeline import run_report

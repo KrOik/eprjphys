@@ -8,9 +8,7 @@ from eprjphys import pipeline
 from eprjphys.core import build_info as build_info_mod
 from eprjphys.core.dc_precheck import screening_options
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
-from eprjphys.core.telemetry import get_telemetry_tracker
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
 from eprjphys.orchestration.board_studies import file_study
 from eprjphys.orchestration.project_cache import Project
@@ -305,13 +303,10 @@ def run_field_preview(
     )
     result = preview_dc_via(entry, clean_cfg) if dc else preview_return(entry, clean_cfg)
     result.pop("board_token", None)
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         result,
-        build_watermark_payload(
-            surface=surface,
-            install_fp=get_telemetry_tracker().config.install_fp,
-            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
-        ),
+        surface=surface,
+        build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
     )
 
 
@@ -379,13 +374,10 @@ def run_power_thermal_catalog(
         "board_name": board.name,
         **cat,
     }
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         payload,
-        build_watermark_payload(
-            surface=surface,
-            install_fp=get_telemetry_tracker().config.install_fp,
-            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
-        ),
+        surface=surface,
+        build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
     )
 
 
@@ -456,13 +448,10 @@ def run_power_thermal_solve(
                     for snap in out["transient"]["snapshots"]
                 ],
             }
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         out,
-        build_watermark_payload(
-            surface=surface,
-            install_fp=get_telemetry_tracker().config.install_fp,
-            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
-        ),
+        surface=surface,
+        build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
     )
 
 
@@ -564,13 +553,10 @@ def run_power_ac_loss(
     )
     res = solve_cross_section_ac_loss(stack, freqs, include_fields=include_fields)
     out: dict[str, Any] = {"ok": True, **res.to_dict()}
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         out,
-        build_watermark_payload(
-            surface=surface,
-            install_fp=get_telemetry_tracker().config.install_fp,
-            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
-        ),
+        surface=surface,
+        build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
     )
 
 

@@ -329,16 +329,20 @@ test('connect and settings dialogs separate project/engine controls from workspa
   }
 });
 
-test('opening either dialog closes the other and watermark section stays hidden by default', async () => {
+test('opening either dialog closes the other and watermark section is unlocked and unchecked by default', async () => {
   const api = await import('panel:settings');
   const { EpWatermark } = await import('panel:telemetry');
   vi.stubGlobal('EpWatermark', EpWatermark);
 
-  expect(EpWatermark.getSettingsLockMode()).toBe('hidden');
+  expect(EpWatermark.getSettingsLockMode()).toBe('unlocked');
   await api.openSettingsDrawer();
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
-  expect(byId('cfgWatermarkSection').style.display).toBe('none');
+  expect(byId('cfgWatermarkSection').style.display).toBe('');
+  expect(byId('cfgWatermarkEnabled').disabled).toBe(false);
+  expect(byId('cfgWatermarkEnabled').checked).toBe(false);
+  expect(byId('cfgWatermarkClipboardEnabled').disabled).toBe(false);
+  expect(byId('cfgWatermarkClipboardEnabled').checked).toBe(false);
 
   await api.openConnectDrawer();
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(true);
@@ -346,13 +350,14 @@ test('opening either dialog closes the other and watermark section stays hidden 
 
   vi.stubGlobal('EpWatermark', {
     getSettingsLockMode: () => 'readonly',
-    getSettingsState: () => ({ enabled: false, lockMode: 'readonly', fields: {} }),
+    getSettingsState: () => ({ enabled: false, clipboardWatermarkEnabled: false, lockMode: 'readonly', fields: {} }),
   });
   await api.openSettingsDrawer();
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
   expect(byId('cfgWatermarkSection').style.display).toBe('');
   expect(byId('cfgWatermarkEnabled').disabled).toBe(true);
+  expect(byId('cfgWatermarkClipboardEnabled').disabled).toBe(true);
 });
 
 test('saving Settings dialog persists preferences without engine URL checks or project path reload prompts', async () => {

@@ -42,8 +42,7 @@ from eprjphys.core.topology import (
     validate_decap_proximity_mm,
 )
 from eprjphys.core.vault_crypto import blind_cache_id, current_vault_key, vault_key_fingerprint
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.demo import (
     DEMO_BOARD_FILENAME,
     DEMO_PROJECT_KEY_SEED,
@@ -1056,13 +1055,10 @@ class BoardController(DomainController):
         return payload
 
     def _seal_power_result(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return seal_structured_dict(
+        return maybe_seal_structured_dict(
             payload,
-            build_watermark_payload(
-                surface="ext_ui",
-                install_fp=self.server.telemetry_tracker.config.install_fp,
-                build_stamp=self.server.build_info.get("build_stamp", ""),
-            ),
+            surface="ext_ui",
+            build_stamp=self.server.build_info.get("build_stamp", ""),
         )
 
     def _solver_cache_options(self, fn, *, clear=False, force_refresh=False) -> dict[str, Any]:

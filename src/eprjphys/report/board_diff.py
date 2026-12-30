@@ -25,7 +25,7 @@ from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
     build_payload,
-    weave_text_watermark,
+    maybe_weave_text_watermark,
 )
 from eprjphys.version import __version__
 
@@ -817,4 +817,4 @@ def render_board_diff_markdown(diff: BoardDiffReport, *, max_rows: int = 20) -> 
     lines.extend(["", f"> {NON_CERTIFICATION_DISCLAIMER_EN}"])
 
     rendered = "\n".join(lines) + "\n"
-    return weave_text_watermark(rendered, _build_diff_watermark_payload())
+    return maybe_weave_text_watermark(rendered, surface="cli", build_stamp=__version__)

@@ -433,7 +433,9 @@ def test_trace_landing_reaches_the_real_contact_not_the_next_pour():
 
 
 @pytest.mark.numerical
-def test_cache_respects_bias_and_assembly_and_seals_for_each_surface(tmp_path):
+def test_cache_respects_bias_and_assembly_and_seals_for_each_surface(
+    enable_auto_watermark, tmp_path
+):
     from eprjphys.core.watermark import extract_watermark, verify_structured_dict
     from eprjphys.pipeline import run_gnd_noise_scan
 

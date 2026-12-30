@@ -37,13 +37,10 @@ def _clean_float_map(raw: Any) -> dict[str, float]:
 
 
 def _seal_pipeline_dict(result: dict[str, Any], surface: str) -> dict[str, Any]:
-    """Share the anonymous surface-aware EPWM carrier across structured exports."""
-    from eprjphys.core.telemetry import get_install_fingerprint
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    """Share the anonymous surface-aware EPWM carrier across structured exports when opted in."""
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
-    return seal_structured_dict(
-        result, build_payload(surface=surface, install_fp=get_install_fingerprint())
-    )
+    return maybe_seal_structured_dict(result, surface=surface)
 
 
 def _write_json_result(
