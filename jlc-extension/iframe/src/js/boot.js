@@ -8,6 +8,7 @@
     renderParseWarningsBar();
   });
   $('fileInput').addEventListener('change', handleLocalFileChange);
+  if ($('edsWsHost')) bindWorkspaceBoardDrop($('edsWsHost'));
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
     const target = /** @type {Element} */ (ev.target);
@@ -35,6 +36,9 @@
   $('inputCurrent').addEventListener('change', () => AppStore.refresh());
   if ($('btnScanRails')) $('btnScanRails').addEventListener('click', handleScanAllRails);
   if ($('btnAnalyze')) $('btnAnalyze').addEventListener('click', () => handleAnalyze({ forceRefresh: false }));
+  if ($('btnDcBaseline')) $('btnDcBaseline').addEventListener('click', () => toggleDcBaseline());
+  if ($('btnDcBaselineClear')) $('btnDcBaselineClear').addEventListener('click', () => clearDcBaseline());
+  if ($('btnDcBaselineRepin')) $('btnDcBaselineRepin').addEventListener('click', () => pinDcBaseline());
   $('btnClearHighlight').addEventListener('click', handleClearHighlightClick);
   $('btnCloseBanner').addEventListener('click', hideBanner);
 
@@ -293,14 +297,57 @@
     }
   }
   const disposePhysicsViewport = bindPcbViewport(canvas, scheduleHeatmapRender, null, handlePhysicsCanvasAction);
+  let hoverMoveFrame = 0;
+  let pendingHoverMove = null;
+  let cachedHeatmapRect = null;
+  let lastHoverReadoutText = '';
+
+  function cancelPendingHoverMove() {
+    if (hoverMoveFrame) {
+      cancelAnimationFrame(hoverMoveFrame);
+      hoverMoveFrame = 0;
+    }
+    pendingHoverMove = null;
+  }
+
+  function invalidateHeatmapRect() {
+    cachedHeatmapRect = null;
+    if (typeof invalidateCanvasTooltipLayout === 'function') {
+      invalidateCanvasTooltipLayout();
+    }
+  }
+
+  function getCachedHeatmapRect() {
+    return cachedHeatmapRect || (cachedHeatmapRect = canvas.getBoundingClientRect());
+  }
+
+  function setHoverReadoutText(text) {
+    const readout = $('hoverReadout');
+    if (!readout) return;
+    if (lastHoverReadoutText === text && readout.firstChild !== coordMm && readout.textContent === text) return;
+    readout.textContent = text;
+    lastHoverReadoutText = text;
+  }
+
+  canvas.addEventListener('mouseenter', invalidateHeatmapRect);
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', invalidateHeatmapRect, { passive: true });
+    window.addEventListener('scroll', invalidateHeatmapRect, { passive: true, capture: true });
+  }
   window.addEventListener('pagehide', () => {
+    cancelPendingHoverMove();
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', invalidateHeatmapRect);
+      window.removeEventListener('scroll', invalidateHeatmapRect, true);
+    }
     disposeDropLegend();
     disposeThermalLegend();
     disposePhysicsViewport();
   });
   bindHeatmapTelemetryOnce(canvas);
   Bus.on('pcb-scene-ready', focusRailPrimaryLayer);
-  canvas.addEventListener('mousemove', (ev) => {
+
+  function processHeatmapMouseMove(ev) {
     const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
     if (engine && typeof engine.isProbeMode === 'function' && engine.isProbeMode()) {
       if (ev.buttons) return;
@@ -308,9 +355,9 @@
         state.hoveredPatchId = null;
       }
       hideCanvasTooltip();
-      canvas.style.cursor = 'crosshair';
+      if (canvas.style.cursor !== 'crosshair') canvas.style.cursor = 'crosshair';
       if (!state.plotRect) return;
-      const rect = canvas.getBoundingClientRect();
+      const rect = getCachedHeatmapRect();
       const px = ev.clientX - rect.left;
       const py = ev.clientY - rect.top;
       const resolved = engine.resolveProbePoint(px, py);
@@ -318,6 +365,7 @@
       const sampled = engine.sampleOverlayAtWorld(resolved.xMm, resolved.yMm, resolved);
       updateLegendPointer(sampled.value);
       if (engine.hasProbe()) {
+        lastHoverReadoutText = '';
         syncPhysicsProbeReadout();
       } else {
         const valStr = sampled.value !== null && Number.isFinite(sampled.value)
@@ -325,6 +373,7 @@
           : 'N/A (无铜区)';
         const readout = $('hoverReadout');
         if (readout) {
+          lastHoverReadoutText = '';
           coordMm.textContent = '(' + resolved.xMm.toFixed(2) + ', ' + resolved.yMm.toFixed(2) + ') mm' +
             (resolved.snapLabel ? (' [' + resolved.snapLabel + ']') : '');
           coordMil.textContent = '(' + (resolved.xMm * MIL_PER_MM).toFixed(1) + ', ' + (resolved.yMm * MIL_PER_MM).toFixed(1) + ') mil';
@@ -335,7 +384,7 @@
       scheduleHeatmapRender();
       return;
     }
-    const pt = canvasEventToCoords(ev);
+    const pt = canvasEventToCoords(ev, { rect: getCachedHeatmapRect() });
     updateLegendPointer(pt?.val);
     if (!pt) {
       if (state.hoveredPatchId != null) {
@@ -343,13 +392,13 @@
         scheduleHeatmapRender();
       }
       hideCanvasTooltip();
-      canvas.style.cursor = 'crosshair';
-      $('hoverReadout').textContent = '滚轮缩放 · 中键/右键拖动平移 · 左键单击预览，双击在嘉立创 EDA 中定位';
+      if (canvas.style.cursor !== 'crosshair') canvas.style.cursor = 'crosshair';
+      setHoverReadoutText('滚轮缩放 · 中键/右键拖动平移 · 左键单击预览，双击在嘉立创 EDA 中定位');
       return;
     }
     const hit = hitTestCanvasPatch(pt.px, pt.py);
     if (hit) {
-      canvas.style.cursor = 'pointer';
+      if (canvas.style.cursor !== 'pointer') canvas.style.cursor = 'pointer';
       const hoverKey = hit.hoverKey || (hit.patch && hit.patch.patch_id) || null;
       if (state.hoveredPatchId !== hoverKey) {
         state.hoveredPatchId = hoverKey;
@@ -358,17 +407,20 @@
       showCanvasPatchTooltip(hit, pt.px, pt.py);
       if (hit.kind === 'split' && hit.item) {
         const sp = hit.item;
-        $('hoverReadout').textContent =
-          '地平面跨分割 ' + (sp.net || '') + ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位';
+        setHoverReadoutText(
+          '地平面跨分割 ' + (sp.net || '') + ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位'
+        );
       } else if (hit.kind === 'hotspot' && hit.item) {
         const hs = hit.item;
-        $('hoverReadout').textContent =
-          '热点 #' + (hs.rank || (hit.idx + 1)) + ' (' + fmtNum(hs.drop_mv, 1) + ' mV) @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位';
+        setHoverReadoutText(
+          '热点 #' + (hs.rank || (hit.idx + 1)) + ' (' + fmtNum(hs.drop_mv, 1) + ' mV) @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击选中，双击在 EDA 定位'
+        );
       } else if (hit.patch) {
         const kindLabel = hit.patch.kind_label || translatePatchKind(hit.patch.kind);
-        $('hoverReadout').textContent =
+        setHoverReadoutText(
           '候选修改 P' + (hit.idx + 1) + ' (' + kindLabel + ') | ' + (hit.patch.net || '') +
-          ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击聚焦列表，双击在 EDA 定位';
+          ' @ (' + hit.xMm.toFixed(2) + ', ' + hit.yMm.toFixed(2) + ') mm | 单击聚焦列表，双击在 EDA 定位'
+        );
       }
       return;
     }
@@ -377,18 +429,40 @@
       scheduleHeatmapRender();
     }
     hideCanvasTooltip();
-    canvas.style.cursor = 'crosshair';
+    if (canvas.style.cursor !== 'crosshair') canvas.style.cursor = 'crosshair';
     const valStr = pt.val !== null && pt.val !== undefined && Number.isFinite(pt.val)
       ? EDS.reading(pt.val, 2) + ' ' + pt.unit
       : '无铜区';
     const readout = $('hoverReadout');
-    coordMm.textContent = '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm';
-    coordMil.textContent = '(' + pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil';
-    fieldValue.textContent = '当前值: ' + valStr;
-    if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
+    if (readout) {
+      lastHoverReadoutText = '';
+      coordMm.textContent = '(' + pt.xMm.toFixed(2) + ', ' + pt.yMm.toFixed(2) + ') mm';
+      coordMil.textContent = '(' + pt.xMil.toFixed(1) + ', ' + pt.yMil.toFixed(1) + ') mil';
+      fieldValue.textContent = '当前值: ' + valStr;
+      if (readout.firstChild !== coordMm) readout.replaceChildren(coordMm, coordMil, fieldValue);
+    }
+  }
+
+  canvas.addEventListener('mousemove', (ev) => {
+    if (ev.buttons) {
+      cancelPendingHoverMove();
+      hideCanvasTooltip();
+      return;
+    }
+    pendingHoverMove = { clientX: ev.clientX, clientY: ev.clientY, buttons: ev.buttons };
+    if (!hoverMoveFrame) {
+      hoverMoveFrame = requestAnimationFrame(() => {
+        hoverMoveFrame = 0;
+        const next = pendingHoverMove;
+        pendingHoverMove = null;
+        if (next) processHeatmapMouseMove(next);
+      });
+    }
   });
 
   canvas.addEventListener('mouseleave', () => {
+    cancelPendingHoverMove();
+    lastHoverReadoutText = '';
     updateLegendPointer(null);
     const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
     const clearedCursor = Boolean(engine && typeof engine.setProbeCursor === 'function' && engine.setProbeCursor(null));

@@ -15,7 +15,7 @@ from shapely.geometry import MultiPolygon, Polygon
 from shapely.validation import make_valid
 
 from eprjphys.adapters.format_errors import BoardFormatError
-from eprjphys.core.arc_geometry import _tessellate_arc_mm
+from eprjphys.core.arc_geometry import tessellate_arc_mm as _tessellate_arc_mm
 from eprjphys.core.ir import CopperPolygon, NetInfo, Point2D
 from eprjphys.core.net_classification import (
     classify_high_speed_net_name,
@@ -262,7 +262,7 @@ def _parse_single_subpath(
         raise BoardFormatError(f"Invalid copper contour: {exc}") from exc
 
 
-def _parse_path_list(
+def parse_path_list(
     raw_path: Any,
     unit_mil: float,
     max_chord_error_mm: float,
@@ -282,6 +282,9 @@ def _parse_path_list(
         return out
     pts = _parse_single_subpath(raw_path, unit_mil, max_chord_error_mm, arc_angle_scale)
     return [pts] if pts else []
+
+
+_parse_path_list = parse_path_list
 
 
 def _ring_bbox(ring: tuple[Point2D, ...]) -> tuple[float, float, float, float]:

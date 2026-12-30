@@ -757,28 +757,44 @@
       return Boolean(el && el.classList.contains('open'));
     }
 
-    function closeOverlayBackdrops() {
+    function hasOpenOverlayBackdrop() {
+      return isBackdropOpen('edsConnectBackdrop')
+        || isBackdropOpen('edsSettingsBackdrop')
+        || isBackdropOpen('rulesModalBackdrop');
+    }
+
+    async function closeOverlayBackdrops() {
       if (isBackdropOpen('edsConnectBackdrop')) {
-        if (typeof closeConnectDrawer === 'function') {
+        if (typeof requestCloseConnectDrawer === 'function') {
+          const closed = await requestCloseConnectDrawer();
+          if (!closed) return false;
+        } else if (typeof closeConnectDrawer === 'function') {
           closeConnectDrawer();
         } else {
           $('edsConnectBackdrop').classList.remove('open');
         }
       }
       if (isBackdropOpen('edsSettingsBackdrop')) {
-        if (typeof closeSettingsDrawer === 'function') {
+        if (typeof requestCloseSettingsDrawer === 'function') {
+          const closed = await requestCloseSettingsDrawer();
+          if (!closed) return false;
+        } else if (typeof closeSettingsDrawer === 'function') {
           closeSettingsDrawer();
         } else {
           $('edsSettingsBackdrop').classList.remove('open');
         }
       }
       if (isBackdropOpen('rulesModalBackdrop')) {
-        if (typeof closeDesignRulesModal === 'function') {
+        if (typeof requestCloseDesignRulesModal === 'function') {
+          const closed = await requestCloseDesignRulesModal();
+          if (!closed) return false;
+        } else if (typeof closeDesignRulesModal === 'function') {
           closeDesignRulesModal();
         } else {
           $('rulesModalBackdrop').classList.remove('open');
         }
       }
+      return true;
     }
 
     function setActiveTab(tab) {
@@ -871,14 +887,18 @@
       drawer.removeAttribute('open');
     }
 
-    function open(opts) {
+    async function open(opts) {
       const o = (opts && typeof opts === 'object') ? opts : {};
-      closeOverlayBackdrops();
+      if (hasOpenOverlayBackdrop()) {
+        const closed = await closeOverlayBackdrops();
+        if (!closed) return false;
+      }
       setActiveTab(o.tab === 'advanced' ? 'advanced' : 'setup');
       const origin = getValidatedBridgeBase();
       const epInfo = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(origin) : null;
       const endpointInput = $('engineBridgeUrl');
       if (endpointInput) endpointInput.value = origin;
+      if (typeof syncDaemonLogHint === 'function') syncDaemonLogHint(origin);
       if (typeof resetBridgeEndpointCheck === 'function') {
         resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
       } else {
@@ -905,6 +925,7 @@
         endpointInput.select();
       }
       if (current) fetchAndRenderJobs();
+      return true;
     }
     function getReadinessSnapshot() {
       const origin = typeof getValidatedBridgeBase === 'function'
@@ -2289,6 +2310,9 @@
             resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
           } else {
             setEngineEndpointStatus('', '');
+          }
+          if (typeof syncDaemonLogHint === 'function') {
+            syncDaemonLogHint($('engineBridgeUrl').value);
           }
         });
         $('engineBridgeUrl').addEventListener('keydown', (ev) => {

@@ -17,20 +17,31 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from eprjphys.adapters import load_board
-from eprjphys.adapters.jlc_board_state import _contains_pcb, _PcbDocumentSelector
-from eprjphys.adapters.jlc_eprj3 import (
-    _check_zip_archive_metadata,
-    _iter_guarded_zip_lines,
-    _validate_zip_member,
-    _ZipByteBudget,
-    load_jlc_board,
+from eprjphys.adapters.jlc_board_state import (
+    PcbDocumentSelector as _PcbDocumentSelector,
 )
+from eprjphys.adapters.jlc_board_state import (
+    contains_pcb as _contains_pcb,
+)
+from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.adapters.jlc_records import RecordReader, decode_payload, record_place
 from eprjphys.core.envelope import canonical_json
 from eprjphys.core.ir import BoardGeometry, Point2D
 from eprjphys.core.payload import PREC_MM, quantize_float
 from eprjphys.core.units import OZ_TO_METERS
 from eprjphys.core.vault_crypto import MAGIC_EPV1, open_board_stream
+from eprjphys.core.zip_guard import (
+    ZipByteBudget as _ZipByteBudget,
+)
+from eprjphys.core.zip_guard import (
+    check_zip_archive_metadata as _check_zip_archive_metadata,
+)
+from eprjphys.core.zip_guard import (
+    iter_guarded_zip_lines as _iter_guarded_zip_lines,
+)
+from eprjphys.core.zip_guard import (
+    validate_zip_member as _validate_zip_member,
+)
 
 SNAPSHOT_SCHEMA_VERSION: str = "eprjphys/vcs-snapshot/v1"
 

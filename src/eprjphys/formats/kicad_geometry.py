@@ -8,57 +8,53 @@ from collections.abc import Sequence
 from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
-from eprjphys.core.arc_geometry import _tessellate_arc_mm
+from eprjphys.core.arc_geometry import tessellate_arc_mm
 from eprjphys.core.ir import Point2D
-from eprjphys.formats.kicad_sexpr import SExpr, _to_float
 from eprjphys.formats.kicad_sexpr import (
-    _atoms as _atoms,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _child as _child,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _child_str as _child_str,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _children as _children,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _first_number as _first_number,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _footprint_text as _footprint_text,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _head as _head,
-)
-from eprjphys.formats.kicad_sexpr import (
-    _numbers as _numbers,
-)
-from eprjphys.formats.kicad_sexpr import (
-    parse_sexpr as parse_sexpr,
+    SExpr,
+    atoms,
+    child,
+    child_str,
+    children,
+    first_number,
+    footprint_text,
+    head,
+    numbers,
+    parse_sexpr,
+    to_float,
 )
 
-_ARC_CHORD_ERROR_MM = 0.05
-_LAND_QUAD_SEGS = 24
+# Re-export S-expression private aliases for any legacy same-package imports.
+_atoms = atoms
+_child = child
+_child_str = child_str
+_children = children
+_first_number = first_number
+_footprint_text = footprint_text
+_head = head
+_numbers = numbers
+_to_float = to_float
+
+ARC_CHORD_ERROR_MM = 0.05
+LAND_QUAD_SEGS = 24
 
 
-def _flip_y(y_kicad: float) -> float:
+def flip_y(y_kicad: float) -> float:
     return 0.0 - y_kicad  # `0.0 - y` avoids emitting -0.0 for y == 0
 
 
-def _xy(node: SExpr | None) -> Point2D | None:
+def xy(node: SExpr | None) -> Point2D | None:
     if not isinstance(node, list) or len(node) < 3:
         return None
     x_raw, y_raw = node[1:3]
     if not isinstance(x_raw, str) or not isinstance(y_raw, str):
         return None
-    x, y = _to_float(x_raw), _to_float(y_raw)
-    return None if x is None or y is None else (x, _flip_y(y))
+    x, y = to_float(x_raw), to_float(y_raw)
+    return None if x is None or y is None else (x, flip_y(y))
 
 
-def _arc_geometry(
-    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = _ARC_CHORD_ERROR_MM
+def arc_geometry(
+    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = ARC_CHORD_ERROR_MM
 ) -> tuple[list[Point2D], float]:
     """Tessellate a 3-point arc (Y-up coords), returning ``(points, exact_arc_length_mm)``."""
     ax, ay = start
@@ -78,58 +74,58 @@ def _arc_geometry(
     d_m = (math.atan2(by - uy, bx - ux) - a_s) % two_pi
     d_e = (math.atan2(cy - uy, cx - ux) - a_s) % two_pi
     sweep = d_e if d_m <= d_e else d_e - two_pi
-    pts = [start, *_tessellate_arc_mm(start, end, math.degrees(sweep), error_mm)]
+    pts = [start, *tessellate_arc_mm(start, end, math.degrees(sweep), error_mm)]
     return pts, radius * abs(sweep)
 
 
-def _arc_points(
-    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = _ARC_CHORD_ERROR_MM
+def arc_points(
+    start: Point2D, mid: Point2D, end: Point2D, *, error_mm: float = ARC_CHORD_ERROR_MM
 ) -> list[Point2D]:
     """Tessellate a 3-point arc (Y-up coords), returning points from `start` to `end`."""
-    return _arc_geometry(start, mid, end, error_mm=error_mm)[0]
+    return arc_geometry(start, mid, end, error_mm=error_mm)[0]
 
 
-def _pts_ring(node: SExpr | None) -> list[Point2D]:
+def pts_ring(node: SExpr | None) -> list[Point2D]:
     """Decode `(pts (xy x y) ... (arc (start ..) (mid ..) (end ..)))` into Y-up points."""
-    pts_node = _child(node, "pts") if node is not None else None
+    pts_node = child(node, "pts") if node is not None else None
     if pts_node is None:
         return []
     out: list[Point2D] = []
     for item in pts_node[1:]:
-        head = _head(item)
-        if head == "xy":
-            pt = _xy(item)
+        tag = head(item)
+        if tag == "xy":
+            pt = xy(item)
             if pt is not None:
                 out.append(pt)
-        elif head == "arc":
-            s, m, e = (_xy(_child(item, k)) for k in ("start", "mid", "end"))
+        elif tag == "arc":
+            s, m, e = (xy(child(item, k)) for k in ("start", "mid", "end"))
             if s is not None and m is not None and e is not None:
-                arc = _arc_points(s, m, e)
+                arc = arc_points(s, m, e)
                 if out and math.dist(out[-1], arc[0]) < 1.0e-9:
                     arc = arc[1:]
                 out.extend(arc)
     return out
 
 
-def _close(ring: Sequence[Point2D]) -> tuple[Point2D, ...]:
+def close_ring(ring: Sequence[Point2D]) -> tuple[Point2D, ...]:
     if ring and ring[0] != ring[-1]:
         return (*ring, ring[0])
     return tuple(ring)
 
 
-def _custom_land(node: list[SExpr]) -> Polygon | None:
+def custom_land(node: list[SExpr]) -> Polygon | None:
     """Exact polygon primitives plus the KiCad anchor. Reject partial decoding."""
-    options = _child(node, "options")
-    mode = _child_str(options or [], "anchor")
-    size = _numbers(_child(node, "size"))
-    primitives = _child(node, "primitives")
+    options = child(node, "options")
+    mode = child_str(options or [], "anchor")
+    size = numbers(child(node, "size"))
+    primitives = child(node, "primitives")
     if (
         mode not in {"circle", "rect"}
         or len(size) != 2
         or min(size) <= 0
         or not primitives
         or len(primitives) < 2
-        or _child(node, "drill")
+        or child(node, "drill")
     ):
         return None
     w, h = size
@@ -142,19 +138,19 @@ def _custom_land(node: list[SExpr]) -> Polygon | None:
     ]
     for item in primitives[1:]:
         if (
-            _head(item) != "gr_poly"
-            or _child_str(item, "fill") != "yes"
-            or _numbers(_child(item, "width")) != [0]
+            head(item) != "gr_poly"
+            or child_str(item, "fill") != "yes"
+            or numbers(child(item, "width")) != [0]
         ):
             return None
-        pts = _child(item, "pts")
+        pts = child(item, "pts")
         if (
             not pts
             or len(pts) < 4
-            or any(_head(t) != "xy" or len(_numbers(t)) != 2 for t in pts[1:])
+            or any(head(t) != "xy" or len(numbers(t)) != 2 for t in pts[1:])
         ):
             return None
-        poly = Polygon(_pts_ring(item))
+        poly = Polygon(pts_ring(item))
         if not poly.is_valid or poly.area <= 0:
             return None
         pieces.append(poly)
@@ -162,7 +158,7 @@ def _custom_land(node: list[SExpr]) -> Polygon | None:
     return land if land.geom_type == "Polygon" and land.is_valid else None
 
 
-def _rotate_local(lx: float, ly_kicad: float, angle_deg: float) -> tuple[float, float]:
+def rotate_local(lx: float, ly_kicad: float, angle_deg: float) -> tuple[float, float]:
     """Rotate a KiCad (Y-down) local offset by a screen-CCW angle; returns Y-down offset."""
     rad = math.radians(angle_deg)
     ca = math.cos(rad)
@@ -170,21 +166,21 @@ def _rotate_local(lx: float, ly_kicad: float, angle_deg: float) -> tuple[float, 
     return (lx * ca + ly_kicad * sa, -lx * sa + ly_kicad * ca)
 
 
-def _net_name(node: SExpr | None, net_table: dict[str, str]) -> str:
+def net_name(node: SExpr | None, net_table: dict[str, str]) -> str:
     """Resolve `(net <id>)`, `(net <id> "<name>")` or KiCad 9+ `(net "<name>")`."""
-    atoms = _atoms(node)
-    if not atoms:
+    node_atoms = atoms(node)
+    if not node_atoms:
         return ""
-    if len(atoms) >= 2:
-        return atoms[1]
-    token = atoms[0]
+    if len(node_atoms) >= 2:
+        return node_atoms[1]
+    token = node_atoms[0]
     if token in net_table:
         return net_table[token]
     # In the name-only format a numeric name is just as valid as any other.
-    return "" if net_table and _to_float(token) is not None else token
+    return "" if net_table and to_float(token) is not None else token
 
 
-def _land_outline(
+def land_outline(
     x: float, y: float, w: float, h: float, angle: float, radius: float
 ) -> tuple[Point2D, ...]:
     """Pure-math rounded rectangle / capsule / circle outline (CCW, Y-up mm).
@@ -198,7 +194,7 @@ def _land_outline(
     if r <= 1.0e-9:
         local: list[Point2D] = [(a, -b), (a, b), (-a, b), (-a, -b)]
     elif a <= 1.0e-9 and b <= 1.0e-9:
-        steps = _LAND_QUAD_SEGS * 4
+        steps = LAND_QUAD_SEGS * 4
         local = [
             (r * math.cos(math.tau * k / steps), r * math.sin(math.tau * k / steps))
             for k in range(steps)
@@ -211,7 +207,7 @@ def _land_outline(
             (-a, b, 0.5 * math.pi, math.pi),
             (-a, -b, math.pi, 1.5 * math.pi),
         )
-        n = _LAND_QUAD_SEGS
+        n = LAND_QUAD_SEGS
         for cx, cy, start_a, end_a in corners:
             span = end_a - start_a
             for k in range(n + 1):
@@ -233,3 +229,34 @@ def _land_outline(
     if world:
         world.append(world[0])
     return tuple(world)
+
+
+# Backward-compatible internal aliases for same-package callers and legacy tests.
+_ARC_CHORD_ERROR_MM = ARC_CHORD_ERROR_MM
+_LAND_QUAD_SEGS = LAND_QUAD_SEGS
+_arc_geometry = arc_geometry
+_arc_points = arc_points
+_close = close_ring
+_custom_land = custom_land
+_flip_y = flip_y
+_land_outline = land_outline
+_net_name = net_name
+_pts_ring = pts_ring
+_rotate_local = rotate_local
+_xy = xy
+
+__all__ = [
+    "ARC_CHORD_ERROR_MM",
+    "LAND_QUAD_SEGS",
+    "arc_geometry",
+    "arc_points",
+    "close_ring",
+    "custom_land",
+    "flip_y",
+    "land_outline",
+    "net_name",
+    "parse_sexpr",
+    "pts_ring",
+    "rotate_local",
+    "xy",
+]

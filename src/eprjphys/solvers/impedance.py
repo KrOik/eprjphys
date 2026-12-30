@@ -53,13 +53,14 @@ from eprjphys.core.payload import (
     truncate_top_n,
 )
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.units import MIL_TO_MM as MIL_TO_MM
+from eprjphys.core.units import NOMINAL_1OZ_COPPER_MM
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, study_progress
 
 SPEED_OF_LIGHT_M_S: float = 299_792_458.0
 VACUUM_PERMITTIVITY_F_M: float = 8.854_187_812_8e-12
-MIL_TO_MM: float = 0.0254
 
-DEFAULT_COPPER_THICKNESS_MM: float = 0.035
+DEFAULT_COPPER_THICKNESS_MM: float = NOMINAL_1OZ_COPPER_MM
 DEFAULT_BOARD_THICKNESS_MM: float = 1.6
 DEFAULT_OUTER_PREPREG_MM: float = 0.2
 DEFAULT_SOLDERMASK_ER: float = 3.8
@@ -1288,7 +1289,7 @@ def _dielectric_between(
     return thickness, eps_sum, eps_w
 
 
-def _resolve_layer_transmission_geometry(
+def resolve_layer_transmission_geometry(
     board: BoardGeometry,
     layer_name: str,
     default_er: float = 4.2,
@@ -3014,6 +3015,9 @@ def scan_board_impedance(
     )
 
 
+_resolve_layer_transmission_geometry = resolve_layer_transmission_geometry
+
+
 __all__ = [
     "DEFAULT_ETCH_FACTOR",
     "DEFAULT_SOLDERMASK_C1_MM",
@@ -3037,6 +3041,7 @@ __all__ = [
     "infer_target_diff_impedance_ohm",
     "microstrip_z0_ohm",
     "propagation_delay_ps",
+    "resolve_layer_transmission_geometry",
     "scan_board_impedance",
     "solve_jlc_trace_width",
     "stripline_z0_ohm",

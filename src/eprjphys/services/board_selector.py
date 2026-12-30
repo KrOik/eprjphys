@@ -33,7 +33,8 @@ from eprjphys.services.runtime_contracts import (
     ServiceError as McpToolError,
 )
 
-_FALLBACK_HANDLES_ATTR: str = "_eprjphys_fallback_handle_store"
+FALLBACK_HANDLES_ATTR: str = "_eprjphys_fallback_handle_store"
+_FALLBACK_HANDLES_ATTR: str = FALLBACK_HANDLES_ATTR
 
 
 @dataclass(slots=True)
@@ -432,6 +433,7 @@ def resolve_board_source(
 
 
 __all__ = [
+    "FALLBACK_HANDLES_ATTR",
     "ResolvedBoardSource",
     "get_runtime_handle_store",
     "paths_match_board_handle",
