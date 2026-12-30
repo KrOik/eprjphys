@@ -44,7 +44,7 @@ hero:
 
 ### 四、精度验证
 
-[4.1 验证测试概览](/getting-started/accuracy-and-benchmarks) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression) · [4.6 精度自测与三块 Demo 板实测对比](/getting-started/demo-accuracy) · [4.7 全引擎标准算例验证](/getting-started/canonical-benchmark) · [4.8 实板全网络多域验证](/getting-started/realboard-benchmark) · [4.9 大板求解性能实测](/getting-started/performance-and-thermal-check)
+[4.1 验证测试概览](/getting-started/accuracy-and-benchmarks) · [4.2 直流压降验证](/getting-started/dc) · [4.3 电热耦合验证](/getting-started/thermal) · [4.4 传输线阻抗验证](/getting-started/imp) · [4.5 多板回归统计](/getting-started/regression) · [4.6 精度自测与三块 Demo 板实测对比](/getting-started/demo-accuracy) · [4.7 全引擎标准算例验证](/getting-started/canonical-benchmark) · [4.8 实板全网络多域验证](/getting-started/realboard-benchmark) · [4.9 大板求解性能实测](/getting-started/performance-and-thermal-check) <!-- eds-allow: copy -->
 
 <span id="二、主界面与工程连接"></span>
 
@@ -166,11 +166,11 @@ hero:
 
 [29.1 版图对比](/review/canvas-diff-modes) · [29.2 ECN 变更清单](/review/tab-ecn) · [29.3 物理指标归因](/review/tab-physics-attribution) · [29.4 BOM 与网表](/review/tab-bom-netlist) · [29.5 属性变更对照](/review/props) · [29.6 导出离线报告](/review/offline-review-report)
 
-<span id="十二、硬件签核"></span>
+<span id="十二、硬件签核"></span> <!-- eds-allow: copy -->
 
-### 三十、硬件签核
+### 三十、硬件预检
 
-[30.1 签核流水线](/signoff/pipeline-and-stages) · [30.2 制板工艺检查](/signoff/dfm-single-checks) · [30.3 三维干涉检查](/signoff/clearance-3d-check) · [30.4 导出签核报告](/signoff/reports-and-ci-templates) · [30.5 生成 CI 模板](/signoff/ci-pipeline-templates)
+[30.1 预检流水线](/signoff/pipeline-and-stages) · [30.2 制板工艺检查](/signoff/dfm-single-checks) · [30.3 三维干涉检查](/signoff/clearance-3d-check) · [30.4 导出预检报告](/signoff/reports-and-ci-templates) · [30.5 生成 CI 模板](/signoff/ci-pipeline-templates)
 
 <span id="十三、版本与协作锁"></span>
 

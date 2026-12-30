@@ -319,7 +319,7 @@
           '<div class="eds-trend-head"><span class="eds-trend-title">' + escapeHtml(title) + '</span></div>' +
           EmptyState({
             title: '暂无可绘制趋势',
-            description: '账本中少于 2 个可比版本，运行签核后将自动累积趋势数据。',
+            description: '账本中少于 2 个可比版本，运行预检后将自动累积趋势数据。',
           }) +
         '</div>';
       }
