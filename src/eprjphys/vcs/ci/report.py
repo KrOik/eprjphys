@@ -144,6 +144,9 @@ def write_artifacts(
 ) -> None:
     """Write the machine-readable reports, and the visual diff when one was computed."""
     out_path = Path(out_dir)
+    resolved_out = out_path.resolve()
+    if any(part.casefold() in {".git", ".eprjphys"} for part in resolved_out.parts):
+        raise ValueError("Writing CI artifacts inside .git or .eprjphys directory is forbidden.")
     out_path.mkdir(parents=True, exist_ok=True)
     artifacts = result["artifacts"]
     if semantic_diff is not None:
