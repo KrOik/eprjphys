@@ -491,4 +491,117 @@ describe('ws_signoff live progress in-place patching and delegated listeners', (
     expect(panel.textContent).not.toContain('BOARD_A_ONLY_NET');
     innerSpy.restore();
   });
+
+  it('keeps #btnSoCancelCi enabled from ci-start through first-stage patches, preserves focus across re-renders, and cancels pre-job runs', async () => {
+    const panel = document.getElementById('wsPanelSignoff');
+    const banners = [];
+    globalThis.showBanner = (msg, level) => banners.push({ msg, level });
+
+    const priorReport = {
+      target: 'pr-fast',
+      status: 'pass',
+      duration_ms: 900,
+      stages: makeLiveStages(5).map((s) => ({ ...s, status: 'pass', executed: true })),
+      findings: [],
+      waived_findings: [],
+      metrics: { components: 12 },
+      signoff: { level: 'full', blocking_count: 0 },
+    };
+    state.vcs.ciReport = priorReport;
+
+    // 1. Start CI run before job_id arrives (ciJobId is null)
+    state.vcs.ciBusy = true;
+    state.vcs.ciJobId = null;
+    state.vcs.ciProgress = {
+      state: 'running',
+      percent: 0,
+      completed_stages: 0,
+      total_stages: 1,
+      current_stage_id: 'S0:integrity',
+      elapsed_ms: 100,
+      eta_ms: null,
+      current_detail_zh: '正在启动签核任务',
+      partial_stages: [],
+      partial_findings: [],
+      partial_metrics: {},
+    };
+    Bus.emit('vcs:updated', { reason: 'ci-start' });
+
+    const cancelBtn = panel.querySelector('#btnSoCancelCi');
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn.disabled).toBe(false);
+    expect(cancelBtn.getAttribute('data-so-cancel-ci')).toBe('');
+
+    // Focus the cancel button before patching / re-rendering
+    cancelBtn.focus();
+    expect(document.activeElement).toBe(cancelBtn);
+
+    // 2. First-stage / single-stage rerun ci-progress tick with job_id but no partial_stages
+    const innerSpy = spyInnerHTMLSets(panel);
+    state.vcs.ciJobId = 'job-stage1-42';
+    state.vcs.ciProgress = {
+      ...state.vcs.ciProgress,
+      percent: 35,
+      elapsed_ms: 800,
+      current_detail_zh: '正在执行阶段 1',
+    };
+    Bus.emit('vcs:updated', { reason: 'ci-progress' });
+
+    expect(innerSpy.count).toBe(0);
+    expect(panel.querySelector('#btnSoCancelCi')).toBe(cancelBtn);
+    expect(cancelBtn.disabled).toBe(false);
+    expect(cancelBtn.getAttribute('data-so-cancel-ci')).toBe('job-stage1-42');
+    expect(document.activeElement).toBe(cancelBtn);
+    innerSpy.restore();
+
+    // 3. Transition from loading banner to live report preserves focus on #btnSoCancelCi
+    state.vcs.ciProgress = {
+      ...state.vcs.ciProgress,
+      percent: 55,
+      completed_stages: 1,
+      total_stages: 5,
+      current_stage_id: 'S1:bom_netlist',
+      partial_stages: makeLiveStages(1),
+      partial_findings: [makeFinding(0, 'S4:constraints', 'warn')],
+    };
+    Bus.emit('vcs:updated', { reason: 'ci-progress' });
+
+    const liveCancelBtn = panel.querySelector('#btnSoCancelCi');
+    expect(liveCancelBtn).not.toBeNull();
+    expect(liveCancelBtn.disabled).toBe(false);
+    expect(liveCancelBtn.getAttribute('data-so-cancel-ci')).toBe('job-stage1-42');
+    expect(document.activeElement).toBe(liveCancelBtn);
+
+    // 4. Pre-job cancel click (ciJobId === null) still invokes vcsCancelCiPipeline() and unlocks UI
+    state.vcs.ciJobId = null;
+    state.vcs.ciProgress = {
+      state: 'running',
+      percent: 0,
+      completed_stages: 0,
+      total_stages: 5,
+      current_stage_id: '',
+      elapsed_ms: 50,
+      eta_ms: null,
+      current_detail_zh: '正在启动签核任务',
+      partial_stages: [],
+      partial_findings: [],
+      partial_metrics: {},
+    };
+    Bus.emit('vcs:updated', { reason: 'ci-start' });
+
+    const preJobCancelBtn = panel.querySelector('#btnSoCancelCi');
+    expect(preJobCancelBtn).not.toBeNull();
+    expect(preJobCancelBtn.disabled).toBe(false);
+    expect(preJobCancelBtn.getAttribute('data-so-cancel-ci')).toBe('');
+
+    preJobCancelBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(state.vcs.ciBusy).toBe(false);
+    expect(state.vcs.ciJobId).toBeNull();
+    expect(state.vcs.ciReport).toBe(priorReport);
+    expect(panel.querySelector('#soLiveProgress')).toBeNull();
+    expect(panel.querySelector('.so-verdict-banner')).not.toBeNull();
+    expect(banners.some((b) => b.level === 'info' && b.msg.includes('取消'))).toBe(true);
+  });
 });
