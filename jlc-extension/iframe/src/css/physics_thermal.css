@@ -175,6 +175,9 @@
 .th-sources .th-heading { white-space:nowrap; gap:4px; }
 .th-sources #thCount { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .th-filter { display:flex; gap:3px; }
+.th-sources .th-heading { flex-wrap:wrap; }
+.th-source-tools { display:flex; align-items:center; flex:none; gap:3px; padding:3px var(--sp-2); border-bottom:1px solid var(--border-subtle); }
+#thermalStudy .th-source-tools button { flex:1; font-size:var(--fs-meta); white-space:nowrap; }
 .th-sources .th-filter { padding:6px var(--sp-2); border-bottom:1px solid var(--border-subtle); background:var(--bg-header); }
 #thermalStudy .th-sources .th-filter button { flex:auto; padding:4px 2px; }
 #thermalStudy .th-filter button { flex:1; min-width:var(--target-min); min-height:var(--target-min); white-space:nowrap; font-size:var(--fs-meta); }

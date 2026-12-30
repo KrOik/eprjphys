@@ -179,6 +179,7 @@
     let devices=[], defaults=[], packages=new Map(), face=0;
     let sinkDraft=null;
     let filter='all', table='rank', busy=false, loadFailed=false, revision=0, net;
+    const closedGroups=new Set();
     let transientSnapIdx=-1;
     /** @type {ReturnType<typeof setInterval> | null} */
     let scrubPlayTimer=null;
@@ -856,6 +857,8 @@
       transientSnapIdx=-1;
       lastSolveElapsedMs=0; userToggledAutoSolve=false; currentByNet.clear();
       filter='all'; table='rank'; face=0;
+      closedGroups.clear();
+      $('thList').replaceChildren();
       if ($('thMode')) $('thMode').value='steady';
       if ($('thTransientPreset')) $('thTransientPreset').value='custom';
       if ($('thDurationS')) $('thDurationS').value='10';
@@ -1029,7 +1032,11 @@
     }
     function sourceList() {
       const list=$('thList'), scroll=list.scrollTop;
-      const closed=new Set(Array.from(/** @type {NodeListOf<HTMLDetailsElement>} */ (list.querySelectorAll('details:not([open])')),e=>e.dataset.group));
+      // Remember changes only for visible groups, keeping filtered-out groups intact.
+      for (const section of list.querySelectorAll('details')) {
+        if (section.open) closedGroups.delete(section.dataset.group);
+        else closedGroups.add(section.dataset.group);
+      }
       const groups=new Map();
       for (const d of devices) {
         if ((filter==='on' && !d.enabled) || (filter==='pending' && !pendingPower(d))) continue;
@@ -1045,8 +1052,9 @@
         pendingButton.title='筛选功耗缺失或估算值待确认的器件，按实际负载调整'+
           (missing.length?' · 尚未计入的主要热源 '+missing.slice(0,6).map(d=>d.ref).join('、'):'');
       }
+      root().querySelectorAll('button[data-groups]').forEach(btn=>btn.toggleAttribute('disabled',!groups.size));
       list.innerHTML=[...groups].map(([group,items])=>
-        `<details data-group="${esc(group)}" ${closed.has(group)?'':'open'}><summary>${esc(group)} · ${items.length}</summary>`+
+        `<details data-group="${esc(group)}" ${closedGroups.has(group)?'':'open'}><summary>${esc(group)} · ${items.length}</summary>`+
         items.map(d=>{
           const r=reading(d.ref);
           const tVal=r ? (r.junction_temp_c ?? r.board_temp_c) : null;
@@ -2748,6 +2756,10 @@
       const target=ev.target.closest('button,[data-ref]');
       if (!target) return;
       const data=target.dataset, ref=target.closest('[data-ref]')?.dataset.ref;
+      if (data.groups) {
+        for (const section of $('thList').querySelectorAll('details')) section.open=data.groups==='expand';
+        return;
+      }
       if ('remove' in data) {
         if (ref && get(ref)) {
           removeSink(get(ref).spec);

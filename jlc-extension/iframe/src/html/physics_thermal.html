@@ -77,6 +77,10 @@
     <aside class="th-sources">
       <div class="th-heading"><strong>发热器件</strong><span id="thCount"></span><span class="spacer"></span><button id="thReset" type="button" title="恢复当前板卡的默认热源配置">重置</button><button id="thSourcesFold" type="button" aria-expanded="true" title="收起左侧发热器件栏以扩大温度图">收起 ◂</button></div>
       <div class="th-filter"><button type="button" data-show="all">全部</button><button type="button" data-show="on">已启用</button><button type="button" data-show="pending">待确认</button></div>
+      <div class="th-source-tools" role="group" aria-label="发热器件分组">
+        <button type="button" data-groups="expand" aria-controls="thList" title="展开当前列表的所有分组">全部展开</button>
+        <button type="button" data-groups="collapse" aria-controls="thList" title="收起当前列表的所有分组">全部收起</button>
+      </div>
       <div id="thList"></div>
       <select id="thAdd" aria-label="添加发热器件"></select>
     </aside>

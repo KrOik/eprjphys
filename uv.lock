@@ -457,7 +457,7 @@ wheels = [
 
 [[package]]
 name = "eprjphys"
-version = "0.4.3"
+version = "0.4.4"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },

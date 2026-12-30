@@ -3,7 +3,7 @@
   "name": "io.github.KrOik/eprjphys",
   "title": "EprjPhys",
   "description": "PCB electro-thermal, PDN, return-path, impedance and layout checks for JLC EDA Pro.",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "repository": {
     "url": "https://github.com/KrOik/eprjphys",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "eprjphys",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -68,7 +68,7 @@
     {
       "registryType": "pypi",
       "identifier": "eprjphys",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "runtimeHint": "uvx",
       "transport": {
         "type": "streamable-http",
