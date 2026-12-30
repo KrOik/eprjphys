@@ -436,6 +436,16 @@ def run_power_thermal_solve(
     out: dict[str, Any] = {"board_name": board.name, **result}
     if not include_fields:
         out.pop("fields", None)
+        if isinstance(out.get("transient"), dict) and isinstance(
+            out["transient"].get("snapshots"), list
+        ):
+            out["transient"] = {
+                **out["transient"],
+                "snapshots": [
+                    {k: v for k, v in snap.items() if k != "fields"}
+                    for snap in out["transient"]["snapshots"]
+                ],
+            }
     return seal_structured_dict(
         out,
         build_watermark_payload(

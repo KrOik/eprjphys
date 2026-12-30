@@ -59,6 +59,20 @@ def thermal_options(
 ) -> dict[str, Any]:
     """An explicit device list replaces all defaults, including when it is empty."""
     trial = dict(data)
+    solve_mode = trial.get("mode", "steady")
+    if solve_mode not in ("steady", "transient"):
+        raise ValueError("mode 仅支持 steady 或 transient。")
+    if solve_mode == "transient":
+        from eprjphys.orchestration.thermal_schemas import ThermalTransientOptions
+
+        raw_tr = trial.get("transient")
+        if raw_tr is not None and not isinstance(raw_tr, Mapping):
+            raise ValueError("transient 配置必须为对象。")
+        tr_model = ThermalTransientOptions.model_validate(dict(raw_tr) if raw_tr else {})
+        trial["mode"] = "transient"
+        trial["transient"] = tr_model.model_dump(mode="json", exclude_none=True)
+    elif "transient" in trial and trial["transient"] is None:
+        trial.pop("transient", None)
     if "airflow" not in trial and trial.get("airflow_m_per_s") is not None:
         trial["airflow"] = trial.pop("airflow_m_per_s")
     if "joule" in trial and not isinstance(trial["joule"], bool):

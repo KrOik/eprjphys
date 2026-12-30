@@ -1794,8 +1794,9 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
                            resistance=stage != "temperature", projection=projection,
                            refresh=force_refresh)
     selected = {r["refdes"]: r for r in trial["devices"]}
-    mesh_pending = stage == "temperature" and data.get("mesh_check", False)
-    enabled = data.get("mesh_check", False) and not mesh_pending
+    is_transient = data.get("mode", "steady") == "transient"
+    mesh_pending = (not is_transient) and stage == "temperature" and data.get("mesh_check", False)
+    enabled = (not is_transient) and data.get("mesh_check", False) and not mesh_pending
     history = []
     trial.update(
         mesh_pending=mesh_pending,
@@ -2104,6 +2105,7 @@ def _trial_heat_sources(board, devices, raw, metadata):
             heatsink_rth_c_per_w=by_ref[ref].heatsink_rth_c_per_w,
             jesd51_footprint_coupling=kind == "package_2r",
             epad_region=source.epad_region if kind == "package_2r" else None,
+            package_family=by_ref[ref].package_family or metadata.get(ref, {}).get("family"),
         )
     return sources, kinds, areas
 
@@ -2212,52 +2214,178 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         changed = any(
             power[r] != w for r, w in zip(model.port_refs, model.port_power_w, strict=True)
         )
-        if changed or state.result is None:
-            initial_delta = None
-            if comparison and projection:
-                initial_delta = prolong_delta(projection.pop(), model)
-            if changed:
-                if state.result is not None:
-                    initial_delta = model._last_delta_t_flat
-                    if model._port_solutions is not None and not model._last_converged_clamped:
-                        delta = np.array([power[r] for r in model.port_refs]) - model.port_power_w
-                        predicted = initial_delta + np.einsum(
-                            "ij,j->i", model._port_solutions, delta
-                        )
-                        if np.all(predicted > -1.e-6):
-                            initial_delta = predicted
-                model.set_device_powers(power)
-            if dc:
-                from .thermal_feedback import solve_feedback
-
-                ir, result, state.iterations, state.feedback_ok = solve_feedback(
-                    board, dc, grid, model, ambient, initial_delta=initial_delta
-                )
-                state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
-                state.drop_mv = 1000 * ir.max_ir_drop_v
-            else:
-                if initial_delta is None:
-                    initial_delta = initial_board_rise(model, sum(power.values()))
-                result = model.solve_with_joule(
-                    joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32,
-                    _initial_delta_t_full=initial_delta, _refinement=comparison,
-                )
-            state.result = result if result.boundary_converged and state.feedback_ok else None
-        else:
-            result = state.result
-        iterations, feedback_ok = state.iterations, state.feedback_ok
-        joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
-        self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
-        matrix = None
-        if resistance and model.thermal_resistance_matrix is not None:
-            response = model.thermal_resistance_matrix
-            cross = response * model.port_power_w[None, :]
-            np.fill_diagonal(cross, 0.)
-            matrix = dict(
-                refdes=list(model.port_refs),
-                c_per_w=response.tolist(),
-                cross_heating_c=cross.tolist(),
+        solve_mode = str(data.get("mode", "steady"))
+        if solve_mode not in ("steady", "transient"):
+            raise ValueError("mode 仅支持 steady 或 transient。")
+        tr_res = None
+        tr_opts = None
+        if solve_mode == "transient":
+            from eprjphys.orchestration.thermal_schemas import (
+                PowerWaveformSpec,
+                ThermalTransientOptions,
             )
+            from eprjphys.solvers.thermal_25d import evaluate_power_waveform
+
+            raw_tr = data.get("transient")
+            if raw_tr is not None and not isinstance(raw_tr, Mapping):
+                raise ValueError("transient 配置必须为对象。")
+            tr_opts = ThermalTransientOptions.model_validate(dict(raw_tr) if raw_tr else {})
+            if changed:
+                model.set_device_powers(power)
+                state.result = None
+
+            init_temp_c: np.ndarray | float | None = ambient
+            init_junc_temp_c: Mapping[str, float] | float | None = None
+            joule_map_w: np.ndarray | None = None
+            iterations = 0
+            feedback_ok = True
+            joule_power_w = 0.0
+            drop_mv = None
+
+            if tr_opts.initial_state == "steady_preheat":
+                if dc:
+                    from .thermal_feedback import solve_feedback
+
+                    ir, preheat_res, iterations, feedback_ok = solve_feedback(
+                        board, dc, grid, model, ambient
+                    )
+                    joule_map_w = ir.joule_power_map_w
+                    joule_power_w = float(ir.joule_power_map_w.sum()) + preheat_res.ground_joule_power_w
+                    drop_mv = 1000 * ir.max_ir_drop_v
+                else:
+                    init_delta = initial_board_rise(model, sum(power.values()))
+                    preheat_res = model.solve_with_joule(
+                        joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32,
+                        _initial_delta_t_full=init_delta,
+                    )
+                init_temp_c = preheat_res.temperature_c
+                init_junc_temp_c = {
+                    dr.refdes: dr.junction_temp_c
+                    for dr in preheat_res.device_results
+                    if dr.junction_temp_c is not None
+                }
+            else:
+                if tr_opts.initial_state == "scalar":
+                    scalar_t0 = ambient if tr_opts.initial_temp_c is None else float(tr_opts.initial_temp_c)
+                    init_temp_c = scalar_t0
+                    init_junc_temp_c = scalar_t0
+                if dc:
+                    from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
+
+                    dc_copy = dict(dc)
+                    dc_copy.pop("include_loop_gnd", None)
+                    dc_copy.pop("gnd_net", None)
+                    rail = CachedDCIRModel.from_board(
+                        board,
+                        **dc_copy,
+                        dx_mm=grid.dx_mm,
+                        dy_mm=grid.dx_mm,
+                        max_grid_cells=grid.max_grid_cells,
+                        discretization=grid,
+                        ignore_disconnected_sinks=True,
+                    )
+                    t_init_val = float(init_temp_c) if isinstance(init_temp_c, (int, float)) else ambient
+                    ir = rail.solve_with_temperature(
+                        temp_c=np.full(rail.copper_mask.shape, t_init_val, dtype=float)
+                    )
+                    joule_map_w = ir.joule_power_map_w
+                    joule_power_w = float(ir.joule_power_map_w.sum())
+                    drop_mv = 1000 * ir.max_ir_drop_v
+
+            default_wf = (
+                tr_opts.waveform.model_dump(mode="json", exclude_none=True)
+                if tr_opts.waveform is not None
+                else None
+            )
+            device_waveforms: dict[str, dict[str, Any]] = {}
+            junc_caps: dict[str, float] = {}
+            for ref, dev_raw in raw.items():
+                if dev_raw.get("waveform") is not None:
+                    wf_spec = PowerWaveformSpec.model_validate(dev_raw["waveform"])
+                    device_waveforms[ref] = wf_spec.model_dump(mode="json", exclude_none=True)
+                elif default_wf is not None:
+                    device_waveforms[ref] = default_wf
+                if dev_raw.get("junction_capacitance_j_per_k") is not None:
+                    junc_caps[ref] = float(dev_raw["junction_capacitance_j_per_k"])
+
+            j_wf_spec = tr_opts.joule_waveform or tr_opts.waveform
+            j_wf_dict = (
+                j_wf_spec.model_dump(mode="json", exclude_none=True)
+                if j_wf_spec is not None
+                else None
+            )
+            joule_scale = (
+                (lambda t_val, _wf=j_wf_dict: evaluate_power_waveform(_wf, t_val))
+                if j_wf_dict is not None
+                else 1.0
+            )
+            tr_res = model.solve_transient(
+                duration_s=tr_opts.duration_s,
+                dt_s=tr_opts.dt_s,
+                n_steps=tr_opts.n_steps,
+                time_grid_mode=tr_opts.time_grid_mode,
+                joule_power_map_w=joule_map_w,
+                device_waveforms=device_waveforms or None,
+                joule_power_scale=joule_scale,
+                initial_temp_c=init_temp_c,
+                initial_junction_temp_c=init_junc_temp_c,
+                junction_capacitance_j_per_k=junc_caps if junc_caps else None,
+                use_default_junction_capacitance=tr_opts.use_default_junction_capacitance,
+                rad_tol_c=1.0e-3,
+                rad_max_iter=12,
+                record_snapshots=tr_opts.max_snapshots > 0,
+                max_snapshots=tr_opts.max_snapshots,
+            )
+            result = tr_res.final_result
+            self_rth_map = {}
+            matrix = None
+        else:
+            if changed or state.result is None:
+                initial_delta = None
+                if comparison and projection:
+                    initial_delta = prolong_delta(projection.pop(), model)
+                if changed:
+                    if state.result is not None:
+                        initial_delta = model._last_delta_t_flat
+                        if model._port_solutions is not None and not model._last_converged_clamped:
+                            delta = np.array([power[r] for r in model.port_refs]) - model.port_power_w
+                            predicted = initial_delta + np.einsum(
+                                "ij,j->i", model._port_solutions, delta
+                            )
+                            if np.all(predicted > -1.e-6):
+                                initial_delta = predicted
+                    model.set_device_powers(power)
+                if dc:
+                    from .thermal_feedback import solve_feedback
+
+                    ir, result, state.iterations, state.feedback_ok = solve_feedback(
+                        board, dc, grid, model, ambient, initial_delta=initial_delta
+                    )
+                    state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
+                    state.drop_mv = 1000 * ir.max_ir_drop_v
+                else:
+                    if initial_delta is None:
+                        initial_delta = initial_board_rise(model, sum(power.values()))
+                    result = model.solve_with_joule(
+                        joule_power_map_w=None, rad_tol_c=5e-4, rad_max_iter=32,
+                        _initial_delta_t_full=initial_delta, _refinement=comparison,
+                    )
+                state.result = result if result.boundary_converged and state.feedback_ok else None
+            else:
+                result = state.result
+            iterations, feedback_ok = state.iterations, state.feedback_ok
+            joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
+            self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
+            matrix = None
+            if resistance and model.thermal_resistance_matrix is not None:
+                response = model.thermal_resistance_matrix
+                cross = response * model.port_power_w[None, :]
+                np.fill_diagonal(cross, 0.)
+                matrix = dict(
+                    refdes=list(model.port_refs),
+                    c_per_w=response.tolist(),
+                    cross_heating_c=cross.tolist(),
+                )
         board_area_frac = model.board_area_fraction
         half_short_side_m = model.half_short_side_m
     if projection is not None and data.get("mesh_check"):
@@ -2314,7 +2442,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             if row["junction_temp_c"] is not None
             else float(device.board_temp_c)
         )
-        if not resistance:
+        if not resistance or tr_res is not None:
             row.update(theta_ja_self_c_per_w=None, theta_ja_effective_c_per_w=None,
                        cross_heating_rise_c=None, max_power_at_ambient_w=None, derating_curve=[])
         else:
@@ -2331,6 +2459,25 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     theta_self_c_per_w=theta,
                 )
             )
+        if tr_res is not None:
+            ref = device.refdes
+            peak_b = tr_res.device_peak_board_temp_c.get(ref, float(device.board_temp_c))
+            peak_j = tr_res.device_peak_junction_temp_c.get(ref) if row["junction_temp_c"] is not None else None
+            row["final_board_temp_c"] = float(device.board_temp_c)
+            row["final_junction_temp_c"] = row["junction_temp_c"]
+            row["peak_board_temp_c"] = float(peak_b)
+            row["peak_junction_temp_c"] = float(peak_j) if peak_j is not None else None
+            row["board_temp_c"] = float(peak_b)
+            if peak_j is not None:
+                row["junction_temp_c"] = float(peak_j)
+                if source.tj_max_c is not None:
+                    row["margin_c"] = float(source.tj_max_c - peak_j)
+                    row["over_temp"] = bool(peak_j > source.tj_max_c)
+            elif is_passive and source.tj_max_c is not None:
+                row["margin_c"] = float(source.tj_max_c - peak_b)
+                row["over_temp"] = bool(peak_b > source.tj_max_c)
+            row["worst_margin_c"] = row["margin_c"]
+            row["t_reach_tj_max_s"] = tr_res.device_t_reach_tj_max_s.get(ref)
         _assess_device(row, c_info, raw[device.refdes], notes)
         row["board_rise_c"] = row["board_temp_c"] - ambient
         row["junction_rise_c"] = (
@@ -2372,7 +2519,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     for i in layer_indices:
         temp = displayed[i]
         fields.append(dict(layer=layer_names[i], temp_c=np.round(temp.ravel(), 4).tolist()))
-    return dict(
+    out_payload = dict(
         devices=rows,
         fields=fields,
         nx=len(xx),
@@ -2411,10 +2558,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         return_notes=list(result.return_notes),
         total_thermal_power_w=device_power_w + joule_power_w,
         drop_mv=drop_mv,
-        stage="full" if resistance else "temperature",
-        thermal_stage="full" if resistance else "temperature",
-        resistance_pending=not resistance,
-        thermal_resistance_included=resistance,
+        stage="full" if (resistance or tr_res is not None) else "temperature",
+        thermal_stage="full" if (resistance or tr_res is not None) else "temperature",
+        resistance_pending=not resistance and tr_res is None,
+        thermal_resistance_included=resistance and tr_res is None,
         thermal_resistance_matrix=matrix,
         connector_cooling=connectors,
         edge_cooling=edges,
@@ -2438,6 +2585,87 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
         bottom_rayleigh=ra_down,
     )
+    if tr_res is not None:
+        all_converged = bool(np.all(tr_res.boundary_converged))
+        step_tols = np.maximum(1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64))
+        step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
+        all_balanced = bool(np.all(np.isfinite(step_errs)) and np.all(step_errs <= step_tols))
+        max_bal_err = float(np.max(step_errs)) if step_errs.size else 0.0
+        peak_over_time = float(np.max(tr_res.peak_temp_c))
+        snap_payloads = []
+        snap_min = float("inf")
+        snap_max = float("-inf")
+        for s_time, s_res in zip(tr_res.snapshot_times_s, tr_res.snapshots, strict=True):
+            s_disp = s_res.peak_map_c if s_res.peak_map_c is not None else s_res.temperature_c
+            if np.any(board_area_frac > 0.0):
+                s_min = float(s_res.temperature_c[:, board_area_frac > 0.0].min())
+            else:
+                s_min = float(s_res.temperature_c.min())
+            snap_min = min(snap_min, s_min)
+            snap_max = max(snap_max, float(s_res.peak_temp_c))
+            s_fields = [
+                dict(layer=layer_names[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
+                for i in layer_indices
+            ]
+            snap_payloads.append(
+                dict(
+                    time_s=float(s_time),
+                    peak_temp_c=float(s_res.peak_temp_c),
+                    min_temp_c=s_min,
+                    mean_temp_c=float(s_res.mean_temp_c),
+                    total_power_w=float(s_res.total_power_w),
+                    fields=s_fields,
+                )
+            )
+        if not math.isfinite(snap_min):
+            snap_min = min_temp_c
+        if not math.isfinite(snap_max):
+            snap_max = peak_over_time
+        out_payload["mode"] = "transient"
+        out_payload["peak_temp_c"] = peak_over_time
+        out_payload["peak_rise_c"] = peak_over_time - ambient
+        out_payload["boundary_converged"] = all_converged
+        out_payload["heat_balance_error_w"] = max_bal_err
+        out_payload["heat_balance_ok"] = all_balanced
+        out_payload["transient"] = dict(
+            duration_s=float(tr_res.times_s[-1]),
+            n_steps=int(len(tr_res.times_s) - 1),
+            time_grid_mode=tr_opts.time_grid_mode if tr_opts is not None else "piecewise_uniform",
+            initial_state=tr_opts.initial_state if tr_opts is not None else "ambient",
+            times_s=[float(v) for v in tr_res.times_s],
+            peak_temp_c=[float(v) for v in tr_res.peak_temp_c],
+            peak_temp_rise_c=[float(v) for v in tr_res.peak_temp_rise_c],
+            mean_temp_c=[float(v) for v in tr_res.mean_temp_c],
+            total_power_w=[float(v) for v in tr_res.total_power_w],
+            storage_heat_w=[float(v) for v in tr_res.storage_heat_w],
+            heat_balance_error_w=[float(v) for v in tr_res.heat_balance_error_w],
+            boundary_converged=[bool(v) for v in tr_res.boundary_converged],
+            all_steps_converged=all_converged,
+            all_steps_balanced=all_balanced,
+            max_heat_balance_error_w=max_bal_err,
+            total_heat_capacity_j_per_k=float(tr_res.total_heat_capacity_j_per_k),
+            preconditioner_builds=int(tr_res.preconditioner_builds),
+            device_junction_temps_c={
+                ref: [float(v) for v in arr]
+                for ref, arr in tr_res.device_junction_temps_c.items()
+            },
+            device_board_temps_c={
+                ref: [float(v) for v in arr]
+                for ref, arr in tr_res.device_board_temps_c.items()
+            },
+            device_powers_w={
+                ref: [float(v) for v in arr]
+                for ref, arr in tr_res.device_powers_w.items()
+            },
+            device_peak_junction_temp_c=dict(tr_res.device_peak_junction_temp_c),
+            device_peak_board_temp_c=dict(tr_res.device_peak_board_temp_c),
+            device_worst_margin_c=dict(tr_res.device_worst_margin_c),
+            device_t_reach_tj_max_s=dict(tr_res.device_t_reach_tj_max_s),
+            snapshot_scale_min_c=float(snap_min),
+            snapshot_scale_max_c=float(snap_max),
+            snapshots=snap_payloads,
+        )
+    return out_payload
 
 
 _THERMAL_CACHE_LOCK = threading.Lock()
@@ -2450,12 +2678,33 @@ _MAX_CACHED_TRIAL_FIELD_SAMPLES = 1_000_000
 
 def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
-    out = {k: (v if k == "fields" else copy.deepcopy(v)) for k, v in payload.items()}
+    out = {
+        k: (v if k in ("fields", "transient") else copy.deepcopy(v))
+        for k, v in payload.items()
+    }
     if isinstance(payload.get("fields"), list):
         out["fields"] = [
             {"layer": f["layer"], "temp_c": list(f["temp_c"])}
             for f in payload["fields"]
         ]
+    if isinstance(payload.get("transient"), Mapping):
+        tr_src = payload["transient"]
+        tr_copy = {
+            k: (v if k == "snapshots" else copy.deepcopy(v))
+            for k, v in tr_src.items()
+        }
+        if isinstance(tr_src.get("snapshots"), list):
+            tr_copy["snapshots"] = [
+                {
+                    **{sk: sv for sk, sv in snap.items() if sk != "fields"},
+                    "fields": [
+                        {"layer": sf["layer"], "temp_c": list(sf["temp_c"])}
+                        for sf in (snap.get("fields") or ())
+                    ],
+                }
+                for snap in tr_src["snapshots"]
+            ]
+        out["transient"] = tr_copy
     return out
 
 
@@ -2625,6 +2874,12 @@ def cached_thermal_trial(
     computed = thermal_trial(board, dict(data), get_grid, dc, pinout=pinout, stage=stage,
                              geometry_hash=geometry_hash, force_refresh=force_refresh)
     field_samples = sum(len(f.get("temp_c") or ()) for f in computed.get("fields") or ())
+    if isinstance(computed.get("transient"), Mapping):
+        field_samples += sum(
+            len(sf.get("temp_c") or ())
+            for snap in (computed["transient"].get("snapshots") or ())
+            for sf in (snap.get("fields") or ())
+        )
     if computed["thermal_resistance_matrix"] is not None:
         field_samples += 2 * len(computed["devices"]) ** 2
     if field_samples <= _MAX_CACHED_TRIAL_FIELD_SAMPLES:

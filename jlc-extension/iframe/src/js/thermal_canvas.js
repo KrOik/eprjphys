@@ -58,9 +58,16 @@
 
     function syncScaleRange() {
       if (!field || !result) return;
-      let fMin = Number.isFinite(result.min_temp_c) ? result.min_temp_c : Infinity;
-      let fMax = Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : -Infinity;
-      if (!Number.isFinite(fMin) || !Number.isFinite(fMax)) {
+      const hasLockedScale = Number.isFinite(result._locked_scale_min_c)
+        && Number.isFinite(result._locked_scale_max_c)
+        && result._locked_scale_max_c > result._locked_scale_min_c;
+      let fMin = hasLockedScale
+        ? result._locked_scale_min_c
+        : (Number.isFinite(result.min_temp_c) ? result.min_temp_c : Infinity);
+      let fMax = hasLockedScale
+        ? result._locked_scale_max_c
+        : (Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : -Infinity);
+      if (!hasLockedScale && (!Number.isFinite(fMin) || !Number.isFinite(fMax))) {
         for (const lf of result.fields || []) {
           for (const v of lf?.temp_c || []) {
             if (!Number.isFinite(v)) continue;
@@ -71,8 +78,10 @@
       }
       if (!Number.isFinite(fMin)) fMin = 25;
       if (!Number.isFinite(fMax)) fMax = fMin + 0.2;
-      for (const r of result.devices || []) {
-        if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
+      if (!hasLockedScale) {
+        for (const r of result.devices || []) {
+          if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
+        }
       }
       const defOpacity = getDefaultOpacity();
       if (scaleCtrl) {

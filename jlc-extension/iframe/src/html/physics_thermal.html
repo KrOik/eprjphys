@@ -1,6 +1,10 @@
 <section id="thermalStudy" aria-label="发热源分析" hidden>
   <div class="th-controls">
     <strong>发热源分析</strong>
+    <select id="thMode" aria-label="热分析模式">
+      <option value="steady" selected>稳态热检</option>
+      <option value="transient">瞬态热分析</option>
+    </select>
     <label>环境 <input id="thAmbient" type="number" min="-40" max="150" value="25" step="any"> °C</label>
     <select id="thConvection" aria-label="对流方式">
       <option value="horizontal">自然对流 · 水平</option>
@@ -35,6 +39,31 @@
     <span class="spacer"></span>
     <span id="thForcedH" class="th-forced-h"></span>
   </div>
+  <div id="thTransientBar" class="th-transient-bar" hidden>
+    <strong>瞬态参数</strong>
+    <label>预设
+      <select id="thTransientPreset" aria-label="瞬态工况预设">
+        <option value="custom">自定义</option>
+        <option value="step">阶跃上电 (10 s)</option>
+        <option value="pulse_50ms">50 ms 脉冲冲击</option>
+        <option value="duty_20">20% 占空比循环</option>
+        <option value="cooldown">稳态预热后断电冷却</option>
+      </select>
+    </label>
+    <label>时长 <input id="thDurationS" type="number" min="0.0001" max="86400" step="any" value="10" aria-label="瞬态总时长"> s</label>
+    <label>步数 <input id="thNSteps" type="number" min="1" max="500" step="1" value="40" aria-label="瞬态时间步数"></label>
+    <label>初态
+      <select id="thInitialState" aria-label="瞬态初始温度状态">
+        <option value="ambient" selected>环境温度</option>
+        <option value="steady_preheat">稳态预热</option>
+        <option value="scalar">指定初温</option>
+      </select>
+    </label>
+    <label id="thInitialTempWrap" hidden>初温 <input id="thInitialTempC" type="number" min="-40" max="300" step="any" value="40" aria-label="初始板温"> °C</label>
+    <label>快照 <input id="thSnapshots" type="number" min="0" max="24" step="1" value="8" aria-label="热图快照数量"></label>
+    <span class="spacer"></span>
+    <span id="thTransientSummary" class="th-forced-h"></span>
+  </div>
   <div id="thStatus" role="status" hidden></div>
   <div id="thMetrics"></div>
   <details id="thMeshReport" hidden>
@@ -68,6 +97,12 @@
           <div id="thTip" hidden></div>
         </div>
         <div class="legend-side" id="thScaleSide"></div>
+      </div>
+      <div id="thScrubberBar" class="th-scrubber-bar" hidden>
+        <button class="btn btn-xs" type="button" id="thScrubPlay" aria-pressed="false" title="播放或暂停瞬态温度场快照">▶ 播放</button>
+        <input type="range" id="thScrubRange" min="0" max="0" step="1" value="0" aria-label="瞬态快照时间轴">
+        <span id="thScrubTime" class="th-mono"></span>
+        <label title="固定整个瞬态过程的颜色标尺，避免帧间色阶跳动"><input id="thScrubLockScale" type="checkbox" checked> 锁定色阶</label>
       </div>
       <div class="canvas-foot field-foot" id="thFoot">
         <span id="thReadout"></span>
@@ -121,6 +156,7 @@
         <button type="button" data-table="rank">温度排行</button>
         <button type="button" data-table="cooling">散热措施</button>
         <button type="button" data-table="derating">热降额/降频</button>
+        <button type="button" data-table="transient" id="thTabTransient" hidden>瞬态 T(t)</button>
         <span id="thResistanceStatus" role="status" aria-live="polite"></span>
         <button type="button" id="thRetryResistance" hidden>重试热阻</button>
         <span class="spacer"></span><span id="thDrop"></span>
