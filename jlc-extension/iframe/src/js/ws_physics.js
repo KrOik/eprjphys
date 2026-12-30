@@ -1123,8 +1123,17 @@
 
     if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.registerHandler === 'function') {
       EpConfigBus.registerHandler('physics', {
-        domains: ['design_rules', 'layout_limits', 'power_intent', 'si_study'],
-        onInvalidate: () => {
+        domains: ['design_rules', 'layout_limits', 'power_intent', 'si_study', 'manifest'],
+        onInvalidate: (ev) => {
+          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+          const manifestOnly = domains.length > 0 && domains.every((d) => d === 'manifest');
+          if (manifestOnly) {
+            if (typeof renderRightPane === 'function') renderRightPane();
+            if (typeof ThermalStudy !== 'undefined' && ThermalStudy && typeof ThermalStudy.sync === 'function') {
+              ThermalStudy.sync();
+            }
+            return;
+          }
           state.rulesDirty = true;
           if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('规则已更改，请重新规划。');
           if (typeof invalidateBoardClientCache === 'function') {
@@ -1136,7 +1145,16 @@
             if (state.activeRightTab === 'rails' && typeof renderRightPane === 'function') renderRightPane();
           }
         },
-        onReload: async () => {
+        onReload: async (ev) => {
+          const domains = Array.isArray(ev && ev.domains) ? ev.domains : [];
+          const manifestOnly = domains.length > 0 && domains.every((d) => d === 'manifest');
+          if (manifestOnly) {
+            if (typeof renderRightPane === 'function') renderRightPane();
+            if (typeof ThermalStudy !== 'undefined' && ThermalStudy && typeof ThermalStudy.sync === 'function') {
+              ThermalStudy.sync();
+            }
+            return;
+          }
           if (state.railScanReport && Array.isArray(state.railScanReport.rails)) {
             if (typeof sortAndRankRailScanRows === 'function') sortAndRankRailScanRows(state.railScanReport.rails);
             if (typeof updateRailsTabBadge === 'function') updateRailsTabBadge();

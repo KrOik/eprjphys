@@ -197,8 +197,8 @@ const groups = {
     exports: ['Bus', 'state', 'SilkscreenWorkbench'],
   },
   'panel:signoff': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'WaiverPopover'],
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
@@ -276,6 +276,21 @@ const groups = {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],
     mocks: ['vcsCurrentDiff'],
+  },
+  'panel:tables': {
+    files: [
+      'core_state', 'store', 'components', 'config_hot_reload',
+      'intent_presets', 'physics_intent', 'physics_heatmap_overlays',
+      'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'waiver_popover', 'table_controller', 'inspectable_items',
+      'physics_impedance', 'physics_inspector', 'physics_tabs', 'physics_thermal',
+    ],
+    exports: [
+      'state', 'Bus', 'EDS', 'EpConfigBus', 'ManifestRulesEditor',
+      'WaiverPopover', 'PhysicsTableController', 'InspectableController',
+      'renderRightPane', 'renderImpedanceTab', 'renderRailsScanTab',
+      'ThermalStudy',
+    ],
   },
 };
 

@@ -445,6 +445,8 @@
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,
     hidePassed: true,
+    hideWaived: false,
+    tableStates: {},
     canvasPatchHitboxes: [],
     hoveredPatchId: null,
     exportingReport: false,

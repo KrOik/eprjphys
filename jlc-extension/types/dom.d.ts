@@ -249,9 +249,6 @@ interface PanelTags {
   "btnSoMoreMenu": "button";
   "btnSoRerun": "button";
   "btnSoToggleCollision3d": "button";
-  "btnSoWaiverCancel": "button";
-  "btnSoWaiverClose": "button";
-  "btnSoWaiverSave": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
   "btnStdCanvasProbe": "button";
@@ -401,6 +398,7 @@ interface PanelTags {
   "chkGndTraceMutual": "input";
   "chkGndVias": "input";
   "chkHidePassed": "input";
+  "chkHideWaived": "input";
   "chkHlComponents": "input";
   "chkHlCopper": "input";
   "chkHlModified": "input";
@@ -979,12 +977,6 @@ interface PanelTags {
   "silkWidthReadout": "div";
   "silkscreenWorkbenchPanel": "section";
   "soTargetSelect": "select";
-  "soWaiverApprover": "input";
-  "soWaiverExpires": "input";
-  "soWaiverForm": "form";
-  "soWaiverReason": "textarea";
-  "soWaiverRuleId": "input";
-  "soWaiverScope": "input";
   "spRefOverlaySelect": "select";
   "spUnitSelect": "select";
   "splitsFeedSearch": "input";

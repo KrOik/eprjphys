@@ -3081,14 +3081,14 @@
         const btnWaive = body.querySelector('#btnInsSoWaiveFinding');
         const waiverDrawer = body.querySelector('#soWaiverDrawer');
         if (btnWaive && waiverDrawer && sel && sel.item) {
-          let waiverKeydownHandler = null;
+          let unmountWaiverForm = null;
           const closeWaiverDrawer = (restoreFocus = true) => {
             waiverDrawer.hidden = true;
             waiverDrawer.innerHTML = '';
             btnWaive.setAttribute('aria-expanded', 'false');
-            if (waiverKeydownHandler) {
-              document.removeEventListener('keydown', waiverKeydownHandler, true);
-              waiverKeydownHandler = null;
+            if (unmountWaiverForm) {
+              unmountWaiverForm();
+              unmountWaiverForm = null;
             }
             if (restoreFocus && btnWaive.isConnected !== false && typeof btnWaive.focus === 'function') {
               try { btnWaive.focus(); } catch (_e) {}
@@ -3101,89 +3101,39 @@
             const prefillScope = f.net || f.refdes || parsedLoc.fileLoc || '*';
             const prefillApprover = (state.vcs && state.vcs.owner) || state.defaultOwner || 'human:engineer';
             const defaultExp = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
-            waiverDrawer.innerHTML =
-              '<div class="so-waiver-drawer-head">' +
-                '<strong id="soWaiverDrawerTitle">添加签核豁免</strong>' +
-                '<button type="button" class="btn btn-xs btn-ghost" id="btnSoWaiverClose" aria-label="关闭豁免面板">✕</button>' +
-              '</div>' +
-              '<form id="soWaiverForm" class="so-waiver-form">' +
-                '<label class="so-waiver-field"><span>规则编号</span><input id="soWaiverRuleId" type="text" class="mono" value="' + escapeHtml(prefillRuleId) + '" required /></label>' +
-                '<label class="so-waiver-field"><span>适用范围</span><input id="soWaiverScope" type="text" class="mono" value="' + escapeHtml(prefillScope) + '" placeholder="* 或网络/位号" required /></label>' +
-                '<label class="so-waiver-field"><span>豁免理由</span><textarea id="soWaiverReason" rows="2" placeholder="必填：说明为何此违例可控或已评审通过" required></textarea></label>' +
-                '<div class="so-waiver-row">' +
-                  '<label class="so-waiver-field"><span>审批人</span><input id="soWaiverApprover" type="text" value="' + escapeHtml(prefillApprover) + '" /></label>' +
-                  '<label class="so-waiver-field"><span>到期日</span><input id="soWaiverExpires" type="date" value="' + escapeHtml(defaultExp) + '" /></label>' +
-                '</div>' +
-                '<div id="soWaiverError" class="so-waiver-error" role="alert" hidden></div>' +
-                '<div class="so-waiver-actions">' +
-                  '<button type="button" class="btn btn-xs" id="btnSoWaiverCancel">取消</button>' +
-                  '<button type="submit" class="btn btn-xs btn-primary" id="btnSoWaiverSave">保存豁免</button>' +
-                '</div>' +
-              '</form>';
             waiverDrawer.hidden = false;
             btnWaive.setAttribute('aria-expanded', 'true');
-            const closeBtn = waiverDrawer.querySelector('#btnSoWaiverClose');
-            const cancelBtn = waiverDrawer.querySelector('#btnSoWaiverCancel');
-            const form = waiverDrawer.querySelector('#soWaiverForm');
-            const reasonEl = /** @type {HTMLTextAreaElement | null} */ (waiverDrawer.querySelector('#soWaiverReason'));
-            const errEl = /** @type {HTMLElement | null} */ (waiverDrawer.querySelector('#soWaiverError'));
-            if (closeBtn) closeBtn.addEventListener('click', () => closeWaiverDrawer(true));
-            if (cancelBtn) cancelBtn.addEventListener('click', () => closeWaiverDrawer(true));
-            if (waiverKeydownHandler) document.removeEventListener('keydown', waiverKeydownHandler, true);
-            waiverKeydownHandler = (ev) => {
-              if (ev.key !== 'Escape' || waiverDrawer.hidden) return;
-              ev.preventDefault();
-              ev.stopPropagation();
-              closeWaiverDrawer(true);
-            };
-            document.addEventListener('keydown', waiverKeydownHandler, true);
-            if (form) {
-              form.addEventListener('submit', async (ev) => {
-                ev.preventDefault();
-                const ruleId = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverRuleId'))?.value || '').trim();
-                const scope = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverScope'))?.value || '*').trim() || '*';
-                const reason = String(reasonEl?.value || '').trim();
-                const approvedBy = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverApprover'))?.value || '').trim();
-                const expiresOn = String(/** @type {HTMLInputElement | null} */ (waiverDrawer.querySelector('#soWaiverExpires'))?.value || '').trim();
-                if (!ruleId || !reason) {
-                  if (errEl) {
-                    errEl.textContent = !ruleId ? '请填写规则编号。' : '请填写豁免理由。';
-                    errEl.hidden = false;
-                  }
-                  if (!reason && reasonEl) reasonEl.focus();
-                  return;
-                }
-                if (errEl) errEl.hidden = true;
-                const saveBtn = /** @type {HTMLButtonElement | null} */ (waiverDrawer.querySelector('#btnSoWaiverSave'));
-                if (saveBtn) saveBtn.disabled = true;
-                try {
-                  if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function') {
-                    const res = await ManifestRulesEditor.addWaiverAndSave({
-                      rule_id: ruleId,
-                      scope,
-                      reason,
-                      approved_by: approvedBy,
-                      expires_on: expiresOn || null,
-                    });
-                    const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
-                      ? res.changedDomains
-                      : ['manifest'];
-                    if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-                      EpConfigBus.emitChange(domains, { source: 'signoff_waiver_drawer' });
-                    }
-                    closeWaiverDrawer(true);
-                    showBanner('已添加豁免（' + ruleId + '），正在刷新签核状态…', 'ok');
-                  }
-                } catch (err) {
-                  if (saveBtn) saveBtn.disabled = false;
-                  if (errEl) {
-                    errEl.textContent = '保存豁免失败：' + ((err && err.message) || String(err));
-                    errEl.hidden = false;
-                  }
-                }
-              });
+            if (unmountWaiverForm) {
+              unmountWaiverForm();
+              unmountWaiverForm = null;
             }
-            if (reasonEl) reasonEl.focus();
+            if (typeof WaiverPopover !== 'undefined' && WaiverPopover && typeof WaiverPopover.mountForm === 'function') {
+              unmountWaiverForm = WaiverPopover.mountForm(
+                waiverDrawer,
+                {
+                  rule_id: prefillRuleId,
+                  scope: prefillScope,
+                  approved_by: prefillApprover,
+                  expires_on: defaultExp,
+                },
+                {
+                  titleId: 'soWaiverDrawerTitle',
+                  formId: 'soWaiverForm',
+                  ruleIdInputId: 'soWaiverRuleId',
+                  scopeInputId: 'soWaiverScope',
+                  reasonInputId: 'soWaiverReason',
+                  approverInputId: 'soWaiverApprover',
+                  expiresInputId: 'soWaiverExpires',
+                  errorId: 'soWaiverError',
+                  closeBtnId: 'btnSoWaiverClose',
+                  cancelBtnId: 'btnSoWaiverCancel',
+                  saveBtnId: 'btnSoWaiverSave',
+                  source: 'signoff_waiver_drawer',
+                  successBanner: '已添加豁免（' + prefillRuleId + '），正在刷新签核状态…',
+                  onClose: (restore) => closeWaiverDrawer(restore),
+                }
+              );
+            }
           };
           btnWaive.addEventListener('click', () => {
             if (!waiverDrawer.hidden) closeWaiverDrawer(true);
