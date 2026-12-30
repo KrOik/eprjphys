@@ -367,11 +367,30 @@ const groups = {
   },
   'panel:menu-button': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'shortcuts',
       'router', 'vcs_client', 'shell_chrome', 'ws_physics', 'physics_standard',
       'waiver_popover', 'ws_signoff',
     ],
     exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'bindShellChrome', 'PhysicsPanel', 'WsSignoff'],
+  },
+  'panel:shortcuts': {
+    files: [
+      'core_utils', 'core_state', 'store', 'core_theme', 'components', 'shortcuts',
+      'dialog_focus', 'router', 'vcs_client', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
+      'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'ws_review',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EDS',
+      'DEFAULT_CANVAS_CONTROLS', 'normalizeCanvasControls', 'getCanvasControls', 'updateCanvasControls',
+      'bindShellChrome', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer',
+      'openShortcutsDialog', 'closeShortcutsDialog', 'isShortcutsDialogOpen', 'syncShortcutsDialogKeys',
+      'PcbCanvasEngine', 'WsReview',
+    ],
+    mocks: ['vcsCurrentDiff'],
   },
 };
 
@@ -407,7 +426,11 @@ export default defineConfig({
         'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
         'ws_analytics', 'gnd_workbench_curves',
       ].some(name => group.files.includes(name));
+      const needsShortcuts = [
+        'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
+      ].some(name => group.files.includes(name));
       const wanted = [...group.files];
+      if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
       if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
       if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');

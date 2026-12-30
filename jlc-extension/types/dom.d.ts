@@ -388,6 +388,7 @@ interface PanelTags {
   "cfgPerfModeEnabled": "input";
   "cfgPerfModeRow": "div";
   "cfgRepoRoot": "input";
+  "cfgSingleCharShortcuts": "input";
   "cfgTaskOtaStatus": "span";
   "cfgTaskRollback": "button";
   "cfgTechSummary": "div";
@@ -504,6 +505,8 @@ interface PanelTags {
   "edsShortcutsNavHeading": "h3";
   "edsShortcutsPhysicsHeading": "h3";
   "edsShortcutsReviewHeading": "h3";
+  "edsShortcutsSingleCharHint": "span";
+  "edsShortcutsSingleCharToggle": "input";
   "edsShortcutsSubtitle": "p";
   "edsShortcutsTitle": "h2";
   "edsShortcutsZoomHeading": "h3";
