@@ -394,20 +394,21 @@ export default {
       if (!distinctId && !eraseInstallFp) {
         return jsonResponse({ ok: false, error: "missing_erasure_identifier" }, 400);
       }
+      const scopedInstallFp = verifiedInstallFp || eraseInstallFp;
       try {
         let stmt;
-        if (distinctId && eraseInstallFp) {
+        if (distinctId && scopedInstallFp) {
           stmt = env.TELEMETRY_DB.prepare(
-            "DELETE FROM telemetry_batches WHERE distinct_id = ? OR install_fp = ?",
-          ).bind(distinctId, eraseInstallFp);
-        } else if (distinctId) {
+            "DELETE FROM telemetry_batches WHERE distinct_id = ? AND install_fp = ?",
+          ).bind(distinctId, scopedInstallFp);
+        } else if (scopedInstallFp) {
+          stmt = env.TELEMETRY_DB.prepare(
+            "DELETE FROM telemetry_batches WHERE install_fp = ?",
+          ).bind(scopedInstallFp);
+        } else {
           stmt = env.TELEMETRY_DB.prepare(
             "DELETE FROM telemetry_batches WHERE distinct_id = ?",
           ).bind(distinctId);
-        } else {
-          stmt = env.TELEMETRY_DB.prepare(
-            "DELETE FROM telemetry_batches WHERE install_fp = ?",
-          ).bind(eraseInstallFp);
         }
         const res = await stmt.run();
         const deleted = Number(res?.meta?.changes ?? res?.changes ?? 0);
