@@ -13,7 +13,10 @@
     if (boardChanged && typeof engine.clearProbe === 'function') {
       engine.clearProbe();
     }
-    engine.setScene(scene, { fit: !geometry || geometry !== viewportGeometry });
+    engine.setScene(scene, {
+      fit: !geometry || geometry !== viewportGeometry,
+      preserveProbe: !boardChanged,
+    });
     if (scene) viewportGeometry = geometry;
   }
 

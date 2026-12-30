@@ -391,8 +391,14 @@
 
       setScene(scene, opts) {
         const nextScene = scene && typeof scene === 'object' ? scene : null;
-        if (!nextScene || nextScene !== this.scene) {
+        const o = opts || {};
+        const sceneChanged = nextScene !== this.scene;
+        if (!nextScene || sceneChanged) {
           this.releaseBuffers();
+          if (!nextScene || o.preserveProbe !== true) {
+            this.clearProbe();
+            this.interactionMode = 'select';
+          }
         } else {
           this._resetMaskCacheFields();
           this._maskSample = null;
@@ -422,7 +428,6 @@
         this._visualBboxScene = null;
         this._visualBbox = null;
         this._buildLayerBuckets();
-        const o = opts || {};
         if (this.scene && !this.activeLayer && this._copperLayerOrder.length > 0) {
           this.activeLayer = this._copperLayerOrder[0] || null;
         }
