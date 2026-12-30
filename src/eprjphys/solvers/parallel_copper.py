@@ -8,6 +8,7 @@ from collections import defaultdict, deque
 import numpy as np
 import shapely as sh
 
+from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 from eprjphys.solvers.analytical import ipc2152_approx_current_a
 from eprjphys.solvers.stitch_coverage import pad_shape
 
@@ -148,7 +149,7 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
         if not math.isfinite(t) or t <= 0 or px.is_empty or py.is_empty or px.intersects(py):
             return None
         width, hint = probe(shape, px, py)
-        unit = ipc2152_approx_current_a(t / 25.4 / 0.0254, rise, inner)
+        unit = ipc2152_approx_current_a(t * MM_TO_METERS / MIL_TO_MM**2, rise, inner)
         capacity = min(17.5 if inner else 35, unit * width**0.725)
         return dict(
             layer=metal.name,
@@ -216,7 +217,7 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
                 (
                     share
                     / ipc2152_approx_current_a(
-                        branch["copper_um"] / 25.4 / 0.0254, rise, branch["internal"]
+                        branch["copper_um"] * MM_TO_METERS / MIL_TO_MM**2, rise, branch["internal"]
                     )
                 )
                 ** (1 / 0.725),
@@ -283,7 +284,7 @@ def assess(atlas, board, a, b, amps, rise, thickness, plating, probe, cache):
             if t <= 0 or t >= v.drill_mm / 2:
                 return dict(out, reason="invalid plating geometry")
             area = math.pi * t * (v.drill_mm - t)
-            val = min(17.5, ipc2152_approx_current_a(area / 0.0254**2, rise, True))
+            val = min(17.5, ipc2152_approx_current_a(area / MIL_TO_MM**2, rise, True))
             barrels.append(
                 dict(
                     xy_mm=[v.x_mm, v.y_mm],

@@ -19,6 +19,7 @@ from eprjphys.core.component_catalog import (
 from eprjphys.core.intent import is_ground_net_name, is_power_net_name
 from eprjphys.core.net_classification import guess_voltage_from_net_name, is_power_or_supply_net
 from eprjphys.core.passive_fields import resistance
+from eprjphys.core.units import CU_RHO_20C, NOMINAL_1OZ_COPPER_M
 
 from .mesh_25d import (
     BoardDiscretization,
@@ -60,7 +61,9 @@ class _Plane:
 def _ground_planes(board, z):
     # Never bridge a slot by merging different nets or a projected layer stack.
     groups = {}
-    thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    thickness = {
+        layer.name: layer.thickness_m or NOMINAL_1OZ_COPPER_M for layer in board.copper_layers()
+    }
     twin_cache: dict[tuple, list[tuple[Any, bytes]]] = {}
     for p in board.polygons:
         if p.layer in z and (
@@ -728,15 +731,15 @@ def _strip_edges(board, legs):
             edges[key] = (amps, w)
     # Shared sections carry the sum, not the sum of squared branch currents.
     z = board_layer_z_positions_mm(board)
-    t = {c.name: c.thickness_m or 35e-6 for c in board.copper_layers()}
+    t = {c.name: c.thickness_m or NOMINAL_1OZ_COPPER_M for c in board.copper_layers()}
     start, end, current, widths = [], [], [], []
     resistance = 0.0
     for (_, p, q), (amps, w) in edges.items():
         a = np.array([*p[:2], z[p[2]]]) * 1e-3
         b = np.array([*q[:2], z[q[2]]]) * 1e-3
         length = np.linalg.norm(b - a)
-        thick = t[p[2]] if p[2] == q[2] else 35e-6
-        resistance += 1.724e-8 * length / (thick * w * 1e-3) * amps**2
+        thick = t[p[2]] if p[2] == q[2] else NOMINAL_1OZ_COPPER_M
+        resistance += CU_RHO_20C * length / (thick * w * 1e-3) * amps**2
         # Subdivide long straight runs before the midpoint Neumann quadrature.
         count = max(1, int(np.ceil(length / 0.5e-3)))
         if count + len(start) > 6000:
@@ -756,7 +759,9 @@ def _parallel_bars(board, legs, plane, bar_paths=None):
     Any alternative current path, bend or width change needs the mesh for L too.
     """
     z = board_layer_z_positions_mm(board)
-    thickness = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    thickness = {
+        layer.name: layer.thickness_m or NOMINAL_1OZ_COPPER_M for layer in board.copper_layers()
+    }
     bars = []
     seen = set()
     for leg in legs:
@@ -880,7 +885,9 @@ def hot_loop(board, grid, src, *, planes=None, diagnostics=None, bar_paths=None)
         partial, correction = bars
     else:
         z = board_layer_z_positions_mm(board)
-        thickness = {z[c.name] * 1e-3: c.thickness_m or 35e-6 for c in board.copper_layers()}
+        thickness = {
+            z[c.name] * 1e-3: c.thickness_m or NOMINAL_1OZ_COPPER_M for c in board.copper_layers()
+        }
         partial, correction = _mesh_inductance(a, b, amps, widths, plane_z, thickness)
     if diagnostics is not None:
         diagnostics.update(
@@ -905,7 +912,7 @@ def _mesh_inductance(a, b, amps, widths, plane_z, thickness):
         image = mirror_z(mid, plane_z)
         image_vectors = vectors * [-1, -1, 1]
     dims = [
-        (max(round(d, 10), 1e-10), w, thickness.get(level, 35e-6))
+        (max(round(d, 10), 1e-10), w, thickness.get(level, NOMINAL_1OZ_COPPER_M))
         for d, w, level in zip(length, widths, mid[:, 2], strict=True)
     ]
     self_l = np.array([rectangular_self_h(*size) for size in dims])
@@ -959,7 +966,9 @@ def _section_geometry(board, t, lines, z, opt, planes):
     victim_strip = victim.buffer(t.width_mm / 2, cap_style="flat")
     nearby = [p for p in candidates if p.copper.covers(victim_strip)]
     ref = min(nearby or candidates, key=lambda p: abs(p.z_mm - z[t.layer]), default=None)
-    thicknesses = {layer.name: layer.thickness_m or 35e-6 for layer in board.copper_layers()}
+    thicknesses = {
+        layer.name: layer.thickness_m or NOMINAL_1OZ_COPPER_M for layer in board.copper_layers()
+    }
     thick = thicknesses[t.layer]
 
     def dielectric_height(p):
@@ -1014,7 +1023,9 @@ def _line_params(
     thick = thicknesses[t.layer]
     cs = sections[key] if sections is not None else _solve_section(key)
     freq = s.imag / (2 * np.pi)
-    gamma, transmission = shielding(freq, ref.thickness_m if ref else 35e-6, h * 0.001)
+    gamma, transmission = shielding(
+        freq, ref.thickness_m if ref else NOMINAL_1OZ_COPPER_M, h * 0.001
+    )
     source_strip = (
         geom.buffer(width / 2, cap_style="flat") if geom.geom_type == "LineString" else geom
     )
@@ -1188,8 +1199,8 @@ def _line_params(
             return np.nan_to_num(shared[:, iy, ix]).sum()
 
         common = sample(t.start_mm) - sample(t.end_mm)
-    skin = np.sqrt(2 * 1.724e-8 / (MU * s.imag))
-    resistance = 1.724e-8 * length / (t.width_mm * 0.001 * np.minimum(2 * skin, thick))
+    skin = np.sqrt(2 * CU_RHO_20C / (MU * s.imag))
+    resistance = CU_RHO_20C * length / (t.width_mm * 0.001 * np.minimum(2 * skin, thick))
     detour = 0
     if ref:
         # A split near either end of a long trace is missed by a midpoint test.
@@ -1305,7 +1316,7 @@ def _receiver(traces, params, opt, s, voltage, hot, coil, has_field, vias, z):
             h = (z2 - z1) * 1e-3
             width = np.pi * max(via.drill_mm * 1e-3, 1e-6)
             plating = max(via.plating_m, 1e-8)
-            r = 1.724e-8 * h / (width * plating)
+            r = CU_RHO_20C * h / (width * plating)
             inductance = rectangular_self_h(h, width, plating) if h > 0 else 0
             barrels.append((i, j, 1 / (r + 1e-8 + s * inductance)))
     neighbors = [set() for _ in nodes]
