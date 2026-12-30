@@ -21,14 +21,12 @@ from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
-from eprjphys.orchestration.comparison import _comparison_origin
+from eprjphys.orchestration.comparison import comparison_origin as _comparison_origin
 from eprjphys.patching.line_edits import LINE_KINDS
 from eprjphys.patching.models import PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
-    _bundle_metrics_dict,
-    _safe_load_power_intent,
     inspect_rail_roles,
     intent_from_dict,
     intent_to_dict,
@@ -39,6 +37,12 @@ from eprjphys.pipeline import (
     run_what_if,
     save_intent,
     scan_all_rails,
+)
+from eprjphys.pipeline import (
+    bundle_metrics_dict as _bundle_metrics_dict,
+)
+from eprjphys.pipeline import (
+    safe_load_power_intent as _safe_load_power_intent,
 )
 from eprjphys.server.progressive_jobs import job_stages
 from eprjphys.solvers.field_whatif import evaluate_whatif_local_roi

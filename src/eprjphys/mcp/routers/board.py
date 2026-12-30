@@ -46,8 +46,8 @@ from eprjphys.mcp.schemas.board import (
     BoardTopologyResponse,
 )
 from eprjphys.mcp.schemas.common import decode_offset_cursor, encode_offset_cursor
-from eprjphys.services.board_selector import (
-    _FALLBACK_HANDLES_ATTR as _FALLBACK_HANDLES_ATTR,
+from eprjphys.services.board_selector import (  # noqa: F401
+    FALLBACK_HANDLES_ATTR as _FALLBACK_HANDLES_ATTR,
 )
 from eprjphys.services.board_selector import (
     ResolvedBoardSource,

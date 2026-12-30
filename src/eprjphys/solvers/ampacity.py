@@ -30,12 +30,14 @@ from eprjphys.solvers.stitch_coverage import pad_shape
 
 
 def positive(x):
+    """Validate and return a positive finite float for ampacity inputs."""
     v = float(x)
     if not math.isfinite(v) or v <= 0:
         raise ValueError("expected positive finite amperes, thickness or temperature rise")
     return v
 
 
+positive_float = positive
 _positive = positive
 
 
@@ -252,11 +254,21 @@ def _rating(part):
 def sheet_ratings(board, path):
     """Read only explicitly selected adjacent sheets. Never follow embedded paths."""
     from eprjphys.formats.kicad_sexpr import (
-        _atoms,
-        _child,
-        _child_str,
-        _children,
-        _head,
+        atoms as _atoms,
+    )
+    from eprjphys.formats.kicad_sexpr import (
+        child as _child,
+    )
+    from eprjphys.formats.kicad_sexpr import (
+        child_str as _child_str,
+    )
+    from eprjphys.formats.kicad_sexpr import (
+        children as _children,
+    )
+    from eprjphys.formats.kicad_sexpr import (
+        head as _head,
+    )
+    from eprjphys.formats.kicad_sexpr import (
         parse_sexpr,
     )
 

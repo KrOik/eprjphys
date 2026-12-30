@@ -300,7 +300,7 @@ def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
-def _serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
+def serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
     """Convert optional Loop IR / ROI solver dataclasses or dicts to JSON-safe summary dicts."""
     if obj is None:
         return None
@@ -367,7 +367,10 @@ def _serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
     return out or None
 
 
-def _extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
+_serialize_optional_solver_result = serialize_optional_solver_result
+
+
+def extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
     if loop_ir_result is None:
         return None
     if isinstance(loop_ir_result, Mapping):
@@ -380,6 +383,9 @@ def _extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
         if val is not None:
             return float(val)
     return None
+
+
+_extract_loop_drop_mv = extract_loop_drop_mv
 
 
 def _run_loop_ir_if_requested(

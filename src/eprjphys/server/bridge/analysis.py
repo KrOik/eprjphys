@@ -49,11 +49,15 @@ from eprjphys.patching.generator import PatchConstraints
 from eprjphys.patching.models import PatchKind, widening_disabled
 from eprjphys.pipeline import (
     BoardAnalysisBundle,
-    _extract_loop_drop_mv,
-    _serialize_optional_solver_result,
     compute_geometry_hash,
     inspect_rail_roles,
     run_board_analysis,
+)
+from eprjphys.pipeline import (
+    extract_loop_drop_mv as _extract_loop_drop_mv,
+)
+from eprjphys.pipeline import (
+    serialize_optional_solver_result as _serialize_optional_solver_result,
 )
 from eprjphys.report.summary import build_overall_assessment, describe_hotspot, describe_via
 from eprjphys.server.progressive_jobs import ProgressiveJob

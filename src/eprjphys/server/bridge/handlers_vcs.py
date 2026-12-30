@@ -33,7 +33,9 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
-    _compute_path_sha256,
+    compute_path_sha256 as _compute_path_sha256,
+)
+from eprjphys.vcs.ci_runner import (
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
