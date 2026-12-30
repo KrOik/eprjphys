@@ -81,6 +81,83 @@ class ChassisContactInput(_StrictInputModel):
         return self
 
 
+class PowerWaveformSpec(_StrictInputModel):
+    """Dimensionless per-device or rail power waveform multiplier over time."""
+
+    type: Literal[
+        "constant", "step", "pulse", "duty_cycle", "cooldown", "piecewise_linear"
+    ] = Field(default="constant", description="Waveform shape.")
+    scale: float = Field(default=1.0, ge=0.0, le=1000.0, description="Nominal scale.")
+    on_scale: float | None = Field(default=None, ge=0.0, le=1000.0, description="ON scale.")
+    off_scale: float = Field(default=0.0, ge=0.0, le=1000.0, description="OFF scale.")
+    t_on_s: float | None = Field(default=None, ge=0.0, description="Step turn-on time (s).")
+    t_off_s: float | None = Field(default=None, ge=0.0, description="Cooldown turn-off time (s).")
+    t_start_s: float | None = Field(default=None, ge=0.0, description="Pulse start time (s).")
+    t_end_s: float | None = Field(default=None, ge=0.0, description="Pulse end time (s).")
+    pulse_width_s: float | None = Field(default=None, gt=0.0, description="Pulse width (s).")
+    period_s: float | None = Field(default=None, gt=0.0, description="Duty-cycle period (s).")
+    duty: float | None = Field(default=None, ge=0.0, le=1.0, description="Duty ratio [0, 1].")
+    phase_s: float = Field(default=0.0, ge=0.0, description="Duty-cycle phase offset (s).")
+    points: list[list[float]] | None = Field(
+        default=None, description="Piecewise-linear [time_s, scale] knots."
+    )
+
+    @model_validator(mode="after")
+    def _validate_waveform(self) -> "PowerWaveformSpec":
+        if self.type == "duty_cycle":
+            if self.period_s is None:
+                raise ValueError("duty_cycle waveform requires period_s > 0.")
+        elif self.type == "pulse":
+            t_start = 0.0 if self.t_start_s is None else self.t_start_s
+            if self.t_end_s is not None and self.t_end_s <= t_start:
+                raise ValueError("pulse waveform requires t_end_s > t_start_s.")
+            if self.t_end_s is None and self.pulse_width_s is None:
+                raise ValueError("pulse waveform requires pulse_width_s or t_end_s.")
+        elif self.type == "piecewise_linear":
+            if not self.points or len(self.points) < 2:
+                raise ValueError("piecewise_linear waveform requires at least 2 [time_s, scale] points.")
+            prev_t = -1.0
+            for pt in self.points:
+                if len(pt) != 2:
+                    raise ValueError("Each piecewise_linear point must be [time_s, scale].")
+                t_val, s_val = float(pt[0]), float(pt[1])
+                if t_val < 0.0 or s_val < 0.0:
+                    raise ValueError("piecewise_linear times and scales must be non-negative.")
+                if prev_t >= 0.0 and t_val <= prev_t:
+                    raise ValueError("piecewise_linear times must be strictly increasing.")
+                prev_t = t_val
+        return self
+
+
+class ThermalTransientOptions(_StrictInputModel):
+    """Typed transient solve configuration block when ``mode='transient'``."""
+
+    duration_s: float = Field(default=60.0, gt=0.0, le=86400.0, description="Duration (s).")
+    dt_s: float | None = Field(default=None, gt=0.0, le=86400.0, description="Fixed dt (s).")
+    n_steps: int | None = Field(default=None, ge=1, le=500, description="Step count (max 500).")
+    time_grid_mode: Literal["piecewise_uniform", "uniform"] = Field(
+        default="piecewise_uniform", description="Time grid partitioning mode."
+    )
+    initial_state: Literal["ambient", "scalar", "steady_preheat"] = Field(
+        default="ambient", description="Initial thermal state."
+    )
+    initial_temp_c: float | None = Field(
+        default=None, ge=-40.0, le=300.0, description="Scalar initial temperature (C)."
+    )
+    max_snapshots: int = Field(
+        default=12, ge=0, le=24, description="Maximum 2D field snapshots to capture (0..24)."
+    )
+    use_default_junction_capacitance: bool = Field(
+        default=True, description="Use default package junction capacitance priors when omitted."
+    )
+    waveform: PowerWaveformSpec | None = Field(
+        default=None, description="Default waveform for devices without an explicit waveform."
+    )
+    joule_waveform: PowerWaveformSpec | None = Field(
+        default=None, description="Waveform scaling the DC-IR Joule power map when joule=True."
+    )
+
+
 class ThermalTrialDeviceSpec(_StrictInputModel):
     """Device heat-source and JEDEC 2R override entry for `eprjphys_power_thermal_solve`."""
 
@@ -125,11 +202,23 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     thermal_model_source: str | None = Field(
         default=None, max_length=512, description="Model source."
     )
+    waveform: PowerWaveformSpec | None = Field(
+        default=None, description="Per-device transient power waveform."
+    )
+    junction_capacitance_j_per_k: float | None = Field(
+        default=None, ge=0.0, le=1000.0, description="Junction thermal capacitance (J/K)."
+    )
 
 
 class ThermalSolveOptions(_StrictInputModel):
     """Typed thermal solve options shared between CLI (`--config`) and MCP requests."""
 
+    mode: Literal["steady", "transient"] = Field(
+        default="steady", description="Thermal solve mode ('steady' or 'transient')."
+    )
+    transient: ThermalTransientOptions | None = Field(
+        default=None, description="Transient solve options when mode='transient'."
+    )
     devices: list[ThermalTrialDeviceSpec] | None = Field(
         default=None, description="Selected heat sources. Omit for enabled catalog inputs."
     )
@@ -197,6 +286,8 @@ class ThermalSolveOptions(_StrictInputModel):
 __all__ = [
     "ChassisContactInput",
     "ThermalEdgeClampInput",
+    "PowerWaveformSpec",
     "ThermalSolveOptions",
+    "ThermalTransientOptions",
     "ThermalTrialDeviceSpec",
 ]
