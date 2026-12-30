@@ -6,6 +6,7 @@ import {
 import wsPhysicsHtml from '../iframe/src/html/ws_physics.html?raw';
 import physicsStandardHtml from '../iframe/src/html/physics_standard.html?raw';
 import physicsThermalHtml from '../iframe/src/html/physics_thermal.html?raw';
+import rulesModalHtml from '../iframe/src/html/rules_modal.html?raw';
 
 const find = (sel) => document.querySelector(sel);
 
@@ -51,6 +52,7 @@ function resetTestState() {
     readinessBoardToken: null,
     readinessLoading: false,
     readinessError: '',
+    readinessErrorObj: null,
     _stackupPresetsCache: null,
     analysis: null,
     activeRightTab: 'overview',
@@ -402,3 +404,120 @@ test('save calibration persists stackup and ambient via POST /api/v1/intent and 
   expect(savedReq.intent.ambient_temp_c).toBe(40);
   expect(emitSpy).toHaveBeenCalledWith(['power_intent'], expect.objectContaining({ source: 'readiness_drawer_save' }));
 });
+
+test('SI readiness fix buttons route to impedance or diff_z instead of nonexistent si_imp', async () => {
+  const openRulesSpy = vi.fn();
+  vi.stubGlobal('openDesignRulesModal', openRulesSpy);
+  vi.stubGlobal('bridgeRequest', vi.fn(async (url) => {
+    if (url === '/api/v1/stackup/presets') return { presets: [] };
+    return {
+      ok: true,
+      ready: false,
+      missing_count: 5,
+      items: [
+        { subject: 'SPI_CLK', missing: 'target_ohm', category: 'impedance' },
+        { subject: 'SERDES_LANE0', missing: 'target_ohm', category: 'impedance' },
+        { subject: 'USB_DP', missing: 'target_ohm', category: 'impedance' },
+        { subject: 'HDMI_CH0', missing: 'interface_profile', category: 'channel' },
+        { subject: '+3V3', missing: 'max_current_a', category: 'power' },
+      ],
+      suggested_autofill: [
+        { target: 'SPI_CLK', field: 'target_z0_ohm', value: 50, category: 'impedance' },
+        { target: 'SERDES_LANE0', field: 'target_zdiff_ohm', value: 100, category: 'impedance' },
+      ],
+    };
+  }));
+
+  await PhysicsReadiness.checkBoardReadiness({ forceRefresh: true });
+  PhysicsReadiness.toggleDrawer(true);
+
+  const fixBtns = Array.from(document.querySelectorAll('#readinessDrawerBody [data-rd-fix]'));
+  expect(fixBtns).toHaveLength(5);
+  expect(fixBtns.map((b) => b.getAttribute('data-rd-fix'))).toEqual([
+    'impedance',
+    'diff_z',
+    'diff_z',
+    'diff_z',
+    'pi_intent_full',
+  ]);
+  expect(document.querySelector('#readinessDrawerBody [data-rd-fix="si_imp"]')).toBeNull();
+
+  // Click each SI fix button and verify openDesignRulesModal receives the right node
+  fixBtns[0].click();
+  fixBtns[1].click();
+  fixBtns[2].click();
+  fixBtns[3].click();
+  expect(openRulesSpy.mock.calls.map((c) => c[0])).toEqual(['impedance', 'diff_z', 'diff_z', 'diff_z']);
+
+  // Power item still opens power intent drawer instead of rules modal
+  fixBtns[4].click();
+  expect(openRulesSpy).toHaveBeenCalledTimes(4);
+  expect(state.intentOpen).toBe(true);
+});
+
+test('openDesignRulesModal maps legacy si_imp alias to impedance while keeping dc_ir fallback for unknown nodes', async () => {
+  document.body.insertAdjacentHTML('beforeend', rulesModalHtml);
+  vi.stubGlobal('WorkspaceLayout', { standard: () => false, syncEdition: vi.fn() });
+  const rulesApi = await import('panel:rules-modal');
+
+  rulesApi.openDesignRulesModal('si_imp');
+  expect(document.querySelector('#rulesEditorPane [data-rkey="seTargetZ0Ohm"]')).not.toBeNull();
+  expect(document.querySelector('#rulesEditorPane [data-rkey="dpTargetZdiffOhm"]')).toBeNull();
+
+  rulesApi.openDesignRulesModal('diff_z');
+  expect(document.querySelector('#rulesEditorPane [data-rkey="dpTargetZdiffOhm"]')).not.toBeNull();
+
+  rulesApi.openDesignRulesModal('unknown_legacy_node_xyz');
+  expect(document.querySelector('#rulesEditorPane [data-rkey="seTargetZ0Ohm"]')).toBeNull();
+  expect(document.querySelector('#rulesEditorPane [data-rkey="dpTargetZdiffOhm"]')).toBeNull();
+  expect(document.querySelector('#rulesEditorPane').textContent).toContain('走线宽度');
+});
+
+test('readiness check error renders compact EDS.ErrorState with a working retry button', async () => {
+  let readinessCalls = 0;
+  const bridgeMock = vi.fn(async (url) => {
+    if (url === '/api/v1/stackup/presets') return { presets: [] };
+    if (url === '/api/v1/board/readiness') {
+      readinessCalls += 1;
+      if (readinessCalls === 1) {
+        throw new Error('Bridge readiness timeout');
+      }
+      return { ok: true, ready: true, missing_count: 0, items: [], suggested_autofill: [] };
+    }
+    return { ok: true };
+  });
+  vi.stubGlobal('bridgeRequest', bridgeMock);
+
+  PhysicsReadiness.toggleDrawer(true);
+  await vi.waitFor(() => {
+    expect(find('#readinessDrawerBody .eds-error-state')).not.toBeNull();
+  });
+
+  const errorCard = find('#readinessDrawerBody .eds-error-state');
+  expect(errorCard.classList.contains('is-compact')).toBe(true);
+  expect(errorCard.textContent).toContain('Bridge readiness timeout');
+  expect(find('#readinessBadge').textContent).toBe('待重试');
+  expect(state.readinessErrorObj).toEqual(expect.objectContaining({
+    title: '准备度检查失败',
+    message: 'Bridge readiness timeout',
+  }));
+
+  const retryBtn = find('#readinessDrawerBody [data-error-action="readiness-retry"]');
+  expect(retryBtn).not.toBeNull();
+  retryBtn.click();
+
+  await vi.waitFor(() => {
+    expect(find('#readinessBadge').textContent).toBe('输入齐备');
+  });
+  expect(readinessCalls).toBe(2);
+  expect(bridgeMock).toHaveBeenCalledWith(
+    '/api/v1/board/readiness',
+    'POST',
+    expect.objectContaining({ board_token: 'tok-board-1', force_refresh: true }),
+    expect.any(Object),
+  );
+  expect(state.readinessError).toBe('');
+  expect(state.readinessErrorObj).toBeNull();
+  expect(find('#readinessDrawerBody .eds-error-state')).toBeNull();
+});
+
