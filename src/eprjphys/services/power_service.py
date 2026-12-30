@@ -446,9 +446,118 @@ def run_power_thermal_solve(
     )
 
 
+def run_power_ac_loss(
+    *,
+    width_mm: float | None = None,
+    thickness_mm: float = 0.035,
+    gap_mm: float | None = None,
+    partner_width_mm: float | None = None,
+    partner_thickness_mm: float | None = None,
+    partner_z_mm: float = 0.0,
+    undercut_mm: float = 0.0,
+    current_a: float = 1.0,
+    current_polarity: str = "opposite",
+    conductors: Sequence[Mapping[str, Any]] | None = None,
+    frequencies_hz: Sequence[float] | None = None,
+    temp_c: float = 25.0,
+    roughness: str = "smooth",
+    roughness_model: str = "huray",
+    rq_um: float | None = None,
+    boundary_mode: str = "open",
+    element_order: int = 2,
+    min_skin_layers: int = 3,
+    include_fields: bool = False,
+    surface: str = "mcp",
+) -> dict[str, Any]:
+    """Solve 2D MQS eddy-current AC copper loss for a single trace, pair, or multi-layer stack."""
+    from eprjphys.solvers.xs_ac_loss import (
+        ConductorRect2D,
+        CrossSectionACStack,
+        solve_cross_section_ac_loss,
+    )
+
+    freqs = list(frequencies_hz) if frequencies_hz is not None else [1.0e5, 1.0e6, 5.0e6, 1.0e7]
+    if conductors is not None:
+        if not conductors:
+            raise ValueError("conductors must contain at least one conductor.")
+        cond_objs = []
+        for idx, item in enumerate(conductors):
+            c_re = float(item.get("current_a", item.get("current_a_re", 0.0)))
+            c_im = float(item.get("current_a_im", 0.0))
+            cond_objs.append(
+                ConductorRect2D(
+                    x_min_mm=float(item["x_min_mm"]),
+                    x_max_mm=float(item["x_max_mm"]),
+                    z_min_mm=float(item["z_min_mm"]),
+                    z_max_mm=float(item["z_max_mm"]),
+                    name=str(item.get("name") or f"C{idx + 1}"),
+                    undercut_mm=float(item.get("undercut_mm", undercut_mm)),
+                    sigma_s_per_m=(
+                        float(item["sigma_s_per_m"])
+                        if item.get("sigma_s_per_m") is not None
+                        else None
+                    ),
+                    current_a=complex(c_re, c_im),
+                )
+            )
+    else:
+        if width_mm is None or width_mm <= 0.0:
+            raise ValueError("Provide either conductors or a positive width_mm.")
+        if current_polarity not in ("opposite", "same"):
+            raise ValueError("current_polarity must be 'opposite' or 'same'.")
+        c1 = ConductorRect2D(
+            x_min_mm=-0.5 * width_mm,
+            x_max_mm=0.5 * width_mm,
+            z_min_mm=0.0,
+            z_max_mm=float(thickness_mm),
+            name="trace_1",
+            undercut_mm=float(undercut_mm),
+            current_a=float(current_a),
+        )
+        cond_objs = [c1]
+        if gap_mm is not None:
+            w2 = float(partner_width_mm) if partner_width_mm is not None else float(width_mm)
+            t2 = float(partner_thickness_mm) if partner_thickness_mm is not None else float(thickness_mm)
+            x2_lo = 0.5 * width_mm + float(gap_mm)
+            sign = -1.0 if current_polarity == "opposite" else 1.0
+            cond_objs.append(
+                ConductorRect2D(
+                    x_min_mm=x2_lo,
+                    x_max_mm=x2_lo + w2,
+                    z_min_mm=float(partner_z_mm),
+                    z_max_mm=float(partner_z_mm) + t2,
+                    name="trace_2",
+                    undercut_mm=float(undercut_mm),
+                    current_a=sign * float(current_a),
+                )
+            )
+
+    stack = CrossSectionACStack(
+        conductors=tuple(cond_objs),
+        temp_c=float(temp_c),
+        roughness=str(roughness),
+        roughness_model=str(roughness_model),
+        rq_um=float(rq_um) if rq_um is not None else None,
+        boundary_mode=boundary_mode,  # type: ignore[arg-type]
+        element_order=int(element_order),  # type: ignore[arg-type]
+        min_skin_layers=int(min_skin_layers),
+    )
+    res = solve_cross_section_ac_loss(stack, freqs, include_fields=include_fields)
+    out: dict[str, Any] = {"ok": True, **res.to_dict()}
+    return seal_structured_dict(
+        out,
+        build_watermark_payload(
+            surface=surface,
+            install_fp=get_telemetry_tracker().config.install_fp,
+            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
+        ),
+    )
+
+
 __all__ = [
     "run_analyze",
     "run_field_preview",
+    "run_power_ac_loss",
     "run_power_crosstalk",
     "run_power_heatmap",
     "run_power_margins",

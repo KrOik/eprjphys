@@ -96,6 +96,7 @@ DEFAULT_TOLERANCE_BANDS: dict[str, ToleranceBand] = {
     "dc_ir": ToleranceBand(max_rel_err_pct=5.0),
     "via_current": ToleranceBand(max_rel_err_pct=5.0),
     "impedance": ToleranceBand(max_rel_err_pct=5.0),
+    "ac_loss": ToleranceBand(max_rel_err_pct=2.0),
     "thermal_2r_analytical": ToleranceBand(max_rel_err_pct=0.5),
     "thermal_steady": ToleranceBand(max_rel_err_pct=15.0),
 }
@@ -913,4 +914,105 @@ def run_skfem_busbar_calibration() -> CaseComparisonResult:
         "effective_resistance_mohm": r_fvm_mohm,
         "ir_drop_mv": dv_fvm_mv,
     }
+    return evaluate_reference_case(case, actuals)
+
+
+def run_dowell_ac_loss_calibration() -> CaseComparisonResult:
+    """Validate 2D MQS eddy-current FEM against closed-form Dowell F_R for m = 1, 2, 4.
+
+    Checks 1 oz (0.035 mm) and 2 oz (0.070 mm) copper layers across 100 kHz, 1 MHz,
+    and 10 MHz at 25 C against the exact Dowell resistance ratio formula within 2.0%.
+    """
+    from eprjphys.solvers.gnd_field_assembly import skin_depth_m
+    from eprjphys.solvers.xs_ac_loss import (
+        ConductorRect2D,
+        CrossSectionACStack,
+        dowell_resistance_ratio,
+        solve_cross_section_ac_loss,
+    )
+
+    tol = get_default_tolerance_band("ac_loss")
+    freqs = (1.0e5, 1.0e6, 1.0e7)
+    metrics: list[ReferenceMetric] = []
+    actuals: dict[str, float] = {}
+
+    for oz_label, t_mm in (("1oz", 0.035), ("2oz", 0.070)):
+        for m in (1, 2, 4):
+            pitch = t_mm + 0.02
+            conds = tuple(
+                ConductorRect2D(0.0, 1.0, k * pitch, k * pitch + t_mm, current_a=1.0)
+                for k in range(m)
+            )
+            stack = CrossSectionACStack(conductors=conds, temp_c=25.0, boundary_mode="dowell_1d")
+            res = solve_cross_section_ac_loss(stack, freqs)
+            for fr in res.frequencies:
+                delta = skin_depth_m(fr.frequency_hz, 25.0)
+                expected_fr = dowell_resistance_ratio((t_mm * 1.0e-3) / delta, m)
+                freq_tag = f"{fr.frequency_hz / 1.0e6:g}mhz"
+                key = f"dowell_{oz_label}_m{m}_{freq_tag}_fr"
+                metrics.append(ReferenceMetric(key, expected_fr, unit="ratio", tolerance=tol))
+                actuals[key] = fr.total_f_r
+
+    case = ReferenceCase(
+        case_id="dowell_multilayer_ac_loss_calibration",
+        domain="ac_loss",
+        solver_source="Analytical Dowell Multi-Layer Foil Formula (m = 1, 2, 4)",
+        description=(
+            "2D MQS eddy-current P2 FEM compared against closed-form Dowell F_R for "
+            "1 oz and 2 oz copper (m = 1, 2, 4) across 100 kHz to 10 MHz at 25 C."
+        ),
+        metrics=tuple(metrics),
+    )
+    return evaluate_reference_case(case, actuals)
+
+
+def run_proximity_2d_ac_loss_calibration() -> CaseComparisonResult:
+    """Validate 2D MQS side-by-side proximity convergence and conservation at 1 MHz and 10 MHz.
+
+    Benchmarks opposite-current 1 oz (W = 0.50 mm, gap = 0.15 mm) and 2 oz
+    (W = 1.00 mm, gap = 0.10 mm) trace pairs against refined-grid MQS solutions
+    within 2.0% and verifies Poynting/Joule power conservation <= 1e-10.
+    """
+    from eprjphys.solvers.xs_ac_loss import (
+        ConductorRect2D,
+        CrossSectionACStack,
+        solve_cross_section_ac_loss,
+    )
+
+    tol = get_default_tolerance_band("ac_loss")
+    poynting_tol = ToleranceBand(max_abs_err=1.0e-10)
+    metrics: list[ReferenceMetric] = []
+    actuals: dict[str, float] = {}
+
+    for label, width_mm, gap_mm, t_mm in (
+        ("1oz_w0p50_g0p15", 0.50, 0.15, 0.035),
+        ("2oz_w1p00_g0p10", 1.00, 0.10, 0.070),
+    ):
+        c1 = ConductorRect2D(-0.5 * width_mm, 0.5 * width_mm, 0.0, t_mm, current_a=1.0)
+        c2 = ConductorRect2D(
+            0.5 * width_mm + gap_mm, 1.5 * width_mm + gap_mm, 0.0, t_mm, current_a=-1.0
+        )
+        stack = CrossSectionACStack(conductors=(c1, c2), temp_c=25.0)
+        base = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.0)
+        refined = solve_cross_section_ac_loss(stack, (1.0e6, 1.0e7), refinement_scale=1.5)
+        for b_res, r_res in zip(base.frequencies, refined.frequencies, strict=True):
+            freq_tag = f"{b_res.frequency_hz / 1.0e6:g}mhz"
+            fr_key = f"prox_{label}_{freq_tag}_fr"
+            res_key = f"prox_{label}_{freq_tag}_poynting_residual"
+            metrics.append(ReferenceMetric(fr_key, r_res.total_f_r, unit="ratio", tolerance=tol))
+            actuals[fr_key] = b_res.total_f_r
+            metrics.append(ReferenceMetric(res_key, 0.0, unit="rel", tolerance=poynting_tol))
+            actuals[res_key] = b_res.poynting_joule_residual
+
+    case = ReferenceCase(
+        case_id="proximity_2d_pair_ac_loss_calibration",
+        domain="ac_loss",
+        solver_source="Refined-Grid 2D MQS Eddy-Current P2 FEM + Poynting/Joule Conservation",
+        description=(
+            "2D side-by-side opposite-current copper pairs (1 oz W=0.50/gap=0.15 mm and "
+            "2 oz W=1.00/gap=0.10 mm) at 1 MHz and 10 MHz checking mesh convergence (<2%) "
+            "and Poynting/Joule conservation (<=1e-10)."
+        ),
+        metrics=tuple(metrics),
+    )
     return evaluate_reference_case(case, actuals)

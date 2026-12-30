@@ -33,6 +33,6 @@ Every public accuracy claim must map to a deterministic test case with an explic
 
 ## 3. Modeling Boundaries (Explicit Non-Claims)
 
-- **DC conduction only**: no AC skin/proximity effect, switching transients, or PDN impedance `Z(f)`.
+- **Board-level IR-drop is DC; 2D cross-section AC copper loss is MQS**: full-board 2.5D IR-drop (`power solve`) models DC conduction only, while cross-section AC skin and proximity copper loss (`power ac-loss`, `xs_ac_loss.py`) is solved via 2D magnetoquasistatic (MQS) eddy-current FEM. Full-wave displacement currents, 3D end-turn effects, switching transients, and nonlinear ferromagnetic hysteresis remain out of scope.
 - **Quasi-static geometric return-path check**: evaluates copper reference coverage, antipad cutouts, and stitching-via proximity; it is not a full-wave 3D EM field solver.
 - **2.5D steady-state thermal screening**: assumes uniform top/bottom natural convection `h_conv` + linearized radiation `h_rad`, idealized plating thickness, and user-declared `Q_dev` in `power-intent.yaml`. Results are deterministic **pre-check / screening** estimates, not commercial 3D CFD or EM sign-off.

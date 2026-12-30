@@ -238,8 +238,68 @@ class PowerThermalSolveResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class ConductorRectSpec(McpRequestModel):
+    """Single 2D cross-section conductor rectangle/trapezoid for `eprjphys_power_ac_loss`."""
+
+    x_min_mm: float = Field(description="Left X (mm).")
+    x_max_mm: float = Field(description="Right X (mm).")
+    z_min_mm: float = Field(description="Bottom Z (mm).")
+    z_max_mm: float = Field(description="Top Z (mm).")
+    name: str = Field(default="", description="Conductor label.")
+    undercut_mm: float = Field(default=0.0, ge=0.0, description="Etch undercut (mm).")
+    sigma_s_per_m: float | None = Field(default=None, gt=0.0, description="Conductivity (S/m).")
+    current_a: float = Field(default=0.0, description="Excitation I (A).")
+
+
+class PowerAcLossRequest(McpRequestModel):
+    """Input schema for `eprjphys_power_ac_loss`."""
+
+    width_mm: float | None = Field(default=None, gt=0.0, description="Trace width (mm).")
+    thickness_mm: float = Field(default=0.035, gt=0.0, description="Copper thickness (mm).")
+    gap_mm: float | None = Field(default=None, gt=0.0, description="Partner gap (mm).")
+    partner_width_mm: float | None = Field(default=None, gt=0.0, description="Partner width (mm).")
+    partner_thickness_mm: float | None = Field(
+        default=None, gt=0.0, description="Partner thickness (mm)."
+    )
+    partner_z_mm: float = Field(default=0.0, description="Partner bottom Z (mm).")
+    undercut_mm: float = Field(default=0.0, ge=0.0, description="Etch undercut (mm).")
+    current_a: float = Field(default=1.0, description="Excitation current (A).")
+    current_polarity: Literal["opposite", "same"] = Field(
+        default="opposite", description="Pair current polarity."
+    )
+    conductors: list[ConductorRectSpec] | None = Field(
+        default=None, max_length=32, description="Explicit multi-conductor stack."
+    )
+    frequencies_hz: list[float] | None = Field(
+        default=None, min_length=1, max_length=64, description="Frequencies (Hz)."
+    )
+    temp_c: float = Field(default=25.0, ge=-100.0, le=250.0, description="Copper temp (C).")
+    roughness: Literal["smooth", "hvlp", "standard_ed"] = Field(
+        default="smooth", description="Foil roughness preset."
+    )
+    roughness_model: Literal["huray", "groisse", "hammerstad"] = Field(
+        default="huray", description="Roughness model."
+    )
+    rq_um: float | None = Field(default=None, ge=0.0, description="RMS roughness Rq (um).")
+    boundary_mode: Literal["open", "dowell_1d"] = Field(
+        default="open", description="Domain BC mode."
+    )
+    element_order: Literal[1, 2] = Field(default=2, description="FEM order (1=P1, 2=P2).")
+    min_skin_layers: int = Field(default=3, ge=1, le=12, description="Layers per skin depth.")
+    include_fields: bool = Field(default=False, description="Include 2D J_z(x, z) map.")
+
+
+class PowerAcLossResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_ac_loss`."""
+
+    ok: bool = True
+
+
 __all__ = [
+    "ConductorRectSpec",
     "PadSinkSpec",
+    "PowerAcLossRequest",
+    "PowerAcLossResponse",
     "PowerAnalysisBaseRequest",
     "PowerFieldStudyResponse",
     "PowerHeatmapRequest",

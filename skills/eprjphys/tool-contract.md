@@ -201,6 +201,7 @@ yaml_lifecycle: restore
 | `eprjphys patch stitch` | `eprjphys_patch_stitch` | Preview fanout and stitching vias without changing the board. 缝合、接地过孔、扇出 | 只读 |
 | `eprjphys plan resume` | `eprjphys_plan_resume` | Resume a journaled design plan without replaying uncertain writes. 恢复计划、续跑 | 写入，可能覆盖或删除 |
 | `eprjphys plan run` | `eprjphys_plan_run` | Run a multi-step design plan and record a JSONL journal. 运行计划、批量 | 写入，可能覆盖或删除 |
+| `eprjphys power ac-loss` | `eprjphys_power_ac_loss` | Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f). ac loss、skin effect、proximity、趋肤效应、邻近效应、交流损耗、交流铜损 | 只读 |
 | `eprjphys power crosstalk` | `eprjphys_power_crosstalk` | Analyze converter noise coupled to signal receivers. 开关噪声、电源串扰 | 只读 |
 | `eprjphys power heatmap` | `eprjphys_power_heatmap` | Write an offline HTML heatmap report. 热力图、热图 | 写入，可能覆盖或删除 |
 | `eprjphys power margins` | `eprjphys_power_margins` | Check DC voltage and AC ripple against rail tolerance budgets. 电压裕量、纹波 | 只读 |
