@@ -736,9 +736,21 @@ def _runtime_build_info(entry_js: str) -> dict:
 def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -> None:
     mod = _load_build_eext()
 
-    # 1. No key -> strictly dev build, no release-attestation.json
+    # 1. No key -> store-safe unsigned build (isDev=True), no release-attestation.json
+    store_eext = tmp_path / "default_store.eext"
+    mod.build_eext(EXT_DIR, store_eext, build_stamp="0.4.0+test+202612142230")
+    with zipfile.ZipFile(store_eext, "r") as zf:
+        names = set(zf.namelist())
+        assert rt.ATTESTATION_FILENAME not in names
+        entry_js = zf.read("dist/index.js").decode("utf-8")
+        assert "__EPRJPHYS_BUILD_CHANNEL__" not in entry_js
+        info = _runtime_build_info(entry_js)
+        assert info["buildChannel"] == "store"
+        assert info["isDev"] is True
+
+    # 1b. Explicit dev_js_ota=True without key -> dev build, no release-attestation.json
     dev_eext = tmp_path / "dev.eext"
-    mod.build_eext(EXT_DIR, dev_eext, build_stamp="0.4.0+test+202612142230")
+    mod.build_eext(EXT_DIR, dev_eext, build_stamp="0.4.0+test+202612142230", dev_js_ota=True)
     with zipfile.ZipFile(dev_eext, "r") as zf:
         names = set(zf.namelist())
         assert rt.ATTESTATION_FILENAME not in names
@@ -746,7 +758,7 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
         assert "__EPRJPHYS_BUILD_CHANNEL__" not in entry_js
         assert _runtime_build_info(entry_js)["buildChannel"] == "dev"
 
-    # 2. Rogue (wrong) private key -> strictly fails closed to dev build
+    # 2. Rogue (wrong) private key -> strictly fails closed (no attestation, isDev=True, store channel)
     rogue_seed, _ = rt.ed25519_generate_keypair()
     rogue_key = tmp_path / "rogue.pem"
     rogue_key.write_text(rt.encode_private_key_pem(rogue_seed), encoding="utf-8")
@@ -761,7 +773,9 @@ def test_build_eext_fail_closed_without_key_and_with_rogue_key(tmp_path: Path) -
         names = set(zf.namelist())
         assert rt.ATTESTATION_FILENAME not in names
         entry_js = zf.read("dist/index.js").decode("utf-8")
-        assert _runtime_build_info(entry_js)["buildChannel"] == "dev"
+        rogue_info = _runtime_build_info(entry_js)
+        assert rogue_info["buildChannel"] == "store"
+        assert rogue_info["isDev"] is True
 
     # 3. Official local private key (when present) -> verified release attestation embedded
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
