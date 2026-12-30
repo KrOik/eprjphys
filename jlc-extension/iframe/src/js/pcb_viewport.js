@@ -304,24 +304,27 @@
 
     const nodes = [];
     const a = measurement.a;
+    const crossLayer = Boolean(measurement.isCrossLayer || (a && measurement.b && a.layer && measurement.b.layer && a.layer !== measurement.b.layer));
+    const aLayerTag = crossLayer && a.layer ? ('[' + a.layer + '] ') : '';
     const aValText = formatProbeValue(a.value, a.unit || measurement.unit, digits);
     const aCoord = '(' + a.xMm.toFixed(2) + ', ' + a.yMm.toFixed(2) + ')';
     nodes.push(makeSpan(
-      labelA + ' ' + aValText + ' ' + aCoord,
+      labelA + ' ' + aLayerTag + aValText + ' ' + aCoord,
       'probe-seg probe-seg-a' + (a.value === null ? ' probe-val-na' : ''),
-      a.snapLabel ? ('吸附: ' + a.snapLabel) : '',
+      a.snapLabel ? ('吸附: ' + a.snapLabel) : (a.layer ? ('层: ' + a.layer) : ''),
     ));
 
     if (!measurement.b) {
       nodes.push(makeSpan('点击设置 B 点', 'probe-seg probe-seg-hint', ''));
     } else {
       const b = measurement.b;
+      const bLayerTag = crossLayer && b.layer ? ('[' + b.layer + '] ') : '';
       const bValText = formatProbeValue(b.value, b.unit || measurement.unit, digits);
       const bCoord = '(' + b.xMm.toFixed(2) + ', ' + b.yMm.toFixed(2) + ')';
       nodes.push(makeSpan(
-        labelB + ' ' + bValText + ' ' + bCoord,
+        labelB + ' ' + bLayerTag + bValText + ' ' + bCoord,
         'probe-seg probe-seg-b' + (b.value === null ? ' probe-val-na' : ''),
-        b.snapLabel ? ('吸附: ' + b.snapLabel) : '',
+        b.snapLabel ? ('吸附: ' + b.snapLabel) : (b.layer ? ('层: ' + b.layer) : ''),
       ));
       if (measurement.delta !== null && Number.isFinite(measurement.delta)) {
         const sign = measurement.delta > 0 ? '+' : '';

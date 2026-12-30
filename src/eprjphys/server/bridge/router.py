@@ -203,6 +203,45 @@ def _post_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
         return RouteResult(obs_result={"ok": True})
 
 
+def _post_thermal_probe_point(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("thermal_probe_point"):
+        payload = req.schedule_read(
+            req.session_id,
+            "thermal_probe_point",
+            lambda: ctx.board._handle_thermal_probe_point(req.body),
+            "interactive",
+        )
+        ctx.handler._send_json(HTTPStatus.OK, payload)
+        return RouteResult(obs_result={"ok": True, "in_bounds": payload.get("in_bounds")})
+
+
+def _post_thermal_line_profile(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("thermal_line_profile"):
+        payload = req.schedule_read(
+            req.session_id,
+            "thermal_line_profile",
+            lambda: ctx.board._handle_thermal_line_profile(req.body),
+            "interactive",
+        )
+        ctx.handler._send_json(HTTPStatus.OK, payload)
+        return RouteResult(obs_result={"ok": True, "n_samples": payload.get("n_samples")})
+
+
+def _post_thermal_cross_section(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("thermal_cross_section"):
+        payload = req.schedule_read(
+            req.session_id,
+            "thermal_cross_section",
+            lambda: ctx.board._handle_thermal_cross_section(req.body),
+            "interactive",
+        )
+        ctx.handler._send_json(HTTPStatus.OK, payload)
+        return RouteResult(obs_result={"ok": True, "n_samples": payload.get("n_samples")})
+
+
 def _post_analyze(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
     with ctx.server.track_active_request(), req.collector.span("analyze_board"):
         payload = ctx.board._handle_analyze(req.body)
@@ -744,6 +783,12 @@ def build_bridge_route_table() -> RouteTable:
         _post("/api/v1/topology/extract", _post_topology_extract),
         _post("/api/v1/pinout/extract", _post_pinout_extract),
         _post("/api/v1/board/thermal", _post_thermal),
+        _post("/api/v1/board/thermal/probe_point", _post_thermal_probe_point),
+        _post("/api/v1/board/thermal/probe-point", _post_thermal_probe_point),
+        _post("/api/v1/board/thermal/line_profile", _post_thermal_line_profile),
+        _post("/api/v1/board/thermal/line-profile", _post_thermal_line_profile),
+        _post("/api/v1/board/thermal/cross_section", _post_thermal_cross_section),
+        _post("/api/v1/board/thermal/cross-section", _post_thermal_cross_section),
         _post("/api/v1/analyze", _post_analyze),
         _post("/api/v1/what-if", _post_what_if),
         _post("/api/what-if", _post_what_if),

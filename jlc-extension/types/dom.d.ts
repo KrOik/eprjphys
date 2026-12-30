@@ -50,6 +50,9 @@ interface PanelTags {
   "btnConfirmOk": "button";
   "btnConfirmPanelExport": "button";
   "btnCtxResync": "button";
+  "btnDcBaseline": "button";
+  "btnDcBaselineClear": "button";
+  "btnDcBaselineRepin": "button";
   "btnDcViaStudy": "button";
   "btnDismissShortcutsDialog": "button";
   "btnDrawerInitRepo": "button";
@@ -142,6 +145,7 @@ interface PanelTags {
   "btnMfYamlCopy": "button";
   "btnMfYamlReload": "button";
   "btnMfYamlReset": "button";
+  "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
   "btnOpenPanelModal": "button";
@@ -276,6 +280,7 @@ interface PanelTags {
   "btnStitchPlan": "button";
   "btnStitchScan": "button";
   "btnStitchToggle": "button";
+  "btnThPinProbe": "button";
   "btnThProbeClear": "button";
   "btnThProbeCopy": "button";
   "btnThermal": "button";
@@ -446,11 +451,15 @@ interface PanelTags {
   "ctxBaselineChip": "span";
   "ctxConditionsChip": "span";
   "ctxLockChip": "span";
+  "ctxOfflineDemoBadge": "span";
   "ctxProjectBtn": "button";
   "ctxProjectName": "span";
   "ctxRevisionChip": "span";
   "ctxStaleChip": "span";
   "ctxStaleText": "span";
+  "dcBaselineBar": "div";
+  "dcBaselineSummary": "span";
+  "dcBaselineWarn": "span";
   "devicePowerBody": "div";
   "dropFoot": "div";
   "dropProbeMetrics": "span";
@@ -1119,6 +1128,15 @@ interface PanelTags {
   "thScaleMax": "span";
   "thScaleMin": "span";
   "thScaleSide": "div";
+  "thSectionCanvas": "canvas";
+  "thSectionClose": "button";
+  "thSectionDrawer": "div";
+  "thSectionExportCsv": "button";
+  "thSectionMeta": "span";
+  "thSectionMode1d": "button";
+  "thSectionMode2d": "button";
+  "thSectionPins": "div";
+  "thSectionToggle": "button";
   "thShowInspector": "button";
   "thShowSources": "button";
   "thSolve": "button";

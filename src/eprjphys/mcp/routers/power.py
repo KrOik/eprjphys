@@ -16,13 +16,16 @@ from eprjphys.mcp.routers.board import (
     resolve_request_board_source,
 )
 from eprjphys.mcp.schemas.power import (
+    PowerCrossSectionRequest,
     PowerCrosstalkRequest,
     PowerFieldStudyResponse,
     PowerHeatmapRequest,
     PowerHeatmapResponse,
     PowerIntegrityResponse,
+    PowerLineProfileRequest,
     PowerMarginsRequest,
     PowerPdntargetRequest,
+    PowerProbePointRequest,
     PowerResistanceRequest,
     PowerResistanceResponse,
     PowerSolveRequest,
@@ -31,16 +34,20 @@ from eprjphys.mcp.schemas.power import (
     PowerThermalCatalogResponse,
     PowerThermalSolveRequest,
     PowerThermalSolveResponse,
+    PowerThermalSpatialResponse,
     PowerTriageRequest,
     PowerTriageResponse,
     PowerViastudyRequest,
     PowerZprofileRequest,
 )
 from eprjphys.services.power_service import (
+    run_power_cross_section,
     run_power_crosstalk,
     run_power_heatmap,
+    run_power_line_profile,
     run_power_margins,
     run_power_pdntarget,
+    run_power_probe_point,
     run_power_resistance,
     run_power_solve,
     run_power_thermal_catalog,
@@ -549,6 +556,109 @@ def handle_power_thermal_solve(
         board_name=str(out.get("board_name") or source.board_path.name),
     )
     call_ctx.report_progress_sync(1.0, 1.0, "Thermal solve complete")
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "probe_point",
+    request_model=PowerProbePointRequest,
+    response_model=PowerThermalSpatialResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_probe_point(
+    req: PowerProbePointRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_probe_point(
+        source.board_path,
+        x_mm=req.x_mm,
+        y_mm=req.y_mm,
+        intent_path=Path(req.intent_path) if req.intent_path else None,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "line_profile",
+    request_model=PowerLineProfileRequest,
+    response_model=PowerThermalSpatialResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_line_profile(
+    req: PowerLineProfileRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_line_profile(
+        source.board_path,
+        x0_mm=req.x0_mm,
+        y0_mm=req.y0_mm,
+        x1_mm=req.x1_mm,
+        y1_mm=req.y1_mm,
+        layer=req.layer,
+        n_samples=req.n_samples,
+        intent_path=Path(req.intent_path) if req.intent_path else None,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "cross_section",
+    request_model=PowerCrossSectionRequest,
+    response_model=PowerThermalSpatialResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_cross_section(
+    req: PowerCrossSectionRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_cross_section(
+        source.board_path,
+        x0_mm=req.x0_mm,
+        y0_mm=req.y0_mm,
+        x1_mm=req.x1_mm,
+        y1_mm=req.y1_mm,
+        n_samples=req.n_samples,
+        intent_path=Path(req.intent_path) if req.intent_path else None,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
     return {"ok": True, **out, "board_ref": board_ref}
 
 

@@ -1410,6 +1410,97 @@ class BoardController(DomainController):
                 raise BridgeValidationError(str(exc)) from exc
             return dict(ok=True, board_token=entry.board_token, **result)
 
+    def _require_thermal_volume(self, data):
+        from eprjphys.pipeline import compute_geometry_hash
+        from eprjphys.server.thermal_study import resolve_cached_thermal_volume
+
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        geom_hash = entry.geometry_hash if board is entry.board else ""
+        if not geom_hash:
+            geom_hash = compute_geometry_hash(board)
+        vol = resolve_cached_thermal_volume(geom_hash)
+        if vol is None:
+            raise BridgeValidationError(
+                "当前板卡尚无缓存的多层热分析结果，请先运行热检求解。",
+                error_code="THERMAL_CACHE_MISS",
+            )
+        return entry, vol
+
+    @staticmethod
+    def _parse_spatial_float(data, key: str) -> float:
+        raw = data.get(key)
+        if raw is None or isinstance(raw, bool):
+            raise BridgeValidationError(f"缺少或无效的数值参数: {key}")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise BridgeValidationError(f"无效的数值参数 {key}: {raw}") from exc
+        if not math.isfinite(val):
+            raise BridgeValidationError(f"参数 {key} 必须为有限数值")
+        return val
+
+    def _handle_thermal_probe_point(self, body):
+        from eprjphys.server.thermal_study import thermal_probe_point
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x_mm = self._parse_spatial_float(data, "x_mm")
+        y_mm = self._parse_spatial_float(data, "y_mm")
+        with self._maybe_enforce_session_routing(data):
+            payload = thermal_probe_point(vol, x_mm, y_mm)
+        return dict(ok=True, board_token=entry.board_token, **payload)
+
+    def _handle_thermal_line_profile(self, body):
+        from eprjphys.server.thermal_study import thermal_line_profile
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x0_mm = self._parse_spatial_float(data, "x0_mm")
+        y0_mm = self._parse_spatial_float(data, "y0_mm")
+        x1_mm = self._parse_spatial_float(data, "x1_mm")
+        y1_mm = self._parse_spatial_float(data, "y1_mm")
+        n_samples = data.get("n_samples", 64)
+        layer = data.get("layer")
+        with self._maybe_enforce_session_routing(data):
+            try:
+                payload = thermal_line_profile(
+                    vol,
+                    x0_mm,
+                    y0_mm,
+                    x1_mm,
+                    y1_mm,
+                    layer=layer,
+                    n_samples=n_samples,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        return dict(ok=True, board_token=entry.board_token, **payload)
+
+    def _handle_thermal_cross_section(self, body):
+        from eprjphys.server.thermal_study import thermal_cross_section
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x0_mm = self._parse_spatial_float(data, "x0_mm")
+        y0_mm = self._parse_spatial_float(data, "y0_mm")
+        x1_mm = self._parse_spatial_float(data, "x1_mm")
+        y1_mm = self._parse_spatial_float(data, "y1_mm")
+        n_samples = data.get("n_samples", 32)
+        with self._maybe_enforce_session_routing(data):
+            try:
+                payload = thermal_cross_section(
+                    vol,
+                    x0_mm,
+                    y0_mm,
+                    x1_mm,
+                    y1_mm,
+                    n_samples=n_samples,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        return dict(ok=True, board_token=entry.board_token, **payload)
+
     def _handle_board_study(self, body, action):
         from eprjphys.server.board_studies import study_payload
         from eprjphys.solvers.board_studies import study_stages

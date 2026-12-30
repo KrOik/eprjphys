@@ -54,6 +54,9 @@ EXPECTED_POWER_TOOLS = {
     "eprjphys_power_resistance",
     "eprjphys_power_thermal_catalog",
     "eprjphys_power_thermal_solve",
+    "eprjphys_power_probe_point",
+    "eprjphys_power_line_profile",
+    "eprjphys_power_cross_section",
 }
 
 EXPECTED_SIGNAL_TOOLS = {

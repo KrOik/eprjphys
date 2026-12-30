@@ -135,10 +135,14 @@ def _build_heatmaps_payload(
     x0 = float(ir_res.x_coords_mm[0]) - 0.5 * float(ir_res.dx_mm)
     y0 = float(ir_res.y_coords_mm[0]) - 0.5 * float(ir_res.dy_mm)
     thermal_by_layer: dict[str, np.ndarray] = {}
+    layer_z_by_layer: dict[str, float] = {}
     if coupled_res is not None:
         th = coupled_res.thermal_result
+        z_coords = getattr(th, "layer_z_mm", ()) or ()
         for idx, lname in enumerate(th.layer_names):
             thermal_by_layer[lname] = th.temperature_c[idx]
+            if idx < len(z_coords) and math.isfinite(float(z_coords[idx])):
+                layer_z_by_layer[lname] = float(z_coords[idx])
 
     heatmaps: list[dict[str, Any]] = []
     for idx, lname in enumerate(ir_res.layer_names):
@@ -175,6 +179,9 @@ def _build_heatmaps_payload(
             {
                 "layer": lname,
                 "layer_display": layer_display_name(lname),
+                "layer_z_mm": (
+                    _q0(layer_z_by_layer[lname], 6) if lname in layer_z_by_layer else None
+                ),
                 "nx": int(nx_ds),
                 "ny": int(ny_ds),
                 "orig_shape": [int(orig_nx), int(orig_ny)],
@@ -216,10 +223,15 @@ def _build_heatmaps_payload_from_dicts(
     j_arr = _json_grid_to_ndarray(j_raw)
 
     thermal_by_layer: dict[str, np.ndarray] = {}
+    layer_z_by_layer: dict[str, float] = {}
     if thermal_dict is not None and thermal_dict.get("temperature_c") is not None:
         temp_arr = _json_grid_to_ndarray(thermal_dict["temperature_c"])
+        z_coords = thermal_dict.get("layer_z_mm") or ()
         for idx, lname in enumerate(thermal_dict.get("layer_names", ())):
-            thermal_by_layer[str(lname)] = temp_arr[idx]
+            lname_key = str(lname)
+            thermal_by_layer[lname_key] = temp_arr[idx]
+            if idx < len(z_coords) and z_coords[idx] is not None and math.isfinite(float(z_coords[idx])):
+                layer_z_by_layer[lname_key] = float(z_coords[idx])
 
     heatmaps: list[dict[str, Any]] = []
     for idx, lname in enumerate(ir_dict.get("layer_names", ())):
@@ -255,6 +267,9 @@ def _build_heatmaps_payload_from_dicts(
             {
                 "layer": lname_str,
                 "layer_display": layer_display_name(lname_str),
+                "layer_z_mm": (
+                    _q0(layer_z_by_layer[lname_str], 6) if lname_str in layer_z_by_layer else None
+                ),
                 "nx": int(nx_ds),
                 "ny": int(ny_ds),
                 "orig_shape": [int(orig_nx), int(orig_ny)],
