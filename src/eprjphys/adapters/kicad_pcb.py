@@ -874,12 +874,21 @@ def _parse_footprint(
             drill_mm = min(drill_nums[:2]) if drill_nums else 0.0
             pad_cu = _expand_layers(_atoms(_first_indexed(p_tags, "layers")), copper, valid_cu)
             plated = pad_type != "np_thru_hole"
-            if pad_type == "thru_hole" or len(pad_cu) > 1:
-                layer = side_cu
+            is_multi = pad_type == "thru_hole" or len(pad_cu) > 1
+            if is_multi:
+                layer = "Multi-Layer"
+                if pad_cu:
+                    land_layers = tuple(pad_cu)
+                elif copper:
+                    land_layers = tuple(dict.fromkeys((copper[0], copper[-1])))
+                else:
+                    land_layers = (side_cu,)
             elif pad_cu:
                 layer = pad_cu[0]
+                land_layers = (layer,)
             else:
                 layer = side_cu
+                land_layers = (layer,)
             net = note_net(_net_name(_first_indexed(p_tags, "net"), net_table))
 
             # Keep the historical AABB fields for indexing. Geometry consumers use
@@ -895,28 +904,24 @@ def _parse_footprint(
             shape = atoms[2] if len(atoms) >= 3 else ""
             land: tuple[CopperPolygon, ...] = ()
             slot: tuple[Point2D, ...] = ()
-            if w > 0 and h > 0 and shape in {"rect", "circle", "oval", "roundrect"}:
+            if plated and w > 0 and h > 0 and shape in {"rect", "circle", "oval", "roundrect"}:
                 ratio = _first_number(_first_indexed(p_tags, "roundrect_rratio"), 0) or 0
                 if shape in {"circle", "oval"}:
                     ratio = 0.5
                 if shape == "rect":
                     ratio = 0
                 radius = min(w, h) * max(0.0, min(0.5, ratio))
-                if radius or has_drill_offset or p_rot % 90:
+                if radius or has_drill_offset or p_rot % 90 or is_multi:
                     ring = _land_outline(pad_x_mm, pad_y_mm, w, h, p_rot, radius)
-                    land = (CopperPolygon(net, layer, ring),)
+                    land = tuple(CopperPolygon(net, lyr, ring) for lyr in land_layers)
             if shape == "custom" and (local := _custom_land(pad_node)) is not None:
                 world = affinity.translate(
                     affinity.rotate(local, p_rot, origin=(0, 0)), pad_x_mm, pad_y_mm
                 )
-                land = (
-                    CopperPolygon(
-                        net,
-                        layer,
-                        tuple(world.exterior.coords),
-                        tuple(tuple(r.coords) for r in world.interiors),
-                    ),
-                )
+                if plated:
+                    ext = tuple(world.exterior.coords)
+                    holes = tuple(tuple(r.coords) for r in world.interiors)
+                    land = tuple(CopperPolygon(net, lyr, ext, holes) for lyr in land_layers)
                 x0, y0, x1, y1 = world.bounds
                 bw, bh = x1 - x0, y1 - y0
             if drill_mm > 0 and (len(drill_nums) >= 2 or has_drill_offset):
