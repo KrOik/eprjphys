@@ -59,6 +59,7 @@
         <button class="btn btn-xs" type="button" id="thProbe" aria-pressed="false" title="启用/关闭两点差分探针与测距 (快捷键 M)">差分探针 (M)</button>
         <button class="btn btn-xs scale-pop-btn" type="button" id="thScaleBtn" aria-haspopup="dialog" aria-expanded="false" title="色阶范围、对数刻度、不透明度与配色方案">色阶<span class="scale-pop-badge" hidden></span></button>
         <button class="btn btn-xs" type="button" id="thFit" title="重置缩放并适配整板视图 (快捷键 K)">适配视图</button>
+        <button class="btn btn-xs" type="button" id="thExportPng" disabled title="导出当前板温分布画布、温度色阶与工况摘要为 PNG 图片">导出 PNG</button>
         <button class="btn btn-xs" type="button" id="thShowInspector" hidden title="展开右侧器件检查器">◂ 检查器</button>
       </div>
       <div class="field-viewport">
@@ -123,6 +124,8 @@
         <span id="thResistanceStatus" role="status" aria-live="polite"></span>
         <button type="button" id="thRetryResistance" hidden>重试热阻</button>
         <span class="spacer"></span><span id="thDrop"></span>
+        <button class="btn btn-xs" type="button" id="thExportTable" disabled title="导出当前热检结果表格或图表">导出 CSV</button>
+        <button class="btn btn-xs" type="button" id="thExportDeratingSvg" hidden disabled title="导出当前热降额曲线为矢量 SVG">导出 SVG</button>
         <button type="button" id="thFold" aria-expanded="true">收起</button>
       </div>
       <div id="thTable"></div>

@@ -2214,3 +2214,17 @@ canvas.is-probe-mode {
   padding: var(--sp-1) 0;
 }
 
+/* Inline CSV / PNG export controls in Physics toolbars and table headers */
+.canvas-export-btn,
+.meta-export-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+

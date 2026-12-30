@@ -43,6 +43,11 @@
       if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
     });
   }
+  if ($('btnCanvasExportPng')) {
+    $('btnCanvasExportPng').addEventListener('click', () => {
+      if (typeof exportPhysicsHeatmapPng === 'function') exportPhysicsHeatmapPng();
+    });
+  }
   if ($('btnCanvasProbe')) {
     $('btnCanvasProbe').addEventListener('click', () => {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;

@@ -1352,12 +1352,75 @@
     pointer.hidden = false;
   }
 
+  let lastPhysicsPlotExportMeta = null;
+
+  function syncPhysicsCanvasExportButton(enabled) {
+    const btn = typeof $ === 'function' ? $('btnCanvasExportPng') : null;
+    if (btn) btn.disabled = !enabled;
+  }
+
+  function exportPhysicsHeatmapPng() {
+    const canvas = typeof $ === 'function' ? $('heatmapCanvas') : null;
+    if (!canvas || !state.plotRect || (!state.analysis && !state.stitchReport)) {
+      if (typeof showBanner === 'function') showBanner('完成检查后可导出热图快照。', 'warn');
+      return Promise.resolve(null);
+    }
+    if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return Promise.resolve(null);
+    const meta = lastPhysicsPlotExportMeta || {};
+    const modeLabels = {
+      drop_mv: '压降 (mV)',
+      j_a_mm2: '电流密度 (A/mm²)',
+      temp_c: '温度 (°C)',
+    };
+    const modeKey = meta.mode || state.activeMode || 'drop_mv';
+    const modeLabel = modeLabels[modeKey] || String(modeKey);
+    const netName = meta.net || state.analysis?.summary?.net || (typeof $ === 'function' && $('railSelect')?.value) || 'board';
+    const layerRaw = state.activeLayer || '';
+    const layerObj = (state.analysis?.heatmaps || []).find((h) => h && layerNamesMatch(h.layer, layerRaw));
+    const layerLabel = layerRaw
+      ? formatLayerDisplay(layerRaw, layerObj?.layer_display)
+      : '全部铜层';
+    const minLabel = (typeof $ === 'function' && $('legendMin')?.textContent) || (meta.vmin != null ? String(meta.vmin) : '');
+    const maxLabel = (typeof $ === 'function' && $('legendMax')?.textContent) || (meta.vmax != null ? String(meta.vmax) : '');
+    const rangeText = (minLabel && maxLabel && minLabel !== '—' && maxLabel !== '—')
+      ? ('范围: ' + minLabel + ' ~ ' + maxLabel)
+      : '';
+    const safeNet = PhysicsExport.sanitizeFilenameSegment(netName, 'board');
+    const safeLayer = PhysicsExport.sanitizeFilenameSegment(layerRaw || 'layer', 'layer');
+    const safeMode = PhysicsExport.sanitizeFilenameSegment(modeKey, 'field');
+    const filename = 'eprjphys_' + safeNet + '_' + safeLayer + '_' + safeMode + '.png';
+    return PhysicsExport.exportCanvasPngSnapshot({
+      canvas,
+      filename,
+      legend: {
+        visible: Boolean(meta.hasData !== false && minLabel && maxLabel && minLabel !== '--' && minLabel !== '—'),
+        minLabel,
+        maxLabel,
+        unit: meta.unit || '',
+        colorRamp: meta.colorRamp,
+        logScale: Boolean(meta.logScale),
+      },
+      metadata: [
+        '网络: ' + netName,
+        '铜层: ' + layerLabel,
+        '模式: ' + modeLabel,
+        rangeText,
+      ].filter(Boolean),
+    });
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
-    if (!canvas || !canvas.parentElement) return;
+    if (!canvas || !canvas.parentElement) {
+      syncPhysicsCanvasExportButton(false);
+      return;
+    }
     const unloaded = !state.boardToken && !state.analysis;
     if (unloaded) renderPhysicsCanvasGuide('intro');
-    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    if (!canvas.clientWidth || !canvas.clientHeight) {
+      syncPhysicsCanvasExportButton(false);
+      return;
+    }
     const report = state.stitchReport;
     const drawer = $('stitchDrawer')?.classList.contains('show');
     const selectedMap = drawer && report && report.board_token === state.boardToken &&
@@ -1374,6 +1437,18 @@
     const thermal = m || getActiveHeatmap();
     const plot = m ? {hm:m, fieldArr:StitchCanvas.decode(m).values, unit:'mm',
       mode:m.kind, vmin:0,vmax:m.target_mm,colorRamp} : scalarPlot(thermal);
+    lastPhysicsPlotExportMeta = plot
+      ? {
+          net: plot.net || state.analysis?.summary?.net || '',
+          mode: plot.mode || state.activeMode,
+          unit: plot.unit || '',
+          vmin: plot.vmin,
+          vmax: plot.vmax,
+          hasData: plot.hasData !== false,
+          colorRamp: plot.colorRamp,
+          logScale: Boolean(plot.hm && plot.hm.logScale),
+        }
+      : null;
     const theme = getCanvasThemeTokens();
     const engine = getPcbCanvasEngine();
     const standard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active();
@@ -1383,6 +1458,7 @@
       highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
+    syncPhysicsCanvasExportButton(Boolean(state.plotRect && (state.analysis || m)));
     syncPhysicsProbeReadout();
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {

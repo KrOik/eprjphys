@@ -31,6 +31,7 @@ interface PanelTags {
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
+  "btnCanvasExportPng": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnCheck": "button";
@@ -60,6 +61,13 @@ interface PanelTags {
   "btnExport3dLocal": "button";
   "btnExportComparisonHtml": "button";
   "btnExportComparisonHtmlTop": "button";
+  "btnExportDpImpedanceCsv": "button";
+  "btnExportHotspotsCsv": "button";
+  "btnExportOverviewCsv": "button";
+  "btnExportRailsCsv": "button";
+  "btnExportSeImpedanceCsv": "button";
+  "btnExportSplitsCsv": "button";
+  "btnExportViasCsv": "button";
   "btnFltAddCustom": "button";
   "btnFltAddCustomEsd": "button";
   "btnFltApplyE24": "button";
@@ -1046,6 +1054,9 @@ interface PanelTags {
   "thDrop": "span";
   "thEdgeCooling": "input";
   "thEmissivity": "input";
+  "thExportDeratingSvg": "button";
+  "thExportPng": "button";
+  "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
   "thFoot": "div";

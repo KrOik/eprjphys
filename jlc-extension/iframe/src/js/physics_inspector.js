@@ -736,6 +736,7 @@
         '<strong style="color:var(--verdict-fail-fg)">' + errCnt + ' 高风险</strong> · ' +
         '<strong style="color:var(--verdict-warn-fg)">' + warnCnt + ' 待优化</strong> · ' +
         '<strong style="color:var(--verdict-pass-fg)">' + okCnt + ' 通过</strong>（含峰值电流密度判定，点击行跳转分析）</span>' +
+      '<button id="btnExportRailsCsv" class="btn btn-xs meta-export-btn" type="button"' + (!rawRows.length ? ' disabled' : '') + ' title="导出当前排序下的全板电源扫描结果为 CSV">导出 CSV</button>' +
       '<button id="btnRescanRails" class="btn btn-xs" type="button"' + (state.railScanRunning ? ' disabled' : '') + '>重新扫描</button>' +
       '</div>';
 
@@ -800,6 +801,49 @@
           '</tr>';
       }).join('') +
       '</tbody></table>';
+
+    const btnExportRails = body.querySelector('#btnExportRailsCsv');
+    if (btnExportRails) {
+      btnExportRails.addEventListener('click', () => {
+        if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return;
+        const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || 'board', 'board');
+        const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+        const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+        const csvRows = rawRows.map((r, idx) => {
+          const evRes = evalMap.get(r);
+          const displayRank = sortKey === 'rank' && sortDir === 1 ? (idx + 1) : (r.rank != null ? r.rank : (idx + 1));
+          const viaUtilPct = r.via_max_utilization != null && Number.isFinite(Number(r.via_max_utilization))
+            ? Number((Number(r.via_max_utilization) * 100).toFixed(2))
+            : '';
+          return [
+            displayRank,
+            sevLabel(evRes.sev),
+            r.net || '',
+            numOrEmpty(r.nominal_voltage_v),
+            numOrEmpty(r.current_a),
+            numOrEmpty(r.max_drop_mv),
+            numOrEmpty(r.voltage_drop_pct),
+            numOrEmpty(r.max_drop_limit_mv),
+            numOrEmpty(r.loop_drop_mv),
+            evRes.peakJ != null && Number.isFinite(Number(evRes.peakJ)) ? Number(evRes.peakJ) : '',
+            numOrEmpty(r.peak_temp_c),
+            numOrEmpty(r.peak_temp_rise_c),
+            viaUtilPct,
+            numOrEmpty(r.overloaded_vias_count),
+          ];
+        });
+        PhysicsExport.exportCsv({
+          headers: [
+            'rank', 'status', 'net', 'nominal_voltage_v', 'current_a',
+            'max_drop_mv', 'voltage_drop_pct', 'max_drop_limit_mv', 'loop_drop_mv',
+            'peak_j_a_per_mm2', 'peak_temp_c', 'peak_temp_rise_c',
+            'via_max_utilization_pct', 'overloaded_vias_count',
+          ],
+          rows: csvRows,
+          filename: 'eprjphys_' + boardSlug + '_all_rails.csv',
+        });
+      });
+    }
 
     const btnRescan = $('btnRescanRails');
     if (btnRescan) btnRescan.addEventListener('click', handleScanAllRails);
