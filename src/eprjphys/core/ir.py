@@ -186,11 +186,19 @@ class FootprintGraphic:
 
 @dataclass(frozen=True, slots=True)
 class Model3DBinding:
-    """Device 3D model metadata (``3D Model`` / ``3D Model Title`` / ``3D Model Transform``)."""
+    """Device 3D model metadata (``3D Model`` / ``3D Model Title`` / ``3D Model Transform``).
+
+    Supports both JLC EDA metadata strings and KiCad footprint ``(model ...)``
+    transforms (``offset_mm``, ``scale``, ``rotate_deg``).
+    """
 
     uuid: str
     title: str = ""
     transform: str = ""
+    path: str = ""
+    offset_mm: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    rotate_deg: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True, slots=True)
