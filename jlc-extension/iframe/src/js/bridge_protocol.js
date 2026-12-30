@@ -692,6 +692,7 @@
       LEASE_TRANSIENT_GRACE_MS,
       LEASE_OPEN_GRACE_MS,
       LARGE_CANONICAL_LIMIT_BYTES,
+      EXPORT_EXT_RE,
       packJsonEnvelope,
       unpackJsonEnvelope,
       sanitizeExportBaseName,

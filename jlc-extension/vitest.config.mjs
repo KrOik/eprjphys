@@ -84,7 +84,7 @@ const groups = {
       'autoLoadOpenPcbIfReady', 'beginCanvasWrite', 'canvasSignature', 'captureSignoffBinding',
       'collectHostDrcForSignoff', 'confirmSignoffExport', 'countNewlyIntroducedDrcErrors',
       'ensureFreshBoardSyncedForVcs', 'extractDrcInfo', 'handleApplySelectedPatches',
-      'handleLocalFileChange', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
+      'handleLocalFileChange', 'importLocalBoardFile', 'handleReadCurrentPcb', 'inspectBoardBase64', 'invalidateSignoff', 'listenForCanvasChanges',
       'loadIntentFromBridge', 'loadPanelSessionPointer', 'restoreCachedSession', 'scheduleCanvasCheck',
       'vcsCancelCiPipeline', 'vcsCancelDiff', 'vcsRunCiPipeline', 'vcsRunDiff', 'verifyCanvasBeforeWrite'],
     mocks: ['renderRailQuickBar', 'updateRailsTabBadge', 'invalidateStitchPreview', 'markStitchStale',
@@ -171,7 +171,11 @@ const groups = {
   },
   'panel:empty-ctas': {
     files: ['core_state', 'store', 'components', 'router', 'physics_board'],
-    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'handleOpenBuiltinDemo', 'handleReadCurrentPcb', 'handleLocalFileChange'],
+    exports: [
+      'state', 'Bus', 'AppStore', 'EDS', 'Router',
+      'handleOpenBuiltinDemo', 'handleReadCurrentPcb',
+      'importLocalBoardFile', 'handleLocalFileChange', 'bindWorkspaceBoardDrop',
+    ],
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',

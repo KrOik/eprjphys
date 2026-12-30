@@ -8,6 +8,7 @@
     renderParseWarningsBar();
   });
   $('fileInput').addEventListener('change', handleLocalFileChange);
+  if ($('edsWsHost')) bindWorkspaceBoardDrop($('edsWsHost'));
   $('railSelect').addEventListener('change', () => selectPhysicsRail($('railSelect').value));
   $('railQuickBar').addEventListener('click', (ev) => {
     const target = /** @type {Element} */ (ev.target);

@@ -1129,7 +1129,7 @@
       };
     }
     const openProjectMessage = '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
-    const importFileHint = '也可点击「打开文件…」导入本地 .epro2 或 .epcb2 文件。';
+    const importFileHint = '也可点击「打开文件…」或拖放导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件。';
     if (err && (err.error_code === 'NO_OPEN_PROJECT' || err.code === 'NO_OPEN_PROJECT')) {
       return {
         title: err.user_title || '尚未打开工程',
