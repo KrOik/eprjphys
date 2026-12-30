@@ -166,10 +166,10 @@ def apply_patches_transactionally(
                         failed_n += 1
                         if (
                             tx_res.status == "uncertain"
-                            or (tx_res.status == "rolled_back" and not tx_res.rollback_verified)
+                            or not tx_res.rollback_verified
                             or is_line_plan(patch)
                         ):
-                            # Missing receipts or failed restoration are not safe to retry.
+                            # Missing receipts or unverified rollback are not safe to continue.
                             failed_n += len(patches) - len(outcomes_dicts)
                             break
             finally:
