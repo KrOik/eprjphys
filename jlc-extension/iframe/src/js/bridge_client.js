@@ -1,6 +1,77 @@
   // Endpoint state: loopback URLs persist in localStorage; remote third-party endpoints require
   // explicit secondary confirmation and remain session-only unless the user checks "保存并记住".
   // OTA updates remain strictly loopback-only via validateLoopbackOtaOrigin().
+  const BridgeClient = (() => {
+    let activeDeps = null;
+
+    function createFallbackStore(st) {
+      const target = st && typeof st === 'object' ? st : {};
+      const applyRoot = (patch) => {
+        if (patch && typeof patch === 'object') Object.assign(target, patch);
+        return target;
+      };
+      const applyVcs = (patch) => {
+        if (patch && typeof patch === 'object') {
+          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
+          Object.assign(target.vcs, patch);
+        }
+        return target.vcs;
+      };
+      return {
+        patchBoard: applyRoot,
+        patchAnalysis: applyRoot,
+        patchCanvas: applyRoot,
+        patchEngine: applyRoot,
+        patchVcs: applyVcs,
+        patchSignoff: applyVcs,
+        refresh() {},
+      };
+    }
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const store = (o && o.AppStore)
+        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchEngine === 'function' && (!o || o.state === undefined)
+          ? AppStore
+          : createFallbackStore(st));
+      const base = {
+        state: st,
+        AppStore: store,
+        Bus: typeof Bus !== 'undefined' ? Bus : null,
+        EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
+        EpWatermark: typeof EpWatermark !== 'undefined' ? EpWatermark : null,
+        VaultSecurity: typeof VaultSecurity !== 'undefined' ? VaultSecurity : null,
+        WorkbenchBridge: typeof WorkbenchBridge !== 'undefined' ? WorkbenchBridge : null,
+        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+        hasEda: typeof hasEda === 'function' ? hasEda : () => false,
+        emptyEngineSession: typeof emptyEngineSession === 'function' ? emptyEngineSession : () => ({}),
+        resetTaskOta: typeof resetTaskOta === 'function' ? resetTaskOta : null,
+        resetBoardAnalysisState: typeof resetBoardAnalysisState === 'function' ? resetBoardAnalysisState : null,
+        invalidateSignoff: typeof invalidateSignoff === 'function' ? invalidateSignoff : null,
+        clearAutoWorkspaceBinding: typeof clearAutoWorkspaceBinding === 'function' ? clearAutoWorkspaceBinding : null,
+        formatRunningEngineVersion: typeof formatRunningEngineVersion === 'function' ? formatRunningEngineVersion : null,
+        renderBuildTrustUi: typeof renderBuildTrustUi === 'function' ? renderBuildTrustUi : null,
+        engineVersionMismatch: typeof engineVersionMismatch === 'function' ? engineVersionMismatch : null,
+        renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : null,
+        refreshPhysicsCanvasGuide: typeof refreshPhysicsCanvasGuide === 'function' ? refreshPhysicsCanvasGuide : null,
+      };
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(deps) {
+      if (deps && typeof deps === 'object') {
+        activeDeps = buildDefaultDeps(deps);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
+
   let activeBridgeOrigin = DEFAULT_BRIDGE_URL;
   const confirmedRemoteOrigins = new Set();
   const warnedRemoteAutoUploadOrigins = new Set();
@@ -164,22 +235,22 @@
     return pendingBridgeWork.size > 0;
   }
 
-  function switchBridgeOrigin(origin) {
+  function switchBridgeOrigin(origin, deps) {
+    const d = resolveDeps(deps);
     if (origin === activeBridgeOrigin) return;
-    if (state.txRunning || (typeof resetTaskOta === 'function' && !resetTaskOta())) {
+    if (d.state.txRunning || (d.resetTaskOta && !d.resetTaskOta())) {
       throw new Error('正在执行画布任务，请等待任务完成再切换引擎。');
     }
     const prevOrigin = activeBridgeOrigin;
-    if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.beforeSwitch?.(origin);
+    d.WorkbenchBridge?.beforeSwitch?.(origin);
     loopbackFetchFallbackUntil.delete(prevOrigin);
     loopbackFetchFallbackUntil.delete(origin);
     activeBridgeOrigin = origin;
-    ++state.bridgeGeneration;
-    state.requireManualBoardRead = true;
-    Object.assign(state, emptyEngineSession());
-    if (typeof _clearQueuedForcedSchematicHarvest === 'function') {
-      _clearQueuedForcedSchematicHarvest();
-    }
+    d.AppStore.patchEngine(Object.assign({}, d.emptyEngineSession(), {
+      bridgeGeneration: (d.state.bridgeGeneration || 0) + 1,
+      requireManualBoardRead: true,
+    }));
+    _clearQueuedForcedSchematicHarvest();
     const cancels = Array.from(pendingBridgeCancels);
     pendingBridgeCancels.clear();
     pendingBridgeWork.clear();
@@ -190,20 +261,21 @@
         // Ensure all remaining in-flight requests are still cancelled
       }
     }
-    clearEngineBoardState();
-    if (typeof resetBoardAnalysisState === 'function') {
-      setConnStatus(false, '正在切换引擎');
+    clearEngineBoardState(d);
+    if (d.resetBoardAnalysisState) {
+      setConnStatus(false, '正在切换引擎', undefined, undefined, undefined, d);
       showBanner('引擎地址已切换，请重新读取 PCB。', 'info');
     }
   }
 
-  function clearEngineBoardState() {
-    ++state.boardReadVersion;
-    ++state.requestGen;
-    ++state.canvasRevision;
-    if (typeof VaultSecurity !== 'undefined') VaultSecurity.clearUpload();
-    state.analysisCache.clear();
-    Object.assign(state, {
+  function clearEngineBoardState(deps) {
+    const d = resolveDeps(deps);
+    d.VaultSecurity?.clearUpload?.();
+    d.state.analysisCache?.clear?.();
+    d.AppStore.patchBoard({
+      boardReadVersion: (d.state.boardReadVersion || 0) + 1,
+      requestGen: (d.state.requestGen || 0) + 1,
+      canvasRevision: (d.state.canvasRevision || 0) + 1,
       boardToken: null, loadedBoardIdentity: null, loadedDocumentUuid: null,
       lastUpload: null, canvasSignature: null, geometryHash: null,
       filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
@@ -212,21 +284,19 @@
       railRolesByNet: {}, devicePowers: [], gitRevision: null,
       workspaceError: '', workspaceErrorDetail: '',
     });
-    const intentPath = $('intentPathInput');
+    const intentPath = d.$('intentPathInput');
     if (intentPath) intentPath.value = '';
-    state.highlightedNets.clear();
-    Object.assign(state.vcs, {
+    d.state.highlightedNets?.clear?.();
+    d.AppStore.patchVcs({
       branch: null, boardStatus: null, editorPending: false, revisionBusy: false, locks: [], branches: [], tags: [],
       activeLockToken: '', diffBaseRef: 'HEAD', diffHeadRef: '__WORKDIR__', gitRevision: null,
       diffData: null, reviewData: null, reviewBusy: false, reviewPairKey: null,
       ciReport: null, ciProgress: null, ciJobId: null, ciLastJobId: null, ciEmitters: null,
       workspaceManaged: false, conflictAlert: null,
     });
-    if (typeof _clearQueuedForcedSchematicHarvest === 'function') {
-      _clearQueuedForcedSchematicHarvest();
-    }
-    if (typeof invalidateSignoff === 'function') invalidateSignoff();
-    if (typeof clearAutoWorkspaceBinding === 'function') clearAutoWorkspaceBinding();
+    _clearQueuedForcedSchematicHarvest();
+    d.invalidateSignoff?.();
+    d.clearAutoWorkspaceBinding?.();
     if (typeof SESSION_POINTER_KEY !== 'undefined') {
       try { window.sessionStorage.removeItem(SESSION_POINTER_KEY); } catch (_) {}
     }
@@ -1510,21 +1580,24 @@
         // Host API optional
       }
     }
-    if (ctx.projectUuid) state.projectUuid = ctx.projectUuid;
-    if (ctx.projectName) state.projectName = ctx.projectName;
-    if (ctx.documentUuid) state.documentUuid = ctx.documentUuid;
+    const ctxPatch = {};
+    if (ctx.projectUuid) ctxPatch.projectUuid = ctx.projectUuid;
+    if (ctx.projectName) ctxPatch.projectName = ctx.projectName;
+    if (ctx.documentUuid) ctxPatch.documentUuid = ctx.documentUuid;
+    if (Object.keys(ctxPatch).length) resolveDeps().AppStore.patchBoard(ctxPatch);
     ensureSchematicTabObserver();
     return ctx;
   }
 
-  async function refreshDocumentUuid() {
-    if (!hasEda()) return state.documentUuid;
+  async function refreshDocumentUuid(deps) {
+    const d = resolveDeps(deps);
+    if (!d.hasEda()) return d.state.documentUuid;
     try {
       if (eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function') {
         const info = await eda.dmt_Pcb.getCurrentPcbInfo();
         if (info && typeof info.uuid === 'string' && info.uuid) {
-          state.documentUuid = info.uuid;
-          return state.documentUuid;
+          d.AppStore.patchBoard({ documentUuid: info.uuid });
+          return d.state.documentUuid;
         }
       }
     } catch (_e) {
@@ -1534,14 +1607,14 @@
       if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
         const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
         if (doc && typeof doc.uuid === 'string' && doc.uuid) {
-          state.documentUuid = doc.uuid;
-          return state.documentUuid;
+          d.AppStore.patchBoard({ documentUuid: doc.uuid });
+          return d.state.documentUuid;
         }
       }
     } catch (_e2) {
       // ignore
     }
-    return state.documentUuid;
+    return d.state.documentUuid;
   }
 
   async function invokeHostLocate(locatePayload) {
@@ -1700,7 +1773,8 @@
     let pUuid = (state && state.projectUuid) || '';
     let pName = (state && state.projectName) || '';
     const finish = (payload, diag) => {
-      if (state && typeof state === 'object') state.lastSchematicFetchDiag = diag || null;
+      const d = resolveDeps();
+      if (d.state && typeof d.state === 'object') d.AppStore.patchEngine({ lastSchematicFetchDiag: diag || null });
       const out = { payload: payload || null, diag: diag || null };
       if (force) {
         _fbQueuedHarvest = {
@@ -2588,31 +2662,34 @@
     infoEl.textContent = '缓存: ' + b + ' 工程 / ' + a + ' 结果';
   }
 
-  function setConnStatus(ok, text, healthData, latencyMs, expectedGen) {
-    if (expectedGen !== undefined && expectedGen !== state.bridgeGeneration) return;
-    const wasConnected = Boolean(state.connected);
-    state.connected = Boolean(ok);
+  function setConnStatus(ok, text, healthData, latencyMs, expectedGen, deps) {
+    const d = resolveDeps(deps);
+    if (expectedGen !== undefined && expectedGen !== d.state.bridgeGeneration) return;
+    const wasConnected = Boolean(d.state.connected);
+    const enginePatch = { connected: Boolean(ok) };
     if (ok) clearRecoveredBanner('engine');
     if (ok && healthData && typeof healthData === 'object') {
       if (typeof healthData.version === 'string' && healthData.version.trim()) {
-        state.engineVersion = healthData.version.trim();
-        state.engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
-          ? (formatRunningEngineVersion(healthData) || state.engineVersion)
-          : state.engineVersion;
+        const trimmedVer = healthData.version.trim();
+        enginePatch.engineVersion = trimmedVer;
+        enginePatch.engineDisplayVersion = d.formatRunningEngineVersion
+          ? (d.formatRunningEngineVersion(healthData) || trimmedVer)
+          : trimmedVer;
       }
       if (typeof healthData.install_kind === 'string') {
-        state.engineInstallKind = healthData.install_kind.trim();
+        enginePatch.engineInstallKind = healthData.install_kind.trim();
       }
     }
-    if (typeof renderBuildTrustUi === 'function') renderBuildTrustUi();
-    const pill = $('connPill');
-    const mismatch = ok && typeof engineVersionMismatch === 'function' &&
-      engineVersionMismatch(healthData?.version || state.engineVersion);
+    d.AppStore.patchEngine(enginePatch);
+    d.renderBuildTrustUi?.();
+    const pill = d.$('connPill');
+    const mismatch = ok && d.engineVersionMismatch &&
+      d.engineVersionMismatch(healthData?.version || d.state.engineVersion);
     if (pill) {
       const cleanVer = ok && (
-        (typeof formatRunningEngineVersion === 'function'
-          ? formatRunningEngineVersion(healthData || state.engineDisplayVersion || state.engineVersion)
-          : '') || state.engineDisplayVersion
+        (d.formatRunningEngineVersion
+          ? d.formatRunningEngineVersion(healthData || d.state.engineDisplayVersion || d.state.engineVersion)
+          : '') || d.state.engineDisplayVersion
       );
       const displayLabel = mismatch
         ? '版本不匹配'
@@ -2620,7 +2697,7 @@
       pill.className = 'pill ' + (mismatch ? 'warn' : ok ? 'ok' : 'err');
       pill.textContent = displayLabel;
     }
-    const infoEl = $('serverCacheInfo');
+    const infoEl = d.$('serverCacheInfo');
     if (infoEl) {
       if (ok && healthData) {
         updateServerCacheInfo(healthData, expectedGen);
@@ -2628,36 +2705,31 @@
         infoEl.textContent = '';
       }
     }
-    if (state.connected && (!wasConnected || (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.hasSpec === 'function' && !EpWatermark.hasSpec()))) {
-      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.syncWithBridge === 'function') {
-        EpTelemetry.syncWithBridge();
-      }
+    if (d.state.connected && (!wasConnected || (d.EpWatermark && typeof d.EpWatermark.hasSpec === 'function' && !d.EpWatermark.hasSpec()))) {
+      d.EpTelemetry?.syncWithBridge?.();
     }
-    if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
-      if (state.connected && !wasConnected) {
-        const props = { has_eda: typeof hasEda === 'function' ? Boolean(hasEda()) : false };
+    if (d.EpTelemetry && typeof d.EpTelemetry.track === 'function') {
+      if (d.state.connected && !wasConnected) {
+        const props = { has_eda: Boolean(d.hasEda()) };
         if (healthData && typeof healthData.version === 'string') props.engine_version = healthData.version.slice(0, 32);
         if (healthData && typeof healthData.build_channel === 'string') props.build_channel = healthData.build_channel.slice(0, 24);
-        if (typeof EpTelemetry.detectHostEdaVersion === 'function') {
-          const hostVer = EpTelemetry.detectHostEdaVersion();
+        if (typeof d.EpTelemetry.detectHostEdaVersion === 'function') {
+          const hostVer = d.EpTelemetry.detectHostEdaVersion();
           if (hostVer) props.host_eda_version = hostVer;
         }
-        if (Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0 && typeof EpTelemetry.bucketLatencyMs === 'function') {
-          props.handshake_latency_bucket = EpTelemetry.bucketLatencyMs(Number(latencyMs));
+        if (Number.isFinite(Number(latencyMs)) && Number(latencyMs) >= 0 && typeof d.EpTelemetry.bucketLatencyMs === 'function') {
+          props.handshake_latency_bucket = d.EpTelemetry.bucketLatencyMs(Number(latencyMs));
         }
-        EpTelemetry.track('bridge.connected', props, { status: 'ok', duration_ms: Number.isFinite(Number(latencyMs)) ? Number(latencyMs) : undefined });
-      } else if (!state.connected && wasConnected) {
-        EpTelemetry.track('bridge.disconnected', {}, { status: 'error' });
+        d.EpTelemetry.track('bridge.connected', props, { status: 'ok', duration_ms: Number.isFinite(Number(latencyMs)) ? Number(latencyMs) : undefined });
+      } else if (!d.state.connected && wasConnected) {
+        d.EpTelemetry.track('bridge.disconnected', {}, { status: 'error' });
       }
     }
-    if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
-      Bus.emit('conn:status', { connected: state.connected, wasConnected });
+    d.Bus?.emit?.('conn:status', { connected: d.state.connected, wasConnected });
+    if (!d.state.analysis) {
+      d.renderRightPane?.();
+      d.refreshPhysicsCanvasGuide?.();
     }
-    if (!state.analysis) {
-      renderRightPane();
-      if (typeof refreshPhysicsCanvasGuide === 'function') refreshPhysicsCanvasGuide();
-    }
-    AppStore.refresh();
   }
 
   function updateAdvButtonLabel() {
@@ -2771,4 +2843,40 @@
       }
     }
   }
+
+    return {
+      resolveDeps, resetDeps,
+      warnedRemoteAutoUploadOrigins, setBridgeSessionToken, getBridgeSessionToken, clearBridgeSessionToken,
+      hasPendingBridgeWork, clearEngineBoardState, syncDaemonLogHint, syncBridgeUrlInputDisplay,
+      makeInvalidBridgeUrlError, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
+      needsRemoteBridgeConfirmation, confirmAndApplyBridgeUrl, probeBridgeHealth, copyTextToClipboard,
+      prepareWatermarkedDownload, MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+      TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport, truncateErrorText,
+      showBanner, clearRecoveredBanner, hideBanner, normalizeError, showErrorBanner,
+      packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext, refreshDocumentUuid, invokeHostLocate,
+      PROJECT_SCHEMATIC_CACHE_PREFIX, MAX_LOCAL_SCH_CACHE_CHARS, MAX_MEMORY_SCH_CACHE_ENTRIES,
+      saveProjectSchematicCache, loadProjectSchematicCache, captureActiveSchematicSheetPassive,
+      ensureSchematicTabObserver, harvestHostProjectSchematicForSignoff,
+      arrayBufferToBase64, exportedFileBytes, fileOrBlobToBase64, parseHttpResponse, workspaceTasks,
+      bridgeRequest, updateServerCacheInfo, setConnStatus, updateAdvButtonLabel,
+      updateIntentToggleLabel, updateCachePill, updateDirtyUi, setControlsLocked,
+    };
+  })();
+
+  var {
+    warnedRemoteAutoUploadOrigins, setBridgeSessionToken, getBridgeSessionToken, clearBridgeSessionToken,
+    hasPendingBridgeWork, clearEngineBoardState, syncDaemonLogHint, syncBridgeUrlInputDisplay,
+    makeInvalidBridgeUrlError, adoptLoopbackOrigin, initBridgeUrl, getValidatedBridgeBase,
+    needsRemoteBridgeConfirmation, confirmAndApplyBridgeUrl, probeBridgeHealth, copyTextToClipboard,
+    prepareWatermarkedDownload, MAX_ERROR_MESSAGE_CHARS, MAX_ERROR_DETAIL_CHARS, MAX_DIAGNOSTIC_DETAIL_CHARS,
+    TRANSIENT_RETRY_ERROR_CODES, sanitizeDiagnosticText, buildSanitizedDiagnosticReport, truncateErrorText,
+    showBanner, clearRecoveredBanner, hideBanner, normalizeError, showErrorBanner,
+    packJsonEnvelope, unpackJsonEnvelope, readEdaProjectContext, refreshDocumentUuid, invokeHostLocate,
+    PROJECT_SCHEMATIC_CACHE_PREFIX, MAX_LOCAL_SCH_CACHE_CHARS, MAX_MEMORY_SCH_CACHE_ENTRIES,
+    saveProjectSchematicCache, loadProjectSchematicCache, captureActiveSchematicSheetPassive,
+    ensureSchematicTabObserver, harvestHostProjectSchematicForSignoff,
+    arrayBufferToBase64, exportedFileBytes, fileOrBlobToBase64, parseHttpResponse, workspaceTasks,
+    bridgeRequest, updateServerCacheInfo, setConnStatus, updateAdvButtonLabel,
+    updateIntentToggleLabel, updateCachePill, updateDirtyUi, setControlsLocked,
+  } = BridgeClient;
 

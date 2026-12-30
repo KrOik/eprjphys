@@ -144,7 +144,7 @@ const groups = {
   'panel:physics': {
     files: ['core_state', 'components', 'physics_pinout', 'physics_heatmap',
       'physics_patching', 'feature_flags', 'physics_widen'],
-    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip'],
+    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip', 'exportProjectPinout', 'openPinoutPreview'],
   },
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],

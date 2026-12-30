@@ -209,6 +209,45 @@
       if (spec.polarity === 'higher_better') return n > 0 ? 'improved' : 'degraded';
       return 'neutral';
     },
+    _applyStatePatch(patch, opts) {
+      if (!patch || typeof patch !== 'object') return state;
+      Object.assign(state, patch);
+      if (!opts || !opts.silent) this.refresh();
+      return state;
+    },
+    _applyVcsPatch(patch, opts) {
+      if (!patch || typeof patch !== 'object') return state.vcs;
+      if (!state.vcs || typeof state.vcs !== 'object') {
+        Object.assign(state, { vcs: {} });
+      }
+      Object.assign(state.vcs, patch);
+      if (!opts || !opts.silent) this.refresh();
+      return state.vcs;
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchBoard(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchAnalysis(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchCanvas(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state>} patch @param {{ silent?: boolean }} [opts] */
+    patchEngine(patch, opts) {
+      return this._applyStatePatch(patch, opts);
+    },
+    /** @param {Partial<typeof state.vcs>} patch @param {{ silent?: boolean }} [opts] */
+    patchVcs(patch, opts) {
+      return this._applyVcsPatch(patch, opts);
+    },
+    /** @param {Partial<typeof state.vcs>} patch @param {{ silent?: boolean }} [opts] */
+    patchSignoff(patch, opts) {
+      return this._applyVcsPatch(patch, opts);
+    },
     _refreshQueued: false,
     refresh() {
       if (this._refreshQueued) return;

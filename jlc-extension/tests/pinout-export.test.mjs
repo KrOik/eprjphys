@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { state } from 'panel:physics';
+import { state, exportProjectPinout, openPinoutPreview } from 'panel:physics';
 
 function page(offset, pin) {
   return {
@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => { document.body.replaceChildren(); });
 
 test('JSON collects every page, including endpoints and disconnected pins', async () => {
-  const data = await window.exportProjectPinout('json');
+  const data = await exportProjectPinout('json');
   expect(request.mock.calls.map(c => c[2].offset)).toEqual([0, 1]);
   expect(data.pins.map(p => p.pin)).toEqual(['1', '2']);
   expect(data.nets).toEqual([{ net: 'DATA', endpoints: ['U1.1', 'U1.2'], pin_count: 2, omitted: 0 }]);
@@ -52,7 +52,7 @@ test.each(['stalled cursor', 'changed digest', 'short last page', 'changed board
       if (offset && failure === 'changed board') state.boardToken = 'B';
       return result;
     });
-    expect(await window.exportProjectPinout('json')).toBeNull();
+    expect(await exportProjectPinout('json')).toBeNull();
     expect(click).not.toHaveBeenCalled();
     expect(request.mock.calls.length).toBeLessThanOrEqual(2);
     if (failure !== 'changed board') expect(globalThis.showErrorBanner).toHaveBeenCalledTimes(1);
@@ -64,14 +64,14 @@ test('a late pin preview is discarded even for a reread with the same token', as
     state.boardReadVersion++;
     return page(0, '1');
   });
-  expect(await window.openPinoutPreview()).toBeNull();
+  expect(await openPinoutPreview()).toBeNull();
   expect(document.getElementById('pinoutPreviewDialog')).toBeNull();
   expect(globalThis.showErrorBanner).not.toHaveBeenCalled();
 });
 
 test('changing the board after opening the preview prevents another board from being exported', async () => {
   vi.stubGlobal('hideBanner', vi.fn());
-  await window.openPinoutPreview();
+  await openPinoutPreview();
   state.boardToken = 'B';
   document.getElementById('btnPinoutDlCsv').click();
   expect(request).toHaveBeenCalledTimes(1);

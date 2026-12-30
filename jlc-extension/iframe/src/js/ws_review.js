@@ -1,7 +1,67 @@
   // ===== Design Review Workspace (ws_review) — EDS v1 =====
   // Owns 2D PCB Diff canvas (Overlay/Swipe/Blink), ECN/BOM/Netlist drawer,
   // Physics Attribution MetricAtoms, Selected Change Inspector, and cross-workspace deep links.
-  (() => {
+  const WsReview = (() => {
+    let activeDeps = null;
+
+    function createFallbackStore(st) {
+      const target = st && typeof st === 'object' ? st : {};
+      const applyRoot = (patch) => {
+        if (patch && typeof patch === 'object') Object.assign(target, patch);
+        return target;
+      };
+      const applyVcs = (patch) => {
+        if (patch && typeof patch === 'object') {
+          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
+          Object.assign(target.vcs, patch);
+        }
+        return target.vcs;
+      };
+      return {
+        patchBoard: applyRoot,
+        patchAnalysis: applyRoot,
+        patchCanvas: applyRoot,
+        patchEngine: applyRoot,
+        patchVcs: applyVcs,
+        patchSignoff: applyVcs,
+        refresh() {},
+        select() {},
+        clearSelection() {},
+      };
+    }
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const store = (o && o.AppStore)
+        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchVcs === 'function' && (!o || o.state === undefined)
+          ? AppStore
+          : createFallbackStore(st));
+      const base = {
+        state: st,
+        AppStore: store,
+        Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, refreshActive() {} },
+        EDS: typeof EDS !== 'undefined' ? EDS : {},
+        Bus: typeof Bus !== 'undefined' ? Bus : null,
+        vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
+        getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+      };
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(deps) {
+      if (deps && typeof deps === 'object') {
+        activeDeps = buildDefaultDeps(deps);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
+
     const revUi = {
       panel: null,
       activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
@@ -292,36 +352,41 @@
       return t.layerInner;
     }
 
-    function ensureFiltersState() {
-      const f = state.vcs.filters;
+    function ensureFiltersState(deps) {
+      const d = resolveDeps(deps);
+      const f = d.state.vcs.filters;
       if (!f || typeof f !== 'object' || !f.layers || !f.kinds) {
-        state.vcs.filters = {
-          layers: {},
-          kinds: {
-            traces: true,
-            pours: true,
-            vias: true,
-            pads: true,
-            components: true,
-            outline: true,
+        d.AppStore.patchVcs({
+          filters: {
+            layers: {},
+            kinds: {
+              traces: true,
+              pours: true,
+              vias: true,
+              pads: true,
+              components: true,
+              outline: true,
+            },
           },
-        };
+        });
       }
-      return state.vcs.filters;
+      return d.state.vcs.filters;
     }
 
-    function ensureIsolationState() {
-      if (!state.vcs.diffIsolation || typeof state.vcs.diffIsolation !== 'object') {
-        state.vcs.diffIsolation = { active: false, source: 'none' };
+    function ensureIsolationState(deps) {
+      const d = resolveDeps(deps);
+      if (!d.state.vcs.diffIsolation || typeof d.state.vcs.diffIsolation !== 'object') {
+        d.AppStore.patchVcs({ diffIsolation: { active: false, source: 'none' } });
       }
-      return state.vcs.diffIsolation;
+      return d.state.vcs.diffIsolation;
     }
 
-    function ensureRulerState() {
-      if (!state.vcs.diffRuler || typeof state.vcs.diffRuler !== 'object') {
-        state.vcs.diffRuler = { active: false, p1: null, p2: null, snapPoint: null };
+    function ensureRulerState(deps) {
+      const d = resolveDeps(deps);
+      if (!d.state.vcs.diffRuler || typeof d.state.vcs.diffRuler !== 'object') {
+        d.AppStore.patchVcs({ diffRuler: { active: false, p1: null, p2: null, snapPoint: null } });
       }
-      return state.vcs.diffRuler;
+      return d.state.vcs.diffRuler;
     }
 
     function collectLayers(diff) {
@@ -729,19 +794,20 @@
       const cx = 0.5 * (bbox[0] + bbox[2]);
       const cy = 0.5 * (bbox[1] + bbox[3]);
       const next = { scale, ox: w * 0.5 - cx * scale, oy: h * 0.5 - cy * scale };
+      const d = resolveDeps();
       if (animate) {
-        state.vcs.diffTargetCam = next;
+        d.AppStore.patchVcs({ diffTargetCam: next });
       } else {
-        state.vcs.diffCam = next;
-        state.vcs.diffTargetCam = null;
+        d.AppStore.patchVcs({ diffCam: next, diffTargetCam: null });
       }
     }
 
-    function focusBbox(bbox) {
+    function focusBbox(bbox, deps) {
+      const d = resolveDeps(deps);
       if (!bbox || bbox.length !== 4) return;
       const pad = Math.max(2.0, 0.4 * Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]));
       fitBbox([bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad], true);
-      state.vcs.diffFocusBox = bbox;
+      d.AppStore.patchVcs({ diffFocusBox: bbox });
     }
 
     function worldToScreen(wx, wy, h) {
@@ -1453,8 +1519,7 @@
         c.ox += (tc.ox - c.ox) * k;
         c.oy += (tc.oy - c.oy) * k;
         if (Math.abs(c.scale - tc.scale) < 0.02 && Math.abs(c.ox - tc.ox) < 0.5 && Math.abs(c.oy - tc.oy) < 0.5) {
-          state.vcs.diffCam = Object.assign({}, tc);
-          state.vcs.diffTargetCam = null;
+          resolveDeps().AppStore.patchVcs({ diffCam: Object.assign({}, tc), diffTargetCam: null });
         }
       }
 
@@ -1616,8 +1681,10 @@
         const now = performance.now();
         const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
-          state.vcs.lastBlinkTick = now;
-          state.vcs.blinkShowHead = !state.vcs.blinkShowHead;
+          resolveDeps().AppStore.patchVcs({
+            lastBlinkTick: now,
+            blinkShowHead: !state.vcs.blinkShowHead,
+          }, { silent: true });
           const badge = revUi.panel && revUi.panel.querySelector('#wsRevBlinkRole');
           if (badge) {
             badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
@@ -1687,7 +1754,7 @@
       if (shouldFocus && found.bbox_mm) {
         focusBbox(found.bbox_mm);
       } else if (found.bbox_mm) {
-        state.vcs.diffFocusBox = found.bbox_mm;
+        resolveDeps().AppStore.patchVcs({ diffFocusBox: found.bbox_mm });
       }
       updateSelectedTableRow();
       updateEcnStepperUi();
@@ -2852,8 +2919,9 @@
         })
         : null;
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
-        const prevMode = state.vcs.diffMode || 'overlay';
-        state.vcs.diffMode = nextMode;
+        const d = resolveDeps();
+        const prevMode = d.state.vcs.diffMode || 'overlay';
+        d.AppStore.patchVcs({ diffMode: nextMode });
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
           Router.refreshActive();
@@ -2939,16 +3007,17 @@
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
-          state.vcs.blinkPlaying = !state.vcs.blinkPlaying;
-          blinkToggle.textContent = state.vcs.blinkPlaying ? '暂停' : '播放';
-          if (state.vcs.blinkPlaying) startBlinkLoop();
+          const nextPlaying = !state.vcs.blinkPlaying;
+          resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
+          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          if (nextPlaying) startBlinkLoop();
           else stopBlinkLoop();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          state.vcs.blinkHz = parseFloat(blinkHz.value) || 1.5;
+          resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
         });
       }
 
@@ -2957,7 +3026,7 @@
         moveTolInp.addEventListener('change', () => {
           const v = parseFloat(moveTolInp.value);
           if (Number.isFinite(v) && v >= 0) {
-            state.vcs.moveToleranceMm = v;
+            resolveDeps().AppStore.patchVcs({ moveToleranceMm: v });
             if (state.vcs.diffData && !state.vcs.diffBusy) {
               runReviewDiff();
             }
@@ -2967,7 +3036,7 @@
       const fitBtn = panel.querySelector('#wsRevFit');
       if (fitBtn) {
         fitBtn.addEventListener('click', () => {
-          state.vcs.diffFocusBox = null;
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
         });
@@ -2975,8 +3044,9 @@
       const diffOnlyBtn = panel.querySelector('#wsRevDiffOnly');
       if (diffOnlyBtn) {
         diffOnlyBtn.addEventListener('click', () => {
-          state.vcs.diffOnly = !state.vcs.diffOnly;
-          diffOnlyBtn.classList.toggle('active', state.vcs.diffOnly);
+          const nextDiffOnly = !state.vcs.diffOnly;
+          resolveDeps().AppStore.patchVcs({ diffOnly: nextDiffOnly });
+          diffOnlyBtn.classList.toggle('active', nextDiffOnly);
           invalidateOffscreenCaches(false);
           scheduleDraw();
         });
@@ -3335,7 +3405,7 @@
           scheduleDraw();
         } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
-          state.vcs.ecnSevFilter = el.getAttribute('data-ecn-sev');
+          resolveDeps().AppStore.patchVcs({ ecnSevFilter: el.getAttribute('data-ecn-sev') });
           if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
           updateEcnStepperUi();
         } else if (el.hasAttribute('data-open-physics')) {
@@ -3392,17 +3462,17 @@
         if (next < 0 || next >= revHistory.length) return;
         revHistIdx = next;
         const snap = revHistory[next];
-        state.vcs.diffTargetCam = null;
-        state.vcs.diffCam.ox = snap.ox;
-        state.vcs.diffCam.oy = snap.oy;
-        state.vcs.diffCam.scale = snap.scale;
+        resolveDeps().AppStore.patchVcs({
+          diffTargetCam: null,
+          diffCam: Object.assign({}, state.vcs.diffCam, { ox: snap.ox, oy: snap.oy, scale: snap.scale }),
+        });
         scheduleDraw();
       };
       const runRevAuxAction = (action) => {
         if (!action || action === 'none') return;
         if (action === 'fit_view') {
           pushRevHist();
-          state.vcs.diffFocusBox = null;
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
           pushRevHist();
@@ -3411,7 +3481,7 @@
         } else if (action === 'view_forward') {
           navRevHist(1);
         } else if (action === 'clear_selection') {
-          if (typeof AppStore !== 'undefined' && AppStore.clearSelection) AppStore.clearSelection('review');
+          resolveDeps().AppStore.clearSelection?.('review');
           scheduleDraw();
         }
       };
@@ -3432,7 +3502,7 @@
           if (!isPanBtn) return;
           pushRevHist();
           revUi.dragging = true;
-          state.vcs.diffTargetCam = null;
+          resolveDeps().AppStore.patchVcs({ diffTargetCam: null });
           stage.classList.add('dragging');
           revUi.dragStart = {
             x: ev.clientX,
@@ -3477,12 +3547,16 @@
             const dx = ev.clientX - revUi.dragStart.x;
             const dy = ev.clientY - revUi.dragStart.y;
             if (Math.abs(dx) > 3 || Math.abs(dy) > 3) revUi.dragMoved = true;
-            state.vcs.diffCam.ox = revUi.dragStart.ox + dx;
-            state.vcs.diffCam.oy = revUi.dragStart.oy - dy;
+            resolveDeps().AppStore.patchVcs({
+              diffCam: Object.assign({}, state.vcs.diffCam, {
+                ox: revUi.dragStart.ox + dx,
+                oy: revUi.dragStart.oy - dy,
+              }),
+            });
             scheduleDraw();
           }
           const [wx, wy] = screenToWorld(sx, sy, rect.height);
-          state.vcs.diffCursorWorld = [wx, wy];
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: [wx, wy] });
           if (coordEl) coordEl.textContent = 'X ' + wx.toFixed(2) + ' mm  Y ' + wy.toFixed(2) + ' mm';
 
           const ruler = ensureRulerState();
@@ -3532,7 +3606,7 @@
         targetCv.addEventListener('mouseleave', () => {
           lastHudKey = null;
           lastHudItem = null;
-          state.vcs.diffCursorWorld = null;
+          resolveDeps().AppStore.patchVcs({ diffCursorWorld: null });
           if (hud) hud.classList.remove('show');
           if ((state.vcs.diffMode || 'overlay') === 'side-by-side' || ensureRulerState().active) {
             scheduleDraw();
@@ -3596,16 +3670,20 @@
         targetCv.addEventListener('wheel', (ev) => {
           if (!state.vcs.diffData) return;
           ev.preventDefault();
-          state.vcs.diffTargetCam = null;
           const rect = targetCv.getBoundingClientRect();
           const sx = ev.clientX - rect.left;
           const sy = ev.clientY - rect.top;
           const [wx, wy] = screenToWorld(sx, sy, rect.height);
           const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
           const nextScale = Math.max(0.4, Math.min(240, state.vcs.diffCam.scale * factor));
-          state.vcs.diffCam.scale = nextScale;
-          state.vcs.diffCam.ox = sx - wx * nextScale;
-          state.vcs.diffCam.oy = (rect.height - sy) - wy * nextScale;
+          resolveDeps().AppStore.patchVcs({
+            diffTargetCam: null,
+            diffCam: Object.assign({}, state.vcs.diffCam, {
+              scale: nextScale,
+              ox: sx - wx * nextScale,
+              oy: (rect.height - sy) - wy * nextScale,
+            }),
+          });
           scheduleDraw();
         }, { passive: false });
       };
@@ -3634,7 +3712,9 @@
       const stage = revUi.panel.querySelector('#wsRevStage');
       if (!stage) return;
       const rect = stage.getBoundingClientRect();
-      state.vcs.swipeFrac = Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1)));
+      resolveDeps().AppStore.patchVcs({
+        swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
+      }, { silent: true });
       scheduleDraw();
     });
 
@@ -3826,4 +3906,13 @@
         invalidateOffscreenCaches(true);
       },
     });
+
+    return {
+      resolveDeps,
+      resetDeps,
+      ensureFiltersState,
+      ensureIsolationState,
+      ensureRulerState,
+      focusBbox,
+    };
   })();

@@ -456,14 +456,6 @@
       if (typeof AboutPanelDrawing !== 'undefined' && AboutPanelDrawing && typeof AboutPanelDrawing.recognizeCutouts === 'function') {
         return AboutPanelDrawing;
       }
-      if (typeof window !== 'undefined') {
-        const wInst = window.AboutPanelDrawing || window.__EPRJ_PANEL_DRAWING__;
-        if (wInst && typeof wInst.recognizeCutouts === 'function') return wInst;
-      }
-      if (typeof globalThis !== 'undefined') {
-        const gInst = /** @type {Pick<Window, 'AboutPanelDrawing'>} */ (globalThis).AboutPanelDrawing || globalThis.__EPRJ_PANEL_DRAWING__;
-        if (gInst && typeof gInst.recognizeCutouts === 'function') return gInst;
-      }
       return null;
     }
 

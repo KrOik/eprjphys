@@ -1849,8 +1849,4 @@
     };
   })();
 
-  if (typeof window !== 'undefined') {
-    window.EpWatermark = EpWatermark;
-    window.EpTelemetry = EpTelemetry;
-  }
   EpTelemetry.init();

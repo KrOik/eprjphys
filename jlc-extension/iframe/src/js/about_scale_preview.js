@@ -1415,26 +1415,5 @@
       return api;
     }
 
-    const instance = createController();
-    const scaleUtils = {
-      formatPhysicalLength,
-      parseDimensionInput,
-      convertToMm,
-      convertFromMm,
-      formatInUnit,
-      selectAutoCalibrationRef,
-    };
-
-    if (typeof window !== 'undefined') {
-      window.AboutScalePreview = instance;
-      window.__EPRJ_SCALE_PREVIEW__ = instance;
-      window.EprjPhysScaleUtils = Object.assign({}, window.EprjPhysScaleUtils || {}, scaleUtils);
-    }
-    if (typeof globalThis !== 'undefined') {
-      Object.assign(globalThis, { AboutScalePreview: instance });
-      globalThis.__EPRJ_SCALE_PREVIEW__ = instance;
-      globalThis.EprjPhysScaleUtils = Object.assign({}, globalThis.EprjPhysScaleUtils || {}, scaleUtils);
-    }
-
-    return instance;
+    return createController();
   })();

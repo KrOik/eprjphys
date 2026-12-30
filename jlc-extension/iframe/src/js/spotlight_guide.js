@@ -214,4 +214,3 @@
 
     return { start, maybeAutoStart, dismiss, reset, isActive: () => active !== null };
   })();
-  window.EpSpotlightGuide = EDS.SpotlightGuide;

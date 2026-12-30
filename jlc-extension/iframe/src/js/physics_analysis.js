@@ -1,3 +1,76 @@
+  const PhysicsAnalysis = (() => {
+    let activeDeps = null;
+
+    function createFallbackStore(st) {
+      const target = st && typeof st === 'object' ? st : {};
+      const applyRoot = (patch) => {
+        if (patch && typeof patch === 'object') Object.assign(target, patch);
+        return target;
+      };
+      const applyVcs = (patch) => {
+        if (patch && typeof patch === 'object') {
+          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
+          Object.assign(target.vcs, patch);
+        }
+        return target.vcs;
+      };
+      return {
+        patchBoard: applyRoot,
+        patchAnalysis: applyRoot,
+        patchCanvas: applyRoot,
+        patchEngine: applyRoot,
+        patchVcs: applyVcs,
+        patchSignoff: applyVcs,
+        refresh() {},
+      };
+    }
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const store = (o && o.AppStore)
+        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchAnalysis === 'function' && (!o || o.state === undefined)
+          ? AppStore
+          : createFallbackStore(st));
+      const base = {
+        state: st,
+        AppStore: store,
+        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+        syncModeTabs: typeof syncModeTabs === 'function' ? syncModeTabs : () => {},
+        renderHeatmap: typeof renderHeatmap === 'function' ? renderHeatmap : () => {},
+        scheduleHeatmapRender: typeof scheduleHeatmapRender === 'function' ? scheduleHeatmapRender : null,
+        renderLayerTabs: typeof renderLayerTabs === 'function' ? renderLayerTabs : () => {},
+        renderKpis: typeof renderKpis === 'function' ? renderKpis : () => {},
+        renderRightPane: typeof renderRightPane === 'function' ? renderRightPane : () => {},
+        updateOverviewTabBadge: typeof updateOverviewTabBadge === 'function' ? updateOverviewTabBadge : () => {},
+        updateImpedanceTabBadge: typeof updateImpedanceTabBadge === 'function' ? updateImpedanceTabBadge : () => {},
+        updateRailsTabBadge: typeof updateRailsTabBadge === 'function' ? updateRailsTabBadge : null,
+        blockedWidening: typeof blockedWidening === 'function' ? blockedWidening : null,
+        getDeviceThermalOverridesSignature: typeof getDeviceThermalOverridesSignature === 'function' ? getDeviceThermalOverridesSignature : null,
+        evaluateRailScanRow: typeof evaluateRailScanRow === 'function' ? evaluateRailScanRow : null,
+        sortAndRankRailScanRows: typeof sortAndRankRailScanRows === 'function' ? sortAndRankRailScanRows : null,
+        savePanelSessionPointer: typeof savePanelSessionPointer === 'function' ? savePanelSessionPointer : null,
+        getNetLayerProfile: typeof getNetLayerProfile === 'function' ? getNetLayerProfile : null,
+        renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : null,
+        updateServerCacheInfo: typeof updateServerCacheInfo === 'function' ? updateServerCacheInfo : null,
+        applyAnalysisResult: typeof applyAnalysisResult === 'function' ? applyAnalysisResult : applyAnalysisResultImpl,
+      };
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(deps) {
+      if (deps && typeof deps === 'object') {
+        activeDeps = buildDefaultDeps(deps);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
+
   function getPhysicsAdvSolverOptions() {
     const numOrNull = (id) => {
       const el = $(id);
@@ -176,12 +249,14 @@
     return null;
   }
 
-  function selectAnalysisMode(mode) {
+  function selectAnalysisMode(mode, deps) {
+    const d = resolveDeps(deps);
     // Choosing even the temporary voltage mode explicitly cancels auto-restore.
-    if (state.analysisRun) state.analysisRun.restoreTemperature = false;
-    state.activeMode = mode;
-    syncModeTabs();
-    renderHeatmap();
+    const run = d.state.analysisRun;
+    if (run) Object.assign(run, { restoreTemperature: false });
+    d.AppStore.patchAnalysis({ activeMode: mode });
+    d.syncModeTabs();
+    d.renderHeatmap();
   }
 
   function withInspectorScroll(render) {
@@ -203,10 +278,11 @@
   }
 
   function filterAnalysisPatches(data) {
-    if (!data || typeof blockedWidening !== 'function') return;
+    const d = resolveDeps();
+    if (!data || !d.blockedWidening) return;
     for (const key of ['patches', 'downgraded']) {
-      if (Array.isArray(data[key]) && data[key].some(blockedWidening)) {
-        data[key] = data[key].filter(p => !blockedWidening(p));
+      if (Array.isArray(data[key]) && data[key].some(d.blockedWidening)) {
+        data[key] = data[key].filter(p => !d.blockedWidening(p));
       }
     }
   }
@@ -217,60 +293,67 @@
   }
 
   function analysisProgressSnapshot(run, progress, received) {
+    const d = resolveDeps();
     const pendingItems = new Set([
-      ...(state.analysisProgress?.pendingItems || []), ...(progress.pending_items || []),
+      ...(d.state.analysisProgress?.pendingItems || []), ...(progress.pending_items || []),
     ]);
     for (const stage of progress.stages || []) {
       if ((stage.state || stage.status) === 'skipped') pendingItems.delete(stage.id);
     }
     if (received) run.received.add(received);
     for (const id of run.received) pendingItems.delete(id);
-    state.analysisProgress = { ...progress, pendingItems };
+    d.AppStore.patchAnalysis({ analysisProgress: { ...progress, pendingItems } });
   }
 
   function applyAnalysisDelta(delta, progress) {
-    const run = state.analysisRun;
+    const d = resolveDeps();
+    const run = d.state.analysisRun;
     const key = delta.item_key;
     const patch = delta.patch || {};
     analysisProgressSnapshot(run, progress, key);
+    const deltaPatch = {};
     if (!run.partial) {
-      state.dcViaStudyResult = state.jointSynthesisResult = state.whatIfResult = null;
-      state.whatIfStale = false;
-      state.lastDrcReport = null;
-      state.appliedPatchIds = new Set();
+      deltaPatch.dcViaStudyResult = null;
+      deltaPatch.jointSynthesisResult = null;
+      deltaPatch.whatIfResult = null;
+      deltaPatch.whatIfStale = false;
+      deltaPatch.lastDrcReport = null;
+      deltaPatch.appliedPatchIds = new Set();
     }
     run.partial = mergeAnalysisPatch(run.partial, patch);
     filterAnalysisPatches(run.partial);
-    state.analysis = run.partial;
-    if (key === 'dc_ir_vias' && state.activeMode === 'temp_c' &&
+    deltaPatch.analysis = run.partial;
+    let modeChanged = false;
+    if (key === 'dc_ir_vias' && d.state.activeMode === 'temp_c' &&
         !run.partial.heatmaps?.some((h) => Array.isArray(h.temp_c))) {
       run.restoreTemperature = run.coupled;
-      state.activeMode = 'drop_mv';
-      syncModeTabs();
+      deltaPatch.activeMode = 'drop_mv';
+      modeChanged = true;
     }
-    if (key === 'thermal_coupled' && run.restoreTemperature && state.activeMode === 'drop_mv') {
+    if (key === 'thermal_coupled' && run.restoreTemperature && d.state.activeMode === 'drop_mv') {
       run.restoreTemperature = false;
-      state.activeMode = 'temp_c';
-      syncModeTabs();
+      deltaPatch.activeMode = 'temp_c';
+      modeChanged = true;
     }
+    d.AppStore.patchAnalysis(deltaPatch);
+    if (modeChanged) d.syncModeTabs();
     // Render in place, never reset the PCB scene/camera or clear inspector
     // selection. Unrelated frames must not unmount an active patch editor.
-    if (patch.heatmaps?.length) renderLayerTabs();
-    if (run.partial.heatmaps?.length || state.pcbScene) {
-      if (typeof scheduleHeatmapRender === 'function') scheduleHeatmapRender();
-      else if (typeof renderHeatmap === 'function') renderHeatmap();
+    if (patch.heatmaps?.length) d.renderLayerTabs();
+    if (run.partial.heatmaps?.length || d.state.pcbScene) {
+      if (d.scheduleHeatmapRender) d.scheduleHeatmapRender();
+      else d.renderHeatmap();
     }
-    renderKpis();
-    const tab = state.activeRightTab;
+    d.renderKpis();
+    const tab = d.state.activeRightTab;
     if (tab === 'overview' || analysisTabStages[tab] === key ||
         (tab === 'patches' && (patch.patches || patch.downgraded || key === 'return_path')) ||
         (key === 'thermal_coupled' && (tab === 'hotspots' || tab === 'vias'))) {
-      withInspectorScroll(renderRightPane);
+      withInspectorScroll(d.renderRightPane);
     } else {
-      updateOverviewTabBadge();
-      updateImpedanceTabBadge();
+      d.updateOverviewTabBadge();
+      d.updateImpedanceTabBadge();
     }
-    AppStore.refresh();
   }
 
   function showAnalysisProgress(run, progress) {
@@ -298,7 +381,7 @@
     return net + '供电能力待确认，请核对供电预算和负载电流。';
   }
 
-  function applyAnalysisResult(data, origin, net, coupled, opts) {
+  function applyAnalysisResultImpl(data, origin, net, coupled, opts) {
     const o = opts || {};
     const preserveInspect = Boolean(o.preserveInspectState);
     const prevActiveMode = preserveInspect ? state.activeMode : null;
@@ -308,11 +391,11 @@
       : null;
     const prevHoveredPatchId = preserveInspect ? state.hoveredPatchId : null;
 
+    const d = resolveDeps();
     if (data && typeof data === 'object' && !data.__edsReceivedAt) {
       data.__edsReceivedAt = new Date().toISOString();
     }
-    state.analysisProgress = null;
-    state.paramsEditedSinceSolve = false;
+    d.AppStore.patchAnalysis({ analysisProgress: null, paramsEditedSinceSolve: false });
     filterAnalysisPatches(data);
     if (data && typeof data === 'object') {
       const ds = data.summary || {};
@@ -327,7 +410,7 @@
       const solvedIsNorm = ds.health_basis === 'unit_current_trial' ||
         (ds.precheck && ds.precheck.mode === 'normalized') ||
         (rawIStr === '' && ds.current_a == null);
-      data.__solvedGeomKey = String(state.geometryHash || state.boardToken || '');
+      data.__solvedGeomKey = String(d.state.geometryHash || d.state.boardToken || '');
       data.__solvedInputs = {
         net: String(ds.net || net || ''),
         voltageV: Number.isFinite(Number(ds.voltage_v))
@@ -350,71 +433,71 @@
         coupled: Boolean(coupled),
         includeLoopGnd: $('chkLoopGnd') ? Boolean($('chkLoopGnd').checked) : undefined,
         roiZoom: $('chkRoiZoom') ? Boolean($('chkRoiZoom').checked) : undefined,
-        deviceThermalSig: typeof getDeviceThermalOverridesSignature === 'function'
-          ? getDeviceThermalOverridesSignature()
-          : '',
+        deviceThermalSig: d.getDeviceThermalOverridesSignature ? d.getDeviceThermalOverridesSignature() : '',
       };
       if (ds.peak_j_a_per_mm2 != null && Number.isFinite(Number(ds.peak_j_a_per_mm2))) {
         const solvedNet = String(ds.net || net || '');
         if (solvedNet) {
-          if (!state.railPeakJByNet) state.railPeakJByNet = {};
-          const bKey = String(state.geometryHash || state.boardToken || '') + '|' + solvedNet;
-          state.railPeakJByNet[bKey] = {
-            peak_j_a_per_mm2: Number(ds.peak_j_a_per_mm2),
-            current_a: Number.isFinite(Number(ds.current_a)) ? Number(ds.current_a) : null,
-            dx_mm: data.__solvedInputs && Number.isFinite(Number(data.__solvedInputs.dxMm))
-              ? Number(data.__solvedInputs.dxMm)
-              : null,
-          };
-          if (state.railScanReport && Array.isArray(state.railScanReport.rails)) {
+          const bKey = String(d.state.geometryHash || d.state.boardToken || '') + '|' + solvedNet;
+          const nextPeakJ = Object.assign({}, d.state.railPeakJByNet || {}, {
+            [bKey]: {
+              peak_j_a_per_mm2: Number(ds.peak_j_a_per_mm2),
+              current_a: Number.isFinite(Number(ds.current_a)) ? Number(ds.current_a) : null,
+              dx_mm: data.__solvedInputs && Number.isFinite(Number(data.__solvedInputs.dxMm))
+                ? Number(data.__solvedInputs.dxMm)
+                : null,
+            },
+          });
+          d.AppStore.patchBoard({ railPeakJByNet: nextPeakJ });
+          if (d.state.railScanReport && Array.isArray(d.state.railScanReport.rails)) {
             let changedRail = false;
-            for (const row of state.railScanReport.rails) {
+            for (const row of d.state.railScanReport.rails) {
               if (!row || row.net !== solvedNet) continue;
               const sameCurrent = row.current_a == null || ds.current_a == null ||
                 Math.abs(Number(row.current_a) - Number(ds.current_a)) <= 1e-3;
               if (sameCurrent) {
                 row.peak_j_a_per_mm2 = Number(ds.peak_j_a_per_mm2);
-                if (typeof evaluateRailScanRow === 'function') {
-                  evaluateRailScanRow(row);
-                }
+                d.evaluateRailScanRow?.(row);
                 changedRail = true;
               }
             }
             if (changedRail) {
-              if (typeof sortAndRankRailScanRows === 'function') {
-                sortAndRankRailScanRows(state.railScanReport.rails);
-              }
-              if (typeof updateRailsTabBadge === 'function') updateRailsTabBadge();
+              d.sortAndRankRailScanRows?.(d.state.railScanReport.rails);
+              d.updateRailsTabBadge?.();
             }
           }
         }
       }
     }
-    state.analysis = data;
-    state.lastCacheOrigin = origin;
-    if (typeof savePanelSessionPointer === 'function') {
-      savePanelSessionPointer({ selectedRail: net || (data && data.summary && data.summary.net) || '' });
-    }
-    setParseWarnings('analyze', data && data.parse_warnings);
-    if (!o.keepDrc) state.lastDrcReport = null;
-    state.activeTarget = preserveInspect ? prevActiveTarget : null;
-    if (!o.keepApplied) state.appliedPatchIds = new Set();
+    const resultPatch = {
+      analysis: data,
+      lastCacheOrigin: origin,
+      activeTarget: preserveInspect ? prevActiveTarget : null,
+      patchApplyConfirmPending: false,
+    };
+    if (!o.keepDrc) resultPatch.lastDrcReport = null;
     if (!o.keepApplied) {
-      state.dcViaStudyResult = null;
-      state.jointSynthesisResult = null;
-      state.whatIfResult = null;
-      state.whatIfStale = false;
+      resultPatch.appliedPatchIds = new Set();
+      resultPatch.dcViaStudyResult = null;
+      resultPatch.jointSynthesisResult = null;
+      resultPatch.whatIfResult = null;
+      resultPatch.whatIfStale = false;
     }
     if (!preserveInspect) {
-      state.hoveredPatchId = null;
-      state.envelopeQuestionDismissed = false;
+      resultPatch.hoveredPatchId = null;
+      resultPatch.envelopeQuestionDismissed = false;
       hideCanvasTooltip();
     }
+    d.AppStore.patchAnalysis(resultPatch);
+    d.savePanelSessionPointer?.({ selectedRail: net || (data && data.summary && data.summary.net) || '' });
+    setParseWarnings('analyze', data && data.parse_warnings);
 
-    if (data.roles && typeof data.roles === 'object' && !state.intentDirty && !state.railRolesByNet[net]) {
+    if (data.roles && typeof data.roles === 'object' && !d.state.intentDirty && !d.state.railRolesByNet[net]) {
       const seeded = seedRailRolesFromRails([Object.assign({ net }, data.roles)]);
       if (seeded[net] && seeded[net].length > 0) {
-        state.railRolesByNet[net] = seeded[net];
+        d.AppStore.patchBoard({
+          railRolesByNet: Object.assign({}, d.state.railRolesByNet || {}, { [net]: seeded[net] }),
+        });
         renderRoleEditor();
       }
     }
@@ -423,19 +506,23 @@
       ? data.layers
       : (Array.isArray(data.heatmaps) ? data.heatmaps.map((h) => h.layer) : []);
     // A manually selected scene layer can be absent from sparse solver heatmaps.
-    if (state.userPickedLayerNet !== net || !state.activeLayer) {
+    if (d.state.userPickedLayerNet !== net || !d.state.activeLayer) {
       const primary = data.summary?.primary_layer
-        || (typeof getNetLayerProfile === 'function' ? getNetLayerProfile(net).primary_layer : null);
-      if (primary && (!layers.length || layers.includes(primary))) state.activeLayer = primary;
-      else if (layers.length && !layers.includes(state.activeLayer)) state.activeLayer = layers[0];
+        || (d.getNetLayerProfile ? d.getNetLayerProfile(net).primary_layer : null);
+      if (primary && (!layers.length || layers.includes(primary))) d.AppStore.patchCanvas({ activeLayer: primary });
+      else if (layers.length && !layers.includes(d.state.activeLayer)) d.AppStore.patchCanvas({ activeLayer: layers[0] });
     }
-    if (typeof renderRailQuickBar === 'function') renderRailQuickBar();
+    d.renderRailQuickBar?.();
+    const modePatch = {};
+    let modeSynced = false;
+    let nextMode = d.state.activeMode;
     if (prevActiveMode && (coupled || prevActiveMode !== 'temp_c')) {
-      state.activeMode = prevActiveMode;
+      nextMode = prevActiveMode;
+      modePatch.activeMode = nextMode;
     }
-    if (!coupled && state.activeMode === 'temp_c') {
-      state.activeMode = 'drop_mv';
-      syncModeTabs();
+    if (!coupled && nextMode === 'temp_c') {
+      modePatch.activeMode = 'drop_mv';
+      modeSynced = true;
     }
     // Validate selections only against the complete result, never against partial frames.
     if (prevSelectedPatchIds && prevSelectedPatchIds.size > 0) {
@@ -444,24 +531,24 @@
           .map((p) => p && (p.patch_id ?? p.id))
           .filter(Boolean)
       );
-      state.selectedPatchIds = new Set(
+      modePatch.selectedPatchIds = new Set(
         Array.from(prevSelectedPatchIds).filter((id) => validPatchIds.has(id))
       );
-      state.hoveredPatchId = (prevHoveredPatchId && validPatchIds.has(prevHoveredPatchId))
+      modePatch.hoveredPatchId = (prevHoveredPatchId && validPatchIds.has(prevHoveredPatchId))
         ? prevHoveredPatchId
         : null;
     } else {
-      state.selectedPatchIds = new Set();
-      if (preserveInspect) state.hoveredPatchId = null;
+      modePatch.selectedPatchIds = new Set();
+      if (preserveInspect) modePatch.hoveredPatchId = null;
     }
-    state.patchApplyConfirmPending = false;
+    d.AppStore.patchAnalysis(modePatch);
+    if (modeSynced) d.syncModeTabs();
 
-    renderKpis();
-    renderLayerTabs();
-    renderHeatmap();
-    if (preserveInspect) withInspectorScroll(renderRightPane);
-    else renderRightPane();
-    AppStore.refresh();
+    d.renderKpis();
+    d.renderLayerTabs();
+    d.renderHeatmap();
+    if (preserveInspect) withInspectorScroll(d.renderRightPane);
+    else d.renderRightPane();
 
     const s = data.summary || {};
     const cacheMeta = data.cache || {};
@@ -613,45 +700,48 @@
         board !== state.boardToken ||
         selection !== state.railSelectionVersion || generation !== state.requestGen ||
         $('railSelect').value !== net) return;
-    state.rulesDirty = false;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({ rulesDirty: false });
     const perfMode = Boolean(guard.performanceMode);
     const coarsePreview = Boolean(guard.coarsePreview && Number.isFinite(Number(guard.coarseDxMm)) && Number(guard.coarseDxMm) > 0);
     const effectiveDxMm = coarsePreview ? Number(guard.coarseDxMm) : dxMm;
 
-    const geomKey = state.geometryHash || state.boardToken;
+    const geomKey = d.state.geometryHash || d.state.boardToken;
     const cacheKey = buildClientCacheKey(geomKey, net, voltageV, currentA, effectiveDxMm, coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode);
 
     // 1. Check client-side LRU cache first (unless forceRefresh or boardDirty)
-    if (!forceRefresh && !state.boardDirty) {
+    if (!forceRefresh && !d.state.boardDirty) {
       const cached = cacheGet(cacheKey);
       if (cached && cached.data) {
-        applyAnalysisResult(cached.data, 'client', net, coupled, {
+        d.applyAnalysisResult(cached.data, 'client', net, coupled, {
           preserveInspectState: true, revealResults: triggerSource === 'manual',
         });
         return;
       }
     }
 
-    const reqGen = ++state.requestGen;
+    const reqGen = (d.state.requestGen || 0) + 1;
     const run = {
       net, triggerSource, yieldedToThermal: false,
       controller: new AbortController(), coupled, received: new Set(), scrollByTab: new Map(),
-      partial: null, previousProgress: state.analysisProgress, restoreTemperature: false,
+      partial: null, previousProgress: d.state.analysisProgress, restoreTemperature: false,
     };
     /** @type {() => void} */
     let release;
     run.finished = new Promise((resolve) => { release = () => resolve(undefined); });
-    state.analysisRun = run;
+    d.AppStore.patchAnalysis({
+      requestGen: reqGen,
+      analysisRun: run,
+      analysisProgress: null,
+      activeBusyTasks: (d.state.activeBusyTasks || 0) + 1,
+    });
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
-    state.analysisProgress = null;
     showAnalysisProgress(run, {
       percent: 0, current_label_zh: '准备物理检查', current_detail_zh: '',
       pending_items: ['grid_roles', 'dc_ir_vias', 'rail_patches', 'return_path', 'impedance',
         'layout_audit', ...(coupled ? ['thermal_coupled'] : [])],
     });
     if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
-    state.activeBusyTasks += 1;
-    AppStore.refresh();
     const modeTags = [];
     if (perfMode) modeTags.push('性能模式 · 全量求解');
     if (coarsePreview) modeTags.push('粗网格预览 ' + effectiveDxMm.toFixed(1) + ' mm');
@@ -762,28 +852,28 @@
           if (!fromDirect && !run.received.has('dc_ir_vias') && !data.heatmaps?.length) {
             throw new Error('检查缺少直流结果，请重新计算');
           }
-          if (typeof updateServerCacheInfo === 'function') updateServerCacheInfo(data);
-          if (data.geometry_hash) state.geometryHash = data.geometry_hash;
+          d.updateServerCacheInfo?.(data);
+          if (data.geometry_hash) d.AppStore.patchBoard({ geometryHash: data.geometry_hash });
           const finalCacheKey = buildClientCacheKey(
-            state.geometryHash || state.boardToken, net, voltageV, currentA, dxMm,
+            d.state.geometryHash || d.state.boardToken, net, voltageV, currentA, dxMm,
             coupled, includeLoopGnd, roiZoom, overrides, t1, perfMode
           );
           cachePut(finalCacheKey, data);
-          applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled, {
+          d.applyAnalysisResult(data, resolveCacheOrigin(data), net, coupled, {
             preserveInspectState: true, keepApplied: !!run.partial, keepDrc: !!run.partial,
             revealResults: triggerSource === 'manual',
           });
         },
       });
     } catch (err) {
-      if (reqGen !== state.requestGen) return;
+      if (reqGen !== d.state.requestGen) return;
       if (run.partial) {
-        state.analysisProgress = { ...state.analysisProgress, stopped: true };
+        d.AppStore.patchAnalysis({ analysisProgress: { ...d.state.analysisProgress, stopped: true } });
       } else {
-        state.analysisProgress = run.previousProgress;
+        d.AppStore.patchAnalysis({ analysisProgress: run.previousProgress });
       }
-      renderKpis();
-      withInspectorScroll(renderRightPane);
+      d.renderKpis();
+      withInspectorScroll(d.renderRightPane);
       if (run.controller.signal.aborted || err.cancelled) {
         if (run.yieldedToThermal) return;
         showBanner(run.partial ? '已停止剩余子项，已完成的结果仍可查看。' : '已停止本次检查。', 'info');
@@ -798,17 +888,18 @@
       showErrorBanner(err, run.partial ? '检查中断，已保留已完成的结果' : '检查未能完成', extraOpts);
     } finally {
       release();
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      const finallyPatch = { activeBusyTasks: Math.max(0, (d.state.activeBusyTasks || 0) - 1) };
       endPerfTask();
-      if (state.analysisRun === run) {
-        state.analysisRun = null;
-        if (!state.analysis) renderKpis();
+      const wasActiveRun = d.state.analysisRun === run;
+      if (wasActiveRun) finallyPatch.analysisRun = null;
+      d.AppStore.patchAnalysis(finallyPatch);
+      if (wasActiveRun) {
+        if (!d.state.analysis) d.renderKpis();
         ProgressiveRunner.paint($('phyProgressiveBar'), null);
       }
-      if (!state.txRunning && reqGen === state.requestGen && $('btnAnalyze')) {
-        $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
+      if (!d.state.txRunning && reqGen === d.state.requestGen && $('btnAnalyze')) {
+        $('btnAnalyze').disabled = !d.state.boardToken || d.state.rails.length === 0;
       }
-      AppStore.refresh();
       EngineController.syncComputeHud();
     }
   }
@@ -818,6 +909,25 @@
     return p ? '求解中 ' + Math.round(p.percent || 0) + '% · ' + ProgressiveRunner.formatEta(p.eta_ms, true) : '求解中…';
   }
 
-  function cancelAnalysis() {
-    if (state.analysisRun) state.analysisRun.controller.abort();
+  function cancelAnalysis(deps) {
+    const d = resolveDeps(deps);
+    if (d.state.analysisRun) d.state.analysisRun.controller.abort();
   }
+
+    return {
+      resolveDeps, resetDeps,
+      getPhysicsAdvSolverOptions, isCopperStressCurrent, applyPhysicsOperatingPoint,
+      getT1SolverOptions, cacheGet, cachePut, invalidateBoardClientCache,
+      pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
+      envelopeSummaryText, applyAnalysisResult: applyAnalysisResultImpl, handleAnalyze,
+      analysisProgressLabel, cancelAnalysis,
+    };
+  })();
+
+  var {
+    getPhysicsAdvSolverOptions, isCopperStressCurrent, applyPhysicsOperatingPoint,
+    getT1SolverOptions, cacheGet, cachePut, invalidateBoardClientCache,
+    pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
+    envelopeSummaryText, applyAnalysisResult, handleAnalyze,
+    analysisProgressLabel, cancelAnalysis,
+  } = PhysicsAnalysis;

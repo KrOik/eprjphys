@@ -660,9 +660,5 @@
     const api = { DEFAULT_FORMAT, FORMATS, bind, init: bind, open, close, isOpen, refresh: refreshFromScene,
       refreshFromScene, refreshHostComponents, getFormat: () => ui.format, setFormat,
       exportFile, inspectFile, syncAboutPageSummary };
-    if (typeof window !== 'undefined') {
-      window.AboutExport3D = api;
-      window.__EPRJ_EXPORT_3D__ = api;
-    }
     return api;
   })();

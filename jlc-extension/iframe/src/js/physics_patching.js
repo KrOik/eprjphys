@@ -1,5 +1,75 @@
   // The bundled task module is also the host's DRC implementation. Resolve
   // at call time so both paths use the active module after a task update.
+  const PhysicsPatching = (() => {
+    let activeDeps = null;
+
+    function createFallbackStore(st) {
+      const target = st && typeof st === 'object' ? st : {};
+      const applyRoot = (patch) => {
+        if (patch && typeof patch === 'object') Object.assign(target, patch);
+        return target;
+      };
+      const applyVcs = (patch) => {
+        if (patch && typeof patch === 'object') {
+          if (!target.vcs || typeof target.vcs !== 'object') target.vcs = {};
+          Object.assign(target.vcs, patch);
+        }
+        return target.vcs;
+      };
+      return {
+        patchBoard: applyRoot,
+        patchAnalysis: applyRoot,
+        patchCanvas: applyRoot,
+        patchEngine: applyRoot,
+        patchVcs: applyVcs,
+        patchSignoff: applyVcs,
+        refresh() {},
+      };
+    }
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const store = (o && o.AppStore)
+        || (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchAnalysis === 'function' && (!o || o.state === undefined)
+          ? AppStore
+          : createFallbackStore(st));
+      const base = {
+        state: st,
+        AppStore: store,
+        $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+        PhysicsComparison: typeof PhysicsComparison !== 'undefined' ? PhysicsComparison : null,
+        PhysicsPanel: typeof PhysicsPanel !== 'undefined' ? PhysicsPanel : null,
+        EpTelemetry: typeof EpTelemetry !== 'undefined' ? EpTelemetry : null,
+        EpConfigBus: typeof EpConfigBus !== 'undefined' ? EpConfigBus : null,
+        buildRuleOverridesPayload: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload : null,
+        buildIntentPayloadForSave: typeof buildIntentPayloadForSave === 'function' ? buildIntentPayloadForSave : null,
+        renderIntentDrawer: typeof renderIntentDrawer === 'function' ? renderIntentDrawer : null,
+        setPhyIssuesFolded: typeof setPhyIssuesFolded === 'function' ? setPhyIssuesFolded : null,
+        nativeStitchPatch: typeof nativeStitchPatch === 'function' ? nativeStitchPatch : nativeStitchPatchImpl,
+        runPostPatchAutoRecheck: typeof runPostPatchAutoRecheck === 'function' ? runPostPatchAutoRecheck : runPostPatchAutoRecheckImpl,
+        invalidateStitchPreview: typeof invalidateStitchPreview === 'function' ? invalidateStitchPreview : invalidateStitchPreviewImpl,
+        syncStitchActions: typeof syncStitchActions === 'function' ? syncStitchActions : syncStitchActionsImpl,
+        getSelectedCandidatePatches: typeof getSelectedCandidatePatches === 'function' ? getSelectedCandidatePatches : getSelectedCandidatePatchesImpl,
+        formatLinePatchSpec: typeof formatLinePatchSpec === 'function' ? formatLinePatchSpec : formatLinePatchSpecImpl,
+        computeStitchFreqHint: typeof computeStitchFreqHint === 'function' ? computeStitchFreqHint : computeStitchFreqHintImpl,
+      };
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(deps) {
+      if (deps && typeof deps === 'object') {
+        activeDeps = buildDefaultDeps(deps);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
+
   function extractDrcInfo(raw) {
     return eprjphysTaskModule.extractDrcInfo(raw);
   }
@@ -388,31 +458,32 @@
     return true;
   }
 
-  function markPriorWhatIfSuperseded(failureRecord) {
+  function markPriorWhatIfSuperseded(failureRecord, deps) {
+    const d = resolveDeps(deps);
     if (!failureRecord) return;
-    state.lastPreviewFailure = failureRecord;
-    if (state.whatIfResult && typeof state.whatIfResult === 'object') {
-      const wiNet = state.whatIfResult.net ? String(state.whatIfResult.net) : '';
+    const wi = d.state.whatIfResult;
+    const patch = { lastPreviewFailure: failureRecord };
+    if (wi && typeof wi === 'object') {
+      const wiNet = wi.net ? String(wi.net) : '';
       const failNet = failureRecord.net ? String(failureRecord.net) : '';
-      const sameBoard = !state.whatIfResult.board_token || !failureRecord.boardToken ||
-        state.whatIfResult.board_token === failureRecord.boardToken;
+      const sameBoard = !wi.board_token || !failureRecord.boardToken ||
+        wi.board_token === failureRecord.boardToken;
       if (sameBoard && (!wiNet || !failNet || wiNet === failNet)) {
-        state.whatIfResult._supersededByFailedPreview = failureRecord;
+        Object.assign(wi, { _supersededByFailedPreview: failureRecord });
       }
     }
-    if (typeof PhysicsComparison !== 'undefined' && PhysicsComparison && typeof PhysicsComparison.syncHistoricalState === 'function') {
-      PhysicsComparison.syncHistoricalState();
-    }
+    d.AppStore.patchAnalysis(patch);
+    d.PhysicsComparison?.syncHistoricalState?.();
   }
 
-  function clearPreviewFailureState() {
-    state.lastPreviewFailure = null;
-    if (state.whatIfResult && typeof state.whatIfResult === 'object') {
-      delete state.whatIfResult._supersededByFailedPreview;
+  function clearPreviewFailureState(deps) {
+    const d = resolveDeps(deps);
+    const wi = d.state.whatIfResult;
+    if (wi && typeof wi === 'object') {
+      delete wi._supersededByFailedPreview;
     }
-    if (typeof PhysicsComparison !== 'undefined' && PhysicsComparison && typeof PhysicsComparison.syncHistoricalState === 'function') {
-      PhysicsComparison.syncHistoricalState();
-    }
+    d.AppStore.patchAnalysis({ lastPreviewFailure: null });
+    d.PhysicsComparison?.syncHistoricalState?.();
   }
 
   function renderWhatIfLocalBenefitHtml(localInfo) {
@@ -771,7 +842,7 @@
       syncingComparisonDom = false;
     }
   }
-  function getSelectedCandidatePatches(opts) {
+  function getSelectedCandidatePatchesImpl(opts) {
     return ((state.analysis && state.analysis.patches) || []).filter(
       (p) => (opts && opts.preview ? isPatchPreviewable(p) : isPatchSelectable(p)) && state.selectedPatchIds.has(p.patch_id) && !state.appliedPatchIds.has(p.patch_id)
     );
@@ -864,7 +935,7 @@
     return null;
   }
 
-  function formatLinePatchSpec(p) {
+  function formatLinePatchSpecImpl(p) {
     if (!p) return '';
     const kind = String(p.kind || '').toLowerCase();
     if (kind !== 'widen_trace' && kind !== 'shove_trace' && kind !== 'add_copper_strap') return '';
@@ -1166,12 +1237,15 @@
     if (!guard.allowed || !unchanged()) return;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
 
-    state.whatIfRunning = true;
-    state.activeBusyTasks += 1;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({
+      whatIfRunning: true,
+      activeBusyTasks: (d.state.activeBusyTasks || 0) + 1,
+    });
     updatePatchSelectionToolbarInPlace();
     showBanner('正在试算 ' + patches.length + ' 项改板建议' + (guard.performanceMode ? '（性能模式 · 全量求解）' : '') + '…', 'info');
     try {
-      const ruleOverrides = typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : null;
+      const ruleOverrides = d.buildRuleOverridesPayload ? d.buildRuleOverridesPayload() : null;
       const reqPayload = PerformanceGuard.applyPayload(Object.assign(
         {
           board_token: state.boardToken,
@@ -1199,10 +1273,9 @@
       }
       data._selectedPatches = patches.map((p) => Object.assign({}, p));
       clearPreviewFailureState();
-      state.whatIfResult = data;
-      state.whatIfStale = false;
+      d.AppStore.patchAnalysis({ whatIfResult: data, whatIfStale: false });
       const localInfo = resolveWhatIfLocalBenefit(data, patches);
-      const paired = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.compare(data,patches);
+      const paired = Boolean(d.PhysicsPanel && d.PhysicsPanel.compare(data, patches));
       const bDrop = data.before && data.before.max_drop_mv;
       const aDrop = data.after && data.after.max_drop_mv;
       const dPct = data.delta && data.delta.max_drop_pct;
@@ -1258,8 +1331,10 @@
       showErrorBanner(err, '试算失败', { onRetry: () => handleWhatIfPrecheck() });
     } finally {
       endPerfTask();
-      state.whatIfRunning = false;
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      d.AppStore.patchAnalysis({
+        whatIfRunning: false,
+        activeBusyTasks: Math.max(0, (d.state.activeBusyTasks || 0) - 1),
+      });
       updatePatchSelectionToolbarInPlace();
     }
   }
@@ -1295,10 +1370,13 @@
     if (!guard.allowed) return;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
 
-    const analysis = state.analysis;
-    const boardToken = state.boardToken;
-    state.dcViaStudyRunning = true;
-    state.activeBusyTasks += 1;
+    const d = resolveDeps();
+    const analysis = d.state.analysis;
+    const boardToken = d.state.boardToken;
+    d.AppStore.patchAnalysis({
+      dcViaStudyRunning: true,
+      activeBusyTasks: (d.state.activeBusyTasks || 0) + 1,
+    });
     updatePatchSelectionToolbarInPlace();
     try {
       const adv = getPhysicsAdvSolverOptions();
@@ -1325,15 +1403,17 @@
       );
       if (analysis !== state.analysis || reqPayload.board_token !== state.boardToken) return;
       if (!custom) {
-        const selected = getSelectedCandidatePatches({ preview: true });
+        const selected = d.getSelectedCandidatePatches({ preview: true });
         if (selected.length !== patches.length || selected.some((p, i) => p.patch_id !== patches[i].patch_id)) return;
       }
       const needsRebuild = Boolean(data && (data.rebuild_required || data.error_code === 'REBUILD_REQUIRED'));
       if (needsRebuild) {
         const cleanRebuildMsg = data.user_message || translateDcPreviewErrorText(data.error) || '需完整重算';
-        state.dcViaStudyResult = Object.assign({ rebuild_required: true }, data, {
-          error: cleanRebuildMsg,
-          user_message: cleanRebuildMsg,
+        d.AppStore.patchAnalysis({
+          dcViaStudyResult: Object.assign({ rebuild_required: true }, data, {
+            error: cleanRebuildMsg,
+            user_message: cleanRebuildMsg,
+          }),
         });
         if (state.whatIfResult) {
           markPriorWhatIfSuperseded(buildDcPreviewFailureRecord(
@@ -1348,7 +1428,7 @@
         );
       } else if (data && data.ok) {
         clearPreviewFailureState();
-        state.dcViaStudyResult = data;
+        d.AppStore.patchAnalysis({ dcViaStudyResult: data });
         const hitTag = data.study_cache_hit ? '复用分解' : '首次分解';
         showBanner(
           '压降预览（' + hitTag + ' · ' + fmtNum(data.elapsed_ms, 1) + ' ms）：压降 ' +
@@ -1357,7 +1437,7 @@
           'ok'
         );
       } else {
-        state.dcViaStudyResult = data;
+        d.AppStore.patchAnalysis({ dcViaStudyResult: data });
       }
       renderRightPane();
       syncPatchComparisonUi();
@@ -1365,7 +1445,7 @@
       if (analysis !== state.analysis || boardToken !== state.boardToken) return;
       if (!err?.cancelled && err?.name !== 'AbortError') {
         const failRecord = buildDcPreviewFailureRecord(err, net, state.whatIfResult);
-        state.dcViaStudyResult = null;
+        d.AppStore.patchAnalysis({ dcViaStudyResult: null });
         markPriorWhatIfSuperseded(failRecord);
         if (failRecord.isDisconnect && err && typeof err === 'object' && !String(err.user_message || err.message || '').includes('范围差异')) {
           const baseText = String(err.user_message || err.message || '电源网络存在孤立未连通焊盘');
@@ -1383,8 +1463,10 @@
       showErrorBanner(err, '压降预览失败', { onRetry: () => handleDcViaStudyPreview(customVias) });
     } finally {
       endPerfTask();
-      state.dcViaStudyRunning = false;
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      d.AppStore.patchAnalysis({
+        dcViaStudyRunning: false,
+        activeBusyTasks: Math.max(0, (d.state.activeBusyTasks || 0) - 1),
+      });
       updatePatchSelectionToolbarInPlace();
     }
   }
@@ -1528,10 +1610,13 @@
     if (!guard.allowed) return;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
 
-    const analysisRef = state.analysis;
-    const boardTokenRef = state.boardToken;
-    state.jointSynthesisRunning = true;
-    state.activeBusyTasks += 1;
+    const d = resolveDeps();
+    const analysisRef = d.state.analysis;
+    const boardTokenRef = d.state.boardToken;
+    d.AppStore.patchAnalysis({
+      jointSynthesisRunning: true,
+      activeBusyTasks: (d.state.activeBusyTasks || 0) + 1,
+    });
     renderRightPane();
     showBanner(
       '正在执行联合预算寻优（过孔 K=' + K + ' · 扩线 W=' + W + ' · 换料 M=' + M + '）' +
@@ -1564,11 +1649,13 @@
       const needsRebuild = Boolean(data && (data.rebuild_required || data.error_code === 'REBUILD_REQUIRED'));
       // A mixed plan's predicted metrics cannot be reused for a subset.
       if (Array.isArray(data?.patches) && data.patches.some(blockedWidening)) {
-        state.jointSynthesisResult = null;
+        d.AppStore.patchAnalysis({ jointSynthesisResult: null });
         scheduleHeatmapRender();
         return;
       }
-      state.jointSynthesisResult = needsRebuild ? Object.assign({ rebuild_required: true }, data) : data;
+      d.AppStore.patchAnalysis({
+        jointSynthesisResult: needsRebuild ? Object.assign({ rebuild_required: true }, data) : data,
+      });
       if (needsRebuild) {
         showBanner('联合寻优超出固定网格校验范围：' + (data.error || data.user_message || '请调整预算或精度后重试。'), 'warn');
       } else if (data && data.ok) {
@@ -1587,8 +1674,10 @@
       showErrorBanner(err, '联合预算寻优失败', { onRetry: () => handleJointSynthesisPreview() });
     } finally {
       endPerfTask();
-      state.jointSynthesisRunning = false;
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
+      d.AppStore.patchAnalysis({
+        jointSynthesisRunning: false,
+        activeBusyTasks: Math.max(0, (d.state.activeBusyTasks || 0) - 1),
+      });
       renderRightPane();
     }
   }
@@ -1675,23 +1764,22 @@
       if (pathInput) body.intent_path = pathInput;
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
       if (!current() || js !== state.jointSynthesisResult) return;
-      if (resp && resp.intent) state.intentData = resp.intent;
-      if (resp && resp.saved_path) state.intentPath = resp.saved_path;
-      state.intentDirty = false;
-      if (typeof renderIntentDrawer === 'function') renderIntentDrawer();
-      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
-        EpTelemetry.track('extension.joint_write_intent', {});
-      }
-      if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-        EpConfigBus.emitChange(['power_intent'], { source: 'joint_synthesis', reason: 'write_mlcc_selection' });
-      }
+      const d = resolveDeps();
+      const intentPatch = { intentDirty: false };
+      if (resp && resp.intent) intentPatch.intentData = resp.intent;
+      if (resp && resp.saved_path) intentPatch.intentPath = resp.saved_path;
+      d.AppStore.patchBoard(intentPatch);
+      d.renderIntentDrawer?.();
+      d.EpTelemetry?.track?.('extension.joint_write_intent', {});
+      d.EpConfigBus?.emitChange?.(['power_intent'], { source: 'joint_synthesis', reason: 'write_mlcc_selection' });
       showBanner('已将电容选型写回电源意图' + (resp && resp.saved_path ? '（' + resp.saved_path + '）' : '') + '。', 'ok');
     } catch (err) {
       showErrorBanner(err, '写回电容选型至电源意图失败');
     }
   }
 
-  async function runPostPatchAutoRecheck(beforeSnap, appliedEntries, opts) {
+  async function runPostPatchAutoRecheckImpl(beforeSnap, appliedEntries, opts) {
+    const d = resolveDeps();
     const o = opts || {};
     if (!beforeSnap || !canLocateBoardInEda()) return false;
     if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
@@ -1699,7 +1787,8 @@
     }
     showBanner('步骤 5/5：正在自动重读改板后 PCB 并复检对比...', 'info');
     const revision = state.canvasRevision;
-    const read = ++state.boardReadVersion;
+    const read = (state.boardReadVersion || 0) + 1;
+    d.AppStore.patchBoard({ boardReadVersion: read });
     const requestGen = state.requestGen;
     const current = () => read === state.boardReadVersion && revision === state.canvasRevision &&
       requestGen === state.requestGen && beforeSnap.boardToken === state.boardToken;
@@ -1762,29 +1851,34 @@
         !current() || !await VaultSecurity.sealUpload({ filename: fname, base64: b64, bytes: buffer, identity }, current) ||
         !current()) return false;
     invalidateSignoff();
-    state.canvasSignature = signature;
-    state.boardToken = rec.board_token;
+    const recheckBoardPatch = {
+      canvasSignature: signature,
+      boardToken: rec.board_token,
+      filename: fname,
+      boardDirty: false,
+    };
+    if (rec.geometry_hash) recheckBoardPatch.geometryHash = rec.geometry_hash;
+    d.AppStore.patchBoard(recheckBoardPatch);
     savePanelSessionPointer();
-    if (rec.geometry_hash) state.geometryHash = rec.geometry_hash;
-    state.filename = fname;
-    state.boardDirty = false;
     updateDirtyUi();
 
-    state.comparisonResult = {
-      mode: 'post_patch',
-      net: beforeSnap.net,
-      before_board_token: beforeSnap.boardToken,
-      after_board_token: rec.board_token || state.boardToken,
-      before: rec.before || beforeSnap.summary || {},
-      after: rec.after || (rec.analysis && rec.analysis.summary) || {},
-      delta: rec.delta || {},
-      comparison: rec.comparison || null,
-      applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
-    };
-    state.dcViaStudyResult = null;
-    state.jointSynthesisResult = null;
-    state.whatIfResult = null;
-    state.whatIfStale = false;
+    d.AppStore.patchAnalysis({
+      comparisonResult: {
+        mode: 'post_patch',
+        net: beforeSnap.net,
+        before_board_token: beforeSnap.boardToken,
+        after_board_token: rec.board_token || state.boardToken,
+        before: rec.before || beforeSnap.summary || {},
+        after: rec.after || (rec.analysis && rec.analysis.summary) || {},
+        delta: rec.delta || {},
+        comparison: rec.comparison || null,
+        applied_patches: appliedEntries || beforeSnap.appliedPatches || [],
+      },
+      dcViaStudyResult: null,
+      jointSynthesisResult: null,
+      whatIfResult: null,
+      whatIfStale: false,
+    });
     clearPreviewFailureState();
 
     applyAnalysisResult(rec.analysis, 'computed', beforeSnap.net, beforeSnap.coupled, {
@@ -1835,7 +1929,8 @@
     const coupled = Boolean($('chkCoupled').checked);
     const overrides = getActiveBoundaryOverrides(net);
 
-    state.exportingReport = true;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({ exportingReport: true });
     const btn = $('btnExportComparisonHtml');
     if (btn) btn.disabled = true;
     showBanner('正在生成离线对比报告...', 'info');
@@ -1853,7 +1948,7 @@
           dx_mm: dxMm,
           coupled,
           applied_patches: (comp && comp.applied_patches) || [],
-          rule_overrides: typeof buildRuleOverridesPayload === 'function' ? buildRuleOverridesPayload() : undefined,
+          rule_overrides: d.buildRuleOverridesPayload ? d.buildRuleOverridesPayload() : undefined,
           format: 'json',
         },
         overrides
@@ -1878,7 +1973,7 @@
     } catch (err) {
       showErrorBanner(err, '导出离线对比报告失败');
     } finally {
-      state.exportingReport = false;
+      d.AppStore.patchAnalysis({ exportingReport: false });
       const b2 = $('btnExportComparisonHtml');
       if (b2) b2.disabled = false;
     }
@@ -1901,20 +1996,21 @@
       state.railScanRunning || rep.incomplete ? '' : 'ok');
   }
 
-  function switchRightTab(tabName) {
-    state.activeRightTab = tabName;
-    if (typeof setPhyIssuesFolded === 'function' && $('phyDropView')?.classList?.contains('is-issues-folded')) {
-      setPhyIssuesFolded(false);
+  function switchRightTab(tabName, deps) {
+    const d = resolveDeps(deps);
+    d.AppStore.patchAnalysis({ activeRightTab: tabName });
+    if (d.setPhyIssuesFolded && d.$('phyDropView')?.classList?.contains('is-issues-folded')) {
+      d.setPhyIssuesFolded(false);
     }
-    $('rightTabs').querySelectorAll('.tab').forEach((t) => {
+    d.$('rightTabs')?.querySelectorAll('.tab').forEach((t) => {
       t.classList.toggle('active', t.getAttribute('data-rtab') === tabName);
     });
-    renderRightPane();
+    if (typeof renderRightPane === 'function') renderRightPane();
     syncPatchComparisonUi();
   }
 
 
-  function computeStitchFreqHint() {
+  function computeStitchFreqHintImpl() {
     if (typeof state === 'undefined' || !state) return null;
     let fMaxMhz = 0;
     let riseNs = Infinity;
@@ -1977,7 +2073,7 @@
   function updateStitchAutoHint() {
     const drawer = $('stitchDrawer');
     if (!drawer) return;
-    const hint = computeStitchFreqHint();
+    const hint = resolveDeps().computeStitchFreqHint();
     const mhzEl = $('stitchMHz');
     const riseEl = $('stitchRiseNs');
     let bar = $('stitchAutoHintBar');
@@ -2099,43 +2195,47 @@
     return info.length ? info.join(' · ') : '缺少可比较的负载或参考端口';
   }
 
-  function syncStitchActions() {
-    if (typeof PhysicsPanel !== 'undefined') PhysicsPanel.updatePlan();
-    const busy = Boolean(state.stitchRun || state.txRunning);
-    const plan = state.stitchPlan;
-    const ready = !busy && !state.boardDirty && plan?.board_token === state.boardToken && plan?.patch_count;
+  function syncStitchActionsImpl() {
+    const d = resolveDeps();
+    d.PhysicsPanel?.updatePlan?.();
+    const busy = Boolean(d.state.stitchRun || d.state.txRunning);
+    const plan = d.state.stitchPlan;
+    const ready = !busy && !d.state.boardDirty && plan?.board_token === d.state.boardToken && plan?.patch_count;
     $('btnStitchScan').disabled = busy;
     $('btnStitchPlan').disabled = busy;
     $('btnStitchApply').disabled = !ready || !canLocateBoardInEda();
     $('btnStitchEvaluate').disabled = !ready || !plan.preview_id ||
       !(plan.steps.pad || plan.steps.power || plan.steps.return);
     const power = /** @type {HTMLInputElement} */ (document.querySelector('[data-stitch-step="power"]')).checked;
-    $('stitchHotspots').disabled = state.txRunning || !power;
-    $('stitchPowerScope').disabled = state.txRunning || !power || !!$('stitchNets').value.trim();
+    $('stitchHotspots').disabled = d.state.txRunning || !power;
+    $('stitchPowerScope').disabled = d.state.txRunning || !power || !!$('stitchNets').value.trim();
   }
 
-  function invalidateStitchPreview(message, scope = 'all') {
-    if (!$('stitchDrawer') || state.stitchVersion == null) return;
-    ++state.stitchVersion;
-    state.stitchRun?.controller.abort();
-    if (scope !== 'coverage') state.stitchPlan = null;
+  function invalidateStitchPreviewImpl(message, scope = 'all') {
+    const d = resolveDeps();
+    if (!$('stitchDrawer') || d.state.stitchVersion == null) return;
+    const patch = { stitchVersion: d.state.stitchVersion + 1 };
+    d.state.stitchRun?.controller.abort();
+    if (scope !== 'coverage') patch.stitchPlan = null;
     if (scope !== 'plan') {
-      state.stitchReport = null;
+      patch.stitchReport = null;
       $('stitchField').replaceChildren(new Option('常规物理场',''));
     }
+    d.AppStore.patchAnalysis(patch);
     $('stitchStatus').textContent = message;
-    syncStitchActions();
+    d.syncStitchActions();
     scheduleHeatmapRender();
   }
 
   function markStitchStale(message) {
-    if (!$('stitchDrawer') || state.stitchVersion == null) return;
-    ++state.stitchVersion;
-    state.stitchRun?.controller.abort();
-    if (state.stitchPlan || state.stitchReport) {
+    const d = resolveDeps();
+    if (!$('stitchDrawer') || d.state.stitchVersion == null) return;
+    d.AppStore.patchAnalysis({ stitchVersion: d.state.stitchVersion + 1 });
+    d.state.stitchRun?.controller.abort();
+    if (d.state.stitchPlan || d.state.stitchReport) {
       $('stitchStatus').textContent = message || '⚠ 画布已变更，当前为上次结果。同步 PCB 后重新规划。';
     }
-    syncStitchActions();
+    d.syncStitchActions();
     scheduleHeatmapRender();
   }
 
@@ -2163,20 +2263,20 @@
   }
 
   function showStitchReport(report, plan) {
+    const d = resolveDeps();
     plan = normalizeStitchPlanForUi(plan);
     const field = $('stitchField');
-    if (report && report !== state.stitchReport) {
+    if (report && report !== d.state.stitchReport) {
       const previous = field.value;
       field.replaceChildren(new Option('常规物理场',''));
       report.maps.forEach((m,i)=>field.add(new Option(
         (m.kind==='return_distance_mm'?'回流测地距离':'铺铜缝合覆盖')+' · '+m.net+' / '+m.layer, i)));
       if (report.maps.length) {
         field.value = report.maps[previous] ? previous : '0';
-        state.activeLayer = report.maps[field.value].layer;
+        d.AppStore.patchCanvas({ activeLayer: report.maps[field.value].layer });
       }
     }
-    state.stitchReport = report;
-    state.stitchPlan = plan;
+    d.AppStore.patchAnalysis({ stitchReport: report, stitchPlan: plan });
     const info = report ? [stitchSummary(report), ...(report.coverage_scope === 'return' ? [] : ['地缝合半径 '+fmtNum(report.ground_mm,2)+' mm']),
       '紫纹无回流，灰纹不可缝合，粉环超距，叉号阻塞'] : [];
     if (plan) {
@@ -2219,17 +2319,19 @@
     });
     if (!guard.allowed || state.stitchRun || state.txRunning || version !== state.stitchVersion ||
         req.board_token !== state.boardToken || state.boardDirty) return;
+    const d = resolveDeps();
     const run = {controller:new AbortController(), action};
-    state.stitchRun = run;
+    const startPatch = { stitchRun: run };
+    if (action === 'plan') startPatch.stitchPlan = null;
+    d.AppStore.patchAnalysis(startPatch);
     const current = ()=>run === state.stitchRun && version === state.stitchVersion &&
       req.board_token === state.boardToken && !state.boardDirty;
     const endPerfTask = PerformanceGuard.beginPerfTask(guard);
     const bar = $('stitchProgress');
     if (action === 'plan') {
-      state.stitchPlan = null;
       scheduleHeatmapRender();
     }
-    syncStitchActions();
+    d.syncStitchActions();
     const cancel = ()=>run.controller.abort();
     const progress = p=>{
       if (!current()) return;
@@ -2255,14 +2357,14 @@
     } finally {
       endPerfTask();
       if (state.stitchRun === run) {
-        state.stitchRun = null;
+        d.AppStore.patchAnalysis({ stitchRun: null });
         ProgressiveRunner.paint(bar,null);
-        syncStitchActions();
+        d.syncStitchActions();
       }
     }
   }
 
-  function nativeStitchPatch(p) {
+  function nativeStitchPatchImpl(p) {
     const v = p.params;
     return {kind:p.kind,patch_id:p.patch_id,net:p.net,x_mil:v.x_mm*MIL_PER_MM,
       y_mil:v.y_mm*MIL_PER_MM,hole_mil:v.drill_mm*MIL_PER_MM,diameter_mil:v.pad_mm*MIL_PER_MM,
@@ -2272,6 +2374,7 @@
   }
 
   async function applyStitchPlan() {
+    const d = resolveDeps();
     const plan=state.stitchPlan, identity=state.loadedBoardIdentity;
     if (!plan?.patch_count || !identity || state.stitchRun || state.txRunning || !canLocateBoardInEda()) return;
     const token = state.boardToken;
@@ -2287,7 +2390,7 @@
       roiBcMode:($('selRoiBcMode') && $('selRoiBcMode').value) || 'schur',
       calibrateVias:Boolean($('chkCalibrateVias') && $('chkCalibrateVias').checked),
       overrides:net ? getActiveBoundaryOverrides(net) : {}};
-    state.txRunning = true;
+    d.AppStore.patchAnalysis({ txRunning: true });
     setControlsLocked(true);
     /** @type {NodeListOf<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>} */ ($('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select')).forEach(b=>b.disabled=true);
     const status = $('stitchStatus');
@@ -2298,7 +2401,7 @@
       await write.assertCurrent();
       status.textContent = '正在重铺铜并检查新增违例…';
       const result = write.readResult(await write.task.handlers['/bridge/eprjphys/apply-patches']({
-        patches:plan.patches.map(nativeStitchPatch),pruneOnDrcError:true}));
+        patches:plan.patches.map(d.nativeStitchPatch),pruneOnDrcError:true}));
       await write.assertCurrent();
       if (!isConfirmedPatchResult(result)) {
         if (!result?.rolledBack || result.committed) {
@@ -2308,15 +2411,16 @@
         throw new Error(result.error || (result.rolledBack ? '已撤销本批修改。' : '写入失败。'));
       }
       committed = true;
-      state.stitchPlan = null;
+      d.AppStore.patchAnalysis({ stitchPlan: null });
       markCanvasDirty();
       const applied = (result.results || []).filter(r=>r.status==='applied').map(r=>plan.patches[r.index]);
       status.textContent = '已写入，正在重读 PCB…';
       if (net && snap.summary) {
-        if (!await runPostPatchAutoRecheck(snap,applied)) throw new Error('请重新同步 PCB。');
+        if (!await d.runPostPatchAutoRecheck(snap,applied)) throw new Error('请重新同步 PCB。');
       } else {
         const revision = state.canvasRevision;
-        const readVersion = ++state.boardReadVersion;
+        const readVersion = (state.boardReadVersion || 0) + 1;
+        d.AppStore.patchBoard({ boardReadVersion: readVersion });
         const file = await eda.sys_FileManager.getDocumentFile('stitch',undefined,'epro2');
         if (!file) throw new Error('未读取到修改后的 PCB。');
         const bytes = await exportedFileBytes(file);
@@ -2328,7 +2432,7 @@
           throw new Error('PCB 已变化，请重新同步。');
         }
       }
-      invalidateStitchPreview('已写入 PCB。');
+      d.invalidateStitchPreview('已写入 PCB。');
       const comparison = state.comparisonResult;
       const checked = comparison?.before_board_token===token &&
         comparison?.after_board_token===state.boardToken;
@@ -2342,28 +2446,29 @@
       if (state.boardToken === token && !committed) markCanvasDirty();
       status.textContent = (committed?'已写入，复检未完成。':'未确认提交。')+err.message;
     } finally {
-      try { write?.release(); } finally { state.txRunning=false; }
+      try { write?.release(); } finally { d.AppStore.patchAnalysis({ txRunning: false }); }
       setControlsLocked(false);
       /** @type {NodeListOf<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>} */ ($('stitchDrawer').querySelectorAll('input,button:not(.phy-drawer-collapse),select')).forEach(b=>b.disabled=false);
-      syncStitchActions();
+      d.syncStitchActions();
     }
   }
 
   function bindStitchDrawer() {
-    state.stitchVersion = 0;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({ stitchVersion: 0 });
     $('btnStitchToggle').onclick = ()=>toggleStitchDrawer(!$('stitchDrawer').classList.contains('show'));
     $('rightBody').addEventListener('click',ev=>{
       if (ev.target instanceof Element && ev.target.closest('#btnPatchStitch')) toggleStitchDrawer(true);
     });
     $('btnStitchAll').onclick=()=>{
       /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-stitch-step]')).forEach(c=>c.checked=true);
-      invalidateStitchPreview('已全选，点击「规划选中步骤」。','plan');
+      d.invalidateStitchPreview('已全选，点击「规划选中步骤」。','plan');
     };
     $('btnStitchScan').onclick=()=>runStitchPreview('coverage');
     $('btnStitchPlan').onclick=()=>runStitchPreview('plan');
     $('btnStitchEvaluate').onclick=()=>runStitchPreview('evaluate');
     $('btnStitchApply').onclick=applyStitchPlan;
-    syncStitchActions();
+    d.syncStitchActions();
     const onStitchParamChange = (ev) => {
       if (ev.target.id === 'stitchField') return;
       if (ev.target.tagName !== 'INPUT' && ev.target.tagName !== 'SELECT') return;
@@ -2371,21 +2476,54 @@
         ev.target.dataset.edited = ev.target.value ? 'true' : '';
       }
       if (ev.target.id === 'stitchCoverageScope') {
-        invalidateStitchPreview('覆盖范围已更改，请重新检查覆盖。','coverage');
+        d.invalidateStitchPreview('覆盖范围已更改，请重新检查覆盖。','coverage');
         return;
       }
       const planOnly = ev.target.hasAttribute('data-stitch-step') ||
         ['stitchPowerScope','stitchHotspots'].includes(ev.target.id);
-      invalidateStitchPreview('参数已更改，请重新规划。',planOnly?'plan':'all');
+      d.invalidateStitchPreview('参数已更改，请重新规划。',planOnly?'plan':'all');
     };
     $('stitchDrawer').addEventListener('input', onStitchParamChange);
     $('stitchDrawer').addEventListener('change', onStitchParamChange);
     $('stitchField').onchange=()=>{
       EpTelemetry.track('extension.stitch_layer',{});
       const m=state.stitchReport?.maps[$('stitchField').value];
-      if (m) state.activeLayer=m.layer;
+      if (m) resolveDeps().AppStore.patchCanvas({ activeLayer: m.layer });
       loadStitchMap();
       renderLayerTabs();
       renderHeatmap();
     };
   }
+
+    return {
+      resolveDeps, resetDeps,
+      extractDrcInfo, countNewlyIntroducedDrcErrors, formatStitchBlockReason,
+      resolveWhatIfLocalBenefit, formatWhatIfModelScopeText, syncPatchComparisonUi,
+      getSelectedCandidatePatches: getSelectedCandidatePatchesImpl,
+      formatLinePatchSpec: formatLinePatchSpecImpl,
+      buildNativeApplyPatchPayload, resolveActiveElectricalInputs, normalizeJointCatalogPayload,
+      handleWhatIfPrecheck, handleDcViaStudyPreview, handleJointSynthesisPreview,
+      handleWriteJointMlccToIntent,
+      runPostPatchAutoRecheck: runPostPatchAutoRecheckImpl,
+      handleExportComparisonHtml, updateRailsTabBadge, switchRightTab, toggleStitchDrawer,
+      syncStitchActions: syncStitchActionsImpl,
+      invalidateStitchPreview: invalidateStitchPreviewImpl,
+      markStitchStale, loadStitchMap,
+      nativeStitchPatch: nativeStitchPatchImpl,
+      applyStitchPlan, bindStitchDrawer,
+      computeStitchFreqHint: computeStitchFreqHintImpl,
+      updateStitchAutoHint, stitchPhysicsSummary,
+    };
+  })();
+
+  var {
+    extractDrcInfo, countNewlyIntroducedDrcErrors, formatStitchBlockReason,
+    resolveWhatIfLocalBenefit, formatWhatIfModelScopeText, syncPatchComparisonUi,
+    getSelectedCandidatePatches, formatLinePatchSpec, buildNativeApplyPatchPayload,
+    resolveActiveElectricalInputs, normalizeJointCatalogPayload, handleWhatIfPrecheck,
+    handleDcViaStudyPreview, handleJointSynthesisPreview, handleWriteJointMlccToIntent,
+    runPostPatchAutoRecheck, handleExportComparisonHtml, updateRailsTabBadge, switchRightTab,
+    toggleStitchDrawer, syncStitchActions, invalidateStitchPreview, markStitchStale,
+    loadStitchMap, nativeStitchPatch, applyStitchPlan, bindStitchDrawer,
+    computeStitchFreqHint, updateStitchAutoHint, stitchPhysicsSummary,
+  } = PhysicsPatching;

@@ -37,7 +37,7 @@
       rows.map((cells,i)=>'<tr data-row="'+i+'">'+cells.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
     const select = (key, text, choices, value) => '<label>'+esc(text)+'<select data-pick="'+key+'">'+choices.map(([id,t])=>
       '<option value="'+esc(id)+'"'+(String(value)===String(id)?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label>';
-    const notify = action => window.EpTelemetry?.trackPrimaryAction('physics',action);
+    const notify = action => { if (typeof EpTelemetry !== 'undefined' && EpTelemetry) EpTelemetry.trackPrimaryAction('physics', action); };
     function cursor(el,x,log,index,draw) {
       const span = log ? 0 : x.reduce((peak, v) => Math.max(peak, Math.abs(v)), 0);
       const timeFactor = !log && span > 0 && span < 1 ? (span < 0.001 ? 1e6 : 1000) : 1;
@@ -104,7 +104,7 @@
         canvas.ondblclick=()=>onSelect(selected,true);
       }
       const host = /** @type {Window & {__epStampCanvas?: (canvas: HTMLCanvasElement) => void}} */ (window);
-      if (window.EpWatermark) window.EpWatermark.applyToCanvas(canvas);
+      if (typeof EpWatermark !== 'undefined' && EpWatermark) EpWatermark.applyToCanvas(canvas);
       else if (host.__epStampCanvas) host.__epStampCanvas(canvas);
       else window.addEventListener('load',()=>host.__epStampCanvas?.(canvas),{once:true});
     }

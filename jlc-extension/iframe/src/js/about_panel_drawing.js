@@ -1079,12 +1079,5 @@
       exportFile,
     };
 
-    if (typeof window !== 'undefined') {
-      window.AboutPanelDrawing = api;
-      window.__EPRJ_PANEL_DRAWING__ = api;
-    } else if (typeof globalThis !== 'undefined') {
-      Object.assign(globalThis, { AboutPanelDrawing: api });
-      globalThis.__EPRJ_PANEL_DRAWING__ = api;
-    }
     return api;
   })();
