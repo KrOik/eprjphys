@@ -483,7 +483,12 @@ body.wb-standard .wsv-adv-only {
 }
 
 .wsv-ref-switch {
-  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-1);
   font-size: var(--fs-meta);
   border: 1px solid var(--border-control);

@@ -1040,7 +1040,7 @@
         if (errCnt > 0) return { text: String(errCnt), level: 'fail' };
         if (warnCnt > 0) return { text: String(warnCnt), level: 'warn' };
         if (state.analysisProgress) return null;
-        return { text: '✓', level: 'pass' };
+        return { text: '✓', level: 'pass', symbolic: true, ariaLabel: '通过' };
       },
       render(panel, ctx, opts) {
         if (opts && opts.tab) {
