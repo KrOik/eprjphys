@@ -2,7 +2,38 @@
   // Implements EDS §4.4 graded verdicts, StageCards S0-S5, blockers-first findings with
   // blocking-reason labels & deep links to 审查 / 物理, MetricAtom Inspector, PrimaryAction
   // state machine (运行预检 -> 定位首个阻断项 -> 导出预检报告), and secondary menu for CI templates.
-  (() => {
+  const WsSignoff = (() => {
+    let activeDeps = null;
+
+    function buildDefaultDeps(overrides) {
+      const o = overrides && typeof overrides === 'object' ? overrides : null;
+      const st = o && o.state !== undefined ? o.state : (typeof state !== 'undefined' ? state : { vcs: {} });
+      const base = {
+        state: st,
+        AppStore: typeof AppStore !== 'undefined' ? AppStore : { selection: null, select() {}, refresh() {}, get() { return {}; } },
+        Router: typeof Router !== 'undefined' ? Router : { register() {}, current() { return ''; }, navigate() {}, updateToolbar() {}, refreshActive() {} },
+        EDS: typeof EDS !== 'undefined' ? EDS : {},
+        Bus: typeof Bus !== 'undefined' ? Bus : null,
+        CHECK_TARGET_LABELS: typeof CHECK_TARGET_LABELS !== 'undefined' ? CHECK_TARGET_LABELS : {},
+        vcsRunCiPipeline: typeof vcsRunCiPipeline === 'function' ? vcsRunCiPipeline : () => {},
+        selectCiTarget: typeof selectCiTarget === 'function' ? selectCiTarget : () => {},
+        showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+      };
+      return o ? Object.assign(base, o) : base;
+    }
+
+    function resolveDeps(deps) {
+      if (deps && typeof deps === 'object') {
+        activeDeps = buildDefaultDeps(deps);
+        return activeDeps;
+      }
+      if (activeDeps) return activeDeps;
+      return buildDefaultDeps();
+    }
+
+    function resetDeps() {
+      activeDeps = null;
+    }
     const STAGE_LABELS = {
       'S6:netcheck': '原理图到 PCB 网络一致性',
       'S0:integrity': '完整性校验',
@@ -23,17 +54,19 @@
       'S5:native_drc': '原生 DRC',
     };
 
-    function getDynamicTargetOptions() {
+    function getDynamicTargetOptions(deps) {
+      const d = resolveDeps(deps);
+      const targetLabels = d.CHECK_TARGET_LABELS || {};
       const seen = new Set();
       const out = [];
       const pushTgt = (val, desc) => {
         if (!val || seen.has(val)) return;
         seen.add(val);
-        const lbl = CHECK_TARGET_LABELS[val] || (desc ? (val + ' · ' + desc) : val);
+        const lbl = targetLabels[val] || (desc ? (val + ' · ' + desc) : val);
         out.push({ value: val, label: lbl });
       };
-      Object.keys(CHECK_TARGET_LABELS).forEach(name => pushTgt(name));
-      const mfTargets = state.vcs && state.vcs.manifestTargets;
+      Object.keys(targetLabels).forEach(name => pushTgt(name));
+      const mfTargets = d.state && d.state.vcs && d.state.vcs.manifestTargets;
       if (mfTargets && typeof mfTargets === 'object') {
         for (const [k, cfg] of Object.entries(mfTargets)) {
           pushTgt(k, cfg && cfg.description ? String(cfg.description).slice(0, 18) : '');
@@ -3260,4 +3293,12 @@
         }
       },
     });
+
+    return {
+      resolveDeps,
+      resetDeps,
+      getDynamicTargetOptions,
+      findingCode,
+      findingRuleName,
+    };
   })();

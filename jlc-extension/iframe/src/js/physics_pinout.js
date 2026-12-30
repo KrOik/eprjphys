@@ -412,8 +412,3 @@
       return null;
     }
   }
-
-  if (typeof window !== 'undefined') {
-    window.exportProjectPinout = exportProjectPinout;
-    window.openPinoutPreview = openPinoutPreview;
-  }

@@ -1460,11 +1460,5 @@
       getSchedulerState,
     };
 
-    if (typeof globalThis !== 'undefined') {
-      Object.assign(globalThis, { EpOtaCatalogs: api });
-    }
-    if (typeof window !== 'undefined') {
-      window.EpOtaCatalogs = api;
-    }
     return api;
   })();

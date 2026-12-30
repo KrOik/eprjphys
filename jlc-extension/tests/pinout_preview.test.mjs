@@ -30,8 +30,11 @@ function preview(pins, projectSize = pins.length) {
     escapeHtml: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;'),
     showBanner, showErrorBanner, hideBanner: vi.fn(), download,
   };
-  new Function(...Object.keys(context), source + '\ntriggerPinoutBlobDownload = download;')(...Object.values(context));
-  return { state, bridge, copy, download, showBanner, showErrorBanner, ...context.window };
+  const exports = new Function(
+    ...Object.keys(context),
+    source + '\ntriggerPinoutBlobDownload = download;\nreturn { openPinoutPreview, exportProjectPinout };',
+  )(...Object.values(context));
+  return { state, bridge, copy, download, showBanner, showErrorBanner, ...exports };
 }
 
 beforeEach(() => { document.body.replaceChildren(); });

@@ -10,19 +10,16 @@
 
     function getExport3dController() {
       if (typeof AboutExport3D !== 'undefined' && AboutExport3D) return AboutExport3D;
-      if (typeof window !== 'undefined' && window.__EPRJ_EXPORT_3D__) return window.__EPRJ_EXPORT_3D__;
       return null;
     }
 
     function getPanelDrawingController() {
       if (typeof AboutPanelDrawing !== 'undefined' && AboutPanelDrawing) return AboutPanelDrawing;
-      if (typeof window !== 'undefined' && window.__EPRJ_PANEL_DRAWING__) return window.__EPRJ_PANEL_DRAWING__;
       return null;
     }
 
     function getScalePreviewController() {
       if (typeof AboutScalePreview !== 'undefined' && AboutScalePreview) return AboutScalePreview;
-      if (typeof window !== 'undefined' && window.__EPRJ_SCALE_PREVIEW__) return window.__EPRJ_SCALE_PREVIEW__;
       return null;
     }
 

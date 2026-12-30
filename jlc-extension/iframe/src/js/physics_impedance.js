@@ -1283,7 +1283,7 @@
     const statusEl = panel.querySelector('.si-study-status');
     const category = /** @type {HTMLSelectElement} */ (panel.querySelector('[data-rd="category"]'));
     const badge = panel.querySelector('.badge');
-    const notify = action => window.EpTelemetry?.trackPrimaryAction('physics','si_'+action);
+    const notify = action => { if (typeof EpTelemetry !== 'undefined' && EpTelemetry) EpTelemetry.trackPrimaryAction('physics', 'si_' + action); };
     const grid = (headers,rows) => '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+
       '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
     const plotWith = render => (x,lines,unit,xUnit,extra) => render(Object.assign({xValues:x,xScale:xUnit==='Hz'?'log':'linear',
@@ -1802,7 +1802,7 @@
           ' mm · ' + Number(values[j][i]).toPrecision(4) + ' ' + unit;
       };
       canvas.onpointerleave = () => { output.textContent = summary; };
-      window.EpWatermark?.applyToCanvas(canvas);
+      if (typeof EpWatermark !== 'undefined' && EpWatermark) EpWatermark.applyToCanvas(canvas);
     };
     picker.onchange=renderField;
     renderField();

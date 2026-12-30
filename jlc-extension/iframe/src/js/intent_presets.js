@@ -35,10 +35,6 @@
 
     function getActiveCatalog() {
       if (isValidCatalog(cachedCatalog)) return cachedCatalog;
-      if (typeof window !== 'undefined' && isValidCatalog(window.__epIntentPresetsCache)) {
-        cachedCatalog = window.__epIntentPresetsCache;
-        return cachedCatalog;
-      }
       return OFFLINE_CATALOG;
     }
 
@@ -57,7 +53,6 @@
           }
           if (isValidCatalog(res)) {
             cachedCatalog = res;
-            if (typeof window !== 'undefined') window.__epIntentPresetsCache = res;
             return cachedCatalog;
           }
         } catch (_e) {
@@ -201,9 +196,6 @@
       evalBiasCapacitanceUf,
       getOfflineCatalog: () => OFFLINE_CATALOG,
     };
-    if (typeof window !== 'undefined') {
-      window.EpIntentPresets = api;
-    }
     return api;
   })();
 
@@ -283,6 +275,5 @@
     }
 
     const api = { SOURCE_META, normalize, meta, pillHtml, fromRow };
-    if (typeof window !== 'undefined') window.EpProvenance = api;
     return api;
   })();

@@ -1,3 +1,62 @@
+  const PhysicsBoard = (() => {
+  let _deps = null;
+
+  function _createFallbackStore(st) {
+    const apply = (patch) => {
+      if (st && patch && typeof patch === 'object') Object.assign(st, patch);
+    };
+    const applyVcs = (patch) => {
+      if (!st || !patch || typeof patch !== 'object') return;
+      if (!st.vcs || typeof st.vcs !== 'object') st.vcs = {};
+      Object.assign(st.vcs, patch);
+    };
+    return {
+      patchBoard: apply,
+      patchAnalysis: apply,
+      patchCanvas: apply,
+      patchEngine: apply,
+      patchVcs: applyVcs,
+      patchSignoff: applyVcs,
+      clearSelection() {},
+      refresh() {},
+    };
+  }
+
+  function _buildDefaultDeps() {
+    const st = typeof state !== 'undefined' ? state : {};
+    const store = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchBoard === 'function'
+      ? AppStore
+      : _createFallbackStore(st);
+    return {
+      state: st,
+      AppStore: store,
+      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+      bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
+      showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+      showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+      renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : renderRailQuickBarImpl,
+      handleOpenBuiltinDemo: typeof handleOpenBuiltinDemo === 'function' ? handleOpenBuiltinDemo : handleOpenBuiltinDemoImpl,
+    };
+  }
+
+  function resolveDeps(overrides) {
+    if (overrides && typeof overrides === 'object') {
+      const base = _buildDefaultDeps();
+      const next = Object.assign({}, base, overrides);
+      if (overrides.state && !overrides.AppStore) {
+        next.AppStore = _createFallbackStore(overrides.state);
+      }
+      _deps = next;
+      return _deps;
+    }
+    if (_deps) return _deps;
+    return _buildDefaultDeps();
+  }
+
+  function resetDeps() {
+    _deps = null;
+  }
+
   // Legacy bridges expose only the vector scene. Index it once, not once per
   // pill or redraw; new scenes are immutable and replace the old cache key.
   const sceneLayerProfiles = new WeakMap();
@@ -87,12 +146,14 @@
   }
 
   function getNetLayerProfile(net) {
-    const rail = state.rails.find((r) => r.net === net) || {};
-    const summary = state.analysis?.summary;
+    const d = resolveDeps();
+    const st = d.state;
+    const rail = st.rails.find((r) => r.net === net) || {};
+    const summary = st.analysis?.summary;
     const solvedLayer = summary?.net === net ? summary.primary_layer : null;
     let stats = rail.layer_stats;
     if (!Array.isArray(stats)) {
-      const scene = state.pcbSceneToken ? currentPcbScene() : state.pcbScene;
+      const scene = st.pcbSceneToken ? currentPcbScene() : st.pcbScene;
       stats = (scene && sceneNetLayers(scene).get(net)) || [];
     }
     const primary = solvedLayer || rail.primary_layer || primaryCopperLayer(stats);
@@ -108,17 +169,19 @@
 
   let renderedQuickRails = null;
 
-  function renderRailQuickBar() {
-    const bar = $('railQuickBar');
+  function renderRailQuickBarImpl() {
+    const d = resolveDeps();
+    const st = d.state;
+    const bar = d.$('railQuickBar');
     if (!bar) return;
-    const net = $('railSelect').value;
-    const rails = state.rails;
-    bar.hidden = !state.boardToken || !rails.length;
-    const list = $('railQuickList');
+    const net = d.$('railSelect').value;
+    const rails = st.rails;
+    bar.hidden = !st.boardToken || !rails.length;
+    const list = d.$('railQuickList');
     if (renderedQuickRails !== rails) {
       renderedQuickRails = rails;
       list.replaceChildren();
-      $('railQuickCount').textContent = '共 ' + rails.length + ' 路电源';
+      d.$('railQuickCount').textContent = '共 ' + rails.length + ' 路电源';
       for (const rail of railsByVoltage(rails)) {
         const pill = document.createElement('button');
         pill.type = 'button';
@@ -140,39 +203,43 @@
       if (changed && selected) pill.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
     const profile = getNetLayerProfile(net);
-    const layer = $('railQuickLayer');
+    const layer = d.$('railQuickLayer');
     const label = profile.primary_layer_display || '—';
     layer.title = '主层:' + label;
     // Keep the raw EDA name in the tooltip rather than squeezing out the path.
     layer.textContent = '主层:' + label.replace(/^(顶层|底层|内层\s*\d+)\s+\([^)]+\)$/, '$1');
     const rail = rails.find((r) => r.net === net) || {};
-    const roles = state.railRolesByNet?.[net];
+    const roles = st.railRolesByNet?.[net];
     const refs = (role, fallback) => Array.isArray(roles) && roles.length
       ? roles.filter((c) => c.role === role).map((c) => c.refdes) : fallback || [];
     const sources = refs('source', rail.source_refs);
     const loads = refs('sink', rail.load_refs || rail.sink_refs);
     const brief = (items) => items.length > 1 ? items[0] + '等' + items.length + '个' : items[0] || '—';
-    const path = $('railQuickPath');
+    const path = d.$('railQuickPath');
     path.textContent = '源→载 ' + brief(sources) + ' → ' + brief(loads);
     path.title = (sources.join(', ') || '未指定供电端') + ' → ' + (loads.join(', ') || '未指定负载');
   }
 
   function focusRailPrimaryLayer() {
-    const net = $('railSelect').value;
-    if (net && state.userPickedLayerNet !== net) {
+    const d = resolveDeps();
+    const st = d.state;
+    const net = d.$('railSelect').value;
+    if (net && st.userPickedLayerNet !== net) {
       const primary = getNetLayerProfile(net).primary_layer;
-      if (primary) state.activeLayer = primary;
+      if (primary) d.AppStore.patchAnalysis({ activeLayer: primary });
     }
-    renderRailQuickBar();
+    d.renderRailQuickBar();
     renderLayerTabs();
   }
 
   function abortRailAnalysis() {
-    const run = state.analysisRun;
+    const d = resolveDeps();
+    const st = d.state;
+    const run = st.analysisRun;
     if (!run) return;
-    state.analysisRun = null;
+    d.AppStore.patchAnalysis({ analysisRun: null });
     run.controller.abort();
-    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.txRunning || !state.boardToken || !state.rails.length;
+    if (d.$('btnAnalyze')) d.$('btnAnalyze').disabled = st.txRunning || !st.boardToken || !st.rails.length;
   }
 
   function railMagnitude(rail) {
@@ -200,50 +267,54 @@
   }
 
   async function selectPhysicsRail(net, opts = {}) {
-    const sel = $('railSelect');
-    if (state.txRunning || !sel || !net || !state.boardToken) return false;
-    let rail = state.rails.find((r) => r.net === net);
+    const d = resolveDeps();
+    const st = d.state;
+    const sel = d.$('railSelect');
+    if (st.txRunning || !sel || !net || !st.boardToken) return false;
+    let rail = st.rails.find((r) => r.net === net);
     if (!rail) {
       // A board-wide scan can discover a rail absent from the initial intent.
-      const scanned = state.railScanReport?.rails?.find((r) => r.net === net);
+      const scanned = st.railScanReport?.rails?.find((r) => r.net === net);
       if (!scanned) return false;
       rail = { analyzable: true, ...scanned };
-      state.rails = [...state.rails, rail];
+      d.AppStore.patchBoard({ rails: [...st.rails, rail] });
       renderRailOptions(sel, net);
     }
-    const canAnalyze = rail.analyzable !== false && !state.boardDirty && state.connected;
-    const sameResult = (canAnalyze || state.boardDirty) && state.analysis?.summary?.net === net;
-    const sameRun = canAnalyze && state.analysisRun?.net === net && !state.analysisRun.controller.signal.aborted;
+    const canAnalyze = rail.analyzable !== false && !st.boardDirty && st.connected;
+    const sameResult = (canAnalyze || st.boardDirty) && st.analysis?.summary?.net === net;
+    const sameRun = canAnalyze && st.analysisRun?.net === net && !st.analysisRun.controller.signal.aborted;
     if (!sameRun) abortRailAnalysis();
-    state.railSelectionVersion += 1;
-    state.userPickedLayerNet = null;
+    d.AppStore.patchAnalysis({
+      railSelectionVersion: (st.railSelectionVersion || 0) + 1,
+      userPickedLayerNet: null,
+    });
     sel.value = net;
     sel.title = net;
     if (!sameResult) {
       clearRailAnalysisState();
       // A net-only target highlights the copper without inventing a hotspot.
-      state.activeTarget = { net };
+      d.AppStore.patchAnalysis({ activeTarget: { net } });
     }
-    if (sameResult) state.activeTarget = null;
-    AppStore.clearSelection('physics');
+    if (sameResult) d.AppStore.patchAnalysis({ activeTarget: null });
+    if (typeof d.AppStore.clearSelection === 'function') d.AppStore.clearSelection('physics');
     if (!sameRun && opts.scanInputs?.net === net) {
       syncRailInputs();
       for (const id of ['inputVoltage', 'inputCurrent']) {
         if (opts.scanInputs[id] == null) continue;
-        const field = /** @type {HTMLInputElement} */ ($(id));
+        const field = /** @type {HTMLInputElement} */ (d.$(id));
         field.value = opts.scanInputs[id];
         field.dataset.userEdited = 'true';
       }
       syncRailProvenanceChips();
     } else if (!sameResult && !sameRun) syncRailInputs();
-    state.activeMode = 'drop_mv';
-    if ($('stitchField')) $('stitchField').value = '';
+    d.AppStore.patchAnalysis({ activeMode: 'drop_mv' });
+    if (d.$('stitchField')) d.$('stitchField').value = '';
     syncModeTabs();
     focusRailPrimaryLayer();
     renderKpis();
     renderHeatmap();
     renderRightPane();
-    AppStore.refresh();
+    d.AppStore.refresh();
 
     if (state.offlineDemo && !state.connected) {
       const snap = getOfflineDemoSnapshot();
@@ -259,9 +330,9 @@
     if (!canAnalyze) {
       const reason = rail.analyzable === false
         ? rail.unanalysable_reason || '无法形成供电回路'
-        : state.boardDirty ? '画布已修改，请重新同步' : '引擎未连接';
-      showBanner('当前仅查看「' + net + '」铜层：' + reason + '。', 'warn');
-    } else if (!sameRun && opts.autoAnalyze !== false && $('thermalStudy')?.hidden !== false) {
+        : st.boardDirty ? '画布已修改，请重新同步' : '引擎未连接';
+      d.showBanner('当前仅查看「' + net + '」铜层：' + reason + '。', 'warn');
+    } else if (!sameRun && opts.autoAnalyze !== false && d.$('thermalStudy')?.hidden !== false) {
       // The thermal workbench reacts to rail changes itself when Joule heat
       // is enabled. Do not launch an additional full voltage-drop study.
       await handleAnalyze({ forceRefresh: false, triggerSource: 'rail_switch' });
@@ -270,32 +341,37 @@
   }
 
   function clearRailAnalysisState() {
-    state.analysisProgress = null;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({ analysisProgress: null });
     if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
-      ProgressiveRunner.paint($('phyProgressiveBar'), null);
+      ProgressiveRunner.paint(d.$('phyProgressiveBar'), null);
     }
-    state.analysis = null;
-    state.paramsEditedSinceSolve = false;
+    d.AppStore.patchAnalysis({
+      analysis: null,
+      paramsEditedSinceSolve: false,
+    });
     if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
-    state.analyzeParseWarnings = [];
+    d.AppStore.patchAnalysis({ analyzeParseWarnings: [] });
     renderParseWarningsBar();
-    state.lastCacheOrigin = null;
-    state.activeLayer = null;
-    state.activeTarget = null;
-    state.lastDrcReport = null;
-    state.plotRect = null;
-    state.selectedPatchIds = new Set();
-    state.patchApplyConfirmPending = false;
-    state.appliedPatchIds = new Set();
-    state.dcViaStudyResult = null;
-    state.jointSynthesisResult = null;
-    state.whatIfResult = null;
-    state.whatIfStale = false;
-    state.comparisonResult = null;
-    state.lastBeforeSnapshot = null;
-    state.canvasPatchHitboxes = [];
-    state.hoveredPatchId = null;
-    state.deferredSolve = null;
+    d.AppStore.patchAnalysis({
+      lastCacheOrigin: null,
+      activeLayer: null,
+      activeTarget: null,
+      lastDrcReport: null,
+      plotRect: null,
+      selectedPatchIds: new Set(),
+      patchApplyConfirmPending: false,
+      appliedPatchIds: new Set(),
+      dcViaStudyResult: null,
+      jointSynthesisResult: null,
+      whatIfResult: null,
+      whatIfStale: false,
+      comparisonResult: null,
+      lastBeforeSnapshot: null,
+      canvasPatchHitboxes: [],
+      hoveredPatchId: null,
+      deferredSolve: null,
+    });
     if (typeof PerformanceGuard !== 'undefined' && PerformanceGuard && typeof PerformanceGuard.clearDeferred === 'function') {
       PerformanceGuard.clearDeferred();
     }
@@ -304,23 +380,29 @@
   }
 
   function resetBoardAnalysisState() {
+    const d = resolveDeps();
+    const st = d.state;
     abortRailAnalysis();
     if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.abortReadinessCheck === 'function') {
       PhysicsReadiness.abortReadinessCheck();
     }
-    if (state.railScanRun) state.railScanRun.controller.abort();
+    if (st.railScanRun) st.railScanRun.controller.abort();
     clearRailAnalysisState();
-    state.railSelectionVersion += 1;
-    state.userPickedLayerNet = null;
-    state.railScanReport = null;
-    state.railScanEdits = null;
-    state.railPeakJByNet = {};
-    if (state.pcbSceneToken && !currentPcbScene()) {
-      state.pcbScene = null;
-      state.pcbSceneToken = null;
+    d.AppStore.patchAnalysis({
+      railSelectionVersion: (st.railSelectionVersion || 0) + 1,
+      userPickedLayerNet: null,
+      railScanReport: null,
+      railScanEdits: null,
+      railPeakJByNet: {},
+    });
+    if (st.pcbSceneToken && !currentPcbScene()) {
+      d.AppStore.patchBoard({
+        pcbScene: null,
+        pcbSceneToken: null,
+      });
     }
-    if (!state.rails.length) renderRailQuickBar();
-    state.boardDirty = false;
+    if (!st.rails.length) d.renderRailQuickBar();
+    d.AppStore.patchBoard({ boardDirty: false });
     if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     updateDirtyUi();
     updateRailsTabBadge();
@@ -388,24 +470,28 @@
   let pendingRestoreExport = null;
 
   function markCanvasDirty() {
+    const d = resolveDeps();
+    const st = d.state;
     pendingRestoreExport = null;
-    state.lastVerifiedCanvasExport = null;
-    if (!state.boardToken || state.boardDirty) return;
-    state.boardDirty = true;
+    d.AppStore.patchCanvas({ lastVerifiedCanvasExport: null });
+    if (!st.boardToken || st.boardDirty) return;
+    d.AppStore.patchBoard({ boardDirty: true });
     if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     if (typeof invalidateSignoff === 'function') invalidateSignoff({ keepReport: true });
-    ++state.requestGen;
-    ++state.railSelectionVersion;
+    d.AppStore.patchAnalysis({
+      requestGen: (st.requestGen || 0) + 1,
+      railSelectionVersion: (st.railSelectionVersion || 0) + 1,
+    });
     abortRailAnalysis();
-    state.railScanRun?.controller.abort();
-    state.stitchRun?.controller.abort();
-    if (state.analysisProgress) {
-      state.analysisProgress = null;
+    st.railScanRun?.controller.abort();
+    st.stitchRun?.controller.abort();
+    if (st.analysisProgress) {
+      d.AppStore.patchAnalysis({ analysisProgress: null });
       if (typeof ProgressiveRunner !== 'undefined' && ProgressiveRunner && typeof ProgressiveRunner.paint === 'function') {
-        ProgressiveRunner.paint($('phyProgressiveBar'), null);
+        ProgressiveRunner.paint(d.$('phyProgressiveBar'), null);
       }
     }
-    state.patchApplyConfirmPending = false;
+    d.AppStore.patchAnalysis({ patchApplyConfirmPending: false });
     VaultSecurity.clearUpload();
     if (typeof TopologyWorkbench !== 'undefined' && TopologyWorkbench && typeof TopologyWorkbench.markStale === 'function') {
       TopologyWorkbench.markStale();
@@ -493,11 +579,13 @@
     const ids = [];
     function changed(type) {
       if (!['add', 'delete', 'modify', 'remove'].includes(type)) return;
-      ++state.canvasRevision;
-      if (state.txRunning) {
+      const d = resolveDeps();
+      const st = d.state;
+      d.AppStore.patchCanvas({ canvasRevision: (st.canvasRevision || 0) + 1 });
+      if (st.txRunning) {
         // Own edits must not invalidate the transaction's ownership guard.
         scheduleCanvasCheck(true);
-      } else if (state.loadedDocumentUuid) {
+      } else if (st.loadedDocumentUuid) {
         markCanvasDirty();
       }
     }
@@ -522,21 +610,35 @@
   }
 
   async function inspectBoardBase64(filename, contentBase64, opts) {
+    const d = resolveDeps();
+    const st = d.state;
     const o = opts || {};
-    if (o.replayingUpload && (state.boardDirty || state.requireManualBoardRead ||
+    if (o.replayingUpload && (st.boardDirty || st.requireManualBoardRead ||
         o.origin !== getValidatedBridgeBase())) return null;
-    const read = o.readVersion ?? ++state.boardReadVersion;
-    const revision = state.canvasRevision;
-    const reqGen = o.keepGen ? state.requestGen : ++state.requestGen;
-    const current = () => read === state.boardReadVersion && reqGen === state.requestGen &&
-      !o.signal?.aborted && (!o.identity || revision === state.canvasRevision);
-    state.activeBusyTasks += 1;
+    let read;
+    if (o.readVersion != null) {
+      read = o.readVersion;
+    } else {
+      read = (st.boardReadVersion || 0) + 1;
+      d.AppStore.patchBoard({ boardReadVersion: read });
+    }
+    const revision = st.canvasRevision;
+    let reqGen;
+    if (o.keepGen) {
+      reqGen = st.requestGen;
+    } else {
+      reqGen = (st.requestGen || 0) + 1;
+      d.AppStore.patchAnalysis({ requestGen: reqGen });
+    }
+    const current = () => read === st.boardReadVersion && reqGen === st.requestGen &&
+      !o.signal?.aborted && (!o.identity || revision === st.canvasRevision);
+    d.AppStore.patchEngine({ activeBusyTasks: (st.activeBusyTasks || 0) + 1 });
     try {
       if (!o.silent) {
-        showBanner('正在解析 PCB 工程「' + filename + '」...', 'info');
+        d.showBanner('正在解析 PCB 工程「' + filename + '」...', 'info');
       }
       const identity = o.identity || null;
-      const data = await bridgeRequest('/api/v1/inspect', 'POST', {
+      const data = await d.bridgeRequest('/api/v1/inspect', 'POST', {
         sample: o.sample || undefined,
         filename: filename || 'current_board.epro2',
         content_base64: contentBase64,
@@ -555,19 +657,19 @@
       if (o.readVersion != null && o.identity?.documentUuid &&
           !sameCanvas(o.identity, await readEdaProjectContext())) return null;
       if (!current()) return null;
-      const keepInputs = state.boardToken && (sameCanvas(identity, state.loadedBoardIdentity) ||
-        (!identity && state.boardToken === data.board_token));
-      const selectedNet = keepInputs && $('railSelect')?.value;
-      const keepAnalysis = o.keepAnalysis && !state.boardDirty &&
-        (o.replayingUpload || (state.boardToken === data.board_token && o.signature === state.canvasSignature &&
-          sameCanvas(identity, state.loadedBoardIdentity)));
+      const keepInputs = st.boardToken && (sameCanvas(identity, st.loadedBoardIdentity) ||
+        (!identity && st.boardToken === data.board_token));
+      const selectedNet = keepInputs && d.$('railSelect')?.value;
+      const keepAnalysis = o.keepAnalysis && !st.boardDirty &&
+        (o.replayingUpload || (st.boardToken === data.board_token && o.signature === st.canvasSignature &&
+          sameCanvas(identity, st.loadedBoardIdentity)));
       const nextRails = Array.isArray(data.rails) ? data.rails : [];
       const nextDefaultNet = (!keepAnalysis && nextRails.length > 0)
         ? (selectedNet && nextRails.some(r => r.net === selectedNet)
           ? selectedNet
           : data.default_rail || (nextRails.find((r) => r.analyzable) || nextRails[0]).net)
         : '';
-      const intentPathInput = String($('intentPathInput')?.value || '').trim();
+      const intentPathInput = String(d.$('intentPathInput')?.value || '').trim();
       const clearPromise = !keepAnalysis ? clearEdaHighlights() : Promise.resolve();
       const sealPromise = !o.replayingUpload
         ? VaultSecurity.sealUpload({
@@ -587,34 +689,39 @@
         : null;
       const [, sealed] = await Promise.all([clearPromise, sealPromise]);
       if (!sealed || !current()) return null;
-      if ((state.boardToken !== data.board_token || (!o.replayingUpload && state.canvasSignature !== o.signature)) &&
+      if ((st.boardToken !== data.board_token || (!o.replayingUpload && st.canvasSignature !== o.signature)) &&
           typeof invalidateSignoff === 'function') invalidateSignoff();
-      if (!o.replayingUpload) state.canvasSignature = o.signature || null;
-      state.requireManualBoardRead = false;
-      const prevGeom = state.geometryHash;
+      if (!o.replayingUpload) d.AppStore.patchCanvas({ canvasSignature: o.signature || null });
+      d.AppStore.patchCanvas({ requireManualBoardRead: false });
+      const prevGeom = st.geometryHash;
       if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
-      const switchingBoards = Boolean(state.boardToken && !keepInputs && !keepAnalysis);
+      const switchingBoards = Boolean(st.boardToken && !keepInputs && !keepAnalysis);
       if (switchingBoards && typeof shouldClearDcBaselineForBoard === 'function' &&
           shouldClearDcBaselineForBoard(identity, data.filename || filename)) {
-        state.dcBaseline = null;
+        d.AppStore.patchBoard({ dcBaseline: null });
       }
       if (!keepInputs && !keepAnalysis) clearBoardPowerIntent();
-      state.boardToken = data.board_token;
-      state.offlineDemo = false;
+      d.AppStore.patchBoard({ boardToken: data.board_token, offlineDemo: false });
       TopologyWorkbench.invalidate();
-      state.geometryHash = data.geometry_hash || data.board_token;
-      state.filename = data.filename || filename;
-      state.sample = data.sample || null;
-      state.loadedBoardIdentity = identity;
-      state.loadedDocumentUuid = identity && identity.documentUuid;
+      const boardPatch = {
+        geometryHash: data.geometry_hash || data.board_token,
+        filename: data.filename || filename,
+        sample: data.sample || null,
+        loadedBoardIdentity: identity,
+        loadedDocumentUuid: identity && identity.documentUuid,
+      };
+      d.AppStore.patchBoard(boardPatch);
       savePanelSessionPointer();
-      state.workspaceError = data.workspace_error || '';
-      state.workspaceErrorDetail = data.workspace_error_detail || '';
-      state.rails = Array.isArray(data.rails) ? data.rails : [];
-      state.boardSummary = data.board_summary || null;
+      const inspectPatch = {
+        workspaceError: data.workspace_error || '',
+        workspaceErrorDetail: data.workspace_error_detail || '',
+        rails: Array.isArray(data.rails) ? data.rails : [],
+        boardSummary: data.board_summary || null,
+      };
       if (data.git_revision && typeof data.git_revision === 'object') {
-        state.gitRevision = data.git_revision;
+        inspectPatch.gitRevision = data.git_revision;
       }
+      d.AppStore.patchBoard(inspectPatch);
       setParseWarnings('inspect', data.parse_warnings);
 
       if (switchingBoards) clearAutoWorkspaceBinding();
@@ -622,20 +729,20 @@
         applyAutoWorkspaceFromInspect(data.workspace, { silent: true });
       }
 
-      if (state.workspaceError) {
+      if (st.workspaceError) {
         if (data.pending_workspace) {
           applyAutoWorkspaceFromInspect(data.pending_workspace, { silent: true });
-          state.vcs.editorPending = true;
+          d.AppStore.patchVcs({ editorPending: true });
         } else if (data.history_workspace) {
           applyAutoWorkspaceFromInspect(data.history_workspace, { silent: true });
         } else clearAutoWorkspaceBinding();
-        showBanner(state.workspaceError, 'warn', {
+        d.showBanner(st.workspaceError, 'warn', {
           detail: data.workspace_error_detail,
           recovery: data.pending_workspace || /EDITOR_SYNC_PENDING/.test(data.workspace_error_detail || '') ? 'editor-sync' : '',
         });
       } else if (!o.replayingUpload) {
-        state.lastBoardSyncError = null;
-        if (data.workspace && state.vcs) state.vcs.editorPending = false;
+        d.AppStore.patchBoard({ lastBoardSyncError: null });
+        if (data.workspace && st.vcs) d.AppStore.patchVcs({ editorPending: false });
         if (typeof clearRecoveredBanner === 'function') {
           clearRecoveredBanner('board-sync');
           if (data.workspace) clearRecoveredBanner('editor-sync');
@@ -647,55 +754,55 @@
       }
       if (keepAnalysis) {
         // Silent token recovery: keep user's current rail, voltage, current, and requestGen intact
-        state.boardDirty = false;
+        d.AppStore.patchBoard({ boardDirty: false });
         if (typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
         updateDirtyUi();
         setConnStatus(true, '已连接', data);
         return data;
       }
 
-      AppStore.clearSelection('physics');
+      if (typeof d.AppStore.clearSelection === 'function') d.AppStore.clearSelection('physics');
       resetBoardAnalysisState();
 
-      const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
-        ? state.boardSummary.layers.length
-        : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers)
-          || (state.boardSummary && state.boardSummary.copper_layer_count)
+      const layersCount = st.boardSummary && Array.isArray(st.boardSummary.layers)
+        ? st.boardSummary.layers.length
+        : (st.boardSummary && st.boardSummary.counts && st.boardSummary.counts.copper_layers)
+          || (st.boardSummary && st.boardSummary.copper_layer_count)
           || 0;
-      const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
-      $('boardInfo').textContent = infoText;
-      $('boardInfo').title = infoText;
+      const infoText = st.filename + (layersCount ? (' · ' + layersCount + '层') : '');
+      d.$('boardInfo').textContent = infoText;
+      d.$('boardInfo').title = infoText;
 
-      const sel = $('railSelect');
+      const sel = d.$('railSelect');
       sel.innerHTML = '';
-      if (state.rails.length === 0) {
+      if (st.rails.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
         sel.title = '';
         opt.textContent = '未识别到电源网络';
         sel.appendChild(opt);
         sel.disabled = true;
-        if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
-        if ($('btnScanRails')) $('btnScanRails').disabled = true;
-        if ($('btnLoadIntent')) $('btnLoadIntent').disabled = !state.boardToken;
-        if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
-        if ($('btnResetIntent')) $('btnResetIntent').disabled = !state.boardToken;
-        $('railHint').textContent = '';
+        if (d.$('btnAnalyze')) d.$('btnAnalyze').disabled = true;
+        if (d.$('btnScanRails')) d.$('btnScanRails').disabled = true;
+        if (d.$('btnLoadIntent')) d.$('btnLoadIntent').disabled = !st.boardToken;
+        if (d.$('btnSaveIntent')) d.$('btnSaveIntent').disabled = !st.boardToken;
+        if (d.$('btnResetIntent')) d.$('btnResetIntent').disabled = !st.boardToken;
+        d.$('railHint').textContent = '';
         if (!keepInputs) {
           for (const id of ['inputVoltage', 'inputCurrent']) {
-            const field = /** @type {HTMLInputElement} */ ($(id));
+            const field = /** @type {HTMLInputElement} */ (d.$(id));
             if (!field) continue;
             field.value = '';
             if (field.dataset) delete field.dataset.userEdited;
           }
-          if (state.intentOpen) renderIntentDrawer();
+          if (st.intentOpen) renderIntentDrawer();
           else if (typeof updateIntentToggleLabel === 'function') updateIntentToggleLabel();
         }
-        if (state.vcs && !state.vcs.boardPath && state.filename) {
-          state.vcs.boardPath = state.filename;
+        if (st.vcs && !st.vcs.boardPath && st.filename) {
+          d.AppStore.patchVcs({ boardPath: st.filename });
         }
-        if (!o.silent && !state.workspaceError) {
-          showBanner('工程解析完成，但未自动识别到电源网络（请确认网络名包含 VCC/VDD/3V3/5V 等电源标识）。', 'warn');
+        if (!o.silent && !st.workspaceError) {
+          d.showBanner('工程解析完成，但未自动识别到电源网络（请确认网络名包含 VCC/VDD/3V3/5V 等电源标识）。', 'warn');
         }
         if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
           PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
@@ -703,21 +810,23 @@
         return data;
       }
 
-      const defaultNet = selectedNet && state.rails.some(r => r.net === selectedNet)
-        ? selectedNet : data.default_rail || (state.rails.find((r) => r.analyzable) || state.rails[0]).net;
+      const defaultNet = selectedNet && st.rails.some(r => r.net === selectedNet)
+        ? selectedNet : data.default_rail || (st.rails.find((r) => r.analyzable) || st.rails[0]).net;
       renderRailOptions(sel, defaultNet);
       sel.disabled = false;
-      if ($('btnAnalyze')) $('btnAnalyze').disabled = false;
-      if ($('btnScanRails')) $('btnScanRails').disabled = false;
-      if ($('btnLoadIntent')) $('btnLoadIntent').disabled = false;
-      if ($('btnSaveIntent')) $('btnSaveIntent').disabled = false;
-      if ($('btnResetIntent')) $('btnResetIntent').disabled = false;
-      state.railRolesByNet = seedRailRolesFromRails(state.rails);
-      state.intentDirty = false;
-      state.intentSource = 'draft';
+      if (d.$('btnAnalyze')) d.$('btnAnalyze').disabled = false;
+      if (d.$('btnScanRails')) d.$('btnScanRails').disabled = false;
+      if (d.$('btnLoadIntent')) d.$('btnLoadIntent').disabled = false;
+      if (d.$('btnSaveIntent')) d.$('btnSaveIntent').disabled = false;
+      if (d.$('btnResetIntent')) d.$('btnResetIntent').disabled = false;
+      d.AppStore.patchBoard({
+        railRolesByNet: seedRailRolesFromRails(st.rails),
+        intentDirty: false,
+        intentSource: 'draft',
+      });
       syncRailInputs(Boolean(selectedNet && defaultNet === selectedNet));
-      const selection = state.railSelectionVersion;
-      state.activeTarget = { net: sel.value };
+      const selection = st.railSelectionVersion;
+      d.AppStore.patchAnalysis({ activeTarget: { net: sel.value } });
       focusRailPrimaryLayer();
       renderHeatmap();
       renderIntentDrawer();
@@ -727,21 +836,21 @@
       } catch (_eIntent) {
         // Optional intent file; proceed with drafted rail inputs
       }
-      if (!current() || state.boardToken !== data.board_token) return null;
-      renderRailQuickBar();
-      if (reqGen !== state.requestGen || selection !== state.railSelectionVersion) return data;
+      if (!current() || st.boardToken !== data.board_token) return null;
+      d.renderRailQuickBar();
+      if (reqGen !== st.requestGen || selection !== st.railSelectionVersion) return data;
       setConnStatus(true, '已连接', data);
 
-      if (state.vcs && !state.vcs.boardPath && state.filename) {
-        state.vcs.boardPath = state.filename;
+      if (st.vcs && !st.vcs.boardPath && st.filename) {
+        d.AppStore.patchVcs({ boardPath: st.filename });
       }
-      if (state.vcs && !state.vcs.repoRoot && state.intentPath) {
-        const idxSlash = Math.max(state.intentPath.lastIndexOf('/'), state.intentPath.lastIndexOf('\\'));
-        if (idxSlash > 0) state.vcs.repoRoot = state.intentPath.slice(0, idxSlash);
+      if (st.vcs && !st.vcs.repoRoot && st.intentPath) {
+        const idxSlash = Math.max(st.intentPath.lastIndexOf('/'), st.intentPath.lastIndexOf('\\'));
+        if (idxSlash > 0) d.AppStore.patchVcs({ repoRoot: st.intentPath.slice(0, idxSlash) });
       }
 
-      if (!o.silent && !state.workspaceError) {
-        const unchangedNote = prevGeom && prevGeom === state.geometryHash ? '（板卡几何未变化，可复用历史检查缓存）' : '';
+      if (!o.silent && !st.workspaceError) {
+        const unchangedNote = prevGeom && prevGeom === st.geometryHash ? '（板卡几何未变化，可复用历史检查缓存）' : '';
         const assessment = o.autoAnalyze && typeof PerformanceGuard !== 'undefined'
           ? PerformanceGuard.assessLargeProject() : null;
         let actionNote = o.autoAnalyze
@@ -752,23 +861,23 @@
             ? '，正在沿用性能模式检查默认电源轨…'
             : '（检测到大型工程，等待确认开启性能模式或暂缓求解）';
         }
-        showBanner(
-          '已自动加载 PCB：' + state.filename + '，默认选中电源网络「' + sel.value + '」' + unchangedNote + actionNote,
+        d.showBanner(
+          '已自动加载 PCB：' + st.filename + '，默认选中电源网络「' + sel.value + '」' + unchangedNote + actionNote,
           'ok'
         );
       }
-      AppStore.refresh();
+      d.AppStore.refresh();
 
       if (typeof PhysicsReadiness !== 'undefined' && PhysicsReadiness && typeof PhysicsReadiness.checkBoardReadiness === 'function') {
         PhysicsReadiness.checkBoardReadiness({ triggerSource: 'board_sync' });
       }
 
       if (o.autoAnalyze && sel.value) {
-        const defaultRailObj = state.rails.find((r) => r.net === sel.value);
+        const defaultRailObj = st.rails.find((r) => r.net === sel.value);
         if (!defaultRailObj || defaultRailObj.analyzable !== false) {
           setTimeout(() => {
-            if (current() && !state.boardDirty && state.boardToken === data.board_token &&
-                selection === state.railSelectionVersion && !state.txRunning && !state.analysisRun) {
+            if (current() && !st.boardDirty && st.boardToken === data.board_token &&
+                selection === st.railSelectionVersion && !st.txRunning && !st.analysisRun) {
               handleAnalyze({ forceRefresh: false, triggerSource: 'auto' });
             }
           }, 0);
@@ -776,9 +885,9 @@
       }
       return data;
     } finally {
-      state.activeBusyTasks = Math.max(0, state.activeBusyTasks - 1);
-      if (typeof AppStore !== 'undefined' && AppStore && typeof AppStore.refresh === 'function') {
-        AppStore.refresh();
+      d.AppStore.patchEngine({ activeBusyTasks: Math.max(0, (st.activeBusyTasks || 0) - 1) });
+      if (typeof d.AppStore.refresh === 'function') {
+        d.AppStore.refresh();
       }
     }
   }
@@ -814,11 +923,14 @@
   }
 
   async function restoreCachedSession(outCtx) {
+    const d = resolveDeps();
+    const st = d.state;
     pendingRestoreExport = null;
-    if (state.requireManualBoardRead) return false;
-    if (state.boardToken) return true;
-    const read = ++state.boardReadVersion;
-    const revision = state.canvasRevision;
+    if (st.requireManualBoardRead) return false;
+    if (st.boardToken) return true;
+    const read = (st.boardReadVersion || 0) + 1;
+    d.AppStore.patchBoard({ boardReadVersion: read });
+    const revision = st.canvasRevision;
     let saved = loadPanelSessionPointer();
     let edaId = null;
     if (hasEda()) {
@@ -846,12 +958,12 @@
     const qs = params.toString();
     let resp = null;
     try {
-      resp = await bridgeRequest('/api/v1/session/restore' + (qs ? '?' + qs : ''), 'GET', null, { timeoutMs: 6000 });
+      resp = await d.bridgeRequest('/api/v1/session/restore' + (qs ? '?' + qs : ''), 'GET', null, { timeoutMs: 6000 });
     } catch (_e) {
       return false;
     }
     if (!resp || !resp.found || !resp.inspect) return false;
-    if (state.boardToken) return true;
+    if (st.boardToken) return true;
     const data = resp.inspect;
     const boardToken = data.board_token || resp.board_token;
     // The engine can fall back to the last cached board even on a miss.
@@ -876,7 +988,7 @@
         if (!sameCanvas(edaId, await readEdaProjectContext())) return false;
       } catch (_e) { return false; }
       if (signature !== saved.canvasSignature) {
-        if (read === state.boardReadVersion && revision === state.canvasRevision && !state.txRunning) {
+        if (read === st.boardReadVersion && revision === st.canvasRevision && !st.txRunning) {
           const snapshot = {
             docFile,
             buffer,
@@ -891,9 +1003,9 @@
         return false;
       }
     }
-    if (read !== state.boardReadVersion || revision !== state.canvasRevision) return false;
+    if (read !== st.boardReadVersion || revision !== st.canvasRevision) return false;
     if (typeof invalidateSignoff === 'function') invalidateSignoff();
-    state.canvasSignature = saved?.canvasSignature || null;
+    d.AppStore.patchCanvas({ canvasSignature: saved?.canvasSignature || null });
     const restoredIdentity = edaId || {
       documentUuid: resp.document_uuid || (saved && saved.documentUuid) || '',
       projectUuid: resp.project_uuid || (saved && saved.projectUuid) || '',
@@ -905,28 +1017,31 @@
       state.dcBaseline = null;
     }
     clearBoardPowerIntent();
-    state.boardToken = boardToken;
+    d.AppStore.patchBoard({ boardToken });
     TopologyWorkbench.invalidate();
-    state.geometryHash = data.geometry_hash || state.boardToken;
-    state.filename = data.filename || resp.filename || 'PCB.epro2';
-    state.sample = data.sample || null;
-    state.loadedBoardIdentity = restoredIdentity;
-    state.loadedDocumentUuid = restoredIdentity.documentUuid || '';
-    state.workspaceError = data.workspace_error || '';
-    state.workspaceErrorDetail = data.workspace_error_detail || '';
-    state.rails = Array.isArray(data.rails) ? data.rails : [];
-    state.boardSummary = data.board_summary || null;
+    const restorePatch = {
+      geometryHash: data.geometry_hash || st.boardToken,
+      filename: data.filename || resp.filename || 'PCB.epro2',
+      sample: data.sample || null,
+      loadedBoardIdentity: restoredIdentity,
+      loadedDocumentUuid: restoredIdentity.documentUuid || '',
+      workspaceError: data.workspace_error || '',
+      workspaceErrorDetail: data.workspace_error_detail || '',
+      rails: Array.isArray(data.rails) ? data.rails : [],
+      boardSummary: data.board_summary || null,
+    };
     if (data.git_revision && typeof data.git_revision === 'object') {
-      state.gitRevision = data.git_revision;
+      restorePatch.gitRevision = data.git_revision;
     }
+    d.AppStore.patchBoard(restorePatch);
     setParseWarnings('inspect', data.parse_warnings);
     if (data.workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
       applyAutoWorkspaceFromInspect(data.workspace, { silent: true });
     }
-    if (state.workspaceError) {
+    if (st.workspaceError) {
       if (data.pending_workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
         applyAutoWorkspaceFromInspect(data.pending_workspace, { silent: true });
-        state.vcs.editorPending = true;
+        d.AppStore.patchVcs({ editorPending: true });
       } else if (data.history_workspace && typeof applyAutoWorkspaceFromInspect === 'function') {
         applyAutoWorkspaceFromInspect(data.history_workspace, { silent: true });
       } else if (typeof clearAutoWorkspaceBinding === 'function') {
@@ -937,27 +1052,27 @@
       updateServerCacheInfo(resp);
     }
 
-    const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
-      ? state.boardSummary.layers.length
-      : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers) || 0;
-    const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
-    if ($('boardInfo')) {
-      $('boardInfo').textContent = infoText;
-      $('boardInfo').title = infoText;
+    const layersCount = st.boardSummary && Array.isArray(st.boardSummary.layers)
+      ? st.boardSummary.layers.length
+      : (st.boardSummary && st.boardSummary.counts && st.boardSummary.counts.copper_layers) || 0;
+    const infoText = st.filename + (layersCount ? (' · ' + layersCount + '层') : '');
+    if (d.$('boardInfo')) {
+      d.$('boardInfo').textContent = infoText;
+      d.$('boardInfo').title = infoText;
     }
 
-    const sel = $('railSelect');
+    const sel = d.$('railSelect');
     const cachedAnalysis = (!edaId || canVerify) && resp.analysis &&
       typeof resp.analysis === 'object' ? resp.analysis : null;
     if (edaId && !canVerify) markCanvasDirty();
     const preferredNet = (cachedAnalysis && cachedAnalysis.summary && cachedAnalysis.summary.net)
       || (saved && saved.selectedRail)
       || data.default_rail
-      || ((state.rails.find((r) => r.analyzable) || state.rails[0] || {}).net || '');
+      || ((st.rails.find((r) => r.analyzable) || st.rails[0] || {}).net || '');
 
     if (sel) {
       sel.innerHTML = '';
-      if (state.rails.length === 0) {
+      if (st.rails.length === 0) {
         const opt = document.createElement('option');
         opt.value = '';
         sel.title = '';
@@ -969,12 +1084,12 @@
         sel.disabled = false;
       }
     }
-    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.rails.length === 0;
-    if ($('btnScanRails')) $('btnScanRails').disabled = state.rails.length === 0;
-    if ($('btnLoadIntent')) $('btnLoadIntent').disabled = !state.boardToken;
-    if ($('btnSaveIntent')) $('btnSaveIntent').disabled = !state.boardToken;
-    if ($('btnResetIntent')) $('btnResetIntent').disabled = !state.boardToken;
-    state.railRolesByNet = seedRailRolesFromRails(state.rails);
+    if (d.$('btnAnalyze')) d.$('btnAnalyze').disabled = st.rails.length === 0;
+    if (d.$('btnScanRails')) d.$('btnScanRails').disabled = st.rails.length === 0;
+    if (d.$('btnLoadIntent')) d.$('btnLoadIntent').disabled = !st.boardToken;
+    if (d.$('btnSaveIntent')) d.$('btnSaveIntent').disabled = !st.boardToken;
+    if (d.$('btnResetIntent')) d.$('btnResetIntent').disabled = !st.boardToken;
+    d.AppStore.patchBoard({ railRolesByNet: seedRailRolesFromRails(st.rails) });
     if (resp.intent && typeof resp.intent === 'object') {
       applyIntentResponseToState({
         source: resp.intent_source || 'draft',
@@ -985,11 +1100,11 @@
     syncRailInputs();
     renderIntentDrawer();
     if (sel && sel.value) {
-      state.activeTarget = { net: sel.value };
+      d.AppStore.patchAnalysis({ activeTarget: { net: sel.value } });
     }
     focusRailPrimaryLayer();
     setConnStatus(true, '已连接', resp);
-    renderRailQuickBar();
+    d.renderRailQuickBar();
 
     if (cachedAnalysis && typeof applyAnalysisResult === 'function') {
       const aNet = (cachedAnalysis.summary && cachedAnalysis.summary.net) || (sel ? sel.value : '');
@@ -999,7 +1114,7 @@
       renderHeatmap();
     }
     savePanelSessionPointer();
-    AppStore.refresh();
+    d.AppStore.refresh();
     return true;
   }
 
@@ -1169,9 +1284,10 @@
     hintEl.title = text;
     hintEl.className = 'rail-hint' + (isDefault || !r.analyzable ? ' warn' : '');
     renderRoleEditor();
-    state.paramsEditedSinceSolve = false;
+    const d = resolveDeps();
+    d.AppStore.patchAnalysis({ paramsEditedSinceSolve: false });
     if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
-    AppStore.refresh();
+    d.AppStore.refresh();
   }
 
   function sanitizeExportBaseName(rawName) {
@@ -1194,7 +1310,7 @@
     }
     if (!state.boardToken && state.connected) {
       bannerOpts.actionLabel = '打开示例板';
-      bannerOpts.onAction = handleOpenBuiltinDemo;
+      bannerOpts.onAction = () => resolveDeps().handleOpenBuiltinDemo();
     } else if (!state.boardToken) {
       bannerOpts.actionLabel = '打开本地文件';
       bannerOpts.onAction = () => {
@@ -1219,14 +1335,16 @@
 
 
   async function handleReadCurrentPcb(opts) {
+    const d = resolveDeps();
+    const st = d.state;
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (state.txRunning || (state.requireManualBoardRead && o.auto)) return null;
-    if (!state.connected && !o.silent) {
-      if (state.offlineDemo) {
+    if (st.txRunning || (st.requireManualBoardRead && o.auto)) return null;
+    if (!st.connected && !o.silent) {
+      if (st.offlineDemo) {
         promptConnectEngineForLiveAction('同步当前 PCB');
         return null;
       }
-      showBanner('引擎未连接，请启动服务或检查引擎地址后再同步 PCB。', 'warn', {
+      d.showBanner('引擎未连接，请启动服务或检查引擎地址后再同步 PCB。', 'warn', {
         recovery: 'engine', actionLabel: '打开引擎状态',
         onAction: () => EngineController.open({ expandSetup: true }),
       });
@@ -1234,11 +1352,14 @@
     }
     const candidateSnapshot = o.preExported || null;
     pendingRestoreExport = null;
-    const prevReadVersion = state.boardReadVersion;
+    const prevReadVersion = st.boardReadVersion;
     const preReadVersion = prevReadVersion;
-    const readVersion = ++state.boardReadVersion;
-    const revision = state.canvasRevision;
-    state.lastBoardSyncError = null;
+    const readVersion = (st.boardReadVersion || 0) + 1;
+    const revision = st.canvasRevision;
+    d.AppStore.patchBoard({
+      boardReadVersion: readVersion,
+      lastBoardSyncError: null,
+    });
     let edaCtx = {};
     try {
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
@@ -1426,50 +1547,52 @@
         autoAnalyze: o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : Boolean(o.auto),
       });
     } catch (err) {
-      if (readVersion !== state.boardReadVersion || revision !== state.canvasRevision) return null;
-      state.lastBoardSyncError = err;
+      if (readVersion !== st.boardReadVersion || revision !== st.canvasRevision) return null;
+      d.AppStore.patchBoard({ lastBoardSyncError: err });
       if (!edaCtx.hasOpenPcb) {
         if (!o.silent || o.guideIfEmpty) {
           showNoOpenProjectGuidance(edaCtx, o, err);
         }
       } else if (!o.silent) {
-        showErrorBanner(err, o.auto ? '自动加载当前 PCB 失败' : '读取当前 PCB 失败', { recovery: 'board-sync' });
+        d.showErrorBanner(err, o.auto ? '自动加载当前 PCB 失败' : '读取当前 PCB 失败', { recovery: 'board-sync' });
       }
       return null;
     } finally {
-      AppStore.refresh();
+      d.AppStore.refresh();
     }
   }
 
   async function autoLoadOpenPcbIfReady(opts) {
-    if (state.requireManualBoardRead) return false;
+    const d = resolveDeps();
+    const st = d.state;
+    if (st.requireManualBoardRead) return false;
     const o = opts && typeof opts === 'object' ? opts : {};
-    if (!hasEda() || state.txRunning || state.autoLoadInFlight || state.vcs?.revisionBusy || state.vcs?.commitBusy ||
+    if (!hasEda() || st.txRunning || st.autoLoadInFlight || st.vcs?.revisionBusy || st.vcs?.commitBusy ||
         typeof eda.sys_FileManager?.getDocumentFile !== 'function') return null;
     const preExported = o.preExported || pendingRestoreExport;
     pendingRestoreExport = null;
-    const read = state.boardReadVersion;
-    const revision = state.canvasRevision;
-    const token = state.boardToken;
-    const current = () => read === state.boardReadVersion && token === state.boardToken && !state.txRunning;
-    state.autoLoadInFlight = true;
+    const read = st.boardReadVersion;
+    const revision = st.canvasRevision;
+    const token = st.boardToken;
+    const current = () => read === st.boardReadVersion && token === st.boardToken && !st.txRunning;
+    d.AppStore.patchBoard({ autoLoadInFlight: true });
     try {
       const edaCtx = await readEdaProjectContext();
       if (!current()) return null;
       if (o.onlyOnChange && (!edaCtx.hasOpenPcb || !edaCtx.documentUuid)) return null;
       if (o.onlyOnChange && token) {
-        if (!state.loadedDocumentUuid) return null;
+        if (!st.loadedDocumentUuid) return null;
         // Native screenshots and alt-tab both refocus the iframe. Exporting a
         // document here opens the host's modal progress UI even in silent mode.
         // Primitive/net listeners track edits; writes always verify the file.
-        const loaded = state.loadedBoardIdentity;
-        const sameDocument = edaCtx.documentUuid === state.loadedDocumentUuid;
+        const loaded = st.loadedBoardIdentity;
+        const sameDocument = edaCtx.documentUuid === st.loadedDocumentUuid;
         if (sameDocument && (!edaCtx.projectUuid || !loaded?.projectUuid) && !o.verifyContent) return null;
         if (sameCanvas(edaCtx, loaded)) {
-          if (!o.verifyContent || state.boardDirty) return null;
+          if (!o.verifyContent || st.boardDirty) return null;
           try {
             const signature = await readCanvasSignature(edaCtx);
-            if (current() && signature !== state.canvasSignature) markCanvasDirty();
+            if (current() && signature !== st.canvasSignature) markCanvasDirty();
           } catch (_err) {
             if (current()) markCanvasDirty();
           }
@@ -1478,7 +1601,7 @@
         markCanvasDirty();
       }
       // Signature checks are local even when disconnected or using a remote engine.
-      if (!state.connected || state.activeBusyTasks > 0 || state.sample ||
+      if (!st.connected || st.activeBusyTasks > 0 || st.sample ||
           !isLoopbackEndpointUrl(getValidatedBridgeBase())) return null;
       return await handleReadCurrentPcb({
         auto: true,
@@ -1493,7 +1616,7 @@
         preExported: preExported || undefined,
       });
     } finally {
-      state.autoLoadInFlight = false;
+      d.AppStore.patchBoard({ autoLoadInFlight: false });
     }
   }
 
@@ -1509,9 +1632,10 @@
   }
 
   function promptConnectEngineForLiveAction(actionLabel) {
+    const d = resolveDeps();
     const label = actionLabel ? String(actionLabel) : '执行实时求解操作';
-    if (typeof showBanner === 'function') {
-      showBanner('当前为演示预览模式（离线快照），' + label + '需连接本地计算引擎。', 'warn', {
+    if (typeof d.showBanner === 'function') {
+      d.showBanner('当前为演示预览模式（离线快照），' + label + '需连接本地计算引擎。', 'warn', {
         recovery: 'engine',
         actionLabel: '连接本地引擎',
         onAction: () => {
@@ -1532,7 +1656,8 @@
       const el = $(id);
       if (!el || typeof el.addEventListener !== 'function') continue;
       el.addEventListener('change', () => {
-        if (state.offlineDemo && !state.connected) {
+        const d = resolveDeps();
+        if (d.state.offlineDemo && !d.state.connected) {
           promptConnectEngineForLiveAction('修改求解参数并重算');
         }
       });
@@ -1540,6 +1665,8 @@
   }
 
   function loadOfflineDemoSnapshot(opts) {
+    const d = resolveDeps();
+    const st = d.state;
     const o = opts && typeof opts === 'object' ? opts : {};
     const snap = getOfflineDemoSnapshot();
     if (!snap || !snap.inspect || !snap.scene || !snap.analyses) {
@@ -1555,61 +1682,68 @@
       (insp.default_rail && analyses[insp.default_rail] ? insp.default_rail : null) ||
       Object.keys(analyses)[0] || '';
 
-    state.boardReadVersion += 1;
-    state.requestGen += 1;
-    state.requireManualBoardRead = false;
-    state.boardDirty = false;
-    state.offlineDemo = true;
-    state.boardToken = insp.board_token || 'offline-demo-stm32f103';
-    state.geometryHash = insp.geometry_hash || state.boardToken;
-    state.filename = insp.filename || '立创地阔星STM32F103示例板.epro2';
-    state.sample = insp.sample || { kind: 'builtin', offline_snapshot: true };
-    state.loadedBoardIdentity = null;
-    state.loadedDocumentUuid = null;
-    state.workspaceError = '';
-    state.workspaceErrorDetail = '';
-    state.rails = Array.isArray(insp.rails) ? insp.rails : [];
-    state.boardSummary = insp.board_summary || null;
+    const boardToken = insp.board_token || 'offline-demo-stm32f103';
+    d.AppStore.patchBoard({
+      boardReadVersion: (st.boardReadVersion || 0) + 1,
+      requestGen: (st.requestGen || 0) + 1,
+      requireManualBoardRead: false,
+      boardDirty: false,
+      offlineDemo: true,
+      boardToken,
+      geometryHash: insp.geometry_hash || boardToken,
+      filename: insp.filename || '立创地阔星STM32F103示例板.epro2',
+      sample: insp.sample || { kind: 'builtin', offline_snapshot: true },
+      loadedBoardIdentity: null,
+      loadedDocumentUuid: null,
+      workspaceError: '',
+      workspaceErrorDetail: '',
+      rails: Array.isArray(insp.rails) ? insp.rails : [],
+      boardSummary: insp.board_summary || null,
+    });
     setParseWarnings('inspect', insp.parse_warnings);
 
-    AppStore.clearSelection('physics');
+    d.AppStore.clearSelection('physics');
     resetBoardAnalysisState();
-    state.pcbScene = scene;
-    state.pcbSceneToken = boardSceneKey(state.boardToken);
+    d.AppStore.patchCanvas({
+      pcbScene: scene,
+      pcbSceneToken: boardSceneKey(st.boardToken),
+    });
     if (typeof getPcbCanvasEngine === 'function' && typeof setViewportScene === 'function') {
       const engine = getPcbCanvasEngine();
       if (engine) setViewportScene(engine, scene);
     }
 
-    const layersCount = state.boardSummary && Array.isArray(state.boardSummary.layers)
-      ? state.boardSummary.layers.length
-      : (state.boardSummary && state.boardSummary.counts && state.boardSummary.counts.copper_layers)
-        || (state.boardSummary && state.boardSummary.copper_layer_count)
+    const layersCount = st.boardSummary && Array.isArray(st.boardSummary.layers)
+      ? st.boardSummary.layers.length
+      : (st.boardSummary && st.boardSummary.counts && st.boardSummary.counts.copper_layers)
+        || (st.boardSummary && st.boardSummary.copper_layer_count)
         || (Array.isArray(scene.layers) ? scene.layers.length : 0);
-    const infoText = state.filename + (layersCount ? (' · ' + layersCount + '层') : '');
-    if ($('boardInfo')) {
-      $('boardInfo').textContent = infoText;
-      $('boardInfo').title = infoText;
+    const infoText = st.filename + (layersCount ? (' · ' + layersCount + '层') : '');
+    if (d.$('boardInfo')) {
+      d.$('boardInfo').textContent = infoText;
+      d.$('boardInfo').title = infoText;
     }
 
-    const sel = $('railSelect');
+    const sel = d.$('railSelect');
     if (sel) {
       renderRailOptions(sel, defaultNet);
-      sel.disabled = state.rails.length === 0;
+      sel.disabled = st.rails.length === 0;
     }
-    if ($('btnAnalyze')) $('btnAnalyze').disabled = state.rails.length === 0;
-    if ($('btnScanRails')) $('btnScanRails').disabled = state.rails.length === 0;
-    state.railRolesByNet = seedRailRolesFromRails(state.rails);
-    state.intentDirty = false;
-    state.intentSource = 'draft';
+    if (d.$('btnAnalyze')) d.$('btnAnalyze').disabled = st.rails.length === 0;
+    if (d.$('btnScanRails')) d.$('btnScanRails').disabled = st.rails.length === 0;
+    d.AppStore.patchBoard({
+      railRolesByNet: seedRailRolesFromRails(st.rails),
+      intentDirty: false,
+      intentSource: 'draft',
+    });
     syncRailInputs(false);
-    if (defaultNet) state.activeTarget = { net: defaultNet };
+    if (defaultNet) d.AppStore.patchBoard({ activeTarget: { net: defaultNet } });
     focusRailPrimaryLayer();
-    renderRailQuickBar();
+    d.renderRailQuickBar();
 
     const initialAnalysis = defaultNet && analyses[defaultNet] ? cloneOfflinePayload(analyses[defaultNet]) : null;
     if (initialAnalysis) {
-      state.activeMode = 'temp_c';
+      d.AppStore.patchCanvas({ activeMode: 'temp_c' });
       if (typeof syncModeTabs === 'function') syncModeTabs();
       applyAnalysisResult(initialAnalysis, 'offline_snapshot', defaultNet, true, { silentBanner: true });
     } else {
@@ -1617,12 +1751,12 @@
       renderLayerTabs();
       renderHeatmap();
       renderRightPane();
-      AppStore.refresh();
+      d.AppStore.refresh();
     }
     if (typeof renderContextBar === 'function') renderContextBar();
-    if (!o.silent && typeof showBanner === 'function') {
-      showBanner(
-        '已进入演示预览模式（离线快照）：' + state.filename + '，可自由缩放、切换铜层与温度/压降视图。',
+    if (!o.silent && typeof d.showBanner === 'function') {
+      d.showBanner(
+        '已进入演示预览模式（离线快照）：' + st.filename + '，可自由缩放、切换铜层与温度/压降视图。',
         'info',
         {
           actionLabel: '连接本地引擎',
@@ -1640,24 +1774,26 @@
   let offlineUpgradeInFlight = false;
   if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
     Bus.on('conn:status', (ev) => {
-      if (!ev || !ev.connected || ev.wasConnected || !state.offlineDemo || offlineUpgradeInFlight) return;
+      const d = resolveDeps();
+      const st = d.state;
+      if (!ev || !ev.connected || ev.wasConnected || !st.offlineDemo || offlineUpgradeInFlight) return;
       offlineUpgradeInFlight = true;
-      const activeNet = $('railSelect') ? $('railSelect').value : '';
+      const activeNet = d.$('railSelect') ? d.$('railSelect').value : '';
       Promise.resolve()
         .then(async () => {
-          state.offlineDemo = false;
+          d.AppStore.patchBoard({ offlineDemo: false });
           if (typeof renderContextBar === 'function') renderContextBar();
           await inspectBoardBase64('EprjPhys示例板.epro2', null, {
             sample: 'builtin',
             autoAnalyze: true,
             silent: true,
           });
-          if (activeNet && $('railSelect') && $('railSelect').value !== activeNet &&
-              state.rails.some((r) => r.net === activeNet)) {
+          if (activeNet && d.$('railSelect') && d.$('railSelect').value !== activeNet &&
+              st.rails.some((r) => r.net === activeNet)) {
             await selectPhysicsRail(activeNet, { autoAnalyze: true });
           }
-          if (typeof showBanner === 'function') {
-            showBanner('已连接本地引擎，示例板已无缝升级为实时求解模式。', 'ok');
+          if (typeof d.showBanner === 'function') {
+            d.showBanner('已连接本地引擎，示例板已无缝升级为实时求解模式。', 'ok');
           }
         })
         .catch(() => {
@@ -1669,14 +1805,16 @@
     });
   }
 
-  async function handleOpenBuiltinDemo(opts) {
+  async function handleOpenBuiltinDemoImpl(opts) {
+    const d = resolveDeps();
+    const st = d.state;
     const o = opts && typeof opts === 'object' && !(typeof Event !== 'undefined' && opts instanceof Event) ? opts : {};
-    if (state.txRunning || state.activeBusyTasks > 0) return null;
-    if (!state.connected) {
+    if (st.txRunning || st.activeBusyTasks > 0) return null;
+    if (!st.connected) {
       const hydrated = loadOfflineDemoSnapshot(o);
       if (hydrated) return hydrated;
-      if (!o.silent && typeof showBanner === 'function') {
-        showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
+      if (!o.silent && typeof d.showBanner === 'function') {
+        d.showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',
           actionLabel: '打开引擎状态',
           onAction: () => {
@@ -1695,7 +1833,7 @@
     try {
       return await inspectBoardBase64('EprjPhys示例板.epro2', null, { sample: 'builtin', autoAnalyze });
     } catch (err) {
-      showErrorBanner(err, '打开示例板失败');
+      d.showErrorBanner(err, '打开示例板失败');
       return null;
     }
   }
@@ -1709,11 +1847,13 @@
   }
 
   async function importLocalBoardFile(file) {
-    if (!file || state.txRunning || state.activeBusyTasks > 0) return null;
+    const d = resolveDeps();
+    const st = d.state;
+    if (!file || st.txRunning || st.activeBusyTasks > 0) return null;
     const fileName = String((file && file.name) || '').trim();
     if (!fileName || !isSupportedBoardFileName(fileName)) {
-      if (typeof showBanner === 'function') {
-        showBanner(
+      if (typeof d.showBanner === 'function') {
+        d.showBanner(
           '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
           'warn',
           { title: '文件格式不支持' },
@@ -1721,19 +1861,20 @@
       }
       return null;
     }
-    const readVersion = ++state.boardReadVersion;
+    const readVersion = (st.boardReadVersion || 0) + 1;
+    d.AppStore.patchBoard({ boardReadVersion: readVersion });
     try {
       const buffer = await exportedFileBytes(file);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
+      if (readVersion !== st.boardReadVersion || st.txRunning) return null;
       const b64 = await fileOrBlobToBase64(buffer);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
+      if (readVersion !== st.boardReadVersion || st.txRunning) return null;
       return await inspectBoardBase64(fileName, b64, {
         readVersion,
         rawBytes: buffer,
-        autoAnalyze: state.autoAnalyzeOnLoad !== false,
+        autoAnalyze: st.autoAnalyzeOnLoad !== false,
       });
     } catch (err) {
-      if (readVersion === state.boardReadVersion) showErrorBanner(err, '打开本地工程失败');
+      if (readVersion === st.boardReadVersion) d.showErrorBanner(err, '打开本地工程失败');
       return null;
     }
   }
@@ -1780,7 +1921,8 @@
     }
 
     function isBoardBusy() {
-      return Boolean(state.txRunning || state.activeBusyTasks > 0);
+      const st = resolveDeps().state;
+      return Boolean(st.txRunning || st.activeBusyTasks > 0);
     }
 
     function hasFileTransfer(ev) {
@@ -1831,8 +1973,9 @@
       const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
       if (files.length === 0) return;
       if (files.length > 1) {
-        if (typeof showBanner === 'function') {
-          showBanner(
+        const d = resolveDeps();
+        if (typeof d.showBanner === 'function') {
+          d.showBanner(
             '一次仅支持拖放导入单个 PCB 文件（.kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3）。',
             'warn',
             { title: '请拖放单个文件' },
@@ -1843,4 +1986,70 @@
       void importLocalBoardFile(files[0]);
     });
   }
+
+  return {
+    resolveDeps,
+    resetDeps,
+    getNetLayerProfile,
+    renderRailQuickBar: renderRailQuickBarImpl,
+    focusRailPrimaryLayer,
+    abortRailAnalysis,
+    selectPhysicsRail,
+    resetBoardAnalysisState,
+    sameCanvas,
+    zipMemberIndex,
+    canvasSignature,
+    markCanvasDirty,
+    readCanvasSignature,
+    verifyCanvasBeforeWrite,
+    scheduleCanvasCheck,
+    listenForCanvasChanges,
+    inspectBoardBase64,
+    SESSION_POINTER_KEY,
+    savePanelSessionPointer,
+    loadPanelSessionPointer,
+    restoreCachedSession,
+    syncRailProvenanceChips,
+    syncRailInputs,
+    sanitizeExportBaseName,
+    handleReadCurrentPcb,
+    autoLoadOpenPcbIfReady,
+    handleOpenBuiltinDemo: handleOpenBuiltinDemoImpl,
+    promptConnectEngineForLiveAction,
+    importLocalBoardFile,
+    handleLocalFileChange,
+    bindWorkspaceBoardDrop,
+  };
+  })();
+
+  var {
+    getNetLayerProfile,
+    renderRailQuickBar,
+    focusRailPrimaryLayer,
+    selectPhysicsRail,
+    resetBoardAnalysisState,
+    sameCanvas,
+    zipMemberIndex,
+    canvasSignature,
+    markCanvasDirty,
+    readCanvasSignature,
+    verifyCanvasBeforeWrite,
+    scheduleCanvasCheck,
+    listenForCanvasChanges,
+    inspectBoardBase64,
+    SESSION_POINTER_KEY,
+    savePanelSessionPointer,
+    loadPanelSessionPointer,
+    restoreCachedSession,
+    syncRailProvenanceChips,
+    syncRailInputs,
+    sanitizeExportBaseName,
+    handleReadCurrentPcb,
+    autoLoadOpenPcbIfReady,
+    handleOpenBuiltinDemo,
+    promptConnectEngineForLiveAction,
+    importLocalBoardFile,
+    handleLocalFileChange,
+    bindWorkspaceBoardDrop,
+  } = PhysicsBoard;
 

@@ -117,7 +117,7 @@
       getBridgeSessionToken,
       updateServerCacheInfo, setConnStatus,
       updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
-      setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
+      setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry, BridgeClient
     };
   }
   const {
@@ -134,7 +134,7 @@
     getBridgeSessionToken,
     updateServerCacheInfo, setConnStatus,
     updateAdvButtonLabel, updateIntentToggleLabel, updateCachePill, updateDirtyUi,
-    setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry
+    setControlsLocked, PerformanceGuard, ProgressiveRunner, EpWatermark, EpTelemetry, BridgeClient
   } = createTransportModule();
 
   function createWorkspaceModule() {
@@ -150,7 +150,7 @@
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome, VcsClient
     };
   }
   const {
@@ -163,7 +163,7 @@
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome, VcsClient
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -245,7 +245,8 @@
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
       cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
       shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
-      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
+      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline,
+      PhysicsBoard, PhysicsAnalysis
     };
   }
   const {
@@ -268,7 +269,8 @@
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
     cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
     shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
-    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
+    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline,
+    PhysicsBoard, PhysicsAnalysis
   } = createAnalysisModule();
 
   function createCanvasModule() {
@@ -330,7 +332,8 @@
       collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
       fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
       handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
+      evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide,
+      PhysicsPatching
     };
   }
   const {
@@ -348,7 +351,8 @@
     collectParseWarnings, renderParseWarningsBar, getImpedanceChecks, updateImpedanceTabBadge, handleRescanImpedance,
     fmtSignedPct, mountBoardStudies, PhysicsReadiness, blockedWidening,
     handleScanAllRails, handleApplySelectedPatches, updateOverviewTabBadge, findingSummary,
-    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide
+    evaluateRailScanRow, sortAndRankRailScanRows, renderRightPane, PhysicsPanel, ThermalStudy, showPhysicsGuide,
+    PhysicsPatching
   } = createRenderingModule();
 
   function createReviewModule() {
@@ -359,8 +363,9 @@
 @@include js/ws_signoff.js
 @@include js/ws_versions.js
 @@include js/ws_analytics.js
+    return { WsReview, WsSignoff };
   }
-  createReviewModule();
+  const { WsReview, WsSignoff } = createReviewModule();
 
   function createIntegrityModule() {
 @@include js/gnd_charts.js
@@ -432,11 +437,11 @@
 @@include js/about_scale_preview.js
 @@include js/about_workbench.js
     return {
-      MechanicalExportWorkbench, AboutWorkbench
+      AboutExport3D, AboutPanelDrawing, AboutScalePreview, MechanicalExportWorkbench, AboutWorkbench
     };
   }
   const {
-    MechanicalExportWorkbench, AboutWorkbench
+    AboutExport3D, AboutPanelDrawing, AboutScalePreview, MechanicalExportWorkbench, AboutWorkbench
   } = createAboutModule();
 
   function createEngineModule() {
