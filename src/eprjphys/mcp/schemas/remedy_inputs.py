@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictFloat, StrictInt, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from eprjphys.core.units import MIL_TO_MM
 from eprjphys.mcp.schemas.common import McpRequestModel
 
 Number = Annotated[StrictFloat, Field(allow_inf_nan=False)]
@@ -137,7 +138,7 @@ class CandidateVia(McpRequestModel):
             if any(k.endswith("_mil") for k in value if isinstance(k, str)):
                 raise PydanticCustomError(
                     "renamed_argument",
-                    "Use x_mm, y_mm, drill_mm and pad_mm. Multiply mils by 0.0254.",
+                    f"Use x_mm, y_mm, drill_mm and pad_mm. Multiply mils by {MIL_TO_MM}.",
                 )
         return value
 

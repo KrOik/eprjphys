@@ -319,7 +319,7 @@
           '<div class="eds-trend-head"><span class="eds-trend-title">' + escapeHtml(title) + '</span></div>' +
           EmptyState({
             title: '暂无可绘制趋势',
-            description: '账本中少于 2 个可比版本，运行签核后将自动累积趋势数据。',
+            description: '账本中少于 2 个可比版本，运行预检后将自动累积趋势数据。',
           }) +
         '</div>';
       }
@@ -576,7 +576,7 @@
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
-      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
       const demoTitle = connected
         ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
         : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
@@ -586,6 +586,26 @@
       const demoIdAttr = o.demoId ? ' id="' + escapeHtml(o.demoId) + '"' : '';
       const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
       const showSettings = o.showSettingsLink !== false;
+      const dropHintHtml = o.compact
+        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入</div>'
+        : '<button type="button" class="eds-board-drop-hint" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+            '<span class="eds-board-drop-icon" aria-hidden="true">' +
+              '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+                '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
+                '<polyline points="14 2 14 8 20 8"/>' +
+                '<path d="M12 18v-6"/>' +
+                '<path d="m9 15 3-3 3 3"/>' +
+              '</svg>' +
+            '</span>' +
+            '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-formats">' +
+              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.epro2</span>' +
+              '<span class="eds-board-format-chip">.epcb2</span>' +
+              '<span class="eds-board-format-chip">.epru</span>' +
+              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '</span>' +
+          '</button>';
       const settingsHtml = showSettings
         ? '<div class="eds-board-load-secondary">' +
             '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
@@ -594,6 +614,7 @@
           '</div>'
         : '';
       return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
+        dropHintHtml +
         '<div class="eds-board-load-buttons">' +
           '<button type="button" class="' + syncCls + '"' + syncIdAttr + ' data-board-action="sync" title="' + escapeHtml(syncTitle) + '"' + disabledAttr + '>' +
             escapeHtml(syncLabel) +
@@ -627,6 +648,7 @@
       for (const block of blocks) {
         const syncBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="sync"]'));
         const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
+        const fileDropBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file-drop"]'));
         const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
         if (syncBtn) {
           syncBtn.disabled = busy;
@@ -636,6 +658,9 @@
         if (fileBtn) {
           fileBtn.disabled = busy;
           fileBtn.classList.toggle('btn-primary', !edaReady);
+        }
+        if (fileDropBtn) {
+          fileDropBtn.disabled = busy;
         }
         if (demoBtn) {
           demoBtn.disabled = busy;
@@ -674,7 +699,7 @@
             } else if (typeof handleReadCurrentPcb === 'function') {
               handleReadCurrentPcb({ autoAnalyze });
             }
-          } else if (action === 'file') {
+          } else if (action === 'file' || action === 'file-drop') {
             if (typeof o.onFile === 'function') {
               o.onFile();
             } else {
@@ -1113,20 +1138,47 @@
 
     // Delegate to the result region so appended pages and replaced tables
     // share the same readout without registering a listener on every row.
+    // Mount on document.body outside #edsApp's CSS transform so fixed viewport
+    // coordinates stay aligned with pointer clientX/clientY at any UI scale.
+    let activeResultHoverHide = null;
+
+    function hideResultHover() {
+      const fn = activeResultHoverHide;
+      activeResultHoverHide = null;
+      if (typeof fn === 'function') fn();
+    }
+
+    try {
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        document.addEventListener('keydown', hideResultHover, true);
+      }
+      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+        window.addEventListener('blur', hideResultHover);
+        window.addEventListener('resize', hideResultHover);
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+        Bus.on('ui:scale', hideResultHover);
+      }
+    } catch (_eHoverGlobal) {
+      // Ignore non-DOM harness environments where document/window/Bus are unavailable
+    }
+
     function bindResultHover(root) {
       if (!root?.addEventListener || root.closest('[data-result-hover]')) return;
       root.dataset.resultHover = '1';
       let active, tip;
       const hide = () => {
+        if (activeResultHoverHide === hide) activeResultHoverHide = null;
         active = null;
         tip?.remove();
         tip = null;
       };
       root.addEventListener('pointermove', event => {
         const target = event.target;
-        const item = target.closest('tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip');
+        const item = target?.closest?.('tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip');
         if (!item || target.closest('button, input, select, a, summary, [contenteditable], [data-term]')) return hide();
         if (item !== active || !tip?.isConnected) {
+          hideResultHover();
           hide();
           const lines = [];
           const lane = item.closest('.si-lane-card')?.querySelector('.si-lane-title');
@@ -1134,31 +1186,33 @@
           if (item.cells) {
             const heads = item.closest('table').tHead?.rows[0]?.cells;
             for (const cell of item.cells) {
-              const label = heads?.[cell.cellIndex]?.innerText.trim();
+              const label = (heads?.[cell.cellIndex]?.innerText ?? heads?.[cell.cellIndex]?.textContent ?? '').trim();
               if (label === '操作' || cell.querySelector('input,select')) continue;
-              const value = cell.innerText.trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
+              const value = (cell.innerText ?? cell.textContent ?? '').trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
               if (value) lines.push((label ? label + '  ' : '') + value);
             }
           } else {
-            lines.push(item.innerText.trim().replace(/\n+/g, ' '));
+            lines.push((item.innerText ?? item.textContent ?? '').trim().replace(/\n+/g, ' '));
           }
           if (item.dataset.params) lines.push(item.dataset.params);
           if (!lines.length) return;
           active = item;
           tip = document.createElement('div');
           tip.className = 'eds-mc-tooltip eds-result-hover';
-          tip.setAttribute('role','tooltip');
+          tip.setAttribute('role', 'tooltip');
           tip.textContent = lines.join('\n');
-          root.appendChild(tip);
+          (document.body || root).appendChild(tip);
+          activeResultHoverHide = hide;
         }
         const width = tip.offsetWidth, height = tip.offsetHeight;
         const left = event.clientX + width + 16 < window.innerWidth ? event.clientX + 12 : event.clientX - width - 12;
-        tip.style.left = Math.max(4, left) + 'px';
-        tip.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, event.clientY - height/2)) + 'px';
+        tip.style.left = Math.max(4, Math.min(window.innerWidth - width - 4, left)) + 'px';
+        tip.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, event.clientY - height / 2)) + 'px';
       });
       root.addEventListener('pointerout', event => {
         if (active && !active.contains(event.relatedTarget)) hide();
       });
+      root.addEventListener('pointerleave', hide);
       root.addEventListener('pointerdown', hide);
       root.addEventListener('scroll', hide, true);
       root.addEventListener('keydown', hide);
@@ -1558,6 +1612,7 @@
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      hideResultHover,
       FormField,
       TableControl,
       bindKeyboardRow,

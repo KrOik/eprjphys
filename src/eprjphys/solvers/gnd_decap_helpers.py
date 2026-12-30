@@ -24,10 +24,12 @@ from eprjphys.core.passive_fields import (
     PACKAGE_CAP_RL,
     capacitor_fields,
     package_cap_rl,
-    reactive as _parse_passive_reactive,
 )
 from eprjphys.core.passive_fields import (
-    _size as _passive_cap_package_size,
+    package_size as _passive_cap_package_size,
+)
+from eprjphys.core.passive_fields import (
+    reactive as _parse_passive_reactive,
 )
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.progressive import current_progressive_tracker

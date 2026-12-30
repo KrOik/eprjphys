@@ -18,7 +18,7 @@ from eprjphys.core.ir import Pad, Point2D
 from eprjphys.core.units import EPCB2_UNIT_MIL, MIL_TO_MM
 
 
-def _mm(value: Any) -> float:
+def jlc_to_mm(value: Any) -> float:
     """Convert a raw 1-mil board length; reject values that are not finite numbers."""
     try:
         mm = float(value) * MIL_TO_MM
@@ -27,6 +27,9 @@ def _mm(value: Any) -> float:
     if not math.isfinite(mm):
         raise ValueError(f"{value!r} is not a finite number")
     return mm
+
+
+_mm = jlc_to_mm
 
 
 def _point_mm(pl: dict[str, Any], x_key: str, y_key: str) -> Point2D:

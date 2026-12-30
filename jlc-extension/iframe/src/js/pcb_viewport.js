@@ -13,7 +13,10 @@
     if (boardChanged && typeof engine.clearProbe === 'function') {
       engine.clearProbe();
     }
-    engine.setScene(scene, { fit: !geometry || geometry !== viewportGeometry });
+    engine.setScene(scene, {
+      fit: !geometry || geometry !== viewportGeometry,
+      preserveProbe: !boardChanged,
+    });
     if (scene) viewportGeometry = geometry;
   }
 
@@ -181,9 +184,9 @@
     return { engine, canvas, hm, fieldArr: plot && plot.fieldArr, unit: plot ? plot.unit : '' };
   }
 
-  function samplePcbViewport(pr, ev, opts) {
+  function samplePcbViewport(pr, ev, opts = undefined) {
     if (!pr) return null;
-    const rect = pr.canvas.getBoundingClientRect();
+    const rect = (opts && opts.rect) || pr.canvas.getBoundingClientRect();
     const px = ev.clientX - rect.left, py = ev.clientY - rect.top;
     const { engine, hm, fieldArr, unit } = pr;
     const [xMm, yMm] = engine.screenToWorld(px, py);

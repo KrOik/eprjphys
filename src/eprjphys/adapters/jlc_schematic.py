@@ -70,7 +70,9 @@ from eprjphys.adapters.jlc_schematic_netlist import (
     _board_pins,
     _compute_pcb_parity,
     _netlist_to_layout_snapshot,
+    board_pins,
     classify_pcb_net_mismatches,
+    compute_pcb_parity,
     extract_pinout_from_eda_netlist,
     parse_protel2_netlist_pins,
 )
@@ -730,6 +732,8 @@ __all__ = [
     "_UnionFind",
     "_board_pins",
     "_compute_pcb_parity",
+    "board_pins",
+    "compute_pcb_parity",
     "_compute_symbol_bbox",
     "_estimate_text_bbox",
     "_extract_device_uuid_from_attrs",

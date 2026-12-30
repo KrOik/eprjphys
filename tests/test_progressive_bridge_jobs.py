@@ -207,6 +207,34 @@ def test_return_filters_use_full_cached_audit_before_paging(server):
     assert not last["has_more"] and last["items"][0]["id"] == crossings[202].finding_id
     assert _request(server, path.replace("DP%2B", "DP"), key=None)["total"] == 0
 
+    # Verify sort_by, sort_dir, and severity query params while preserving pagination.
+    sorted_asc = _request(
+        server,
+        f"return-violations?board_token={token}&limit=5&sort_by=net&sort_dir=asc",
+        key=None,
+    )
+    assert sorted_asc["total"] == 203 and len(sorted_asc["items"]) == 5 and sorted_asc["has_more"]
+    assert all(item["net"] == "DP+" for item in sorted_asc["items"][:3])
+    assert sorted_asc["items"][3]["net"] == "DP_A"
+
+    sorted_desc = _request(
+        server,
+        f"return-violations?board_token={token}&limit=5&sort_by=net&sort_dir=desc",
+        key=None,
+    )
+    assert all(item["net"] == "DP_A" for item in sorted_desc["items"])
+
+    sev_filtered = _request(
+        server,
+        f"return-violations?board_token={token}&limit=10&severity=warn",
+        key=None,
+    )
+    assert sev_filtered["total"] >= 1
+    assert all(
+        str(item.get("severity_level", "")).lower() in {"warn", "warning", "medium"}
+        for item in sev_filtered["items"]
+    )
+
 
 def _drain(server, started):
     assert started["progressive_job"] is True

@@ -656,6 +656,7 @@
         'layout_audit', ...(coupled ? ['thermal_coupled'] : [])],
     });
     if ($('btnAnalyze')) $('btnAnalyze').disabled = true;
+    syncDcBaselineButton();
     state.activeBusyTasks += 1;
     AppStore.refresh();
     const modeTags = [];
@@ -814,9 +815,212 @@
       if (!state.txRunning && reqGen === state.requestGen && $('btnAnalyze')) {
         $('btnAnalyze').disabled = !state.boardToken || state.rails.length === 0;
       }
+      syncDcBaselineButton();
       AppStore.refresh();
       EngineController.syncComputeHud();
     }
+  }
+
+  function getActiveStackupPresetLabel() {
+    const sel = /** @type {HTMLSelectElement | null} */ (typeof $ === 'function' ? $('readinessStackupPreset') : null);
+    if (sel && sel.value) {
+      const opt = sel.selectedOptions && sel.selectedOptions[0];
+      const txt = opt && opt.textContent ? String(opt.textContent).trim() : '';
+      return txt || String(sel.value).trim();
+    }
+    const intentPreset = state.intentData && state.intentData.stackup_preset
+      ? String(state.intentData.stackup_preset).trim()
+      : '';
+    if (intentPreset) return intentPreset;
+    const summaryPreset = state.boardSummary && state.boardSummary.stackup_preset
+      ? String(state.boardSummary.stackup_preset).trim()
+      : '';
+    return summaryPreset || '自动识别';
+  }
+
+  function captureDcBaseline(data) {
+    if (!data || typeof data !== 'object') return null;
+    const s = data.summary || {};
+    const inputs = data.__solvedInputs && typeof data.__solvedInputs === 'object' ? data.__solvedInputs : {};
+    const t = edsNum(s.peak_temp_c);
+    const amb = edsNum(inputs.ambientTempC != null ? inputs.ambientTempC : s.ambient_temp_c);
+    const effAmb = amb != null ? amb : 25;
+    const rise = edsNum(s.peak_temp_rise_c) != null
+      ? edsNum(s.peak_temp_rise_c)
+      : (t != null ? t - effAmb : null);
+    const isNorm = Boolean(
+      inputs.isNormalized != null
+        ? inputs.isNormalized
+        : (s.health_basis === 'unit_current_trial' || (s.precheck && s.precheck.mode === 'normalized'))
+    );
+    const includeLoopGnd = inputs.includeLoopGnd != null
+      ? Boolean(inputs.includeLoopGnd)
+      : Boolean(edsNum(s.loop_drop_mv) != null || ($('chkLoopGnd') && $('chkLoopGnd').checked));
+    const coupled = inputs.coupled != null
+      ? Boolean(inputs.coupled)
+      : Boolean(s.coupled != null ? s.coupled : (t != null || rise != null));
+    return {
+      summary: {
+        max_drop_mv: edsNum(s.max_drop_mv),
+        peak_j_a_per_mm2: edsNum(s.peak_j_a_per_mm2),
+        peak_temp_c: t,
+        peak_temp_rise_c: rise,
+        loop_drop_mv: edsNum(s.loop_drop_mv),
+        overloaded_vias_count: edsNum(s.overloaded_vias_count),
+      },
+      solvedInputs: {
+        net: String(inputs.net || s.net || ($('railSelect') && $('railSelect').value) || ''),
+        voltageV: edsNum(inputs.voltageV != null ? inputs.voltageV : s.voltage_v),
+        currentA: isNorm ? null : edsNum(inputs.currentA != null ? inputs.currentA : s.current_a),
+        isNormalized: isNorm,
+        currentPurpose: inputs.currentPurpose || (s.precheck && s.precheck.current_purpose) || null,
+        ambientTempC: effAmb,
+        dxMm: edsNum(inputs.dxMm),
+        coupled,
+        includeLoopGnd,
+        roiZoom: Boolean(inputs.roiZoom),
+      },
+      solvedGeomKey: String(data.__solvedGeomKey || state.geometryHash || state.boardToken || ''),
+      stackupLabel: getActiveStackupPresetLabel(),
+      boardIdentity: {
+        documentUuid: String(state.loadedDocumentUuid || (state.loadedBoardIdentity && state.loadedBoardIdentity.documentUuid) || ''),
+        projectUuid: String((state.loadedBoardIdentity && state.loadedBoardIdentity.projectUuid) || ''),
+        filename: String(state.filename || ''),
+      },
+      pinnedAt: new Date().toISOString(),
+    };
+  }
+
+  function shouldClearDcBaselineForBoard(nextIdentity, nextFilename) {
+    const base = state.dcBaseline;
+    if (!base) return false;
+    const prev = base.boardIdentity || {};
+    const prevDoc = String(prev.documentUuid || '');
+    const prevProj = String(prev.projectUuid || '');
+    const nextDoc = String((nextIdentity && nextIdentity.documentUuid) || '');
+    const nextProj = String((nextIdentity && nextIdentity.projectUuid) || '');
+    if (prevDoc || nextDoc) {
+      return !(prevDoc && nextDoc && prevDoc === nextDoc && prevProj === nextProj);
+    }
+    const prevFile = String(prev.filename || '');
+    const nextFile = String(nextFilename || '');
+    if (prevFile && nextFile) {
+      return prevFile !== nextFile;
+    }
+    return true;
+  }
+
+  function getDcBaselineComparison(analysisData) {
+    const base = state.dcBaseline;
+    if (!base) return null;
+    const s = (analysisData && analysisData.summary) || {};
+    const curInputs = (analysisData && analysisData.__solvedInputs) || {};
+    const curNet = String(
+      curInputs.net || s.net || ($('railSelect') && $('railSelect').value) || ''
+    );
+    const baseNet = String((base.solvedInputs && base.solvedInputs.net) || '');
+    const hasCurrentRun = Boolean(analysisData && typeof analysisData === 'object');
+    const curNorm = hasCurrentRun
+      ? Boolean(
+          curInputs.isNormalized != null
+            ? curInputs.isNormalized
+            : (s.health_basis === 'unit_current_trial' || (s.precheck && s.precheck.mode === 'normalized'))
+        )
+      : Boolean(base.solvedInputs && base.solvedInputs.isNormalized);
+    const baseNorm = Boolean(base.solvedInputs && base.solvedInputs.isNormalized);
+    const netMismatch = Boolean(curNet && baseNet && curNet !== baseNet);
+    const modeMismatch = hasCurrentRun && curNorm !== baseNorm;
+    const incomparable = netMismatch || modeMismatch;
+    const reason = netMismatch
+      ? ('网络不一致（基准 ' + baseNet + ' ≠ 当前 ' + curNet + '）')
+      : (modeMismatch ? '试算模式不一致（归一化试算 ≠ 定电流求解）' : '');
+    const bs = base.summary || {};
+    return {
+      baseline: base,
+      incomparable,
+      netMismatch,
+      modeMismatch,
+      reason,
+      drop: incomparable ? null : edsNum(bs.max_drop_mv),
+      j: incomparable ? null : edsNum(bs.peak_j_a_per_mm2),
+      tmax: incomparable ? null : edsNum(bs.peak_temp_c),
+      dt: incomparable ? null : edsNum(bs.peak_temp_rise_c),
+    };
+  }
+
+  function formatDcBaselineSummary(baseline) {
+    if (!baseline) return { shortText: '', fullTooltip: '' };
+    const inp = baseline.solvedInputs || {};
+    const parts = [];
+    if (inp.net) parts.push(inp.net);
+    if (baseline.stackupLabel) parts.push(baseline.stackupLabel);
+    if (inp.voltageV != null && Number.isFinite(Number(inp.voltageV))) {
+      parts.push(fmtNum(inp.voltageV, 2) + ' V');
+    }
+    if (inp.isNormalized) {
+      parts.push('归一化试算');
+    } else if (inp.currentA != null && Number.isFinite(Number(inp.currentA))) {
+      parts.push(fmtNum(inp.currentA, 2) + ' A');
+    }
+    if (inp.ambientTempC != null && Number.isFinite(Number(inp.ambientTempC))) {
+      parts.push(fmtNum(inp.ambientTempC, 0) + ' °C');
+    }
+    parts.push(inp.includeLoopGnd ? '含地回路' : '不含地回路');
+    const tipParts = [
+      '基准网络: ' + (inp.net || '—'),
+      '叠层预设: ' + (baseline.stackupLabel || '自动识别'),
+      '电压: ' + (inp.voltageV != null ? fmtNum(inp.voltageV, 2) + ' V' : '—'),
+      '电流: ' + (inp.isNormalized ? '归一化试算' : (inp.currentA != null ? fmtNum(inp.currentA, 2) + ' A' : '—')),
+      '环境温度: ' + (inp.ambientTempC != null ? fmtNum(inp.ambientTempC, 1) + ' °C' : '25 °C'),
+      '地回路: ' + (inp.includeLoopGnd ? '含地回路压降' : '不含地回路'),
+      '温升耦合: ' + (inp.coupled ? '开启' : '未开启'),
+    ];
+    if (inp.dxMm != null && Number.isFinite(Number(inp.dxMm))) {
+      tipParts.push('网格精度: ' + fmtNum(inp.dxMm, 2) + ' mm');
+    }
+    return {
+      shortText: '基准: ' + parts.join(' · '),
+      fullTooltip: tipParts.join(' | '),
+    };
+  }
+
+  function syncDcBaselineButton() {
+    const btn = /** @type {HTMLButtonElement | null} */ (typeof $ === 'function' ? $('btnDcBaseline') : null);
+    if (!btn) return;
+    const pinned = Boolean(state.dcBaseline);
+    const solving = Boolean(state.analysisRun);
+    btn.disabled = solving || (!pinned && !state.analysis);
+    btn.setAttribute('aria-pressed', String(pinned));
+    btn.textContent = pinned ? '已设基准' : '设为基准';
+    btn.title = pinned
+      ? '已固定对比基准，点击清除基准'
+      : '将当前压降求解结果固定为对比基准，修改叠层、电流、地回路、环境温度或改板后即时查看指标变化';
+  }
+
+  function pinDcBaseline() {
+    if (!state.analysis || state.analysisRun) return false;
+    state.dcBaseline = captureDcBaseline(state.analysis);
+    syncDcBaselineButton();
+    if (typeof renderKpis === 'function') renderKpis();
+    if (typeof renderRightPane === 'function') renderRightPane();
+    AppStore.refresh();
+    return Boolean(state.dcBaseline);
+  }
+
+  function clearDcBaseline() {
+    if (!state.dcBaseline) return false;
+    state.dcBaseline = null;
+    syncDcBaselineButton();
+    if (typeof renderKpis === 'function') renderKpis();
+    if (typeof renderRightPane === 'function') renderRightPane();
+    AppStore.refresh();
+    return true;
+  }
+
+  function toggleDcBaseline() {
+    if (state.analysisRun) return false;
+    if (state.dcBaseline) return clearDcBaseline();
+    return pinDcBaseline();
   }
 
   function analysisProgressLabel(run) {

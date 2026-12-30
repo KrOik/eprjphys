@@ -1,10 +1,13 @@
 import { describe, expect, test, vi } from 'vitest';
 import {
   PcbCanvasEngine,
+  getPcbCanvasEngine,
+  setViewportScene,
   renderProbeFooter,
   formatProbeCopyText,
   syncProbeUiState,
   MIL_PER_MM,
+  state,
 } from 'panel:canvas-probe';
 
 function makeBoardScene() {
@@ -346,5 +349,76 @@ describe('PcbCanvasEngine two-point delta probe and ruler', () => {
     expect(engine.isProbeMode()).toBe(false);
 
     unbind();
+  });
+
+  test('setScene clears probe and resets interactionMode unless preserveProbe is true for a non-null scene', () => {
+    const engine = PcbCanvasEngine.create({ width: 400, height: 300 });
+    const sceneA = makeBoardScene();
+    const sceneB = makeBoardScene();
+
+    engine.setScene(sceneA, { fit: true });
+    engine.setInteractionMode('probe');
+    engine.setProbePoint(10, 15);
+    engine.setProbePoint(30, 25);
+    expect(engine.hasProbe()).toBe(true);
+    expect(engine.getInteractionMode()).toBe('probe');
+
+    // Direct scene change without preserveProbe clears probe and resets interactionMode
+    engine.setScene(sceneB, { fit: true });
+    expect(engine.hasProbe()).toBe(false);
+    expect(engine.getProbeState().a).toBeNull();
+    expect(engine.getProbeState().b).toBeNull();
+    expect(engine.getInteractionMode()).toBe('select');
+
+    // Late scene upgrade with preserveProbe: true retains probe and interactionMode
+    engine.setInteractionMode('probe');
+    engine.setProbePoint(10, 15);
+    engine.setProbePoint(30, 25);
+    const upgradedSceneB = makeBoardScene();
+    engine.setScene(upgradedSceneB, { fit: false, preserveProbe: true });
+    expect(engine.hasProbe()).toBe(true);
+    expect(engine.getProbeState().a).toMatchObject({ xMm: 10, yMm: 15 });
+    expect(engine.getProbeState().b).toMatchObject({ xMm: 30, yMm: 25 });
+    expect(engine.getInteractionMode()).toBe('probe');
+
+    // Setting scene to null always clears probe and resets interactionMode
+    engine.setScene(null, { preserveProbe: true });
+    expect(engine.hasProbe()).toBe(false);
+    expect(engine.getInteractionMode()).toBe('select');
+  });
+
+  test('setViewportScene preserves probes when a vector scene replaces a grid fallback for the same board, and clears on board change', () => {
+    const engine = getPcbCanvasEngine();
+    const prevHash = state.geometryHash;
+    const prevToken = state.boardToken;
+    try {
+      state.geometryHash = 'board-hash-A';
+      state.boardToken = 'tok-A';
+      const gridFallback = { gridOnly: true, key: 'tok-A:board-hash-A' };
+      setViewportScene(engine, gridFallback);
+
+      engine.setInteractionMode('probe');
+      engine.setProbePoint(10, 15);
+      engine.setProbePoint(30, 25);
+      expect(engine.hasProbe()).toBe(true);
+
+      // Late vector scene arrives for the same board: probe & mode stay intact
+      setViewportScene(engine, makeBoardScene());
+      expect(engine.hasProbe()).toBe(true);
+      expect(engine.getProbeState().a).toMatchObject({ xMm: 10, yMm: 15 });
+      expect(engine.getProbeState().b).toMatchObject({ xMm: 30, yMm: 25 });
+      expect(engine.getInteractionMode()).toBe('probe');
+
+      // Switch to a different board: probe is cleared and interactionMode resets to select
+      state.geometryHash = 'board-hash-B';
+      state.boardToken = 'tok-B';
+      setViewportScene(engine, makeBoardScene());
+      expect(engine.hasProbe()).toBe(false);
+      expect(engine.getInteractionMode()).toBe('select');
+    } finally {
+      engine.setScene(null);
+      state.geometryHash = prevHash;
+      state.boardToken = prevToken;
+    }
   });
 });

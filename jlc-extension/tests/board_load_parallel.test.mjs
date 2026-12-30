@@ -328,6 +328,212 @@ describe('VaultSecurity.sealUpload raw byte encryption', () => {
   });
 });
 
+describe('VaultSecurity.openUpload worker offload and invalidation', () => {
+  async function loadVaultWithDom() {
+    vi.resetModules();
+    const dom = new JSDOM('<!doctype html><input id="bridgeUrl"><span id="cfgTechSummary"></span>', {
+      url: 'http://127.0.0.1/',
+    });
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('localStorage', dom.window.localStorage);
+    const mod = await import('panel:bridge');
+    mod.initBridgeUrl();
+    return { ...mod, cleanup: () => dom.window.close() };
+  }
+
+  function makePayload(size) {
+    const bytes = new Uint8Array(size);
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = ((i * 29 + 11) & 0xff) || 1;
+    return bytes;
+  }
+
+  test('offloads payloads above 64 KiB to BoardLoadWorker.encodeBase64 and matches BridgeProtocol output', async () => {
+    const workerEnv = makeMockWorkerEnv();
+    vi.stubGlobal('Worker', workerEnv.MockWorker);
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => /** @type {any} */ (blob));
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const { BoardLoadWorker } = await import('panel:board-worker');
+    const encodeSpy = vi.spyOn(BoardLoadWorker, 'encodeBase64');
+    vi.stubGlobal('BoardLoadWorker', BoardLoadWorker);
+
+    const { VaultSecurity, BridgeProtocol, cleanup } = await loadVaultWithDom();
+    try {
+      const payload = makePayload(128 * 1024 + 7);
+      const expectedB64 = BridgeProtocol.arrayBufferToBase64(payload);
+      expect(await VaultSecurity.sealUpload({ filename: 'large.epro2', bytes: payload })).toBe(true);
+
+      const opened = await VaultSecurity.openUpload();
+      expect(opened).not.toBeNull();
+      expect(opened.filename).toBe('large.epro2');
+      expect(opened.base64).toBe(expectedB64);
+      expect(encodeSpy).toHaveBeenCalledTimes(1);
+      expect(encodeSpy.mock.calls[0][0]).toBeInstanceOf(Uint8Array);
+      expect(encodeSpy.mock.calls[0][0].byteLength).toBe(payload.byteLength);
+      expect(workerEnv.spawned.length).toBe(1);
+      expect(workerEnv.terminate).toHaveBeenCalledTimes(1);
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('zeroes decrypted plaintext bytes only after awaiting BoardLoadWorker.encodeBase64 on resolve and reject', async () => {
+    let capturedBytes = null;
+    let gate = deferred();
+    let started = deferred();
+    vi.stubGlobal('BoardLoadWorker', {
+      encodeBase64: vi.fn((bytes) => {
+        capturedBytes = bytes;
+        started.resolve();
+        return gate.promise;
+      }),
+    });
+
+    const { VaultSecurity, BridgeProtocol, cleanup } = await loadVaultWithDom();
+    try {
+      const payload = makePayload(70 * 1024);
+      const expectedB64 = BridgeProtocol.arrayBufferToBase64(payload);
+      expect(await VaultSecurity.sealUpload({ filename: 'zero_order.epro2', bytes: payload })).toBe(true);
+
+      const pending = VaultSecurity.openUpload();
+      await started.promise;
+      // Plaintext buffer must remain intact while async worker encoding is in flight.
+      expect(capturedBytes).toBeInstanceOf(Uint8Array);
+      expect(Array.from(capturedBytes.subarray(0, 64))).toEqual(Array.from(payload.subarray(0, 64)));
+
+      gate.resolve(expectedB64);
+      const opened = await pending;
+      expect(opened?.base64).toBe(expectedB64);
+      expect(capturedBytes.every((b) => b === 0)).toBe(true);
+
+      // Plaintext buffer must also be zeroed when encodeBase64 rejects.
+      capturedBytes = null;
+      gate = deferred();
+      started = deferred();
+      const pendingErr = VaultSecurity.openUpload();
+      await started.promise;
+      expect(capturedBytes.some((b) => b !== 0)).toBe(true);
+      gate.reject(new Error('worker encode failed'));
+      await expect(pendingErr).rejects.toThrow('worker encode failed');
+      expect(capturedBytes.every((b) => b === 0)).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('returns null if vault state or origin changes while BoardLoadWorker.encodeBase64 is in flight', async () => {
+    const cases = [
+      {
+        name: 'clearUpload',
+        invalidate: async ({ VaultSecurity }) => { VaultSecurity.clearUpload(); },
+      },
+      {
+        name: 'rotateVaultKey',
+        invalidate: async ({ VaultSecurity }) => { VaultSecurity.rotateVaultKey(); },
+      },
+      {
+        name: 'newer sealUpload',
+        invalidate: async ({ VaultSecurity }) => {
+          await VaultSecurity.sealUpload({ filename: 'newer.epro2', bytes: makePayload(1024) });
+        },
+      },
+    ];
+
+    for (const tc of cases) {
+      let capturedBytes = null;
+      const gate = deferred();
+      const started = deferred();
+      vi.stubGlobal('BoardLoadWorker', {
+        encodeBase64: vi.fn((bytes) => {
+          capturedBytes = bytes;
+          started.resolve();
+          return gate.promise;
+        }),
+      });
+
+      const env = await loadVaultWithDom();
+      try {
+        const payload = makePayload(72 * 1024);
+        expect(await env.VaultSecurity.sealUpload({ filename: `${tc.name}.epro2`, bytes: payload })).toBe(true);
+
+        const pending = env.VaultSecurity.openUpload();
+        await started.promise;
+        await tc.invalidate(env);
+        gate.resolve('STALE_BASE64');
+
+        expect(await pending).toBeNull();
+        expect(capturedBytes.every((b) => b === 0)).toBe(true);
+      } finally {
+        env.cleanup();
+      }
+    }
+
+    // Verify pure origin switch (record === upload, but getValidatedBridgeBase() changed) returns null.
+    let currentOrigin = 'http://127.0.0.1:49620';
+    let capturedOriginBytes = null;
+    const originGate = deferred();
+    const originStarted = deferred();
+    const vaultSrc = [
+      readIframe('js/bridge_protocol.js'),
+      readIframe('js/sha256_fallback.js'),
+      readIframe('js/vault_security.js'),
+      'return VaultSecurity;',
+    ].join('\n');
+    const isolatedVault = new Function(
+      'state',
+      'getValidatedBridgeBase',
+      'arrayBufferToBase64',
+      'BoardLoadWorker',
+      'localStorage',
+      vaultSrc,
+    )(
+      { lastUpload: null },
+      () => currentOrigin,
+      (buf) => Buffer.from(buf).toString('base64'),
+      {
+        encodeBase64: (bytes) => {
+          capturedOriginBytes = bytes;
+          originStarted.resolve();
+          return originGate.promise;
+        },
+      },
+      { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    );
+
+    const payload = makePayload(72 * 1024);
+    expect(await isolatedVault.sealUpload({ filename: 'origin_switch.epro2', bytes: payload })).toBe(true);
+    const pendingOrigin = isolatedVault.openUpload();
+    await originStarted.promise;
+    currentOrigin = 'http://127.0.0.1:49621';
+    originGate.resolve('STALE_ORIGIN_BASE64');
+    expect(await pendingOrigin).toBeNull();
+    expect(capturedOriginBytes.every((b) => b === 0)).toBe(true);
+  });
+
+  test('falls back to arrayBufferToBase64 when BoardLoadWorker is absent', async () => {
+    vi.stubGlobal('BoardLoadWorker', undefined);
+    const { VaultSecurity, BridgeProtocol, cleanup } = await loadVaultWithDom();
+    const fillSpy = vi.spyOn(Uint8Array.prototype, 'fill');
+    try {
+      const payload = makePayload(128 * 1024 + 5);
+      const expectedB64 = BridgeProtocol.arrayBufferToBase64(payload);
+      expect(await VaultSecurity.sealUpload({ filename: 'fallback.epro2', bytes: payload })).toBe(true);
+
+      fillSpy.mockClear();
+      const opened = await VaultSecurity.openUpload();
+      expect(opened).not.toBeNull();
+      expect(opened.filename).toBe('fallback.epro2');
+      expect(opened.base64).toBe(expectedB64);
+      expect(fillSpy).toHaveBeenCalledWith(0);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
 describe('BoardLoadWorker parity, >2 MiB reordered JSONL, and fallback', () => {
   const workerBundle = [
     readIframe('js/bridge_protocol.js'),

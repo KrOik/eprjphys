@@ -77,11 +77,21 @@ FORBIDDEN_COPY_PHRASES: tuple[str, ...] = (
     "实测",
     "投板签核",
     "硬件签核",
+    "运行签核",
+    "待运行签核",
+    "重新签核",
+    "导出签核报告",
+    "审查与签核",
 )
 PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "实测",
     "投板签核",
     "硬件签核",
+    "运行签核",
+    "待运行签核",
+    "重新签核",
+    "导出签核报告",
+    "审查与签核",
 )
 ALLOWED_DISCLAIMER_PHRASES: tuple[str, ...] = (
     "不代替实测或投板签核",
@@ -612,7 +622,7 @@ def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
                 content = (m_content.group(1) or m_content.group(2) or "") if m_content else ""
                 for _, phrase in _provenance_copy_hits(content):
                     out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
-    elif suffix in (".json", ".md"):
+    elif suffix in (".json", ".md", ".mts"):
         for lineno, line in _iter_lines(text):
             for _, phrase in _provenance_copy_hits(line):
                 out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
@@ -633,6 +643,9 @@ def collect_repo_copy_targets(repo_root: Path) -> list[Path]:
         "jlc-extension/README.md",
         "jlc-extension/extension.json",
         "docs/feature-catalog.md",
+        "docs/guide/.vitepress/config.mts",
+        "docs/guide/index.md",
+        "docs/guide/README.md",
         "scene/index.html",
     ):
         _add(repo_root / rel)

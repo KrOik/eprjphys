@@ -14,10 +14,10 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar, TypeVar
 
 from eprjphys.adapters.jlc_schematic import (
     extract_pinout_from_eda_netlist,
@@ -70,9 +70,13 @@ from .bridge_common import (
     _KeyLock,
 )
 
+_StudyT = TypeVar("_StudyT")
+
 
 @dataclass(slots=True)
 class CachedBoardEntry:
+    MAX_RAIL_CACHE_ENTRIES: ClassVar[int] = 8
+
     board_token: str
     filename: str
     board: BoardGeometry
@@ -107,8 +111,8 @@ class CachedBoardEntry:
     intent_path: str | None = None
     draft_intent: PowerIntent | None = None
     intent_source: str = "auto_draft"
-    last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
-    last_patches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    last_bundles: OrderedDict[str, BoardAnalysisBundle] = field(default_factory=OrderedDict)
+    last_patches: OrderedDict[str, list[dict[str, Any]]] = field(default_factory=OrderedDict)
     discretizations: OrderedDict[tuple[float, int], CachedDiscretization] = field(
         default_factory=OrderedDict, repr=False
     )
@@ -122,6 +126,12 @@ class CachedBoardEntry:
     dc_via_studies: dict[str, DcViaStudy] = field(default_factory=dict)
     return_studies: dict[str, ReturnStudy] = field(default_factory=dict)
     study_lock: threading.Lock = field(default_factory=threading.Lock)
+    _dc_via_inflight: dict[str, threading.Event] = field(default_factory=dict, repr=False)
+    _return_inflight: dict[str, threading.Event] = field(default_factory=dict, repr=False)
+    _dc_via_study_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
+    _return_study_locks: dict[str, threading.Lock] = field(default_factory=dict, repr=False)
+    _study_generation: int = field(default=0, init=False, repr=False)
+    stitch_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     stitch_previews: OrderedDict = field(default_factory=OrderedDict, repr=False)
     stitch_fields: OrderedDict = field(default_factory=OrderedDict, repr=False)
     rail_solves: OrderedDict[str, tuple[BoardAnalysisBundle, list[dict[str, Any]]]] = field(
@@ -225,6 +235,34 @@ class CachedBoardEntry:
                 self._parity_pins = with_pcb_parity(self._pins, self.board)
             return self._parity_pins
 
+    def set_last_bundle(self, net: str, bundle: BoardAnalysisBundle) -> None:
+        with self._rail_cache_lock:
+            self.last_bundles[net] = bundle
+            self.last_bundles.move_to_end(net)
+            while len(self.last_bundles) > self.MAX_RAIL_CACHE_ENTRIES:
+                self.last_bundles.popitem(last=False)
+
+    def get_last_bundle(self, net: str) -> BoardAnalysisBundle | None:
+        with self._rail_cache_lock:
+            bundle = self.last_bundles.get(net)
+            if bundle is not None:
+                self.last_bundles.move_to_end(net)
+            return bundle
+
+    def set_last_patches(self, net: str, patches: list[dict[str, Any]]) -> None:
+        with self._rail_cache_lock:
+            self.last_patches[net] = patches
+            self.last_patches.move_to_end(net)
+            while len(self.last_patches) > self.MAX_RAIL_CACHE_ENTRIES:
+                self.last_patches.popitem(last=False)
+
+    def get_last_patches(self, net: str) -> list[dict[str, Any]] | None:
+        with self._rail_cache_lock:
+            patches = self.last_patches.get(net)
+            if patches is not None:
+                self.last_patches.move_to_end(net)
+            return patches
+
     def expire_rail_results(self, ttl: float) -> None:
         # Bound the lifetime of in-process intermediate results as well; a
         # freshly missed AnalysisCache must not serve expired rail sub-solves.
@@ -232,6 +270,8 @@ class CachedBoardEntry:
             now = time.monotonic()
             if now - self._rail_epoch >= ttl:
                 self.rail_solves.clear()
+                self.last_bundles.clear()
+                self.last_patches.clear()
                 self.impedance_summary_cache.clear()
                 self.rp_violations_cache.clear()
                 self.last_rp_crossings = []
@@ -306,23 +346,113 @@ class CachedBoardEntry:
         preset = (intent or self.intent).stackup_preset
         return self.get_discretization(dx_mm, limit, preset=preset)
 
+    def _get_or_build_study(
+        self,
+        study_key: str,
+        builder: Callable[[], _StudyT],
+        *,
+        cache: dict[str, _StudyT],
+        locks: dict[str, threading.Lock],
+        inflight: dict[str, threading.Event],
+        max_entries: int,
+    ) -> tuple[_StudyT, threading.Lock, bool]:
+        """Return ``(study, eval_lock, cache_hit)`` without holding ``study_lock`` across builds."""
+        while True:
+            wait_event: threading.Event | None = None
+            build_event: threading.Event | None = None
+            build_gen = 0
+            with self.study_lock:
+                study = cache.get(study_key)
+                if study is not None:
+                    eval_lock = locks.setdefault(study_key, threading.Lock())
+                    return study, eval_lock, True
+                wait_event = inflight.get(study_key)
+                if wait_event is None:
+                    build_event = threading.Event()
+                    inflight[study_key] = build_event
+                    build_gen = self._study_generation
+            if wait_event is not None:
+                while not wait_event.wait(0.05):
+                    check_solver_cancelled()
+                check_solver_cancelled()
+                continue
+            assert build_event is not None
+            built_study: _StudyT | None = None
+            eval_lock = threading.Lock()
+            try:
+                built_study = builder()
+            finally:
+                with self.study_lock:
+                    if built_study is not None and self._study_generation == build_gen:
+                        if study_key not in cache and len(cache) >= max_entries:
+                            evicted_key = next(iter(cache))
+                            cache.pop(evicted_key, None)
+                            locks.pop(evicted_key, None)
+                        cache[study_key] = built_study
+                        locks[study_key] = eval_lock
+                    if inflight.get(study_key) is build_event:
+                        del inflight[study_key]
+                    build_event.set()
+            assert built_study is not None
+            return built_study, eval_lock, False
+
+    def get_or_build_dc_via_study(
+        self,
+        study_key: str,
+        builder: Callable[[], DcViaStudy],
+    ) -> tuple[DcViaStudy, threading.Lock, bool]:
+        return self._get_or_build_study(
+            study_key,
+            builder,
+            cache=self.dc_via_studies,
+            locks=self._dc_via_study_locks,
+            inflight=self._dc_via_inflight,
+            max_entries=6,
+        )
+
+    def get_or_build_return_study(
+        self,
+        study_key: str,
+        builder: Callable[[], ReturnStudy],
+    ) -> tuple[ReturnStudy, threading.Lock, bool]:
+        return self._get_or_build_study(
+            study_key,
+            builder,
+            cache=self.return_studies,
+            locks=self._return_study_locks,
+            inflight=self._return_inflight,
+            max_entries=4,
+        )
+
+    def _clear_studies_locked(self) -> None:
+        self._study_generation += 1
+        self.dc_via_studies.clear()
+        self._dc_via_study_locks.clear()
+        for ev in self._dc_via_inflight.values():
+            ev.set()
+        self._dc_via_inflight.clear()
+        self.return_studies.clear()
+        self._return_study_locks.clear()
+        for ev in self._return_inflight.values():
+            ev.set()
+        self._return_inflight.clear()
+
     def invalidate_intent_caches(self) -> None:
         """Clear intent-dependent rail solves, study caches, and port/mounting caches."""
-        self.last_bundles.clear()
-        self.last_patches.clear()
         self.port_cache = GndPortCache()
         self.mountings = MountingCache()
         self.channels = ChannelCache()
         self.layout_review = LayoutCache()
         with self._rail_cache_lock:
             self.rail_solves.clear()
+            self.last_bundles.clear()
+            self.last_patches.clear()
             self.rail_scan_cache.clear()
             self.rp_violations_cache.clear()
             self.last_rp_crossings = []
             self.impedance_summary_cache.clear()
         with self.study_lock:
-            self.dc_via_studies.clear()
-            self.return_studies.clear()
+            self._clear_studies_locked()
 
     def clear_operators(self) -> int:
         self.port_cache = GndPortCache()
@@ -331,20 +461,23 @@ class CachedBoardEntry:
         self.layout_review = LayoutCache()
         with self._scene_lock:
             self._scene = None
+            self._scene_raw_bytes.clear()
+            self._scene_gzip_bytes.clear()
         with self._pins_lock:
             self._pins = self._parity_pins = self._live_pins = None
-        # Match the study -> grid lock order used by the interactive previews.
-        # Drop references; a running solve still owns its immutable snapshot.
+        # Drop references; any running solve still owns its immutable snapshot.
         with self._rail_cache_lock:
             self.rail_solves.clear()
+            self.last_bundles.clear()
+            self.last_patches.clear()
             self._net_layer_profiles = None
             self.rail_scan_cache.clear()
             self.rp_violations_cache.clear()
             self.last_rp_crossings = []
             self.impedance_summary_cache.clear()
-        with self.study_lock, self._grid_lock:
-            self.dc_via_studies.clear()
-            self.return_studies.clear()
+        # Consistent lock order: study_lock -> stitch_lock -> _grid_lock.
+        with self.study_lock, self.stitch_lock, self._grid_lock:
+            self._clear_studies_locked()
             self.stitch_previews.clear()
             self.stitch_fields.clear()
             self._grid_generation += 1

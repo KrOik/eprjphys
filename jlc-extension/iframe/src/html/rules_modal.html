@@ -45,7 +45,7 @@
           <option value="high_current_2oz">大电流 2 oz 电源板</option>
           <option value="high_speed_strict">严苛高速信号板</option>
         </select>
-        <input id="rulesImportFile" class="hidden-file" type="file" accept=".json" />
+        <input id="rulesImportFile" class="hidden-file" type="file" accept=".json,.yaml,.yml" />
         <button id="btnRulesImport" class="btn" type="button">导入配置</button>
         <button id="btnRulesExport" class="btn" type="button">导出配置</button>
       </div>
@@ -57,6 +57,54 @@
         <button id="btnRulesConfirm" class="btn btn-primary" type="button">确认</button>
       </div>
     </div>
+
+    <div id="rulesScopeOverlay" class="jlc-rules-scope-overlay" hidden>
+      <div id="rulesScopeDialog" class="jlc-rules-scope-dialog" role="dialog" aria-modal="true" aria-labelledby="rulesScopeTitle" tabindex="-1">
+        <div class="jlc-rules-scope-head">
+          <span id="rulesScopeTitle" class="jlc-rules-scope-title">导出规则配置</span>
+          <button id="btnRulesScopeClose" class="btn btn-xs btn-ghost" type="button" aria-label="关闭范围弹窗">×</button>
+        </div>
+        <div class="jlc-rules-scope-body">
+          <div id="rulesScopeMeta" class="jlc-rules-scope-meta" hidden></div>
+          <div id="rulesScopeWarnings" class="jlc-rules-scope-warnings" role="alert" hidden></div>
+          <div id="rulesScopeList" class="jlc-rules-scope-list">
+            <label class="jlc-rules-scope-item" data-scope-row="physical_rules">
+              <input id="rulesScopeChkPhysical" type="checkbox" checked />
+              <span class="jlc-rules-scope-item-text">
+                <span class="jlc-rules-scope-item-title">物理设计规则</span>
+                <span id="rulesScopeSubPhysical" class="jlc-rules-scope-item-sub">42 项物理与过孔阈值</span>
+              </span>
+            </label>
+            <label class="jlc-rules-scope-item" data-scope-row="layout_limits">
+              <input id="rulesScopeChkLayout" type="checkbox" checked />
+              <span class="jlc-rules-scope-item-text">
+                <span class="jlc-rules-scope-item-title">版图审查项</span>
+                <span id="rulesScopeSubLayout" class="jlc-rules-scope-item-sub">使用默认阈值</span>
+              </span>
+            </label>
+            <label class="jlc-rules-scope-item" data-scope-row="signoff_manifest">
+              <input id="rulesScopeChkSignoff" type="checkbox" checked />
+              <span class="jlc-rules-scope-item-text">
+                <span class="jlc-rules-scope-item-title">项目签核配置</span>
+                <span id="rulesScopeSubSignoff" class="jlc-rules-scope-item-sub">包含 3D 碰撞门禁与 3 个检查方案</span>
+              </span>
+            </label>
+          </div>
+          <div id="rulesExportFormatGroup" class="jlc-rules-scope-format">
+            <span class="jlc-rules-scope-format-label">导出格式</span>
+            <div class="jlc-rules-scope-format-grid" role="group" aria-label="导出格式">
+              <button id="btnRulesFormatBundle" class="jlc-rules-scope-format-btn active" data-export-format="bundle" type="button" aria-pressed="true">统一规则包 (.json)</button>
+              <button id="btnRulesFormatYaml" class="jlc-rules-scope-format-btn" data-export-format="yaml" type="button" aria-pressed="false">仅签核配置 (eprjphys.yaml)</button>
+            </div>
+          </div>
+        </div>
+        <div class="jlc-rules-scope-foot">
+          <button id="btnRulesScopeCancel" class="btn" type="button">取消</button>
+          <button id="btnRulesScopeSubmit" class="btn btn-primary" type="button">导出文件</button>
+        </div>
+      </div>
+    </div>
+
     <div id="rulesResizeHandle" class="jlc-rules-resize-handle" title="拖拽缩放窗口" aria-hidden="true"></div>
   </div>
 </dialog>

@@ -8,8 +8,8 @@ import uuid
 from dataclasses import dataclass, field
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
-from eprjphys.orchestration.panel_scope import (
-    _bridge as _bridge,
+from eprjphys.orchestration.panel_scope import (  # noqa: F401
+    BRIDGE_CONTEXT as _bridge,
 )
 from eprjphys.orchestration.panel_scope import (
     bridge_scope as bridge_scope,

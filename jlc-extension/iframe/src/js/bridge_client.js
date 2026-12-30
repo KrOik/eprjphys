@@ -206,7 +206,7 @@
     Object.assign(state, {
       boardToken: null, loadedBoardIdentity: null, loadedDocumentUuid: null,
       lastUpload: null, canvasSignature: null, geometryHash: null,
-      filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
+      filename: '', sample: null, boardSummary: null, rails: [], analysis: null, dcBaseline: null,
       pcbScene: null, pcbSceneToken: null, inspectParseWarnings: [],
       intentData: null, intentPath: '', intentSource: 'draft', intentDirty: false,
       railRolesByNet: {}, devicePowers: [], gitRevision: null,
@@ -243,6 +243,7 @@
         const control = $(id);
         if (control) control.disabled = true;
       }
+      if (typeof syncDcBaselineButton === 'function') syncDcBaselineButton();
       AppStore.clearSelection('physics');
       TopologyWorkbench.invalidate();
       AppStore.refresh();
@@ -269,17 +270,25 @@
     return getRememberedRemoteOrigin() === origin;
   }
 
+  function formatBridgeEndpointSummary(origin) {
+    const info = classifyEngineEndpoint(origin);
+    const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(origin);
+    const scopeLabel = remembered ? '已记住' : '仅本次会话';
+    const tag = info && !info.isLoopback
+      ? ('（远程 HTTPS · ' + scopeLabel + '）')
+      : '（本机回环）';
+    return '引擎地址：' + origin + ' ' + tag;
+  }
+
   function syncDaemonLogHint(url) {
-    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(url);
-    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(url);
+    const targetUrl = url !== undefined
+      ? url
+      : ($('engineDrawer')?.open && $('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin);
+    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(targetUrl);
+    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(targetUrl);
   }
 
   function syncBridgeUrlInputDisplay(preserveDraft = false) {
-    const input = $('bridgeUrl');
-    if (input && !preserveDraft && input.value !== activeBridgeOrigin) {
-      input.value = activeBridgeOrigin;
-      if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
-    }
     const engineInput = $('engineBridgeUrl');
     const preserveEngineDraft = preserveDraft || (
       Boolean($('engineDrawer')?.open) &&
@@ -290,16 +299,10 @@
       engineInput.value = activeBridgeOrigin;
       if (typeof resetBridgeEndpointCheck === 'function') resetBridgeEndpointCheck('engine');
     }
-    syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
-    if ($('cfgTechSummary')) {
-      const info = classifyEngineEndpoint(activeBridgeOrigin);
-      const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
-      const scopeLabel = remembered ? '已记住' : '仅本次会话';
-      const tag = info && !info.isLoopback
-        ? ('（远程 HTTPS · ' + scopeLabel + '）')
-        : '（本机回环）';
-      $('cfgTechSummary').textContent = '引擎地址：' + activeBridgeOrigin + ' ' + tag;
-    }
+    syncDaemonLogHint(preserveEngineDraft && engineInput ? engineInput.value : activeBridgeOrigin);
+    const summaryText = formatBridgeEndpointSummary(activeBridgeOrigin);
+    if ($('cfgTechSummary')) $('cfgTechSummary').textContent = summaryText;
+    if ($('cfgConnectEndpointSummary')) $('cfgConnectEndpointSummary').textContent = summaryText;
   }
 
   /**
@@ -343,8 +346,7 @@
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
     const preserveDraft = Boolean(
-      ($('edsConnectBackdrop')?.classList.contains('open') && $('bridgeUrl')?.value !== activeBridgeOrigin) ||
-      ($('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin)
+      $('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin
     );
     activeBridgeOrigin = valid;
     try {
@@ -433,7 +435,7 @@
   async function confirmAndApplyBridgeUrl(rawInput) {
     const raw = (rawInput !== undefined
       ? String(rawInput || '')
-      : ($('bridgeUrl') ? $('bridgeUrl').value : activeBridgeOrigin)
+      : ($('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin)
     ).trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_URL;
     const info = classifyEngineEndpoint(raw);
     if (!info) {
@@ -1127,7 +1129,7 @@
       };
     }
     const openProjectMessage = '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
-    const importFileHint = '也可点击「打开文件…」导入本地 .epro2 或 .epcb2 文件。';
+    const importFileHint = '也可点击「打开文件…」或拖放导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件。';
     if (err && (err.error_code === 'NO_OPEN_PROJECT' || err.code === 'NO_OPEN_PROJECT')) {
       return {
         title: err.user_title || '尚未打开工程',

@@ -23,7 +23,7 @@
   function issueFilterState(tab, netName) {
     const scope = JSON.stringify([state.boardToken, state.geometryHash, tab === 'overview' ? netName : '']);
     const filters = state.issueFilters || (state.issueFilters = {});
-    if (filters[tab]?.scope !== scope) filters[tab] = { scope, kind: '', net: '', q: '' };
+    if (filters[tab]?.scope !== scope) filters[tab] = { scope, kind: '', net: '', q: '', severity: '' };
     return filters[tab];
   }
 
@@ -37,8 +37,23 @@
           (selected === value ? ' selected' : '') + '>' + escapeHtml(label) + '</option>').join('');
   }
 
-  function issueFiltersHtml(filter, kinds, nets) {
-    return '<label>问题类型 <select class="dx-select" data-issue-filter="kind">' +
+  function issueFiltersHtml(filter, kinds, nets, opts) {
+    const o = opts || {};
+    const searchHtml = o.includeSearch
+      ? '<input type="search" class="num-input phy-tbl-search" data-issue-search aria-label="' +
+          escapeHtml(o.searchPlaceholder || '搜索网络、层或说明…') + '" placeholder="' +
+          escapeHtml(o.searchPlaceholder || '搜索网络、层或说明…') + '" value="' + escapeHtml(filter.q || '') + '" />'
+      : '';
+    const sevHtml = o.includeSeverity
+      ? '<select class="dx-select" data-issue-filter="severity" aria-label="严重度">' +
+          '<option value="">全部严重度</option>' +
+          '<option value="error"' + (filter.severity === 'error' ? ' selected' : '') + '>严重</option>' +
+          '<option value="warn"' + (filter.severity === 'warn' ? ' selected' : '') + '>警告</option>' +
+          '<option value="ok"' + (filter.severity === 'ok' ? ' selected' : '') + '>通过</option>' +
+        '</select>'
+      : '';
+    return searchHtml + sevHtml +
+      '<label>问题类型 <select class="dx-select" data-issue-filter="kind">' +
       issueOptions(kinds, '全部问题类型', filter.kind) + '</select></label>' +
       '<label>网络 <select class="dx-select mono" data-issue-filter="net">' +
       issueOptions(nets.map(n => [n,n]), '全部网络', filter.net) + '</select></label>' +
@@ -55,10 +70,31 @@
         refresh();
       };
     });
+    const inlineSearch = /** @type {HTMLInputElement | null} */ (body.querySelector('[data-issue-search]'));
+    if (inlineSearch) {
+      let timer = null;
+      inlineSearch.oninput = () => {
+        clearTimeout(timer);
+        const selStart = inlineSearch.selectionStart;
+        const selEnd = inlineSearch.selectionEnd;
+        filter.q = inlineSearch.value;
+        timer = setTimeout(() => {
+          refresh();
+          const next = /** @type {HTMLInputElement | null} */ (body.querySelector('[data-issue-search]'));
+          if (next) {
+            try {
+              next.focus({ preventScroll: true });
+              if (typeof selStart === 'number') next.setSelectionRange(selStart, selEnd ?? selStart);
+            } catch (_e) {}
+          }
+        }, 120);
+      };
+    }
     const clear = body.querySelector('[data-issue-reset]');
     if (clear) clear.onclick = () => {
-      Object.assign(filter, { kind:'', net:'', q:'' });
+      Object.assign(filter, { kind:'', net:'', q:'', severity:'' });
       selects.forEach(el => { el.value = ''; el.title = ''; });
+      if (inlineSearch) inlineSearch.value = '';
       const search = body.querySelector('#splitsFeedSearch');
       if (search) search.value = '';
       refresh(true);
@@ -434,8 +470,45 @@
         return f.rule || ruleNameMap[f.category] || '物理预检';
       };
       const filter = issueFilterState(tab, netName);
-      const findings = grouped.filter(f => (!filter.kind || issueKind(f) === filter.kind) &&
-        (!filter.net || (f.net || netName) === filter.net));
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const ovSortState = tblCtrl ? tblCtrl.getState('overview', { scopeExtra: netName, defaultSort: { key: '', dir: 'desc' } }) : { sort: { key: '', dir: 'desc' } };
+      const waiverOfFinding = (f) => {
+        if (typeof WaiverPopover === 'undefined' || !WaiverPopover) return null;
+        return WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(f, 'finding', {
+          net: f.net || netName,
+          refdes: f.refdes || f.component,
+        }));
+      };
+      const ovObjTitle = (f) => (f.rule_code === 'PHY_DEVICE_TJ' && (f.refdes || f.component))
+        ? ((f.refdes || f.component) + (f.net ? ' · ' + f.net : ''))
+        : (f.net || f.refdes || f.component || netName);
+      let findings = grouped.filter(f => {
+        if (state.hideWaived && waiverOfFinding(f)) return false;
+        if (filter.kind && issueKind(f) !== filter.kind) return false;
+        if (filter.net && (f.net || netName) !== filter.net) return false;
+        if (filter.q && tblCtrl) {
+          const sum = typeof findingSummary === 'function' ? findingSummary(f) : { title: '', why: '' };
+          if (!tblCtrl.matchesQuery(filter.q, [
+            ovObjTitle(f), f.net, f.refdes, f.component, f.layer, f.layer_display,
+            f.rule_code, f.rule, issueKind(f), sum.title, sum.why, f.message,
+          ])) return false;
+        }
+        return true;
+      });
+      const ovColumns = [
+        { key: 'severity', label: '严重度', type: 'severity', defaultDir: 'desc', sortValue: (f) => severity(f) },
+        { key: 'rule', label: '检查项', type: 'string', defaultDir: 'asc', sortValue: (f) => issueKind(f) },
+        { key: 'object', label: '对象 (网络 · 层)', type: 'string', defaultDir: 'asc', sortValue: (f) => ovObjTitle(f) },
+        { key: 'description', label: '问题说明', type: 'string', defaultDir: 'asc', sortValue: (f) => (typeof findingSummary === 'function' ? findingSummary(f).title : (f.title || f.message || '')) },
+        {
+          key: 'position', label: '位置 (mm)', type: 'number', defaultDir: 'asc',
+          sortValue: (f) => {
+            const pt = typeof findingPoint === 'function' ? findingPoint(f) : null;
+            return pt ? pt[0] : null;
+          },
+        },
+      ];
+      if (tblCtrl) findings = tblCtrl.sortRows(findings, ovColumns, ovSortState.sort);
 
       const targetIdFor = f => String(f.id || ('f_' + allFindings.indexOf(f)));
       const health = summary.health_level || (
@@ -509,8 +582,9 @@
             '" data-overview-filter="' + fp.key + '" aria-pressed="' + (isAct ? 'true' : 'false') + '">' +
             escapeHtml(fp.label) + '<span class="overview-filter-cnt">' + fp.count + '</span></button>';
         }).join('') +
-        issueFiltersHtml(filter, grouped.map(issueKind).map(k => [k,k]), grouped.map(f => f.net || netName)) +
-        '<span>显示 ' + findings.length + ' / ' + grouped.length + ' 项</span>' +
+        issueFiltersHtml(filter, grouped.map(issueKind).map(k => [k,k]), grouped.map(f => f.net || netName), { includeSearch: true, searchPlaceholder: '搜索网络、规则或说明…' }) +
+        '<span class="phy-tbl-counter mono">显示 ' + findings.length + ' / ' + grouped.length + ' 项</span>' +
+        '<button type="button" id="btnExportOverviewCsv" class="btn btn-xs meta-export-btn"' + (findings.length === 0 ? ' disabled' : '') + ' title="导出当前筛选的问题总览表为 CSV">导出 CSV</button>' +
         '</div>';
 
       const paramStaleNotice = typeof getPhysicsParamsStaleReason === 'function' ? getPhysicsParamsStaleReason() : null;
@@ -552,8 +626,8 @@
 
       if (findings.length === 0) {
         let emptyDesc;
-        if (filter.kind || filter.net) {
-          emptyDesc = '没有符合当前问题类型和网络的检查项。';
+        if (filter.kind || filter.net || filter.q || state.hideWaived) {
+          emptyDesc = '没有符合当前筛选条件的检查项。';
         } else if (activeFilter === 'error' || activeFilter === 'warn') {
           emptyDesc = activeFilter === 'error' ? '当前没有严重问题。' : '当前没有警告。';
         } else if (visibleFindings.length > 0 && activeFilter === 'layout') {
@@ -577,12 +651,16 @@
         return;
       }
 
+      const ovTheadHtml = tblCtrl
+        ? tblCtrl.renderHeaderRow(ovColumns, ovSortState.sort)
+        : '<tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>问题说明</th><th>位置 (mm)</th></tr>';
       body.innerHTML =
         headHtml +
-        '<table class="phy-table phy-table-overview"><colgroup><col class="col-sev"/><col class="col-rule"/><col class="col-obj"/><col class="col-desc"/><col class="col-pos"/></colgroup><thead><tr><th>严重度</th><th>检查项</th><th>对象 (网络 · 层)</th><th>问题说明</th><th>位置 (mm)</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-overview"><colgroup><col class="col-sev"/><col class="col-rule"/><col class="col-obj"/><col class="col-desc"/><col class="col-pos"/></colgroup><thead>' + ovTheadHtml + '</thead><tbody>' +
         findings.map((f, i) => {
           const targetId = targetIdFor(f);
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
+          const waivedCls = waiverOfFinding(f) ? ' row-waived' : '';
           const ruleLabel = f.category === 'return_path' ? issueKind(f) : f.rule || ruleNameMap[f.category] || '物理预检';
           const isLay = isLayoutFinding(f);
           const layBadge = isLay ? classifyLayoutFindingBadge(f) : '';
@@ -594,10 +672,8 @@
           const coordText = fPt
             ? '(' + fmtNum(fPt[0], 1) + ', ' + fmtNum(fPt[1], 1) + ')'
             : '-';
-          const objTitle = (f.rule_code === 'PHY_DEVICE_TJ' && (f.refdes || f.component))
-            ? ((f.refdes || f.component) + (f.net ? ' · ' + f.net : ''))
-            : (f.net || f.refdes || f.component || netName);
-          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const objTitle = ovObjTitle(f);
+          return '<tr class="row-clickable' + activeCls + waivedCls + '" tabindex="0" data-params="' + issueParameters(f, true) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(severity(f)) + '</td>' +
             '<td>' + ruleCellHtml + '</td>' +
             '<td class="mono"><div class="cell-main">' + escapeHtml(objTitle) + '</div><div class="cell-sub">' + escapeHtml(layerLabel) + '</div></td>' +
@@ -609,11 +685,48 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpOvCsv = body.querySelector('#btnExportOverviewCsv');
+      if (btnExpOvCsv) {
+        btnExpOvCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !findings.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const csvRows = findings.map((f) => {
+            const ruleLabel = f.category === 'return_path' ? issueKind(f) : f.rule || ruleNameMap[f.category] || '物理预检';
+            const isLay = isLayoutFinding(f);
+            const catLabel = isLay ? classifyLayoutFindingBadge(f) : ruleLabel;
+            const layerLabel = f.layer ? formatLayerDisplay(f.layer, f.layer_display) : '跨层/通孔';
+            const fPt = typeof findingPoint === 'function' ? findingPoint(f) : null;
+            const objTitle = (f.rule_code === 'PHY_DEVICE_TJ' && (f.refdes || f.component))
+              ? ((f.refdes || f.component) + (f.net ? ' · ' + f.net : ''))
+              : (f.net || f.refdes || f.component || netName);
+            return [
+              sevLabel(severity(f)),
+              catLabel,
+              objTitle || '',
+              layerLabel,
+              f.title || '',
+              typeof findingSummary === 'function' ? findingSummary(f) : (f.explanation || f.message || ''),
+              fPt && Number.isFinite(Number(fPt[0])) ? Number(Number(fPt[0]).toFixed(3)) : '',
+              fPt && Number.isFinite(Number(fPt[1])) ? Number(Number(fPt[1]).toFixed(3)) : '',
+              f.fix_suggestion || '',
+            ];
+          });
+          PhysicsExport.exportCsv({
+            headers: ['severity', 'category', 'object', 'layer', 'title', 'summary', 'x_mm', 'y_mm', 'fix_suggestion'],
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_overview.csv',
+          });
+        });
+      }
 
       bindSampleImport(body);
       bindSafeCurrentEnvelopeCard(body, summary.safe_current_envelope, netName);
       bindOverviewFilters();
       const overviewTable = body.querySelector('.phy-table-overview');
+      if (tblCtrl && overviewTable) {
+        tblCtrl.bindSortHeaders(overviewTable, ovSortState, () => renderRightPane());
+      }
       if (overviewTable && typeof InspectableItems !== 'undefined' && InspectableItems &&
           typeof InspectableController !== 'undefined' && InspectableController) {
         InspectableController.bindList(
@@ -673,40 +786,86 @@
         body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到明显压降或电流密度集中热点。' });
         return;
       }
-      const rows = state.hidePassed
-        ? allRows.filter((h) => {
-            const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
-            return s0 !== 'ok';
-          })
-        : allRows;
-      if (rows.length === 0) {
+      const sevOfHs = (h) => h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
+      const hsTempOf = (h) => (typeof resolveHotspotTempC === 'function'
+        ? resolveHotspotTempC(h)
+        : (h && h.temp_c != null && Number.isFinite(Number(h.temp_c)) ? Number(h.temp_c) : null));
+      const hsWaiverOf = (h) => (typeof WaiverPopover !== 'undefined' && WaiverPopover
+        ? WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(h, 'hotspot', { net: h.net || netName }))
+        : null);
+
+      const baseRows = state.hidePassed ? allRows.filter((h) => sevOfHs(h) !== 'ok') : allRows;
+      if (baseRows.length === 0) {
         body.innerHTML = EDS.EmptyState({
           description: '全部 ' + allRows.length + ' 处压降与载流采样点均已通过（已隐藏，取消勾选右上角「隐藏已通过」可查看明细）。',
         });
         return;
       }
-      const totalHs = counts.hotspots && counts.hotspots.total != null ? counts.hotspots.total : allRows.length;
-      const allHsOk = rows.every((h) => {
-        const s0 = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
-        return s0 === 'ok';
+
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const tabState = tblCtrl ? tblCtrl.getState('hotspots', { scopeExtra: netName, defaultSort: { key: '', dir: 'desc' } }) : { sort: { key: '', dir: 'desc' }, q: '', severity: '', layer: '' };
+      const layerOpts = allRows.filter((h) => h && h.layer).map((h) => [h.layer, formatLayerDisplay(h.layer, h.layer_display)]);
+      let rows = baseRows.filter((h) => {
+        if (state.hideWaived && hsWaiverOf(h)) return false;
+        if (tabState.severity && sevOfHs(h) !== tabState.severity) return false;
+        if (tabState.layer && h.layer !== tabState.layer) return false;
+        if (tabState.q && tblCtrl && !tblCtrl.matchesQuery(tabState.q, [
+          h.net || netName, h.layer, h.layer_display, h.title, h.explanation, h.fix_suggestion,
+        ])) return false;
+        return true;
       });
+      const anyHsTemp = baseRows.some((h) => hsTempOf(h) != null);
+      const metricHeaderLabel = anyHsTemp ? '压降 / |J| / 温度' : '压降 / 电流密度';
+      const hsColumns = [
+        { key: 'rank', label: '#', type: 'number', defaultDir: 'asc', sortValue: (h, idx) => h.rank ?? (idx + 1) },
+        { key: 'severity', label: '严重度', type: 'severity', defaultDir: 'desc', sortValue: (h) => sevOfHs(h) },
+        { key: 'layer', label: '铜层', type: 'string', defaultDir: 'asc', sortValue: (h) => formatLayerDisplay(h.layer, h.layer_display) },
+        { key: 'metric', label: metricHeaderLabel, type: 'number', defaultDir: 'desc', sortValue: (h) => Number.isFinite(Number(h.current_density_a_mm2)) ? Number(h.current_density_a_mm2) : Number(h.drop_mv) },
+        { key: 'description', label: '问题说明', type: 'string', defaultDir: 'asc', sortValue: (h) => h.title || h.explanation || '' },
+        { key: 'actions', label: '操作', sortable: false },
+      ];
+      if (tblCtrl) rows = tblCtrl.sortRows(rows, hsColumns, tabState.sort);
+
+      const totalHs = counts.hotspots && counts.hotspots.total != null ? counts.hotspots.total : allRows.length;
+      const allHsOk = baseRows.length > 0 && baseRows.every((h) => sevOfHs(h) === 'ok');
       const hiddenHs = allRows.length - rows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
+      const toolbarHtml = tblCtrl
+        ? tblCtrl.renderToolbar({
+            tabKey: 'hotspots',
+            state: tabState,
+            searchPlaceholder: '搜索网络、层或说明…',
+            facets: [
+              {
+                key: 'severity',
+                placeholder: '全部严重度',
+                preserveOrder: true,
+                options: [['error', '严重'], ['warn', '警告'], ['ok', '正常']],
+              },
+              {
+                key: 'layer',
+                placeholder: '全部铜层',
+                options: layerOpts,
+              },
+            ],
+            counterText: '显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点',
+          })
+        : '';
       const metaBar = allHsOk
-        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值（单击行在画布内预览）</span></div>'
-        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span></div>';
+        ? '<div class="list-meta-bar"><span>当前 ' + rows.length + ' 处采样点均未超过设定阈值（单击行在画布内预览）</span><button type="button" id="btnExportHotspotsCsv" class="btn btn-xs meta-export-btn" title="导出当前热点列表为 CSV">导出 CSV</button></div>'
+        : '<div class="list-meta-bar"><span>显示 ' + rows.length + ' / 共 ' + totalHs + ' 处热点' + hiddenHsNote + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span><button type="button" id="btnExportHotspotsCsv" class="btn btn-xs meta-export-btn" title="导出当前热点列表为 CSV">导出 CSV</button></div>';
+
+      if (rows.length === 0) {
+        body.innerHTML = toolbarHtml + EDS.EmptyState({ description: '没有符合当前筛选条件的热点。' });
+        if (tblCtrl) tblCtrl.bindToolbar(body, 'hotspots', tabState, () => renderRightPane(), { debounceMs: 120 });
+        return;
+      }
 
       const hotspotEntityAt = (i) => {
         const h = rows[i];
         if (!h || typeof InspectableItems === 'undefined' || !InspectableItems) return null;
         return InspectableItems.from('hotspot', h, { index: i, net: h.net || netName });
       };
-
-      const hsTemps = rows.map((h) => (typeof resolveHotspotTempC === 'function'
-        ? resolveHotspotTempC(h)
-        : (h && h.temp_c != null && Number.isFinite(Number(h.temp_c)) ? Number(h.temp_c) : null)));
-      const anyHsTemp = hsTemps.some((t) => t != null);
-      const metricHeaderLabel = anyHsTemp ? '压降 / |J| / 温度' : '压降 / 电流密度';
 
       // Bucket original segments by layer and x, keeping the unique-match rule.
       const segments = new Map();
@@ -728,7 +887,7 @@
         }
       }
       const matchingPatch = new Map();
-      rows.forEach((h, i) => {
+      rows.forEach((h) => {
         const grid = segments.get(h.layer);
         if (!grid) return;
         const hits = new Set();
@@ -738,18 +897,24 @@
             if (Math.hypot(h.x_mm-sx-t*dx, h.y_mm-sy-t*dy) <= w/2 + 1e-6) hits.add(p);
           }
         }
-        if (hits.size === 1) matchingPatch.set(i, hits.values().next().value);
+        if (hits.size === 1) matchingPatch.set(h, hits.values().next().value);
       });
 
+      const hsTheadHtml = tblCtrl
+        ? tblCtrl.renderHeaderRow(hsColumns, tabState.sort)
+        : '<tr><th>#</th><th>严重度</th><th>铜层</th><th>' + metricHeaderLabel + '</th><th>问题说明</th><th>操作</th></tr>';
+
       body.innerHTML =
-        metaBar +
-        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>#</th><th>严重度</th><th>铜层</th><th>' + metricHeaderLabel + '</th><th>问题说明</th><th>操作</th></tr></thead><tbody>' +
+        metaBar + toolbarHtml +
+        '<table class="phy-table phy-table-hotspots"><colgroup><col class="col-rank"/><col class="col-sev"/><col class="col-layer"/><col class="col-metric"/><col class="col-desc"/><col class="col-act"/></colgroup><thead>' + hsTheadHtml + '</thead><tbody>' +
         rows.map((h, i) => {
           const hsEnt = hotspotEntityAt(i);
           const targetId = hsEnt ? hsEnt.id : ('hs_' + (h.rank || (i + 1)) + '_' + (h.layer || ''));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
-          const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
-          const hotspotPatch = matchingPatch.get(i) || null;
+          const matchedW = hsWaiverOf(h);
+          const waivedCls = matchedW ? ' row-waived' : '';
+          const sev = sevOfHs(h);
+          const hotspotPatch = matchingPatch.get(h) || null;
           const hsTitle = h.title || h.explanation || '电流局部集中';
           const hsMergeBadge = Number(h.merged_count || 1) > 1
             ? ' <span class="badge info" title="同走线邻近热点已自动合并">合并 ' + Number(h.merged_count) + ' 处</span>'
@@ -760,10 +925,11 @@
           const coordText = '(' + fmtNum(h.x_mm, 1) + ', ' + fmtNum(h.y_mm, 1) + ' mm)';
           const widenBtnHtml = typeof widenAction === 'function' ? widenAction(hotspotPatch) : '';
           const actHtml = hsEnt && typeof InspectableController !== 'undefined' && InspectableController
-            ? InspectableController.renderActionButtons(hsEnt, { dataIdx: i, extraHtml: widenBtnHtml })
+            ? InspectableController.renderActionButtons(hsEnt, { dataIdx: i, extraHtml: widenBtnHtml, matchedWaiver: matchedW })
             : ('<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>' + widenBtnHtml);
-          const hsTempText = hsTemps[i] != null ? (' · ' + fmtNum(hsTemps[i], 1) + ' °C') : '';
-          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          const hsTemp = hsTempOf(h);
+          const hsTempText = hsTemp != null ? (' · ' + fmtNum(hsTemp, 1) + ' °C') : '';
+          return '<tr class="row-clickable' + activeCls + waivedCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td class="mono">' + escapeHtml(h.rank || (i + 1)) + '</td>' +
             '<td>' + severityBadgeHtml(sev) + '</td>' +
             '<td>' + escapeHtml(formatLayerDisplay(h.layer, h.layer_display)) + '</td>' +
@@ -779,7 +945,48 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpHsCsv = body.querySelector('#btnExportHotspotsCsv');
+      if (btnExpHsCsv) {
+        btnExpHsCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !rows.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const headers = anyHsTemp
+            ? ['rank', 'severity', 'layer', 'drop_mv', 'current_density_a_mm2', 'temp_c', 'x_mm', 'y_mm', 'merged_count', 'title', 'explanation', 'fix_suggestion']
+            : ['rank', 'severity', 'layer', 'drop_mv', 'current_density_a_mm2', 'x_mm', 'y_mm', 'merged_count', 'title', 'explanation', 'fix_suggestion'];
+          const csvRows = rows.map((h, i) => {
+            const sev = h.severity_level || (Number(h.current_density_a_mm2 || 0) >= jErrRule ? 'error' : Number(h.current_density_a_mm2 || 0) >= jWarnRule ? 'warn' : 'ok');
+            const base = [
+              h.rank || (i + 1),
+              sevLabel(sev),
+              formatLayerDisplay(h.layer, h.layer_display),
+              numOrEmpty(h.drop_mv),
+              numOrEmpty(h.current_density_a_mm2),
+            ];
+            if (anyHsTemp) base.push(hsTemps[i] != null && Number.isFinite(Number(hsTemps[i])) ? Number(hsTemps[i]) : '');
+            base.push(
+              numOrEmpty(h.x_mm),
+              numOrEmpty(h.y_mm),
+              Number(h.merged_count || 1),
+              h.title || h.explanation || '电流局部集中',
+              h.explanation || '',
+              h.fix_suggestion || ''
+            );
+            return base;
+          });
+          PhysicsExport.exportCsv({
+            headers,
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_hotspots.csv',
+          });
+        });
+      }
 
+      if (tblCtrl) {
+        tblCtrl.bindToolbar(body, 'hotspots', tabState, () => renderRightPane(), { debounceMs: 120 });
+        tblCtrl.bindSortHeaders(body, tabState, () => renderRightPane());
+      }
       if (typeof bindWidenActions === 'function') bindWidenActions(body);
       const hsTable = body.querySelector('.phy-table-hotspots');
       if (hsTable && typeof InspectableController !== 'undefined' && InspectableController) {
@@ -831,26 +1038,72 @@
         body.innerHTML = EDS.EmptyState({ description: '当前网络未检测到过孔或未发现过孔载流超限。' });
         return;
       }
-      const rows = state.hidePassed
-        ? allRows.filter((v) => {
-            const u = Number(v.utilization || 0);
-            const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
-            return sev !== 'ok';
-          })
-        : allRows;
-      if (rows.length === 0) {
+      const sevOfVia = (v) => {
+        const u = Number(v.utilization || 0);
+        return v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
+      };
+      const viaWaiverOf = (v) => (typeof WaiverPopover !== 'undefined' && WaiverPopover
+        ? WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(v, 'via', { ruleId: 'PHY_VIA_LOAD', net: v.net || netName }))
+        : null);
+      const baseRows = state.hidePassed ? allRows.filter((v) => sevOfVia(v) !== 'ok') : allRows;
+      if (baseRows.length === 0) {
         body.innerHTML = EDS.EmptyState({
           description: '全部 ' + allRows.length + ' 个过孔载流均已通过（已隐藏，取消勾选右上角「隐藏已通过」可查看明细）。',
         });
         return;
       }
+
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const tabState = tblCtrl ? tblCtrl.getState('vias', { scopeExtra: netName, defaultSort: { key: '', dir: 'desc' } }) : { sort: { key: '', dir: 'desc' }, q: '', severity: '' };
+      let rows = baseRows.filter((v) => {
+        if (state.hideWaived && viaWaiverOf(v)) return false;
+        if (tabState.severity && sevOfVia(v) !== tabState.severity) return false;
+        if (tabState.q && tblCtrl && !tblCtrl.matchesQuery(tabState.q, [
+          v.via_id, v.net || netName, v.explanation, v.fix_suggestion, v.status,
+        ])) return false;
+        return true;
+      });
+
+      const viaColumns = [
+        { key: 'severity', label: '状态', type: 'severity', defaultDir: 'desc', sortValue: (v) => sevOfVia(v) },
+        { key: 'via_id', label: '过孔', type: 'string', defaultDir: 'asc', sortValue: (v, idx) => v.via_id || ('V' + (idx + 1)) },
+        { key: 'current_a', label: '电流 / 额定', type: 'number', defaultDir: 'desc', title: '电流取层间分段净流的最大幅值。铜损按各支路分别计算再求和，反向支路也会发热。', sortValue: (v) => v.current_a },
+        { key: 'utilization', label: '负载率', type: 'number', defaultDir: 'desc', sortValue: (v) => v.utilization },
+        { key: 'description', label: '孔径与改板建议', type: 'number', defaultDir: 'desc', sortValue: (v) => v.estimated_temp_rise_c ?? v.drill_mm },
+        { key: 'actions', label: '操作', sortable: false },
+      ];
+      if (tblCtrl) rows = tblCtrl.sortRows(rows, viaColumns, tabState.sort);
+
       const totalVias = counts.vias && counts.vias.total != null ? counts.vias.total : allRows.length;
       const overloadCnt = summary.overloaded_vias_count != null ? summary.overloaded_vias_count : 0;
-      const hiddenVias = allRows.length - rows.length;
-      const metaBar = '<div class="list-meta-bar" style="flex-wrap:wrap;gap:4px 12px;">' +
-        '<span>过载 ' + overloadCnt + ' 个 · 当前显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span>' +
+      const hiddenVias = allRows.length - baseRows.length;
+      const toolbarHtml = tblCtrl
+        ? tblCtrl.renderToolbar({
+            tabKey: 'vias',
+            state: tabState,
+            searchPlaceholder: '搜索过孔编号或说明…',
+            facets: [
+              {
+                key: 'severity',
+                placeholder: '全部状态',
+                preserveOrder: true,
+                options: [['error', '过载'], ['warn', '偏高'], ['ok', '正常']],
+              },
+            ],
+            counterText: '显示 ' + rows.length + ' / 共 ' + totalVias + ' 个过孔',
+          })
+        : '';
+      const metaBar = toolbarHtml + '<div class="list-meta-bar" style="flex-wrap:wrap;gap:4px 12px;">' +
+        '<span>过载 ' + overloadCnt + ' 个' + (hiddenVias > 0 ? ' · 已隐藏 ' + hiddenVias + ' 个正常项' : '') + '（单击行在画布内预览，点「跳转 EDA」定位到 PCB）</span>' +
         '<span>温升口径：单孔孤立绝热保守估算（未计铺铜横向导热散热，数值通常高于总览 2.5D 铜皮/走线场温升）</span>' +
+        '<button type="button" id="btnExportViasCsv" class="btn btn-xs meta-export-btn" title="导出当前过孔载流表为 CSV">导出 CSV</button>' +
         '</div>';
+
+      if (rows.length === 0) {
+        body.innerHTML = metaBar + EDS.EmptyState({ description: '没有符合当前筛选条件的过孔。' });
+        if (tblCtrl) tblCtrl.bindToolbar(body, 'vias', tabState, () => renderRightPane(), { debounceMs: 120 });
+        return;
+      }
 
       const viaEntityAt = (i) => {
         const v = rows[i];
@@ -858,15 +1111,21 @@
         return InspectableItems.from('via', v, { index: i, net: v.net || netName });
       };
 
+      const viaTheadHtml = tblCtrl
+        ? tblCtrl.renderHeaderRow(viaColumns, tabState.sort)
+        : '<tr><th>状态</th><th>过孔</th><th title="电流取层间分段净流的最大幅值。铜损按各支路分别计算再求和，反向支路也会发热。">电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr>';
+
       body.innerHTML =
         metaBar +
-        '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>状态</th><th>过孔</th><th title="电流取层间分段净流的最大幅值。铜损按各支路分别计算再求和，反向支路也会发热。">电流 / 额定</th><th>负载率</th><th>孔径与改板建议</th><th>操作</th></tr></thead><tbody>' +
+        '<table class="phy-table phy-table-vias"><colgroup><col class="col-sev"/><col class="col-via"/><col class="col-curr"/><col class="col-util"/><col class="col-desc"/><col class="col-act"/></colgroup><thead>' + viaTheadHtml + '</thead><tbody>' +
         rows.map((v, i) => {
           const viaEnt = viaEntityAt(i);
           const targetId = viaEnt ? viaEnt.id : ('via_' + (v.via_id || (i + 1)));
           const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
+          const matchedW = viaWaiverOf(v);
+          const waivedCls = matchedW ? ' row-waived' : '';
           const u = Number(v.utilization || 0);
-          const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
+          const sev = sevOfVia(v);
           const statusLabel = sev === 'error' ? '过载' : sev === 'warn' ? '偏高' : '正常';
           const hasViaDt = v.estimated_temp_rise_c != null && Number.isFinite(Number(v.estimated_temp_rise_c));
           const viaDtDigits = hasViaDt && Math.abs(Number(v.estimated_temp_rise_c)) < 1 ? 2 : 1;
@@ -882,9 +1141,9 @@
           const fixText = v.fix_suggestion || addNote;
           const coordText = '(' + fmtNum(v.x_mm, 1) + ', ' + fmtNum(v.y_mm, 1) + ' mm)';
           const actHtml = viaEnt && typeof InspectableController !== 'undefined' && InspectableController
-            ? InspectableController.renderActionButtons(viaEnt, { dataIdx: i })
+            ? InspectableController.renderActionButtons(viaEnt, { dataIdx: i, matchedWaiver: matchedW })
             : '<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>';
-          return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+          return '<tr class="row-clickable' + activeCls + waivedCls + '" tabindex="0" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
             '<td>' + severityBadgeHtml(sev, statusLabel) + '</td>' +
             '<td class="mono">' + escapeHtml(v.via_id || ('V' + (i + 1))) + '</td>' +
             '<td class="mono">' + EDS.currents([v.current_a, v.max_current_a]) + '</td>' +
@@ -901,6 +1160,50 @@
 
       const btnExpOv = body.querySelector('.btn-export-html');
       if (btnExpOv) btnExpOv.addEventListener('click', handleExportComparisonHtml);
+      const btnExpViasCsv = body.querySelector('#btnExportViasCsv');
+      if (btnExpViasCsv) {
+        btnExpViasCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !rows.length) return;
+          const netSlug = PhysicsExport.sanitizeFilenameSegment(netName || state.filename || 'board', 'board');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const csvRows = rows.map((v, i) => {
+            const u = Number(v.utilization || 0);
+            const sev = v.severity_level || (v.status === 'OVERLOAD' || u >= viaErrRatio ? 'error' : (v.status === 'WARNING' || u >= viaWarnRatio ? 'warn' : 'ok'));
+            const statusLabel = sev === 'error' ? 'OVERLOAD' : sev === 'warn' ? 'WARNING' : 'PASS';
+            const addNote = v.recommended_additional_vias > 0
+              ? '建议并联 +' + v.recommended_additional_vias + ' 个同规格过孔'
+              : '';
+            return [
+              v.via_id || ('V' + (i + 1)),
+              statusLabel,
+              numOrEmpty(v.current_a),
+              numOrEmpty(v.max_current_a),
+              Number.isFinite(u) ? Number((u * 100).toFixed(2)) : '',
+              numOrEmpty(v.drill_mm),
+              numOrEmpty(v.pad_mm),
+              numOrEmpty(v.estimated_temp_rise_c),
+              numOrEmpty(v.x_mm),
+              numOrEmpty(v.y_mm),
+              numOrEmpty(v.recommended_additional_vias),
+              v.fix_suggestion || addNote,
+            ];
+          });
+          PhysicsExport.exportCsv({
+            headers: [
+              'via_id', 'status', 'current_a', 'max_current_a', 'utilization_pct',
+              'drill_mm', 'pad_mm', 'estimated_temp_rise_c', 'x_mm', 'y_mm',
+              'recommended_additional_vias', 'fix_suggestion',
+            ],
+            rows: csvRows,
+            filename: 'eprjphys_' + netSlug + '_vias.csv',
+          });
+        });
+      }
+
+      if (tblCtrl) {
+        tblCtrl.bindToolbar(body, 'vias', tabState, () => renderRightPane(), { debounceMs: 120 });
+        tblCtrl.bindSortHeaders(body, tabState, () => renderRightPane());
+      }
 
       const viaTable = body.querySelector('.phy-table-vias');
       if (viaTable && typeof InspectableController !== 'undefined' && InspectableController) {
@@ -956,15 +1259,34 @@
       const token = state.boardToken;
       const remote = Boolean(token && initialRows.length < totalSplits);
       const filter = issueFilterState(tab, netName);
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const splitSortState = tblCtrl ? tblCtrl.getState('splits', { defaultSort: { key: '', dir: 'desc' } }) : { sort: { key: '', dir: 'desc' } };
+      const splitWaiverOf = (s) => (typeof WaiverPopover !== 'undefined' && WaiverPopover
+        ? WaiverPopover.matchWaiver(WaiverPopover.resolveWaiverTarget(s, 'split', { net: s.net }))
+        : null);
+      const splitColumns = [
+        { key: 'severity', label: '严重度', type: 'severity', defaultDir: 'desc', sortValue: (s) => normalizeSeverity(s.severity_level, s.severity) },
+        { key: 'net', label: '信号网络', type: 'string', defaultDir: 'asc', sortValue: (s) => s.net || '' },
+        { key: 'layer', label: '走线层 / 参考层', type: 'string', defaultDir: 'asc', sortValue: (s) => formatLayerDisplay(s.layer, s.layer_display) },
+        { key: 'kind', label: '问题类型与改板建议', type: 'number', defaultDir: 'desc', sortValue: (s) => s.length_mm },
+        { key: 'actions', label: '操作', sortable: false },
+      ];
       const initial = initialRows.filter(s => !state.hidePassed || normalizeSeverity(s.severity_level, s.severity) !== 'ok');
       const kindOf = s => s.kind || s.kind_label || '';
-      const localRows = () => initial.filter(s => (!filter.net || filter.net === s.net) &&
-        (!filter.kind || filter.kind === kindOf(s)) &&
-        (!filter.q || [s.net, s.layer, s.layer_display, s.ref_layer, s.ref_layer_display, s.message]
-          .some(v => String(v || '').toLowerCase().includes(filter.q.toLowerCase()))));
+      const localRows = () => {
+        const filtered = initial.filter(s => (!state.hideWaived || !splitWaiverOf(s)) &&
+          (!filter.severity || normalizeSeverity(s.severity_level, s.severity) === filter.severity) &&
+          (!filter.net || filter.net === s.net) &&
+          (!filter.kind || filter.kind === kindOf(s)) &&
+          (!filter.q || [s.net, s.layer, s.layer_display, s.ref_layer, s.ref_layer_display, s.message]
+            .some(v => String(v || '').toLowerCase().includes(filter.q.toLowerCase()))));
+        return tblCtrl ? tblCtrl.sortRows(filtered, splitColumns, splitSortState.sort) : filtered;
+      };
       const renderSplitRowHtml = (s, i) => {
         const targetId = splitTargetId(s);
         const activeCls = state.activeTarget && state.activeTarget.id === targetId ? ' row-active' : '';
+        const matchedW = splitWaiverOf(s);
+        const waivedCls = matchedW ? ' row-waived' : '';
         const sev = normalizeSeverity(s.severity_level, s.severity);
         const kindLabel = s.kind_label || translateSplitKind(s.kind);
         const lenNote = s.length_mm != null && Number.isFinite(Number(s.length_mm)) && Number(s.length_mm) > 0
@@ -980,9 +1302,9 @@
           ? InspectableItems.from('split', s, { index: i })
           : null;
         const actHtml = spEnt && typeof InspectableController !== 'undefined' && InspectableController
-          ? InspectableController.renderActionButtons(spEnt, { dataIdx: i })
+          ? InspectableController.renderActionButtons(spEnt, { dataIdx: i, matchedWaiver: matchedW })
           : '<button class="btn btn-xs loc-row" data-idx="' + i + '" type="button" title="' + escapeHtml(coordText) + '">定位</button>';
-        return '<tr class="row-clickable' + activeCls + '" tabindex="0" data-params="' + issueParameters(s) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
+        return '<tr class="row-clickable' + activeCls + waivedCls + '" tabindex="0" data-params="' + issueParameters(s) + '" data-idx="' + i + '" data-target-id="' + escapeHtml(targetId) + '">' +
           '<td>' + severityBadgeHtml(sev) + '</td>' +
           '<td class="mono phy-net-cell" title="' + escapeHtml(s.net) + '">' + escapeHtml(s.net) + '</td>' +
           '<td><div class="cell-main">' + escapeHtml(formatLayerDisplay(s.layer, s.layer_display)) + '</div>' +
@@ -994,16 +1316,22 @@
           '</tr>';
       };
 
+      const renderSplitsThead = () => (tblCtrl
+        ? tblCtrl.renderHeaderRow(splitColumns, splitSortState.sort)
+        : '<tr><th>严重度</th><th>信号网络</th><th>走线层 / 参考层</th><th>问题类型与改板建议</th><th>操作</th></tr>');
+
       body.innerHTML =
         '<div class="list-meta-bar issue-filters">' +
           '<span id="splitsFeedCounter" role="status"></span>' +
-          issueFiltersHtml(filter, initial.map(s => [kindOf(s), s.kind_label || translateSplitKind(s.kind)]), initial.map(s => s.net)) +
+          issueFiltersHtml(filter, initial.map(s => [kindOf(s), s.kind_label || translateSplitKind(s.kind)]), initial.map(s => s.net), { includeSeverity: true }) +
           '<input type="search" id="splitsFeedSearch" class="num-input" aria-label="搜索网络或铜层" placeholder="搜索网络或铜层…" value="' + escapeHtml(filter.q) + '"/>' +
+          '<button type="button" class="btn btn-xs meta-export-btn" id="btnExportSplitsCsv" disabled title="导出当前已加载的跨分割筛选结果为 CSV">导出 CSV</button>' +
           '<button type="button" class="btn btn-xs btn-primary" id="btnSplitsOpenGndWb">打开独立地回流扫描台…</button>' +
         '</div>' +
-        '<table class="phy-table phy-table-splits"><colgroup><col class="col-sev"/><col class="col-net"/><col class="col-layer"/><col class="col-desc"/><col class="col-act"/></colgroup><thead><tr><th>严重度</th><th>信号网络</th><th>走线层 / 参考层</th><th>问题类型与改板建议</th><th>操作</th></tr></thead><tbody id="splitsFeedTbody"></tbody></table>' +
+        '<table class="phy-table phy-table-splits"><colgroup><col class="col-sev"/><col class="col-net"/><col class="col-layer"/><col class="col-desc"/><col class="col-act"/></colgroup><thead id="splitsFeedThead">' + renderSplitsThead() + '</thead><tbody id="splitsFeedTbody"></tbody></table>' +
         '<div id="splitsFeedSentinel"></div>';
 
+      const theadEl = body.querySelector('#splitsFeedThead');
       const tbodyEl = body.querySelector('#splitsFeedTbody');
       const counter = body.querySelector('#splitsFeedCounter');
       const sentinel = body.querySelector('#splitsFeedSentinel');
@@ -1015,6 +1343,8 @@
       const updateStatus = () => {
         counter.textContent = '已显示 ' + visibleRows.length + ' / ' + (loading && !hasMore ? '…' : total) +
           ' 处匹配项 · 共 ' + totalSplits + ' 处跨分割';
+        const btnExpSplits = body.querySelector('#btnExportSplitsCsv');
+        if (btnExpSplits) btnExpSplits.disabled = visibleRows.length === 0;
         if (loading) sentinel.textContent = '正在加载跨分割项…';
         else if (failed || hasMore) {
           sentinel.innerHTML = '<button type="button" class="btn btn-xs" id="btnSplitsLoadMore">' +
@@ -1036,7 +1366,11 @@
           hide_passed: state.hidePassed ? '1' : '0',
         });
         if (!choicesLoaded) params.set('facets', '1');
-        for (const key of ['kind', 'net', 'q']) if (filter[key]) params.set(key, filter[key]);
+        for (const key of ['kind', 'net', 'q', 'severity']) if (filter[key]) params.set(key, filter[key]);
+        if (splitSortState.sort && splitSortState.sort.key) {
+          params.set('sort_by', splitSortState.sort.key);
+          params.set('sort_dir', splitSortState.sort.dir);
+        }
         try {
           const resp = await bridgeRequest('/api/v1/return-violations?' + params, 'GET', null, { timeoutMs: 8000 });
           if (current !== revision || token !== state.boardToken) return;
@@ -1054,9 +1388,10 @@
           total = resp.total;
           available = resp.available ?? totalSplits;
           hasMore = Boolean(resp.has_more);
+          const pageItems = state.hideWaived ? resp.items.filter((s) => !splitWaiverOf(s)) : resp.items;
           const start = reset ? 0 : visibleRows.length;
-          visibleRows = reset ? resp.items : visibleRows.concat(resp.items);
-          const html = resp.items.map((s,i) => renderSplitRowHtml(s, start+i)).join('');
+          visibleRows = reset ? pageItems : visibleRows.concat(pageItems);
+          const html = pageItems.map((s,i) => renderSplitRowHtml(s, start+i)).join('');
           if (reset) tbodyEl.innerHTML = html;
           else tbodyEl.insertAdjacentHTML('beforeend', html);
         } catch (_err) {
@@ -1066,6 +1401,16 @@
             loading = false;
             updateStatus();
           }
+        }
+      };
+
+      const bindSplitsHeaderSort = () => {
+        if (tblCtrl && theadEl) {
+          theadEl.innerHTML = renderSplitsThead();
+          tblCtrl.bindSortHeaders(theadEl, splitSortState, () => {
+            bindSplitsHeaderSort();
+            refresh();
+          });
         }
       };
 
@@ -1079,6 +1424,7 @@
         if (remote) loadPage(true);
         else updateStatus();
       };
+      bindSplitsHeaderSort();
       bindIssueFilters(body, filter, refresh);
       search.oninput = () => {
         clearTimeout(searchTimer);
@@ -1099,6 +1445,44 @@
         observer?.disconnect();
         delete body._disposeSplits;
       };
+
+      const btnExpSplitsCsv = body.querySelector('#btnExportSplitsCsv');
+      if (btnExpSplitsCsv) {
+        btnExpSplitsCsv.addEventListener('click', () => {
+          if (typeof PhysicsExport === 'undefined' || !PhysicsExport || !visibleRows.length) return;
+          const boardSlug = PhysicsExport.sanitizeFilenameSegment(state.filename || netName || 'board', 'board');
+          const sevLabel = (s) => (s === 'error' ? 'ERROR' : s === 'warn' ? 'WARNING' : 'PASS');
+          const numOrEmpty = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : '');
+          const csvRows = visibleRows.map((s) => {
+            const sev = normalizeSeverity(s.severity_level, s.severity);
+            return [
+              sevLabel(sev),
+              s.net || '',
+              formatLayerDisplay(s.layer, s.layer_display),
+              formatLayerDisplay(s.ref_layer, s.ref_layer_display),
+              s.kind_label || translateSplitKind(s.kind),
+              numOrEmpty(s.length_mm),
+              numOrEmpty(s.x_mm),
+              numOrEmpty(s.y_mm),
+              Number(s.merged_count || 1),
+              s.explanation || s.message || '',
+              s.fix_suggestion || '',
+            ];
+          });
+          const partialNote = (hasMore || visibleRows.length < total)
+            ? ('仅导出当前已加载的 ' + visibleRows.length + ' / ' + total + ' 条分页结果')
+            : '';
+          PhysicsExport.exportCsv({
+            headers: [
+              'severity', 'net', 'layer', 'ref_layer', 'kind',
+              'length_mm', 'x_mm', 'y_mm', 'merged_count', 'explanation', 'fix_suggestion',
+            ],
+            rows: csvRows,
+            filename: 'eprjphys_' + boardSlug + '_splits.csv',
+            statusNote: partialNote,
+          });
+        });
+      }
 
       const btnOpenGnd = body.querySelector('#btnSplitsOpenGndWb');
       if (btnOpenGnd && typeof GndWorkbench !== 'undefined' && GndWorkbench) {

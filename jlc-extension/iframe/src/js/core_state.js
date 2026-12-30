@@ -355,6 +355,7 @@
     rails: [],
     boardSummary: null,
     analysis: null,
+    dcBaseline: null, // Lightweight snapshot of pinned DC Drop solve for inline KPI deltas
     analysisRun: null,
     analysisProgress: null,
     lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
@@ -415,6 +416,7 @@
     readinessBoardToken: null,
     readinessLoading: false,
     readinessError: '',
+    readinessErrorObj: null,
     intentDirty: false,
     intentSource: 'draft', // 'draft' | 'memory' | 'file'
     intentPath: '',
@@ -446,6 +448,8 @@
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,
     hidePassed: true,
+    hideWaived: false,
+    tableStates: {},
     canvasPatchHitboxes: [],
     hoveredPatchId: null,
     exportingReport: false,
@@ -463,6 +467,7 @@
       managedBoardPath: '',
       owner: 'human:engineer',
       lockReason: '',
+      releaseLockOnCommit: false,
       initialized: false,
       branch: null,
       headCommit: null,
