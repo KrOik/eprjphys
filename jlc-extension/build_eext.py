@@ -40,12 +40,13 @@ ES_EXPORT_RE = re.compile(
     r"(?:^|\n)\s*export\s+(?:default|function|async\s+function|const|let|var|class|\{|\*)",
     re.MULTILINE,
 )
-URL_RE = re.compile(r"https?://[^\s\"'<>()]+", re.IGNORECASE)
+URL_RE = re.compile(r"https?://[^\s\"'<>()\u3000-\u303f\uff00-\uffef]+", re.IGNORECASE)
 # esbuild folds adjacent literals; a port supplied at runtime leaves a trailing colon.
 LOCALHOST_URL_RE = re.compile(
     r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d*)?(?:/.*)?$", re.I
 )
 ALLOWED_XML_NAMESPACES = frozenset({"http://www.w3.org/2000/svg"})
+ALLOWED_PLACEHOLDER_URLS = frozenset({"https://host:port"})
 ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
     {
         "commons.wikimedia.org",
@@ -72,8 +73,12 @@ ALLOWED_EXTERNAL_DOC_HOSTS = frozenset(
 
 
 def _is_allowed_iframe_url(url: str) -> bool:
-    """Return True if an iframe URL is localhost, SVG XMLNS, or a vetted HTTPS compliance host."""
-    if LOCALHOST_URL_RE.match(url) or url in ALLOWED_XML_NAMESPACES:
+    """Return True if an iframe URL is localhost, SVG XMLNS, a placeholder, or a vetted host."""
+    if (
+        LOCALHOST_URL_RE.match(url)
+        or url in ALLOWED_XML_NAMESPACES
+        or url in ALLOWED_PLACEHOLDER_URLS
+    ):
         return True
     parsed = urlparse(url)
     if parsed.scheme.lower() != "https":

@@ -162,6 +162,12 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   color: var(--verdict-fail-fg);
 }
 
+.so-verdict-chip.is-waived {
+  background: var(--verdict-waived-bg);
+  border-color: var(--verdict-waived-border);
+  color: var(--verdict-waived-fg);
+}
+
 .so-waiver-list {
   display: flex;
   flex-direction: column;
@@ -1043,6 +1049,10 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
 
 .so-gate-row.is-info {
   border-left-color: var(--accent);
+}
+
+.so-gate-row.is-waived {
+  border-left-color: var(--verdict-waived);
 }
 
 .so-gate-row:hover {

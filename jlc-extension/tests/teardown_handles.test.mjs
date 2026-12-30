@@ -3,6 +3,7 @@ import topologyHtml from '../iframe/src/html/topology_workbench.html?raw';
 import gndHtml from '../iframe/src/html/gnd_workbench.html?raw';
 import silkscreenHtml from '../iframe/src/html/silkscreen_workbench.html?raw';
 import thermalHtml from '../iframe/src/html/physics_thermal.html?raw';
+import filterHtml from '../iframe/src/html/filter_workbench.html?raw';
 
 function createMockResizeObserverClass() {
   const instances = [];
@@ -211,6 +212,161 @@ describe('bindPcbViewport and bindCanvasLegend teardown handles', () => {
     const activeAfterUnload = instances.filter(obs => obs.targets.size > 0);
     expect(activeAfterUnload).toHaveLength(0);
     expect(instances.some(obs => obs.disconnectCalls === 1)).toBe(true);
+  });
+
+  test('createThermalCanvas.update clears probes and resets readout on board change (visible or hidden) and missing field', async () => {
+    const { MockResizeObserver } = createMockResizeObserverClass();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    stubCanvas2dContext();
+
+    const { createThermalCanvas, getPcbCanvasEngine } = await import('panel:teardown-viewport');
+    document.body.innerHTML = thermalHtml;
+
+    const canvas = document.getElementById('thCanvas');
+    let visible = true;
+    Object.defineProperty(canvas, 'offsetParent', {
+      configurable: true,
+      get: () => (visible ? document.body : null),
+    });
+
+    const makeBoard = (w) => ({
+      bbox: [0, 0, w, 40],
+      layers: [{ name: 'TopLayer', layer_id: 1 }],
+      outline: { exterior: [[0, 0], [w, 0], [w, 40], [0, 40]], cutouts: [] },
+      vias: [],
+      pads: [],
+      traces: [],
+      pours: [],
+      components: [],
+    });
+    const makeThermalData = (temp) => ({
+      nx: 4,
+      ny: 4,
+      dx_mm: 10,
+      origin_mm: [0, 0],
+      min_temp_c: 25,
+      peak_temp_c: temp,
+      fields: [{ layer: 'TopLayer', temp_c: new Float64Array(16).fill(temp) }],
+      devices: [],
+    });
+
+    const controller = createThermalCanvas(vi.fn(), {});
+    const engine = getPcbCanvasEngine();
+    const boardA = makeBoard(50);
+    const boardB = makeBoard(60);
+
+    controller.update(boardA, makeThermalData(72), 0, [], null);
+    engine.setScene(boardA, { fit: true });
+    engine.setProbePoint(10, 10);
+    engine.setProbePoint(20, 10);
+    expect(engine.hasProbe()).toBe(true);
+
+    // Populate stale readout manually as if pinned while visible
+    const probeBox = document.getElementById('thProbeReadout');
+    const readout = document.getElementById('thReadout');
+    probeBox.hidden = false;
+    probeBox.dataset.copyText = 'Tb(A): 72.0 °C';
+    readout.hidden = true;
+    readout.textContent = 'stale';
+
+    // Hide the thermal panel and switch from Board A to Board B
+    visible = false;
+    controller.update(boardB, makeThermalData(55), 0, [], null);
+    expect(engine.hasProbe()).toBe(false);
+    expect(probeBox.hidden).toBe(true);
+    expect(probeBox.dataset.copyText).toBeUndefined();
+    expect(readout.hidden).toBe(false);
+    expect(readout.textContent).toContain('滚轮缩放');
+
+    // Pin again on Board B (visible), then clear field (null data)
+    visible = true;
+    engine.setProbePoint(12, 12);
+    expect(engine.hasProbe()).toBe(true);
+    probeBox.hidden = false;
+    readout.hidden = true;
+    readout.textContent = 'stale-2';
+
+    controller.update(boardB, null, 0, [], null);
+    expect(engine.hasProbe()).toBe(false);
+    expect(probeBox.hidden).toBe(true);
+    expect(readout.hidden).toBe(false);
+    expect(readout.textContent).toContain('滚轮缩放');
+
+    controller.dispose();
+  });
+
+  test('createThermalCanvas.dispose cancels frame & moveFrame, unsubscribes Bus theme, and removes window resize/scroll/pagehide idempotently', async () => {
+    const { MockResizeObserver } = createMockResizeObserverClass();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    stubCanvas2dContext();
+
+    let nextRafId = 100;
+    const rafCallbacks = new Map();
+    const cancelSpy = vi.fn(id => { rafCallbacks.delete(id); });
+    vi.stubGlobal('requestAnimationFrame', cb => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+
+    const addWinSpy = vi.spyOn(window, 'addEventListener');
+    const removeWinSpy = vi.spyOn(window, 'removeEventListener');
+
+    const { Bus, createThermalCanvas } = await import('panel:teardown-viewport');
+    document.body.innerHTML = thermalHtml;
+
+    const canvas = document.getElementById('thCanvas');
+    Object.defineProperty(canvas, 'offsetParent', { configurable: true, get: () => document.body });
+
+    const controller = createThermalCanvas(vi.fn(), {});
+    controller.update({
+      bbox: [0, 0, 40, 40],
+      layers: [{ name: 'TopLayer', layer_id: 1 }],
+      outline: { exterior: [[0, 0], [40, 0], [40, 40], [0, 40]], cutouts: [] },
+      vias: [],
+      pads: [],
+      traces: [],
+      pours: [],
+      components: [],
+    }, null, 0, [], null);
+
+    // Queue a redraw frame via Bus 'theme' and a moveFrame via canvas mousemove
+    Bus.emit('theme', 'dark');
+    canvas.dispatchEvent(new window.MouseEvent('mousemove', { clientX: 25, clientY: 30, buttons: 0 }));
+    expect(rafCallbacks.size).toBe(2);
+    const queuedIds = Array.from(rafCallbacks.keys());
+
+    // Capture registered window handlers
+    const resizeAdd = addWinSpy.mock.calls.find(([evt]) => evt === 'resize');
+    const scrollAdd = addWinSpy.mock.calls.find(([evt]) => evt === 'scroll');
+    const pagehideAdd = addWinSpy.mock.calls.find(([evt]) => evt === 'pagehide');
+    expect(resizeAdd).toBeTruthy();
+    expect(scrollAdd).toBeTruthy();
+    expect(scrollAdd[2]).toMatchObject({ capture: true });
+    expect(pagehideAdd).toBeTruthy();
+
+    // Dispose twice (idempotent)
+    controller.dispose();
+    controller.dispose();
+
+    for (const id of queuedIds) {
+      expect(cancelSpy).toHaveBeenCalledWith(id);
+    }
+    expect(rafCallbacks.size).toBe(0);
+
+    const resizeRem = removeWinSpy.mock.calls.filter(([evt, fn]) => evt === 'resize' && fn === resizeAdd[1]);
+    const scrollRem = removeWinSpy.mock.calls.filter(
+      ([evt, fn, opts]) => evt === 'scroll' && fn === scrollAdd[1] && Boolean(opts && opts.capture),
+    );
+    const pagehideRem = removeWinSpy.mock.calls.filter(([evt, fn]) => evt === 'pagehide' && fn === pagehideAdd[1]);
+    expect(resizeRem).toHaveLength(1);
+    expect(scrollRem).toHaveLength(1);
+    expect(pagehideRem).toHaveLength(1);
+
+    // Subsequent Bus 'theme' emission must not queue another rAF
+    Bus.emit('theme', 'light');
+    expect(rafCallbacks.size).toBe(0);
   });
 });
 
@@ -470,5 +626,127 @@ describe('EpTelemetry interval timer cleanup', () => {
 
     vi.advanceTimersByTime(100000);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('FilterWorkbench ResizeObserver, rAF, and Bus teardown lifecycle', () => {
+  test('deactivate disconnects chart ResizeObserver & cancels queued rAF, activate re-observes, and dispose unsubscribes Bus & pagehide idempotently', async () => {
+    const { MockResizeObserver, instances: roInstances } = createMockResizeObserverClass();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    let nextRafId = 500;
+    const rafCallbacks = new Map();
+    const cancelSpy = vi.fn(id => { rafCallbacks.delete(id); });
+    vi.stubGlobal('requestAnimationFrame', cb => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+    vi.stubGlobal('Router', {
+      current: () => 'physics',
+      lastWorkspace: () => 'physics',
+      registerFullWidth: vi.fn(),
+      navigate: vi.fn(),
+    });
+
+    document.body.innerHTML = filterHtml;
+    vi.resetModules();
+    const { Bus, FilterWorkbench } = await import('panel:teardown-filter');
+
+    const offContextSpy = vi.fn();
+    const offSceneReadySpy = vi.fn();
+    const origBusOn = Bus.on.bind(Bus);
+    vi.spyOn(Bus, 'on').mockImplementation((event, handler) => {
+      const realOff = origBusOn(event, handler);
+      if (event === 'context') {
+        return () => { offContextSpy(); realOff(); };
+      }
+      if (event === 'pcb-scene-ready') {
+        return () => { offSceneReadySpy(); realOff(); };
+      }
+      return realOff;
+    });
+
+    const removeWinSpy = vi.spyOn(window, 'removeEventListener');
+
+    FilterWorkbench.bind();
+    expect(roInstances).toHaveLength(1);
+    const chartGrid = document.querySelector('#fltViewFilter .flt-charts-grid');
+    expect(chartGrid).toBeTruthy();
+    // Closed at startup -> observer not active yet
+    expect(roInstances[0].targets.size).toBe(0);
+
+    // Activate -> observes chartGrid and renders filter result
+    FilterWorkbench.activate();
+    expect(FilterWorkbench.isOpen()).toBe(true);
+    expect(roInstances[0].targets.has(chartGrid)).toBe(true);
+    expect(roInstances[0].observeCalls).toBe(1);
+
+    // Trigger ResizeObserver to queue chart rAF
+    rafCallbacks.clear();
+    roInstances[0].trigger();
+    expect(rafCallbacks.size).toBe(1);
+    const queuedRafId = Array.from(rafCallbacks.keys())[0];
+
+    // Deactivate -> disconnects observer and cancels queued rAF
+    FilterWorkbench.deactivate();
+    expect(FilterWorkbench.isOpen()).toBe(false);
+    expect(roInstances[0].targets.size).toBe(0);
+    expect(roInstances[0].disconnectCalls).toBe(1);
+    expect(cancelSpy).toHaveBeenCalledWith(queuedRafId);
+    expect(rafCallbacks.size).toBe(0);
+
+    // Re-activate -> re-observes without creating a duplicate ResizeObserver
+    FilterWorkbench.activate();
+    expect(roInstances).toHaveLength(1);
+    expect(roInstances[0].targets.has(chartGrid)).toBe(true);
+    expect(roInstances[0].observeCalls).toBe(2);
+
+    // Dispose twice (idempotent) -> unsubscribes both Bus handlers, disconnects observer, removes pagehide
+    FilterWorkbench.dispose();
+    FilterWorkbench.dispose();
+    expect(offContextSpy).toHaveBeenCalledTimes(1);
+    expect(offSceneReadySpy).toHaveBeenCalledTimes(1);
+    expect(roInstances[0].targets.size).toBe(0);
+    expect(removeWinSpy.mock.calls.filter(([evt]) => evt === 'pagehide')).toHaveLength(1);
+    expect(FilterWorkbench.isOpen()).toBe(false);
+  });
+
+  test('pagehide triggers FilterWorkbench.dispose() cleanly', async () => {
+    const { MockResizeObserver, instances: roInstances } = createMockResizeObserverClass();
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    vi.stubGlobal('Router', {
+      current: () => 'physics',
+      lastWorkspace: () => 'physics',
+      registerFullWidth: vi.fn(),
+      navigate: vi.fn(),
+    });
+
+    document.body.innerHTML = filterHtml;
+    vi.resetModules();
+    const { Bus, FilterWorkbench } = await import('panel:teardown-filter');
+
+    const unsubs = [];
+    const origBusOn = Bus.on.bind(Bus);
+    vi.spyOn(Bus, 'on').mockImplementation((event, handler) => {
+      const realOff = origBusOn(event, handler);
+      const spy = vi.fn(() => realOff());
+      unsubs.push(spy);
+      return spy;
+    });
+
+    FilterWorkbench.bind();
+    FilterWorkbench.activate();
+    expect(roInstances[0].targets.size).toBe(1);
+
+    window.dispatchEvent(new Event('pagehide'));
+    expect(roInstances[0].targets.size).toBe(0);
+    expect(unsubs.length).toBeGreaterThanOrEqual(2);
+    for (const fn of unsubs) {
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+    // Subsequent manual dispose is idempotent and does not throw
+    expect(() => FilterWorkbench.dispose()).not.toThrow();
   });
 });

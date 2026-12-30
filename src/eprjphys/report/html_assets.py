@@ -177,6 +177,16 @@ HTML_REPORT_CSS: str = (
       color: var(--accent-on);
       font-weight: 600;
     }
+    button.tab-btn:disabled {
+      background: var(--bg-control-disabled);
+      color: var(--text-muted);
+      border-color: var(--border-seam);
+      border-style: dashed;
+      cursor: not-allowed;
+    }
+    button.tab-btn:disabled:hover {
+      border-color: var(--border-seam);
+    }
     .overlay-toggles {
       display: flex;
       flex-wrap: wrap;
@@ -481,17 +491,28 @@ HTML_REPORT_APP_JS: str = r"""
         );
       }
 
-      let activeLayerIdx = 0;
-      let activeMode = "ir_drop_mv";
-      if (Array.isArray(data.layers) && data.layers.length > 0 && data.layers[0].fields) {
-        const f0 = data.layers[0].fields;
-        if (!isNonEmptyGrid(f0[activeMode])) {
-          const firstPopulated = MODES.find(
-            (m) => m.key !== "return_path_splits" && isNonEmptyGrid(f0[m.key])
-          );
-          if (firstPopulated) activeMode = firstPopulated.key;
-        }
+      function isModeAvailable(layerObj, modeKey) {
+        if (modeKey === "return_path_splits") return true;
+        return Boolean(
+          layerObj &&
+          layerObj.fields &&
+          isNonEmptyGrid(layerObj.fields[modeKey])
+        );
       }
+
+      function resolveAvailableMode(layerObj, preferredMode) {
+        if (isModeAvailable(layerObj, preferredMode)) return preferredMode;
+        const firstPopulated = MODES.find(
+          (m) => m.key !== "return_path_splits" && isModeAvailable(layerObj, m.key)
+        );
+        return firstPopulated ? firstPopulated.key : "return_path_splits";
+      }
+
+      let activeLayerIdx = 0;
+      let activeMode = resolveAvailableMode(
+        Array.isArray(data.layers) && data.layers.length > 0 ? data.layers[0] : null,
+        "ir_drop_mv"
+      );
       let cachedStats = { min: 0, max: 1 };
       let zoom = 1.0;
       let panX = 0.0;
@@ -684,33 +705,53 @@ HTML_REPORT_APP_JS: str = r"""
           btn.setAttribute("aria-pressed", isActive ? "true" : "false");
           btn.textContent = layer.layer;
           btn.addEventListener("click", () => {
+            const prevMode = activeMode;
             activeLayerIdx = idx;
+            activeMode = resolveAvailableMode(layer, activeMode);
             renderTabs();
             scheduleDraw();
             const modeMeta = MODES.find((m) => m.key === activeMode) || MODES[0];
-            setLiveStatus("铜层 " + layer.layer + "，模式 " + modeMeta.label + "。");
+            if (activeMode !== prevMode) {
+              const prevMeta = MODES.find((m) => m.key === prevMode);
+              setLiveStatus(
+                "铜层 " + layer.layer + " 未计算" + (prevMeta ? prevMeta.label : prevMode) +
+                "，已自动切换至模式 " + modeMeta.label + "。"
+              );
+            } else {
+              setLiveStatus("铜层 " + layer.layer + "，模式 " + modeMeta.label + "。");
+            }
           });
           layerTabsEl.appendChild(btn);
           if (isActive) activeLayerBtn = btn;
         });
 
+        const currentLayer = activeLayerObj();
         let activeModeBtn = null;
         MODES.forEach((m) => {
           const btn = document.createElement("button");
-          const isActive = m.key === activeMode;
+          const available = isModeAvailable(currentLayer, m.key);
+          const isActive = available && m.key === activeMode;
           btn.type = "button";
           btn.className = "tab-btn" + (isActive ? " active" : "");
           btn.setAttribute("aria-pressed", isActive ? "true" : "false");
-          btn.textContent = m.label;
-          btn.addEventListener("click", () => {
-            activeMode = m.key;
-            renderTabs();
-            scheduleDraw();
-            const layerObj = activeLayerObj();
-            setLiveStatus(
-              "铜层 " + (layerObj ? layerObj.layer : "无") + "，模式 " + m.label + "。"
-            );
-          });
+          if (available) {
+            btn.textContent = m.label;
+            btn.addEventListener("click", () => {
+              if (!isModeAvailable(activeLayerObj(), m.key)) return;
+              activeMode = m.key;
+              renderTabs();
+              scheduleDraw();
+              const layerObj = activeLayerObj();
+              setLiveStatus(
+                "铜层 " + (layerObj ? layerObj.layer : "无") + "，模式 " + m.label + "。"
+              );
+            });
+          } else {
+            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
+            btn.title = "当前铜层未计算" + m.label;
+            btn.textContent = m.label + "（未计算）";
+          }
           modeTabsEl.appendChild(btn);
           if (isActive) activeModeBtn = btn;
         });
@@ -840,6 +881,9 @@ HTML_REPORT_APP_JS: str = r"""
         document.getElementById("cb-unit").textContent = modeMeta.unit;
 
         if (!layerObj) {
+          document.getElementById("cb-min").textContent = "-";
+          document.getElementById("cb-max").textContent = "-";
+          document.getElementById("cb-unit").textContent = "-";
           ctx.fillStyle = "#94a3b8";
           ctx.font = "14px sans-serif";
           ctx.fillText("未提供铜层物理场图。", 24, 40);
@@ -851,6 +895,7 @@ HTML_REPORT_APP_JS: str = r"""
           activeMode === "return_path_splits"
             ? null
             : (layerObj.fields && layerObj.fields[activeMode]);
+        let shouldDrawOverlays = true;
         if (isNonEmptyGrid(grid)) {
           const raster = getRaster(activeLayerIdx, activeMode, grid);
           cachedStats = raster.stats;
@@ -872,7 +917,7 @@ HTML_REPORT_APP_JS: str = r"""
             canvas.height * zoom
           );
           ctx.restore();
-        } else {
+        } else if (activeMode === "return_path_splits") {
           document.getElementById("cb-min").textContent = "0";
           const nCrossings = Array.isArray(data.crossings) ? data.crossings.length : 0;
           document.getElementById("cb-max").textContent = String(nCrossings);
@@ -895,9 +940,27 @@ HTML_REPORT_APP_JS: str = r"""
             ctx.lineTo(canvas.width, (canvas.height * j) / 5);
             ctx.stroke();
           }
+        } else {
+          shouldDrawOverlays = false;
+          document.getElementById("cb-min").textContent = "-";
+          document.getElementById("cb-max").textContent = "-";
+          document.getElementById("cb-unit").textContent = "-";
+          canvas.setAttribute(
+            "aria-label",
+            layerObj.layer + " " + modeMeta.label + "：当前铜层未计算该物理场"
+          );
+          ctx.save();
+          ctx.fillStyle = "#94a3b8";
+          ctx.font = "15px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("当前铜层未计算该物理场", canvas.width * 0.5, canvas.height * 0.5);
+          ctx.restore();
         }
 
-        drawOverlays(layerObj);
+        if (shouldDrawOverlays) {
+          drawOverlays(layerObj);
+        }
         if (typeof window.__epStampCanvas === "function") {
           window.__epStampCanvas(canvas);
         }
@@ -931,7 +994,7 @@ HTML_REPORT_APP_JS: str = r"""
             val === null || val === undefined || !Number.isFinite(val)
               ? "无铜皮"
               : val.toFixed(3) + " " + modeMeta.unit;
-        } else {
+        } else if (activeMode === "return_path_splits") {
           let nearest = null;
           let bestDist = 3.0;
           const crossings = Array.isArray(data.crossings) ? data.crossings : [];
@@ -944,8 +1007,15 @@ HTML_REPORT_APP_JS: str = r"""
             }
           });
           valText = nearest
-            ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
+            ? nearest.net +
+              " (" +
+              (nearest.kind_label || "回流路径不连续") +
+              ", " +
+              nearest.length_mm +
+              " mm)"
             : "附近无跨分割";
+        } else {
+          valText = "未计算";
         }
         document.getElementById("ro-val").textContent = valText;
         return { layer: layerObj.layer, mode: modeMeta.label, xMm, yMm, valText };
@@ -1093,6 +1163,7 @@ HTML_REPORT_APP_JS: str = r"""
         const foundIdx = data.layers.findIndex((l) => l.layer === layerName);
         if (foundIdx >= 0) {
           activeLayerIdx = foundIdx;
+          activeMode = resolveAvailableMode(data.layers[foundIdx], activeMode);
           renderTabs();
         }
         const layerObj = activeLayerObj();

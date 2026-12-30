@@ -8,6 +8,7 @@
 
     let composerMode = null; // null | 'commit' | 'tag' | 'branch'
     let tagTargetRef = 'HEAD';
+    let branchTargetRef = 'HEAD';
     let compareTargetRef = '';
     let forceUnlockPending = false;
     let busBound = false;
@@ -345,19 +346,20 @@
 
       if (lock.status !== 'conflict') forceUnlockPending = false;
       const lockExpanded = lockDetailsExpanded !== null ? Boolean(lockDetailsExpanded) : (lock.status !== 'unlocked');
+      const ttlCur = Number(v.lockTtlSeconds || 3600);
+      const ttlOpts = [
+        [1800, '30 分钟'],
+        [3600, '1 小时'],
+        [14400, '4 小时'],
+        [28800, '8 小时'],
+        [86400, '24 小时'],
+      ].map(([sec, lbl]) =>
+        '<option value="' + sec + '"' + (ttlCur === sec ? ' selected' : '') + '>' + lbl + '</option>'
+      ).join('');
       if (lock.status === 'unlocked') {
-        const ttlCur = Number(v.lockTtlSeconds || 3600);
-        const ttlOpts = [
-          [1800, '30 分钟'],
-          [3600, '1 小时'],
-          [14400, '4 小时'],
-          [28800, '8 小时'],
-          [86400, '24 小时'],
-        ].map(([sec, lbl]) =>
-          '<option value="' + sec + '"' + (ttlCur === sec ? ' selected' : '') + '>' + lbl + '</option>'
-        ).join('');
         actionsHtml =
           '<span class="wsv-lock-extra">' +
+            '<input type="text" id="wsvLockReasonInput" class="wsv-lock-reason-input" value="' + escapeHtml(v.lockReason || '') + '" placeholder="锁定原因（可选）" aria-label="锁定原因" />' +
             '<label class="check-wrap" style="margin-right:var(--sp-1);">' +
               '<span>锁定时长</span>' +
               '<select id="wsvLockTtlSelect" class="jlc-rules-unit-select" aria-label="锁定时长">' + ttlOpts + '</select>' +
@@ -370,7 +372,17 @@
         icon = LOCK_SVG;
         primary = '已锁定当前板卡 · ' + ownerShort + (remTxt ? (' · ' + remTxt) : '');
         sub = lock.reason ? ('锁定说明：' + lock.reason) : '当前由你独占锁定，可直接提交版本或完成后解除锁定。';
+        const mineReasonVal = v.lockReason !== '' && v.lockReason != null ? v.lockReason : (lock.reason || '');
         actionsHtml =
+          '<span class="wsv-lock-extra">' +
+            '<input type="text" id="wsvLockReasonInput" class="wsv-lock-reason-input" value="' + escapeHtml(mineReasonVal) + '" placeholder="锁定原因（可选）" aria-label="锁定原因" />' +
+            '<label class="check-wrap" style="margin-right:var(--sp-1);">' +
+              '<span>锁定时长</span>' +
+              '<select id="wsvLockTtlSelect" class="jlc-rules-unit-select" aria-label="锁定时长">' + ttlOpts + '</select>' +
+            '</label>' +
+          '</span>' +
+          '<button type="button" class="btn btn-xs" id="btnWsvRenewLock"' + (v.lockBusy ? ' disabled' : '') + ' title="按当前原因与时长续期协作锁">' +
+          (v.lockBusy ? '续期中…' : '续期') + '</button>' +
           '<button type="button" class="btn btn-xs" id="btnWsvReleaseLock"' + (v.lockBusy ? ' disabled' : '') + '>' +
           (v.lockBusy ? '解锁中…' : '解除锁定') + '</button>';
       } else if (lock.status === 'conflict') {
@@ -448,6 +460,7 @@
       const conflictTitle = isConflict
         ? (' title="' + escapeHtml('当前板卡由 ' + EDS.formatOwnerShort(ctx.lock.owner) + ' 锁定，解除锁定后可提交') + '"')
         : '';
+      const isMineLock = Boolean(ctx && ctx.lock && ctx.lock.status === 'mine');
       const draft = String(v.commitMsg || '').trim();
       const summaryText = draft ? ('草稿：' + draft) : '已收起，展开填写提交说明';
       return '<div class="wsv-composer wsv-commit-composer' + (commitComposerCollapsed ? ' is-collapsed' : '') + '" id="wsvCommitComposer">' +
@@ -456,6 +469,9 @@
           '<span class="wsv-composer-summary">' + escapeHtml(summaryText) + '</span>' +
           '<div class="wsv-composer-body">' +
             '<input type="text" id="wsvCommitMsgInput" class="wsv-composer-input" value="' + escapeHtml(v.commitMsg || '') + '" placeholder="输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区" />' +
+            (isMineLock
+              ? '<label class="check-wrap"><input type="checkbox" id="chkWsvReleaseLockOnCommit"' + (v.releaseLockOnCommit ? ' checked' : '') + ' /><span>提交后释放锁</span></label>'
+              : '') +
             '<button type="button" class="btn btn-xs" id="btnWsvSubmitCommit"' + (commitDisabled ? ' disabled' : '') + (conflictTitle || ' title="使用当前输入的提交说明保存版本 (Git Commit)"') + '>' +
               (v.commitBusy ? '提交中…' : '立即提交') +
             '</button>' +
@@ -520,9 +536,13 @@
         '</div>';
       }
       if (composerMode === 'branch') {
+        const refShort = branchTargetRef === 'HEAD' ? 'HEAD' : shortSha(branchTargetRef);
+        const brHeader = refShort === 'HEAD'
+          ? '新建分支 (Git Branch)'
+          : ('新建分支 (Git Branch · ' + refShort + ')');
         return '<div class="wsv-composer wsv-secondary-composer" id="wsvComposer" style="background:var(--bg-recessed);border-left:3px solid var(--border-control-hi);">' +
           '<div class="wsv-composer-row">' +
-            '<label class="wsv-composer-title" for="wsvBranchNameInput">新建分支 (Git Branch)</label>' +
+            '<label class="wsv-composer-title" for="wsvBranchNameInput">' + escapeHtml(brHeader) + '</label>' +
             '<input type="text" id="wsvBranchNameInput" class="wsv-composer-input" value="' + escapeHtml(v.newBranchName || '') + '" placeholder="输入分支名（如 feat/usb-routing）" />' +
             '<button type="button" class="btn btn-xs" id="btnWsvSubmitBranch"' + ((v.statusBusy || v.commitBusy || v.revisionBusy) ? ' disabled' : '') + '>创建分支</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnWsvCancelComposer">收起</button>' +
@@ -545,13 +565,18 @@
             const isCur = Boolean(b.is_current || nm === v.branch);
             const isProt = isBranchProtected(nm);
             const lane = model.branchLaneMap.has(nm) ? model.branchLaneMap.get(nm) : 0;
+            const busy = Boolean(v.statusBusy || v.commitBusy || v.revisionBusy);
             return '<div class="wsv-ref-item' + (isCur ? ' is-current' : '') + '" tabindex="0" data-branch-name="' + escapeHtml(nm) + '" data-cid="' + escapeHtml(b.commit_id || '') + '" title="' + escapeHtml(nm + (isProt ? '（受保护分支）' : '') + (b.commit_id ? (' @ ' + shortSha(b.commit_id)) : '')) + '">' +
               '<span class="wsv-ref-dot lane-' + lane + '"></span>' +
               '<span class="wsv-ref-name">' + escapeHtml(nm) + '</span>' +
               (isProt ? '<span class="badge warn" title="受保护分支（来自项目配置）">保护</span>' : '') +
               (isCur
                 ? '<span class="badge info">当前</span>'
-                : '<button type="button" class="wsv-ref-switch" data-switch-branch="' + escapeHtml(nm) + '"' + ((v.statusBusy || v.commitBusy || v.revisionBusy || v.editorPending) ? ' disabled' : '') + '>切换</button>') +
+                : '<span class="wsv-ref-actions">' +
+                    '<button type="button" class="wsv-ref-switch" data-switch-branch="' + escapeHtml(nm) + '"' + ((busy || v.editorPending) ? ' disabled' : '') + ' title="切换至分支 ' + escapeHtml(nm) + '">切换</button>' +
+                    '<button type="button" class="wsv-ref-switch" data-compare-branch="' + escapeHtml(nm) + '" title="与当前 HEAD 对比">对比</button>' +
+                    '<button type="button" class="wsv-ref-switch is-danger" data-delete-branch="' + escapeHtml(nm) + '"' + ((isProt || busy) ? ' disabled' : '') + ' title="' + escapeHtml(isProt ? '受保护分支不可删除' : ('删除分支 ' + nm)) + '">删除</button>' +
+                  '</span>') +
             '</div>';
           }).join('');
 
@@ -664,11 +689,10 @@
       }).join('');
     }
 
-    function selectCommitById(cid, automatic = false) {
+    function selectCommitObject(commit, opts) {
+      if (!commit || !commit.commit_id) return false;
+      const o = opts || {};
       const commits = Array.isArray(state.vcs.commits) ? state.vcs.commits : [];
-      const commit = commits.find((c) => String(c.commit_id) === String(cid));
-      if (!commit) return;
-      // Default compareTargetRef to parent commit, else earliest/tagged commit, else workdir
       const parents = Array.isArray(commit.parent_ids) ? commit.parent_ids : [];
       if (parents.length > 0 && commits.some((c) => c.commit_id === parents[0])) {
         compareTargetRef = String(parents[0]);
@@ -679,11 +703,20 @@
       AppStore.select({
         ws: 'versions',
         kind: 'commit',
-        automatic,
+        automatic: Boolean(o.automatic),
+        external: Boolean(o.external),
         id: String(commit.commit_id),
         item: commit,
         label: '提交 ' + shortSha(commit.commit_id),
       });
+      return true;
+    }
+
+    function selectCommitById(cid, automatic = false) {
+      const commits = Array.isArray(state.vcs.commits) ? state.vcs.commits : [];
+      const commit = commits.find((c) => String(c.commit_id) === String(cid));
+      if (!commit) return false;
+      return selectCommitObject(commit, { automatic, external: false });
     }
 
     function ensureDefaultSelection() {
@@ -691,7 +724,7 @@
       if (sel && sel.ws === 'versions') {
         if (sel.kind === 'commit') {
           const exists = (state.vcs.commits || []).some((c) => String(c.commit_id) === String(sel.id));
-          if (exists) return;
+          if (exists || (sel.external && sel.item)) return;
         } else {
           return;
         }
@@ -722,6 +755,7 @@
       }
       composerMode = mode;
       if (mode === 'tag') tagTargetRef = ref || 'HEAD';
+      if (mode === 'branch') branchTargetRef = ref || 'HEAD';
       Router.refreshActive();
       setTimeout(() => {
         const focusId = mode === 'tag' ? 'wsvTagNameInput' : 'wsvBranchNameInput';
@@ -860,6 +894,7 @@
           '<button type="button" class="btn btn-xs" id="btnWsvCompareReview">与所选对比</button>' +
         '</div>' +
         '<div class="eds-ins-actions">' +
+          '<button type="button" class="btn btn-xs" id="btnWsvInsBranchFromCommit" title="从此提交创建新分支 (Git Branch)">从此提交建分支</button>' +
           '<button type="button" class="btn btn-xs" id="btnWsvInsTagCommit" title="为此提交创建发布版本号 (Git Tag)">为此提交打标签</button>' +
           '<button type="button" class="btn btn-xs" id="btnWsvInsViewAnalytics">在趋势中查看</button>' +
         '</div>' +
@@ -913,13 +948,41 @@
       return EDS.InspectorSection('当前版本状态', bodyHtml);
     }
 
+    function getActiveLocksList() {
+      if (typeof vcsGetActiveLocks === 'function') {
+        return vcsGetActiveLocks();
+      }
+      const locks = Array.isArray(state.vcs && state.vcs.locks) ? state.vcs.locks : [];
+      const nowMs = Date.now();
+      const curOwner = String((state.vcs && state.vcs.owner) || '').trim();
+      return locks
+        .filter((l) => {
+          if (!l || l.expired) return false;
+          if (l.expires_at_utc) {
+            const exp = Date.parse(l.expires_at_utc);
+            if (Number.isFinite(exp) && exp <= nowMs) return false;
+          }
+          return true;
+        })
+        .map((l) => {
+          const expMs = l.expires_at_utc ? Date.parse(l.expires_at_utc) : NaN;
+          const remainingSec = Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - nowMs) / 1000)) : 0;
+          const isMine = Boolean(curOwner && String(l.owner || '').trim() === curOwner);
+          return Object.assign({}, l, { remainingSec, isMine });
+        });
+    }
+
     function renderLockInspector(ctx) {
       const lock = ctx.lock || { status: 'unlocked' };
       const rawLock = (vcsGetActiveLockState() || {}).lock || null;
+      const v = state.vcs || {};
       const statusText = lock.status === 'mine'
         ? ('已锁定（' + EDS.formatOwnerShort(lock.owner) + '）')
         : (lock.status === 'conflict' ? ('已被他人锁定（' + EDS.formatOwnerShort(lock.owner) + '）') : '未锁定');
       const remText = lock.remainingSec > 0 ? ('剩余 ' + EDS.formatDuration(lock.remainingSec)) : '—';
+      const reasonInputVal = v.lockReason !== '' && v.lockReason != null
+        ? v.lockReason
+        : (lock.status === 'mine' ? (lock.reason || '') : '');
 
       const bodyHtml =
         '<dl class="eds-ins-kv">' +
@@ -928,13 +991,37 @@
           '<dt>锁定说明</dt><dd>' + escapeHtml(lock.reason || '—') + '</dd>' +
           (rawLock && rawLock.acquired_at_utc ? '<dt>锁定时间</dt><dd class="num">' + escapeHtml(vcsFormatShortTime(rawLock.acquired_at_utc)) + '</dd>' : '') +
         '</dl>' +
+        ((lock.status === 'unlocked' || lock.status === 'mine')
+          ? '<div class="wsv-ins-lock-reason">' +
+              '<label for="wsvInsLockReasonInput">锁定原因</label>' +
+              '<input type="text" id="wsvInsLockReasonInput" value="' + escapeHtml(reasonInputVal) + '" placeholder="输入锁定原因（可选）" />' +
+            '</div>'
+          : '') +
         '<div class="eds-ins-actions">' +
           (lock.status === 'mine'
-            ? '<button type="button" class="btn btn-xs" id="btnWsvInsReleaseLock"' + (state.vcs.lockBusy ? ' disabled' : '') + '>立即解除锁定</button>'
+            ? '<button type="button" class="btn btn-xs" id="btnWsvInsRenewLock"' + (v.lockBusy ? ' disabled' : '') + '>续期</button>' +
+              '<button type="button" class="btn btn-xs" id="btnWsvInsReleaseLock"' + (v.lockBusy ? ' disabled' : '') + '>立即解除锁定</button>'
             : (lock.status === 'unlocked'
-                ? '<button type="button" class="btn btn-xs" id="btnWsvInsAcquireLock"' + (state.vcs.lockBusy ? ' disabled' : '') + '>立即锁定板卡</button>'
+                ? '<button type="button" class="btn btn-xs" id="btnWsvInsAcquireLock"' + (v.lockBusy ? ' disabled' : '') + '>立即锁定板卡</button>'
                 : '')) +
         '</div>';
+
+      const activeLocks = getActiveLocksList();
+      const allLocksHtml = activeLocks.length === 0
+        ? '<div class="wsv-side-empty">当前仓库暂无活跃协作锁</div>'
+        : '<div class="wsv-locks-list">' +
+            activeLocks.map((lk) => {
+              const lkRem = lk.remainingSec > 0 ? EDS.formatDuration(lk.remainingSec) : '即将到期';
+              return '<div class="wsv-lock-list-item' + (lk.isMine ? '' : ' is-other') + '">' +
+                '<div class="wsv-lock-list-head">' +
+                  '<span class="wsv-lock-list-target" title="' + escapeHtml(lk.target || '') + '">' + escapeHtml(lk.target || '—') + '</span>' +
+                  '<span class="badge ' + (lk.isMine ? 'ok' : 'warn') + ' num">' + escapeHtml(lkRem) + '</span>' +
+                '</div>' +
+                '<div class="wsv-lock-list-meta">锁定人：' + escapeHtml(EDS.formatOwnerShort(lk.owner || '')) + '</div>' +
+                (lk.reason ? '<div class="wsv-lock-list-reason">' + escapeHtml(lk.reason) + '</div>' : '') +
+              '</div>';
+            }).join('') +
+          '</div>';
 
       const techRows = rawLock
         ? [
@@ -947,6 +1034,7 @@
         : [];
 
       return EDS.InspectorSection('板卡协作锁', bodyHtml) +
+        EDS.InspectorSection('所有活跃协作锁 (' + activeLocks.length + ')', allLocksHtml) +
         (techRows.length > 0 ? EDS.InspectorSection('', EDS.TechDetails('锁技术详情', techRows)) : '');
     }
 
@@ -995,6 +1083,12 @@
             const btn = panel.querySelector('#btnWsvSubmitCommit');
             if (btn && !btn.disabled) btn.click();
           }
+        });
+      }
+      const chkReleaseLock = panel.querySelector('#chkWsvReleaseLockOnCommit');
+      if (chkReleaseLock) {
+        chkReleaseLock.addEventListener('change', () => {
+          state.vcs.releaseLockOnCommit = chkReleaseLock.checked;
         });
       }
       const btnToggleCommit = panel.querySelector('#btnWsvToggleCommitComposer');
@@ -1206,7 +1300,7 @@
           });
           lockCard.querySelector('.wsv-lock-actions')?.addEventListener('click', (ev) => ev.stopPropagation());
           lockCard.addEventListener('click', (ev) => {
-            if (ev.target && ev.target.closest('button, select, label')) return;
+            if (ev.target && ev.target.closest('button, select, label, input')) return;
             AppStore.select({ ws: 'versions', kind: 'lock', id: 'active-lock', label: '板卡协作锁' });
             Router.refreshActive();
           });
@@ -1234,6 +1328,17 @@
             Router.refreshActive();
           });
         }
+        const reasonInput = panel.querySelector('#wsvLockReasonInput');
+        if (reasonInput) {
+          reasonInput.addEventListener('input', () => { state.vcs.lockReason = reasonInput.value; });
+          reasonInput.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              const btn = panel.querySelector('#btnWsvAcquireLock') || panel.querySelector('#btnWsvRenewLock');
+              if (btn && !btn.disabled) btn.click();
+            }
+          });
+        }
         const ttlSel = panel.querySelector('#wsvLockTtlSelect');
         if (ttlSel) {
           ttlSel.addEventListener('change', () => {
@@ -1244,6 +1349,23 @@
 
         const btnAcq = panel.querySelector('#btnWsvAcquireLock');
         if (btnAcq) btnAcq.addEventListener('click', () => vcsAcquireLock());
+
+        const btnRenew = panel.querySelector('#btnWsvRenewLock');
+        if (btnRenew) {
+          btnRenew.addEventListener('click', () => {
+            const active = (typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {};
+            const curLock = active.lock || null;
+            const curReason = state.vcs.lockReason !== '' && state.vcs.lockReason != null
+              ? state.vcs.lockReason
+              : (curLock && curLock.reason) || '';
+            vcsAcquireLock({
+              target: (curLock && curLock.target) || state.vcs.boardPath,
+              reason: curReason,
+              ttlSeconds: Number(state.vcs.lockTtlSeconds || (curLock && curLock.ttl_seconds) || 3600),
+              renew: true,
+            });
+          });
+        }
 
         const btnRel = panel.querySelector('#btnWsvReleaseLock');
         if (btnRel) btnRel.addEventListener('click', () => vcsReleaseLock());
@@ -1387,9 +1509,10 @@
                 return;
               }
             }
-            const ok = await vcsCreateBranch(nm);
+            const ok = await vcsCreateBranch(nm, branchTargetRef || 'HEAD');
             if (ok) {
               composerMode = null;
+              branchTargetRef = 'HEAD';
               Router.refreshActive();
             }
           });
@@ -1411,13 +1534,39 @@
           });
         });
 
+        panel.querySelectorAll('[data-compare-branch]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const nm = btn.getAttribute('data-compare-branch');
+            if (nm) Router.navigate('review', { baseRef: nm, headRef: 'HEAD' });
+          });
+        });
+
+        panel.querySelectorAll('[data-delete-branch]').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const nm = btn.getAttribute('data-delete-branch');
+            if (nm && !btn.disabled && typeof vcsDeleteBranch === 'function') {
+              vcsDeleteBranch(nm);
+            }
+          });
+        });
+
         const refItems = panel.querySelectorAll('.wsv-ref-item[data-cid], .wsv-ref-item[data-tag-cid]');
         refItems.forEach((el) => {
           const cid = el.getAttribute('data-cid') || el.getAttribute('data-tag-cid');
-          const activate = () => {
-            if (cid) {
-              selectCommitById(cid);
+          const brName = el.getAttribute('data-branch-name') || '';
+          const activate = async () => {
+            if (cid && selectCommitById(cid)) {
               Router.refreshActive();
+              return;
+            }
+            const lookupRef = brName || cid;
+            if (lookupRef && typeof vcsFetchRefCommit === 'function') {
+              const fetched = await vcsFetchRefCommit(lookupRef);
+              if (fetched && selectCommitObject(fetched, { external: true })) {
+                Router.refreshActive();
+              }
             }
           };
           if (typeof EDS !== 'undefined' && typeof EDS.bindKeyboardRow === 'function') {
@@ -1459,7 +1608,7 @@
         if (sel.kind === 'lock') return renderLockInspector(ctx);
         if (sel.kind === 'workdir') return renderWorkdirInspector(ctx);
         if (sel.kind === 'commit' && sel.item) {
-          const current = state.vcs.commits?.find(c => c.commit_id === sel.item.commit_id);
+          const current = state.vcs.commits?.find(c => c.commit_id === sel.item.commit_id) || (sel.external ? sel.item : null);
           if (current) return renderCommitInspector(current, ctx);
         }
         return '';
@@ -1491,6 +1640,10 @@
             }));
           });
         }
+        const btnBrC = bodyEl.querySelector('#btnWsvInsBranchFromCommit');
+        if (btnBrC && sel.kind === 'commit') {
+          btnBrC.addEventListener('click', () => openComposer('branch', sel.id));
+        }
         const btnTagC = bodyEl.querySelector('#btnWsvInsTagCommit');
         if (btnTagC && sel.kind === 'commit') {
           btnTagC.addEventListener('click', () => openComposer('tag', sel.id));
@@ -1509,6 +1662,26 @@
             const baseRef = (state.vcs.headCommit && state.vcs.headCommit.commit_id) || 'HEAD';
             const headRef = '__WORKDIR__';
             Router.navigate('review', { baseRef, headRef });
+          });
+        }
+        const insReason = bodyEl.querySelector('#wsvInsLockReasonInput');
+        if (insReason) {
+          insReason.addEventListener('input', () => { state.vcs.lockReason = insReason.value; });
+        }
+        const btnInsRenew = bodyEl.querySelector('#btnWsvInsRenewLock');
+        if (btnInsRenew) {
+          btnInsRenew.addEventListener('click', () => {
+            const active = (typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {};
+            const curLock = active.lock || null;
+            const curReason = state.vcs.lockReason !== '' && state.vcs.lockReason != null
+              ? state.vcs.lockReason
+              : (curLock && curLock.reason) || '';
+            vcsAcquireLock({
+              target: (curLock && curLock.target) || state.vcs.boardPath,
+              reason: curReason,
+              ttlSeconds: Number(state.vcs.lockTtlSeconds || (curLock && curLock.ttl_seconds) || 3600),
+              renew: true,
+            });
           });
         }
         const btnInsRel = bodyEl.querySelector('#btnWsvInsReleaseLock');

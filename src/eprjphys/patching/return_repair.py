@@ -13,6 +13,7 @@ import shapely as shp
 
 from eprjphys.core.ir import BoardGeometry, Point2D, Via
 from eprjphys.core.payload import crossing_sort_key, make_finding_id
+from eprjphys.core.units import MIL_TO_MM
 from eprjphys.patching.models import AdditivePatch
 from eprjphys.patching.stitch_planner import _Placement, _return_distance, _snap
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
@@ -67,14 +68,14 @@ def _fast_return_sites(via: Via, distance: float, snap) -> list[Point2D]:
     xs = (via.x_mm + radii * _RING_COS[None, :]).ravel()
     ys = (via.y_mm + radii * _RING_SIN[None, :]).ravel()
     probe = snap(0.123456, 0.654321)
-    # Detect standard 1-mil (0.0254 mm) grid snap for vectorized rounding
+    # Detect standard 1-mil (MIL_TO_MM) grid snap for vectorized rounding
     expected_probe = (
-        round(round(0.123456 / 0.0254) * 0.0254, 6),
-        round(round(0.654321 / 0.0254) * 0.0254, 6),
+        round(round(0.123456 / MIL_TO_MM) * MIL_TO_MM, 6),
+        round(round(0.654321 / MIL_TO_MM) * MIL_TO_MM, 6),
     )
     if probe == expected_probe:
-        sx = np.round(np.round(xs / 0.0254) * 0.0254, 6)
-        sy = np.round(np.round(ys / 0.0254) * 0.0254, 6)
+        sx = np.round(np.round(xs / MIL_TO_MM) * MIL_TO_MM, 6)
+        sy = np.round(np.round(ys / MIL_TO_MM) * MIL_TO_MM, 6)
         sx[sx == 0.0] = 0.0
         sy[sy == 0.0] = 0.0
         return list(dict.fromkeys(zip(sx.tolist(), sy.tolist(), strict=True)))

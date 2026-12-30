@@ -7,6 +7,7 @@
     let collision3dStartedAt = 0;
     let collision3dTickTimer = null;
     let collision3dProgressHost = null;
+    let cachedHostMesh = null;
     let activeDeps = null;
 
     function resolveDeps(deps) {
@@ -147,6 +148,7 @@
       const nextKey = boardKeyOf(d.state);
       if (collision3dBoardKey != null && collision3dBoardKey !== nextKey) {
         abortPending(d);
+        cachedHostMesh = null;
         if (d.ui) {
           d.ui.collision3dResult = null;
           d.ui.collision3dError = null;
@@ -168,11 +170,13 @@
       return 'contact'; // TOUCH, HEIGHT, OUT_OF_BOARD
     }
 
-    function normalizeCollision3DFinding(f, idx, deps) {
+    function normalizeCollision3DFinding(f, idx, deps, opts) {
       const d = resolveDeps(deps);
       const numFn = d.edsNum;
       const r = f && typeof f === 'object' ? f : {};
       const m = r.metrics && typeof r.metrics === 'object' ? r.metrics : {};
+      const isWaived = Boolean((opts && opts.waived) || r._waived || r.waived_by);
+      const rowKey = isWaived ? ('w_' + idx) : String(idx);
       const code = String(r.code || r.rule_id || 'COLLISION3D').toUpperCase().replace(/^COLLISION3D_/, '');
       const category = classifyCollision3DCategory(r);
       const refs = typeof d.extractFindingRefdesList === 'function'
@@ -245,8 +249,10 @@
       const fixZh = String(m.fix_zh || r.fix_hint || (/[\u4e00-\u9fff]/.test(String(r.fix || '')) ? r.fix : '') || '').trim();
       const sev = String(r.severity || 'warning').toLowerCase();
       return Object.assign({}, r, {
-        _fid: r._fid || ('c3d_' + idx + '_' + code),
-        _c3dIdx: idx,
+        _fid: r._fid || ((isWaived ? 'c3d_w_' : 'c3d_') + idx + '_' + code),
+        _c3dIdx: rowKey,
+        _waived: isWaived,
+        waived_by: r.waived_by || undefined,
         _category: category,
         _categoryLabelZh: catTitles[category] || category,
         code,
@@ -258,10 +264,11 @@
         coordText,
         x_mm: coords ? coords[0] : null,
         y_mm: coords ? coords[1] : null,
-        refdes: refs.join(', '),
+        refdes: refs.join(','),
         refdes_list: refs,
         fix_hint: fixZh || r.fix || undefined,
-        blocks_signoff: sev === 'error',
+        blocks_signoff: isWaived ? false : sev === 'error',
+        blocking_reason: isWaived ? 'waived' : (sev === 'error' ? 'severity_error' : 'severity_below_error'),
       });
     }
 
@@ -271,7 +278,10 @@
       const r = res && typeof res === 'object' ? res : {};
       const sum = r.summary && typeof r.summary === 'object' ? r.summary : {};
       const rawFindings = Array.isArray(r.findings) ? r.findings : [];
-      const normalized = rawFindings.map((f, idx) => normalizeCollision3DFinding(f, idx, d));
+      const rawWaived = Array.isArray(r.waived_findings) ? r.waived_findings : [];
+      const normalized = rawFindings.map((f, idx) => normalizeCollision3DFinding(f, idx, d, { waived: false }));
+      const waivedNormalized = rawWaived.map((f, idx) => normalizeCollision3DFinding(f, idx, d, { waived: true }));
+      const waivedCount = waivedNormalized.length || (numFn(r.waived_count) != null ? Number(r.waived_count) : 0);
       const buckets = {
         overlap: normalized.filter((f) => f._category === 'overlap'),
         contact: normalized.filter((f) => f._category === 'contact'),
@@ -326,6 +336,8 @@
       };
       return {
         normalized,
+        waivedNormalized,
+        waivedCount,
         buckets,
         overlapCount,
         contactCount,
@@ -340,6 +352,22 @@
         covPctText,
         labels,
       };
+    }
+
+    function syncSelected3DFinding(stats, d) {
+      const sel = d.AppStore && d.AppStore.selection;
+      if (!sel || sel.ws !== 'signoff' || sel.kind !== 'check_finding' || !sel.item) return;
+      const prev = sel.item;
+      if (!String(prev._fid || '').startsWith('c3d_')) return;
+      const all = stats.normalized.concat(stats.waivedNormalized);
+      const match = all.find((it) => it._fid === prev._fid)
+        || all.find((it) => it.rule_id === prev.rule_id && String(it.refdes || '') === String(prev.refdes || ''));
+      if (match) {
+        const buildLabel = typeof d.buildFindingLocateLabel === 'function'
+          ? d.buildFindingLocateLabel
+          : (norm) => norm.rule_name || norm.code || '';
+        d.AppStore?.select?.({ ws: 'signoff', kind: 'check_finding', id: match._fid, item: match, label: buildLabel(match, match.refdes_list || []) });
+      }
     }
 
     async function runCollision3DCheck(deps, opts) {
@@ -396,12 +424,25 @@
         } else if (st.vcs && st.vcs.boardPath) {
           body.board_path = st.vcs.boardPath;
         }
+        if (st.vcs && st.vcs.repoRoot) {
+          body.repo_root = st.vcs.repoRoot;
+        }
+        if (st.vcs && st.vcs.manifestPath) {
+          body.manifest_path = st.vcs.manifestPath;
+        }
         if (inEda) {
-          const hostMesh = await d.collectHost3DMeshForCollision?.();
-          if (!isCurrent()) return;
-          // Never substitute an unverified project cache for a failed live export.
-          if (!hostMesh?.ok || !(hostMesh.obj_zip_base64 || hostMesh.obj_text)) {
-            throw new Error(hostMesh?.message || '未取得活动 PCB 的原生器件网格，无法核验干涉。请检查嘉立创版本与模型绑定。');
+          const reuseMesh = Boolean(opts && opts.reuseMesh);
+          let hostMesh = null;
+          if (reuseMesh && cachedHostMesh && cachedHostMesh.boardKey === reqBoardKey && !st.boardDirty) {
+            hostMesh = cachedHostMesh.mesh;
+          } else {
+            hostMesh = await d.collectHost3DMeshForCollision?.();
+            if (!isCurrent()) return;
+            // Never substitute an unverified project cache for a failed live export.
+            if (!hostMesh?.ok || !(hostMesh.obj_zip_base64 || hostMesh.obj_text)) {
+              throw new Error(hostMesh?.message || '未取得活动 PCB 的原生器件网格，无法核验干涉。请检查嘉立创版本与模型绑定。');
+            }
+            cachedHostMesh = { boardKey: reqBoardKey, mesh: hostMesh };
           }
           if (hostMesh.obj_zip_base64) body.obj_zip_base64 = hostMesh.obj_zip_base64;
           else body.obj_text = hostMesh.obj_text;
@@ -415,13 +456,14 @@
         if (!isCurrent()) return;
         // Older summary responses omit mesh counts, but still identify covered
         // components and findings. An explicit empty mesh is never a valid pass.
-        const summary = resp?.covered_components > 0 || resp?.findings?.length > 0;
+        const summary = resp?.covered_components > 0 || resp?.findings?.length > 0 || resp?.waived_findings?.length > 0;
         if (resp?.ok !== true || !(resp.face_count == null ? summary : resp.face_count > 0) ||
           !(resp.solids_count == null ? summary : resp.solids_count > 0)) {
           throw new Error(resp?.message || '未读取到可用的器件实体，无法核验干涉。');
         }
         ui.collision3dResult = resp;
         const stats = summarizeCollision3D(ui.collision3dResult, d);
+        syncSelected3DFinding(stats, d);
         const errCnt = stats.normalized.filter((x) => String(x.severity || '').toLowerCase() === 'error').length;
         if (d.EpTelemetry && typeof d.EpTelemetry.track === 'function') {
           d.EpTelemetry.track('signoff.collision3d_done', {
@@ -473,24 +515,32 @@
       const d = resolveDeps(deps);
       const esc = d.escapeHtml;
       const ui = d.ui || {};
+      const isWaived = Boolean(norm._waived);
       const sev = String(norm.severity || 'warning').toLowerCase();
-      const strictPromoted = Boolean(ui.collision3dStrict) && COLLISION3D_STRICT_CODES.has(String(norm.code || '').toUpperCase());
-      const isErr = sev === 'error' || strictPromoted;
+      const strictPromoted = !isWaived && Boolean(ui.collision3dStrict) && COLLISION3D_STRICT_CODES.has(String(norm.code || '').toUpperCase());
+      const isErr = !isWaived && (sev === 'error' || strictPromoted);
+      const rowCls = isWaived ? 'is-waived' : (isErr ? 'is-blocker' : 'is-warn');
+      const badgeLvl = isWaived ? 'waived' : (isErr ? 'fail' : 'warn');
+      const badgeLabel = isWaived ? '已豁免' : (isErr ? '阻断' : '警告');
       const isSel = Boolean(d.AppStore && d.AppStore.selection && d.AppStore.selection.ws === 'signoff' && d.AppStore.selection.id === norm._fid);
       const refs = norm.refdes_list || [];
       const refText = refs.length > 0 ? refs.join(' ↔ ') : '';
+      const expText = isWaived && norm.waived_by && norm.waived_by.expires_on
+        ? ('到期 ' + norm.waived_by.expires_on)
+        : '';
       const canLoc = typeof d.canCrossProbeFinding === 'function' ? d.canCrossProbeFinding(norm) : false;
       const locBtn = canLoc
-        ? '<button type="button" class="btn btn-xs so-c3d-locate-btn" data-c3d-idx="' + norm._c3dIdx + '">画布定位</button>'
+        ? '<button type="button" class="btn btn-xs so-c3d-locate-btn" data-c3d-idx="' + esc(String(norm._c3dIdx)) + '">画布定位</button>'
         : '';
-      return '<div class="so-finding-row ' + (isErr ? 'is-blocker' : 'is-warn') + (isSel ? ' selected' : '') + '" data-c3d-idx="' + norm._c3dIdx + '" tabindex="0" role="button">' +
+      return '<div class="so-finding-row ' + rowCls + (isSel ? ' selected' : '') + '" data-c3d-idx="' + esc(String(norm._c3dIdx)) + '" data-fid="' + esc(norm._fid) + '" tabindex="0" role="button">' +
         '<div class="so-finding-head">' +
           '<div class="so-finding-title">' +
-            d.EDS.VerdictBadge(isErr ? 'fail' : 'warn', { label: isErr ? '阻断' : '警告' }) +
+            d.EDS.VerdictBadge(badgeLvl, { label: badgeLabel }) +
             '<span class="so-finding-rule mono">' + esc(norm.code) + '</span>' +
             '<span>' + esc(norm.titleZh || norm._categoryLabelZh) + '</span>' +
             (refText ? '<span class="so-verdict-chip mono">' + esc(refText) + '</span>' : '') +
             (norm.coordText ? '<span class="so-verdict-chip mono">' + esc(norm.coordText) + '</span>' : '') +
+            (expText ? '<span class="so-verdict-chip mono">' + esc(expText) + '</span>' : '') +
           '</div>' +
           '<span class="so-finding-links">' + locBtn + '</span>' +
         '</div>' +
@@ -543,25 +593,31 @@
       ).length;
       const hasAnyWarn = stats.contactCount > 0 || stats.missingModelCount > 0 || stats.unmappedCount > 0;
       const strictFail = (Boolean(ui.collision3dStrict) && hasAnyWarn) || res.verdict_status === 'fail';
+      const hasWaived = stats.waivedCount > 0 || res.verdict_status === 'waived';
       const partial = stats.missingModelCount > 0 || stats.unmappedCount > 0 ||
-        res.verdict_status !== 'pass' || !stats.fullCoverage;
+        (res.verdict_status !== 'pass' && res.verdict_status !== 'waived') || !stats.fullCoverage;
       const verdictLvl = stats.overlapCount > 0
         ? 'fail'
         : ((errCnt > 0 || strictFail)
             ? 'fail'
-            : (partial
-                ? 'conditional'
-                : (hasAnyWarn ? 'warn' : 'full')));
+            : (hasWaived
+                ? 'waived'
+                : (partial
+                    ? 'conditional'
+                    : (hasAnyWarn ? 'warn' : 'full'))));
       const verdictLabel = stats.overlapCount > 0
         ? '存在实体干涉'
         : ((errCnt > 0 || strictFail)
             ? '严格模式未通过'
-            : (partial
-                ? (stats.missingModelCount > 0 && stats.coveredComps > 0
-                    ? '有条件通过（模型未全覆盖）' : '仅检查已匹配的模型')
-                : (hasAnyWarn ? '存在间距/归属告警' : '3D 核验通过')));
+            : (hasWaived
+                ? '已豁免通过'
+                : (partial
+                    ? (stats.missingModelCount > 0 && stats.coveredComps > 0
+                        ? '有条件通过（模型未全覆盖）' : '仅检查已匹配的模型')
+                    : (hasAnyWarn ? '存在间距/归属告警' : '3D 核验通过'))));
 
-      const activeFilter = ['all', 'overlap', 'contact', 'missing_model', 'unmapped'].includes(ui.collision3dFilter)
+      const validFilters = ['all', 'overlap', 'contact', 'missing_model', 'unmapped', 'waived'];
+      const activeFilter = validFilters.includes(ui.collision3dFilter)
         ? ui.collision3dFilter
         : 'all';
 
@@ -592,12 +648,16 @@
         '</button>' +
       '</div>';
 
+      const allCount = stats.normalized.length + stats.waivedCount;
       const filterPillsHtml = '<div class="so-findings-controls" role="tablist" aria-label="3D 核验分类筛选">' +
-        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'all' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'all' ? '0' : '-1') + '" data-c3d-filter="all">全部类别（' + stats.normalized.length + '）</button>' +
+        '<button type="button" class="so-filter-pill' + (activeFilter === 'all' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'all' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'all' ? '0' : '-1') + '" data-c3d-filter="all">全部类别（' + allCount + '）</button>' +
         '<button type="button" class="so-filter-pill' + (activeFilter === 'overlap' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'overlap' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'overlap' ? '0' : '-1') + '" data-c3d-filter="overlap">' + esc(stats.labels.overlap) + '</button>' +
         '<button type="button" class="so-filter-pill' + (activeFilter === 'contact' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'contact' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'contact' ? '0' : '-1') + '" data-c3d-filter="contact">' + esc(stats.labels.contact) + '</button>' +
         '<button type="button" class="so-filter-pill' + (activeFilter === 'missing_model' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'missing_model' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'missing_model' ? '0' : '-1') + '" data-c3d-filter="missing_model">' + esc(stats.labels.missing_model) + '</button>' +
         '<button type="button" class="so-filter-pill' + (activeFilter === 'unmapped' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'unmapped' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'unmapped' ? '0' : '-1') + '" data-c3d-filter="unmapped">' + esc(stats.labels.unmapped) + '</button>' +
+        (stats.waivedCount > 0
+          ? '<button type="button" class="so-filter-pill' + (activeFilter === 'waived' ? ' active' : '') + '" role="tab" aria-selected="' + (activeFilter === 'waived' ? 'true' : 'false') + '" tabindex="' + (activeFilter === 'waived' ? '0' : '-1') + '" data-c3d-filter="waived">已豁免（' + stats.waivedCount + '）</button>'
+          : '') +
       '</div>';
 
       const categorySections = [
@@ -607,11 +667,33 @@
         { key: 'unmapped', title: stats.labels.unmapped, blocking: Boolean(ui.collision3dStrict), items: stats.buckets.unmapped },
       ];
 
+      const renderWaivedGroup = (openByDefault) => (
+        '<details class="so-finding-group" data-c3d-group="waived"' + (openByDefault ? ' open' : '') + '>' +
+          '<summary data-so-group-count="waived">已豁免（' + stats.waivedNormalized.length + '）</summary>' +
+          '<div class="so-finding-list" data-so-finding-list="waived">' +
+            stats.waivedNormalized.map((item) => renderCollision3DRow(item, d)).join('') +
+          '</div>' +
+        '</details>'
+      );
+
       const totalCategoryCount = stats.overlapCount + stats.contactCount + stats.missingModelCount + stats.unmappedCount;
       let rowsHtml = '';
-      if (stats.normalized.length === 0 && totalCategoryCount === 0 && !partial && !strictFail) {
-        rowsHtml = '<div class="so-pass-notice"><span>✓ 所有贴装器件均已绑定并导出 3D 实体，无交叠干涉、表面接触、浮高下沉或未归属实体。</span><span class="mono">' + esc('模型覆盖率 ' + stats.covPctText) + '</span></div>';
-      } else if (stats.normalized.length === 0) {
+      if (activeFilter === 'waived') {
+        if (stats.waivedNormalized.length === 0) {
+          rowsHtml = '<div class="so-pass-notice"><span>当前无已豁免条目。</span><button type="button" class="btn btn-xs" data-c3d-filter="all">查看全部类别</button></div>';
+        } else {
+          rowsHtml = renderWaivedGroup(true);
+        }
+      } else if (stats.normalized.length === 0 && totalCategoryCount === 0 && !partial && !strictFail) {
+        rowsHtml = '<div class="so-pass-notice"><span>✓ ' +
+          (stats.waivedCount > 0
+            ? ('无未豁免的 3D 干涉异常（已豁免 ' + stats.waivedCount + ' 项）。')
+            : '所有贴装器件均已绑定并导出 3D 实体，无交叠干涉、表面接触、浮高下沉或未归属实体。') +
+          '</span><span class="mono">' + esc('模型覆盖率 ' + stats.covPctText) + '</span></div>';
+        if (stats.waivedNormalized.length > 0) {
+          rowsHtml += renderWaivedGroup(true);
+        }
+      } else if (stats.normalized.length === 0 && stats.waivedNormalized.length === 0) {
         rowsHtml = '<div class="so-caveat-notice"><span>⚠ 当前核验汇总检出：' +
           esc([stats.labels.overlap, stats.labels.contact, stats.labels.missing_model, stats.labels.unmapped].join(' · ')) +
           '（当前结果未附带逐项明细条目，可重新点击「3D 干涉」获取完整明细列表）。</span></div>';
@@ -640,6 +722,9 @@
               '<div class="so-finding-list">' + sec.items.map((item) => renderCollision3DRow(item, d)).join('') + '</div>' +
             '</div>'
           ).join('');
+        if (stats.waivedNormalized.length > 0) {
+          rowsHtml += renderWaivedGroup(false);
+        }
       }
 
       return '<section class="so-section' + (ui.collision3dCollapsed ? ' is-collapsed' : '') + '" id="soCollision3dSection">' +
@@ -648,6 +733,7 @@
           '<div class="so-verdict-meta">' +
             d.EDS.VerdictBadge(verdictLvl, { label: verdictLabel }) +
             '<span class="so-verdict-chip mono">模型覆盖率 ' + esc(stats.covPctText) + '</span>' +
+            (stats.waivedCount > 0 ? '<span class="so-verdict-chip is-waived">已豁免 ' + stats.waivedCount + '</span>' : '') +
             '<label class="so-verdict-chip" style="cursor:pointer;"><input type="checkbox" id="chkSoCollisionStrict"' + (ui.collision3dStrict ? ' checked' : '') + '> 严格模式（缺模型/接触阻断）</label>' +
             '<button type="button" class="btn btn-xs" id="btnSo3dMechanicalExport" title="打开机械导出（3D 模型、顶/背板图纸与 1:1 尺寸预览）">机械导出</button>' +
             '<button type="button" class="btn btn-xs btn-ghost" id="btnSoToggleCollision3d" aria-expanded="' + String(!ui.collision3dCollapsed) + '" title="' + (ui.collision3dCollapsed ? '展开 3D 干涉核验明细' : '收起 3D 干涉核验明细') + '">' +
@@ -657,7 +743,7 @@
         '</div>' +
         '<div class="so-c3d-body">' +
           summaryCardsHtml +
-          (stats.normalized.length > 0 ? filterPillsHtml : '') +
+          (allCount > 0 ? filterPillsHtml : '') +
           rowsHtml +
         '</div>' +
       '</section>';
@@ -733,15 +819,17 @@
         });
       });
       const stats = summarizeCollision3D(ui.collision3dResult, d);
-      const byIdx = new Map(stats.normalized.map((item) => [item._c3dIdx, item]));
+      const byIdx = new Map(
+        stats.normalized.concat(stats.waivedNormalized).map((item) => [String(item._c3dIdx), item])
+      );
       const buildLabel = typeof d.buildFindingLocateLabel === 'function'
         ? d.buildFindingLocateLabel
         : (norm) => norm.rule_name || norm.code || '';
       panel.querySelectorAll('.so-c3d-locate-btn[data-c3d-idx]').forEach((btn) => {
         btn.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const idx = Number(btn.getAttribute('data-c3d-idx'));
-          const norm = byIdx.get(idx);
+          const idxKey = String(btn.getAttribute('data-c3d-idx') || '');
+          const norm = byIdx.get(idxKey);
           if (norm) {
             d.AppStore?.select?.({ ws: 'signoff', kind: 'check_finding', id: norm._fid, item: norm, label: buildLabel(norm, norm.refdes_list || []) });
             d.locateSignoffFindingInEda?.(norm);
@@ -749,9 +837,9 @@
         });
       });
       panel.querySelectorAll('#soCollision3dSection .so-finding-row[data-c3d-idx]').forEach((row) => {
-        const idx = Number(row.getAttribute('data-c3d-idx'));
+        const idxKey = String(row.getAttribute('data-c3d-idx') || '');
         const selectC3DRow = () => {
-          const norm = byIdx.get(idx);
+          const norm = byIdx.get(idxKey);
           if (norm) {
             d.AppStore?.select?.({ ws: 'signoff', kind: 'check_finding', id: norm._fid, item: norm, label: buildLabel(norm, norm.refdes_list || []) });
             panel.querySelectorAll('#soCollision3dSection .so-finding-row').forEach((r) => r.classList.toggle('selected', r === row));

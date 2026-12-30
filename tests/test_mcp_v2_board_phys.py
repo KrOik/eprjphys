@@ -115,6 +115,7 @@ def test_cython_annotations_and_no_legacy_imports() -> None:
     owned_files = [
         REPO_ROOT / "src/eprjphys/services/__init__.py",
         REPO_ROOT / "src/eprjphys/services/board_service.py",
+        REPO_ROOT / "src/eprjphys/services/layout_audit_service.py",
         REPO_ROOT / "src/eprjphys/services/power_service.py",
         REPO_ROOT / "src/eprjphys/services/signal_service.py",
         REPO_ROOT / "src/eprjphys/mcp/schemas/board.py",
@@ -859,6 +860,222 @@ async def test_board_ampacity_and_layout_audit_mcp_cli_parity(
         )
         assert not gated.is_error
         assert gated.structured_content["gate"]["schema"] == "eprjphys.layout-gate.v1"
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_ampacity_and_layout_audit_parity_uppercase_sheet_and_project_dir(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI and MCP share identical behavior for uppercase .KICAD_SCH sheets and project dirs."""
+    from eprjphys.cli.main import main as cli_main
+
+    # Guardrail: CLI and MCP transport adapters must not import private helpers.
+    forbidden_private_imports = {"_resolve_source_path", "_positive", "_sheet_ratings"}
+    for rel in (
+        "src/eprjphys/cli/ampacity.py",
+        "src/eprjphys/cli/layout_audit.py",
+        "src/eprjphys/mcp/routers/board.py",
+    ):
+        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                imported = {alias.name for alias in node.names}
+                assert not (imported & forbidden_private_imports), (
+                    f"Private helper imported in {rel}: {imported & forbidden_private_imports}"
+                )
+
+    proj_dir = tmp_path / "kicad_project"
+    proj_dir.mkdir()
+    pcb = proj_dir / "power.kicad_pcb"
+    pcb.write_text(
+        """(kicad_pcb (version 20240108) (generator pcbnew)
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup
+    (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "core") (thickness 1.5))
+      (layer "B.Cu" (type "copper") (thickness 0.035))
+    )
+  )
+  (net 0 "")
+  (net 1 "VIN")
+  (net 2 "VOUT")
+  (net 3 "GND")
+  (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts") (width 0.1))
+  (footprint "Package_TO_SOT_SMD:SOT-23-5" (layer "F.Cu") (at 8 10)
+    (property "Reference" "U7")
+    (property "Value" "LDO")
+    (fp_rect (start -2 -2) (end 2 2) (layer "F.Fab") (stroke (width 0.1)))
+    (fp_rect (start -2.5 -2.5) (end 2.5 2.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1 0) (size 1.0 1.0) (layers "F.Cu") (net 1 "VIN") (pinfunction "VIN"))
+    (pad "2" smd rect (at 1 0) (size 1.0 1.0) (layers "F.Cu") (net 2 "VOUT") (pinfunction "VOUT"))
+    (pad "3" smd rect (at 0 1.5) (size 1.0 1.0) (layers "F.Cu") (net 3 "GND") (pinfunction "GND"))
+  )
+  (footprint "Capacitor_SMD:C_0805" (layer "F.Cu") (at 20 10)
+    (property "Reference" "C22")
+    (property "Value" "10u")
+    (fp_rect (start -1.5 -1) (end 1.5 1) (layer "F.Fab") (stroke (width 0.1)))
+    (fp_rect (start -2 -1.5) (end 2 1.5) (layer "F.CrtYd") (stroke (width 0.05)))
+    (pad "1" smd rect (at -1 0) (size 1.0 1.0) (layers "F.Cu") (net 2 "VOUT"))
+    (pad "2" smd rect (at 1 0) (size 1.0 1.0) (layers "F.Cu") (net 3 "GND"))
+  )
+  (segment (start 9 10) (end 19 10) (width 0.25) (layer "F.Cu") (net 2))
+  (segment (start 8 11.5) (end 21 11.5) (width 1.5) (layer "F.Cu") (net 3))
+  (segment (start 21 11.5) (end 21 10) (width 1.5) (layer "F.Cu") (net 3))
+)
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (proj_dir / "power.kicad_pro").write_text(
+        json.dumps({"board": {"design_settings": {"rules": {"min_clearance": 0.2}}}}),
+        encoding="utf-8",
+    )
+    (proj_dir / "SUPPLY.KICAD_SCH").write_text(
+        """(kicad_sch
+  (lib_symbols (symbol "Power:Reg" (property "Description" "3A LDO regulator")))
+  (symbol (lib_id "Power:Reg") (property "Reference" "U7") (property "Value" "LDO")))""",
+        encoding="utf-8",
+    )
+
+    # 1. Project directory + uppercase .KICAD_SCH sheet: CLI ampacity
+    cli_amp_rc = cli_main(
+        [
+            "board",
+            "ampacity",
+            str(proj_dir),
+            "--sheet",
+            "SUPPLY.KICAD_SCH",
+            "--copper-um",
+            "35",
+            "--strict",
+        ]
+    )
+    cli_amp = json.loads(capsys.readouterr().out)
+    assert cli_amp_rc == 1
+    assert cli_amp["status"] == "fail"
+    assert cli_amp["stages"][0]["rating_a"] == pytest.approx(3.0)
+
+    # 2. Project directory + uppercase .KICAD_SCH sheet: CLI layout-audit
+    cli_aud_rc = cli_main(
+        [
+            "board",
+            "layout-audit",
+            str(proj_dir),
+            "--sheet",
+            "SUPPLY.KICAD_SCH",
+            "--copper-um",
+            "35",
+            "--strict",
+        ]
+    )
+    cli_aud = json.loads(capsys.readouterr().out)
+
+    # 3. Invalid sheet suffix and traversal return structured INVALID_ARGUMENT errors on CLI
+    for bad_sheet in ("../SUPPLY.KICAD_SCH", "notes.txt"):
+        rc_amp = cli_main(["board", "ampacity", str(proj_dir), "--sheet", bad_sheet])
+        err_amp = json.loads(capsys.readouterr().err)
+        assert rc_amp != 0
+        assert err_amp["error_code"] == "INVALID_ARGUMENT"
+        assert "local .kicad_sch basename" in err_amp["error"]
+
+        rc_aud = cli_main(["board", "layout-audit", str(proj_dir), "--sheet", bad_sheet])
+        err_aud = json.loads(capsys.readouterr().err)
+        assert rc_aud != 0
+        assert err_aud["error_code"] == "INVALID_ARGUMENT"
+        assert "local .kicad_sch basename" in err_aud["error"]
+
+    # 4. Project directory with .kicad_pro but no .kicad_pcb returns FILE_NOT_FOUND on CLI
+    orphan_dir = tmp_path / "orphan_kicad_proj"
+    orphan_dir.mkdir()
+    (orphan_dir / "missing.kicad_pro").write_text("{}", encoding="utf-8")
+    rc_orphan_amp = cli_main(["board", "ampacity", str(orphan_dir)])
+    err_orphan_amp = json.loads(capsys.readouterr().err)
+    assert rc_orphan_amp != 0
+    assert "No .kicad_pcb" in err_orphan_amp["error"]
+
+    rc_orphan_aud = cli_main(["board", "layout-audit", str(orphan_dir)])
+    err_orphan_aud = json.loads(capsys.readouterr().err)
+    assert rc_orphan_aud != 0
+    assert "No .kicad_pcb" in err_orphan_aud["error"]
+
+    server = _build_server()
+    async with open_client_session(server) as session:
+        # 5. MCP ampacity matches CLI ampacity for project directory + uppercase .KICAD_SCH
+        mcp_amp = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {
+                "board_path": str(proj_dir),
+                "sheet": "SUPPLY.KICAD_SCH",
+                "copper_um": 35.0,
+                "strict": True,
+            },
+        )
+        assert not mcp_amp.is_error
+        sc_amp = mcp_amp.structured_content
+        assert sc_amp["status"] == cli_amp["status"]
+        assert sc_amp["exit_code"] == cli_amp_rc
+        assert sc_amp["board_sha256"] == cli_amp["board_sha256"]
+        assert sc_amp["stages"] == cli_amp["stages"]
+        assert sc_amp["paths"] == cli_amp["paths"]
+
+        # 6. MCP layout_audit matches CLI layout-audit for project directory + uppercase .KICAD_SCH
+        mcp_aud = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {
+                "board_path": str(proj_dir),
+                "sheet": "SUPPLY.KICAD_SCH",
+                "copper_um": 35.0,
+                "strict": True,
+            },
+        )
+        assert not mcp_aud.is_error
+        sc_aud = mcp_aud.structured_content
+        assert sc_aud["schema"] == cli_aud["schema"]
+        assert sc_aud["status"] == cli_aud["status"]
+        assert sc_aud["exit_code"] == cli_aud_rc
+        assert sc_aud["board_sha256"] == cli_aud["board_sha256"]
+        assert sc_aud["metrics"] == cli_aud["metrics"]
+        assert sc_aud["ampacity"] == cli_aud["ampacity"]
+
+        # 7. MCP rejects invalid sheet basenames identically to CLI
+        for bad_sheet in ("../SUPPLY.KICAD_SCH", "notes.txt"):
+            bad_amp = await session.call_tool(
+                "eprjphys_board_ampacity",
+                {"board_path": str(proj_dir), "sheet": bad_sheet},
+            )
+            assert bad_amp.is_error
+            bad_aud = await session.call_tool(
+                "eprjphys_board_layout_audit",
+                {"board_path": str(proj_dir), "sheet": bad_sheet},
+            )
+            assert bad_aud.is_error
+
+        # 8. MCP rejects orphan KiCad project directory identically to CLI
+        bad_dir_amp = await session.call_tool(
+            "eprjphys_board_ampacity",
+            {"board_path": str(orphan_dir)},
+        )
+        assert bad_dir_amp.is_error
+        bad_dir_aud = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {"board_path": str(orphan_dir)},
+        )
+        assert bad_dir_aud.is_error
+
+        # 9. MCP preserves ARTIFACT_NOT_FOUND for unknown a_* candidate/baseline IDs
+        missing_art = await session.call_tool(
+            "eprjphys_board_layout_audit",
+            {"board_path": str(proj_dir), "baseline": "a_missing_report_id"},
+        )
+        assert missing_art.is_error
+        assert missing_art.structured_content["error_code"] == "ARTIFACT_NOT_FOUND"
 
 
 @pytest.mark.integration

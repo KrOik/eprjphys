@@ -58,10 +58,22 @@
       }
     }
 
-    function buildCacheKey(slot, tw, th, dpr) {
+    function buildCacheKey(slot, tw, th, dpr, diff) {
       const c = state.vcs.diffCam;
-      const iso = state.vcs.diffIsolation;
-      const isoSig = iso ? (iso.kind + ':' + (iso.value || '')) : '';
+      const iso = ensureIsolationState();
+      const isoActive = iso.active ? 1 : 0;
+      const isoSource = iso.source || 'none';
+      let isoTargetKey = '';
+      if (iso.active) {
+        if (isoSource === 'search') {
+          isoTargetKey = revUi.ecnQuery.trim().toLowerCase();
+        } else if (isoSource === 'ecn') {
+          const target = getActiveIsolationTarget(diff || vcsCurrentDiff());
+          const resolvedKey = target ? ((target.net || '') + ':' + (target.refdes || '')) : '';
+          isoTargetKey = (revUi.selectedEcnId || '') + ':' + resolvedKey;
+        }
+      }
+      const isoSig = isoActive + ':' + isoSource + ':' + isoTargetKey;
       return slot + '|' + tw + '|' + th + '|' + dpr + '|'
         + c.scale + '|' + c.ox + '|' + c.oy + '|'
         + (revUi.cacheRev || 0) + '|' + isoSig + '|'
@@ -1473,7 +1485,7 @@
 
     function getCachedLayerCanvas(slot, diff, w, h, tw, th, dpr) {
       const entry = revUi.cache[slot];
-      const key = buildCacheKey(slot, tw, th, dpr);
+      const key = buildCacheKey(slot, tw, th, dpr, diff);
       if (entry.canvas && entry.diff === diff && entry.key === key) {
         return entry.canvas;
       }
@@ -2725,6 +2737,7 @@
           iso.active = true;
           iso.source = 'ecn';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -3035,7 +3048,7 @@
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
-                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' + // eds-allow: copy
               '</div>' +
               '<div class="ws-rev-drawer-right">' +
                 '<div class="ws-rev-stepper" aria-label="ECN 抽屉步进">' +
@@ -3249,6 +3262,7 @@
             iso.source = 'ecn';
           }
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -3259,6 +3273,7 @@
           iso.active = false;
           iso.source = 'none';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -3593,6 +3608,7 @@
             updateEcnStepperUi();
             updateIsolationUi();
             if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
+              invalidateOffscreenCaches(false);
               scheduleDraw();
             }
             const next = body.querySelector('#wsRevEcnSearch');
@@ -3675,6 +3691,7 @@
             iso.source = revUi.ecnQuery.trim() ? 'search' : 'ecn';
           }
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
@@ -3942,8 +3959,11 @@
             const coordLbl = panel.querySelector('#wsRevPinCoord');
             const pinInp = panel.querySelector('#wsRevPinInput');
             if (comp) {
-              comp.style.left = Math.max(8, Math.min(rect.width - 264, sx + 10)) + 'px';
-              comp.style.top = Math.max(8, Math.min(rect.height - 148, sy + 10)) + 'px';
+              const stageRect = stage.getBoundingClientRect();
+              const stageX = ev.clientX - stageRect.left;
+              const stageY = ev.clientY - stageRect.top;
+              comp.style.left = Math.max(8, Math.min(stageRect.width - 264, stageX + 10)) + 'px';
+              comp.style.top = Math.max(8, Math.min(stageRect.height - 148, stageY + 10)) + 'px';
               if (coordLbl) coordLbl.textContent = 'X ' + wx.toFixed(2) + ', Y ' + wy.toFixed(2) + ' mm';
               if (pinInp) pinInp.value = '';
               comp.classList.add('show');
@@ -4035,6 +4055,7 @@
           iso.active = false;
           iso.source = 'none';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         }
         return;
