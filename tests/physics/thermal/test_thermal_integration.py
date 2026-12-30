@@ -1190,6 +1190,9 @@ def test_pipeline_run_bench_includes_jlc_and_2r_calibration() -> None:
     assert res["thermal_2r_calibration"]["passed"] is True
     assert res["via_barrel_analytical_calibration"]["passed"] is True
     assert res["thermal_1d_conduction_calibration"]["passed"] is True
+    assert res["straight_trace_refinement_calibration"]["passed"] is True
+    assert res["lcorner_conduction_calibration"]["passed"] is True
+    assert res["electro_thermal_fixed_point_calibration"]["passed"] is True
     if res.get("skfem_lshape_busbar_calibration") is not None:
         assert res["skfem_lshape_busbar_calibration"]["passed"] is True
     assert "reference_calibration" not in res
