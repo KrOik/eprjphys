@@ -1007,7 +1007,12 @@ HTML_REPORT_APP_JS: str = r"""
             }
           });
           valText = nearest
-            ? nearest.net + " (" + nearest.kind + ", " + nearest.length_mm + " mm)"
+            ? nearest.net +
+              " (" +
+              (nearest.kind_label || "回流路径不连续") +
+              ", " +
+              nearest.length_mm +
+              " mm)"
             : "附近无跨分割";
         } else {
           valText = "未计算";
