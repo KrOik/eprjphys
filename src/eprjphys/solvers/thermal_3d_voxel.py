@@ -1,0 +1,1755 @@
+"""3D Cartesian and 2-to-1 AMR finite-volume (FVM) solid thermal solver primitives.
+
+Builds pure-NumPy/SciPy 3D voxel solid conductance graphs, exposed exterior faces,
+Dirichlet boundary faces, parametric finned heatsinks, BVH-voxelized arbitrary
+meshes, solid-to-PCB / solid-to-junction TIM couplings, and stagnant-air gap
+couplings for direct assembly into ``CachedThermalModel``'s global SPD CSR matrix.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from eprjphys.core.units import MM_TO_METERS, mm_to_m
+from eprjphys.solvers.collision_3d import (
+    BoardSurface3D,
+    Solid3D,
+    TriangleBVH,
+    point_inside_bvh,
+)
+
+STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
+CELSIUS_TO_KELVIN: float = 273.15
+
+# Common volumetric thermal properties: (k [W/(m*K)], rho*cp [J/(m^3*K)], emissivity)
+RHO_CP_ALUMINUM_J_PER_M3K: float = 2.42e6  # 2700 kg/m^3 * 897 J/(kg*K)
+RHO_CP_COPPER_J_PER_M3K: float = 3.45e6  # 8960 kg/m^3 * 385 J/(kg*K)
+RHO_CP_STEEL_J_PER_M3K: float = 3.80e6  # 7850 kg/m^3 * 484 J/(kg*K)
+RHO_CP_PACKAGE_J_PER_M3K: float = 1.80e6  # epoxy mold compound + silicon die average
+K_ALUMINUM_W_PER_MK: float = 200.0
+K_COPPER_W_PER_MK: float = 398.0
+K_AIR_300K_W_PER_MK: float = 0.0263
+
+DEFAULT_MAX_SOLID_VOXELS: int = 100_000
+
+# Face normal codes used by exterior-face convection/radiation coupling:
+# 0: +Z (horizontal_up), 1: -Z (horizontal_down), 2: +/-X or +/-Y (vertical)
+FACE_ORIENT_UP: int = 0
+FACE_ORIENT_DOWN: int = 1
+FACE_ORIENT_VERTICAL: int = 2
+
+_FACE_NAMES: tuple[str, ...] = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
+_FACE_DELTAS: tuple[tuple[int, int, int], ...] = (
+    (-1, 0, 0),
+    (1, 0, 0),
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+)
+_FACE_AXIS: tuple[int, ...] = (0, 0, 1, 1, 2, 2)
+_FACE_ORIENT: tuple[int, ...] = (
+    FACE_ORIENT_VERTICAL,
+    FACE_ORIENT_VERTICAL,
+    FACE_ORIENT_VERTICAL,
+    FACE_ORIENT_VERTICAL,
+    FACE_ORIENT_DOWN,
+    FACE_ORIENT_UP,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SolidMaterialProps:
+    """Isotropic thermal material properties for a 3D solid domain."""
+
+    k_w_per_mk: float = K_ALUMINUM_W_PER_MK
+    rho_cp_j_per_m3k: float = RHO_CP_ALUMINUM_J_PER_M3K
+    emissivity: float = 0.85
+    name: str = "aluminum"
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.k_w_per_mk) or self.k_w_per_mk <= 0.0:
+            raise ValueError("SolidMaterialProps.k_w_per_mk must be positive and finite.")
+        if not math.isfinite(self.rho_cp_j_per_m3k) or self.rho_cp_j_per_m3k <= 0.0:
+            raise ValueError("SolidMaterialProps.rho_cp_j_per_m3k must be positive and finite.")
+        if not math.isfinite(self.emissivity) or not (0.0 <= self.emissivity <= 1.0):
+            raise ValueError("SolidMaterialProps.emissivity must be in [0.0, 1.0].")
+
+
+@dataclass(frozen=True, slots=True)
+class ThermalInterfaceSpec:
+    """Thermal interface material (TIM) and contact resistance specification.
+
+    Total area-specific interface resistance is
+    ``R''_iface = t_tim_m / k_tim_w_per_mk + r_c1_m2k_per_w + r_c2_m2k_per_w`` [m^2*K/W],
+    yielding ``G_iface = A_patch / R''_iface`` [W/K].
+    """
+
+    t_tim_m: float = 0.0
+    k_tim_w_per_mk: float = 3.0
+    r_c1_m2k_per_w: float = 0.0
+    r_c2_m2k_per_w: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.t_tim_m) or self.t_tim_m < 0.0:
+            raise ValueError("t_tim_m must be non-negative and finite.")
+        if not math.isfinite(self.k_tim_w_per_mk) or self.k_tim_w_per_mk <= 0.0:
+            raise ValueError("k_tim_w_per_mk must be positive and finite.")
+        if not math.isfinite(self.r_c1_m2k_per_w) or self.r_c1_m2k_per_w < 0.0:
+            raise ValueError("r_c1_m2k_per_w must be non-negative and finite.")
+        if not math.isfinite(self.r_c2_m2k_per_w) or self.r_c2_m2k_per_w < 0.0:
+            raise ValueError("r_c2_m2k_per_w must be non-negative and finite.")
+
+    @property
+    def area_resistance_m2k_per_w(self) -> float:
+        return (
+            (self.t_tim_m / self.k_tim_w_per_mk if self.t_tim_m > 0.0 else 0.0)
+            + self.r_c1_m2k_per_w
+            + self.r_c2_m2k_per_w
+        )
+
+
+def interface_conductance_w_per_k(
+    area_m2: float | np.ndarray,
+    interface: ThermalInterfaceSpec,
+    *,
+    half_cell_resistance_m2k_per_w: float | np.ndarray = 0.0,
+) -> float | np.ndarray:
+    """Compute thermal interface conductance ``G = A / (t_TIM/k_TIM + R_c1 + R_c2 + R_half)``."""
+    r_tot = interface.area_resistance_m2k_per_w + half_cell_resistance_m2k_per_w
+    if isinstance(area_m2, np.ndarray) or isinstance(r_tot, np.ndarray):
+        a_arr = np.asarray(area_m2, dtype=np.float64)
+        r_arr = np.asarray(r_tot, dtype=np.float64)
+        return np.where(r_arr > 0.0, a_arr / np.maximum(r_arr, 1.0e-30), 0.0)
+    if r_tot <= 0.0:
+        return 0.0
+    return float(area_m2) / float(r_tot)
+
+
+@dataclass(frozen=True, slots=True)
+class SolidHeatPatch:
+    """Localized heat power injected directly into a 3D solid face or sub-volume."""
+
+    name: str
+    power_w: float
+    box_mm: tuple[float, float, float, float, float, float]
+    face: str | None = None  # optional face filter: "z_min", "z_max", etc.
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.power_w) or self.power_w < 0.0:
+            raise ValueError(f"SolidHeatPatch {self.name!r} power_w must be non-negative finite.")
+        if self.face is not None and self.face not in _FACE_NAMES:
+            raise ValueError(f"Unsupported SolidHeatPatch face {self.face!r}; expected one of {_FACE_NAMES}.")
+
+
+@dataclass(frozen=True, slots=True)
+class AirGapSpec:
+    """Stagnant-air conduction and linearized radiation across a narrow parallel gap."""
+
+    solid_a: str
+    solid_b: str  # solid name, or "board_top" / "board_bottom"
+    max_gap_mm: float = 5.0
+    k_air_w_per_mk: float = K_AIR_300K_W_PER_MK
+    emissivity_a: float = 0.85
+    emissivity_b: float = 0.85
+    include_radiation: bool = True
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.max_gap_mm) or self.max_gap_mm <= 0.0:
+            raise ValueError("AirGapSpec.max_gap_mm must be positive and finite.")
+        if not math.isfinite(self.k_air_w_per_mk) or self.k_air_w_per_mk <= 0.0:
+            raise ValueError("AirGapSpec.k_air_w_per_mk must be positive and finite.")
+
+
+@dataclass(slots=True)
+class ThermalSolid3DSpec:
+    """Specification for a 3D voxel/AMR FVM solid coupled into ``CachedThermalModel``."""
+
+    name: str
+    # Geometry: supply one of box_mm, solid_3d, (mesh_vertices_mm + mesh_faces), or voxel_mask.
+    box_mm: tuple[float, float, float, float, float, float] | None = None
+    solid_3d: Solid3D | None = None
+    mesh_vertices_mm: np.ndarray | None = None
+    mesh_faces: np.ndarray | None = None
+    voxel_mask: np.ndarray | None = None
+    x_edges_mm: np.ndarray | None = None
+    y_edges_mm: np.ndarray | None = None
+    z_edges_mm: np.ndarray | None = None
+
+    # Thermal material (scalar or 3D array matching voxel_mask for multi-material solids)
+    k_w_per_mk: float | np.ndarray = K_ALUMINUM_W_PER_MK
+    rho_cp_j_per_m3k: float | np.ndarray = RHO_CP_ALUMINUM_J_PER_M3K
+    emissivity: float = 0.85
+    h_conv_w_per_m2k: float | None = None
+
+    # Boundary conditions on outer AABB faces ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
+    adiabatic_faces: frozenset[str] = field(default_factory=frozenset)
+    fixed_temp_faces: Mapping[str, float] = field(default_factory=dict)
+    heat_patches: Sequence[SolidHeatPatch] = ()
+
+    # Coupling to 2.5D PCB or 2R junction nodes
+    attach_layer: str | None = None
+    attach_junctions: tuple[str, ...] = ()
+    interface: ThermalInterfaceSpec = field(default_factory=ThermalInterfaceSpec)
+    contact_z_tolerance_mm: float = 0.25
+
+    # Discretization and AMR controls
+    voxel_size_mm: float | tuple[float, float, float] | None = None
+    amr_levels: int = 0
+    amr_refine_boxes_mm: Sequence[tuple[float, float, float, float, float, float]] = ()
+    surface_area_correction: bool = True
+    max_voxels: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("ThermalSolid3DSpec.name must be non-empty.")
+        if self.amr_levels < 0 or self.amr_levels > 4:
+            raise ValueError("ThermalSolid3DSpec.amr_levels must be in [0, 4].")
+        for f in self.adiabatic_faces:
+            if f not in _FACE_NAMES:
+                raise ValueError(f"Unknown adiabatic face {f!r}; expected one of {_FACE_NAMES}.")
+        for f, t_val in self.fixed_temp_faces.items():
+            if f not in _FACE_NAMES:
+                raise ValueError(f"Unknown fixed_temp face {f!r}; expected one of {_FACE_NAMES}.")
+            if not math.isfinite(float(t_val)):
+                raise ValueError(f"fixed_temp_faces[{f!r}] must be finite.")
+
+
+@dataclass(slots=True)
+class Solid3DThermalResult:
+    """Solved 3D temperature field and heat-flow diagnostics for one coupled 3D solid."""
+
+    name: str
+    node_ids: np.ndarray
+    centers_mm: np.ndarray  # (N, 3)
+    cell_sizes_mm: np.ndarray  # (N, 3)
+    temperatures_c: np.ndarray  # (N,)
+    peak_temp_c: float
+    mean_temp_c: float
+    min_temp_c: float
+    total_volume_m3: float
+    heat_capacity_j_per_k: float
+    power_in_w: float = 0.0
+    convection_heat_w: float = 0.0
+    radiation_heat_w: float = 0.0
+    fixed_bc_heat_w: float = 0.0
+    surface_area_scale: float = 1.0
+
+
+@dataclass(slots=True)
+class VoxelSolidMesh:
+    """Discretized 3D Cartesian / 2-to-1 AMR FVM solid ready for global CSR assembly."""
+
+    name: str
+    spec: ThermalSolid3DSpec
+    n_cells: int
+    centers_mm: np.ndarray  # (N, 3)
+    sizes_mm: np.ndarray  # (N, 3)
+    levels: np.ndarray  # (N,) int32
+    k_w_per_mk: np.ndarray  # (N,)
+    rho_cp_j_per_m3k: np.ndarray  # (N,)
+    volumes_m3: np.ndarray  # (N,)
+    aabb_min_mm: tuple[float, float, float]
+    aabb_max_mm: tuple[float, float, float]
+
+    # Internal conductance edges (local cell indices 0..n_cells-1)
+    edge_u: np.ndarray
+    edge_v: np.ndarray
+    edge_g: np.ndarray
+
+    # Exterior faces (local cell indices 0..n_cells-1)
+    ext_cell_ids: np.ndarray
+    ext_face_codes: np.ndarray  # 0..5 matching _FACE_NAMES
+    ext_area_m2: np.ndarray
+    ext_orient: np.ndarray  # 0=up, 1=down, 2=vertical
+    ext_r_half_m2k_per_w: np.ndarray
+    ext_emissivity: np.ndarray
+    ext_h_override: np.ndarray  # NaN -> use model convection; else explicit h [W/(m^2*K)]
+    ext_face_centers_mm: np.ndarray  # (M, 3)
+
+    # Fixed-temperature (Dirichlet) exterior faces (local cell indices)
+    fixed_cell_ids: np.ndarray
+    fixed_g_w_per_k: np.ndarray
+    fixed_temp_c: np.ndarray
+
+    # Heat patch loads (local cell indices, watts)
+    patch_rhs_w: np.ndarray  # (N,)
+    surface_area_scale: float = 1.0
+
+
+def _harmonic_face_conductance(
+    k1: float | np.ndarray,
+    k2: float | np.ndarray,
+    d1_m: float | np.ndarray,
+    d2_m: float | np.ndarray,
+    area_m2: float | np.ndarray,
+) -> float | np.ndarray:
+    """Conservative two-point face conductance with harmonic conductivity.
+
+    For equal cell widths ``d1 == d2 == d``, this reduces identically to
+    ``(2 * k1 * k2 / (k1 + k2)) * (area_m2 / d)``.
+    """
+    r_series = 0.5 * d1_m / np.maximum(k1, 1.0e-30) + 0.5 * d2_m / np.maximum(k2, 1.0e-30)
+    return area_m2 / np.maximum(r_series, 1.0e-30)
+
+
+def _box_intersects_box(
+    a_min: np.ndarray,
+    a_max: np.ndarray,
+    b_box: tuple[float, float, float, float, float, float],
+) -> np.ndarray:
+    """Vectorized AABB intersection test between ``(N, 3)`` boxes and one 6-tuple box."""
+    return (
+        (a_max[:, 0] >= b_box[0] - 1.0e-9)
+        & (a_min[:, 0] <= b_box[3] + 1.0e-9)
+        & (a_max[:, 1] >= b_box[1] - 1.0e-9)
+        & (a_min[:, 1] <= b_box[4] + 1.0e-9)
+        & (a_max[:, 2] >= b_box[2] - 1.0e-9)
+        & (a_min[:, 2] <= b_box[5] + 1.0e-9)
+    )
+
+
+def _resolve_voxel_step(
+    extents_mm: tuple[float, float, float],
+    requested: float | tuple[float, float, float] | None,
+    max_voxels: int,
+    amr_levels: int,
+) -> tuple[int, int, int]:
+    """Choose base Cartesian grid counts ``(nx, ny, nz)`` respecting ``max_voxels``."""
+    lx, ly, lz = extents_mm
+    if requested is None:
+        # Aim for ~2000-8000 base cells (or fewer when AMR will refine locally).
+        target = max(64, min(max_voxels // (8 ** min(amr_levels, 2)), 4096))
+        vol = max(lx * ly * lz, 1.0e-9)
+        step = (vol / float(target)) ** (1.0 / 3.0)
+        sx = sy = sz = max(step, 0.05)
+    elif isinstance(requested, (tuple, list)):
+        sx, sy, sz = float(requested[0]), float(requested[1]), float(requested[2])
+    else:
+        sx = sy = sz = float(requested)
+
+    if sx <= 0.0 or sy <= 0.0 or sz <= 0.0:
+        raise ValueError("voxel_size_mm must be positive.")
+
+    nx = max(1, int(round(lx / sx)))
+    ny = max(1, int(round(ly / sy)))
+    nz = max(1, int(round(lz / sz)))
+
+    # Enforce explicit DOF cap on the base grid.
+    base_cap = max(1, max_voxels)
+    if nx * ny * nz > base_cap:
+        scale = (float(nx * ny * nz) / float(base_cap)) ** (1.0 / 3.0)
+        nx = max(1, int(math.floor(nx / scale)))
+        ny = max(1, int(math.floor(ny / scale)))
+        nz = max(1, int(math.floor(nz / scale)))
+        while nx * ny * nz > base_cap:
+            if nx >= ny and nx >= nz and nx > 1:
+                nx -= 1
+            elif ny >= nx and ny >= nz and ny > 1:
+                ny -= 1
+            elif nz > 1:
+                nz -= 1
+            else:
+                break
+    return nx, ny, nz
+
+
+def _build_tensor_grid_mesh(
+    spec: ThermalSolid3DSpec,
+    mask: np.ndarray,
+    x_edges_mm: np.ndarray,
+    y_edges_mm: np.ndarray,
+    z_edges_mm: np.ndarray,
+    k_grid: np.ndarray,
+    rho_cp_grid: np.ndarray,
+    *,
+    mesh_surface_area_mm2: float | None = None,
+) -> VoxelSolidMesh:
+    """Build a uniform or non-uniform tensor-product Cartesian FVM mesh (amr_levels == 0)."""
+    nx, ny, nz = mask.shape
+    dx_arr = np.diff(x_edges_mm)
+    dy_arr = np.diff(y_edges_mm)
+    dz_arr = np.diff(z_edges_mm)
+    xc = 0.5 * (x_edges_mm[:-1] + x_edges_mm[1:])
+    yc = 0.5 * (y_edges_mm[:-1] + y_edges_mm[1:])
+    zc = 0.5 * (z_edges_mm[:-1] + z_edges_mm[1:])
+
+    ix, iy, iz = np.nonzero(mask)
+    n_cells = int(ix.size)
+    if n_cells == 0:
+        raise ValueError(f"3D solid {spec.name!r} voxelized to 0 active cells.")
+
+    cell_idx = np.full((nx, ny, nz), -1, dtype=np.int32)
+    cell_idx[ix, iy, iz] = np.arange(n_cells, dtype=np.int32)
+
+    centers_mm = np.column_stack((xc[ix], yc[iy], zc[iz]))
+    sizes_mm = np.column_stack((dx_arr[ix], dy_arr[iy], dz_arr[iz]))
+    levels = np.zeros(n_cells, dtype=np.int32)
+    k_vals = k_grid[ix, iy, iz].astype(np.float64, copy=False)
+    rcp_vals = rho_cp_grid[ix, iy, iz].astype(np.float64, copy=False)
+
+    dx_m = sizes_mm[:, 0] * MM_TO_METERS
+    dy_m = sizes_mm[:, 1] * MM_TO_METERS
+    dz_m = sizes_mm[:, 2] * MM_TO_METERS
+    volumes_m3 = dx_m * dy_m * dz_m
+
+    # Internal 6-neighbor face conductances along +X, +Y, +Z.
+    u_parts: list[np.ndarray] = []
+    v_parts: list[np.ndarray] = []
+    g_parts: list[np.ndarray] = []
+
+    if nx > 1:
+        pair_x = mask[:-1, :, :] & mask[1:, :, :]
+        px, py, pz = np.nonzero(pair_x)
+        if px.size:
+            u = cell_idx[px, py, pz]
+            v = cell_idx[px + 1, py, pz]
+            area = (dy_arr[py] * MM_TO_METERS) * (dz_arr[pz] * MM_TO_METERS)
+            g = _harmonic_face_conductance(
+                k_grid[px, py, pz],
+                k_grid[px + 1, py, pz],
+                dx_arr[px] * MM_TO_METERS,
+                dx_arr[px + 1] * MM_TO_METERS,
+                area,
+            )
+            u_parts.append(u)
+            v_parts.append(v)
+            g_parts.append(g)
+
+    if ny > 1:
+        pair_y = mask[:, :-1, :] & mask[:, 1:, :]
+        px, py, pz = np.nonzero(pair_y)
+        if px.size:
+            u = cell_idx[px, py, pz]
+            v = cell_idx[px, py + 1, pz]
+            area = (dx_arr[px] * MM_TO_METERS) * (dz_arr[pz] * MM_TO_METERS)
+            g = _harmonic_face_conductance(
+                k_grid[px, py, pz],
+                k_grid[px, py + 1, pz],
+                dy_arr[py] * MM_TO_METERS,
+                dy_arr[py + 1] * MM_TO_METERS,
+                area,
+            )
+            u_parts.append(u)
+            v_parts.append(v)
+            g_parts.append(g)
+
+    if nz > 1:
+        pair_z = mask[:, :, :-1] & mask[:, :, 1:]
+        px, py, pz = np.nonzero(pair_z)
+        if px.size:
+            u = cell_idx[px, py, pz]
+            v = cell_idx[px, py, pz + 1]
+            area = (dx_arr[px] * MM_TO_METERS) * (dy_arr[py] * MM_TO_METERS)
+            g = _harmonic_face_conductance(
+                k_grid[px, py, pz],
+                k_grid[px, py, pz + 1],
+                dz_arr[pz] * MM_TO_METERS,
+                dz_arr[pz + 1] * MM_TO_METERS,
+                area,
+            )
+            u_parts.append(u)
+            v_parts.append(v)
+            g_parts.append(g)
+
+    edge_u = np.concatenate(u_parts) if u_parts else np.zeros(0, dtype=np.int32)
+    edge_v = np.concatenate(v_parts) if v_parts else np.zeros(0, dtype=np.int32)
+    edge_g = np.concatenate(g_parts) if g_parts else np.zeros(0, dtype=np.float64)
+
+    aabb_min = (float(x_edges_mm[0]), float(y_edges_mm[0]), float(z_edges_mm[0]))
+    aabb_max = (float(x_edges_mm[-1]), float(y_edges_mm[-1]), float(z_edges_mm[-1]))
+
+    # Extract exposed exterior faces across all 6 directions.
+    ext_cell_list: list[np.ndarray] = []
+    ext_code_list: list[np.ndarray] = []
+    ext_area_list: list[np.ndarray] = []
+    ext_orient_list: list[np.ndarray] = []
+    ext_rhalf_list: list[np.ndarray] = []
+    ext_fc_list: list[np.ndarray] = []
+
+    fixed_cell_list: list[np.ndarray] = []
+    fixed_g_list: list[np.ndarray] = []
+    fixed_t_list: list[np.ndarray] = []
+
+    total_raw_ext_area_m2 = 0.0
+
+    for f_code, fname in enumerate(_FACE_NAMES):
+        dx_step, dy_step, dz_step = _FACE_DELTAS[f_code]
+        axis = _FACE_AXIS[f_code]
+
+        # Identify active cells whose neighbor in direction f_code is outside/empty.
+        exposed = mask.copy()
+        if dx_step == -1:
+            exposed[1:, :, :] &= ~mask[:-1, :, :]
+        elif dx_step == 1:
+            exposed[:-1, :, :] &= ~mask[1:, :, :]
+        elif dy_step == -1:
+            exposed[:, 1:, :] &= ~mask[:, :-1, :]
+        elif dy_step == 1:
+            exposed[:, :-1, :] &= ~mask[:, 1:, :]
+        elif dz_step == -1:
+            exposed[:, :, 1:] &= ~mask[:, :, :-1]
+        else:
+            exposed[:, :, :-1] &= ~mask[:, :, 1:]
+
+        ex, ey, ez = np.nonzero(exposed)
+        if not ex.size:
+            continue
+
+        cids = cell_idx[ex, ey, ez]
+        if axis == 0:
+            f_area = (dy_arr[ey] * MM_TO_METERS) * (dz_arr[ez] * MM_TO_METERS)
+            d_n_m = dx_arr[ex] * MM_TO_METERS
+            fx = x_edges_mm[ex] if dx_step < 0 else x_edges_mm[ex + 1]
+            fy = yc[ey]
+            fz = zc[ez]
+            at_outer = np.abs(fx - (aabb_min[0] if dx_step < 0 else aabb_max[0])) <= 1.0e-6
+        elif axis == 1:
+            f_area = (dx_arr[ex] * MM_TO_METERS) * (dz_arr[ez] * MM_TO_METERS)
+            d_n_m = dy_arr[ey] * MM_TO_METERS
+            fx = xc[ex]
+            fy = y_edges_mm[ey] if dy_step < 0 else y_edges_mm[ey + 1]
+            fz = zc[ez]
+            at_outer = np.abs(fy - (aabb_min[1] if dy_step < 0 else aabb_max[1])) <= 1.0e-6
+        else:
+            f_area = (dx_arr[ex] * MM_TO_METERS) * (dy_arr[ey] * MM_TO_METERS)
+            d_n_m = dz_arr[ez] * MM_TO_METERS
+            fx = xc[ex]
+            fy = yc[ey]
+            fz = z_edges_mm[ez] if dz_step < 0 else z_edges_mm[ez + 1]
+            at_outer = np.abs(fz - (aabb_min[2] if dz_step < 0 else aabb_max[2])) <= 1.0e-6
+
+        total_raw_ext_area_m2 += float(np.sum(f_area))
+        k_loc = k_grid[ex, ey, ez]
+        r_half = 0.5 * d_n_m / np.maximum(k_loc, 1.0e-30)
+
+        # Split into fixed-temperature outer faces, adiabatic outer faces, and active convective faces.
+        if fname in spec.fixed_temp_faces:
+            t_fix = float(spec.fixed_temp_faces[fname])
+            is_fix = at_outer
+            if np.any(is_fix):
+                fixed_cell_list.append(cids[is_fix])
+                fixed_g_list.append(f_area[is_fix] / np.maximum(r_half[is_fix], 1.0e-30))
+                fixed_t_list.append(np.full(int(np.count_nonzero(is_fix)), t_fix, dtype=np.float64))
+            keep = ~is_fix
+        elif fname in spec.adiabatic_faces:
+            keep = ~at_outer
+        else:
+            keep = np.ones(cids.size, dtype=bool)
+
+        if np.any(keep):
+            ext_cell_list.append(cids[keep])
+            ext_code_list.append(np.full(int(np.count_nonzero(keep)), f_code, dtype=np.int8))
+            ext_area_list.append(f_area[keep])
+            ext_orient_list.append(
+                np.full(int(np.count_nonzero(keep)), _FACE_ORIENT[f_code], dtype=np.int8)
+            )
+            ext_rhalf_list.append(r_half[keep])
+            ext_fc_list.append(np.column_stack((fx[keep], fy[keep], fz[keep])))
+
+    area_scale = 1.0
+    if (
+        spec.surface_area_correction
+        and mesh_surface_area_mm2 is not None
+        and mesh_surface_area_mm2 > 0.0
+        and total_raw_ext_area_m2 > 0.0
+    ):
+        mesh_area_m2 = mesh_surface_area_mm2 * 1.0e-6
+        area_scale = float(np.clip(mesh_area_m2 / total_raw_ext_area_m2, 0.5, 1.2))
+
+    ext_cell_ids = np.concatenate(ext_cell_list) if ext_cell_list else np.zeros(0, dtype=np.int32)
+    ext_face_codes = np.concatenate(ext_code_list) if ext_code_list else np.zeros(0, dtype=np.int8)
+    ext_area_m2 = (
+        np.concatenate(ext_area_list) * area_scale if ext_area_list else np.zeros(0, dtype=np.float64)
+    )
+    ext_orient = np.concatenate(ext_orient_list) if ext_orient_list else np.zeros(0, dtype=np.int8)
+    ext_r_half = np.concatenate(ext_rhalf_list) if ext_rhalf_list else np.zeros(0, dtype=np.float64)
+    ext_face_centers = (
+        np.vstack(ext_fc_list) if ext_fc_list else np.zeros((0, 3), dtype=np.float64)
+    )
+    ext_emissivity = np.full(ext_cell_ids.size, float(spec.emissivity), dtype=np.float64)
+    h_ov = math.nan if spec.h_conv_w_per_m2k is None else float(spec.h_conv_w_per_m2k)
+    ext_h_override = np.full(ext_cell_ids.size, h_ov, dtype=np.float64)
+
+    fixed_cell_ids = (
+        np.concatenate(fixed_cell_list) if fixed_cell_list else np.zeros(0, dtype=np.int32)
+    )
+    fixed_g_w_per_k = (
+        np.concatenate(fixed_g_list) if fixed_g_list else np.zeros(0, dtype=np.float64)
+    )
+    fixed_temp_c = np.concatenate(fixed_t_list) if fixed_t_list else np.zeros(0, dtype=np.float64)
+
+    patch_rhs_w = _compute_heat_patch_rhs(
+        spec, centers_mm, sizes_mm, aabb_min, aabb_max
+    )
+
+    return VoxelSolidMesh(
+        name=spec.name,
+        spec=spec,
+        n_cells=n_cells,
+        centers_mm=centers_mm,
+        sizes_mm=sizes_mm,
+        levels=levels,
+        k_w_per_mk=k_vals,
+        rho_cp_j_per_m3k=rcp_vals,
+        volumes_m3=volumes_m3,
+        aabb_min_mm=aabb_min,
+        aabb_max_mm=aabb_max,
+        edge_u=edge_u,
+        edge_v=edge_v,
+        edge_g=edge_g,
+        ext_cell_ids=ext_cell_ids,
+        ext_face_codes=ext_face_codes,
+        ext_area_m2=ext_area_m2,
+        ext_orient=ext_orient,
+        ext_r_half_m2k_per_w=ext_r_half,
+        ext_emissivity=ext_emissivity,
+        ext_h_override=ext_h_override,
+        ext_face_centers_mm=ext_face_centers,
+        fixed_cell_ids=fixed_cell_ids,
+        fixed_g_w_per_k=fixed_g_w_per_k,
+        fixed_temp_c=fixed_temp_c,
+        patch_rhs_w=patch_rhs_w,
+        surface_area_scale=area_scale,
+    )
+
+
+def _build_amr_grid_mesh(
+    spec: ThermalSolid3DSpec,
+    base_mask: np.ndarray,
+    aabb_min: tuple[float, float, float],
+    aabb_max: tuple[float, float, float],
+    k_scalar_or_grid: float | np.ndarray,
+    rcp_scalar_or_grid: float | np.ndarray,
+    *,
+    bvh: TriangleBVH | None = None,
+    mesh_surface_area_mm2: float | None = None,
+    max_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+) -> VoxelSolidMesh:
+    """Build a 2-to-1 balanced Cartesian AMR FVM mesh with conservative hanging-node faces."""
+    nx0, ny0, nz0 = base_mask.shape
+    dx0 = (aabb_max[0] - aabb_min[0]) / float(nx0)
+    dy0 = (aabb_max[1] - aabb_min[1]) / float(ny0)
+    dz0 = (aabb_max[2] - aabb_min[2]) / float(nz0)
+    max_lvl = int(spec.amr_levels)
+
+    # Collect refinement boxes: explicit boxes + heat patch boxes.
+    refine_boxes: list[tuple[float, float, float, float, float, float]] = list(
+        spec.amr_refine_boxes_mm
+    )
+    for hp in spec.heat_patches:
+        refine_boxes.append(hp.box_mm)
+
+    # Start with active level-0 cells: set of (level, ix, iy, iz).
+    ix0, iy0, iz0 = np.nonzero(base_mask)
+    if not ix0.size:
+        raise ValueError(f"3D solid {spec.name!r} voxelized to 0 active cells.")
+    cells: set[tuple[int, int, int, int]] = {
+        (0, int(i), int(j), int(k)) for i, j, k in zip(ix0, iy0, iz0, strict=True)
+    }
+
+    def _cell_bounds(lvl: int, ix: int, iy: int, iz: int) -> tuple[float, float, float, float, float, float]:
+        scale = 0.5 ** lvl
+        sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
+        x0 = aabb_min[0] + ix * sx
+        y0 = aabb_min[1] + iy * sy
+        z0 = aabb_min[2] + iz * sz
+        return (x0, y0, z0, x0 + sx, y0 + sy, z0 + sz)
+
+    def _split_cell(c: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+        lvl, ix, iy, iz = c
+        nl = lvl + 1
+        out: list[tuple[int, int, int, int]] = []
+        for ox in (0, 1):
+            for oy in (0, 1):
+                for oz in (0, 1):
+                    out.append((nl, 2 * ix + ox, 2 * iy + oy, 2 * iz + oz))
+        return out
+
+    # Step 1: Refine cells intersecting refinement boxes (or BVH boundary cells if no boxes given).
+    for lvl in range(max_lvl):
+        to_split: list[tuple[int, int, int, int]] = []
+        level_cells = [c for c in cells if c[0] == lvl]
+        if not level_cells:
+            break
+        if refine_boxes:
+            for c in level_cells:
+                b = _cell_bounds(*c)
+                for rb in refine_boxes:
+                    if (
+                        b[3] >= rb[0] - 1.0e-9
+                        and b[0] <= rb[3] + 1.0e-9
+                        and b[4] >= rb[1] - 1.0e-9
+                        and b[1] <= rb[4] + 1.0e-9
+                        and b[5] >= rb[2] - 1.0e-9
+                        and b[2] <= rb[5] + 1.0e-9
+                    ):
+                        to_split.append(c)
+                        break
+        elif bvh is not None:
+            # Refine boundary cells (cells with at least one empty same-level neighbor).
+            for c in level_cells:
+                _, ix, iy, iz = c
+                for dx_s, dy_s, dz_s in _FACE_DELTAS:
+                    if (lvl, ix + dx_s, iy + dy_s, iz + dz_s) not in cells:
+                        to_split.append(c)
+                        break
+        if not to_split:
+            break
+        # Respect max_voxels budget (+7 net cells per split).
+        budget = max(0, (max_voxels - len(cells)) // 7)
+        if len(to_split) > budget:
+            to_split = to_split[:budget]
+        if not to_split:
+            break
+
+        children_all: list[tuple[int, int, int, int]] = []
+        for c in to_split:
+            cells.remove(c)
+            children_all.extend(_split_cell(c))
+
+        if bvh is not None and children_all:
+            # Filter newly refined children against the exact BVH so curved boundaries sharpen.
+            pts = np.empty((len(children_all), 3), dtype=np.float64)
+            scale = 0.5 ** (lvl + 1)
+            sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
+            for idx_c, (_, cx_i, cy_i, cz_i) in enumerate(children_all):
+                pts[idx_c, 0] = aabb_min[0] + (cx_i + 0.5) * sx
+                pts[idx_c, 1] = aabb_min[1] + (cy_i + 0.5) * sy
+                pts[idx_c, 2] = aabb_min[2] + (cz_i + 0.5) * sz
+            inside = point_inside_bvh(pts, bvh)
+            for idx_c, ch in enumerate(children_all):
+                if inside[idx_c]:
+                    cells.add(ch)
+        else:
+            cells.update(children_all)
+
+    # Step 2: Enforce 2-to-1 balance across all face neighbors (bottom-up from max_lvl down to 2).
+    for lvl in range(max_lvl, 1, -1):
+        changed = True
+        while changed:
+            changed = False
+            to_balance: set[tuple[int, int, int, int]] = set()
+            for c in cells:
+                if c[0] != lvl:
+                    continue
+                _, ix, iy, iz = c
+                for dx_s, dy_s, dz_s in _FACE_DELTAS:
+                    nx_i, ny_i, nz_i = ix + dx_s, iy + dy_s, iz + dz_s
+                    if nx_i < 0 or ny_i < 0 or nz_i < 0:
+                        continue
+                    # Check if a neighbor exists at level <= lvl - 2.
+                    for c_lvl in range(lvl - 2, -1, -1):
+                        shift = lvl - c_lvl
+                        cand = (c_lvl, nx_i >> shift, ny_i >> shift, nz_i >> shift)
+                        if cand in cells:
+                            to_balance.add(cand)
+                            break
+            if to_balance:
+                for c in to_balance:
+                    if len(cells) + 7 > max_voxels:
+                        break
+                    cells.remove(c)
+                    cells.update(_split_cell(c))
+                    changed = True
+
+    # Sort deterministically for reproducible node ordering.
+    cell_list = sorted(cells)
+    n_cells = len(cell_list)
+    if n_cells == 0:
+        raise ValueError(f"3D solid {spec.name!r} AMR mesh has 0 active cells.")
+    cell_map: dict[tuple[int, int, int, int], int] = {c: i for i, c in enumerate(cell_list)}
+
+    centers_mm = np.empty((n_cells, 3), dtype=np.float64)
+    sizes_mm = np.empty((n_cells, 3), dtype=np.float64)
+    levels = np.empty(n_cells, dtype=np.int32)
+    k_vals = np.empty(n_cells, dtype=np.float64)
+    rcp_vals = np.empty(n_cells, dtype=np.float64)
+
+    k_is_arr = isinstance(k_scalar_or_grid, np.ndarray)
+    rcp_is_arr = isinstance(rcp_scalar_or_grid, np.ndarray)
+
+    for idx_c, (lvl, ix, iy, iz) in enumerate(cell_list):
+        scale = 0.5 ** lvl
+        sx, sy, sz = dx0 * scale, dy0 * scale, dz0 * scale
+        centers_mm[idx_c, 0] = aabb_min[0] + (ix + 0.5) * sx
+        centers_mm[idx_c, 1] = aabb_min[1] + (iy + 0.5) * sy
+        centers_mm[idx_c, 2] = aabb_min[2] + (iz + 0.5) * sz
+        sizes_mm[idx_c, 0] = sx
+        sizes_mm[idx_c, 1] = sy
+        sizes_mm[idx_c, 2] = sz
+        levels[idx_c] = lvl
+        b_ix, b_iy, b_iz = ix >> lvl, iy >> lvl, iz >> lvl
+        k_vals[idx_c] = (
+            float(k_scalar_or_grid[b_ix, b_iy, b_iz]) if k_is_arr else float(k_scalar_or_grid)
+        )
+        rcp_vals[idx_c] = (
+            float(rcp_scalar_or_grid[b_ix, b_iy, b_iz]) if rcp_is_arr else float(rcp_scalar_or_grid)
+        )
+
+    volumes_m3 = (
+        (sizes_mm[:, 0] * MM_TO_METERS)
+        * (sizes_mm[:, 1] * MM_TO_METERS)
+        * (sizes_mm[:, 2] * MM_TO_METERS)
+    )
+
+    # Step 3: Build conservative internal + hanging-node conductances and exterior faces.
+    u_list: list[int] = []
+    v_list: list[int] = []
+    g_list: list[float] = []
+
+    ext_cell_list: list[int] = []
+    ext_code_list: list[int] = []
+    ext_area_list: list[float] = []
+    ext_orient_list: list[int] = []
+    ext_rhalf_list: list[float] = []
+    ext_fc_list: list[tuple[float, float, float]] = []
+
+    fixed_cell_list: list[int] = []
+    fixed_g_list: list[float] = []
+    fixed_t_list: list[float] = []
+
+    total_raw_ext_area_m2 = 0.0
+
+    for cid, (lvl, ix, iy, iz) in enumerate(cell_list):
+        sx_m = mm_to_m(sizes_mm[cid, 0])
+        sy_m = mm_to_m(sizes_mm[cid, 1])
+        sz_m = mm_to_m(sizes_mm[cid, 2])
+        dims_m = (sx_m, sy_m, sz_m)
+        k_i = k_vals[cid]
+
+        for f_code, fname in enumerate(_FACE_NAMES):
+            dx_s, dy_s, dz_s = _FACE_DELTAS[f_code]
+            axis = _FACE_AXIS[f_code]
+            if axis == 0:
+                f_area = sy_m * sz_m
+            elif axis == 1:
+                f_area = sx_m * sz_m
+            else:
+                f_area = sx_m * sy_m
+            d_i = dims_m[axis]
+
+            nx_i, ny_i, nz_i = ix + dx_s, iy + dy_s, iz + dz_s
+
+            # 1. Check same-level neighbor.
+            nb_same = cell_map.get((lvl, nx_i, ny_i, nz_i))
+            if nb_same is not None:
+                # Emit only for +X, +Y, +Z (f_code in {1, 3, 5}) so each face is stamped once.
+                if f_code in (1, 3, 5):
+                    g = float(_harmonic_face_conductance(k_i, k_vals[nb_same], d_i, d_i, f_area))
+                    u_list.append(cid)
+                    v_list.append(nb_same)
+                    g_list.append(g)
+                continue
+
+            # 2. Check coarser neighbor (level - 1) -> hanging-node sub-face (stamped from fine side).
+            if lvl > 0 and nx_i >= 0 and ny_i >= 0 and nz_i >= 0:
+                nb_coarse = cell_map.get((lvl - 1, nx_i >> 1, ny_i >> 1, nz_i >> 1))
+                if nb_coarse is not None:
+                    d_coarse = mm_to_m(sizes_mm[nb_coarse, axis])
+                    g = float(
+                        _harmonic_face_conductance(k_i, k_vals[nb_coarse], d_i, d_coarse, f_area)
+                    )
+                    u_list.append(nb_coarse)
+                    v_list.append(cid)
+                    g_list.append(g)
+                    continue
+
+            # 3. Check finer neighbors (level + 1): if any exist, they stamp the sub-faces in (2).
+            if lvl < max_lvl:
+                has_fine = False
+                if axis == 0:
+                    fx_i = 2 * ix + (2 if dx_s > 0 else -1)
+                    for oy in (0, 1):
+                        for oz in (0, 1):
+                            if (lvl + 1, fx_i, 2 * iy + oy, 2 * iz + oz) in cell_map:
+                                has_fine = True
+                                break
+                        if has_fine:
+                            break
+                elif axis == 1:
+                    fy_i = 2 * iy + (2 if dy_s > 0 else -1)
+                    for ox in (0, 1):
+                        for oz in (0, 1):
+                            if (lvl + 1, 2 * ix + ox, fy_i, 2 * iz + oz) in cell_map:
+                                has_fine = True
+                                break
+                        if has_fine:
+                            break
+                else:
+                    fz_i = 2 * iz + (2 if dz_s > 0 else -1)
+                    for ox in (0, 1):
+                        for oy in (0, 1):
+                            if (lvl + 1, 2 * ix + ox, 2 * iy + oy, fz_i) in cell_map:
+                                has_fine = True
+                                break
+                        if has_fine:
+                            break
+                if has_fine:
+                    continue
+
+            # 4. Otherwise, this face is an exposed exterior face.
+            total_raw_ext_area_m2 += f_area
+            r_half = 0.5 * d_i / max(k_i, 1.0e-30)
+            fc = [float(centers_mm[cid, 0]), float(centers_mm[cid, 1]), float(centers_mm[cid, 2])]
+            sign = -1.0 if f_code in (0, 2, 4) else 1.0
+            fc[axis] += 0.5 * sign * float(sizes_mm[cid, axis])
+            target_coord = aabb_min[axis] if sign < 0 else aabb_max[axis]
+            at_outer = abs(fc[axis] - target_coord) <= 1.0e-6
+
+            if fname in spec.fixed_temp_faces and at_outer:
+                fixed_cell_list.append(cid)
+                fixed_g_list.append(f_area / max(r_half, 1.0e-30))
+                fixed_t_list.append(float(spec.fixed_temp_faces[fname]))
+            elif fname in spec.adiabatic_faces and at_outer:
+                continue
+            else:
+                ext_cell_list.append(cid)
+                ext_code_list.append(f_code)
+                ext_area_list.append(f_area)
+                ext_orient_list.append(_FACE_ORIENT[f_code])
+                ext_rhalf_list.append(r_half)
+                ext_fc_list.append((fc[0], fc[1], fc[2]))
+
+    area_scale = 1.0
+    if (
+        spec.surface_area_correction
+        and mesh_surface_area_mm2 is not None
+        and mesh_surface_area_mm2 > 0.0
+        and total_raw_ext_area_m2 > 0.0
+    ):
+        mesh_area_m2 = mesh_surface_area_mm2 * 1.0e-6
+        area_scale = float(np.clip(mesh_area_m2 / total_raw_ext_area_m2, 0.5, 1.2))
+
+    ext_cell_ids = np.asarray(ext_cell_list, dtype=np.int32)
+    ext_face_codes = np.asarray(ext_code_list, dtype=np.int8)
+    ext_area_m2 = np.asarray(ext_area_list, dtype=np.float64) * area_scale
+    ext_orient = np.asarray(ext_orient_list, dtype=np.int8)
+    ext_r_half = np.asarray(ext_rhalf_list, dtype=np.float64)
+    ext_face_centers = (
+        np.asarray(ext_fc_list, dtype=np.float64).reshape(-1, 3)
+        if ext_fc_list
+        else np.zeros((0, 3), dtype=np.float64)
+    )
+    ext_emissivity = np.full(ext_cell_ids.size, float(spec.emissivity), dtype=np.float64)
+    h_ov = math.nan if spec.h_conv_w_per_m2k is None else float(spec.h_conv_w_per_m2k)
+    ext_h_override = np.full(ext_cell_ids.size, h_ov, dtype=np.float64)
+
+    patch_rhs_w = _compute_heat_patch_rhs(spec, centers_mm, sizes_mm, aabb_min, aabb_max)
+
+    return VoxelSolidMesh(
+        name=spec.name,
+        spec=spec,
+        n_cells=n_cells,
+        centers_mm=centers_mm,
+        sizes_mm=sizes_mm,
+        levels=levels,
+        k_w_per_mk=k_vals,
+        rho_cp_j_per_m3k=rcp_vals,
+        volumes_m3=volumes_m3,
+        aabb_min_mm=aabb_min,
+        aabb_max_mm=aabb_max,
+        edge_u=np.asarray(u_list, dtype=np.int32),
+        edge_v=np.asarray(v_list, dtype=np.int32),
+        edge_g=np.asarray(g_list, dtype=np.float64),
+        ext_cell_ids=ext_cell_ids,
+        ext_face_codes=ext_face_codes,
+        ext_area_m2=ext_area_m2,
+        ext_orient=ext_orient,
+        ext_r_half_m2k_per_w=ext_r_half,
+        ext_emissivity=ext_emissivity,
+        ext_h_override=ext_h_override,
+        ext_face_centers_mm=ext_face_centers,
+        fixed_cell_ids=np.asarray(fixed_cell_list, dtype=np.int32),
+        fixed_g_w_per_k=np.asarray(fixed_g_list, dtype=np.float64),
+        fixed_temp_c=np.asarray(fixed_t_list, dtype=np.float64),
+        patch_rhs_w=patch_rhs_w,
+        surface_area_scale=area_scale,
+    )
+
+
+def _compute_heat_patch_rhs(
+    spec: ThermalSolid3DSpec,
+    centers_mm: np.ndarray,
+    sizes_mm: np.ndarray,
+    aabb_min: tuple[float, float, float],
+    aabb_max: tuple[float, float, float],
+) -> np.ndarray:
+    """Distribute ``SolidHeatPatch`` power across overlapping voxels weighted by overlap area/volume."""
+    rhs = np.zeros(centers_mm.shape[0], dtype=np.float64)
+    if not spec.heat_patches:
+        return rhs
+
+    c_min = centers_mm - 0.5 * sizes_mm
+    c_max = centers_mm + 0.5 * sizes_mm
+
+    for patch in spec.heat_patches:
+        if patch.power_w <= 0.0:
+            continue
+        bx0, by0, bz0, bx1, by1, bz1 = patch.box_mm
+        ox = np.maximum(0.0, np.minimum(c_max[:, 0], bx1) - np.maximum(c_min[:, 0], bx0))
+        oy = np.maximum(0.0, np.minimum(c_max[:, 1], by1) - np.maximum(c_min[:, 1], by0))
+        oz = np.maximum(0.0, np.minimum(c_max[:, 2], bz1) - np.maximum(c_min[:, 2], bz0))
+
+        if patch.face is not None:
+            f_code = _FACE_NAMES.index(patch.face)
+            axis = _FACE_AXIS[f_code]
+            is_min = f_code in (0, 2, 4)
+            target = aabb_min[axis] if is_min else aabb_max[axis]
+            on_face = (
+                np.abs((c_min[:, axis] if is_min else c_max[:, axis]) - target) <= 1.0e-5
+            )
+            if axis == 0:
+                weights = np.where(on_face, oy * oz, 0.0)
+            elif axis == 1:
+                weights = np.where(on_face, ox * oz, 0.0)
+            else:
+                weights = np.where(on_face, ox * oy, 0.0)
+        else:
+            weights = ox * oy * oz
+
+        w_sum = float(np.sum(weights))
+        if w_sum <= 0.0:
+            raise ValueError(
+                f"SolidHeatPatch {patch.name!r} does not overlap any active voxels in solid {spec.name!r}."
+            )
+        rhs += patch.power_w * (weights / w_sum)
+    return rhs
+
+
+def voxelize_solid_spec(
+    spec: ThermalSolid3DSpec,
+    *,
+    max_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+) -> VoxelSolidMesh:
+    """Discretize a ``ThermalSolid3DSpec`` into a ``VoxelSolidMesh``."""
+    budget = int(spec.max_voxels if spec.max_voxels is not None else max_voxels)
+    if budget < 1:
+        raise ValueError("max_voxels must be positive.")
+
+    bvh: TriangleBVH | None = None
+    mesh_surface_area_mm2: float | None = None
+
+    if spec.voxel_mask is not None:
+        mask = np.asarray(spec.voxel_mask, dtype=bool)
+        if mask.ndim != 3:
+            raise ValueError("voxel_mask must be a 3D boolean array (nx, ny, nz).")
+        if spec.x_edges_mm is None or spec.y_edges_mm is None or spec.z_edges_mm is None:
+            raise ValueError("voxel_mask requires x_edges_mm, y_edges_mm, and z_edges_mm.")
+        x_edges = np.asarray(spec.x_edges_mm, dtype=np.float64)
+        y_edges = np.asarray(spec.y_edges_mm, dtype=np.float64)
+        z_edges = np.asarray(spec.z_edges_mm, dtype=np.float64)
+        if (
+            x_edges.size != mask.shape[0] + 1
+            or y_edges.size != mask.shape[1] + 1
+            or z_edges.size != mask.shape[2] + 1
+        ):
+            raise ValueError("Edge arrays must have length shape[axis] + 1.")
+        if int(np.count_nonzero(mask)) > budget:
+            raise ValueError(
+                f"Solid {spec.name!r} active voxels {int(np.count_nonzero(mask))} exceed budget {budget}."
+            )
+        k_grid = (
+            np.asarray(spec.k_w_per_mk, dtype=np.float64)
+            if isinstance(spec.k_w_per_mk, np.ndarray)
+            else np.full(mask.shape, float(spec.k_w_per_mk), dtype=np.float64)
+        )
+        rcp_grid = (
+            np.asarray(spec.rho_cp_j_per_m3k, dtype=np.float64)
+            if isinstance(spec.rho_cp_j_per_m3k, np.ndarray)
+            else np.full(mask.shape, float(spec.rho_cp_j_per_m3k), dtype=np.float64)
+        )
+        if spec.amr_levels == 0:
+            return _build_tensor_grid_mesh(spec, mask, x_edges, y_edges, z_edges, k_grid, rcp_grid)
+        aabb_min = (float(x_edges[0]), float(y_edges[0]), float(z_edges[0]))
+        aabb_max = (float(x_edges[-1]), float(y_edges[-1]), float(z_edges[-1]))
+        return _build_amr_grid_mesh(
+            spec, mask, aabb_min, aabb_max, k_grid, rcp_grid, max_voxels=budget
+        )
+
+    if spec.solid_3d is not None or (
+        spec.mesh_vertices_mm is not None and spec.mesh_faces is not None
+    ):
+        if spec.solid_3d is not None:
+            verts = np.asarray(spec.solid_3d.vertices, dtype=np.float64)
+            faces = np.asarray(spec.solid_3d.faces, dtype=np.int64)
+            aabb_min = spec.solid_3d.aabb_min
+            aabb_max = spec.solid_3d.aabb_max
+        else:
+            verts = np.asarray(spec.mesh_vertices_mm, dtype=np.float64)
+            faces = np.asarray(spec.mesh_faces, dtype=np.int64)
+            vmin = verts.min(axis=0)
+            vmax = verts.max(axis=0)
+            aabb_min = (float(vmin[0]), float(vmin[1]), float(vmin[2]))
+            aabb_max = (float(vmax[0]), float(vmax[1]), float(vmax[2]))
+        bvh = TriangleBVH(verts, faces)
+        if not bvh.empty:
+            tri_areas = 0.5 * np.linalg.norm(np.cross(bvh.e1, bvh.e2), axis=1)
+            mesh_surface_area_mm2 = float(np.sum(tri_areas))
+        extents = (
+            aabb_max[0] - aabb_min[0],
+            aabb_max[1] - aabb_min[1],
+            aabb_max[2] - aabb_min[2],
+        )
+        nx, ny, nz = _resolve_voxel_step(extents, spec.voxel_size_mm, budget, spec.amr_levels)
+        x_edges = np.linspace(aabb_min[0], aabb_max[0], nx + 1, dtype=np.float64)
+        y_edges = np.linspace(aabb_min[1], aabb_max[1], ny + 1, dtype=np.float64)
+        z_edges = np.linspace(aabb_min[2], aabb_max[2], nz + 1, dtype=np.float64)
+        xc = 0.5 * (x_edges[:-1] + x_edges[1:])
+        yc = 0.5 * (y_edges[:-1] + y_edges[1:])
+        zc = 0.5 * (z_edges[:-1] + z_edges[1:])
+        gx, gy, gz = np.meshgrid(xc, yc, zc, indexing="ij")
+        pts = np.column_stack((gx.ravel(), gy.ravel(), gz.ravel()))
+        mask = point_inside_bvh(pts, bvh).reshape((nx, ny, nz))
+        k_grid = np.full(mask.shape, float(spec.k_w_per_mk), dtype=np.float64)
+        rcp_grid = np.full(mask.shape, float(spec.rho_cp_j_per_m3k), dtype=np.float64)
+        if spec.amr_levels == 0:
+            return _build_tensor_grid_mesh(
+                spec,
+                mask,
+                x_edges,
+                y_edges,
+                z_edges,
+                k_grid,
+                rcp_grid,
+                mesh_surface_area_mm2=mesh_surface_area_mm2,
+            )
+        return _build_amr_grid_mesh(
+            spec,
+            mask,
+            aabb_min,
+            aabb_max,
+            k_grid,
+            rcp_grid,
+            bvh=bvh,
+            mesh_surface_area_mm2=mesh_surface_area_mm2,
+            max_voxels=budget,
+        )
+
+    if spec.box_mm is not None:
+        x0, y0, z0, x1, y1, z1 = (float(v) for v in spec.box_mm)
+        if x1 <= x0 or y1 <= y0 or z1 <= z0:
+            raise ValueError(f"Solid {spec.name!r} box_mm must have positive extents.")
+        aabb_min = (x0, y0, z0)
+        aabb_max = (x1, y1, z1)
+        nx, ny, nz = _resolve_voxel_step(
+            (x1 - x0, y1 - y0, z1 - z0), spec.voxel_size_mm, budget, spec.amr_levels
+        )
+        x_edges = np.linspace(x0, x1, nx + 1, dtype=np.float64)
+        y_edges = np.linspace(y0, y1, ny + 1, dtype=np.float64)
+        z_edges = np.linspace(z0, z1, nz + 1, dtype=np.float64)
+        mask = np.ones((nx, ny, nz), dtype=bool)
+        k_grid = (
+            np.asarray(spec.k_w_per_mk, dtype=np.float64)
+            if isinstance(spec.k_w_per_mk, np.ndarray)
+            else np.full(mask.shape, float(spec.k_w_per_mk), dtype=np.float64)
+        )
+        rcp_grid = (
+            np.asarray(spec.rho_cp_j_per_m3k, dtype=np.float64)
+            if isinstance(spec.rho_cp_j_per_m3k, np.ndarray)
+            else np.full(mask.shape, float(spec.rho_cp_j_per_m3k), dtype=np.float64)
+        )
+        if spec.amr_levels == 0:
+            return _build_tensor_grid_mesh(spec, mask, x_edges, y_edges, z_edges, k_grid, rcp_grid)
+        return _build_amr_grid_mesh(
+            spec, mask, aabb_min, aabb_max, k_grid, rcp_grid, max_voxels=budget
+        )
+
+    raise ValueError(
+        f"ThermalSolid3DSpec {spec.name!r} must specify box_mm, solid_3d, mesh_vertices_mm/mesh_faces, or voxel_mask."
+    )
+
+
+def build_parametric_heatsink_solid(
+    *,
+    name: str,
+    center_xy_mm: tuple[float, float],
+    footprint_mm: tuple[float, float],
+    base_z_mm: float,
+    fin_density_per_cm: float,
+    conductivity_w_per_mk: float,
+    fin_height_mm: float,
+    base_thickness_mm: float = 2.0,
+    fin_thickness_mm: float | None = None,
+    rho_cp_j_per_m3k: float = RHO_CP_ALUMINUM_J_PER_M3K,
+    emissivity: float = 0.85,
+    h_conv_w_per_m2k: float | None = None,
+    attach_layer: str | None = None,
+    attach_junctions: tuple[str, ...] = (),
+    interface: ThermalInterfaceSpec | None = None,
+    direction_z: float = 1.0,
+    n_z_base: int = 2,
+    n_z_fin: int = 12,
+    n_y: int = 6,
+    n_x_per_fin: int = 1,
+    adiabatic_faces: frozenset[str] = frozenset(),
+    fixed_temp_faces: Mapping[str, float] | None = None,
+) -> ThermalSolid3DSpec:
+    """Generate a parametric 3D base-and-fin heatsink voxel solid from DevicePowerIntent fields.
+
+    Constructs an exact-aligned tensor-product Cartesian grid so each rectangular fin
+    has exact thickness, pitch, and height with zero staircasing error.
+    """
+    lx, ly = float(footprint_mm[0]), float(footprint_mm[1])
+    if lx <= 0.0 or ly <= 0.0:
+        raise ValueError("Heatsink footprint_mm dimensions must be positive.")
+    if fin_height_mm < 0.0 or not math.isfinite(fin_height_mm):
+        raise ValueError("fin_height_mm must be non-negative and finite.")
+    if conductivity_w_per_mk <= 0.0 or not math.isfinite(conductivity_w_per_mk):
+        raise ValueError("conductivity_w_per_mk must be positive and finite.")
+    if base_thickness_mm < 0.0 or not math.isfinite(base_thickness_mm):
+        raise ValueError("base_thickness_mm must be non-negative and finite.")
+
+    cx, cy = float(center_xy_mm[0]), float(center_xy_mm[1])
+    x0, x1 = cx - 0.5 * lx, cx + 0.5 * lx
+    y0, y1 = cy - 0.5 * ly, cy + 0.5 * ly
+
+    # Number of parallel fins spaced along X, extruded along Y.
+    n_fins = max(1, int(round(max(float(fin_density_per_cm), 0.0) * (lx / 10.0))))
+    if fin_height_mm <= 0.0:
+        n_fins = 0
+
+    if n_fins == 0:
+        # Flat plate spreader (no fins)
+        nx_base = max(4, n_y)
+        x_edges = np.linspace(x0, x1, nx_base + 1, dtype=np.float64)
+        y_edges = np.linspace(y0, y1, max(2, n_y) + 1, dtype=np.float64)
+        t_b = max(base_thickness_mm, 0.5)
+        z_edges = (
+            np.linspace(base_z_mm, base_z_mm + t_b, max(2, n_z_base) + 1, dtype=np.float64)
+            if direction_z >= 0.0
+            else np.linspace(base_z_mm - t_b, base_z_mm, max(2, n_z_base) + 1, dtype=np.float64)
+        )
+        mask = np.ones((len(x_edges) - 1, len(y_edges) - 1, len(z_edges) - 1), dtype=bool)
+    else:
+        pitch = lx / float(n_fins)
+        if fin_thickness_mm is not None and fin_thickness_mm > 0.0:
+            t_fin = min(float(fin_thickness_mm), 0.85 * pitch if n_fins > 1 else lx)
+        else:
+            t_fin = min(max(0.35 * pitch, 0.4), 0.75 * pitch)
+            if n_fins == 1:
+                t_fin = min(t_fin, lx)
+
+        # Build exact X intervals: [fin, gap, fin, gap, ..., fin]
+        x_pts: list[float] = [x0]
+        is_fin_col: list[bool] = []
+        if n_fins == 1:
+            rem = lx - t_fin
+            if rem > 1.0e-6:
+                x_pts.append(x0 + 0.5 * rem)
+                is_fin_col.append(False)
+            for s in range(1, max(1, n_x_per_fin) + 1):
+                x_pts.append(x0 + 0.5 * rem + t_fin * (s / max(1, n_x_per_fin)))
+                is_fin_col.append(True)
+            if rem > 1.0e-6:
+                x_pts.append(x1)
+                is_fin_col.append(False)
+        else:
+            gap = (lx - n_fins * t_fin) / float(n_fins - 1)
+            cur = x0
+            for fi in range(n_fins):
+                for s in range(1, max(1, n_x_per_fin) + 1):
+                    x_pts.append(cur + t_fin * (s / max(1, n_x_per_fin)))
+                    is_fin_col.append(True)
+                cur += t_fin
+                if fi < n_fins - 1:
+                    if gap > 1.0e-6:
+                        x_pts.append(cur + gap)
+                        is_fin_col.append(False)
+                    cur += gap
+            x_pts[-1] = x1
+
+        x_edges = np.asarray(x_pts, dtype=np.float64)
+        y_edges = np.linspace(y0, y1, max(1, n_y) + 1, dtype=np.float64)
+
+        has_base = base_thickness_mm > 1.0e-6
+        if direction_z >= 0.0:
+            z_parts: list[np.ndarray] = []
+            if has_base:
+                z_base = np.linspace(
+                    base_z_mm, base_z_mm + base_thickness_mm, max(1, n_z_base) + 1, dtype=np.float64
+                )
+                z_parts.append(z_base[:-1])
+                z_fin_start = base_z_mm + base_thickness_mm
+            else:
+                z_fin_start = base_z_mm
+            z_fin = np.linspace(
+                z_fin_start, z_fin_start + fin_height_mm, max(2, n_z_fin) + 1, dtype=np.float64
+            )
+            z_parts.append(z_fin)
+            z_edges = np.concatenate(z_parts)
+            n_zb = max(1, n_z_base) if has_base else 0
+            mask = np.zeros((len(x_edges) - 1, len(y_edges) - 1, len(z_edges) - 1), dtype=bool)
+            if has_base:
+                mask[:, :, :n_zb] = True
+            fin_col_arr = np.asarray(is_fin_col, dtype=bool)
+            mask[fin_col_arr, :, n_zb:] = True
+        else:
+            z_parts = []
+            z_fin_bot = base_z_mm - (base_thickness_mm if has_base else 0.0) - fin_height_mm
+            z_fin = np.linspace(
+                z_fin_bot, z_fin_bot + fin_height_mm, max(2, n_z_fin) + 1, dtype=np.float64
+            )
+            z_parts.append(z_fin[:-1])
+            if has_base:
+                z_base = np.linspace(
+                    base_z_mm - base_thickness_mm, base_z_mm, max(1, n_z_base) + 1, dtype=np.float64
+                )
+                z_parts.append(z_base)
+            else:
+                z_parts.append(np.array([base_z_mm], dtype=np.float64))
+            z_edges = np.concatenate(z_parts)
+            n_zf = max(2, n_z_fin)
+            mask = np.zeros((len(x_edges) - 1, len(y_edges) - 1, len(z_edges) - 1), dtype=bool)
+            fin_col_arr = np.asarray(is_fin_col, dtype=bool)
+            mask[fin_col_arr, :, :n_zf] = True
+            if has_base:
+                mask[:, :, n_zf:] = True
+
+    return ThermalSolid3DSpec(
+        name=name,
+        voxel_mask=mask,
+        x_edges_mm=x_edges,
+        y_edges_mm=y_edges,
+        z_edges_mm=z_edges,
+        k_w_per_mk=float(conductivity_w_per_mk),
+        rho_cp_j_per_m3k=float(rho_cp_j_per_m3k),
+        emissivity=float(emissivity),
+        h_conv_w_per_m2k=h_conv_w_per_m2k,
+        adiabatic_faces=adiabatic_faces,
+        fixed_temp_faces=dict(fixed_temp_faces) if fixed_temp_faces else {},
+        attach_layer=attach_layer,
+        attach_junctions=attach_junctions,
+        interface=interface or ThermalInterfaceSpec(),
+    )
+
+
+def build_solid_pcb_couplings(
+    mesh: VoxelSolidMesh,
+    solid_node_offset: int,
+    *,
+    layer_names: tuple[str, ...],
+    layer_z_mm: tuple[float, ...],
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    node_id_grid: np.ndarray,
+    board_area_fraction: np.ndarray | None,
+    foil: Mapping[int, Any],
+    fragment_start: Mapping[int, int],
+    board_surface_3d: BoardSurface3D | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int | None, np.ndarray]:
+    """Couple a 3D solid's contact faces to 2.5D PCB cells (and cut-cell foil islands).
+
+    Returns ``(u, v, g, covered_area_m2_2d, target_layer_idx, contact_ext_mask)`` where
+    ``contact_ext_mask`` marks exterior faces of ``mesh`` that are in PCB contact
+    (and should therefore be excluded from ambient convection/radiation).
+    """
+    n_ext = mesh.ext_cell_ids.size
+    contact_ext_mask = np.zeros(n_ext, dtype=bool)
+    ny, nx = len(y_coords_mm), len(x_coords_mm)
+    covered_area_m2 = np.zeros((ny, nx), dtype=np.float64)
+
+    spec = mesh.spec
+    # If explicitly attached to junction nodes only (and no attach_layer), skip direct PCB coupling.
+    if spec.attach_junctions and spec.attach_layer is None:
+        return (
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.float64),
+            covered_area_m2,
+            None,
+            contact_ext_mask,
+        )
+
+    # Determine target PCB layer and z coordinate.
+    target_layer_idx: int | None = None
+    target_z_mm: float | None = None
+    contact_face_code: int | None = None  # 4 = z_min (solid above top), 5 = z_max (solid below bot)
+
+    top_z = (
+        float(board_surface_3d.top_z_mm)
+        if board_surface_3d is not None
+        else float(layer_z_mm[0])
+    )
+    bot_z = (
+        float(board_surface_3d.bottom_z_mm)
+        if board_surface_3d is not None
+        else float(layer_z_mm[-1])
+    )
+    tol = max(float(spec.contact_z_tolerance_mm), 1.0e-6)
+
+    if spec.attach_layer is not None:
+        if spec.attach_layer not in layer_names:
+            raise ValueError(
+                f"Solid {mesh.name!r} attach_layer {spec.attach_layer!r} not in {layer_names}."
+            )
+        target_layer_idx = layer_names.index(spec.attach_layer)
+        target_z_mm = float(layer_z_mm[target_layer_idx])
+        if target_layer_idx == 0:
+            contact_face_code = 4 if mesh.aabb_min_mm[2] >= target_z_mm - tol else 5
+        elif target_layer_idx == len(layer_names) - 1:
+            contact_face_code = 5 if mesh.aabb_max_mm[2] <= target_z_mm + tol else 4
+        else:
+            contact_face_code = 4
+    elif board_surface_3d is not None:
+        if abs(mesh.aabb_min_mm[2] - top_z) <= tol:
+            target_layer_idx = 0
+            target_z_mm = top_z
+            contact_face_code = 4
+        elif abs(mesh.aabb_max_mm[2] - bot_z) <= tol:
+            target_layer_idx = len(layer_names) - 1
+            target_z_mm = bot_z
+            contact_face_code = 5
+
+    if target_layer_idx is None or target_z_mm is None or contact_face_code is None:
+        return (
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.float64),
+            covered_area_m2,
+            None,
+            contact_ext_mask,
+        )
+
+    # Select exterior faces facing the board within contact_z_tolerance_mm.
+    fc_z = mesh.ext_face_centers_mm[:, 2]
+    is_contact = (mesh.ext_face_codes == contact_face_code) & (np.abs(fc_z - target_z_mm) <= tol)
+    if not np.any(is_contact) and spec.attach_layer is not None:
+        # Fallback: take the solid's extreme Z face on the requested attach_layer side.
+        z_extreme = mesh.aabb_min_mm[2] if contact_face_code == 4 else mesh.aabb_max_mm[2]
+        is_contact = (mesh.ext_face_codes == contact_face_code) & (np.abs(fc_z - z_extreme) <= 1.0e-5)
+
+    contact_indices = np.flatnonzero(is_contact)
+    if not contact_indices.size:
+        return (
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.float64),
+            covered_area_m2,
+            target_layer_idx,
+            contact_ext_mask,
+        )
+
+    x_edges = x_coords_mm[0] + (np.arange(nx + 1, dtype=np.float64) - 0.5) * dx_mm
+    y_edges = y_coords_mm[0] + (np.arange(ny + 1, dtype=np.float64) - 0.5) * dy_mm
+
+    u_list: list[int] = []
+    v_list: list[int] = []
+    g_list: list[float] = []
+
+    foil_graph = foil.get(target_layer_idx)
+    foil_start = fragment_start.get(target_layer_idx, 0)
+    sec_by_cell: dict[int, list[tuple[int, float]]] = {}
+    if foil_graph is not None and len(foil_graph.secondary_cells):
+        import shapely
+
+        cell_area_mm2 = dx_mm * dy_mm
+        sec_areas = np.clip(shapely.area(foil_graph.secondary_parts) / cell_area_mm2, 0.0, 0.95)
+        for idx_s, sc in enumerate(foil_graph.secondary_cells):
+            sec_by_cell.setdefault(int(sc), []).append((foil_start + idx_s, float(sec_areas[idx_s])))
+
+    for ext_i in contact_indices:
+        cid = int(mesh.ext_cell_ids[ext_i])
+        cx, cy = float(mesh.centers_mm[cid, 0]), float(mesh.centers_mm[cid, 1])
+        sx, sy = float(mesh.sizes_mm[cid, 0]), float(mesh.sizes_mm[cid, 1])
+        vx0, vx1 = cx - 0.5 * sx, cx + 0.5 * sx
+        vy0, vy1 = cy - 0.5 * sy, cy + 0.5 * sy
+
+        c0 = max(0, int(np.searchsorted(x_edges, vx0, side="right")) - 1)
+        c1 = min(nx, int(np.searchsorted(x_edges, vx1, side="left")))
+        r0 = max(0, int(np.searchsorted(y_edges, vy0, side="right")) - 1)
+        r1 = min(ny, int(np.searchsorted(y_edges, vy1, side="left")))
+        if c0 >= c1 or r0 >= r1:
+            continue
+
+        r_half = float(mesh.ext_r_half_m2k_per_w[ext_i])
+        g_node = solid_node_offset + cid
+        hit_any = False
+        for r in range(r0, r1):
+            oy = min(vy1, float(y_edges[r + 1])) - max(vy0, float(y_edges[r]))
+            if oy <= 0.0:
+                continue
+            for c in range(c0, c1):
+                ox = min(vx1, float(x_edges[c + 1])) - max(vx0, float(x_edges[c]))
+                if ox <= 0.0:
+                    continue
+                b_frac = 1.0 if board_area_fraction is None else float(board_area_fraction[r, c])
+                if b_frac <= 0.0:
+                    continue
+                a_ov_m2 = mm_to_m(ox) * mm_to_m(oy) * b_frac
+                if a_ov_m2 <= 0.0:
+                    continue
+                hit_any = True
+                covered_area_m2[r, c] += a_ov_m2
+                g_tot = float(
+                    interface_conductance_w_per_k(
+                        a_ov_m2, spec.interface, half_cell_resistance_m2k_per_w=r_half
+                    )
+                )
+                if g_tot <= 0.0:
+                    continue
+                cell_flat = r * nx + c
+                sec_entries = sec_by_cell.get(cell_flat)
+                if sec_entries:
+                    sec_frac_sum = min(0.95, sum(f for _, f in sec_entries))
+                    prim_frac = max(0.05, 1.0 - sec_frac_sum)
+                    u_list.append(g_node)
+                    v_list.append(int(node_id_grid[target_layer_idx, r, c]))
+                    g_list.append(g_tot * prim_frac)
+                    scale_s = (1.0 - prim_frac) / max(sum(f for _, f in sec_entries), 1.0e-30)
+                    for s_node, s_frac in sec_entries:
+                        u_list.append(g_node)
+                        v_list.append(s_node)
+                        g_list.append(g_tot * s_frac * scale_s)
+                else:
+                    u_list.append(g_node)
+                    v_list.append(int(node_id_grid[target_layer_idx, r, c]))
+                    g_list.append(g_tot)
+        if hit_any:
+            contact_ext_mask[ext_i] = True
+
+    return (
+        np.asarray(u_list, dtype=np.int32),
+        np.asarray(v_list, dtype=np.int32),
+        np.asarray(g_list, dtype=np.float64),
+        covered_area_m2,
+        target_layer_idx,
+        contact_ext_mask,
+    )
+
+
+def build_solid_junction_couplings(
+    mesh: VoxelSolidMesh,
+    solid_node_offset: int,
+    *,
+    junction_specs: Sequence[Any],
+    junction_footprints_mm: Mapping[str, tuple[float, float, float, float]],
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    dict[int, tuple[np.ndarray, np.ndarray]],
+    np.ndarray,
+]:
+    """Couple 2R package junction nodes to an attached 3D heatsink/spreader solid.
+
+    Returns ``(u, v, g, junction_solid_branches, contact_ext_mask)`` where
+    ``junction_solid_branches[junc_node_idx] = (solid_nodes, conductances)``
+    allows ``DeviceThermalResult.heat_to_top_w`` to report exact heat flow into the solid.
+    """
+    n_ext = mesh.ext_cell_ids.size
+    contact_ext_mask = np.zeros(n_ext, dtype=bool)
+    junc_branches: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    attach_set = set(mesh.spec.attach_junctions)
+    if not attach_set:
+        return (
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.float64),
+            junc_branches,
+            contact_ext_mask,
+        )
+
+    u_list: list[int] = []
+    v_list: list[int] = []
+    g_list: list[float] = []
+
+    # Contact face on the solid is the bottom face (z_min, code 4) by default.
+    z_bot = mesh.aabb_min_mm[2]
+    bot_ext = np.flatnonzero(
+        (mesh.ext_face_codes == 4) & (np.abs(mesh.ext_face_centers_mm[:, 2] - z_bot) <= 1.0e-5)
+    )
+    if not bot_ext.size:
+        z_top = mesh.aabb_max_mm[2]
+        bot_ext = np.flatnonzero(
+            (mesh.ext_face_codes == 5) & (np.abs(mesh.ext_face_centers_mm[:, 2] - z_top) <= 1.0e-5)
+        )
+
+    for junc in junction_specs:
+        if junc.refdes not in attach_set:
+            continue
+        fp = junction_footprints_mm.get(junc.refdes)
+        if fp is None or not bot_ext.size:
+            continue
+        cx, cy, fw, fh = fp
+        px0, px1 = cx - 0.5 * fw, cx + 0.5 * fw
+        py0, py1 = cy - 0.5 * fh, cy + 0.5 * fh
+
+        ov_ext: list[int] = []
+        ov_areas_m2: list[float] = []
+        for ext_i in bot_ext:
+            cid = int(mesh.ext_cell_ids[ext_i])
+            vx, vy = float(mesh.centers_mm[cid, 0]), float(mesh.centers_mm[cid, 1])
+            sx, sy = float(mesh.sizes_mm[cid, 0]), float(mesh.sizes_mm[cid, 1])
+            ox = min(vx + 0.5 * sx, px1) - max(vx - 0.5 * sx, px0)
+            oy = min(vy + 0.5 * sy, py1) - max(vy - 0.5 * sy, py0)
+            if ox > 0.0 and oy > 0.0:
+                ov_ext.append(int(ext_i))
+                ov_areas_m2.append(mm_to_m(ox) * mm_to_m(oy))
+
+        if not ov_ext:
+            # Fallback to nearest bottom voxel so coupling never silently drops.
+            cids_bot = mesh.ext_cell_ids[bot_ext]
+            d2 = (mesh.centers_mm[cids_bot, 0] - cx) ** 2 + (mesh.centers_mm[cids_bot, 1] - cy) ** 2
+            best = int(bot_ext[int(np.argmin(d2))])
+            ov_ext = [best]
+            ov_areas_m2 = [float(mesh.ext_area_m2[best])]
+
+        a_arr = np.asarray(ov_areas_m2, dtype=np.float64)
+        a_total = float(np.sum(a_arr))
+        theta_jc = float(junc.theta_jc_c_per_w) if junc.theta_jc_c_per_w is not None else 0.0
+        r_tim_area = mesh.spec.interface.area_resistance_m2k_per_w
+
+        s_nodes: list[int] = []
+        s_conds: list[float] = []
+        for ext_i, a_ov in zip(ov_ext, ov_areas_m2, strict=True):
+            cid = int(mesh.ext_cell_ids[ext_i])
+            r_half = float(mesh.ext_r_half_m2k_per_w[ext_i])
+            # Area-weighted series resistance: theta_jc * (A_tot / A_ov) + (R''_tim + R''_half) / A_ov
+            r_branch = (theta_jc * a_total + r_tim_area + r_half) / max(a_ov, 1.0e-30)
+            g_branch = 1.0 / max(r_branch, 1.0e-30)
+            g_node = solid_node_offset + cid
+            u_list.append(int(junc.node_idx))
+            v_list.append(g_node)
+            g_list.append(g_branch)
+            s_nodes.append(g_node)
+            s_conds.append(g_branch)
+            contact_ext_mask[ext_i] = True
+
+        junc_branches[int(junc.node_idx)] = (
+            np.asarray(s_nodes, dtype=np.int32),
+            np.asarray(s_conds, dtype=np.float64),
+        )
+
+    return (
+        np.asarray(u_list, dtype=np.int32),
+        np.asarray(v_list, dtype=np.int32),
+        np.asarray(g_list, dtype=np.float64),
+        junc_branches,
+        contact_ext_mask,
+    )
+
+
+def build_air_gap_couplings(
+    air_gaps: Sequence[AirGapSpec],
+    meshes_by_name: Mapping[str, tuple[VoxelSolidMesh, int]],
+    *,
+    ambient_temp_c: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Couple opposing parallel exposed voxel faces across stagnant air gaps.
+
+    Uses ``G_gap = (k_air / d_gap + h_rad_gap) * A_overlap``, where
+    ``h_rad_gap = 4 * sigma * T_amb_K^3 / (1/eps_a + 1/eps_b - 1)`` keeps the
+    global matrix strictly symmetric positive-definite and energy-conserving.
+    """
+    if not air_gaps:
+        return (
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.int32),
+            np.zeros(0, dtype=np.float64),
+        )
+
+    ta_k = float(ambient_temp_c) + CELSIUS_TO_KELVIN
+    u_list: list[int] = []
+    v_list: list[int] = []
+    g_list: list[float] = []
+
+    for gap in air_gaps:
+        if gap.solid_a not in meshes_by_name or gap.solid_b not in meshes_by_name:
+            continue
+        mesh_a, off_a = meshes_by_name[gap.solid_a]
+        mesh_b, off_b = meshes_by_name[gap.solid_b]
+
+        h_rad = 0.0
+        if gap.include_radiation and gap.emissivity_a > 0.0 and gap.emissivity_b > 0.0:
+            denom = (1.0 / gap.emissivity_a) + (1.0 / gap.emissivity_b) - 1.0
+            if denom > 0.0:
+                h_rad = (4.0 * STEFAN_BOLTZMANN * (ta_k ** 3)) / denom
+
+        # Check opposing Z-parallel faces (+Z of A facing -Z of B, or +Z of B facing -Z of A).
+        for (m1, o1, m2, o2) in ((mesh_a, off_a, mesh_b, off_b), (mesh_b, off_b, mesh_a, off_a)):
+            f1_idx = np.flatnonzero(m1.ext_face_codes == 5)  # +Z
+            f2_idx = np.flatnonzero(m2.ext_face_codes == 4)  # -Z
+            if not f1_idx.size or not f2_idx.size:
+                continue
+            z1_max = float(np.max(m1.ext_face_centers_mm[f1_idx, 2]))
+            z2_min = float(np.min(m2.ext_face_centers_mm[f2_idx, 2]))
+            d_gap_mm = z2_min - z1_max
+            if not (1.0e-5 < d_gap_mm <= gap.max_gap_mm):
+                continue
+
+            # Filter to faces on those opposing planes.
+            sel1 = f1_idx[np.abs(m1.ext_face_centers_mm[f1_idx, 2] - z1_max) <= 1.0e-4]
+            sel2 = f2_idx[np.abs(m2.ext_face_centers_mm[f2_idx, 2] - z2_min) <= 1.0e-4]
+            d_gap_m = mm_to_m(d_gap_mm)
+            h_gap = gap.k_air_w_per_mk / d_gap_m + h_rad
+
+            c1_ids = m1.ext_cell_ids[sel1]
+            c2_ids = m2.ext_cell_ids[sel2]
+            x1_0 = m1.centers_mm[c1_ids, 0] - 0.5 * m1.sizes_mm[c1_ids, 0]
+            x1_1 = m1.centers_mm[c1_ids, 0] + 0.5 * m1.sizes_mm[c1_ids, 0]
+            y1_0 = m1.centers_mm[c1_ids, 1] - 0.5 * m1.sizes_mm[c1_ids, 1]
+            y1_1 = m1.centers_mm[c1_ids, 1] + 0.5 * m1.sizes_mm[c1_ids, 1]
+
+            x2_0 = m2.centers_mm[c2_ids, 0] - 0.5 * m2.sizes_mm[c2_ids, 0]
+            x2_1 = m2.centers_mm[c2_ids, 0] + 0.5 * m2.sizes_mm[c2_ids, 0]
+            y2_0 = m2.centers_mm[c2_ids, 1] - 0.5 * m2.sizes_mm[c2_ids, 1]
+            y2_1 = m2.centers_mm[c2_ids, 1] + 0.5 * m2.sizes_mm[c2_ids, 1]
+
+            for i1 in range(len(sel1)):
+                ox = np.minimum(x1_1[i1], x2_1) - np.maximum(x1_0[i1], x2_0)
+                oy = np.minimum(y1_1[i1], y2_1) - np.maximum(y1_0[i1], y2_0)
+                hits = np.flatnonzero((ox > 1.0e-9) & (oy > 1.0e-9))
+                if not hits.size:
+                    continue
+                n1 = o1 + int(c1_ids[i1])
+                r_h1 = float(m1.ext_r_half_m2k_per_w[sel1[i1]])
+                for i2 in hits:
+                    a_ov = mm_to_m(float(ox[i2])) * mm_to_m(float(oy[i2]))
+                    r_h2 = float(m2.ext_r_half_m2k_per_w[sel2[i2]])
+                    r_tot = (1.0 / h_gap) + r_h1 + r_h2
+                    u_list.append(n1)
+                    v_list.append(o2 + int(c2_ids[i2]))
+                    g_list.append(a_ov / r_tot)
+
+    return (
+        np.asarray(u_list, dtype=np.int32),
+        np.asarray(v_list, dtype=np.int32),
+        np.asarray(g_list, dtype=np.float64),
+    )
+
+
+__all__ = [
+    "AirGapSpec",
+    "DEFAULT_MAX_SOLID_VOXELS",
+    "FACE_ORIENT_DOWN",
+    "FACE_ORIENT_UP",
+    "FACE_ORIENT_VERTICAL",
+    "K_AIR_300K_W_PER_MK",
+    "K_ALUMINUM_W_PER_MK",
+    "K_COPPER_W_PER_MK",
+    "RHO_CP_ALUMINUM_J_PER_M3K",
+    "RHO_CP_COPPER_J_PER_M3K",
+    "RHO_CP_PACKAGE_J_PER_M3K",
+    "RHO_CP_STEEL_J_PER_M3K",
+    "Solid3DThermalResult",
+    "SolidHeatPatch",
+    "SolidMaterialProps",
+    "ThermalInterfaceSpec",
+    "ThermalSolid3DSpec",
+    "VoxelSolidMesh",
+    "build_air_gap_couplings",
+    "build_parametric_heatsink_solid",
+    "build_solid_junction_couplings",
+    "build_solid_pcb_couplings",
+    "interface_conductance_w_per_k",
+    "voxelize_solid_spec",
+]
