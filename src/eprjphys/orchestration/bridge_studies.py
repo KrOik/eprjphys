@@ -384,8 +384,9 @@ def _build_what_if_model_scope(
     }
 
 
-def _study_board(entry: CachedBoardEntry) -> BoardGeometry:
-    preset = entry.intent.stackup_preset if entry.intent else None
+def _study_board(entry: CachedBoardEntry, intent: Any | None = None) -> BoardGeometry:
+    eff_intent = entry.intent if intent is None else intent
+    preset = eff_intent.stackup_preset if eff_intent else None
     if preset and entry.board.stackup_preset != preset:
         return apply_stackup_preset(entry.board, preset)
     return entry.board
@@ -412,9 +413,10 @@ def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, A
     terminals = _resolve_cached_rail_inputs(entry, data)
     if not isinstance(data["joint_synthesis"], dict):
         raise BridgeValidationError("joint_synthesis must be an object.")
+    intent = entry.intent
     try:
         data, origins, terminals = joint_inputs(
-            data, entry.intent, terminals, intent_source=entry.intent_source
+            data, intent, terminals, intent_source=entry.intent_source
         )
     except (TypeError, ValueError) as exc:
         raise BridgeValidationError(str(exc)) from exc
@@ -436,15 +438,14 @@ def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, A
         cfg["ac"] = {**ac, **cfg.get("ac", {})}
     common = dict(board_token=entry.board_token, study_cache_hit=False, mode="joint_synthesis")
     try:
-        with entry.study_lock:
-            # CLI/MCP load_board joins schematic BOM fields. Match that here without
-            # mutating the legacy cached board, its study operators or its identity.
-            board = _study_board(entry)
-            if (board.components and Path(entry.filename).suffix.lower() in {".epro2", ".zip"}
-                    and (raw := entry.raw_bytes)):
-                board = replace(board)
-                enrich_component_fields(board, raw)
-            plan = plan_joint_synthesis(board, terminals, cfg, intent=entry.intent)
+        # CLI/MCP load_board joins schematic BOM fields. Match that here without
+        # mutating the legacy cached board, its study operators or its identity.
+        board = _study_board(entry, intent=intent)
+        if (board.components and Path(entry.filename).suffix.lower() in {".epro2", ".zip"}
+                and (raw := entry.raw_bytes)):
+            board = replace(board)
+            enrich_component_fields(board, raw)
+        plan = plan_joint_synthesis(board, terminals, cfg, intent=intent)
     except RebuildRequiredError as exc:
         return dict(ok=False, rebuild_required=True, error_code="REBUILD_REQUIRED",
                     error=str(exc), **common,
@@ -463,16 +464,17 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         return _preview_joint(entry, data)
     t0 = time.perf_counter()
     terminals = _resolve_cached_rail_inputs(entry, data)
+    intent = entry.intent
     try:
         options, origins, terminals = dc_inputs(
-            data, entry.intent, terminals, intent_source=entry.intent_source
+            data, intent, terminals, intent_source=entry.intent_source
         )
     except (TypeError, ValueError) as exc:
         raise BridgeValidationError(str(exc)) from exc
     target_net, srcs, snks, voltage_v, current_a = terminals
     for unused in ("models", "gnd_net"):
         origins.pop(unused, None)
-    board = _study_board(entry)
+    board = _study_board(entry, intent=intent)
     dx_mm = _parse_finite_float(
         data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
     )
@@ -547,55 +549,53 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         *(data.get("candidate_patches") if isinstance(data.get("candidate_patches"), list) else ()),
     ]
     try:
-        with entry.study_lock:
-            study = entry.dc_via_studies.get(study_key)
-            if study is not None:
-                study_cache_hit = True
-            else:
-                grid = entry.get_discretization(
-                    dx_mm, grid_limit, preset=entry.intent.stackup_preset
+        def _build_dc_study() -> DcViaStudy:
+            grid = entry.get_discretization(
+                dx_mm, grid_limit, preset=intent.stackup_preset if intent else None
+            )
+            try:
+                model = CachedDCIRModel.from_board(
+                    board,
+                    net=target_net,
+                    source_refs=srcs,
+                    sink_refs=snks,
+                    v_source=voltage_v,
+                    total_current_a=current_a,
+                    sink_currents=options.get("sink_currents"),
+                    sink_weights=options.get("sink_weights"),
+                    dx_mm=dx_mm,
+                    max_grid_cells=grid_limit,
+                    discretization=grid,
                 )
-                try:
-                    model = CachedDCIRModel.from_board(
-                        board,
-                        net=target_net,
-                        source_refs=srcs,
-                        sink_refs=snks,
-                        v_source=voltage_v,
-                        total_current_a=current_a,
+            except ValueError as exc:
+                err_low = str(exc).lower()
+                if "electrically disconnected" in err_low or "all sink terminals" in err_low:
+                    _raise_explained_dc_preview_disconnect(
+                        exc,
+                        board=board,
+                        target_net=target_net,
+                        srcs=srcs,
+                        snks=snks,
+                        voltage_v=voltage_v,
+                        current_a=current_a,
                         sink_currents=options.get("sink_currents"),
                         sink_weights=options.get("sink_weights"),
                         dx_mm=dx_mm,
-                        max_grid_cells=grid_limit,
-                        discretization=grid,
+                        grid_limit=grid_limit,
+                        grid=grid,
                     )
-                except ValueError as exc:
-                    err_low = str(exc).lower()
-                    if "electrically disconnected" in err_low or "all sink terminals" in err_low:
-                        _raise_explained_dc_preview_disconnect(
-                            exc,
-                            board=board,
-                            target_net=target_net,
-                            srcs=srcs,
-                            snks=snks,
-                            voltage_v=voltage_v,
-                            current_a=current_a,
-                            sink_currents=options.get("sink_currents"),
-                            sink_weights=options.get("sink_weights"),
-                            dx_mm=dx_mm,
-                            grid_limit=grid_limit,
-                            grid=grid,
-                        )
-                    raise
-                if not np.isclose(model.total_sink_current, current_a, atol=1e-12, rtol=1e-9):
-                    raise BridgeValidationError("Sink currents must sum to the rail current.")
-                study = DcViaStudy(
-                    model, target_net, temp_c=ambient_temp_c, port_radius_mm=port_radius_mm
-                )
-                if len(entry.dc_via_studies) >= 6:
-                    entry.dc_via_studies.pop(next(iter(entry.dc_via_studies)))
-                entry.dc_via_studies[study_key] = study
-            cells, widths = _study_copper_edits(entry.board, data, target_net, widen_patches)
+                raise
+            if not np.isclose(model.total_sink_current, current_a, atol=1e-12, rtol=1e-9):
+                raise BridgeValidationError("Sink currents must sum to the rail current.")
+            return DcViaStudy(
+                model, target_net, temp_c=ambient_temp_c, port_radius_mm=port_radius_mm
+            )
+
+        study, study_eval_lock, study_cache_hit = entry.get_or_build_dc_via_study(
+            study_key, _build_dc_study
+        )
+        cells, widths = _study_copper_edits(entry.board, data, target_net, widen_patches)
+        with study_eval_lock:
             trial = study.preview(via_specs, copper_cells=cells, trace_widths_mm=widths)
     except RebuildRequiredError as exc:
         raw_err = str(exc)
@@ -691,8 +691,9 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         cfg = parse_gnd_scan_config(data, strict_bounds=True)
     except (TypeError, OverflowError, ValueError) as exc:
         raise BridgeValidationError(str(exc), error_code="INVALID_GND_SCAN_PARAM") from exc
-    board = _study_board(entry)
-    origins = return_inputs(board, entry.intent, entry.intent_source, data, cfg)
+    intent = entry.intent
+    board = _study_board(entry, intent=intent)
+    origins = return_inputs(board, intent, entry.intent_source, data, cfg)
     conditions = dict(dx_mm=cfg.dx_mm, ambient_temp_c=cfg.ambient_temp_c,
                       gnd_net=cfg.gnd_net, stackup_preset=board.stackup_preset)
     if "full_sweep" in data and not isinstance(data["full_sweep"], bool):
@@ -744,49 +745,46 @@ def _preview_return(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
 
     study_cache_hit = False
     try:
-        with entry.study_lock:
-            study = entry.return_studies.get(study_key)
-            if study is not None:
-                study_cache_hit = True
-            else:
-                grid = entry.get_discretization(
-                    cfg.dx_mm, cfg.max_ac_cells,
-                    preset=entry.intent.stackup_preset if entry.intent else None,
-                )
-                if full_sweep:
-                    study = ReturnStudy.for_sweep(
-                        board,
-                        cfg,
-                        frequencies_hz=explicit_freqs,
-                        discretization=grid,
-                    )
-                else:
-                    assert single_freq is not None
-                    study = ReturnStudy(board, single_freq, cfg, discretization=grid)
-                if len(entry.return_studies) >= 4:
-                    entry.return_studies.pop(next(iter(entry.return_studies)))
-                entry.return_studies[study_key] = study
-
-            if not study.aggressor_ids:
-                raise BridgeValidationError("Enable at least one aggressor for a return preview.")
-            via_specs = _parse_study_via_specs(
-                data.get("candidate_vias"),
-                board=entry.board,
-                default_net=study.gnd_net,
+        def _build_return_study() -> ReturnStudy:
+            grid = entry.get_discretization(
+                cfg.dx_mm, cfg.max_ac_cells,
+                preset=intent.stackup_preset if intent else None,
             )
-            cells, widths = _study_copper_edits(entry.board, data, study.gnd_net)
-            # Apply edits to the actual mounted parts in the cached lattice. ESL
-            # is the total series inductance displayed in the workbench. A
-            # trial must never modify the baseline or add the mounting L twice.
-            models = {
-                cap.refdes: replace(cap, **cap_changes[cap.refdes])
-                for cap in study._setup.mesh.decap_specs
-                if cap.refdes in cap_changes
-            }
-            missing = sorted(cap_changes.keys() - models.keys())
-            if missing:
-                raise RebuildRequiredError(f"Unbound capacitor port: {', '.join(missing)}.")
-            candidate_count = len(via_specs) + len(cells) + len(widths) + len(models)
+            if full_sweep:
+                return ReturnStudy.for_sweep(
+                    board,
+                    cfg,
+                    frequencies_hz=explicit_freqs,
+                    discretization=grid,
+                )
+            assert single_freq is not None
+            return ReturnStudy(board, single_freq, cfg, discretization=grid)
+
+        study, study_eval_lock, study_cache_hit = entry.get_or_build_return_study(
+            study_key, _build_return_study
+        )
+
+        if not study.aggressor_ids:
+            raise BridgeValidationError("Enable at least one aggressor for a return preview.")
+        via_specs = _parse_study_via_specs(
+            data.get("candidate_vias"),
+            board=entry.board,
+            default_net=study.gnd_net,
+        )
+        cells, widths = _study_copper_edits(entry.board, data, study.gnd_net)
+        # Apply edits to the actual mounted parts in the cached lattice. ESL
+        # is the total series inductance displayed in the workbench. A
+        # trial must never modify the baseline or add the mounting L twice.
+        models = {
+            cap.refdes: replace(cap, **cap_changes[cap.refdes])
+            for cap in study._setup.mesh.decap_specs
+            if cap.refdes in cap_changes
+        }
+        missing = sorted(cap_changes.keys() - models.keys())
+        if missing:
+            raise RebuildRequiredError(f"Unbound capacitor port: {', '.join(missing)}.")
+        candidate_count = len(via_specs) + len(cells) + len(widths) + len(models)
+        with study_eval_lock:
             if full_sweep:
                 sweep = study.preview_sweep(
                     copper_cells=cells,
