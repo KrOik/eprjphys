@@ -14,7 +14,12 @@ from eprjphys.mcp.artifacts import (
     MAX_CHUNK_CHARS,
     MAX_POINTER_LENGTH,
 )
-from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
+from eprjphys.mcp.schemas.common import (
+    McpOutputModel,
+    McpRequestModel,
+    ResponseDetail,
+    path_extra,
+)
 
 KitToolsAction = Literal["list"]
 TelemetryProviderName = Literal["none", "otlp", "posthog", "umami", "webhook"]
@@ -44,6 +49,7 @@ class KitCalibrateRequest(McpRequestModel):
     reference_json: str | None = Field(
         default=None,
         description="Optional path to an external calibration reference bundle JSON file.",
+        json_schema_extra=path_extra(),
     )
     response_detail: ResponseDetail = Field(
         default="compact",

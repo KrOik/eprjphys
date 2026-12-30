@@ -903,8 +903,11 @@ class WhatIfController(DomainController):
                 count = len(intent.rails)
                 if max_rails is not None:
                     count = min(count, max_rails)
-                with entry._grid_lock:
-                    hits = {"rails_init"} if (dx_mm, cap) in entry.discretizations else set()
+                hits = (
+                    {"rails_init"}
+                    if entry.has_discretization(dx_mm, cap, preset=intent.stackup_preset)
+                    else set()
+                )
                 stages = job_stages(
                     "scan-rails",
                     entry.board,

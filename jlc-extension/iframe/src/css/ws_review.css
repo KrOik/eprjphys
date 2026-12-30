@@ -712,6 +712,27 @@ body.wb-standard .ws-rev-adv-only {
 .ws-rev-table tr.clickable { cursor: pointer; }
 .ws-rev-table tr.clickable:hover td { background: var(--int-hover-bg); }
 .ws-rev-table tr.selected td { background: var(--int-selected-bg); }
+.ws-rev-row-trigger {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 2px;
+}
+.ws-rev-row-trigger:hover {
+  text-decoration: underline;
+}
+.ws-rev-row-trigger:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: 2px;
+}
 .ws-rev-mono { font-family: var(--font-mono); font-size: var(--fs-meta); }
 
 /* Physics Attribution Grid */

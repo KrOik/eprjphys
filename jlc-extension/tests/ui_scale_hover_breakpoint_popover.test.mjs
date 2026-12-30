@@ -6,6 +6,7 @@ import componentsSrc from '../iframe/src/js/components.js?raw';
 import shellChromeSrc from '../iframe/src/js/shell_chrome.js?raw';
 
 const shellCss = readFileSync(resolve(process.cwd(), 'iframe/src/css/shell.css'), 'utf8');
+const gndWorkbenchCss = readFileSync(resolve(process.cwd(), 'iframe/src/css/gnd_workbench.css'), 'utf8');
 
 function createBus() {
   const listeners = new Map();
@@ -124,6 +125,20 @@ function dispatchPointer(target, type, init = {}) {
   target.dispatchEvent(ev);
 }
 
+function mockRect(el, rect) {
+  el.getBoundingClientRect = () => ({
+    left: rect.left,
+    right: rect.right,
+    top: rect.top,
+    bottom: rect.bottom,
+    width: rect.right - rect.left,
+    height: rect.bottom - rect.top,
+    x: rect.left,
+    y: rect.top,
+    toJSON: () => ({}),
+  });
+}
+
 describe('Hover portal, scaled inspector breakpoint, and popover bounds', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
@@ -133,10 +148,12 @@ describe('Hover portal, scaled inspector breakpoint, and popover bounds', () => 
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     document.querySelectorAll('.eds-result-hover').forEach((el) => el.remove());
   });
 
-  test('EDS.bindResultHover mounts tooltips on document.body outside #edsApp and cleans up on exit, scroll, keydown, pointerdown, and scale change', () => {
+  test('EDS.bindResultHover anchors tooltips to item rects outside #edsApp and cleans up on pointerdown, scroll, Escape, and scale change', () => {
+    vi.useFakeTimers();
     const Bus = createBus();
     const EDS = createComponentsHarness(Bus);
     createShellHarness({ Bus, EDS });
@@ -145,13 +162,24 @@ describe('Hover portal, scaled inspector breakpoint, and popover bounds', () => 
     root.innerHTML = `
       <table>
         <thead><tr><th>网络</th><th>压降</th></tr></thead>
-        <tbody><tr id="row1"><td>VCC_3V3</td><td>18.4 mV</td></tr></tbody>
+        <tbody><tr id="row1" tabindex="0"><td>VCC_3V3</td><td>18.4 mV</td></tr></tbody>
       </table>
       <div class="si-mixed-item" id="mixed1">PCIe_TX0 85Ω</div>
       <div class="eds-metric-atom" id="metric1">Peak 62.5 °C</div>
       <span class="si-tap-chip" id="chip1">Tap 1</span>
     `;
+    mockRect(document.getElementById('row1'), { left: 100, right: 420, top: 120, bottom: 148 });
+    mockRect(document.getElementById('mixed1'), { left: 120, right: 320, top: 200, bottom: 230 });
+    mockRect(document.getElementById('metric1'), { left: 160, right: 360, top: 260, bottom: 300 });
+    mockRect(document.getElementById('chip1'), { left: 200, right: 280, top: 320, bottom: 344 });
     EDS.bindResultHover(root);
+
+    const expected = {
+      row1: { left: '260px', top: '156px' },
+      mixed1: { left: '220px', top: '238px' },
+      metric1: { left: '260px', top: '308px' },
+      chip1: { left: '240px', top: '352px' },
+    };
 
     for (const id of ['row1', 'mixed1', 'metric1', 'chip1']) {
       const el = document.getElementById(id);
@@ -162,28 +190,42 @@ describe('Hover portal, scaled inspector breakpoint, and popover bounds', () => 
       expect(tip.parentElement).toBe(document.body);
       expect(document.getElementById('edsApp').contains(tip)).toBe(false);
       expect(tip.getAttribute('role')).toBe('tooltip');
-      expect(tip.style.left).toBe('332px');
-      expect(tip.style.top).toBe('240px');
+      expect(tip.id).toBe('edsResultHoverTip');
+      expect(el.getAttribute('aria-describedby')).toBe('edsResultHoverTip');
+      expect(tip.style.left).toBe(expected[id].left);
+      expect(tip.style.top).toBe(expected[id].top);
+
+      // Moving the pointer within the same item must not chase the cursor
+      dispatchPointer(el, 'pointermove', { clientX: 500, clientY: 410 });
+      expect(tip.style.left).toBe(expected[id].left);
+      expect(tip.style.top).toBe(expected[id].top);
     }
 
-    // Pointer out removes tooltip
-    dispatchPointer(document.getElementById('chip1'), 'pointerout', { relatedTarget: document.body });
+    // Pointer out hides after 200 ms grace period and clears aria-describedby
+    const chip1 = document.getElementById('chip1');
+    dispatchPointer(chip1, 'pointerout', { relatedTarget: document.body });
+    vi.advanceTimersByTime(100);
+    expect(document.querySelector('.eds-result-hover')).not.toBeNull();
+    vi.advanceTimersByTime(100);
     expect(document.querySelector('.eds-result-hover')).toBeNull();
+    expect(chip1.hasAttribute('aria-describedby')).toBe(false);
 
-    // Pointer down removes tooltip
+    // Pointer down removes tooltip immediately
     dispatchPointer(document.getElementById('row1'), 'pointermove', { clientX: 300, clientY: 200 });
     expect(document.querySelector('.eds-result-hover')).not.toBeNull();
     dispatchPointer(root, 'pointerdown');
     expect(document.querySelector('.eds-result-hover')).toBeNull();
 
-    // Scroll removes tooltip
+    // Scroll removes tooltip immediately
     dispatchPointer(document.getElementById('row1'), 'pointermove', { clientX: 300, clientY: 200 });
     expect(document.querySelector('.eds-result-hover')).not.toBeNull();
     root.dispatchEvent(new Event('scroll', { bubbles: false }));
     expect(document.querySelector('.eds-result-hover')).toBeNull();
 
-    // Keydown removes tooltip even when focus is on document.body
+    // Non-Escape keydown does not dismiss; Escape dismisses even when focus is on document.body
     dispatchPointer(document.getElementById('row1'), 'pointermove', { clientX: 300, clientY: 200 });
+    expect(document.querySelector('.eds-result-hover')).not.toBeNull();
+    document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Shift', bubbles: true }));
     expect(document.querySelector('.eds-result-hover')).not.toBeNull();
     document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(document.querySelector('.eds-result-hover')).toBeNull();
@@ -194,6 +236,130 @@ describe('Hover portal, scaled inspector breakpoint, and popover bounds', () => 
     document.getElementById('btnUiZoomIn').click();
     expect(document.querySelector('.eds-result-hover')).toBeNull();
     expect(document.documentElement.style.getPropertyValue('--eds-ui-scale')).toBe('1.05');
+  });
+
+  test('EDS.bindResultHover keeps tooltip open across the 200 ms hover bridge onto the tooltip and back', () => {
+    vi.useFakeTimers();
+    const Bus = createBus();
+    const EDS = createComponentsHarness(Bus);
+    createShellHarness({ Bus, EDS });
+
+    const root = document.getElementById('edsMainCol');
+    root.innerHTML = '<div class="si-mixed-item" id="mixed1">PCIe_TX0 85Ω</div>';
+    const item = document.getElementById('mixed1');
+    mockRect(item, { left: 100, right: 260, top: 120, bottom: 148 });
+    EDS.bindResultHover(root);
+
+    dispatchPointer(item, 'pointerover');
+    const tip = document.querySelector('.eds-result-hover');
+    expect(tip).not.toBeNull();
+
+    // Leave trigger and root: stays open during the 200 ms grace window
+    dispatchPointer(item, 'pointerout', { relatedTarget: root });
+    dispatchPointer(root, 'pointerleave');
+    vi.advanceTimersByTime(100);
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+
+    // Enter tooltip before timer expires: cancels hide
+    tip.dispatchEvent(new Event('pointerenter'));
+    vi.advanceTimersByTime(300);
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+
+    // Leave tooltip and re-enter trigger within 200 ms: stays open
+    tip.dispatchEvent(new Event('pointerleave'));
+    vi.advanceTimersByTime(100);
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+    dispatchPointer(item, 'pointerover');
+    vi.advanceTimersByTime(300);
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+
+    // Leave trigger without entering tooltip: closes after 200 ms
+    dispatchPointer(item, 'pointerout', { relatedTarget: document.body });
+    vi.advanceTimersByTime(200);
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+    expect(item.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  test('EDS.bindResultHover supports keyboard focusin/focusout, aria-describedby, Escape without focus loss, and exclusions', () => {
+    vi.useFakeTimers();
+    const Bus = createBus();
+    const EDS = createComponentsHarness(Bus);
+    createShellHarness({ Bus, EDS });
+
+    const root = document.getElementById('edsMainCol');
+    root.innerHTML = `
+      <table>
+        <thead><tr><th>网络</th><th>压降</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr id="row1" tabindex="0" data-params="板级参数 · vdd_v">
+            <td>VCC_3V3</td>
+            <td><span id="term1" data-term="ir_drop" tabindex="0">18.4 mV</span></td>
+            <td><button id="btnLocate" type="button">定位</button></td>
+          </tr>
+        </tbody>
+      </table>
+    `;
+    const row = document.getElementById('row1');
+    const term = document.getElementById('term1');
+    const btn = document.getElementById('btnLocate');
+    mockRect(row, { left: 40, right: 440, top: 684, bottom: 708 });
+    EDS.bindResultHover(root);
+
+    // Focus opens tooltip, sets aria-describedby, and flips above when near bottom edge
+    row.focus();
+    row.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    const tip = document.querySelector('.eds-result-hover');
+    expect(tip).not.toBeNull();
+    expect(tip.textContent).toContain('板级参数 · vdd_v');
+    expect(row.getAttribute('aria-describedby')).toBe('edsResultHoverTip');
+    expect(document.activeElement).toBe(row);
+    // Above anchor: 684 - 0 - 8 = 676px (since 708 + 8 + 8 = 724 > 720)
+    expect(tip.style.top).toBe('676px');
+
+    // Pointer leaving while trigger remains focused must not hide the tooltip
+    dispatchPointer(row, 'pointerout', { relatedTarget: document.body });
+    vi.advanceTimersByTime(300);
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+
+    // Non-Escape key on focused row keeps tooltip open
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(document.querySelector('.eds-result-hover')).toBe(tip);
+
+    // Escape dismisses tooltip while keeping keyboard focus on the row
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+    expect(row.hasAttribute('aria-describedby')).toBe(false);
+    expect(document.activeElement).toBe(row);
+
+    // Focus out hides tooltip
+    row.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(document.querySelector('.eds-result-hover')).not.toBeNull();
+    row.blur();
+    row.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+    expect(row.hasAttribute('aria-describedby')).toBe(false);
+
+    // Excluded controls ([data-term] and button) must not open result hover tooltip on focus or pointer
+    term.focus();
+    term.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+    dispatchPointer(term, 'pointerover');
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+
+    btn.focus();
+    btn.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+    dispatchPointer(btn, 'pointerover');
+    expect(document.querySelector('.eds-result-hover')).toBeNull();
+  });
+
+  test('gnd_workbench.css enables pointer-events: auto on .eds-mc-tooltip.eds-result-hover while keeping pointer-events: none on base .eds-mc-tooltip', () => {
+    const baseMatch = gndWorkbenchCss.match(/\.eds-mc-tooltip\s*\{[\s\S]*?\}/);
+    const resultMatch = gndWorkbenchCss.match(/\.eds-mc-tooltip\.eds-result-hover\s*\{[\s\S]*?\}/);
+    expect(baseMatch).not.toBeNull();
+    expect(resultMatch).not.toBeNull();
+    expect(baseMatch[0]).toContain('pointer-events: none;');
+    expect(resultMatch[0]).toContain('pointer-events: auto;');
   });
 
   test('inspector auto-collapses at 1100px when scaled to 130% (846px effective) and stays expanded at 100%', () => {

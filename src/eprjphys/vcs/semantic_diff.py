@@ -19,6 +19,7 @@ Never imports `server`, `mcp`, or `cli`.
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
     _bbox_from_points,
     _bbox_iou,
     _component_bboxes,
+    _component_instance_bboxes,
     _extract_meta,
     _is_critical_net,
     _is_ic_or_connector,
@@ -59,8 +61,10 @@ from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
     _q,
     _q_opt,
     _q_pt,
+    _stackup_copper_order,
     _union_bbox,
     _via_layer_bucket,
+    normalize_via_layers,
 )
 from eprjphys.vcs.semantic_diff_match import (  # noqa: F401
     _canonical_ring_key,
@@ -97,6 +101,7 @@ __all__ = [
     "attach_physics_diff",
     "compute_semantic_diff",
     "compute_semantic_diff_from_files",
+    "normalize_via_layers",
     "render_ecn_csv",
     "render_ecn_markdown",
     "snapshot_from_board_geometry",
@@ -136,6 +141,93 @@ def _group_geometry_by_layer(
     return layers, grouped
 
 
+def _instance_location_label(comp: Mapping[str, Any]) -> str:
+    layer = comp.get("layer") or "unknown"
+    return f"{layer}@({comp['x_mm']},{comp['y_mm']})"
+
+
+def _bom_instance_exact_key(comp: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        comp["value"],
+        comp["footprint"],
+        comp["part_class"],
+        comp["lcsc_part"],
+        comp["manufacturer"],
+        comp["mpn"],
+        comp["dnp"],
+        comp["layer"],
+        comp["x_mm"],
+        comp["y_mm"],
+        comp["rotation_deg"],
+    )
+
+
+def _match_duplicate_bom_instances(
+    base_instances: list[tuple[dict[str, Any], list[float] | None]],
+    head_instances: list[tuple[dict[str, Any], list[float] | None]],
+) -> tuple[
+    list[tuple[tuple[dict[str, Any], list[float] | None], tuple[dict[str, Any], list[float] | None]]],
+    list[tuple[dict[str, Any], list[float] | None]],
+    list[tuple[dict[str, Any], list[float] | None]],
+]:
+    """Match multi-instance components sharing the same `refdes`.
+
+    Step 1 cancels exact identical instances via O(K) multiset buckets.
+    Step 2 performs deterministic 1-to-1 matching on remaining instances using
+    spatial distance, layer, footprint, value, rotation, and tracked BOM fields.
+    """
+    head_buckets: dict[tuple[Any, ...], deque[int]] = {}
+    for hi, (hc, _hbox) in enumerate(head_instances):
+        head_buckets.setdefault(_bom_instance_exact_key(hc), deque()).append(hi)
+
+    matched_head_idx: set[int] = set()
+    rem_base: list[tuple[dict[str, Any], list[float] | None]] = []
+    for item in base_instances:
+        bucket = head_buckets.get(_bom_instance_exact_key(item[0]))
+        if bucket:
+            matched_head_idx.add(bucket.popleft())
+        else:
+            rem_base.append(item)
+
+    rem_head = [item for hi, item in enumerate(head_instances) if hi not in matched_head_idx]
+    if not rem_base or not rem_head:
+        return [], rem_base, rem_head
+
+    scored_pairs: list[tuple[float, float, int, int]] = []
+    for bi, (bc, _bbox) in enumerate(rem_base):
+        for hi, (hc, _hbox) in enumerate(rem_head):
+            dist = math.hypot(hc["x_mm"] - bc["x_mm"], hc["y_mm"] - bc["y_mm"])
+            layer_pen = 0.0 if bc["layer"] == hc["layer"] else 2.0
+            fp_pen = 0.0 if bc["footprint"] == hc["footprint"] else 1.5
+            val_pen = 0.0 if bc["value"] == hc["value"] else 0.5
+            drot = abs(_angle_delta_deg(bc["rotation_deg"], hc["rotation_deg"]))
+            rot_pen = (drot / 360.0) * 0.1
+            other_pen = sum(
+                0.25
+                for fld in ("part_class", "lcsc_part", "manufacturer", "mpn", "dnp")
+                if bc[fld] != hc[fld]
+            )
+            cost = dist + layer_pen + fp_pen + val_pen + rot_pen + other_pen
+            scored_pairs.append((cost, dist, bi, hi))
+
+    scored_pairs.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    used_b: set[int] = set()
+    used_h: set[int] = set()
+    matched_pairs: list[
+        tuple[tuple[dict[str, Any], list[float] | None], tuple[dict[str, Any], list[float] | None]]
+    ] = []
+    for _cost, _dist, bi, hi in scored_pairs:
+        if bi in used_b or hi in used_h:
+            continue
+        used_b.add(bi)
+        used_h.add(hi)
+        matched_pairs.append((rem_base[bi], rem_head[hi]))
+
+    unmatched_base = [item for bi, item in enumerate(rem_base) if bi not in used_b]
+    unmatched_head = [item for hi, item in enumerate(rem_head) if hi not in used_h]
+    return matched_pairs, unmatched_base, unmatched_head
+
+
 def compute_semantic_diff(
     base_snapshot: Mapping[str, Any],
     head_snapshot: Mapping[str, Any],
@@ -161,39 +253,80 @@ def compute_semantic_diff(
     base_meta = _extract_meta(base_snapshot, base_geom)
     head_meta = _extract_meta(head_snapshot, head_geom)
 
-    base_comp_boxes = {c["refdes"]: c["bbox_mm"] for c in base_geom["components"]}
-    head_comp_boxes = {c["refdes"]: c["bbox_mm"] for c in head_geom["components"]}
+    # 1. BOM & Placement diff (single-instance fast path + multi-instance duplicate refdes matching)
+    base_by_ref: dict[str, list[tuple[dict[str, Any], list[float] | None]]] = {}
+    for comp, comp_geom in zip(base_bom_list, base_geom["components"], strict=True):
+        base_by_ref.setdefault(comp["refdes"], []).append((comp, comp_geom["bbox_mm"]))
 
-    # 1. BOM & Placement diff
-    base_bom = {c["refdes"]: c for c in base_bom_list}
-    head_bom = {c["refdes"]: c for c in head_bom_list}
-    added_refs = sorted(set(head_bom) - set(base_bom))
-    removed_refs = sorted(set(base_bom) - set(head_bom))
-    common_refs = sorted(set(base_bom) & set(head_bom))
+    head_by_ref: dict[str, list[tuple[dict[str, Any], list[float] | None]]] = {}
+    for comp, comp_geom in zip(head_bom_list, head_geom["components"], strict=True):
+        head_by_ref.setdefault(comp["refdes"], []).append((comp, comp_geom["bbox_mm"]))
 
-    bom_added = [{**head_bom[r], "bbox_mm": head_comp_boxes.get(r)} for r in added_refs]
-    bom_removed = [{**base_bom[r], "bbox_mm": base_comp_boxes.get(r)} for r in removed_refs]
+    base_ref_bbox: dict[str, list[float] | None] = {
+        ref: (items[0][1] if len(items) == 1 else _union_bbox([b for _, b in items]))
+        for ref, items in base_by_ref.items()
+    }
+    head_ref_bbox: dict[str, list[float] | None] = {
+        ref: (items[0][1] if len(items) == 1 else _union_bbox([b for _, b in items]))
+        for ref, items in head_by_ref.items()
+    }
+
+    added_refs = sorted(set(head_by_ref) - set(base_by_ref))
+    removed_refs = sorted(set(base_by_ref) - set(head_by_ref))
+    common_refs = sorted(set(base_by_ref) & set(head_by_ref))
+
+    bom_added: list[dict[str, Any]] = []
+    bom_removed: list[dict[str, Any]] = []
     bom_modified: list[dict[str, Any]] = []
     placement_diff: list[dict[str, Any]] = []
+    placement_endpoints: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    duplicate_refs: list[
+        tuple[
+            str,
+            list[tuple[dict[str, Any], list[float] | None]],
+            list[tuple[dict[str, Any], list[float] | None]],
+        ]
+    ] = []
 
-    for ref in common_refs:
-        bc = base_bom[ref]
-        hc = head_bom[ref]
+    def _append_added(hc: dict[str, Any], hbox: list[float] | None, *, is_dup: bool) -> None:
+        entry: dict[str, Any] = {**hc, "bbox_mm": hbox}
+        if is_dup:
+            entry["instance_location"] = _instance_location_label(hc)
+        bom_added.append(entry)
+
+    def _append_removed(bc: dict[str, Any], bbox: list[float] | None, *, is_dup: bool) -> None:
+        entry: dict[str, Any] = {**bc, "bbox_mm": bbox}
+        if is_dup:
+            entry["instance_location"] = _instance_location_label(bc)
+        bom_removed.append(entry)
+
+    def _compare_pair(
+        ref: str,
+        bc: dict[str, Any],
+        bbox: list[float] | None,
+        hc: dict[str, Any],
+        hbox: list[float] | None,
+        *,
+        is_dup: bool,
+    ) -> None:
         fields: dict[str, dict[str, Any]] = {}
         for fld in _BOM_TRACKED_FIELDS:
             if bc[fld] != hc[fld]:
                 fields[fld] = {"base": bc[fld], "head": hc[fld]}
-        comp_bbox = _union_bbox([base_comp_boxes.get(ref), head_comp_boxes.get(ref)])
+        comp_bbox = _union_bbox([bbox, hbox])
+        b_loc = _instance_location_label(bc) if is_dup else ""
+        h_loc = _instance_location_label(hc) if is_dup else ""
         if fields:
-            bom_modified.append(
-                {
-                    "refdes": ref,
-                    "fields": fields,
-                    "base": bc,
-                    "head": hc,
-                    "bbox_mm": comp_bbox,
-                }
-            )
+            mod_entry: dict[str, Any] = {
+                "refdes": ref,
+                "fields": fields,
+                "base": bc,
+                "head": hc,
+                "bbox_mm": comp_bbox,
+            }
+            if is_dup:
+                mod_entry["instance_location"] = h_loc if b_loc == h_loc else f"{b_loc} -> {h_loc}"
+            bom_modified.append(mod_entry)
 
         dx = _q(hc["x_mm"] - bc["x_mm"])
         dy = _q(hc["y_mm"] - bc["y_mm"])
@@ -201,21 +334,59 @@ def compute_semantic_diff(
         drot = _angle_delta_deg(bc["rotation_deg"], hc["rotation_deg"])
         side_flipped = _is_side_flip(bc["layer"], hc["layer"])
         if dist > tol or abs(drot) > 0.5 or side_flipped:
-            placement_diff.append(
-                {
-                    "refdes": ref,
-                    "dx_mm": dx,
-                    "dy_mm": dy,
-                    "distance_mm": dist,
-                    "drot_deg": drot,
-                    "side_flipped": side_flipped,
-                    "base_layer": bc["layer"],
-                    "head_layer": hc["layer"],
-                    "bbox_mm": comp_bbox,
-                }
-            )
+            mv_entry: dict[str, Any] = {
+                "refdes": ref,
+                "dx_mm": dx,
+                "dy_mm": dy,
+                "distance_mm": dist,
+                "drot_deg": drot,
+                "side_flipped": side_flipped,
+                "base_layer": bc["layer"],
+                "head_layer": hc["layer"],
+                "bbox_mm": comp_bbox,
+            }
+            if is_dup:
+                mv_entry["instance_location"] = f"{b_loc} -> {h_loc}"
+            placement_diff.append(mv_entry)
+            placement_endpoints.append((bc, hc))
 
-    # 2. Netlist & pin-reassignment diff
+    for ref in added_refs:
+        h_list = head_by_ref[ref]
+        is_dup = len(h_list) > 1
+        if is_dup:
+            duplicate_refs.append((ref, [], h_list))
+        for hc, hbox in h_list:
+            _append_added(hc, hbox, is_dup=is_dup)
+
+    for ref in removed_refs:
+        b_list = base_by_ref[ref]
+        is_dup = len(b_list) > 1
+        if is_dup:
+            duplicate_refs.append((ref, b_list, []))
+        for bc, bbox in b_list:
+            _append_removed(bc, bbox, is_dup=is_dup)
+
+    for ref in common_refs:
+        b_list = base_by_ref[ref]
+        h_list = head_by_ref[ref]
+        if len(b_list) == 1 and len(h_list) == 1:
+            bc, bbox = b_list[0]
+            hc, hbox = h_list[0]
+            _compare_pair(ref, bc, bbox, hc, hbox, is_dup=False)
+            continue
+
+        duplicate_refs.append((ref, b_list, h_list))
+        matched_pairs, unmatched_base, unmatched_head = _match_duplicate_bom_instances(
+            b_list, h_list
+        )
+        for (bc, bbox), (hc, hbox) in matched_pairs:
+            _compare_pair(ref, bc, bbox, hc, hbox, is_dup=True)
+        for bc, bbox in unmatched_base:
+            _append_removed(bc, bbox, is_dup=True)
+        for hc, hbox in unmatched_head:
+            _append_added(hc, hbox, is_dup=True)
+
+    # 2. Netlist & pin-reassignment diff (multi-net set mapping for duplicate refdes safety)
     base_netlist_raw = base_snapshot.get("netlist")
     head_netlist_raw = head_snapshot.get("netlist")
     base_netlist: dict[str, list[str]] = (
@@ -240,42 +411,52 @@ def compute_semantic_diff(
     added_nets = sorted(set(head_netlist) - set(base_netlist))
     removed_nets = sorted(set(base_netlist) - set(head_netlist))
 
-    base_pin_to_net: dict[str, str] = {}
+    base_pin_to_nets: dict[str, set[str]] = {}
     for net, pins in base_netlist.items():
         for pin in pins:
-            base_pin_to_net[pin] = net
-    head_pin_to_net: dict[str, str] = {}
+            base_pin_to_nets.setdefault(pin, set()).add(net)
+    head_pin_to_nets: dict[str, set[str]] = {}
     for net, pins in head_netlist.items():
         for pin in pins:
-            head_pin_to_net[pin] = net
+            head_pin_to_nets.setdefault(pin, set()).add(net)
 
     added_ref_set = set(added_refs)
     removed_ref_set = set(removed_refs)
     pin_reassignments: list[dict[str, Any]] = []
-    for pin_ref in sorted(set(base_pin_to_net) | set(head_pin_to_net)):
-        b_net = base_pin_to_net.get(pin_ref)
-        h_net = head_pin_to_net.get(pin_ref)
-        if b_net == h_net:
+    for pin_ref in sorted(set(base_pin_to_nets) | set(head_pin_to_nets)):
+        b_nets = base_pin_to_nets.get(pin_ref, set())
+        h_nets = head_pin_to_nets.get(pin_ref, set())
+        if b_nets == h_nets:
             continue
         pin_owner = pin_ref.split(".", 1)[0] if "." in pin_ref else ""
-        # Skip pins purely caused by adding/removing an entire component in BOM.
-        if b_net is None and pin_owner in added_ref_set:
-            continue
-        if h_net is None and pin_owner in removed_ref_set:
-            continue
-        risk = (
-            "critical"
-            if (_is_critical_net(b_net or "") or _is_critical_net(h_net or ""))
-            else "high"
-        )
-        pin_reassignments.append(
-            {
-                "pin_ref": pin_ref,
-                "base_net": b_net,
-                "head_net": h_net,
-                "risk": risk,
-            }
-        )
+        removed_pin_nets = sorted(b_nets - h_nets)
+        added_pin_nets = sorted(h_nets - b_nets)
+        pair_count = min(len(removed_pin_nets), len(added_pin_nets))
+        transitions: list[tuple[str | None, str | None]] = [
+            (removed_pin_nets[i], added_pin_nets[i]) for i in range(pair_count)
+        ]
+        transitions.extend((b_net, None) for b_net in removed_pin_nets[pair_count:])
+        transitions.extend((None, h_net) for h_net in added_pin_nets[pair_count:])
+
+        for b_net, h_net in transitions:
+            # Skip pins purely caused by adding/removing an entire component in BOM.
+            if b_net is None and pin_owner in added_ref_set:
+                continue
+            if h_net is None and pin_owner in removed_ref_set:
+                continue
+            risk = (
+                "critical"
+                if (_is_critical_net(b_net or "") or _is_critical_net(h_net or ""))
+                else "high"
+            )
+            pin_reassignments.append(
+                {
+                    "pin_ref": pin_ref,
+                    "base_net": b_net,
+                    "head_net": h_net,
+                    "risk": risk,
+                }
+            )
 
     netlist_diff = {
         "added_nets": added_nets,
@@ -317,12 +498,15 @@ def compute_semantic_diff(
 
     # Quick lookup maps for pad/net bounding boxes to enrich ECNs
     pad_bbox_by_pin: dict[str, list[float]] = {}
+    pad_bbox_by_pin_net: dict[tuple[str, str], list[float]] = {}
     net_bboxes: dict[str, list[list[float]]] = {}
     for geom_src in (head_geom, base_geom):
         for pad in geom_src["pads"]:
             key = f"{pad['refdes']}.{pad['pin']}" if pad["refdes"] and pad["pin"] else pad["id"]
             if key and key not in pad_bbox_by_pin:
                 pad_bbox_by_pin[key] = pad["bbox_mm"]
+            if key and pad["net"] and (key, pad["net"]) not in pad_bbox_by_pin_net:
+                pad_bbox_by_pin_net[(key, pad["net"])] = pad["bbox_mm"]
             if pad["net"]:
                 net_bboxes.setdefault(pad["net"], []).append(pad["bbox_mm"])
         for kind in ("traces", "vias", "pours"):
@@ -453,9 +637,11 @@ def compute_semantic_diff(
             title = f"Pin reassigned: {pin_ref} ({b_net} -> {h_net})"
             detail = f"Pin '{pin_ref}' moved from net '{b_net}' to '{h_net}'."
         bbox = (
-            pad_bbox_by_pin.get(pin_ref)
-            or (head_comp_boxes.get(owner_ref) if owner_ref else None)
-            or (base_comp_boxes.get(owner_ref) if owner_ref else None)
+            (pad_bbox_by_pin_net.get((pin_ref, h_net)) if h_net else None)
+            or (pad_bbox_by_pin_net.get((pin_ref, b_net)) if b_net else None)
+            or pad_bbox_by_pin.get(pin_ref)
+            or (head_ref_bbox.get(owner_ref) if owner_ref else None)
+            or (base_ref_bbox.get(owner_ref) if owner_ref else None)
         )
         _add_ecn(
             severity=pr["risk"],
@@ -473,13 +659,14 @@ def compute_semantic_diff(
     for comp in bom_removed:
         ref = comp["refdes"]
         is_ic = _is_ic_or_connector(ref, comp["part_class"], comp["footprint"])
+        loc_suffix = f" at {comp['instance_location']}" if comp.get("instance_location") else ""
         _add_ecn(
             severity="critical" if is_ic else "high",
             category="bom",
             title=f"Component removed: {ref} ({comp['value'] or comp['footprint'] or 'part'})",
             detail=(
-                f"Removed {ref} (value='{comp['value']}', footprint='{comp['footprint']}', "
-                f"layer='{comp['layer']}')."
+                f"Removed {ref}{loc_suffix} (value='{comp['value']}', "
+                f"footprint='{comp['footprint']}', layer='{comp['layer']}')."
             ),
             refdes=ref,
             layer=comp["layer"] or None,
@@ -490,13 +677,14 @@ def compute_semantic_diff(
     for comp in bom_added:
         ref = comp["refdes"]
         is_ic = _is_ic_or_connector(ref, comp["part_class"], comp["footprint"])
+        loc_suffix = f" at {comp['instance_location']}" if comp.get("instance_location") else ""
         _add_ecn(
             severity="high" if is_ic else "medium",
             category="bom",
             title=f"Component added: {ref} ({comp['value'] or comp['footprint'] or 'part'})",
             detail=(
-                f"Added {ref} (value='{comp['value']}', footprint='{comp['footprint']}', "
-                f"layer='{comp['layer']}')."
+                f"Added {ref}{loc_suffix} (value='{comp['value']}', "
+                f"footprint='{comp['footprint']}', layer='{comp['layer']}')."
             ),
             refdes=ref,
             layer=comp["layer"] or None,
@@ -525,11 +713,12 @@ def compute_semantic_diff(
         summary_str = ", ".join(
             f"{k}: {v['base']!r} -> {v['head']!r}" for k, v in sorted(fields.items())
         )
+        loc_suffix = f" [{mod['instance_location']}]" if mod.get("instance_location") else ""
         _add_ecn(
             severity=sev,
             category="bom",
             title=f"BOM modified: {ref} ({', '.join(sorted(fields.keys()))})",
-            detail=f"Updated {ref}: {summary_str}.",
+            detail=f"Updated {ref}{loc_suffix}: {summary_str}.",
             refdes=ref,
             layer=hc["layer"] or bc["layer"] or None,
             bbox_mm=mod.get("bbox_mm"),
@@ -537,14 +726,41 @@ def compute_semantic_diff(
             head_value={k: v["head"] for k, v in fields.items()},
         )
 
+    # 5c-diag. Duplicate refdes diagnostic ECNs
+    for ref, b_list, h_list in sorted(duplicate_refs, key=lambda item: item[0]):
+        base_locs = [_instance_location_label(c) for c, _ in b_list]
+        head_locs = [_instance_location_label(c) for c, _ in h_list]
+        all_boxes = [box for _, box in b_list] + [box for _, box in h_list]
+        all_layers = {c["layer"] for c, _ in b_list if c["layer"]} | {
+            c["layer"] for c, _ in h_list if c["layer"]
+        }
+        diag_layer = next(iter(all_layers)) if len(all_layers) == 1 else None
+        base_desc = ", ".join(base_locs) if base_locs else "none"
+        head_desc = ", ".join(head_locs) if head_locs else "none"
+        _add_ecn(
+            severity="high",
+            category="diagnostic",
+            title=f"Duplicate refdes detected: {ref} (base={len(b_list)}, head={len(h_list)})",
+            detail=(
+                f"Duplicate reference designator '{ref}' found "
+                f"(base={len(b_list)}: [{base_desc}]; head={len(h_list)}: [{head_desc}])."
+            ),
+            refdes=ref,
+            layer=diag_layer,
+            bbox_mm=_union_bbox(all_boxes),
+            base_value=f"{len(b_list)}x ({base_desc})",
+            head_value=f"{len(h_list)}x ({head_desc})",
+        )
+
     # 5d. Placement ECNs
-    for mv in placement_diff:
+    for mv, (bc, hc) in zip(placement_diff, placement_endpoints, strict=True):
         ref = mv["refdes"]
+        loc_suffix = f" [{mv['instance_location']}]" if mv.get("instance_location") else ""
         if mv["side_flipped"]:
             sev = "high"
             title = f"Component side flipped: {ref} ({mv['base_layer']} -> {mv['head_layer']})"
             detail = (
-                f"{ref} flipped from {mv['base_layer']} to {mv['head_layer']} "
+                f"{ref}{loc_suffix} flipped from {mv['base_layer']} to {mv['head_layer']} "
                 f"(dx={mv['dx_mm']:+.3f}, dy={mv['dy_mm']:+.3f} mm, "
                 f"drot={mv['drot_deg']:+.1f} deg)."
             )
@@ -552,14 +768,14 @@ def compute_semantic_diff(
             sev = "medium"
             title = f"Component moved: {ref} ({mv['distance_mm']:.2f} mm)"
             detail = (
-                f"{ref} shifted by dx={mv['dx_mm']:+.3f} mm, dy={mv['dy_mm']:+.3f} mm "
+                f"{ref}{loc_suffix} shifted by dx={mv['dx_mm']:+.3f} mm, dy={mv['dy_mm']:+.3f} mm "
                 f"(dist={mv['distance_mm']:.3f} mm, drot={mv['drot_deg']:+.1f} deg)."
             )
         else:
             sev = "low"
             title = f"Minor placement nudge: {ref} ({mv['distance_mm']:.3f} mm)"
             detail = (
-                f"{ref} nudged by dx={mv['dx_mm']:+.3f} mm, dy={mv['dy_mm']:+.3f} mm "
+                f"{ref}{loc_suffix} nudged by dx={mv['dx_mm']:+.3f} mm, dy={mv['dy_mm']:+.3f} mm "
                 f"(drot={mv['drot_deg']:+.1f} deg)."
             )
         _add_ecn(
@@ -570,8 +786,8 @@ def compute_semantic_diff(
             refdes=ref,
             layer=mv["head_layer"] or mv["base_layer"] or None,
             bbox_mm=mv["bbox_mm"],
-            base_value=f"{mv['base_layer']}@({base_bom[ref]['x_mm']},{base_bom[ref]['y_mm']})",
-            head_value=f"{mv['head_layer']}@({head_bom[ref]['x_mm']},{head_bom[ref]['y_mm']})",
+            base_value=f"{mv['base_layer']}@({bc['x_mm']},{bc['y_mm']})",
+            head_value=f"{mv['head_layer']}@({hc['x_mm']},{hc['y_mm']})",
         )
 
     # 5e. Per-layer geometry ECNs
@@ -857,6 +1073,7 @@ def compute_semantic_diff(
             e["net"] or "",
             e["layer"] or "",
             e["title"],
+            e["detail"],
         )
     )
     for idx, item in enumerate(raw_ecns, start=1):
@@ -886,13 +1103,7 @@ def compute_semantic_diff(
         + len(stackup_diff["modified_layers"])
     )
 
-    base_sha = base_meta["canonical_sha256"]
-    head_sha = head_meta["canonical_sha256"]
-    unchanged_canonical = (
-        (bool(base_sha) and base_sha == head_sha and total_changes == 0)
-        if (base_sha and head_sha)
-        else (total_changes == 0)
-    )
+    unchanged_canonical = total_changes == 0
 
     summary = {
         "total_changes": total_changes,

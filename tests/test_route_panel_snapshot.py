@@ -197,3 +197,68 @@ def test_multi_handle_batch_blocks_when_non_first_handle_invalid(panel, monkeypa
     result = panel.apply(patch_refs=refs)
     assert result == {"ok": False, "status": "blocked", "error": "Route already dispatched."}
     panel.mailbox.ask.assert_not_called()
+
+
+@pytest.mark.parametrize("metadata", [{}, {"workspace_token": None}, {"workspace_token": "  "}])
+def test_check_snapshot_fails_closed_when_workspace_token_missing(metadata):
+    with pytest.raises(McpToolError) as exc_info:
+        wb._check_snapshot(metadata, "live-token")
+    assert exc_info.value.error_code == "STALE_BOARD"
+    assert exc_info.value.retry_safe is False
+    assert "Synchronize and replan" in str(exc_info.value)
+
+
+def test_orchestrate_rejects_offline_path_unpinned_handles_and_missing_document(
+    panel, board, tmp_path, monkeypatch
+):
+    offline = tmp_path / "offline.kicad_pcb"
+    offline.write_bytes(b"(kicad_pcb)")
+
+    # Offline .kicad_pcb path is rejected before panel dispatch.
+    res_offline = panel.apply(board_path=str(offline), **panel.args)
+    assert not res_offline["ok"]
+    assert res_offline["status"] == "blocked"
+    assert res_offline["retry_safe"] is False
+    assert "Synchronize and replan" in res_offline["error"]
+
+    # Unpinned board_ref raises STALE_BOARD.
+    unpinned_ref = panel.runtime.mint_board_ref(offline)
+    with pytest.raises(McpToolError) as exc_info:
+        panel.apply(board_ref=unpinned_ref, **panel.args)
+    assert exc_info.value.error_code == "STALE_BOARD"
+    assert exc_info.value.retry_safe is False
+
+    # Unpinned patch_refs minted from an offline preview raise STALE_BOARD.
+    offline_refs = panel.preview(board_path=str(offline))
+    with pytest.raises(McpToolError) as exc_info:
+        panel.apply(patch_refs=offline_refs)
+    assert exc_info.value.error_code == "STALE_BOARD"
+    assert exc_info.value.retry_safe is False
+
+    # Missing source_document UUID is rejected even on the managed path.
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, None))
+    res_missing_doc = panel.apply(board_path=str(panel.path), **panel.args)
+    assert not res_missing_doc["ok"]
+    assert res_missing_doc["status"] == "blocked"
+    assert res_missing_doc["retry_safe"] is False
+    assert "Synchronize and replan" in res_missing_doc["error"]
+
+    # Missing managed_board_path on the live snapshot is rejected.
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, "pcb"))
+    panel.runtime.bridge_server.board_cache.latest.return_value = SimpleNamespace(
+        board_token="old", document_uuid="pcb", managed_board_path=None
+    )
+    res_no_managed = panel.apply(board_path=str(panel.path), **panel.args)
+    assert not res_no_managed["ok"]
+    assert res_no_managed["status"] == "blocked"
+    assert res_no_managed["retry_safe"] is False
+
+    panel.mailbox.ask.assert_not_called()
+
+    # Valid synchronized board_ref succeeds when managed_board_path is present.
+    panel.runtime.bridge_server.board_cache.latest.return_value = SimpleNamespace(
+        board_token="old", document_uuid="pcb", managed_board_path=str(panel.path)
+    )
+    pinned_ref = panel.runtime.mint_board_ref(panel.path, metadata={"workspace_token": "old"})
+    assert panel.apply(board_ref=pinned_ref, **panel.args)["ok"]
+    panel.mailbox.ask.assert_called_once()

@@ -1139,6 +1139,7 @@ var edaEsbuildExportName = (() => {
   );
   const ATTESTATION_FP = BUILD_META.attestationFp;
   const IS_VERIFIED_RELEASE = BUILD_META.isVerifiedRelease;
+  const IS_STORE_BUILD = BUILD_META.isStoreBuild;
   const BUILD_CHANNEL = BUILD_META.buildChannel;
   const IS_DEV_BUILD = BUILD_META.isDevBuild;
   const EFFECTIVE_VERSION = BUILD_META.effectiveVersion;
@@ -1771,24 +1772,38 @@ var edaEsbuildExportName = (() => {
   // BEGIN shared panel focus
   // Older DOM hosts can expose the same-origin workbench directly. SDK-only
   // and origin-isolated hosts never need access to another document.
+  function isStoreHostDomDisabled() {
+    return typeof IS_STORE_BUILD !== 'undefined' && Boolean(IS_STORE_BUILD);
+  }
   /** @type {HTMLIFrameElement | null} */
   let ownedPanelFrame = null;
   function localPanelFrame() {
+    if (isStoreHostDomDisabled()) return null;
+    let found = null;
+    /* @@BEGIN_DEV_HOST_DOM */
     try {
-      if (typeof document === 'undefined') return null;
-      const { parent: host } = window;
-      if (!host || host === window) return null;
-      if (ownedPanelFrame && ownedPanelFrame.isConnected !== false &&
-          (!ownedPanelFrame.contentWindow || ownedPanelFrame.contentWindow === window)) return ownedPanelFrame;
-      const doc = host.document;
-      if (!doc.querySelectorAll?.('canvas').length &&
-          !doc.querySelector?.('iframe[data-eprjphys-panel-id="eprjphys_main_panel"]')) return null;
-      const active = /** @type {HTMLIFrameElement | null} */ (doc.activeElement);
-      ownedPanelFrame = active?.tagName === 'IFRAME' && (!active.contentWindow || active.contentWindow === window)
-        ? active
-        : Array.from(doc.querySelectorAll('iframe')).find(frame => frame.contentWindow === window) || null;
-      return ownedPanelFrame;
-    } catch (_) { return null; }
+      if (typeof document !== 'undefined') {
+        const { parent: host } = window;
+        if (host && host !== window) {
+          if (ownedPanelFrame && ownedPanelFrame.isConnected !== false &&
+              (!ownedPanelFrame.contentWindow || ownedPanelFrame.contentWindow === window)) {
+            found = ownedPanelFrame;
+          } else {
+            const doc = host.document;
+            if (doc.querySelectorAll?.('canvas').length ||
+                doc.querySelector?.('iframe[data-eprjphys-panel-id="eprjphys_main_panel"]')) {
+              const active = /** @type {HTMLIFrameElement | null} */ (doc.activeElement);
+              ownedPanelFrame = active?.tagName === 'IFRAME' && (!active.contentWindow || active.contentWindow === window)
+                ? active
+                : Array.from(doc.querySelectorAll('iframe')).find(frame => frame.contentWindow === window) || null;
+              found = ownedPanelFrame;
+            }
+          }
+        }
+      }
+    } catch (_) { found = null; }
+    /* @@END_DEV_HOST_DOM */
+    return found;
   }
 
   const PANEL_COLLAPSE_MIN_PX = 80;
@@ -1832,6 +1847,8 @@ var edaEsbuildExportName = (() => {
 
   function focusPanelCanvas(target) {
     if (!target?.focus) return;
+    if (isStoreHostDomDisabled()) return;
+    /* @@BEGIN_DEV_HOST_DOM */
     // Bare canvases ignore focus(). Keep them out of the tab order and undo
     // the temporary attribute on blur unless the host took ownership of it.
     if (target.tagName === 'CANVAS' && target.tabIndex < 0 && !target.hasAttribute('tabindex')) {
@@ -1846,62 +1863,85 @@ var edaEsbuildExportName = (() => {
     } else {
       target.focus({ preventScroll: true });
     }
+    /* @@END_DEV_HOST_DOM */
   }
 
   function dispatchEscapeToHostCanvas(hostWin, hostDoc, targetEl) {
+    if (isStoreHostDomDisabled()) return false;
+    let dispatched = false;
+    /* @@BEGIN_DEV_HOST_DOM */
     const dispatchTarget = targetEl || (hostDoc && (hostDoc.activeElement || hostDoc.body)) || hostWin;
-    if (!dispatchTarget || typeof dispatchTarget.dispatchEvent !== 'function') return false;
-    const KeyEvt = (hostWin && hostWin.KeyboardEvent) || (typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : null);
-    if (!KeyEvt) return false;
-    const init = {
-      key: 'Escape',
-      code: 'Escape',
-      keyCode: 27,
-      which: 27,
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-    };
-    // The physical keyup will land on the newly focused canvas.
-    const synthetic = new KeyEvt('keydown', init);
-    try { synthetic.__eprjphysForwarded = true; } catch (_) {}
-    try {
-      Object.defineProperty(synthetic, 'keyCode', { value: 27 });
-      Object.defineProperty(synthetic, 'which', { value: 27 });
-    } catch (_) {}
-    dispatchTarget.dispatchEvent(synthetic);
-    return true;
+    if (dispatchTarget && typeof dispatchTarget.dispatchEvent === 'function') {
+      const KeyEvt = (hostWin && hostWin.KeyboardEvent) || (typeof KeyboardEvent !== 'undefined' ? KeyboardEvent : null);
+      if (KeyEvt) {
+        const init = {
+          key: 'Escape',
+          code: 'Escape',
+          keyCode: 27,
+          which: 27,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        };
+        // The physical keyup will land on the newly focused canvas.
+        const synthetic = new KeyEvt('keydown', init);
+        try { synthetic.__eprjphysForwarded = true; } catch (_) {}
+        try {
+          Object.defineProperty(synthetic, 'keyCode', { value: 27 });
+          Object.defineProperty(synthetic, 'which', { value: 27 });
+        } catch (_) {}
+        dispatchTarget.dispatchEvent(synthetic);
+        dispatched = true;
+      }
+    }
+    /* @@END_DEV_HOST_DOM */
+    return dispatched;
   }
 
   function returnPanelFocus(hostWin, frame, root, localDoc, forwardEscape) {
+    if (isStoreHostDomDisabled()) {
+      try {
+        localDoc?.activeElement?.blur?.();
+      } catch (_) {}
+      return false;
+    }
+    let returned = false;
+    /* @@BEGIN_DEV_HOST_DOM */
     const doc = hostWin?.document;
-    if (!doc || doc.hidden || doc.hasFocus?.() === false) return false;
-    if (root === doc.body || root === doc.documentElement) root = null;
-    const hostIsEditing = () => {
-      const active = doc.activeElement;
-      return active && active !== doc.body && active !== doc.documentElement &&
-        active !== frame && active !== root && !root?.contains?.(active);
-    };
-    if (hostIsEditing()) return false;
-    try {
-      const inner = localDoc ? window : frame?.contentWindow;
-      (localDoc || inner?.document)?.activeElement?.blur?.();
-      inner?.blur?.();
-    } catch (_) { /* isolated or detached iframe */ }
-    // Blur handlers can open a host editor synchronously.
-    if (hostIsEditing()) return false;
-    const active = doc.activeElement;
-    if (active && active !== doc.body && active !== doc.documentElement) active.blur?.();
-    if (hostIsEditing()) return false;
-    let target = null;
-    try {
-      target = findHostCanvasFocusTarget(doc, root);
-      focusPanelCanvas(target);
-    } catch (_) { /* The board may have been removed during close. */ }
-    if (doc.activeElement !== target && hostIsEditing()) return false;
-    try { hostWin.focus?.(); } catch (_) {}
-    forwardEscape?.(hostWin, doc, target);
-    return true;
+    if (doc && !doc.hidden && doc.hasFocus?.() !== false) {
+      if (root === doc.body || root === doc.documentElement) root = null;
+      const hostIsEditing = () => {
+        const active = doc.activeElement;
+        return active && active !== doc.body && active !== doc.documentElement &&
+          active !== frame && active !== root && !root?.contains?.(active);
+      };
+      if (!hostIsEditing()) {
+        try {
+          const inner = localDoc ? window : frame?.contentWindow;
+          (localDoc || inner?.document)?.activeElement?.blur?.();
+          inner?.blur?.();
+        } catch (_) { /* isolated or detached iframe */ }
+        // Blur handlers can open a host editor synchronously.
+        if (!hostIsEditing()) {
+          const active = doc.activeElement;
+          if (active && active !== doc.body && active !== doc.documentElement) active.blur?.();
+          if (!hostIsEditing()) {
+            let target = null;
+            try {
+              target = findHostCanvasFocusTarget(doc, root);
+              focusPanelCanvas(target);
+            } catch (_) { /* The board may have been removed during close. */ }
+            if (doc.activeElement === target || !hostIsEditing()) {
+              try { hostWin.focus?.(); } catch (_) {}
+              forwardEscape?.(hostWin, doc, target);
+              returned = true;
+            }
+          }
+        }
+      }
+    }
+    /* @@END_DEV_HOST_DOM */
+    return returned;
   }
   // END shared panel focus
 
@@ -1931,7 +1971,10 @@ var edaEsbuildExportName = (() => {
   const COLLAPSED_HEADER_GAP_PX = 6;
   const COLLAPSED_HEADER_PAD_X_PX = 14;
   const COLLAPSED_TITLE_SAFETY_PX = 4;
-  const COLLAPSED_STYLE_ID = 'eprjphys-collapsed-panel-style';
+  let COLLAPSED_STYLE_ID = '';
+  /* @@BEGIN_DEV_HOST_DOM */
+  COLLAPSED_STYLE_ID = 'eprjphys-collapsed-panel-style';
+  /* @@END_DEV_HOST_DOM */
   const DIALOG_CONTAINER_SELECTOR =
     '[role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog, .el-dialog, .ant-modal, [class*="dialog"], [class*="modal"], [class*="window"]';
   const HEADER_SELECTOR =
@@ -1952,7 +1995,9 @@ var edaEsbuildExportName = (() => {
   // EDA 4.1 considers every visible flex modal a keyboard dialog, including
   // folded extensions. Its PCB frame checks this independently of DOM focus.
   const EDA_PANEL_ROOT = '#eprjphys_main_panel[data-render="react"]:not([mask="true"])';
-  const COLLAPSED_BAR_CSS = [
+  let COLLAPSED_BAR_CSS = '';
+  /* @@BEGIN_DEV_HOST_DOM */
+  COLLAPSED_BAR_CSS = [
     // Keep the native title bar mounted but out of the dialog key path.
     // Never override SDK hideIFrame. Unfold removes the rule automatically.
     EDA_PANEL_ROOT + ':not([hidden]):not([style*="display: none"]):not([style*="display:none"])' +
@@ -2093,6 +2138,7 @@ var edaEsbuildExportName = (() => {
     '  display: none !important;',
     '}',
   ].join('\n');
+  /* @@END_DEV_HOST_DOM */
 
   const panelCollapseState = {
     state: /** @type {typeof PANEL_STATE[keyof typeof PANEL_STATE]} */ (PANEL_STATE.CLOSED),
@@ -2814,6 +2860,8 @@ var edaEsbuildExportName = (() => {
   }
 
   function ensureCollapsedStylesheet(hostDoc) {
+    if (isStoreHostDomDisabled()) return;
+    /* @@BEGIN_DEV_HOST_DOM */
     if (!hostDoc || typeof hostDoc.createElement !== 'function') return;
     try {
       const existing = hostDoc.getElementById?.(COLLAPSED_STYLE_ID);
@@ -2830,9 +2878,11 @@ var edaEsbuildExportName = (() => {
     } catch (_eCss) {
       // Ignore style injection errors in restricted mock DOMs
     }
+    /* @@END_DEV_HOST_DOM */
   }
 
   function setAttrSafe(el, name, val) {
+    if (isStoreHostDomDisabled()) return;
     if (!el || typeof el.setAttribute !== 'function') return;
     try {
       el.setAttribute(name, val);
@@ -2840,6 +2890,7 @@ var edaEsbuildExportName = (() => {
   }
 
   function removeAttrSafe(el, name) {
+    if (isStoreHostDomDisabled()) return;
     if (!el || typeof el.removeAttribute !== 'function') return;
     try {
       el.removeAttribute(name);
@@ -2847,6 +2898,8 @@ var edaEsbuildExportName = (() => {
   }
 
   function setStyleImportant(el, cssProp, jsProp, val) {
+    if (isStoreHostDomDisabled()) return;
+    /* @@BEGIN_DEV_HOST_DOM */
     if (!el || !el.style) return;
     try {
       if (typeof el.style.setProperty === 'function') {
@@ -2857,9 +2910,12 @@ var edaEsbuildExportName = (() => {
     try {
       el.style[jsProp] = val;
     } catch (_eAssign) {}
+    /* @@END_DEV_HOST_DOM */
   }
 
   function setStyleNormal(el, cssProp, jsProp, val) {
+    if (isStoreHostDomDisabled()) return;
+    /* @@BEGIN_DEV_HOST_DOM */
     if (!el || !el.style) return;
     try {
       if (typeof el.style.setProperty === 'function' && typeof el.style.removeProperty === 'function') {
@@ -2871,6 +2927,7 @@ var edaEsbuildExportName = (() => {
     try {
       el.style[jsProp] = val || '';
     } catch (_eAssign) {}
+    /* @@END_DEV_HOST_DOM */
   }
 
   function snapshotElementStyles(el) {
@@ -2891,6 +2948,7 @@ var edaEsbuildExportName = (() => {
   }
 
   function restoreElementStyles(el, snap, maximized) {
+    if (isStoreHostDomDisabled()) return;
     if (!el || !el.style) return;
     try {
       if (typeof el.style.removeProperty === 'function') {
@@ -2954,6 +3012,7 @@ var edaEsbuildExportName = (() => {
   }
 
   function applyDialogPosition(hostWin, hostDoc, dialog, rect) {
+    if (isStoreHostDomDisabled()) return;
     if (!dialog || !dialog.style || !rect) return;
     const { cssLeft, cssTop, cssWidth } = viewportToDialogCssCoords(hostWin, hostDoc, dialog, rect);
     panelCollapseState.reapplying = true;
@@ -3888,7 +3947,7 @@ var edaEsbuildExportName = (() => {
   }
 
   function scheduleAttachHeaderPointerTracker(panelId) {
-    if (typeof window === 'undefined') return;
+    if (isStoreHostDomDisabled() || typeof window === 'undefined') return;
     let attempts = 0;
     const tryAttach = () => {
       panelCollapseState.attachTimer = null;
@@ -4256,6 +4315,7 @@ var edaEsbuildExportName = (() => {
         dialog.addEventListener('focusin', panelCollapseState.collapsedFocusHandler, true);
       } catch (_eFocus) {}
     }
+    /* @@BEGIN_DEV_HOST_DOM */
     const keyTarget = typeof hostWin.addEventListener === 'function' ? hostWin : hostDoc;
     if (typeof keyTarget.addEventListener === 'function') {
       panelCollapseState.collapsedKeyHandler = (ev) => {
@@ -4286,6 +4346,7 @@ var edaEsbuildExportName = (() => {
         panelCollapseState.collapsedKeyTarget = keyTarget;
       } catch (_eKey) {}
     }
+    /* @@END_DEV_HOST_DOM */
     if (typeof hostWin.MutationObserver === 'function') {
       try {
         const mo = new hostWin.MutationObserver(() => {
