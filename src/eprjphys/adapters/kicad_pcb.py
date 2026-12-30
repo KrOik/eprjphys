@@ -19,7 +19,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from shapely import affinity
 from shapely.errors import ShapelyError
@@ -47,6 +47,7 @@ from eprjphys.core.ir import (
     Component,
     CopperPolygon,
     KeepoutRegion,
+    Model3DBinding,
     Pad,
     Point2D,
     PourRegion,
@@ -820,6 +821,8 @@ def _parse_footprint(
             if pty:
                 pin_types[p_atoms[0]] = pty
 
+    model_3d = _parse_footprint_model(fp_tags.get("model", ()))
+
     components.append(
         Component(
             pin_functions=pin_functions,
@@ -835,6 +838,7 @@ def _parse_footprint(
             attributes=attrs,
             dnp="dnp" in _atoms(_first_indexed(fp_tags, "attr"))
             or _indexed_str(fp_tags, "dnp") == "yes",
+            model_3d=model_3d,
         )
     )
 
@@ -1061,6 +1065,128 @@ class KicadBoardAdapter:
         raise NotImplementedError("KicadBoardAdapter is read-only")
 
 
+def _parse_xyz_triple(
+    node: list[SExpr] | None,
+    default: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    if node is None:
+        return default
+    xyz = _child(node, "xyz")
+    nums = _numbers(xyz if xyz is not None else node)
+    if len(nums) >= 3:
+        return (float(nums[0]), float(nums[1]), float(nums[2]))
+    return default
+
+
+def _parse_footprint_model(model_nodes: Sequence[list[SExpr]]) -> Model3DBinding | None:
+    """Parse KiCad footprint ``(model ...)`` blocks into :class:`Model3DBinding`.
+
+    Prefers the first non-hidden model block; falls back to the first model block
+    if all are marked ``(hide yes)``.
+    """
+    if not model_nodes:
+        return None
+    chosen: list[SExpr] | None = None
+    for node in model_nodes:
+        if len(node) < 2 or not isinstance(node[1], str) or not node[1].strip():
+            continue
+        m_tags = _index_children(node)
+        hidden = _indexed_str(m_tags, "hide") == "yes" or "hide" in _atoms(node)[1:]
+        if not hidden:
+            chosen = node
+            break
+        if chosen is None:
+            chosen = node
+    if chosen is None:
+        return None
+
+    raw_path = str(chosen[1]).strip()
+    m_tags = _index_children(chosen)
+    offset_node = _first_indexed(m_tags, "offset") or _first_indexed(m_tags, "at")
+    scale_node = _first_indexed(m_tags, "scale")
+    rotate_node = _first_indexed(m_tags, "rotate")
+
+    offset_mm = _parse_xyz_triple(offset_node, (0.0, 0.0, 0.0))
+    scale = _parse_xyz_triple(scale_node, (1.0, 1.0, 1.0))
+    rotate_deg = _parse_xyz_triple(rotate_node, (0.0, 0.0, 0.0))
+
+    norm_path = raw_path.replace("\\", "/")
+    title = Path(norm_path).stem
+    transform_str = ",".join(f"{v:g}" for v in (*scale, *rotate_deg, *offset_mm))
+    return Model3DBinding(
+        uuid=raw_path,
+        title=title,
+        transform=transform_str,
+        path=raw_path,
+        offset_mm=offset_mm,
+        scale=scale,
+        rotate_deg=rotate_deg,
+    )
+
+
+def transform_kicad_model_vertices(
+    vertices: Sequence[Sequence[float]],
+    component: Component,
+    binding: Model3DBinding | None = None,
+    *,
+    board_top_z_mm: float = 0.0,
+    board_bottom_z_mm: float = -1.6,
+) -> Any:
+    """Transform KiCad footprint-local 3D model vertices into canonical Y-up board mm.
+
+    Applies in order:
+    1. Model scale ``(sx, sy, sz)``.
+    2. Model Euler rotation ``(rx, ry, rz)`` (intrinsic XYZ -> ``Rz @ Ry @ Rx``).
+    3. Model offset ``(ox, oy, oz)`` in footprint-local mm (already right-handed Y-up).
+    4. Bottom-side flip (180 deg about Y) when ``component.layer`` is a bottom layer.
+    5. Footprint placement rotation ``component.angle_deg`` CCW about +Z and
+       translation to ``(component.x_mm, component.y_mm, board_z_mm)``.
+    """
+    import numpy as np
+
+    pts = np.asarray(vertices, dtype=np.float64).reshape(-1, 3).copy()
+    if pts.size == 0:
+        return pts
+
+    model = binding if binding is not None else component.model_3d
+    if model is not None:
+        sx, sy, sz = model.scale
+        pts[:, 0] *= float(sx)
+        pts[:, 1] *= float(sy)
+        pts[:, 2] *= float(sz)
+
+        rx, ry, rz = (math.radians(float(a)) for a in model.rotate_deg)
+        cx, s_x = math.cos(rx), math.sin(rx)
+        cy, s_y = math.cos(ry), math.sin(ry)
+        cz, s_z = math.cos(rz), math.sin(rz)
+        mat_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -s_x], [0.0, s_x, cx]], dtype=np.float64)
+        mat_y = np.array([[cy, 0.0, s_y], [0.0, 1.0, 0.0], [-s_y, 0.0, cy]], dtype=np.float64)
+        mat_z = np.array([[cz, -s_z, 0.0], [s_z, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        rot_model = mat_z @ mat_y @ mat_x
+        pts = pts @ rot_model.T
+
+        ox, oy, oz = model.offset_mm
+        pts[:, 0] += float(ox)
+        pts[:, 1] += float(oy)
+        pts[:, 2] += float(oz)
+
+    low_layer = str(component.layer).strip().lower()
+    on_bottom = "bot" in low_layer or low_layer in {"b", "2"} or low_layer.startswith("b.")
+    if on_bottom:
+        pts[:, 0] = -pts[:, 0]
+        pts[:, 2] = -pts[:, 2]
+
+    fp_rad = math.radians(float(component.angle_deg))
+    cf, sf = math.cos(fp_rad), math.sin(fp_rad)
+    rot_fp = np.array([[cf, -sf, 0.0], [sf, cf, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    pts = pts @ rot_fp.T
+
+    pts[:, 0] += float(component.x_mm)
+    pts[:, 1] += float(component.y_mm)
+    pts[:, 2] += float(board_bottom_z_mm if on_bottom else board_top_z_mm)
+    return pts
+
+
 __all__ = [
     "DEFAULT_BOARD_THICKNESS_MM",
     "DEFAULT_COPPER_THICKNESS_M",
@@ -1093,6 +1219,7 @@ __all__ = [
     "_numbers",
     "_odd_trailing",
     "_parse_footprint",
+    "_parse_footprint_model",
     "_parse_layer_table",
     "_parse_zone",
     "_pos_rule_mm",
@@ -1108,4 +1235,5 @@ __all__ = [
     "_zone_layers",
     "load_kicad_board",
     "parse_sexpr",
+    "transform_kicad_model_vertices",
 ]
