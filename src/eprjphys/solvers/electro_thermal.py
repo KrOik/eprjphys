@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from eprjphys.core.units import CU_ALPHA_20C
 from eprjphys.solvers.dc_ir import DcIrGridResult, solve_dc_ir_grid
 
 
@@ -21,6 +22,8 @@ class ElectroThermalResult:
     total_power_w: float
     final_ir_result: DcIrGridResult
     thermal_runaway_risk: bool = False
+    feedback_gain: float = 0.0
+    exceeded_safe_temp: bool = False
 
 
 def solve_coupled_electro_thermal(
@@ -54,6 +57,7 @@ def solve_coupled_electro_thermal(
 
     temp_c = float(ambient_temp_c)
     last_ir: DcIrGridResult | None = None
+    feedback_gain = 0.0
 
     for step in range(1, max_iter + 1):
         ir_res = solve_dc_ir_grid(
@@ -68,10 +72,19 @@ def solve_coupled_electro_thermal(
             v_source=v_source,
         )
         last_ir = ir_res
+        if step == 1:
+            temp_scale = 1.0 + CU_ALPHA_20C * (temp_c - 20.0)
+            r_0_ohm = (
+                ir_res.effective_resistance_ohm / temp_scale
+                if math.isfinite(temp_scale) and temp_scale > 0.0
+                else float("inf")
+            )
+            feedback_gain = r_theta_c_per_w * (current_a**2) * r_0_ohm * CU_ALPHA_20C
+
         total_p = ir_res.joule_power_w + max(device_power_w, 0.0)
         next_temp = ambient_temp_c + r_theta_c_per_w * total_p
 
-        if not math.isfinite(next_temp) or next_temp > max_safe_temp_c:
+        if not math.isfinite(feedback_gain) or feedback_gain >= 1.0 or not math.isfinite(next_temp):
             return ElectroThermalResult(
                 converged=False,
                 iterations=step,
@@ -82,6 +95,23 @@ def solve_coupled_electro_thermal(
                 total_power_w=total_p,
                 final_ir_result=ir_res,
                 thermal_runaway_risk=True,
+                feedback_gain=feedback_gain,
+                exceeded_safe_temp=bool(math.isfinite(next_temp) and next_temp > max_safe_temp_c),
+            )
+
+        if next_temp > max_safe_temp_c:
+            return ElectroThermalResult(
+                converged=False,
+                iterations=step,
+                ambient_temp_c=ambient_temp_c,
+                steady_temp_c=next_temp,
+                temp_rise_c=next_temp - ambient_temp_c,
+                joule_power_w=ir_res.joule_power_w,
+                total_power_w=total_p,
+                final_ir_result=ir_res,
+                thermal_runaway_risk=False,
+                feedback_gain=feedback_gain,
+                exceeded_safe_temp=True,
             )
 
         if abs(next_temp - temp_c) <= tol_c:
@@ -95,6 +125,8 @@ def solve_coupled_electro_thermal(
                 total_power_w=total_p,
                 final_ir_result=ir_res,
                 thermal_runaway_risk=False,
+                feedback_gain=feedback_gain,
+                exceeded_safe_temp=False,
             )
         temp_c = next_temp if step == 1 else damping * next_temp + (1.0 - damping) * temp_c
 
@@ -110,4 +142,6 @@ def solve_coupled_electro_thermal(
         total_power_w=total_p,
         final_ir_result=last_ir,
         thermal_runaway_risk=False,
+        feedback_gain=feedback_gain,
+        exceeded_safe_temp=False,
     )

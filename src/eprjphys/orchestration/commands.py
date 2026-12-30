@@ -69,8 +69,11 @@ from eprjphys.solvers.benchmark_reference import (
     evaluate_calibration_suite,
     load_reference_bundle_json,
     run_2r_junction_calibration,
+    run_electro_thermal_fixed_point_calibration,
     run_jlc_impedance_calibration,
+    run_lcorner_conduction_calibration,
     run_skfem_busbar_calibration,
+    run_straight_trace_refinement_calibration,
     run_thermal_1d_conduction_calibration,
     run_via_barrel_analytical_calibration,
 )
@@ -150,6 +153,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
     t2r_cal = run_2r_junction_calibration()
     via_cal = run_via_barrel_analytical_calibration()
     t1d_cal = run_thermal_1d_conduction_calibration()
+    straight_cal = run_straight_trace_refinement_calibration()
+    lcorner_cal = run_lcorner_conduction_calibration()
+    et_cal = run_electro_thermal_fixed_point_calibration()
     overall_passed = bool(
         rel_err_pct <= 5.0
         and et.converged
@@ -157,6 +163,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         and t2r_cal.passed
         and via_cal.passed
         and t1d_cal.passed
+        and straight_cal.passed
+        and lcorner_cal.passed
+        and et_cal.passed
     )
 
     out: dict[str, Any] = {
@@ -171,6 +180,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         "thermal_2r_calibration": t2r_cal.to_dict(),
         "via_barrel_analytical_calibration": via_cal.to_dict(),
         "thermal_1d_conduction_calibration": t1d_cal.to_dict(),
+        "straight_trace_refinement_calibration": straight_cal.to_dict(),
+        "lcorner_conduction_calibration": lcorner_cal.to_dict(),
+        "electro_thermal_fixed_point_calibration": et_cal.to_dict(),
     }
 
     try:
