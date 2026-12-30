@@ -51,7 +51,7 @@
 2. 在终端或发版脚本中，可通过以下 CLI 命令创建带门禁校验的发布标签：
 
 ```powershell
-# 为当前 HEAD 创建强制校验硬件签核通过的不可变发布标签
+# 为当前 HEAD 创建强制校验硬件预检通过的不可变发布标签
 eprjphys vcs tag v1.1.0-fab --require-checks
 ```
 

@@ -4,7 +4,7 @@
 
 ## 33.2.1 功能概述 {#功能简介}
 
-**MCP 服务接入** 将 EprjPhys 的物理场求解、板级拓扑、硬件签核、受控改板能力以官方 **MCP v2** 协议暴露给 Claude Code、Codex、Cursor 等兼容客户端。全量目录与统一命令词表对齐，包含 **92 个 MCP 工具**（覆盖 **14 个业务域**）。
+**MCP 服务接入** 将 EprjPhys 的物理场求解、板级拓扑、硬件预检、受控改板能力以官方 **MCP v2** 协议暴露给 Claude Code、Codex、Cursor 等兼容客户端。全量目录与统一命令词表对齐，包含 **92 个 MCP 工具**（覆盖 **14 个业务域**）。
 
 - **配置生成**：通过 `eprjphys kit info` 向标准输出打印纯净的通用 JSON 或 Codex TOML 配置片段。默认通过轻量 `stdio` 隧道复用本机常驻守护进程。
 - **动态发现**：默认会话首次列出 **8 个入口**（`6` 个基础工具加 `2` 个分发入口），完整目录可通过 `/mcp/static` 获取。另有离线三探针配置 `/mcp/pcb-probes` 与无守护进程独立模式 `standalone`。
@@ -90,7 +90,7 @@ eprjphys kit info --codex-config http
 ### 33.2.3.4 授权写板与结果核验 {#执行授权写板与结果核验}
 
 - **确认写板授权**：工具可见不代表已获写入授权。`eprjphys_patch_propose` 与 `eprjphys_patch_stitch` 固定为只读工具。经工程师确认写入本地单板时，通过 `eprjphys_kit_write` 调用 `eprjphys_patch_apply_proposal`（设 `dry_run=false`）或 `eprjphys_patch_apply_stitch`（设 `apply=true`）。在线工作台布线与等长写入须携带 `eprjphys_workbench_sync`（`response_detail=standard`）返回的最新 `board_token`、`board_ref`、有序 `patch_refs`。
-- **改后重算对比**：版图保存后，调用 `eprjphys_patch_compare` 比对单轨预测差值与重算实测值。再调用 `eprjphys_board_diff`（传入 `before_board_path` / `after_board_path` 或 `before_board_ref` / `after_board_ref`）核查其余网络无附带退化。
+- **改后重算对比**：版图保存后，调用 `eprjphys_patch_compare` 比对单轨预测差值与重算计算值。再调用 `eprjphys_board_diff`（传入 `before_board_path` / `after_board_path` 或 `before_board_ref` / `after_board_ref`）核查其余网络无附带退化。
 
 ### 33.2.3.5 用 CLI 复算 MCP 结果 {#cli-replay}
 

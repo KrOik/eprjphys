@@ -48,7 +48,7 @@
 ### 10.3.5.2 与项目级 YAML 配置文件的分工 {#与项目级-yaml-配置文件的分工}
 
 - **`eprjphys-design-rules.json`**：保存工作台前端与交互式物理检查的通用设计规则及拓扑画布视觉配色；
-- **`power-intent.yaml` 与 `eprjphys.yaml`**：分别保存特定单板的电源树源载电流/器件功耗（见 [供电与负载意图配置](../interface/power-intent.md)）以及 CI 流水线签核门禁与豁免清单（见 [多阶段硬件签核流水线](../signoff/pipeline-and-stages.md)）。
+- **`power-intent.yaml` 与 `eprjphys.yaml`**：分别保存特定单板的电源树源载电流/器件功耗（见 [供电与负载意图配置](../interface/power-intent.md)）以及 CI 流水线签核门禁与豁免清单（见 [多阶段硬件预检流水线](../signoff/pipeline-and-stages.md)）。
 
 ## 10.3.6 常见问题 {#注意事项与常见问题}
 

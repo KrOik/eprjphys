@@ -80,4 +80,4 @@ EprjPhys 采用 `dx = 0.25 mm` 的整板电热耦合网格，装壳满载工况�
 eprjphys kit benchmark --pretty
 ```
 
-相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.2 直流压降验证](dc.md) · [4.9 大板求解性能实测](performance-and-thermal-check.md)
+相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.2 直流压降验证](dc.md) · [4.9 大板求解性能基准](performance-and-thermal-check.md)

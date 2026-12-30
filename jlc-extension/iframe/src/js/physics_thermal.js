@@ -331,7 +331,6 @@
       abs_max_only: '仅绝对最大温限',
       template_default_estimate: '模板默认估算',
       passive_rating_verified: '被动件温限已核',
-      ansys_independent_verified: 'Ansys独立已验',
       mesh_converged_only: '仅网格收敛',
       sanity_checked: '规则已检',
       unverified: '未验证',

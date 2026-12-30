@@ -1232,7 +1232,7 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "          cache: pip\n\n"
         "      - name: Install EprjPhys\n"
         "        run: pip install -e .\n\n"
-        "      - name: Run EprjPhys Hardware Signoff\n"
+        "      - name: Run EprjPhys Hardware Pre-check\n"
         "        run: |\n"
         f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n\n"

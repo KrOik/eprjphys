@@ -22,7 +22,7 @@ jobs:
       - name: Install EprjPhys
         run: pip install -e .
 
-      - name: Run EprjPhys Hardware Signoff
+      - name: Run EprjPhys Hardware Pre-check
         run: |
           eprjphys ci run --manifest eprjphys.yaml --target physics-full \
             --out-dir ci-artifacts --visual-diff
