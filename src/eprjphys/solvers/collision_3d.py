@@ -85,6 +85,11 @@ class Solid3D:
     aabb_max: tuple[float, float, float]
     xy_area_mm2: float
     signed_volume_mm3: float
+    name: str = ""
+    color_rgb: tuple[float, float, float] | None = None
+    material_tag: str = ""
+    refdes: str = ""
+    is_manifold: bool = True
 
     @property
     def volume_mm3(self) -> float:
@@ -107,7 +112,7 @@ class Solid3D:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "solid_id": self.solid_id,
             "vertex_count": self.vertex_count,
             "face_count": self.face_count,
@@ -117,6 +122,84 @@ class Solid3D:
             "signed_volume_mm3": round(self.signed_volume_mm3, 6),
             "volume_mm3": round(self.volume_mm3, 6),
         }
+        if self.name:
+            out["name"] = self.name
+        if self.color_rgb is not None:
+            out["color_rgb"] = [round(float(c), 4) for c in self.color_rgb]
+        if self.material_tag:
+            out["material_tag"] = self.material_tag
+        if self.refdes:
+            out["refdes"] = self.refdes
+        if not self.is_manifold:
+            out["is_manifold"] = False
+        return out
+
+
+def check_solid_manifold(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+) -> tuple[bool, int, int]:
+    """Check whether a triangle mesh is closed and edge-manifold.
+
+    Returns ``(is_manifold, boundary_edge_count, non_manifold_edge_count)``.
+    A watertight 2-manifold solid has every undirected edge shared by exactly
+    two triangles (``boundary_edge_count == 0`` and ``non_manifold_edge_count == 0``).
+    """
+    verts = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+    tris = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+    if verts.shape[0] < 4 or tris.shape[0] < 4:
+        return False, int(tris.shape[0] * 3), 0
+    e0 = tris[:, [0, 1]]
+    e1 = tris[:, [1, 2]]
+    e2 = tris[:, [2, 0]]
+    edges = np.vstack((e0, e1, e2))
+    edges.sort(axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    boundary_edges = int(np.count_nonzero(counts == 1))
+    non_manifold_edges = int(np.count_nonzero(counts > 2))
+    is_manifold = boundary_edges == 0 and non_manifold_edges == 0
+    return is_manifold, boundary_edges, non_manifold_edges
+
+
+def solid_surface_area_mm2(solid: Solid3D) -> float:
+    """Compute exact triangle mesh total surface area in mm^2."""
+    if solid.faces.shape[0] == 0:
+        return 0.0
+    v0 = solid.vertices[solid.faces[:, 0]]
+    v1 = solid.vertices[solid.faces[:, 1]]
+    v2 = solid.vertices[solid.faces[:, 2]]
+    cross = np.cross(v1 - v0, v2 - v0)
+    return float(0.5 * np.linalg.norm(cross, axis=1).sum())
+
+
+def solid_exterior_area_mm2(
+    solid: Solid3D,
+    board_surface: BoardSurface3D | None = None,
+    *,
+    contact_tol_mm: float = 0.15,
+) -> float:
+    """Compute exposed exterior triangle surface area (excluding PCB contact face) in mm^2."""
+    if solid.faces.shape[0] == 0:
+        return 0.0
+    v0 = solid.vertices[solid.faces[:, 0]]
+    v1 = solid.vertices[solid.faces[:, 1]]
+    v2 = solid.vertices[solid.faces[:, 2]]
+    cross = np.cross(v1 - v0, v2 - v0)
+    areas = 0.5 * np.linalg.norm(cross, axis=1)
+    if board_surface is None:
+        return float(areas.sum())
+    tri_z_min = np.minimum(np.minimum(v0[:, 2], v1[:, 2]), v2[:, 2])
+    tri_z_max = np.maximum(np.maximum(v0[:, 2], v1[:, 2]), v2[:, 2])
+    on_top_board = (
+        (np.abs(tri_z_min - board_surface.top_z_mm) <= contact_tol_mm)
+        & (np.abs(tri_z_max - board_surface.top_z_mm) <= contact_tol_mm)
+    )
+    on_bot_board = (
+        (np.abs(tri_z_min - board_surface.bottom_z_mm) <= contact_tol_mm)
+        & (np.abs(tri_z_max - board_surface.bottom_z_mm) <= contact_tol_mm)
+    )
+    exposed = ~(on_top_board | on_bot_board)
+    return float(areas[exposed].sum())
 
 
 @dataclass(frozen=True, slots=True)

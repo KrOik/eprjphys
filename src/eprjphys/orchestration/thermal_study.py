@@ -19,6 +19,8 @@ import numpy as np
 import psutil
 import shapely
 
+from eprjphys.adapters.obj_mesh_loader import load_obj_mesh_snapshot
+from eprjphys.adapters.step_mesh_loader import load_step_solids
 from eprjphys.core.component_catalog import (
     ComponentSpecMatch,
     match_component_spec,
@@ -46,7 +48,20 @@ from eprjphys.core.thermal_packages import (
 from eprjphys.core.thermal_power_priors import estimate_board_power, is_backup_rail
 from eprjphys.core.thermal_ratings import rating_for
 from eprjphys.demo import demo_thermal_reference
+from eprjphys.solvers.collision_3d import (
+    BoardSurface3D,
+    Solid3D,
+    anchors_from_board,
+    attribute_solids,
+    identify_board_solid,
+    segment_solids,
+)
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
+from eprjphys.solvers.thermal_3d_mesh_voxel import (
+    Solid3DThermalSpec,
+    SolidMaterialProps,
+    TimInterfaceSpec,
+)
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     ThermalLayerSpec,
@@ -1945,6 +1960,78 @@ def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):
     return compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)
 
 
+def prepare_thermal_3d_solids(
+    board: Any,
+    *,
+    step_source: Path | str | bytes | None = None,
+    obj_source: Path | str | bytes | None = None,
+    solids: list[Solid3D] | None = None,
+    material_overrides: Mapping[str, SolidMaterialProps] | None = None,
+    tim: TimInterfaceSpec | None = None,
+    die_solid_names: tuple[str, ...] = (),
+    identify_board: bool = True,
+) -> tuple[list[Solid3DThermalSpec], dict[str, list[Solid3D]], BoardSurface3D | None, list[str]]:
+    """Load and attribute STEP or Wavefront OBJ 3D solids to PCB components for thermal FVM.
+
+    Bridges :func:`segment_solids`, :func:`identify_board_solid`, and
+    :func:`attribute_solids` from :mod:`eprjphys.solvers.collision_3d` into
+    :class:`Solid3DThermalSpec` entries ready for :class:`CachedThermalModel`.
+    """
+    warnings: list[str] = []
+    loaded_solids: list[Solid3D] = []
+    if solids is not None:
+        loaded_solids.extend(solids)
+    if step_source is not None:
+        step_res = load_step_solids(step_source)
+        loaded_solids.extend(step_res.solids)
+        warnings.extend(step_res.warnings)
+    if obj_source is not None:
+        mesh_snap = load_obj_mesh_snapshot(obj_source)
+        warnings.extend(mesh_snap.warnings)
+        loaded_solids.extend(segment_solids(mesh_snap))
+
+    if not loaded_solids:
+        return [], {}, None, warnings
+
+    if identify_board:
+        board_surface, component_solids = identify_board_solid(loaded_solids)
+    else:
+        board_surface, component_solids = None, list(loaded_solids)
+
+    anchors = anchors_from_board(board)
+    mapped, unmapped = attribute_solids(component_solids, anchors, board_surface)
+
+    overrides = dict(material_overrides) if material_overrides else {}
+    eff_tim = tim if tim is not None else TimInterfaceSpec()
+    specs: list[Solid3DThermalSpec] = []
+    for refdes in sorted(mapped):
+        ref_solids = tuple(mapped[refdes])
+        for s in ref_solids:
+            s.refdes = refdes
+        specs.append(
+            Solid3DThermalSpec(
+                solids=ref_solids,
+                refdes=refdes,
+                tim=eff_tim,
+                material_overrides=overrides,
+                die_solid_names=die_solid_names,
+            )
+        )
+    # Include unattributed solids (e.g. shared heatsinks spanning multiple packages)
+    # so they couple thermally to any attributed packages they touch.
+    for idx, (u_solid, _score) in enumerate(unmapped):
+        specs.append(
+            Solid3DThermalSpec(
+                solids=(u_solid,),
+                refdes=u_solid.refdes or f"SOLID3D_UNMAPPED_{idx + 1}",
+                tim=eff_tim,
+                material_overrides=overrides,
+            )
+        )
+
+    return specs, mapped, board_surface, warnings
+
+
 def _build_trial_model(board, data, grid, materials, sources, ambient):
     dx = grid.dx_mm
     xx, yy = grid.x_coords_mm, grid.y_coords_mm
@@ -2008,6 +2095,16 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
                 board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
             ),
         )
+    solid_3d_specs = data.get("solid_3d_specs", ())
+    board_surface_3d = data.get("board_surface_3d")
+    if not solid_3d_specs and (data.get("step_path") or data.get("obj_path")):
+        solid_3d_specs, _mapped, board_surface_3d, _w = prepare_thermal_3d_solids(
+            board,
+            step_source=data.get("step_path"),
+            obj_source=data.get("obj_path"),
+            material_overrides=data.get("solid_3d_material_overrides"),
+            tim=data.get("solid_3d_tim"),
+        )
     return CachedThermalModel.from_specs(
         layers=layers,
         x_coords_mm=xx,
@@ -2023,6 +2120,8 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
         board_area_fraction=board_area_frac,
         edge_perimeter_m=edge_perim_m if edges else None,
         board_sinks=board_sinks,
+        solid_3d_specs=solid_3d_specs,
+        board_surface_3d=board_surface_3d,
     )
 
 

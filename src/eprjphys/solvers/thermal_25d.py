@@ -39,7 +39,12 @@ from eprjphys.core.thermal_packages import (
     resolve_component_thermal_spec,
 )
 from eprjphys.core.units import mm_to_m
-from eprjphys.solvers.collision_3d import BoardSurface3D
+from eprjphys.solvers.collision_3d import (
+    BoardSurface3D,
+    Solid3D,
+    check_solid_manifold,
+    solid_exterior_area_mm2,
+)
 from eprjphys.solvers.dc_ir_25d import (
     CachedDCIRModel,
     DcIr25DResult,
@@ -72,6 +77,17 @@ from eprjphys.solvers.parallel_linalg import (
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.raster_ops import geometry_map
+from eprjphys.solvers.thermal_3d_mesh_voxel import (
+    DEFAULT_CONTACT_TOL_MM,
+    DEFAULT_MAX_TOTAL_VOXELS,
+    DEFAULT_MAX_VOXELS_PER_SOLID,
+    Assembled3DVoxelNetwork,
+    Solid3DThermalSpec,
+    assemble_3d_voxel_network,
+)
+from eprjphys.solvers.thermal_3d_mesh_voxel import (
+    Solid3DThermalResult as MeshSolid3DThermalResult,
+)
 from eprjphys.solvers.thermal_3d_voxel import (
     DEFAULT_MAX_SOLID_VOXELS,
     FACE_ORIENT_DOWN,
@@ -463,7 +479,7 @@ class DeviceThermalResult:
     heat_to_board_w: float
     heat_to_top_w: float
     heat_to_board_ratio: float
-    model_kind: Literal["2r", "surface"]
+    model_kind: Literal["2r", "surface", "3d_voxel"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,6 +540,8 @@ class Thermal25DResult:
     solid_convection_heat_w: float = 0.0
     solid_radiation_heat_w: float = 0.0
     solid_fixed_bc_heat_w: float = 0.0
+    solid_3d_results: list[MeshSolid3DThermalResult] = field(default_factory=list)
+    solid_3d_warnings: tuple[str, ...] = ()
 
     def layer_temperature(self, layer: str) -> np.ndarray:
         return self.temperature_c[self.layer_names.index(layer)]
@@ -1349,6 +1367,8 @@ def extract_device_heat_sources_from_board(
     default_pad_margin_mm: float = 0.5,
     default_body_size_mm: tuple[float, float] = (3.0, 3.0),
     component_area_refs: frozenset[str] = frozenset(),
+    solids_by_refdes: Mapping[str, Sequence[Solid3D]] | None = None,
+    board_surface: BoardSurface3D | None = None,
 ) -> list[HeatSourceSpec]:
     """Map component power dissipations (from `PowerIntent.devices` and/or `device_powers`)
     to board copper `HeatSourceSpec` regions using component pad bboxes or placements.
@@ -1584,7 +1604,14 @@ def extract_device_heat_sources_from_board(
             if mfg_limits:
                 tj_max = min(float(tj_max), *mfg_limits)
 
-        if template is not None:
+        ref_3d_solids = solids_by_refdes.get(refdes) if solids_by_refdes else None
+        if ref_3d_solids:
+            measured_ext_mm2 = sum(
+                solid_exterior_area_mm2(s, board_surface) for s in ref_3d_solids
+            )
+            if measured_ext_mm2 > 0.0:
+                body_area_mm2 = float(measured_ext_mm2)
+        if body_area_mm2 is None and template is not None:
             bl_mm, bw_mm = float(template.body_size_mm[0]), float(template.body_size_mm[1])
             h_pkg_mm = min(1.5, 0.35 * math.sqrt(max(bl_mm * bw_mm, 1.0)))
             body_area_mm2 = float(bl_mm * bw_mm + 2.0 * (bl_mm + bw_mm) * h_pkg_mm)
@@ -2005,6 +2032,7 @@ class CachedThermalModel:
         solid_patch_rhs_w: np.ndarray | None = None,
         solid_heat_cap_j_per_k: np.ndarray | None = None,
         junction_solid_branches: Mapping[int, tuple[np.ndarray, np.ndarray]] | None = None,
+        voxel_network: Assembled3DVoxelNetwork | None = None,
     ) -> None:
         self.layer_names = layer_names
         self.layer_z_mm = layer_z_mm
@@ -2121,6 +2149,8 @@ class CachedThermalModel:
         self.junction_solid_branches: dict[int, tuple[np.ndarray, np.ndarray]] = (
             dict(junction_solid_branches) if junction_solid_branches is not None else {}
         )
+        self.voxel_network = voxel_network
+        self.n_voxel_nodes = voxel_network.n_voxels if voxel_network is not None else 0
         self._last_min_h_eff_w_per_m2k: float | None = None
         self._state_lock = _ModelStateLock()
         self._last_delta_t_flat: np.ndarray | None = None
@@ -2140,11 +2170,17 @@ class CachedThermalModel:
         else:
             self._spd_solver.rtol = 1e-6
         self._has_board_device_heat = bool(
-            self.junction_specs or np.any(self.device_power_map_w > 0.0)
+            self.junction_specs
+            or np.any(self.device_power_map_w > 0.0)
+            or (
+                self.voxel_network is not None
+                and any(d.power_w > 0.0 for d in self.voxel_network.devices)
+            )
         )
         # Columns are the physical unit heat ports. Raster cell IDs differ
         # from contact nodes on split foil, and are used only for display.
-        specs = self.junction_specs + self.surface_specs
+        voxel_devs = self.voxel_network.devices if self.voxel_network is not None else ()
+        specs = self.junction_specs + self.surface_specs + voxel_devs
         self.port_refs = tuple(d.refdes for d in specs)
         self.port_power_w = np.array([d.power_w for d in specs], dtype=float)
         rows, cols, vals = [], [], []
@@ -2153,10 +2189,14 @@ class CachedThermalModel:
                 rows.append(device.node_idx)
                 cols.append(i)
                 vals.append(1.)
-            else:
+            elif isinstance(device, _SurfaceDeviceSpec):
                 rows.extend(device.contact_nodes)
                 cols.extend([i] * len(device.contact_nodes))
                 vals.extend(device.cell_weights)
+            else:
+                rows.extend(device.heat_nodes.tolist())
+                cols.extend([i] * len(device.heat_nodes))
+                vals.extend(device.heat_weights.tolist())
         self.heat_injection = coo_matrix(
             (vals, (rows, cols)), shape=(self.n_total, len(specs))
         ).tocsc()
@@ -2199,6 +2239,9 @@ class CachedThermalModel:
         self.surface_specs = tuple(
             replace(d, power_w=watts[d.refdes]) for d in self.surface_specs
         )
+        if self.voxel_network is not None:
+            for d in self.voxel_network.devices:
+                d.power_w = float(watts[d.refdes])
         self.device_power_map_w.fill(0.)
         for d in self.surface_specs:
             np.add.at(self.device_power_map_w.ravel(), d.cell_ids, d.power_w * d.cell_weights)
@@ -2251,6 +2294,7 @@ class CachedThermalModel:
             and n == self.n_total
             and len(self.sec_all_nodes) == 0
             and self.n_solid_voxels == 0
+            and self.n_voxel_nodes == 0
             and len(self.junction_specs) <= 64
         ):
             hier = self._schur_hierarchy
@@ -2430,6 +2474,10 @@ class CachedThermalModel:
         air_gaps: Sequence[AirGapSpec] = (),
         board_surface_3d: BoardSurface3D | None = None,
         max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+        solid_3d_specs: Sequence[Solid3DThermalSpec] = (),
+        contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
+        max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
+        max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
     ) -> CachedThermalModel:
         if not layers:
             raise ValueError("At least one thermal layer is required.")
@@ -2717,7 +2765,30 @@ class CachedThermalModel:
         for i, graph in foil.items():
             fragment_start[i] = next_node
             next_node += len(graph.secondary_cells)
+        # Pre-check which components have valid manifold 3D solids so we avoid
+        # double-injecting power via both a 2R junction node and 3D voxels.
+        effective_3d_specs: list[Solid3DThermalSpec] = list(solid_3d_specs)
+        voxel_refdes_map: dict[str, int] = {}
+        for s_i, s3d in enumerate(effective_3d_specs):
+            if not s3d.refdes or not s3d.solids:
+                continue
+            if all(
+                s.is_manifold and check_solid_manifold(s.vertices, s.faces)[0]
+                for s in s3d.solids
+            ):
+                voxel_refdes_map[s3d.refdes] = s_i
+
         for src in heat_sources:
+            if src.name in voxel_refdes_map:
+                s_i = voxel_refdes_map[src.name]
+                cur = effective_3d_specs[s_i]
+                if cur.power_w == 0.0 and src.power_w > 0.0:
+                    effective_3d_specs[s_i] = replace(
+                        cur,
+                        power_w=float(src.power_w),
+                        tj_max_c=cur.tj_max_c if cur.tj_max_c is not None else src.tj_max_c,
+                    )
+                continue
             if src.layer not in layer_idx:
                 raise ValueError(
                     f"HeatSourceSpec {src.name!r} references unknown layer {src.layer!r}."
@@ -3080,6 +3151,31 @@ class CachedThermalModel:
             edge_v_parts.append(junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes)
             edge_g_parts.append(junc.g_cells)
 
+        voxel_network: Assembled3DVoxelNetwork | None = None
+        if effective_3d_specs:
+            voxel_network = assemble_3d_voxel_network(
+                effective_3d_specs,
+                start_node_idx=n_total,
+                x_coords_mm=x_arr,
+                y_coords_mm=y_arr,
+                dx_mm=dx_mm,
+                dy_mm=dy_mm,
+                layer_names=layer_names,
+                layer_z_mm=layer_z_mm,
+                node_id=node_id,
+                board_area_fraction=a_board,
+                board_surface_3d=board_surface_3d,
+                contact_tol_mm=contact_tol_mm,
+                max_voxels_per_solid=max_voxels_per_solid,
+                max_total_voxels=max_total_voxels,
+            )
+            if voxel_network.n_voxels > 0:
+                n_total += voxel_network.n_voxels
+                if voxel_network.edge_u.size > 0:
+                    edge_u_parts.append(voxel_network.edge_u)
+                    edge_v_parts.append(voxel_network.edge_v)
+                    edge_g_parts.append(voxel_network.edge_g)
+
         # Assemble 3D voxel solid internal/AMR conductances, PCB contact patches,
         # junction attachments, and stagnant-air gaps into the same global CSR graph.
         solid_ext_nodes_parts: list[np.ndarray] = []
@@ -3228,6 +3324,9 @@ class CachedThermalModel:
         )
         top_prim_area_m2 = base_surf_m2.copy()
         bot_prim_area_m2 = base_surf_m2.copy()
+        if voxel_network is not None and voxel_network.n_voxels > 0:
+            top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - voxel_network.top_covered_area_m2)
+            bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - voxel_network.bot_covered_area_m2)
         sec_top_nodes: np.ndarray | None = None
         sec_top_cells: np.ndarray | None = None
         sec_top_area_m2: np.ndarray | None = None
@@ -3459,6 +3558,7 @@ class CachedThermalModel:
             solid_patch_rhs_w=solid_patch_rhs_w,
             solid_heat_cap_j_per_k=solid_heat_cap_j_per_k,
             junction_solid_branches=junction_solid_branches,
+            voxel_network=voxel_network,
         )
 
         model._foil_parts = {
@@ -3532,10 +3632,16 @@ class CachedThermalModel:
             if self.solid_patch_rhs_w is not None
             else 0.0
         )
+        solid_3d_power_w = (
+            float(sum(d.power_w for d in self.voxel_network.devices)) * p_scale
+            if self.voxel_network is not None
+            else 0.0
+        )
         total_power_w = (
             float(np.sum(power_map_w))
             + float(np.sum(rhs[self.n_grid : self.n_grid + n_junc]))
             + solid_patch_power_w
+            + solid_3d_power_w
         )
 
         if self.solid_fixed_nodes.size:
@@ -3974,6 +4080,61 @@ class CachedThermalModel:
                 solid_rad_w = float(np.sum(q_rad_f))
                 np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
                 np.add.at(per_solid_rad, self.solid_ext_solid_idx, q_rad_f)
+            solid_ext_w = 0.0
+            solid_ext_rad_w = 0.0
+            solid_ext_by_spec: dict[int, float] = {}
+            vnet = self.voxel_network
+            if vnet is not None and vnet.ext_nodes.size > 0:
+                orient_names = ("horizontal_up", "horizontal_down", "vertical")
+                for o_code, o_name in enumerate(orient_names):
+                    omask = vnet.ext_orient == o_code
+                    if not np.any(omask):
+                        continue
+                    enodes = vnet.ext_nodes[omask]
+                    eareas = vnet.ext_area_m2[omask]
+                    ehres = vnet.ext_half_res_m2k_per_w[omask]
+                    eemis = vnet.ext_emissivity[omask]
+                    especs = vnet.ext_spec_idx[omask]
+                    u_v = rises[enodes]
+                    # Evaluate convection coefficient for this orientation
+                    is_bot_face = o_code == 1
+                    if o_code == 2 and temp_dep_conv:
+                        h_v = conv_fn(u_v, conv_len_m, o_name, ambient_temp_c=amb)
+                    else:
+                        h_eval = _eval_face_h_conv(amb + u_v, not is_bot_face)
+                        h_v = (
+                            np.full_like(u_v, float(h_eval))
+                            if np.isscalar(h_eval)
+                            else np.asarray(h_eval, dtype=np.float64)
+                        )
+
+                    if mats.include_radiation:
+                        # Newton-linearized radiation + convection through half-voxel series resistance
+                        t_s = amb + u_v + CELSIUS_TO_KELVIN
+                        t_a = amb + CELSIUS_TO_KELVIN
+                        h_rad_sec = eemis * STEFAN_BOLTZMANN * (t_s + t_a) * (t_s * t_s + t_a * t_a)
+                        h_rad_tan = 4.0 * eemis * STEFAN_BOLTZMANN * (t_s ** 3)
+                        h_tot_sec = h_v + h_rad_sec
+                        h_tot_tan = h_v + h_rad_tan
+                        ks_v = h_tot_sec / (1.0 + h_tot_sec * ehres)
+                        kt_v = h_tot_tan / (1.0 + h_tot_tan * ehres)
+                        q_tot_v = ks_v * eareas * u_v
+                        q_rad_v = q_tot_v * (h_rad_sec / np.maximum(h_tot_sec, 1.0e-30))
+                    else:
+                        ks_v = h_v / (1.0 + h_v * ehres)
+                        kt_v = ks_v
+                        q_tot_v = ks_v * eareas * u_v
+                        q_rad_v = np.zeros_like(q_tot_v)
+
+                    np.add.at(sec, enodes, ks_v * eareas)
+                    np.add.at(jac, enodes, kt_v * eareas)
+                    solid_ext_w += float(np.sum(q_tot_v))
+                    solid_ext_rad_w += float(np.sum(q_rad_v))
+                    for sid in np.unique(especs):
+                        sid_i = int(sid)
+                        solid_ext_by_spec[sid_i] = solid_ext_by_spec.get(sid_i, 0.0) + float(
+                            np.sum(q_tot_v[especs == sid])
+                        )
 
             return (
                 sec,
@@ -3988,6 +4149,9 @@ class CachedThermalModel:
                 solid_rad_w,
                 per_solid_conv,
                 per_solid_rad,
+                solid_ext_w,
+                solid_ext_rad_w,
+                solid_ext_by_spec,
             )
 
         static_diag = self.base_diag.copy()
@@ -4116,6 +4280,9 @@ class CachedThermalModel:
             solid_rad_heat_w,
             per_solid_conv_w,
             per_solid_rad_w,
+            solid_ext_heat_w,
+            solid_ext_rad_w,
+            solid_ext_by_spec,
         ) = data
         h_conv_top_last, h_conv_bot_last = hs
         h_eff_top_last, h_tot_bot_last = films
@@ -4187,6 +4354,67 @@ class CachedThermalModel:
                     model_kind="surface",
                 )
             )
+
+        solid_3d_results: list[MeshSolid3DThermalResult] = []
+        if self.voxel_network is not None:
+            for vdev in self.voxel_network.devices:
+                v_temps = self.ambient_temp_c + delta_t_flat[vdev.voxel_nodes]
+                v_peak = float(np.max(v_temps))
+                v_mean = float(np.mean(v_temps))
+                die_peak = (
+                    float(np.max(self.ambient_temp_c + delta_t_flat[vdev.die_nodes]))
+                    if vdev.die_nodes.size > 0
+                    else None
+                )
+                eff_v_p = vdev.power_w * p_scale
+                if vdev.contact_pcb_nodes.size > 0:
+                    pcb_t = self.ambient_temp_c + delta_t_flat[vdev.contact_pcb_nodes]
+                    vox_t = self.ambient_temp_c + delta_t_flat[vdev.contact_vox_nodes]
+                    a_sum = float(np.sum(vdev.contact_areas_m2))
+                    t_pcb_eff = float(np.sum(vdev.contact_areas_m2 * pcb_t) / max(a_sum, 1.0e-30))
+                    q_to_board = float(np.sum(vdev.contact_conductances * (vox_t - pcb_t)))
+                    contact_area_mm2 = a_sum * 1.0e6
+                else:
+                    t_pcb_eff = v_mean
+                    q_to_board = 0.0
+                    contact_area_mm2 = 0.0
+                q_to_amb = float(solid_ext_by_spec.get(vdev.spec_idx, 0.0))
+                t_j_rep = die_peak if die_peak is not None else v_peak
+                margin_c = (vdev.tj_max_c - t_j_rep) if vdev.tj_max_c is not None else None
+                over_temp = bool(vdev.tj_max_c is not None and t_j_rep > vdev.tj_max_c)
+                ratio = q_to_board / eff_v_p if eff_v_p > 0.0 else 0.0
+                solid_3d_results.append(
+                    MeshSolid3DThermalResult(
+                        refdes=vdev.refdes,
+                        solid_names=vdev.solid_names,
+                        voxel_count=int(vdev.voxel_nodes.size),
+                        peak_temp_c=v_peak,
+                        mean_temp_c=v_mean,
+                        die_peak_temp_c=die_peak,
+                        pcb_contact_temp_c=t_pcb_eff if vdev.contact_pcb_nodes.size > 0 else None,
+                        pcb_contact_area_mm2=contact_area_mm2,
+                        exterior_area_mm2=vdev.exterior_area_mm2,
+                        heat_to_board_w=q_to_board,
+                        heat_to_ambient_w=q_to_amb,
+                        warnings=vdev.warnings,
+                    )
+                )
+                device_results.append(
+                    DeviceThermalResult(
+                        refdes=vdev.refdes,
+                        layer=vdev.layer,
+                        power_w=eff_v_p,
+                        board_temp_c=t_pcb_eff,
+                        junction_temp_c=t_j_rep,
+                        tj_max_c=vdev.tj_max_c,
+                        margin_c=margin_c,
+                        over_temp=over_temp,
+                        heat_to_board_w=q_to_board,
+                        heat_to_top_w=q_to_amb,
+                        heat_to_board_ratio=ratio,
+                        model_kind="3d_voxel",
+                    )
+                )
 
         device_results.sort(key=lambda d: d.refdes)
 
@@ -4292,7 +4520,9 @@ class CachedThermalModel:
             if self.board_sink_diag is not None
             else 0.0
         )
-        top_package_heat_w = float(np.sum(g_top_solved * (junc_temp_c - self.ambient_temp_c)))
+        top_package_heat_w = (
+            float(np.sum(g_top_solved * (junc_temp_c - self.ambient_temp_c))) + solid_ext_heat_w
+        )
         ambient_heat_w = (
             face_heat_w
             + edge_heat_w
@@ -4364,6 +4594,10 @@ class CachedThermalModel:
             solid_convection_heat_w=solid_conv_heat_w,
             solid_radiation_heat_w=solid_rad_heat_w,
             solid_fixed_bc_heat_w=solid_fixed_bc_heat_w,
+            solid_3d_results=solid_3d_results,
+            solid_3d_warnings=(
+                tuple(self.voxel_network.warnings) if self.voxel_network is not None else ()
+            ),
         )
 
     @_model_transaction
@@ -4503,6 +4737,10 @@ class CachedThermalModel:
                 else:
                     c_j = 0.0
                 cap[junc.node_idx] = c_j
+        if self.voxel_network is not None and self.voxel_network.n_voxels > 0:
+            s0 = self.voxel_network.start_node_idx
+            s1 = s0 + self.voxel_network.n_voxels
+            cap[s0:s1] = self.voxel_network.voxel_cap_j_per_k
         return cap
 
     @_model_transaction
@@ -4603,6 +4841,12 @@ class CachedThermalModel:
                 tj0 = self.ambient_temp_c + float(np.sum(junc.cell_weights * delta_t[contacts]))
             delta_t[junc.node_idx] = tj0 - self.ambient_temp_c
 
+        if self.voxel_network is not None and self.voxel_network.n_voxels > 0:
+            s0 = self.voxel_network.start_node_idx
+            s1 = s0 + self.voxel_network.n_voxels
+            t0_mean = float(np.mean(t0_grid))
+            delta_t[s0:s1] = t0_mean - self.ambient_temp_c
+
         n_pts = len(times_s)
         peak_traj = np.empty(n_pts, dtype=np.float64)
         mean_traj = np.empty(n_pts, dtype=np.float64)
@@ -4610,6 +4854,9 @@ class CachedThermalModel:
         dev_traj: dict[str, np.ndarray] = {
             j.refdes: np.empty(n_pts, dtype=np.float64) for j in self.junction_specs
         }
+        if self.voxel_network is not None:
+            for vdev in self.voxel_network.devices:
+                dev_traj[vdev.refdes] = np.empty(n_pts, dtype=np.float64)
         board_traj = {
             name: np.empty(n_pts, dtype=np.float64) for name in self.port_refs
         }
@@ -4635,6 +4882,21 @@ class CachedThermalModel:
             board_traj[device.refdes][0] = self.ambient_temp_c + float(
                 np.sum(device.cell_weights * delta_t[contacts])
             )
+        if self.voxel_network is not None:
+            for vdev in self.voxel_network.devices:
+                dev_traj[vdev.refdes][0] = self.ambient_temp_c + float(
+                    np.max(delta_t[vdev.voxel_nodes])
+                )
+                if vdev.contact_pcb_nodes.size > 0:
+                    a_sum = float(np.sum(vdev.contact_areas_m2))
+                    board_traj[vdev.refdes][0] = self.ambient_temp_c + float(
+                        np.sum(vdev.contact_areas_m2 * delta_t[vdev.contact_pcb_nodes])
+                        / max(a_sum, 1.0e-30)
+                    )
+                else:
+                    board_traj[vdev.refdes][0] = self.ambient_temp_c + float(
+                        np.mean(delta_t[vdev.voxel_nodes])
+                    )
 
         def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None]:
             sc = float(power_scale(t_val)) if callable(power_scale) else float(power_scale)
@@ -4653,6 +4915,11 @@ class CachedThermalModel:
         power_traj[0] = (
             float(np.sum(self.device_power_map_w)) * sc0
             + sum(j.power_w for j in self.junction_specs) * sc0
+            + (
+                sum(d.power_w for d in self.voxel_network.devices) * sc0
+                if self.voxel_network is not None
+                else 0.0
+            )
             + (float(np.sum(j0)) if j0 is not None else 0.0)
         )
 
@@ -4771,6 +5038,10 @@ def solve_thermal_25d(
     air_gaps: Sequence[AirGapSpec] = (),
     board_surface_3d: BoardSurface3D | None = None,
     max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+    solid_3d_specs: Sequence[Solid3DThermalSpec] = (),
+    contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
+    max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
+    max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
 ) -> Thermal25DResult:
     """Solve steady-state 2.5D anisotropic PCB thermal conduction + convection/radiation."""
     if edge_clamps:
@@ -4798,6 +5069,10 @@ def solve_thermal_25d(
         air_gaps=air_gaps,
         board_surface_3d=board_surface_3d,
         max_solid_voxels=max_solid_voxels,
+        solid_3d_specs=solid_3d_specs,
+        contact_tol_mm=contact_tol_mm,
+        max_voxels_per_solid=max_voxels_per_solid,
+        max_total_voxels=max_total_voxels,
     )
     return model.solve_with_joule(
         joule_power_map_w=joule_power_map_w,
@@ -4845,6 +5120,10 @@ def solve_transient_thermal_25d(
     air_gaps: Sequence[AirGapSpec] = (),
     board_surface_3d: BoardSurface3D | None = None,
     max_solid_voxels: int = DEFAULT_MAX_SOLID_VOXELS,
+    solid_3d_specs: Sequence[Solid3DThermalSpec] = (),
+    contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
+    max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
+    max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
     record_snapshots: bool = False,
 ) -> TransientThermal25DResult:
     """Solve transient / pulsed 2.5D anisotropic PCB thermal FVM using Backward Euler."""
@@ -4873,6 +5152,10 @@ def solve_transient_thermal_25d(
         air_gaps=air_gaps,
         board_surface_3d=board_surface_3d,
         max_solid_voxels=max_solid_voxels,
+        solid_3d_specs=solid_3d_specs,
+        contact_tol_mm=contact_tol_mm,
+        max_voxels_per_solid=max_voxels_per_solid,
+        max_total_voxels=max_total_voxels,
     )
     return model.solve_transient(
         duration_s=duration_s,
