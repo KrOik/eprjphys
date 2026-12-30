@@ -1,6 +1,16 @@
   // ===== EDS Shell Chrome: ContextBar, Inspector Collapse/Auto-Collapse, Connect Project Drawer =====
   const INSPECTOR_COLLAPSE_BREAKPOINT = 960;
+  let uiScalePct = 100;
   let inspectorUserCollapsed = null; // null = auto by width; true/false = explicit user choice
+
+  function getUiScale() {
+    const scale = uiScalePct / 100;
+    return Number.isFinite(scale) && scale > 0 ? scale : 1;
+  }
+
+  function isInspectorNarrowViewport() {
+    return (window.innerWidth / getUiScale()) < INSPECTOR_COLLAPSE_BREAKPOINT;
+  }
   let panelFoldedState = false;
   let wasPanelCollapsed = false;
 
@@ -196,13 +206,14 @@
 
   window.EprjPhysShell = Object.assign(window.EprjPhysShell || {}, {
     foldWorkbenchToPcb,
+    getUiScale,
     isPanelCollapsed, markPanelExpanded, releaseFocusToHostCanvas,
   });
 
   function syncInspectorCollapseState() {
     const aside = $('edsInspector');
     if (!aside) return;
-    const narrow = window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT;
+    const narrow = isInspectorNarrowViewport();
     const shouldCollapse = typeof WorkspaceLayout !== 'undefined' && WorkspaceLayout.standard()
       ? WorkspaceLayout.collapsed()
       : inspectorUserCollapsed != null ? inspectorUserCollapsed : narrow;
@@ -1426,7 +1437,7 @@
     }
 
     $('edsMainCol').addEventListener('click', (event) => {
-      if (window.innerWidth < INSPECTOR_COLLAPSE_BREAKPOINT && !$('edsInspector').classList.contains('collapsed') &&
+      if (isInspectorNarrowViewport() && !$('edsInspector').classList.contains('collapsed') &&
           event.target instanceof Element && !event.target.closest('button, input, select, textarea, a, label, canvas, [role="button"]')) {
         setInspectorCollapsed(true);
       }
@@ -1655,7 +1666,6 @@
     const UI_SCALE_MIN = 75;
     const UI_SCALE_MAX = 130;
     const UI_SCALE_STEP = 5;
-    let uiScalePct = 100;
     let resizeRafId = null;
 
     function triggerActiveCanvasRedraw() {
@@ -1679,6 +1689,9 @@
       const clamped = Math.max(UI_SCALE_MIN, Math.min(UI_SCALE_MAX, Math.round(Number(nextPct) || 100)));
       uiScalePct = clamped;
       const scale = clamped / 100;
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.style.setProperty('--eds-ui-scale', String(scale));
+      }
       const appEl = $('edsApp');
       if (appEl) {
         appEl.style.zoom = '';
@@ -1706,6 +1719,12 @@
         } catch (_eScale) {
           // Ignore storage errors
         }
+      }
+      if (typeof EDS !== 'undefined' && EDS && typeof EDS.hideResultHover === 'function') {
+        EDS.hideResultHover();
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
+        Bus.emit('ui:scale', { pct: clamped, scale });
       }
       syncInspectorCollapseState();
       triggerActiveCanvasRedraw();
