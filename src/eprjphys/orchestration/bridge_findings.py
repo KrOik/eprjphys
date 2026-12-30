@@ -479,7 +479,21 @@ class _LayerTraceLookup:
             buckets.setdefault(t.layer, []).append(
                 (idx, float(x0), float(y0), float(x1), float(y1), tol)
             )
-        by_layer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        by_layer: dict[
+            str,
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+            ],
+        ] = {}
         for layer, rows in buckets.items():
             arr = np.asarray(rows, dtype=np.float64)
             idxs = arr[:, 0].astype(np.int64)
@@ -1384,6 +1398,7 @@ def _return_feed_page(rows, query, offset, limit):
         return (query.get(key) or [""])[0]
 
     net, kind, term = param("net"), param("kind"), param("q").strip().casefold()
+    severity_filter = param("severity").strip().lower()
     if param("hide_passed") == "1":
         rows = [
             r
@@ -1400,9 +1415,59 @@ def _return_feed_page(rows, query, offset, limit):
         rows = [r for r in rows if r.get("net") == net]
     if kind:
         rows = [r for r in rows if r.get("kind") == kind]
+    if severity_filter:
+        def _norm_sev(row):
+            s = str(row.get("severity_level") or row.get("severity") or "").strip().lower()
+            if s in {"error", "err", "fail", "high", "critical"}:
+                return "error"
+            if s in {"warn", "warning", "medium"}:
+                return "warn"
+            return "ok"
+        rows = [r for r in rows if _norm_sev(r) == severity_filter]
     if term:
         fields = ("net", "layer", "layer_display", "ref_layer", "ref_layer_display", "message")
         rows = [r for r in rows if any(term in str(r.get(k) or "").casefold() for k in fields)]
+    sort_by = param("sort_by").strip().lower()
+    sort_dir = param("sort_dir").strip().lower()
+    if sort_by:
+        reverse = sort_dir == "desc"
+        sev_rank = {
+            "error": 3,
+            "err": 3,
+            "fail": 3,
+            "high": 3,
+            "warn": 2,
+            "warning": 2,
+            "medium": 2,
+            "ok": 0,
+            "pass": 0,
+        }
+        if sort_by == "severity":
+            rows = sorted(
+                rows,
+                key=lambda r: sev_rank.get(
+                    str(r.get("severity_level") or r.get("severity") or "").strip().lower(),
+                    1,
+                ),
+                reverse=reverse,
+            )
+        elif sort_by == "net":
+            rows = sorted(rows, key=lambda r: str(r.get("net") or "").casefold(), reverse=reverse)
+        elif sort_by == "layer":
+            rows = sorted(
+                rows,
+                key=lambda r: str(r.get("layer_display") or r.get("layer") or "").casefold(),
+                reverse=reverse,
+            )
+        elif sort_by in {"kind", "length_mm"}:
+            rows = sorted(
+                rows,
+                key=lambda r: (
+                    float(r["length_mm"]) if r.get("length_mm") is not None else -1.0,
+                    str(r.get("kind_label") or r.get("kind") or "").casefold(),
+                ),
+                reverse=reverse,
+            )
     page = rows[offset : offset + limit]
     return dict(
         result,

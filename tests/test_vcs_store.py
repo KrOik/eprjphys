@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.unit
-
 from eprjphys.vcs.archive import (
     SNAPSHOT_SCHEMA_VERSION,
     canonicalize_snapshot_bytes,
@@ -28,6 +26,8 @@ from eprjphys.vcs.store import (
     TagGateError,
     VcsError,
 )
+
+pytestmark = pytest.mark.unit
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "public"
 MINI_2LAYER_EPRO2 = FIXTURES_DIR / "mini_2layer.epro2"

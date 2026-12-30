@@ -1659,24 +1659,28 @@ def audit_collision_3d(
             )
             ref_holes = list(holes_by_ref.get(ref, ())) + global_holes
 
-            def _solid_seating_clearance(s: Solid3D) -> float:
+            def _solid_seating_clearance(
+                s: Solid3D,
+                _ref_holes=ref_holes,
+                _side: str = side,
+            ) -> float:
                 verts = s.vertices
-                if ref_holes and verts.shape[0] > 0:
+                if _ref_holes and verts.shape[0] > 0:
                     keep = np.ones(verts.shape[0], dtype=bool)
                     vx = verts[:, 0]
                     vy = verts[:, 1]
-                    for hx, hy, hr in ref_holes:
+                    for hx, hy, hr in _ref_holes:
                         keep &= (vx - hx) ** 2 + (vy - hy) ** 2 > hr * hr
                     if np.any(keep):
                         z_vals = verts[keep, 2]
                         return (
                             float(np.min(z_vals)) - board_surface.top_z_mm
-                            if side == "top"
+                            if _side == "top"
                             else board_surface.bottom_z_mm - float(np.max(z_vals))
                         )
                 return (
                     s.aabb_min[2] - board_surface.top_z_mm
-                    if side == "top"
+                    if _side == "top"
                     else board_surface.bottom_z_mm - s.aabb_max[2]
                 )
 

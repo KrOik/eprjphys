@@ -615,6 +615,127 @@
   color: var(--text-primary);
 }
 
+.eds-board-drop-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--sp-2);
+  padding: var(--sp-4) var(--sp-3);
+  border: 1px dashed var(--int-selected);
+  border-radius: var(--radius);
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+  text-align: center;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.eds-board-drop-hint:hover:enabled {
+  background: var(--int-selected-bg);
+  border-color: var(--accent);
+}
+
+.eds-board-drop-hint:focus-visible {
+  outline: none;
+  box-shadow: var(--int-focus-ring);
+}
+
+.eds-board-drop-hint:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.eds-board-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.eds-board-drop-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.eds-board-drop-formats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+}
+
+.eds-board-format-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--sp-1);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-tight);
+}
+
+.eds-board-drop-hint-inline {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.eds-board-drop-hint-inline code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--text-primary);
+}
+
+.eds-ws-host {
+  position: relative;
+}
+
+.eds-board-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: var(--accent-subtle);
+  border: 2px dashed var(--accent);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.eds-ws-host.is-board-drag-over > .eds-board-drop-overlay {
+  display: flex;
+}
+
+.eds-board-drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4) var(--sp-6);
+  background: var(--bg-dialog);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+}
+
+.eds-board-drop-overlay-title {
+  font-size: var(--fs-section);
+  font-weight: var(--fw-strong);
+  color: var(--accent-fg);
+}
+
 /* --- 9b. Error State (normalized error card with inline recovery) --- */
 .eds-error-state {
   display: flex;
@@ -1015,3 +1136,95 @@
 .eds-collapsible-panel.is-collapsed > .eds-collapsible-body {
   display: none;
 }
+
+/* --- 13. Shared Sortable Table Headers & Inline Waiver Popover --- */
+th.sortable {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast), color var(--dur-fast);
+}
+
+th.sortable:hover {
+  background: var(--int-hover-bg);
+  color: var(--text-primary);
+}
+
+th.sortable:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: -2px;
+}
+
+th.sortable.is-sorted {
+  color: var(--text-primary);
+  font-weight: var(--fw-strong);
+}
+
+.th-sort-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sort-arrow {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  line-height: 1;
+}
+
+.sort-arrow.is-idle {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
+.sort-arrow.is-active {
+  color: var(--accent-fg);
+  opacity: 1;
+}
+
+.waiver-popover {
+  position: fixed;
+  z-index: 950;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: var(--sp-2);
+  background: var(--bg-dialog);
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.waiver-popover[hidden] {
+  display: none;
+}
+
+.waiver-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--text-primary);
+}
+
+.btn-waive.is-waiver-open {
+  background: var(--int-selected-bg);
+  border-color: var(--int-selected);
+  color: var(--accent-fg);
+}
+
+tr.row-waived td {
+  opacity: 0.76;
+}
+

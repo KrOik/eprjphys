@@ -9,18 +9,15 @@ import math
 import re
 import subprocess
 import sys
-import threading
-import urllib.error
-import urllib.request
 import zipfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from bridge_helpers import _http as _http_request
+from bridge_helpers import running_bridge as _running_bridge
 from eprjphys.cli.main import build_parser
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
@@ -34,7 +31,6 @@ from eprjphys.server.http_bridge import (
     BoardCache,
     CachedBoardEntry,
     _downsample_grid_2d,
-    create_bridge_server,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,45 +38,6 @@ MINI_EPRO2 = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
 BUILD_EEXT_SCRIPT = REPO_ROOT / "jlc-extension" / "build_eext.py"
 
 
-@contextmanager
-def _running_bridge(
-    *,
-    max_body_bytes: int = 100 * 1024 * 1024,
-    cache_dir: Path | None = None,
-) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        cache_dir=cache_dir,
-        max_body_bytes=max_body_bytes,
-        quiet=True,
-    )
-    host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
-def _http_request(
-    url: str,
-    *,
-    method: str = "GET",
-    data: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, str], bytes]:
-    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
-    try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
-            hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, hdrs, resp.read()
-    except urllib.error.HTTPError as err:
-        hdrs = {k.lower(): v for k, v in err.headers.items()}
-        return err.code, hdrs, err.read()
 
 
 def _assert_cors_and_pna(headers: dict[str, str]) -> None:

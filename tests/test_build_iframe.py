@@ -11,22 +11,20 @@ from pathlib import Path
 
 import pytest
 
+from script_loader import load_script_module, temporary_sys_path
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = REPO_ROOT / "jlc-extension"
 BUILD_IFRAME_PY = EXT_DIR / "build_iframe.py"
 
 
-def _load_builder():
-    spec = importlib.util.spec_from_file_location("build_iframe_under_test", BUILD_IFRAME_PY)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+@pytest.fixture(scope="module")
+def builder():
+    with load_script_module(BUILD_IFRAME_PY, module_name="build_iframe_under_test") as mod:
+        yield mod
 
 
-def test_generated_index_html_matches_assembled_sources() -> None:
-    builder = _load_builder()
+def test_generated_index_html_matches_assembled_sources(builder) -> None:
     assert builder.check() == [], "run `python jlc-extension/build_iframe.py`"
     partials = builder.list_partials()
     assert partials, "template must include partials"
@@ -34,8 +32,7 @@ def test_generated_index_html_matches_assembled_sources() -> None:
         assert (EXT_DIR / "iframe" / "src" / rel).is_file(), rel
 
 
-def test_assembly_is_deterministic_and_eol_insensitive(tmp_path: Path) -> None:
-    builder = _load_builder()
+def test_assembly_is_deterministic_and_eol_insensitive(tmp_path: Path, builder) -> None:
     src = tmp_path / "src"
     (src / "css").mkdir(parents=True)
     (src / "index.tpl.html").write_bytes(b"<style>\r\n@@include css/a.css\r\n</style>\r\n")
@@ -53,8 +50,7 @@ def test_assembly_is_deterministic_and_eol_insensitive(tmp_path: Path) -> None:
     assert problems and "stale" in problems[0]
 
 
-def test_include_cycle_and_escape_are_rejected(tmp_path: Path) -> None:
-    builder = _load_builder()
+def test_include_cycle_and_escape_are_rejected(tmp_path: Path, builder) -> None:
     src = tmp_path / "src"
     src.mkdir()
     (src / "index.tpl.html").write_text("@@include a.html\n", encoding="utf-8")
@@ -69,11 +65,8 @@ def test_include_cycle_and_escape_are_rejected(tmp_path: Path) -> None:
 
 
 def test_build_eext_precheck_runs_iframe_check() -> None:
-    sys.path.insert(0, str(EXT_DIR))
-    try:
+    with temporary_sys_path(EXT_DIR):
         import build_eext  # type: ignore[import-not-found]
-    finally:
-        sys.path.remove(str(EXT_DIR))
     assert build_eext.run_iframe_build_check(EXT_DIR) > 0
 
 
@@ -136,11 +129,8 @@ def test_signed_archive_hashes_match_final_bytes(tmp_path: Path) -> None:
     local_key = rt.resolve_local_private_key_path(repo_root=REPO_ROOT)
     if local_key is None:
         pytest.skip("No local release key")
-    sys.path.insert(0, str(EXT_DIR))
-    try:
+    with temporary_sys_path(EXT_DIR):
         import build_eext  # type: ignore[import-not-found]
-    finally:
-        sys.path.remove(str(EXT_DIR))
     out_eext = tmp_path / "signed_exact.eext"
     version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
     stamp = f"{version}+test+202612151200"
@@ -207,8 +197,8 @@ def test_ui_ux_bugfix_regressions() -> None:
     assert "const impChecks = (typeof getImpedanceChecks === 'function'" in html_text
 
 
-def test_development_iframe_derives_version_from_manifest() -> None:
-    page = _load_builder().assemble()
+def test_development_iframe_derives_version_from_manifest(builder) -> None:
+    page = builder.assemble()
     version = json.loads((EXT_DIR / "extension.json").read_text("utf-8"))["version"]
     assert "__EPRJPHYS_VERSION__" not in page
     assert f"const EXTENSION_BASE_VERSION = '{version}'" in page
@@ -230,6 +220,11 @@ def test_build_eext_check_only_is_read_only_on_stale_artifacts(tmp_path: Path) -
     shutil.copy2(
         REPO_ROOT / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
         tmp_path / "src" / "eprjphys" / "vcs" / "metric_catalog.py",
+    )
+    (tmp_path / "src" / "eprjphys" / "demo").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        REPO_ROOT / "src" / "eprjphys" / "demo" / "demo_snapshot.json",
+        tmp_path / "src" / "eprjphys" / "demo" / "demo_snapshot.json",
     )
 
     dist_js = fixture_ext / "dist" / "index.js"
@@ -272,12 +267,13 @@ def test_build_eext_check_only_is_read_only_on_stale_artifacts(tmp_path: Path) -
     assert iframe_html.read_bytes() != orig_iframe
 
 
-def test_embedded_metric_catalog_matches_python_and_rejects_stale_bundle(tmp_path: Path) -> None:
+def test_embedded_metric_catalog_matches_python_and_rejects_stale_bundle(
+    tmp_path: Path, builder
+) -> None:
     import re
 
     from eprjphys.vcs.metric_catalog import CATALOG, METRIC_ALIASES, catalog_as_dict
 
-    builder = _load_builder()
     expected = catalog_as_dict()
 
     html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")

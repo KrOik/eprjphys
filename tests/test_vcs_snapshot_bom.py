@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.unit
-
 import json
 import zipfile
 from pathlib import Path
+
+import pytest
 
 from eprjphys.adapters import load_board
 from eprjphys.vcs.archive import _JlcMetadataScanner, extract_board_bom, extract_board_snapshot
@@ -16,6 +14,8 @@ from eprjphys.vcs.ci_runner import evaluate_constraints, run_ci_pipeline
 from eprjphys.vcs.manifest import ConstraintsConfig, default_manifest
 from eprjphys.vcs.semantic_diff import compute_semantic_diff
 from eprjphys.vcs.semantic_diff_snapshot import snapshot_from_board_geometry
+
+pytestmark = pytest.mark.unit
 
 
 def _jlc_record(kind: str, rid: str | list, payload: dict) -> str:

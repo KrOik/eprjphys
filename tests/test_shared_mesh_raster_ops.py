@@ -36,14 +36,7 @@ from eprjphys.solvers.dc_ir_25d import TerminalSpec
 from eprjphys.solvers.mesh_25d import BoardDiscretization, CopperMesh, LayerCopperSpec
 from eprjphys.solvers.return_path import ReturnPathIssueKind, scan_board_return_paths
 
-
-@pytest.fixture(autouse=True)
-def isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
+pytestmark = pytest.mark.usefixtures("isolated_home")
 
 
 @pytest.fixture

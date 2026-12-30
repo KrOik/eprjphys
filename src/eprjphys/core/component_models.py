@@ -132,7 +132,13 @@ class CapacitorModelSpec:
                 Component("C", "", "T", 0.0, 0.0, attributes={"MPN": self.part})
             ).package
         eff_rated = self.rated_v
-        if eff_rated is None and abs(voltage_v) > 0 and key != "C0G" and not self.bias_curve and self.kappa_rated is None:
+        if (
+            eff_rated is None
+            and abs(voltage_v) > 0
+            and key != "C0G"
+            and not self.bias_curve
+            and self.kappa_rated is None
+        ):
             eff_rated = _assumed_mlcc_rating_v(abs(float(voltage_v)), float(self.nominal_f), pkg)
         bias = abs(voltage_v) / eff_rated if eff_rated else 0
 

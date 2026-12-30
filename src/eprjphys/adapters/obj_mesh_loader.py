@@ -305,7 +305,7 @@ def resolve_obj_mesh_snapshot(
 # Coordinate convention: the client API reports placement and pin coordinates in
 # mil, in the same frame as the ``.epcb2`` document. ``jlc_eprj3`` maps that frame
 # to IR millimetres by scaling only (``epcb2_units_to_mm``), and the reference
-# ``audit3d.js`` compares the same mil * 0.0254 values directly with the OBJ
+# ``audit3d.js`` compares the same ``mil * MIL_TO_MM`` values directly with the OBJ
 # export without negating Y. Anchors therefore use ``value_mil * MIL_TO_MM`` with
 # no Y flip, which keeps them in the same Y-up board frame as both the IR and
 # the exported mesh. ``flip_y=True`` exists only for a payload that was taken
@@ -332,7 +332,7 @@ def _first_key(item: Mapping[str, Any], *keys: str) -> Any:
 
 
 def _coord_mm(item: Mapping[str, Any], axis: str, y_sign: float) -> float | None:
-    """Read ``<axis>_mm`` as mm, else ``<axis>`` as mil (reference ``MIL = 0.0254``)."""
+    """Read ``<axis>_mm`` as mm, else ``<axis>`` as mil (scaled by ``MIL_TO_MM``)."""
     sign = y_sign if axis == "y" else 1.0
     mm = _finite_float(item.get(f"{axis}_mm"))
     if mm is not None:

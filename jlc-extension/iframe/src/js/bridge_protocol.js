@@ -24,6 +24,10 @@
     const LARGE_CANONICAL_LIMIT_BYTES = 2 * 1024 * 1024;
     const BASE64_CHUNK_BYTES = 12288;
     const EXPORT_EXT_RE = /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+    const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
+    const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
+    const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
+    const DRC_COUNT_KEYS = ['totalCount', 'errorCount', 'count', 'total'];
 
     const VOLATILE_EPCB_RECORDS = new Set([
       'HEAD', 'CANVAS', 'PREFERENCE', 'VIEWPORT', 'GRID', 'SNAPSHOT', 'THUMBNAIL', 'HISTORY', 'UNDO', 'REDO',
@@ -680,6 +684,398 @@
       };
     }
 
+    function isLoopbackHostname(hostname) {
+      const host = String(hostname || '').toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+    }
+
+    function parseRawEndpointCandidate(rawUrl) {
+      const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+      if (!trimmed) return { empty: true, parsed: null };
+      if (/\s/.test(trimmed)) return { empty: false, parsed: null };
+      let candidate = trimmed;
+      if (/^:?\d{1,5}$/.test(trimmed)) {
+        const portNum = Number(trimmed.replace(/^:/, ''));
+        if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return { empty: false, parsed: null };
+        candidate = 'http://' + '127.0.0.1:' + portNum;
+      } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+        if (trimmed.includes('://')) return { empty: false, parsed: null };
+        if (
+          /^\[[^\]]+\](?::\d{1,5})?$/.test(trimmed) ||
+          /^[a-zA-Z0-9.-]+:\d{1,5}$/.test(trimmed) ||
+          /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(trimmed) ||
+          /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(trimmed)
+        ) {
+          candidate = 'http://' + trimmed;
+        } else {
+          return { empty: false, parsed: null };
+        }
+      }
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch (_e) {
+        return { empty: false, parsed: null };
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { empty: false, parsed: null };
+      if (parsed.username || parsed.password) return { empty: false, parsed: null };
+      if (!parsed.hostname) return { empty: false, parsed: null };
+      if (parsed.pathname && parsed.pathname !== '/') return { empty: false, parsed: null };
+      if (parsed.search || parsed.hash) return { empty: false, parsed: null };
+      if (parsed.port) {
+        const portNum = Number(parsed.port);
+        if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return { empty: false, parsed: null };
+      }
+      if (parsed.hostname === '0.0.0.0') {
+        parsed.hostname = '127.0.0.1';
+      }
+      return { empty: false, parsed };
+    }
+
+    function isBlockedPlainHttpRemoteUrl(rawUrl) {
+      const res = parseRawEndpointCandidate(rawUrl);
+      if (!res.parsed) return false;
+      return res.parsed.protocol === 'http:' && !isLoopbackHostname(res.parsed.hostname);
+    }
+
+    function parseEngineEndpointUrl(rawUrl, defaultUrl = DEFAULT_BRIDGE_URL) {
+      const res = parseRawEndpointCandidate(rawUrl);
+      if (res.empty) return defaultUrl;
+      if (!res.parsed) return null;
+      if (res.parsed.protocol === 'http:' && !isLoopbackHostname(res.parsed.hostname)) {
+        return null;
+      }
+      return res.parsed.origin;
+    }
+
+    function isLoopbackEndpointUrl(rawUrl, defaultUrl = DEFAULT_BRIDGE_URL) {
+      const origin = parseEngineEndpointUrl(rawUrl, defaultUrl);
+      if (!origin) return false;
+      try {
+        const parsed = new URL(origin);
+        return isLoopbackHostname(parsed.hostname);
+      } catch (_e) {
+        return false;
+      }
+    }
+
+    function resolveBuildChannel(channelToken, attestationFp, officialReleaseKeyId, baseVersion) {
+      const rawChannel = typeof channelToken === 'string' ? channelToken : '';
+      const rawFp = typeof attestationFp === 'string' ? attestationFp : '';
+      const fp = rawFp.indexOf('__EPRJPHYS_') === 0 ? '' : rawFp;
+      const keyId = typeof officialReleaseKeyId === 'string' && officialReleaseKeyId
+        ? officialReleaseKeyId
+        : OFFICIAL_RELEASE_KEY_ID;
+      const isVerifiedRelease =
+        rawChannel === 'release' &&
+        fp.indexOf(keyId + ':') === 0;
+      const isStoreBuild = isVerifiedRelease || rawChannel === 'store';
+      const buildChannel = isVerifiedRelease
+        ? 'release'
+        : (rawChannel === 'store' ? 'store' : 'dev');
+      const isDevBuild = !isVerifiedRelease;
+      const versionStr = typeof baseVersion === 'string' ? baseVersion : '';
+      const effectiveVersion = isDevBuild
+        ? (versionStr.indexOf('-dev') >= 0 ? versionStr : versionStr + '-dev')
+        : versionStr;
+      return {
+        attestationFp: fp,
+        isVerifiedRelease,
+        isStoreBuild,
+        buildChannel,
+        isDevBuild,
+        effectiveVersion,
+      };
+    }
+
+    function validateLoopbackOtaOrigin(rawUrl) {
+      const makeErr = (message) => Object.assign(new Error(message), { code: 'OTA_ORIGIN_NOT_LOOPBACK' });
+      if (typeof rawUrl !== 'string') {
+        throw makeErr(
+          'OTA origin must be a loopback HTTP URL (http://127.0.0.1 or http://localhost or http://[::1] with an optional port).',
+        );
+      }
+      const trimmed = rawUrl.trim();
+      const match = LOOPBACK_ORIGIN_RE.exec(trimmed);
+      if (!match) {
+        throw makeErr('Rejected non-loopback or malformed OTA origin: ' + trimmed);
+      }
+      if (match[1] !== undefined) {
+        const port = Number(match[1]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw makeErr('OTA origin port must be within 1..65535: ' + match[1]);
+        }
+      }
+      return trimmed.replace(/\/+$/, '');
+    }
+
+    function generateClientId(prefix = 'eprjphys-') {
+      const safePrefix = typeof prefix === 'string' && prefix ? prefix : 'eprjphys-';
+      let randHex = '';
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+          const arr = new Uint8Array(6);
+          crypto.getRandomValues(arr);
+          for (let i = 0; i < arr.length; i += 1) {
+            randHex += arr[i].toString(16).padStart(2, '0');
+          }
+        }
+      } catch (_e) {
+        randHex = '';
+      }
+      if (!randHex) {
+        randHex = Math.floor(Math.random() * 0xffffffffffff)
+          .toString(16)
+          .padStart(12, '0');
+      }
+      return safePrefix + randHex;
+    }
+
+    function normalizeDrcViolationItem(item) {
+      if (!item || typeof item !== 'object') {
+        return {
+          rule: '',
+          net: '',
+          layer: '',
+          message: String(item == null ? '' : item).slice(0, 500),
+          x: undefined,
+          y: undefined,
+        };
+      }
+      const pos = item.position && typeof item.position === 'object' ? item.position : item;
+      const rawX = pos ? pos.x : undefined;
+      const rawY = pos ? pos.y : undefined;
+      const x =
+        rawX !== undefined && rawX !== null && rawX !== '' && typeof rawX !== 'boolean' && Number.isFinite(Number(rawX))
+          ? Number(rawX)
+          : undefined;
+      const y =
+        rawY !== undefined && rawY !== null && rawY !== '' && typeof rawY !== 'boolean' && Number.isFinite(Number(rawY))
+          ? Number(rawY)
+          : undefined;
+      return {
+        rule: String(item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || ''),
+        net: String(item.net || item.netName || ''),
+        layer: String(item.layer || item.layerName || item.layerId || ''),
+        message: String(item.message || item.description || item.title || '').slice(0, 500),
+        x,
+        y,
+      };
+    }
+
+    function extractHostDrcSummary(raw) {
+      if (raw === null || raw === undefined) {
+        return { count: 0, incomplete: true, hasCount: false, items: null };
+      }
+      if (typeof raw === 'number') {
+        if (!Number.isSafeInteger(raw) || raw < 0) {
+          return { count: 0, incomplete: true, hasCount: false, items: null };
+        }
+        return { count: raw, incomplete: false, hasCount: true, items: null };
+      }
+      if (Array.isArray(raw)) {
+        return { count: raw.length, incomplete: false, hasCount: true, items: raw };
+      }
+      if (typeof raw === 'object') {
+        let incomplete = Boolean(
+          raw.ok === false ||
+          raw.complete === false ||
+          raw.drcComplete === false ||
+          raw.incomplete ||
+          raw.drcIncomplete ||
+          raw.cancelled ||
+          raw.error ||
+          raw.truncated ||
+          raw.hasMore ||
+          Number(raw.failedItems || 0) > 0 ||
+          (raw.state != null && !['passed', 'failed'].includes(raw.state)),
+        );
+        const list = Array.isArray(raw.violations)
+          ? raw.violations
+          : Array.isArray(raw.errors)
+            ? raw.errors
+            : Array.isArray(raw.items)
+              ? raw.items
+              : Array.isArray(raw.list)
+                ? raw.list
+                : null;
+        let explicitCount = null;
+        for (let i = 0; i < DRC_COUNT_KEYS.length; i += 1) {
+          const rawVal = raw[DRC_COUNT_KEYS[i]];
+          if (rawVal !== undefined && rawVal !== null) {
+            if (typeof rawVal !== 'number' || !Number.isSafeInteger(rawVal) || rawVal < 0) {
+              incomplete = true;
+            } else if (explicitCount === null) {
+              explicitCount = rawVal;
+            } else if (rawVal !== explicitCount) {
+              incomplete = true;
+              if (rawVal > explicitCount) explicitCount = rawVal;
+            }
+          }
+        }
+        if (list) {
+          if (
+            (raw.state === 'failed' && list.length === 0) ||
+            (explicitCount !== null && explicitCount !== list.length)
+          ) {
+            incomplete = true;
+          }
+          return { count: list.length, incomplete, hasCount: true, items: list };
+        }
+        if (raw.result !== undefined) {
+          const inner = extractHostDrcSummary(raw.result);
+          return {
+            count: inner.count,
+            incomplete: Boolean(
+              incomplete ||
+              inner.incomplete ||
+              (raw.state === 'failed' && inner.count === 0) ||
+              (explicitCount !== null && explicitCount !== inner.count),
+            ),
+            hasCount: inner.hasCount,
+            items: inner.items,
+          };
+        }
+        if (explicitCount !== null) {
+          if (raw.state === 'failed' && explicitCount === 0) {
+            incomplete = true;
+          }
+          return { count: explicitCount, incomplete, hasCount: true, items: null };
+        }
+      }
+      return { count: 0, incomplete: true, hasCount: false, items: null };
+    }
+
+    function normalizeHostDrcResult(raw) {
+      const summary = extractHostDrcSummary(raw);
+      const rawList = Array.isArray(summary.items) ? summary.items : [];
+      const violations = rawList.slice(0, 50).map(normalizeDrcViolationItem);
+      const count = Number.isSafeInteger(summary.count) && summary.count >= 0 ? summary.count : 0;
+      const incomplete = Boolean(summary.incomplete);
+      return {
+        ok: !incomplete,
+        count,
+        incomplete,
+        violations,
+        source: 'eda_host_drc',
+      };
+    }
+
+    async function probeActiveBoardContext(edaApi, options = {}) {
+      const strict = Boolean(options && options.strict);
+      if (strict) {
+        if (!edaApi) return null;
+        let doc;
+        try { doc = await edaApi.dmt_SelectControl?.getCurrentDocumentInfo?.(); } catch (_) {}
+        if (doc && !['3', 'pcb'].includes(String(doc.documentType).toLowerCase())) return null;
+        let pcb;
+        let project;
+        try { pcb = await edaApi.dmt_Pcb?.getCurrentPcbInfo?.(); } catch (_) {}
+        if (doc?.uuid && pcb?.uuid && doc.uuid !== pcb.uuid) return null;
+        const document_uuid = doc?.uuid || pcb?.uuid;
+        if (!document_uuid) return null;
+        try { project = await edaApi.dmt_Project?.getCurrentProjectInfo?.(); } catch (_) {}
+        const project_uuid = doc?.parentProjectUuid || pcb?.parentProjectUuid || project?.uuid;
+        if (!project_uuid || [pcb?.parentProjectUuid, project?.uuid].some((id) => id && id !== project_uuid)) {
+          return null;
+        }
+        return {
+          document_uuid,
+          project_uuid,
+          board_name: pcb?.name || doc?.name || '',
+          project_name: project?.friendlyName || project?.name || '',
+        };
+      }
+
+      const ctx = {
+        hasEda: Boolean(edaApi),
+        projectUuid: null,
+        projectName: '',
+        documentUuid: null,
+        boardName: '',
+        hasOpenProject: false,
+        hasOpenPcb: false,
+        probedProject: false,
+        probedPcb: false,
+        activeDoc: null,
+      };
+      if (!ctx.hasEda) return ctx;
+      const hasProjectApi = Boolean(edaApi.dmt_Project && typeof edaApi.dmt_Project.getCurrentProjectInfo === 'function');
+      const hasPcbApi = Boolean(edaApi.dmt_Pcb && typeof edaApi.dmt_Pcb.getCurrentPcbInfo === 'function');
+      if (hasProjectApi) ctx.probedProject = true;
+      if (hasPcbApi) ctx.probedPcb = true;
+      const [projRes, pcbRes] = await Promise.allSettled([
+        hasProjectApi ? Promise.resolve().then(() => edaApi.dmt_Project.getCurrentProjectInfo()) : Promise.resolve(null),
+        hasPcbApi ? Promise.resolve().then(() => edaApi.dmt_Pcb.getCurrentPcbInfo()) : Promise.resolve(null),
+      ]);
+      if (projRes.status === 'fulfilled') {
+        const proj = projRes.value;
+        if (proj && typeof proj === 'object') {
+          if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
+            ctx.projectUuid = proj.uuid.trim();
+            ctx.hasOpenProject = true;
+          }
+          const pName = proj.friendlyName || proj.name || proj.title || '';
+          if (typeof pName === 'string' && pName.trim()) {
+            ctx.projectName = pName.trim();
+            ctx.hasOpenProject = true;
+          }
+        }
+      }
+      if (pcbRes.status === 'fulfilled') {
+        const pcb = pcbRes.value;
+        if (pcb && typeof pcb === 'object') {
+          if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
+            ctx.documentUuid = pcb.uuid.trim();
+            if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
+            ctx.hasOpenPcb = true;
+            ctx.hasOpenProject = true;
+          }
+          const bName = pcb.name || pcb.title || pcb.friendlyName || '';
+          if (typeof bName === 'string' && bName.trim()) {
+            ctx.boardName = bName.trim();
+            ctx.hasOpenPcb = true;
+            ctx.hasOpenProject = true;
+          }
+        }
+      }
+      if (!ctx.documentUuid || !ctx.projectUuid) {
+        try {
+          if (edaApi.dmt_SelectControl && typeof edaApi.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
+            ctx.probedPcb = true;
+            const doc = await edaApi.dmt_SelectControl.getCurrentDocumentInfo();
+            if (doc && typeof doc === 'object' && (!ctx.documentUuid || ctx.documentUuid === doc.uuid)) {
+              ctx.activeDoc = doc;
+              if (typeof doc.parentProjectUuid === 'string' && doc.parentProjectUuid) {
+                ctx.projectUuid = doc.parentProjectUuid;
+                ctx.hasOpenProject = true;
+              }
+              if (typeof doc.uuid === 'string' && doc.uuid.trim()) {
+                ctx.documentUuid = doc.uuid.trim();
+              }
+              const dName = doc.name || doc.title || '';
+              if (!ctx.boardName && typeof dName === 'string' && dName.trim()) {
+                ctx.boardName = dName.trim();
+              }
+              if (doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) {
+                ctx.hasOpenPcb = true;
+                ctx.hasOpenProject = true;
+              } else if (
+                doc.documentType === 1 ||
+                doc.documentType === 2 ||
+                String(doc.documentType || '').toLowerCase().includes('sch')
+              ) {
+                ctx.hasOpenProject = true;
+              }
+            }
+          }
+        } catch (_eDoc) {
+          // Host API optional
+        }
+      }
+      return ctx;
+    }
+
     return {
       PANEL_PRESENCE_TOPIC,
       BRIDGE_TOKEN_TOPIC,
@@ -692,6 +1088,9 @@
       LEASE_TRANSIENT_GRACE_MS,
       LEASE_OPEN_GRACE_MS,
       LARGE_CANONICAL_LIMIT_BYTES,
+      DEFAULT_BRIDGE_URL,
+      OFFICIAL_RELEASE_KEY_ID,
+      EXPORT_EXT_RE,
       packJsonEnvelope,
       unpackJsonEnvelope,
       sanitizeExportBaseName,
@@ -706,6 +1105,16 @@
       decodePanelLease,
       createHostLeaseCoordinator,
       createPanelLeasePublisher,
+      isLoopbackHostname,
+      parseRawEndpointCandidate,
+      isBlockedPlainHttpRemoteUrl,
+      parseEngineEndpointUrl,
+      isLoopbackEndpointUrl,
+      resolveBuildChannel,
+      validateLoopbackOtaOrigin,
+      generateClientId,
+      normalizeHostDrcResult,
+      probeActiveBoardContext,
       createBridgeProtocol,
     };
   }

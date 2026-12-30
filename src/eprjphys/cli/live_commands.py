@@ -15,11 +15,9 @@ from .common import add_engine_args, validate_distinct_outputs
 
 _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "anyio": ("anyio", None),
-    "STANDARD_PROFILE": ("eprjphys.mcp.context", "STANDARD_PROFILE"),
-    "McpRuntimeContext": ("eprjphys.mcp.context", "McpRuntimeContext"),
-    "RegisteredTool": ("eprjphys.mcp.router_base", "RegisteredTool"),
-    "ALL_DOMAIN_ROUTERS": ("eprjphys.mcp.routers", "ALL_DOMAIN_ROUTERS"),
-    "ToolsetCatalog": ("eprjphys.mcp.toolsets", "ToolsetCatalog"),
+    "McpRuntimeContext": ("eprjphys.composition.mcp_runtime", "create_mcp_runtime_context"),
+    "RegisteredTool": ("eprjphys.services.runtime_contracts", "RegisteredToolProtocol"),
+    "build_live_tool_catalog": ("eprjphys.composition.mcp_runtime", "build_live_tool_catalog"),
     "engine_target": ("eprjphys.cli.shared_engine", "engine_target"),
     "run_daemon": ("eprjphys.cli.shared_engine", "run_daemon"),
     "tool_payload": ("eprjphys.cli.shared_engine", "tool_payload"),
@@ -118,10 +116,7 @@ def _parse_cli_array(item_schema: Mapping[str, Any], defs: Mapping[str, Any]) ->
 
 
 def _live_catalog() -> Any:
-    catalog = _lazy("ToolsetCatalog")()
-    for router in _lazy("ALL_DOMAIN_ROUTERS"):
-        catalog.register_router(router)
-    return catalog
+    return _lazy("build_live_tool_catalog")()
 
 
 def add_live_command_parsers(
@@ -205,7 +200,7 @@ def add_live_command_parsers(
 
 
 async def _call_inproc_tool(reg: Any, arguments: dict[str, Any]) -> dict[str, Any]:
-    runtime = _lazy("McpRuntimeContext")(profile=_lazy("STANDARD_PROFILE"))
+    runtime = _lazy("McpRuntimeContext")(profile=naming.STANDARD_PROFILE)
     res = await reg.invoke(runtime, None, arguments)
     data = _lazy("tool_payload")(res)
     if data.get("ok") is not False and data.get("truncated") is True:

@@ -78,10 +78,11 @@ _SOURCE_REF_RE = re.compile(
     re.I,
 )
 _CAP_REF_RE = re.compile(r"^C\d+", re.I)
-_ACTIVE_DEVICE_REF_RE = re.compile(
+ACTIVE_DEVICE_REF_RE = re.compile(
     r"^(?:U|VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC|IC|Q|MOS|VT)\d+",
     re.I,
 )
+_ACTIVE_DEVICE_REF_RE = ACTIVE_DEVICE_REF_RE
 _MOSFET_REF_RE = re.compile(r"^(?:Q|MOS|VT)\d+", re.I)
 _REGULATOR_ONLY_REF_RE = re.compile(
     r"^(?:VR|REG|VREG|LDO|BUCK|BOOST|DCDC|PMU|PMIC)\d+",

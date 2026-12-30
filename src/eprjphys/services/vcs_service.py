@@ -35,11 +35,7 @@ from eprjphys.core.watermark import (
 from eprjphys.core.watermark import (
     build_payload as build_watermark_payload,
 )
-from eprjphys.core.pagination import (
-    decode_offset_cursor,
-    encode_offset_cursor,
-)
-from eprjphys.orchestration.handle_store import HandleRecord, HandleStoreError
+from eprjphys.orchestration.handle_store import HandleRecord
 from eprjphys.services.board_selector import (
     resolve_board_handle_record,
     resolve_board_source,
@@ -318,7 +314,7 @@ def _resolve_vcs_diff_endpoint(
     )
 
 
-def _wrap_vcs_error(exc: VcsError) -> McpToolError:
+def wrap_vcs_error(exc: VcsError) -> McpToolError:
     if exc.error_code == "VCS_VAULT_LOCKED":
         return McpToolError(
             "The repository vault could not authenticate the encrypted board.",
@@ -1115,6 +1111,9 @@ def run_watermark_extract(
     }
 
 
+_wrap_vcs_error = wrap_vcs_error
+
+
 __all__ = [
     "WATERMARK_OUTPUT_SUFFIXES",
     "compute_board_snapshot_fingerprint",
@@ -1137,4 +1136,5 @@ __all__ = [
     "run_watermark_embed",
     "run_watermark_extract",
     "validate_output_path",
+    "wrap_vcs_error",
 ]

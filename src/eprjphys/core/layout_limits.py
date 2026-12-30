@@ -205,10 +205,7 @@ def _apply_override_map(resolved: dict[str, LayoutLimit], overrides: Mapping[str
         elif isinstance(spec, Mapping):
             raw_en = spec.get("enabled")
             raw_val = spec.get("value")
-            if raw_en is None:
-                enabled = True if raw_val is not None else base.enabled
-            else:
-                enabled = bool(raw_en)
+            enabled = (True if raw_val is not None else base.enabled) if raw_en is None else bool(raw_en)
             val = base.value if raw_val is None else _validate_limit_value(code, raw_val)
             resolved[code] = LayoutLimit(
                 value=val,

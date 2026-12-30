@@ -545,7 +545,7 @@ describe('Signoff workspace async export guard', () => {
 
     const initialSelection = env.ctx.AppStore.selection;
     const primaryBtn = env.document.querySelector('#edsWsPrimarySlot button');
-    expect(primaryBtn.textContent).toBe('导出签核报告');
+    expect(primaryBtn.textContent).toBe('导出预检报告');
     expect(primaryBtn.disabled).toBe(false);
 
     // Click primary export button while verifyCanvasBeforeWrite is pending
@@ -580,7 +580,7 @@ describe('Signoff workspace async export guard', () => {
     expect(env.downloads).toHaveLength(1);
     const donePrimary = env.document.querySelector('#edsWsPrimarySlot button');
     expect(donePrimary.disabled).toBe(false);
-    expect(donePrimary.textContent).toBe('导出签核报告');
+    expect(donePrimary.textContent).toBe('导出预检报告');
     expect(donePrimary.hasAttribute('aria-busy')).toBe(false);
     for (const id of ['btnSoCopyPrMd', 'btnSoDlSarif', 'btnSoDlJunit']) {
       const el = env.document.getElementById(id);
@@ -616,7 +616,7 @@ describe('Signoff workspace async export guard', () => {
     expect(env.errorBanners[0].prefix).toBe('下载 SARIF 报告失败');
     const donePrimary = env.document.querySelector('#edsWsPrimarySlot button');
     expect(donePrimary.disabled).toBe(false);
-    expect(donePrimary.textContent).toBe('导出签核报告');
+    expect(donePrimary.textContent).toBe('导出预检报告');
     expect(donePrimary.hasAttribute('aria-busy')).toBe(false);
     for (const id of ['btnSoCopyPrMd', 'btnSoDlSarif', 'btnSoDlJunit']) {
       const el = env.document.getElementById(id);

@@ -206,7 +206,7 @@
     Object.assign(state, {
       boardToken: null, loadedBoardIdentity: null, loadedDocumentUuid: null,
       lastUpload: null, canvasSignature: null, geometryHash: null,
-      filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
+      filename: '', sample: null, boardSummary: null, rails: [], analysis: null, dcBaseline: null,
       pcbScene: null, pcbSceneToken: null, inspectParseWarnings: [],
       intentData: null, intentPath: '', intentSource: 'draft', intentDirty: false,
       railRolesByNet: {}, devicePowers: [], gitRevision: null,
@@ -243,6 +243,7 @@
         const control = $(id);
         if (control) control.disabled = true;
       }
+      if (typeof syncDcBaselineButton === 'function') syncDcBaselineButton();
       AppStore.clearSelection('physics');
       TopologyWorkbench.invalidate();
       AppStore.refresh();
@@ -269,17 +270,25 @@
     return getRememberedRemoteOrigin() === origin;
   }
 
+  function formatBridgeEndpointSummary(origin) {
+    const info = classifyEngineEndpoint(origin);
+    const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(origin);
+    const scopeLabel = remembered ? '已记住' : '仅本次会话';
+    const tag = info && !info.isLoopback
+      ? ('（远程 HTTPS · ' + scopeLabel + '）')
+      : '（本机回环）';
+    return '引擎地址：' + origin + ' ' + tag;
+  }
+
   function syncDaemonLogHint(url) {
-    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(url);
-    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(url);
+    const targetUrl = url !== undefined
+      ? url
+      : ($('engineDrawer')?.open && $('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin);
+    if ($('cfgDaemonLog')) $('cfgDaemonLog').textContent = daemonLogHint(targetUrl);
+    if ($('cfgLauncherLog')) $('cfgLauncherLog').hidden = !isLoopbackEndpointUrl(targetUrl);
   }
 
   function syncBridgeUrlInputDisplay(preserveDraft = false) {
-    const input = $('bridgeUrl');
-    if (input && !preserveDraft && input.value !== activeBridgeOrigin) {
-      input.value = activeBridgeOrigin;
-      if (typeof resetSettingsBridgeCheck === 'function') resetSettingsBridgeCheck();
-    }
     const engineInput = $('engineBridgeUrl');
     const preserveEngineDraft = preserveDraft || (
       Boolean($('engineDrawer')?.open) &&
@@ -290,16 +299,10 @@
       engineInput.value = activeBridgeOrigin;
       if (typeof resetBridgeEndpointCheck === 'function') resetBridgeEndpointCheck('engine');
     }
-    syncDaemonLogHint(preserveDraft ? input?.value : activeBridgeOrigin);
-    if ($('cfgTechSummary')) {
-      const info = classifyEngineEndpoint(activeBridgeOrigin);
-      const remembered = info && !info.isLoopback && isRememberedRemoteOrigin(activeBridgeOrigin);
-      const scopeLabel = remembered ? '已记住' : '仅本次会话';
-      const tag = info && !info.isLoopback
-        ? ('（远程 HTTPS · ' + scopeLabel + '）')
-        : '（本机回环）';
-      $('cfgTechSummary').textContent = '引擎地址：' + activeBridgeOrigin + ' ' + tag;
-    }
+    syncDaemonLogHint(preserveEngineDraft && engineInput ? engineInput.value : activeBridgeOrigin);
+    const summaryText = formatBridgeEndpointSummary(activeBridgeOrigin);
+    if ($('cfgTechSummary')) $('cfgTechSummary').textContent = summaryText;
+    if ($('cfgConnectEndpointSummary')) $('cfgConnectEndpointSummary').textContent = summaryText;
   }
 
   /**
@@ -343,8 +346,7 @@
     const valid = parseEngineEndpointUrl(origin);
     if (!valid || !isLoopbackEndpointUrl(valid)) return null;
     const preserveDraft = Boolean(
-      ($('edsConnectBackdrop')?.classList.contains('open') && $('bridgeUrl')?.value !== activeBridgeOrigin) ||
-      ($('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin)
+      $('engineDrawer')?.open && $('engineBridgeUrl')?.value !== activeBridgeOrigin
     );
     activeBridgeOrigin = valid;
     try {
@@ -433,7 +435,7 @@
   async function confirmAndApplyBridgeUrl(rawInput) {
     const raw = (rawInput !== undefined
       ? String(rawInput || '')
-      : ($('bridgeUrl') ? $('bridgeUrl').value : activeBridgeOrigin)
+      : ($('engineBridgeUrl') ? $('engineBridgeUrl').value : activeBridgeOrigin)
     ).trim().replace(/\/+$/, '') || DEFAULT_BRIDGE_URL;
     const info = classifyEngineEndpoint(raw);
     if (!info) {
@@ -1127,7 +1129,7 @@
       };
     }
     const openProjectMessage = '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
-    const importFileHint = '也可点击「打开文件…」导入本地 .epro2 或 .epcb2 文件。';
+    const importFileHint = '也可点击「打开文件…」或拖放导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件。';
     if (err && (err.error_code === 'NO_OPEN_PROJECT' || err.code === 'NO_OPEN_PROJECT')) {
       return {
         title: err.user_title || '尚未打开工程',
@@ -1421,94 +1423,34 @@
   }
 
   async function readEdaProjectContext() {
+    const probed = await _getClientBridgeProtocol().probeActiveBoardContext(hasEda() ? eda : null);
+    const doc = probed.activeDoc;
     const ctx = {
-      hasEda: hasEda(),
-      projectUuid: null,
-      projectName: '',
-      documentUuid: null,
-      boardName: '',
-      hasOpenProject: false,
-      hasOpenPcb: false,
-      probedProject: false,
-      probedPcb: false,
+      hasEda: probed.hasEda,
+      projectUuid: probed.projectUuid,
+      projectName: probed.projectName,
+      documentUuid: probed.documentUuid,
+      boardName: probed.boardName,
+      hasOpenProject: probed.hasOpenProject,
+      hasOpenPcb: probed.hasOpenPcb,
+      probedProject: probed.probedProject,
+      probedPcb: probed.probedPcb,
     };
     if (!ctx.hasEda) return ctx;
-    const hasProjectApi = Boolean(eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function');
-    const hasPcbApi = Boolean(eda.dmt_Pcb && typeof eda.dmt_Pcb.getCurrentPcbInfo === 'function');
-    if (hasProjectApi) ctx.probedProject = true;
-    if (hasPcbApi) ctx.probedPcb = true;
-    const [projRes, pcbRes] = await Promise.allSettled([
-      hasProjectApi ? Promise.resolve().then(() => eda.dmt_Project.getCurrentProjectInfo()) : Promise.resolve(null),
-      hasPcbApi ? Promise.resolve().then(() => eda.dmt_Pcb.getCurrentPcbInfo()) : Promise.resolve(null),
-    ]);
-    if (projRes.status === 'fulfilled') {
-      const proj = projRes.value;
-      if (proj && typeof proj === 'object') {
-        if (typeof proj.uuid === 'string' && proj.uuid.trim()) {
-          ctx.projectUuid = proj.uuid.trim();
-          ctx.hasOpenProject = true;
-        }
-        const pName = proj.friendlyName || proj.name || proj.title || '';
-        if (typeof pName === 'string' && pName.trim()) {
-          ctx.projectName = pName.trim();
-          ctx.hasOpenProject = true;
-        }
-      }
-    }
-    if (pcbRes.status === 'fulfilled') {
-      const pcb = pcbRes.value;
-      if (pcb && typeof pcb === 'object') {
-        if (typeof pcb.uuid === 'string' && pcb.uuid.trim()) {
-          ctx.documentUuid = pcb.uuid.trim();
-          if (pcb.parentProjectUuid) ctx.projectUuid = String(pcb.parentProjectUuid).trim();
-          ctx.hasOpenPcb = true;
-          ctx.hasOpenProject = true;
-        }
-        const bName = pcb.name || pcb.title || pcb.friendlyName || '';
-        if (typeof bName === 'string' && bName.trim()) {
-          ctx.boardName = bName.trim();
-          ctx.hasOpenPcb = true;
-          ctx.hasOpenProject = true;
-        }
-      }
-    }
-    if (!ctx.documentUuid || !ctx.projectUuid) {
-      try {
-        if (eda.dmt_SelectControl && typeof eda.dmt_SelectControl.getCurrentDocumentInfo === 'function') {
-          ctx.probedPcb = true;
-          const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
-          if (doc && typeof doc === 'object' && (!ctx.documentUuid || ctx.documentUuid === doc.uuid)) {
-            if (typeof doc.parentProjectUuid === 'string' && doc.parentProjectUuid) {
-              ctx.projectUuid = doc.parentProjectUuid;
-              ctx.hasOpenProject = true;
-            }
-            if (typeof doc.uuid === 'string' && doc.uuid.trim()) {
-              ctx.documentUuid = doc.uuid.trim();
-            }
-            const dName = doc.name || doc.title || '';
-            if (!ctx.boardName && typeof dName === 'string' && dName.trim()) {
-              ctx.boardName = dName.trim();
-            }
-            if (doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) {
-              ctx.hasOpenPcb = true;
-              ctx.hasOpenProject = true;
-            } else if (
-              doc.documentType === 1 ||
-              doc.documentType === 2 ||
-              String(doc.documentType || '').toLowerCase().includes('sch')
-            ) {
-              ctx.hasOpenProject = true;
-              captureActiveSchematicSheetPassive(
-                ctx.projectUuid || state.projectUuid,
-                ctx.projectName || state.projectName,
-                doc
-              );
-            }
-          }
-        }
-      } catch (_eDoc) {
-        // Host API optional
-      }
+    if (
+      doc &&
+      !(doc.documentType === 3 || String(doc.documentType || '').toLowerCase().includes('pcb')) &&
+      (
+        doc.documentType === 1 ||
+        doc.documentType === 2 ||
+        String(doc.documentType || '').toLowerCase().includes('sch')
+      )
+    ) {
+      captureActiveSchematicSheetPassive(
+        ctx.projectUuid || state.projectUuid,
+        ctx.projectName || state.projectName,
+        doc
+      );
     }
     if (ctx.projectUuid) state.projectUuid = ctx.projectUuid;
     if (ctx.projectName) state.projectName = ctx.projectName;

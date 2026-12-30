@@ -5,38 +5,25 @@ from __future__ import annotations
 import gzip
 import io
 import json
-import threading
 import urllib.request
-from contextlib import contextmanager
 from email.message import Message
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from bridge_helpers import _NO_PROXY_OPENER
+from bridge_helpers import running_bridge_server as _running_bridge
 from eprjphys.core.envelope import pack_envelope, unpack_envelope
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server.bridge import cache as bridge_cache
 from eprjphys.server.bridge import handler as bridge_handler
 from eprjphys.server.bridge.common import _accepts_gzip, _fast_dumps_canonical
-from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    pass
 
 
-@contextmanager
-def _running_bridge() -> Iterator[tuple[Any, str]]:
-    server = create_bridge_server(host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server, f"http://127.0.0.1:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
 
 
 def _http_raw(
@@ -47,7 +34,7 @@ def _http_raw(
     headers: dict[str, str] | None = None,
 ) -> tuple[int, Any, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=30.0) as resp:
+    with _NO_PROXY_OPENER.open(req, timeout=30.0) as resp:
         return resp.status, resp.headers, resp.read()
 
 
@@ -358,3 +345,62 @@ def test_send_html_gzip_negotiation() -> None:
     assert "Content-Encoding" not in hdr_map_small
     assert hdr_map_small["Vary"] == "Origin, Accept-Encoding"
     assert h_small.wfile.getvalue().decode("utf-8") == small_html
+
+
+@pytest.mark.integration
+def test_cache_clear_evicts_scene_bytes_and_rebuilds_identically() -> None:
+    with _running_bridge() as (server, base_url):
+        board_token = _inspect_demo(base_url)
+        entry = server.board_cache.get(board_token)
+        assert entry is not None
+
+        url = f"{base_url}/api/v1/board/scene?board_token={board_token}"
+        s1, _, raw_before = _http_raw(url)
+        s2, h_gz_before, gz_before = _http_raw(url, headers={"Accept-Encoding": "gzip"})
+        s3, h_env_before, env_gz_before = _http_raw(
+            url,
+            headers={"X-EprjPhys-Envelope": "1", "Accept-Encoding": "gzip"},
+        )
+        assert s1 == s2 == s3 == 200
+        assert h_gz_before.get("Content-Encoding") == "gzip"
+        assert h_env_before.get("Content-Encoding") == "gzip"
+        assert entry._scene is not None
+        assert len(entry._scene_raw_bytes) == 2
+        assert len(entry._scene_gzip_bytes) == 2
+
+        # Default /api/v1/cache/clear keeps the parsed board (clear_boards=False)
+        # while clearing derived scene byte caches, bundles, and patches.
+        s_clr, _, clr_body = _http_raw(
+            f"{base_url}/api/v1/cache/clear",
+            method="POST",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+        assert s_clr == 200
+        clr_payload = json.loads(clr_body.decode("utf-8"))
+        assert clr_payload["ok"] is True
+        assert clr_payload["cleared_boards"] == 0
+        assert server.board_cache.get(board_token) is entry
+        assert entry._scene is None
+        assert entry._scene_raw_bytes == {}
+        assert entry._scene_gzip_bytes == {}
+        assert entry.last_bundles == {}
+        assert entry.last_patches == {}
+
+        # Subsequent scene requests lazily rebuild identical payloads from entry.board.
+        s4, _, raw_after = _http_raw(url)
+        s5, h_gz_after, gz_after = _http_raw(url, headers={"Accept-Encoding": "gzip"})
+        s6, h_env_after, env_gz_after = _http_raw(
+            url,
+            headers={"X-EprjPhys-Envelope": "1", "Accept-Encoding": "gzip"},
+        )
+        assert s4 == s5 == s6 == 200
+        assert h_gz_after.get("Content-Encoding") == "gzip"
+        assert h_env_after.get("Content-Encoding") == "gzip"
+        assert entry._scene is not None
+        assert len(entry._scene_raw_bytes) == 2
+        assert len(entry._scene_gzip_bytes) == 2
+        assert raw_after == raw_before
+        assert gzip.decompress(gz_after) == gzip.decompress(gz_before)
+        assert gzip.decompress(env_gz_after) == gzip.decompress(env_gz_before)
+

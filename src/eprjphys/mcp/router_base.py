@@ -5,11 +5,11 @@ or any `routers/*.py` module so runtime type annotations stay concrete classes a
 Cython `.pyd` compilation.
 """
 
-from functools import cached_property
 import inspect
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import mcp.types as types
@@ -258,6 +258,7 @@ class DomainRouter:
         open_world: bool = False,
         profiles: tuple[str, ...] | None = None,
         allow_artifact_spill_in_schema: bool = True,
+        delegates_write_lane: bool = False,
     ) -> RegisteredTool:
         """Register a tool handler imperatively and return its `RegisteredTool`."""
         full_name, action = self._resolve_tool_identity(action_or_name)
@@ -314,6 +315,7 @@ class DomainRouter:
             unsafe=resolved_unsafe,
             annotations=resolved_annotations,
             profiles=resolved_profiles,
+            delegates_write_lane=bool(delegates_write_lane),
         )
 
         command = MCP_COMMANDS.get(full_name)
@@ -389,6 +391,7 @@ class DomainRouter:
         open_world: bool = False,
         profiles: tuple[str, ...] | None = None,
         allow_artifact_spill_in_schema: bool = True,
+        delegates_write_lane: bool = False,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Decorator registering a sync or async domain tool function onto this router."""
 
@@ -415,6 +418,7 @@ class DomainRouter:
                 open_world=open_world,
                 profiles=profiles,
                 allow_artifact_spill_in_schema=allow_artifact_spill_in_schema,
+                delegates_write_lane=delegates_write_lane,
             )
             return fn
 

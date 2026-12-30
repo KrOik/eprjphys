@@ -103,7 +103,10 @@ const state = {
   railScanReport: { rails: [{ net: '+3V3', max_drop_mv: 25 }] },
   railPeakJByNet: { 'geom-1|+3V3': 10 },
   analysis: {
-    summary: { net: '+3V3', max_drop_mv: 25, peak_j_a_per_mm2: 18, peak_temp_c: 42, peak_temp_rise_c: 17, ambient_temp_c: 25, health_level: 'ok', overall_summary: 'OK' },
+    summary: {
+      net: '+3V3', max_drop_mv: 25, peak_j_a_per_mm2: 18, peak_temp_c: 42,
+      peak_temp_rise_c: 17, ambient_temp_c: 25, health_level: 'ok', overall_summary: 'OK',
+    },
     findings: [],
     patches: [{ patch_id: 'p1', kind: 'add_current_via', net: '+3V3', native_supported: true }],
     downgraded: [],
@@ -117,7 +120,11 @@ const state = {
     ciBusy: false,
     ciGeneration: 1,
     ciBinding: { token: 'tok-1' },
-    ciReport: { target: 'pr-fast', status: 'pass', stages: [{ id: 'S0:integrity', status: 'pass', executed: true }], metrics: {}, signoff: { level: 'full' } },
+    ciReport: {
+      target: 'pr-fast', status: 'pass',
+      stages: [{ id: 'S0:integrity', status: 'pass', executed: true }],
+      metrics: {}, signoff: { level: 'full' },
+    },
     ciEmitters: { pr_comment_md: '# ok' },
     boardPath: 'board.epro2',
   },
@@ -149,10 +156,18 @@ const ctx = vm.createContext({
     removeEventListener: noop,
     createElement: (tag) => makeEl(tag),
     createComment: () => ({}),
-    querySelector: (sel) => (sel === '[data-stitch-step="power"]' ? makeEl('stitchPower') : (sel === '.ws-phy-params' ? getEl('wsPhyParams') : null)),
+    querySelector: (sel) => (
+      sel === '[data-stitch-step="power"]'
+        ? makeEl('stitchPower')
+        : (sel === '.ws-phy-params' ? getEl('wsPhyParams') : null)
+    ),
     querySelectorAll: () => [],
   },
-  window: { addEventListener: noop, localStorage: { getItem: () => null, setItem: noop }, sessionStorage: { getItem: () => null, setItem: noop } },
+  window: {
+    addEventListener: noop,
+    localStorage: { getItem: () => null, setItem: noop },
+    sessionStorage: { getItem: () => null, setItem: noop },
+  },
   hasEda: () => false,
   canLocateBoardInEda: () => true,
   isPatchSelectable: () => true,
@@ -183,7 +198,10 @@ const ctx = vm.createContext({
       board: { loaded: true, displayName: 'board.epro2' },
       revision: { kind: 'working', sha: null, dirty: state.boardDirty },
       conditions: { voltage_v: 3.3, current_a: 1.0, ambient_c: 25 },
-      freshness: { hasResult: Boolean(state.analysis), source: 'solved', stale: state.boardDirty ? '画布已修改，结果已过期' : null, net: '+3V3', scope: 'net' },
+      freshness: {
+        hasResult: Boolean(state.analysis), source: 'solved',
+        stale: state.boardDirty ? '画布已修改，结果已过期' : null, net: '+3V3', scope: 'net',
+      },
       provenance: null,
     }),
     refresh: noop,
@@ -285,7 +303,9 @@ for (const name of [
 const physicsPanel = vm.runInContext('PhysicsPanel', ctx);
 physicsPanel.init();
 ctx.updateDirtyUi = () => {
-  if (state.boardDirty && !state.txRunning) ctx.markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+  if (state.boardDirty && !state.txRunning) {
+    ctx.markStitchStale('⚠ 画布已变更，当前显示上次规划/覆盖结果；请先同步 PCB 后再重新规划或应用。');
+  }
   getEl('dirtyTag').classList.toggle('show', Boolean(state.boardDirty));
   ctx.renderKpis();
 };
@@ -298,7 +318,9 @@ state.railScanRun = { controller: scanAbort };
 state.stitchRun = { controller: stitchAbort };
 let topoStaleCalled = false;
 ctx.TopologyWorkbench.markStale = () => { topoStaleCalled = true; };
-ctx.TopologyWorkbench.invalidate = () => { throw new Error('TopologyWorkbench.invalidate must not run on markCanvasDirty'); };
+ctx.TopologyWorkbench.invalidate = () => {
+  throw new Error('TopologyWorkbench.invalidate must not run on markCanvasDirty');
+};
 
 // Fire markCanvasDirty
 ctx.markCanvasDirty();
@@ -343,10 +365,16 @@ assert.ok(banners.every(([m, l]) => m.includes('画布已变更') && l === 'warn
 
 // 5. Physics Overview & Patches & Inspector & Subtitle
 ctx.renderRightPane();
-assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上次结果。'), 'Shared warning must identify stale results');
+assert.ok(
+  getEl('dirtyTag').textContent.includes('画布已变更，以下为上次结果。'),
+  'Shared warning must identify stale results'
+);
 state.activeRightTab = 'patches';
 ctx.renderRightPane();
-assert.ok(getEl('rightBody').innerHTML.includes('id="btnApplyTransaction" class="btn btn-amber" type="button" disabled'), 'apply button must be disabled when dirty');
+assert.ok(
+  getEl('rightBody').innerHTML.includes('id="btnApplyTransaction" class="btn btn-amber" type="button" disabled'),
+  'apply button must be disabled when dirty'
+);
 ctx.updatePatchSelectionToolbarInPlace();
 assert.equal(getEl('btnApplyTransaction').disabled, true);
 assert.ok(!ctx.Router._ws.physics.getSubtitle(ctx.AppStore.get()).includes('画布已变更'));
@@ -361,11 +389,11 @@ assert.ok(getEl('dirtyTag').textContent.includes('画布已变更，以下为上
 // 7. Signoff keeps report, shows stale strip, switches PrimaryAction, disables export buttons
 const soCtx = ctx.AppStore.get();
 assert.ok(ctx.Router._ws.signoff.getSubtitle(soCtx).includes('画布已变更（上次结果）'));
-assert.equal(ctx.Router._ws.signoff.getPrimaryAction(soCtx).label, '同步并重新签核');
+assert.equal(ctx.Router._ws.signoff.getPrimaryAction(soCtx).label, '同步并重新预检');
 const soPanel = makeEl('wsPanelSignoff');
 ctx.Router._ws.signoff.render(soPanel, soCtx);
 assert.ok(soPanel.innerHTML.includes('so-stale-strip'));
-assert.ok(soPanel.innerHTML.includes('当前显示上次签核结果'));
+assert.ok(soPanel.innerHTML.includes('当前显示上次预检结果'));
 const slotEl = makeEl('edsWsSecondary');
 ctx.Router._ws.signoff.renderSecondaryActions(slotEl);
 assert.ok(slotEl.innerHTML.includes('id="btnSoCopyPrMd" role="menuitem" disabled'));
@@ -388,13 +416,19 @@ const thCtx = vm.createContext({
   ensureBoardScene: async () => ({ layers: [{ name: 'Top' }], outline: [], traces: [] }),
   bridgeRequest: async (_p, _m, body) => body?.catalog
     ? ({ ok: true, board_token: 'tok-1', devices: [{ refdes: 'U1', name: 'MCU', layer: 'Top', power_w: 0.2 }] })
-    : ({ ok: true, board_token: 'tok-1', fields: [{}], devices: [{ refdes: 'U1', power_w: 0.2, board_temp_c: 55, junction_temp_c: 60 }] }),
+    : ({
+      ok: true, board_token: 'tok-1', fields: [{}],
+      devices: [{ refdes: 'U1', power_w: 0.2, board_temp_c: 55, junction_temp_c: 60 }],
+    }),
   getActiveBoundaryOverrides: () => ({}),
   getActiveDesignRules: () => ({}),
   EDS: { reading: (v) => String(v), currents: (a) => a.join('/'), frequency: (f) => String(f) },
   showBanner: (m, l) => banners.push([m, l]),
   Bus,
-  document: { createElement: (tag) => makeEl(tag), querySelector: () => null, querySelectorAll: () => [], addEventListener: noop },
+  document: {
+    createElement: (tag) => makeEl(tag), querySelector: () => null,
+    querySelectorAll: () => [], addEventListener: noop,
+  },
   AbortController, structuredClone, Map, Set, Number, JSON, Math, Object, Array, Promise,
 });
 // Save dirty=false to load thermal result cleanly first

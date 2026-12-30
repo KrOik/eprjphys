@@ -77,6 +77,10 @@
           { key: 'enable_dfm_precheck', label: '启用铜皮制造预检', isBool: true },
           { key: 'min_dfm_score', label: '铜皮制造预检最低得分', unit: '分', isInt: true, step: '1', min: '0', max: '100' },
       ] },
+      { id: '3d', title: '3D 碰撞', items: [
+          { key: 'enable_3d_collision', label: '启用 3D 碰撞检查', isBool: true },
+          { key: 'strict_3d_models', label: '严格要求 3D 模型覆盖', isBool: true },
+      ] },
       { id: 'policy', title: '阻断策略', items: [
           { key: 'fail_on_parse_warnings', label: '存在解析告警时阻断签核', isBool: true },
           { key: 'fail_on_expired_waivers', label: '存在已过期豁免时阻断签核', isBool: true },
@@ -132,6 +136,27 @@
       'PADCHECK_SAME_NET_OVERLAP',
       'PADCHECK_SHORT',
       'PADCHECK_MASK_MERGE',
+      'D001',
+      'D002',
+      'D003',
+      'D004',
+      'D005',
+      'D006',
+      'D007',
+      'D008',
+      'D009',
+      'D010',
+      'D011',
+      'D012',
+      'D013',
+      'D014',
+      'COLLISION3D_INTERSECTION',
+      'COLLISION3D_TOUCH',
+      'COLLISION3D_HEIGHT',
+      'COLLISION3D_OUT_OF_BOARD',
+      'COLLISION3D_UNMAPPED',
+      'COLLISION3D_NO_3D_MODEL',
+      'NO_3D_MODEL',
       'GATE_MAX_IR_DROP_MV',
       'GATE_MAX_TEMP_RISE_C',
       'GATE_MAX_IMPEDANCE_VIOLATIONS',
@@ -171,6 +196,8 @@
 
     let manifestData = null;
     let manifestYamlText = '';
+    let savedManifestSnapshot = null;
+    let savedYamlSnapshot = '';
     let manifestPath = '';
     let manifestExists = false;
     let manifestDirty = false;
@@ -398,6 +425,8 @@
           max_padcheck_errors: 0,
           enable_dfm_precheck: false,
           min_dfm_score: null,
+          enable_3d_collision: false,
+          strict_3d_models: false,
         },
         constraints: {
           board_size_max_mm: { width: null, height: null },
@@ -440,7 +469,13 @@
       };
       out.waivers = Array.isArray(out.waivers) ? out.waivers.slice() : [];
       out.rules = out.rules && typeof out.rules === 'object' ? out.rules : {};
-      out.layout_limits = Object.assign({}, localLayoutLimits, out.layout_limits && typeof out.layout_limits === 'object' ? out.layout_limits : {});
+      const hasExplicitLayoutLimits = Boolean(
+        m && typeof m === 'object' && Object.prototype.hasOwnProperty.call(m, 'layout_limits') &&
+        m.layout_limits && typeof m.layout_limits === 'object' && !Array.isArray(m.layout_limits)
+      );
+      out.layout_limits = hasExplicitLayoutLimits
+        ? deepClone(m.layout_limits)
+        : Object.assign({}, localLayoutLimits, out.layout_limits && typeof out.layout_limits === 'object' ? out.layout_limits : {});
       return out;
     }
 
@@ -547,6 +582,8 @@
           }
           manifestDirty = false;
           manifestYamlDirty = false;
+          savedManifestSnapshot = deepClone(manifestData);
+          savedYamlSnapshot = manifestYamlText;
           if (manifestData.targets[st.vcs?.ciTarget]) {
             selectedTargetName = st.vcs.ciTarget;
           } else if (!selectedTargetName || !manifestData.targets[selectedTargetName]) {
@@ -695,6 +732,8 @@
         if (manifestEditVersion === savedEditVer) {
           manifestDirty = false;
           manifestYamlDirty = false;
+          savedManifestSnapshot = deepClone(manifestData);
+          savedYamlSnapshot = manifestYamlText;
         }
         return { saved: true, offline: true, changedDomains: ['manifest', 'layout_limits'] };
       }
@@ -721,6 +760,8 @@
         manifestErrors = Array.isArray(resp && resp.validation_errors) ? resp.validation_errors : [];
         manifestDirty = false;
         manifestYamlDirty = false;
+        savedManifestSnapshot = deepClone(manifestData);
+        savedYamlSnapshot = manifestYamlText;
         syncManifestSummaryToVcs();
       }
       if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.track === 'function') {
@@ -798,7 +839,256 @@
       return Object.assign({ waiver }, res);
     }
 
+    function ensureDraftSnapshot() {
+      if (!manifestData) {
+        manifestData = ensureManifestStructure(null);
+      }
+      if (!savedManifestSnapshot) {
+        savedManifestSnapshot = deepClone(manifestData);
+        savedYamlSnapshot = manifestYamlText;
+      }
+    }
+
+    function yamlScalar(val) {
+      if (val === null || val === undefined) return 'null';
+      if (typeof val === 'boolean') return val ? 'true' : 'false';
+      if (typeof val === 'number') return Number.isFinite(val) ? String(val) : 'null';
+      const s = String(val);
+      if (
+        s === '' ||
+        /^(true|false|null|yes|no|on|off|~)$/i.test(s) ||
+        /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s) ||
+        /[:#{}[\],&*?|<>=!%@`'"\\\n\r\t]/.test(s) ||
+        /^\s|\s$/.test(s)
+      ) {
+        return JSON.stringify(s);
+      }
+      return s;
+    }
+
+    function serializeYamlValue(val, indent) {
+      const pad = ' '.repeat(indent);
+      if (val === null || val === undefined || typeof val !== 'object') {
+        return yamlScalar(val);
+      }
+      if (Array.isArray(val)) {
+        if (val.length === 0) return '[]';
+        return val.map((item) => {
+          if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+            const entries = Object.entries(item);
+            if (entries.length === 0) return pad + '- {}';
+            return entries.map(([k, v], idx) => {
+              const prefix = idx === 0 ? (pad + '- ') : (pad + '  ');
+              if (v !== null && typeof v === 'object') {
+                const emptyArr = Array.isArray(v) && v.length === 0;
+                const emptyObj = !Array.isArray(v) && Object.keys(v).length === 0;
+                if (emptyArr || emptyObj) return prefix + yamlScalar(k) + ': ' + (emptyArr ? '[]' : '{}');
+                return prefix + yamlScalar(k) + ':\n' + serializeYamlValue(v, indent + 4);
+              }
+              return prefix + yamlScalar(k) + ': ' + yamlScalar(v);
+            }).join('\n');
+          }
+          return pad + '- ' + yamlScalar(item);
+        }).join('\n');
+      }
+      const entries = Object.entries(val);
+      if (entries.length === 0) return '{}';
+      return entries.map(([k, v]) => {
+        if (v !== null && typeof v === 'object') {
+          const emptyArr = Array.isArray(v) && v.length === 0;
+          const emptyObj = !Array.isArray(v) && Object.keys(v).length === 0;
+          if (emptyArr || emptyObj) return pad + yamlScalar(k) + ': ' + (emptyArr ? '[]' : '{}');
+          return pad + yamlScalar(k) + ':\n' + serializeYamlValue(v, indent + 2);
+        }
+        return pad + yamlScalar(k) + ': ' + yamlScalar(v);
+      }).join('\n');
+    }
+
+    function serializeManifestToYaml(manifestObj) {
+      const m = ensureManifestStructure(manifestObj);
+      return serializeYamlValue(m, 0) + '\n';
+    }
+
+    function getBundleExportData() {
+      const m = ensureManifestStructure(manifestData);
+      const layoutLimits = getLayoutLimitsPayload();
+      const signoffManifest = {
+        targets: deepClone(m.targets || {}),
+        gates: deepClone(m.gates || {}),
+        constraints: deepClone(m.constraints || {}),
+        waivers: deepClone(Array.isArray(m.waivers) ? m.waivers : []),
+      };
+      const targetCount = Object.keys(signoffManifest.targets).length;
+      const waiverCount = signoffManifest.waivers.length;
+      const layoutCustomCount = Object.keys(layoutLimits).length;
+      const yamlText = (manifestYamlDirty && manifestYamlText.trim())
+        ? manifestYamlText
+        : ((!manifestDirty && manifestYamlText.trim()) ? manifestYamlText : serializeManifestToYaml(m));
+      return {
+        layout_limits: layoutLimits,
+        signoff_manifest: signoffManifest,
+        yaml_text: yamlText,
+        stats: {
+          layoutCustomCount,
+          targetCount,
+          waiverCount,
+          has3dGate: Boolean(signoffManifest.gates && (signoffManifest.gates.enable_3d_collision || signoffManifest.gates.strict_3d_models)),
+        },
+      };
+    }
+
+    function resetDraft(scope) {
+      const mode = scope || 'all';
+      ensureDraftSnapshot();
+      const cur = ensureManifestStructure(manifestData);
+      const defaults = defaultManifestObject();
+      if (mode === 'layout_limits') {
+        cur.layout_limits = {};
+        manifestData = cur;
+      } else if (mode === 'signoff_manifest') {
+        defaults.layout_limits = deepClone(cur.layout_limits || {});
+        manifestData = defaults;
+      } else {
+        defaults.layout_limits = {};
+        manifestData = defaults;
+      }
+      manifestYamlText = serializeManifestToYaml(manifestData);
+      manifestYamlDirty = false;
+      setManifestDirtyFlag(true);
+      if (manifestData.targets && (!selectedTargetName || !manifestData.targets[selectedTargetName])) {
+        selectedTargetName = manifestData.targets['pr-fast'] ? 'pr-fast' : Object.keys(manifestData.targets)[0]; // eds-allow: term
+      }
+      return deepClone(manifestData);
+    }
+
+    function importDraft(payload, scopes) {
+      const p = payload && typeof payload === 'object' ? payload : {};
+      const s = scopes && typeof scopes === 'object' ? scopes : {};
+      ensureDraftSnapshot();
+      const cur = ensureManifestStructure(manifestData);
+      let mutated = false;
+      let yamlOnly = false;
+
+      if (s.signoff_manifest) {
+        if (typeof p.yaml_text === 'string' && p.yaml_text.trim() && !p.manifest && !p.signoff_manifest) {
+          manifestYamlText = p.yaml_text;
+          yamlOnly = true;
+          mutated = true;
+        } else {
+          const src = p.manifest && typeof p.manifest === 'object'
+            ? p.manifest
+            : (p.signoff_manifest && typeof p.signoff_manifest === 'object' ? p.signoff_manifest : null);
+          if (src) {
+            const merged = ensureManifestStructure({
+              ...cur,
+              ...(src.project && typeof src.project === 'object' ? { project: src.project } : {}),
+              ...(src.targets && typeof src.targets === 'object' ? { targets: src.targets } : {}),
+              ...(src.gates && typeof src.gates === 'object' ? { gates: src.gates } : {}),
+              ...(src.constraints && typeof src.constraints === 'object' ? { constraints: src.constraints } : {}),
+              ...(Array.isArray(src.waivers) ? { waivers: src.waivers } : {}),
+              ...(src.rules && typeof src.rules === 'object' ? { rules: src.rules } : {}),
+              layout_limits: cur.layout_limits,
+            });
+            cur.project = merged.project;
+            cur.targets = merged.targets;
+            cur.gates = merged.gates;
+            cur.constraints = merged.constraints;
+            cur.waivers = merged.waivers;
+            cur.rules = merged.rules;
+            mutated = true;
+          }
+          if (typeof p.yaml_text === 'string' && p.yaml_text.trim()) {
+            manifestYamlText = p.yaml_text;
+          } else if (mutated) {
+            manifestYamlText = serializeManifestToYaml(cur);
+          }
+        }
+      }
+
+      if (s.layout_limits && p.layout_limits && typeof p.layout_limits === 'object' && !Array.isArray(p.layout_limits)) {
+        cur.layout_limits = deepClone(p.layout_limits);
+        mutated = true;
+      }
+
+      if (mutated) {
+        manifestData = cur;
+        if (yamlOnly) {
+          manifestDirty = false;
+          setManifestYamlDirtyFlag(true);
+        } else {
+          manifestYamlDirty = false;
+          setManifestDirtyFlag(true);
+        }
+        if (manifestData.targets && (!selectedTargetName || !manifestData.targets[selectedTargetName])) {
+          selectedTargetName = manifestData.targets['pr-fast'] ? 'pr-fast' : Object.keys(manifestData.targets)[0]; // eds-allow: term
+        }
+      }
+      return mutated;
+    }
+
+    async function validateYamlText(yamlText) {
+      const raw = String(yamlText == null ? '' : yamlText);
+      if (!raw.trim()) {
+        return { ok: false, offline: false, manifest: null, warnings: [], errors: ['YAML 文件内容为空。'] };
+      }
+      const st = getStateSafe();
+      if (st && st.connected && typeof bridgeRequest === 'function') {
+        try {
+          const payload = Object.assign(buildManifestContextPayload(), {
+            mode: 'yaml',
+            yaml_text: raw,
+            dry_run: true,
+          });
+          const resp = await bridgeRequest('/api/v1/ci/manifest/save', 'POST', payload, { timeoutMs: 15000 });
+          const valErrors = Array.isArray(resp && resp.validation_errors) ? resp.validation_errors : [];
+          return {
+            ok: valErrors.length === 0,
+            offline: false,
+            manifest: resp && resp.manifest ? ensureManifestStructure(resp.manifest) : null,
+            warnings: [],
+            errors: valErrors,
+          };
+        } catch (err) {
+          const details = err && err.details && Array.isArray(err.details.validation_errors)
+            ? err.details.validation_errors
+            : null;
+          const msg = (err && err.message) ? String(err.message) : 'YAML 校验失败。';
+          return {
+            ok: false,
+            offline: false,
+            manifest: null,
+            warnings: [],
+            errors: details && details.length > 0 ? details : [msg],
+          };
+        }
+      }
+      // Offline lightweight syntax & top-level section check
+      const hasMappingLine = /^\s*[A-Za-z0-9_-]+\s*:/m.test(raw);
+      if (!hasMappingLine) {
+        return {
+          ok: false,
+          offline: true,
+          manifest: null,
+          warnings: [],
+          errors: ['未能识别有效的 YAML 键值配置，请检查文件格式。'],
+        };
+      }
+      return {
+        ok: true,
+        offline: true,
+        manifest: null,
+        warnings: ['当前未连接本地引擎，将在点击「应用」或「确认」保存时执行完整服务端校验。'],
+        errors: [],
+      };
+    }
+
     function discardChanges() {
+      if (savedManifestSnapshot) {
+        manifestData = deepClone(savedManifestSnapshot);
+        manifestYamlText = savedYamlSnapshot;
+      }
+      savedManifestSnapshot = null;
+      savedYamlSnapshot = '';
       manifestDirty = false;
       manifestYamlDirty = false;
       pendingWaiverPrefill = null;
@@ -886,6 +1176,11 @@
       saveIntentIfDirty,
       resetIntentDraftFromState,
       discardChanges,
+      resetDraft,
+      importDraft,
+      getBundleExportData,
+      serializeManifestToYaml,
+      validateYamlText,
       renderNode,
       prefillWaiver,
       addWaiverAndSave,

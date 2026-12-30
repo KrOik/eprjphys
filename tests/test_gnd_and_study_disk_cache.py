@@ -20,7 +20,7 @@ from eprjphys.core.intent import PowerIntent, draft_power_intent_from_board
 from eprjphys.core.ir import BoardGeometry, Component, NetInfo, Pad
 from eprjphys.core.payload import dumps_canonical
 from eprjphys.core.performance_mode import performance_budget_scope
-from eprjphys.core.telemetry import TelemetryTracker, reset_default_tracker
+from eprjphys.core.telemetry import TelemetryTracker
 from eprjphys.core.vault_crypto import vault_key_scope
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.result_cache import _FallbackSolverDiskCache, _resolve_cache_ttl_seconds
@@ -37,20 +37,17 @@ def restart():
 
 
 @pytest.fixture(autouse=True)
-def isolated(tmp_path, monkeypatch):
+def _use_isolated_home(isolated_home, monkeypatch):
     restart()
-    for name in ("USERPROFILE", "HOME", "EPRJPHYS_HOME"):
-        monkeypatch.setenv(name, str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "user.key"))
+    for name in ("USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(isolated_home))
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(isolated_home / "user.key"))
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
     monkeypatch.delenv("EPRJPHYS_CACHE_TTL_HOURS", raising=False)
-    reset_default_tracker()
     try:
         yield
     finally:
         restart()
-        reset_default_tracker()
 
 
 @pytest.fixture

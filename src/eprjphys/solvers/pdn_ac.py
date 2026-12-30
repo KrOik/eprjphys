@@ -21,6 +21,7 @@ from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.power_components import supply_contacts
 from eprjphys.core.spice_passive import parse_spice
 from eprjphys.core.touchstone import parse_touchstone
+from eprjphys.core.units import CU_SIGMA_20C, NOMINAL_1OZ_COPPER_M
 
 from .dc_contacts import effective_radius_mm
 from .gnd_decap_helpers import (
@@ -237,7 +238,9 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
     return True
 
 
-def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
+def _expand_small_stencil_on_plane(
+    mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float
+):
     """Distribute a point/sub-cell contact over an intact disk of radius >= r_target so r_eff >= r_target."""
     geom = None if isinstance(region, np.ndarray) else terminal_geometry(region)
     if geom is not None and not geom.is_empty:
@@ -960,8 +963,10 @@ def sweep(
         # Below skin-effect onset (t / delta <= 0.17 => skin correction < 2e-5), bare
         # copper Z_cu(f) = R_dc + j*w*L_0 is linear in f; two endpoints capture it exactly
         # without spending 10+ full-return sparse factorizations in the flat LF band.
-        t_max = max((ly.thickness_m for ly in board.copper_layers()), default=35.0e-6)
-        f_skin_flat = min(1.0e5, 0.03 / (math.pi * _MU0 * 5.8e7 * max(t_max, 1.0e-6) ** 2))
+        t_max = max((ly.thickness_m for ly in board.copper_layers()), default=NOMINAL_1OZ_COPPER_M)
+        f_skin_flat = min(
+            1.0e5, 0.03 / (math.pi * _MU0 * CU_SIGMA_20C * max(t_max, 1.0e-6) ** 2)
+        )
         if lo < f_skin_flat * 0.5 and hi > f_skin_flat:
             hi_dec = np.log10(hi / f_skin_flat)
             mid_anchors = np.geomspace(f_skin_flat, hi, max(2, int(np.ceil(hi_dec * apd)) + 1))

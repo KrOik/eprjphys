@@ -2164,11 +2164,8 @@ def resolve_component_thermal_spec(
             operating_max_c = float(ev["operating_max_c"])
         if ev.get("abs_max_c") is not None:
             abs_max_c = float(ev["abs_max_c"])
-        if not is_passive_ev and temp_type == "junction":
-            ds_tj_max = operating_max_c
-        else:
-            # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
-            ds_tj_max = None
+        # V3: non-semiconductor passives/connectors NEVER emit tj_max_c
+        ds_tj_max = operating_max_c if not is_passive_ev and temp_type == "junction" else None
 
     if rating.get("theta_ja_datasheet") is not None:
         ds_theta_ja = rating["theta_ja_datasheet"]
@@ -2224,7 +2221,11 @@ def resolve_component_thermal_spec(
 
     cite = f"{spec_name} ({spec_ref})" if spec_ref else (spec_name or "datasheet catalog")
     if rating.get("rating_source"):
-        cite = f"{rating['rating_source']} ({rating['rating_url']})" if rating.get("rating_url") else str(rating["rating_source"])
+        cite = (
+            f"{rating['rating_source']} ({rating['rating_url']})"
+            if rating.get("rating_url")
+            else str(rating["rating_source"])
+        )
 
     if ds_theta_ja is not None:
         theta_ja = float(ds_theta_ja)
@@ -2324,7 +2325,9 @@ def resolve_component_thermal_spec(
             else (float(tpl.theta_jc_top_c_per_w) if tpl is not None else None)
         )
         pad_heat_only = theta_jb is None or theta_jc_top is None
-        thermal_model_status = "template_estimate" if (theta_jb is not None and theta_jc_top is not None) else "pad_heat_only"
+        thermal_model_status = (
+            "template_estimate" if (theta_jb is not None and theta_jc_top is not None) else "pad_heat_only"
+        )
         if thermal_model_status == "template_estimate" and fallback_reason is None:
             fallback_reason = (
                 f"No manufacturer 2R model; using generic JEDEC {tpl.package_family} template estimate"
@@ -2350,7 +2353,9 @@ def resolve_component_thermal_spec(
     jc_prov = resistance_provenance(theta_jc_top, ds_theta_jc is not None, "theta_jc_top")
     # Preserve the legacy summary source for theta_ja; 2R fields have independent origins.
     summary = theta_ja_prov or tj_max_prov
-    summary_source = summary["source"] if summary is not None else ("datasheet_catalog" if ev is not None else "package_template")
+    summary_source = (
+        summary["source"] if summary is not None else ("datasheet_catalog" if ev is not None else "package_template")
+    )
     summary_conf = summary["confidence"] if summary is not None else ("high" if ev is not None else "medium")
     origins: dict[str, list[str]] = {}
     for label, prov in (

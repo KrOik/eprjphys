@@ -413,7 +413,7 @@ def extract_pinout_from_eda_netlist(
     )
 
 
-def _board_pins(board: BoardGeometry) -> list[PinRecord]:
+def board_pins(board: BoardGeometry) -> list[PinRecord]:
     comp_lookup = {c.refdes: c for c in board.components}
     pins: list[PinRecord] = []
     for ref, pin, net in pcb_terminals(board):
@@ -487,7 +487,7 @@ def classify_pcb_net_mismatches(
     }
 
 
-def _compute_pcb_parity(
+def compute_pcb_parity(
     sch_pins: list[PinRecord],
     pcb_pins: list[PinRecord],
     *,
@@ -577,11 +577,17 @@ def _netlist_to_layout_snapshot(
     )
 
 
+_board_pins = board_pins
+_compute_pcb_parity = compute_pcb_parity
+
+
 __all__ = [
     "_board_pins",
     "_compute_pcb_parity",
     "_netlist_to_layout_snapshot",
+    "board_pins",
     "classify_pcb_net_mismatches",
+    "compute_pcb_parity",
     "extract_pinout_from_eda_netlist",
     "parse_protel2_netlist_pins",
 ]

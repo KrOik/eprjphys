@@ -32,7 +32,12 @@ from eprjphys.orchestration.handle_store import HandleRecord, HandleStore, Handl
 from eprjphys.services.board_selector import (
     get_runtime_handle_store as _get_runtime_handle_store,
 )
-from eprjphys.services.output_paths import check_output_root
+from eprjphys.services.board_selector import (
+    resolve_board_handle_record,
+    resolve_board_source,
+    resolve_live_panel_board_path,
+)
+from eprjphys.services.output_paths import check_output_root, reject_protected_metadata_dirs
 from eprjphys.services.runtime_contracts import (
     RuntimeContextProtocol as McpRuntimeContext,
 )
@@ -41,14 +46,7 @@ from eprjphys.services.runtime_contracts import (
 )
 from eprjphys.services.runtime_contracts import (
     cache_board_geometry_resources,
-    current_bridge,
 )
-from eprjphys.services.board_selector import (
-    resolve_board_handle_record,
-    resolve_board_source,
-    resolve_live_panel_board_path,
-)
-from eprjphys.services.output_paths import check_output_root, reject_protected_metadata_dirs
 
 
 def get_runtime_handle_store(runtime: McpRuntimeContext | None) -> HandleStore:

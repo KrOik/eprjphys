@@ -616,11 +616,19 @@ canvas { display: block; width: 100%; height: 100%; }
   display: inline-flex; align-items: center; padding: 1px 6px;
   border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap;
 }
-.rev-badge-pending { background: var(--bg-recessed); color: var(--text-secondary); border: 1px solid var(--border-control); }
-.rev-badge-approved, .rev-badge-resolved, .rev-badge-approve { background: rgba(22, 163, 74, 0.14); color: #15803d; border: 1px solid rgba(22, 163, 74, 0.35); }
-.rev-badge-needs_fix, .rev-badge-request_changes { background: rgba(220, 38, 38, 0.14); color: #b91c1c; border: 1px solid rgba(220, 38, 38, 0.35); }
+.rev-badge-pending {
+  background: var(--bg-recessed); color: var(--text-secondary); border: 1px solid var(--border-control);
+}
+.rev-badge-approved, .rev-badge-resolved, .rev-badge-approve {
+  background: rgba(22, 163, 74, 0.14); color: #15803d; border: 1px solid rgba(22, 163, 74, 0.35);
+}
+.rev-badge-needs_fix, .rev-badge-request_changes {
+  background: rgba(220, 38, 38, 0.14); color: #b91c1c; border: 1px solid rgba(220, 38, 38, 0.35);
+}
 .rev-badge-open { background: rgba(217, 119, 6, 0.14); color: #b45309; border: 1px solid rgba(217, 119, 6, 0.35); }
-[data-theme="dark"] .rev-badge-approved, [data-theme="dark"] .rev-badge-resolved, [data-theme="dark"] .rev-badge-approve { color: #4ade80; }
+[data-theme="dark"] .rev-badge-approved,
+[data-theme="dark"] .rev-badge-resolved,
+[data-theme="dark"] .rev-badge-approve { color: #4ade80; }
 [data-theme="dark"] .rev-badge-needs_fix, [data-theme="dark"] .rev-badge-request_changes { color: #f87171; }
 [data-theme="dark"] .rev-badge-open { color: #fbbf24; }
 .rev-status-btn.active { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
@@ -764,10 +772,22 @@ _WORKBENCH_JS = r"""
 
   // ===== Offline Review State & localStorage Persistence =====
   const DEFAULT_CHECKLIST = [
-    { item_id: "chk_power_gnd", label: "电源与地回流路径已核查", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
-    { item_id: "chk_bom_diff", label: "BOM 与器件封装/位号变更已核对", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
-    { item_id: "chk_drc_clearance", label: "间距、过孔与制造规范已确认", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
-    { item_id: "chk_silk_mech", label: "丝印、极性标识与结构干涉已检查", checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z" },
+    {
+      item_id: "chk_power_gnd", label: "电源与地回流路径已核查",
+      checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z",
+    },
+    {
+      item_id: "chk_bom_diff", label: "BOM 与器件封装/位号变更已核对",
+      checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z",
+    },
+    {
+      item_id: "chk_drc_clearance", label: "间距、过孔与制造规范已确认",
+      checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z",
+    },
+    {
+      item_id: "chk_silk_mech", label: "丝印、极性标识与结构干涉已检查",
+      checked: false, author: "", updated_at_utc: "1970-01-01T00:00:00Z",
+    },
   ];
 
   function genId(prefix) {
@@ -1847,7 +1867,9 @@ _WORKBENCH_JS = r"""
       x_mm: Number(wx.toFixed(4)),
       y_mm: Number(wy.toFixed(4)),
       ecn_id: (hit && hit.kind === "ecn") ? hit.item.id : (state.selectedEcnId || null),
-      refdes: (hit && hit.kind === "comp") ? hit.item.refdes : ((hit && hit.kind === "ecn") ? (hit.item.refdes || null) : null),
+      refdes: (hit && hit.kind === "comp")
+        ? hit.item.refdes
+        : ((hit && hit.kind === "ecn") ? (hit.item.refdes || null) : null),
       layer: (hit && hit.item && hit.item.layer) ? hit.item.layer : null,
     };
     const stRect = stage.getBoundingClientRect();
@@ -2226,7 +2248,8 @@ _WORKBENCH_JS = r"""
           '<button type="button" class="btn" data-focus-pin="' + esc(pin.pin_id) + '">定位</button>' +
         "</div>" +
         '<div class="rev-inline-row" style="margin-top:4px;">' +
-          '<input type="text" class="rev-input" placeholder="添加回复…" data-reply-input="' + esc(pin.pin_id) + '" style="flex:1;">' +
+          '<input type="text" class="rev-input" placeholder="添加回复…" data-reply-input="' +
+          esc(pin.pin_id) + '" style="flex:1;">' +
           '<button type="button" class="btn" data-reply-save="' + esc(pin.pin_id) + '">回复</button>' +
         "</div>" +
       "</div>"
@@ -2359,13 +2382,17 @@ _WORKBENCH_JS = r"""
       '<div class="ins-section-title"><span>审查状态与批注</span>' +
       '<span class="rev-badge rev-badge-' + esc(curEcnSt) + '">' + esc(ecnStatusLabel(curEcnSt)) + "</span></div>" +
       '<div class="rev-status-row">' +
-        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "pending" ? " active" : "") + '" data-ecn-st="pending">待审</button>' +
-        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "approved" ? " active" : "") + '" data-ecn-st="approved">通过</button>' +
-        '<button type="button" class="btn rev-status-btn' + (curEcnSt === "needs_fix" ? " active" : "") + '" data-ecn-st="needs_fix">需修改</button>' +
+        '<button type="button" class="btn rev-status-btn' +
+          (curEcnSt === "pending" ? " active" : "") + '" data-ecn-st="pending">待审</button>' +
+        '<button type="button" class="btn rev-status-btn' +
+          (curEcnSt === "approved" ? " active" : "") + '" data-ecn-st="approved">通过</button>' +
+        '<button type="button" class="btn rev-status-btn' +
+          (curEcnSt === "needs_fix" ? " active" : "") + '" data-ecn-st="needs_fix">需修改</button>' +
       "</div>" +
       (linkedPins.length ? linkedPins.map(x => renderPinThreadCard(x.pin, x.idx)).join("") : "") +
       '<div class="rev-inline-row" style="margin-top:6px;">' +
-        '<input type="text" id="ins-ecn-comment-input" class="rev-input" placeholder="为此变更添加批注…" style="flex:1;">' +
+        '<input type="text" id="ins-ecn-comment-input" class="rev-input" ' +
+          'placeholder="为此变更添加批注…" style="flex:1;">' +
         '<button type="button" id="ins-ecn-comment-save" class="btn">添加批注</button>' +
       "</div>";
     body.appendChild(sRev);
@@ -2692,13 +2719,15 @@ _WORKBENCH_JS = r"""
           '<div class="sub-hdr">审查清单（' + clDone + ' / ' + cl.length + '）</div>' +
           cl.map(item =>
             '<label class="review-chk-row">' +
-              '<input type="checkbox" data-chk-id="' + esc(item.item_id) + '"' + (item.checked ? " checked" : "") + ">" +
+              '<input type="checkbox" data-chk-id="' + esc(item.item_id) + '"' +
+                (item.checked ? " checked" : "") + ">" +
               '<span>' + esc(item.label) + "</span>" +
             "</label>"
           ).join("") +
           '<div class="sub-hdr" style="margin-top:8px;">版本签核与离线导出</div>' +
           '<div class="rev-inline-row">' +
-            '<input type="text" id="rev-author-input" class="rev-input" placeholder="审查人姓名" value="' + esc(reviewAuthor) + '" style="flex:1;">' +
+            '<input type="text" id="rev-author-input" class="rev-input" placeholder="审查人姓名" value="' +
+              esc(reviewAuthor) + '" style="flex:1;">' +
           "</div>" +
           '<input type="text" id="rev-signoff-note" class="rev-input" placeholder="签核意见（可选）">' +
           '<div class="rev-inline-row">' +

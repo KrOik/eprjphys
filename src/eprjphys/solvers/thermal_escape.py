@@ -5,6 +5,8 @@ from collections import defaultdict
 
 import shapely as sh
 
+from eprjphys.core.stackup_presets import COPPER_THERMAL_K_W_PER_MK
+
 from .layout_model import ICS
 from .layout_switching import _exposed
 from .stitch_coverage import pad_shape
@@ -59,7 +61,7 @@ def _barrel(drill_mm, plating_m, span_mm):
     return dict(
         area_mm2=area * 1e6,
         r_mohm=2.3e-8 * span_mm / area,
-        theta_k_w=span_mm * 1e-3 / (385.0 * area),
+        theta_k_w=span_mm * 1e-3 / (COPPER_THERMAL_K_W_PER_MK * area),
     )
 
 

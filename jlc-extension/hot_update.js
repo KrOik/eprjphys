@@ -8,7 +8,7 @@ var eprjphysHotUpdate = (() => {
   const DEFAULT_OTA_ORIGIN = 'http://127.0.0.1:49620';
   const HANDLER_PREFIX = '/bridge/eprjphys/';
   const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-  const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
+  const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?\/?$/i;
 
   function createOtaError(code, message) {
     return Object.assign(new Error(message || code), { code });
@@ -18,7 +18,7 @@ var eprjphysHotUpdate = (() => {
     if (typeof rawUrl !== 'string') {
       throw createOtaError(
         'OTA_ORIGIN_NOT_LOOPBACK',
-        'OTA origin must be a loopback HTTP URL (http://127.0.0.1 or http://localhost with an optional port).',
+        'OTA origin must be a loopback HTTP URL (http://127.0.0.1 or http://localhost or http://[::1] with an optional port).',
       );
     }
     const trimmed = rawUrl.trim();

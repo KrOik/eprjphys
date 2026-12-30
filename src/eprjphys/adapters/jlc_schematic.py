@@ -70,7 +70,9 @@ from eprjphys.adapters.jlc_schematic_netlist import (
     _board_pins,
     _compute_pcb_parity,
     _netlist_to_layout_snapshot,
+    board_pins,
     classify_pcb_net_mismatches,
+    compute_pcb_parity,
     extract_pinout_from_eda_netlist,
     parse_protel2_netlist_pins,
 )
@@ -108,10 +110,7 @@ def _extract_pcb_fallback_pins(
                 tf.write(source)
                 tmp_path = Path(tf.name)
         path = tmp_path if tmp_path else Path(source)
-        if path.suffix.lower() in {".kicad_pro", ".kicad_pcb"}:
-            board = load_kicad_board(path)
-        else:
-            board = load_jlc_board(path)
+        board = load_kicad_board(path) if path.suffix.lower() in {".kicad_pro", ".kicad_pcb"} else load_jlc_board(path)
     except Exception:
         return []
     finally:
@@ -730,6 +729,8 @@ __all__ = [
     "_UnionFind",
     "_board_pins",
     "_compute_pcb_parity",
+    "board_pins",
+    "compute_pcb_parity",
     "_compute_symbol_bbox",
     "_estimate_text_bbox",
     "_extract_device_uuid_from_attrs",

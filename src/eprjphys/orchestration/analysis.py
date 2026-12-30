@@ -300,7 +300,7 @@ def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **filtered)
 
 
-def _serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
+def serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
     """Convert optional Loop IR / ROI solver dataclasses or dicts to JSON-safe summary dicts."""
     if obj is None:
         return None
@@ -367,7 +367,10 @@ def _serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
     return out or None
 
 
-def _extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
+_serialize_optional_solver_result = serialize_optional_solver_result
+
+
+def extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
     if loop_ir_result is None:
         return None
     if isinstance(loop_ir_result, Mapping):
@@ -380,6 +383,9 @@ def _extract_loop_drop_mv(loop_ir_result: Any) -> float | None:
         if val is not None:
             return float(val)
     return None
+
+
+_extract_loop_drop_mv = extract_loop_drop_mv
 
 
 def _run_loop_ir_if_requested(
@@ -680,8 +686,12 @@ def apply_device_thermal_overrides(
                     f"device_thermal_overrides.{ref}.footprint_size_mm must be [width, height]."
                 )
             updates["footprint_size_mm"] = (
-                _valid_float(fp[0], f"device_thermal_overrides.{ref}.footprint_size_mm[0]", min_val=0.0, strict_gt=True),
-                _valid_float(fp[1], f"device_thermal_overrides.{ref}.footprint_size_mm[1]", min_val=0.0, strict_gt=True),
+                _valid_float(
+                    fp[0], f"device_thermal_overrides.{ref}.footprint_size_mm[0]", min_val=0.0, strict_gt=True
+                ),
+                _valid_float(
+                    fp[1], f"device_thermal_overrides.{ref}.footprint_size_mm[1]", min_val=0.0, strict_gt=True
+                ),
             )
         if raw_spec.get("thermal_model_source") is not None:
             if not isinstance(raw_spec["thermal_model_source"], str):
@@ -1147,7 +1157,12 @@ def run_board_analysis(
     if device_thermal_overrides:
         for raw_ref, raw_spec in device_thermal_overrides.items():
             ref = str(raw_ref or "").strip()
-            if ref and isinstance(raw_spec, Mapping) and "dissipation_w" in raw_spec and raw_spec["dissipation_w"] is not None:
+            if (
+                ref
+                and isinstance(raw_spec, Mapping)
+                and "dissipation_w" in raw_spec
+                and raw_spec["dissipation_w"] is not None
+            ):
                 pw = float(raw_spec["dissipation_w"])
                 if pw <= 0.0:
                     device_powers.pop(ref, None)

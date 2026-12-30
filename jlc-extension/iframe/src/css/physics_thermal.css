@@ -254,9 +254,18 @@
 #thTable .th-resistance { display:inline-block; min-width:7em; font-variant-numeric:tabular-nums; }
 #thDrop { overflow:hidden; text-overflow:ellipsis; font-family:var(--font-mono); }
 #thTable { overflow:auto; flex:1; background:var(--bg-recessed); }
+#thTable .phy-table-toolbar {
+  position:sticky; left:0; z-index:2;
+  background:var(--bg-toolbar); border-bottom:1px solid var(--border-subtle);
+}
+#thTable .phy-table-toolbar input[type=search] {
+  border:1px solid var(--border-control); border-radius:var(--radius); background:var(--bg-control);
+  height:24px; padding:0 6px; width:150px; font-size:var(--fs-meta);
+}
 #thTable table { border-collapse:collapse; width:100%; white-space:nowrap; text-align:right; font-size:var(--fs-body); }
 #thTable :is(td,th) { padding:6px 10px; border-bottom:1px solid var(--border-subtle); }
 #thTable th { position:sticky; top:0; background:var(--bg-header); color:var(--text-secondary); font-weight:500; font-size:var(--fs-meta); }
+#thTable th.sortable:hover { background:var(--int-hover-bg); color:var(--text-primary); }
 #thTable :is(td,th):first-child { text-align:left; border-left:3px solid transparent; }
 #thTable .active td:first-child { border-color:var(--accent); }
 #thTable tr[data-ref] { cursor:pointer; }

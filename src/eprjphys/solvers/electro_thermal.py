@@ -96,10 +96,7 @@ def solve_coupled_electro_thermal(
                 final_ir_result=ir_res,
                 thermal_runaway_risk=False,
             )
-        if step == 1:
-            temp_c = next_temp
-        else:
-            temp_c = damping * next_temp + (1.0 - damping) * temp_c
+        temp_c = next_temp if step == 1 else damping * next_temp + (1.0 - damping) * temp_c
 
     assert last_ir is not None
     total_p = last_ir.joule_power_w + max(device_power_w, 0.0)

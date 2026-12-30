@@ -1,4 +1,4 @@
-"""Core HTTP request handler plumbing, guards, and GET/POST/DELETE routing."""
+"""Core HTTP request handler transport adapter and shared request execution pipeline."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import re
 import threading
 import uuid
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -30,34 +30,18 @@ from eprjphys.core.observability import (
 )
 from eprjphys.core.payload import dumps_canonical, sanitize_error_text
 from eprjphys.core.performance_mode import performance_budget_scope
-from eprjphys.core.telemetry import bucket_count
-from eprjphys.core.vault_crypto import (
-    VaultDecryptionError,
-    hkdf_sha256,
-    vault_key_fingerprint,
-    vault_key_scope,
-)
-from eprjphys.naming import PCB_MCP_PATH, PCB_PROFILE
-from eprjphys.pipeline import intent_to_dict
-from eprjphys.report.rule_catalog import rule_catalog_as_dict
+from eprjphys.core.vault_crypto import VaultDecryptionError, hkdf_sha256, vault_key_scope
 from eprjphys.report.summary import translate_bridge_error
 from eprjphys.server.broker_lease import LeaseRoutingError, routing_context
 from eprjphys.server.coordinator import CoordinatorError
-from eprjphys.server.daemon import validate_drain_request, validate_stop_request
-from eprjphys.server.engine_upgrade import EngineUpgradeError, validate_upgrade_request
 from eprjphys.server.jobs import JobRejectedError, current_request_id
 from eprjphys.server.ota import OTA_RESPONSE_HEADERS, is_loopback_host
 from eprjphys.solvers.worker_runner import SolverWorkerError
-from eprjphys.vcs.metric_catalog import catalog_as_dict
 
 from .common import (
     _CORS_ALLOW_HEADERS,
     _CORS_EXPOSE_HEADERS,
-    _GATE_CHECK_ROUTES,
     _GZIP_MIN_BYTES,
-    _MCP_PATHS,
-    _NULL_ORIGIN_FORBIDDEN_ROUTES,
-    _VCS_CI_ROUTES,
     ALLOWED_ORIGINS_ENV,
     BRIDGE_TOKEN_HEADER,
     VAULT_ACCESS_HINT,
@@ -71,7 +55,6 @@ from .common import (
     _gzip_compress,
     _lease_error_http_status,
     _parse_performance_mode_params,
-    _project_readonly,
     _worker_error_http_status,
     has_non_simple_bridge_headers,
     is_null_origin_explicitly_allowed,
@@ -79,12 +62,8 @@ from .common import (
     is_origin_allowed,
     preflight_requests_header,
 )
-from .findings import _return_feed_page, _return_feed_rows
-from .handlers_board import _BoardHandlersMixin
-from .handlers_gates import _GateHandlersMixin
-from .handlers_system import _SystemHandlersMixin
-from .handlers_vcs import _VcsHandlersMixin
-from .handlers_whatif import _WhatIfHandlersMixin
+from .context import BridgeRequestContext, RouteRequest, RouteResult
+from .router import BRIDGE_ROUTE_TABLE, HttpMethod, RouteSpec
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -92,22 +71,19 @@ if TYPE_CHECKING:
     from .server import BridgeServer
 
 
-class _BridgeRequestHandler(
-    _SystemHandlersMixin,
-    _BoardHandlersMixin,
-    _WhatIfHandlersMixin,
-    _GateHandlersMixin,
-    _VcsHandlersMixin,
-    BaseHTTPRequestHandler,
-):
+class _BridgeRequestHandler(BaseHTTPRequestHandler):
+    """Thin HTTP transport adapter delegating requests to the route table and shared pipeline."""
+
     server: BridgeServer
     protocol_version = "HTTP/1.1"
     timeout = 15
     disable_nagle_algorithm = True
+    post_io_timeout_s = 60.0
 
-    def handle_one_request(self):
+    def handle_one_request(self) -> None:
         self._body_consumed = False
-        self._last_http_status = None
+        self._last_http_status: int | None = None
+        self._ctx: BridgeRequestContext | None = None
         # Browsers may abort an idle keep-alive socket between two requests.
         # Only handle disconnects before the next request line has arrived.
         self.raw_requestline = b""
@@ -118,7 +94,15 @@ class _BridgeRequestHandler(
                 raise
             self.close_connection = True
 
-    post_io_timeout_s = 60.0
+    def _request_context(self) -> BridgeRequestContext:
+        ctx = getattr(self, "_ctx", None)
+        if ctx is None:
+            ctx = BridgeRequestContext(self)
+            self._ctx = ctx
+        return ctx
+
+    def _build_daemon_status_payload(self) -> dict[str, Any]:
+        return self._request_context().system._build_daemon_status_payload()
 
     def log_message(self, fmt: str, *args: Any) -> None:
         if not self.server.quiet:
@@ -128,8 +112,7 @@ class _BridgeRequestHandler(
         return urlparse(self.path).path.rstrip("/") or "/"
 
     def _allows_null_origin(self) -> bool:
-        raw_path = self._normalized_route_path()
-        return raw_path not in _NULL_ORIGIN_FORBIDDEN_ROUTES and raw_path not in _MCP_PATHS
+        return BRIDGE_ROUTE_TABLE.allows_null_origin(self._normalized_route_path())
 
     def _has_valid_bridge_token(self) -> bool:
         expected = getattr(self.server, "bridge_session_token", None)
@@ -228,7 +211,8 @@ class _BridgeRequestHandler(
         # The MCP profile deliberately puts stable fields before transient references.
         body = (
             json.dumps(out_payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            if preserve_order else _fast_dumps_canonical(out_payload)
+            if preserve_order
+            else _fast_dumps_canonical(out_payload)
         ).encode("utf-8")
         gzip_encoded = False
         if self._accepts_gzip() and len(body) > _GZIP_MIN_BYTES:
@@ -552,12 +536,12 @@ class _BridgeRequestHandler(
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
 
-    def _reject_disallowed_origin(self) -> bool:
+    def _reject_disallowed_origin(self, *, route: RouteSpec | None = None) -> bool:
         """Send 403 and return True when the request's browser ``Origin`` is not allowed."""
         values = self.headers.get_all("Origin") or []
         origin = self.headers.get("Origin")
         raw_path = self._normalized_route_path()
-        allow_null = self._allows_null_origin()
+        allow_null = BRIDGE_ROUTE_TABLE.allows_null_origin(raw_path, route=route)
         ota_hdrs = OTA_RESPONSE_HEADERS if raw_path.startswith("/api/v1/ota/") else None
 
         if len(values) > 1 or not is_origin_allowed(origin, allow_null=allow_null):
@@ -606,1087 +590,113 @@ class _BridgeRequestHandler(
 
         return False
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
-        if self._reject_disallowed_host():
-            return
-        if self._reject_disallowed_origin():
-            return
-        try:
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self._send_cors_headers()
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass
+    def _reject_control_csrf(self) -> bool:
+        """Enforce loopback peer and single X-EprjPhys-Control header on /control/* routes."""
+        if (
+            is_loopback_host(self.client_address[0])
+            and len(self.headers.get_all("X-EprjPhys-Control") or []) == 1
+        ):
+            return False
+        with contextlib.suppress(Exception):
+            self._read_body()
+        self.close_connection = True
+        self._send_json(
+            403,
+            {
+                "ok": False,
+                "error_code": "CSRF_FORBIDDEN",
+                "error": "Expected a local peer and one X-EprjPhys-Control header.",
+            },
+        )
+        return True
 
-    def end_headers(self) -> None:
-        # OTA responses already supply their own no-store and nosniff headers.
-        pending = getattr(self, "_headers_buffer", ())
-        headers = {line.partition(b":")[0].lower() for line in pending}
-        if b"cache-control" not in headers:
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, private")
-        if b"x-content-type-options" not in headers:
-            self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Pragma", "no-cache")
-        # Never interpret an unread or ambiguous body as the next request.
-        if getattr(self, "headers", None) is not None:
-            lengths = self.headers.get_all("Content-Length", [])
-            transfer = self.headers.get("Transfer-Encoding")
-            if ((not self._body_consumed and (transfer or any(n != "0" for n in lengths)))
-                    or len(lengths) > 1 or (transfer and lengths)):
-                self.close_connection = True
-        if b"content-length" not in headers and b"transfer-encoding" not in headers:
-            self.close_connection = True
-        if self.close_connection and b"connection" not in headers:
-            self.send_header("Connection", "close")
-        super().end_headers()
+    def _drain_request_body_quietly(self) -> None:
+        with contextlib.suppress(Exception):
+            self._read_body()
 
-    def _resolve_request_vault_key(self) -> bytes:
-        values = self.headers.get_all("X-EprjPhys-Vault-Key")
-        if not values:
-            return self.server.ephemeral_vault_key
-        if len(values) != 1 or not re.fullmatch("[0-9a-fA-F]{64}", values[0]):
-            raise BridgeValidationError(
-                "Supply one X-EprjPhys-Vault-Key with exactly 64 hexadecimal characters "
-                "or omit it to use the local vault.",
-                error_code="INVALID_VAULT_KEY",
+    def _make_schedule_read(self, body: bytes) -> Callable[..., Any]:
+        def schedule_read(owner: str, label: str, fn: Callable[[], Any], lane: str = "interactive"):
+            # Some handlers are scheduled before their own solve scope.
+            # Admit them with the same budget as progressive and cached reads.
+            data = self._decode_json_object(body)
+            enabled, ratio = _parse_performance_mode_params(data)
+            # Priority ("interactive") also covers long solves. Only known
+            # metadata/preview paths may use the reserved light queue.
+            light = (
+                (label == "integrity" and data.get("action") in ("autofill", "hydrate"))
+                or (label == "thermal" and data.get("catalog") is True)
+                or (label == "gnd_return_identify" and data.get("preview") is True)
             )
-        return hkdf_sha256(bytes.fromhex(values[0]), salt=b"eprjphys/v1", info=b"bridge-vault")[:32]
+            with performance_budget_scope(enabled, ratio=ratio):
+                return self.server.scheduler.run(
+                    owner,
+                    label,
+                    fn,
+                    lane,
+                    resource="light" if light else "solve",
+                    payload=data,
+                )
 
-    def _with_vault(self, handler) -> None:
-        instances = self.headers.get_all("X-EprjPhys-Instance-Id")
-        if instances and instances != [self.server.life.instance]:
-            self.close_connection = True
+        return schedule_read
+
+    def _map_exception_to_response(
+        self,
+        exc: Exception,
+        ctx: BridgeRequestContext,
+    ) -> RouteResult:
+        """Map any bridge exception to its HTTP status, JSON envelope, and observability record."""
+        if isinstance(exc, JobRejectedError):
+            code = str(exc)
             self._send_json(
                 409,
                 {
                     "ok": False,
-                    "error_code": "DAEMON_INSTANCE_CHANGED",
-                    "error": "Daemon instance changed. Reconnect to the local engine.",
-                },
-            )
-            return
-        try:
-            key = self._resolve_request_vault_key()
-        except BridgeValidationError as exc:
-            self.close_connection = True
-            self._send_error_json(400, exc)
-            return
-        with vault_key_scope(key):
-            handler()
-
-    def do_GET(self) -> None:  # noqa: N802
-        self._with_vault(self._serve_get)
-
-    def _serve_get(self) -> None:
-        raw_path = urlparse(self.path).path.rstrip("/") or "/"
-        if (
-            raw_path != "/ota/manifest"
-            and not raw_path.startswith(("/ota/", "/api/v1/vcs/", "/api/v1/ci/"))
-            and self._reject_disallowed_host()
-        ):
-            return
-        if self._reject_disallowed_origin():
-            return
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        query = parse_qs(parsed.query)
-        req_id = self._request_id()
-        session_id = self._request_session_id()
-        collector = TimingCollector(request_id=req_id, path=f"GET {path}")
-        token = activate_timing_collector(collector)
-        self.server.execution_history.start(
-            f"GET {path}",
-            request_id=req_id,
-            session_id=session_id,
-            args={"query_keys": sorted(query.keys())} if query else None,
-        )
-        obs_status = "completed"
-        obs_result: Any = None
-        obs_error: BaseException | None = None
-        obs_error_code: str | None = None
-        self._last_http_status: int | None = None
-        try:
-            if path == "/health":
-                payload = self._build_health_payload()
-                obs_result = {"ok": True}
-                self._send_json(HTTPStatus.OK, payload)
-                return
-
-            if path == "/status":
-                payload = self._build_daemon_status_payload()
-                if (
-                    self.server.is_loopback_bound
-                    and is_loopback_host(self.client_address[0])
-                    and not self.headers.get_all("Origin")
-                ):
-                    payload["bridge_session_token"] = self.server.bridge_session_token
-                obs_result = {"ok": True}
-                self._send_json(HTTPStatus.OK, payload)
-                return
-
-            if path == "/api/v1/telemetry/config":
-                obs_result = self._handle_telemetry_config_get()
-                return
-
-            if path == "/api/v1/telemetry/summary":
-                obs_result = self._handle_telemetry_summary_get()
-                return
-
-            if path == "/api/v1/sessions":
-                self.server.lease_manager.evict_expired()
-                lease_snap = self._sessions_status_payload()
-                obs_result = {"ok": True, "peer_count": lease_snap["peer_count"]}
-                self._send_json(HTTPStatus.OK, lease_snap)
-                return
-
-            if path == "/api/v1/jobs/progress":
-                obs_result = self._handle_job_progress(
-                    query.get("job_id", [""])[0], since_seq=query.get("since_seq", ["0"])[0]
-                )
-                return
-
-            if path == "/api/v1/gnd-return/frame":
-                obs_result = self._handle_gnd_return_frame(query)
-                return
-
-            if path == "/api/v1/jobs/list":
-                payload = self._build_jobs_list_payload()
-                obs_result = {
-                    "ok": True,
-                    "running": payload["running"],
-                    "queued": payload["queued"],
-                }
-                self._send_json(HTTPStatus.OK, payload)
-                return
-
-            if path == "/api/v1/diagnostics":
-                req_sid = query.get("session_id", [None])[0]
-                payload = self._build_diagnostics_payload(session_id=req_sid)
-                obs_result = {"ok": True}
-                self._send_json(HTTPStatus.OK, payload)
-                return
-
-            if path == "/api/v1/board/scene":
-                obs_result = self._handle_board_scene_get(query)
-                return
-
-            if path == "/api/v1/ci/progress":
-                obs_result = self._handle_ci_progress_get(query)
-                return
-
-            if path in {"/api/v1/intent", "/api/intent"}:
-                obs_result = self._handle_intent_get(query)
-                return
-
-            if path == "/api/v1/metrics/catalog":
-                rule_catalog = rule_catalog_as_dict()
-                catalog_payload: dict[str, Any] = {
-                    "ok": True,
-                    **catalog_as_dict(),
-                    "rules": rule_catalog["rules"],
-                    "rule_aliases": rule_catalog["aliases"],
-                }
-                obs_result = {"ok": True, "count": len(catalog_payload["metrics"])}
-                self._send_json(HTTPStatus.OK, catalog_payload)
-                return
-
-            if path == "/api/v1/session/restore":
-                req_tok = (query.get("board_token") or [""])[0].strip() or None
-                req_doc = (query.get("document_uuid") or [""])[0].strip() or None
-                req_proj = (query.get("project_uuid") or [""])[0].strip() or None
-                entry = self.server.board_cache.latest(
-                    board_token=req_tok,
-                    document_uuid=req_doc,
-                    project_uuid=req_proj,
-                )
-                if entry is None or entry.last_inspect_payload is None:
-                    resp_s: dict[str, Any] = {
-                        "ok": True,
-                        "found": False,
-                        "cached_boards": len(self.server.board_cache),
-                        "cached_analyses": len(self.server.analysis_cache),
-                    }
-                    obs_result = {"ok": True, "found": False}
-                    self._send_json(HTTPStatus.OK, resp_s)
-                    return
-                inspect_copy = dict(entry.last_inspect_payload)
-                inspect_copy["cache_hit"] = True
-                inspect_copy["cached_boards"] = len(self.server.board_cache)
-                inspect_copy["cached_analyses"] = len(self.server.analysis_cache)
-                resp_s = {
-                    "ok": True,
-                    "found": True,
-                    "board_token": entry.board_token,
-                    "document_uuid": entry.document_uuid,
-                    "project_uuid": entry.project_uuid,
-                    "filename": entry.filename,
-                    "inspect": inspect_copy,
-                    "analysis": entry.last_analysis_payload,
-                    "intent": intent_to_dict(
-                        entry.intent, extra_rail_fields=entry.extra_rail_fields
-                    ),
-                    "intent_source": (
-                        "file"
-                        if entry.intent_path
-                        else ("memory" if entry.extra_rail_fields else "draft")
-                    ),
-                    "intent_path": entry.intent_path,
-                    "cached_boards": len(self.server.board_cache),
-                    "cached_analyses": len(self.server.analysis_cache),
-                }
-                obs_result = {"ok": True, "found": True, "board_token": entry.board_token}
-                self._send_json(HTTPStatus.OK, resp_s)
-                return
-
-            if path == "/api/v1/stackup/presets":
-                from eprjphys.pipeline import list_stackup_presets_summary
-
-                raw_layers = (query.get("layer_count") or [""])[0].strip()
-                lc = int(raw_layers) if (raw_layers.isascii() and raw_layers.isdigit()) else None
-                summary = list_stackup_presets_summary(layer_count=lc)
-                presets_out = []
-                for p in summary.get("presets") or []:
-                    pid = str(p.get("id") or "")
-                    lc_p = p.get("layer_count")
-                    th_p = p.get("board_thickness_mm")
-                    oc_p = p.get("outer_copper_oz")
-                    ic_p = p.get("inner_copper_oz")
-                    pp_p = p.get("prepreg_family") or ""
-                    vendor_p = p.get("vendor") or ""
-                    parts = [f"{lc_p}层" if lc_p else "", f"{th_p}mm" if th_p else ""]
-                    if oc_p:
-                        parts.append(f"外{oc_p}oz" + (f"/内{ic_p}oz" if ic_p else ""))
-                    if pp_p:
-                        parts.append(str(pp_p))
-                    label = " · ".join(x for x in parts if x)
-                    if vendor_p:
-                        label = f"{vendor_p} {label}" if label else str(vendor_p)
-                    presets_out.append({**p, "label": label or pid})
-                resp_p = {"ok": True, "count": len(presets_out), "presets": presets_out}
-                obs_result = {"ok": True, "count": len(presets_out)}
-                self._send_json(HTTPStatus.OK, resp_p)
-                return
-
-            if path == "/api/v1/intent/presets":
-                from eprjphys.core.intent_presets import get_intent_presets_payload
-
-                raw_cat = (query.get("category") or [""])[0].strip() or None
-                try:
-                    payload_ip = get_intent_presets_payload(category=raw_cat)
-                except ValueError as exc:
-                    raise BridgeValidationError(str(exc), error_code="INVALID_CATEGORY") from exc
-                resp_ip = {"ok": True, **payload_ip}
-                obs_result = {"ok": True, "counts": payload_ip["counts"]}
-                self._send_json(HTTPStatus.OK, resp_ip)
-                return
-
-            if path == "/api/v1/return-violations":
-                req_tok = (query.get("board_token") or [""])[0].strip()
-                if not req_tok:
-                    raise BridgeValidationError("Missing required query parameter 'board_token'.")
-                entry = self.server.board_cache.get(req_tok)
-                if entry is None:
-                    raise BoardTokenNotFoundError(req_tok)
-                try:
-                    offset = max(0, int((query.get("offset") or ["0"])[0]))
-                except ValueError:
-                    offset = 0
-                try:
-                    limit = max(1, min(200, int((query.get("limit") or ["50"])[0])))
-                except ValueError:
-                    limit = 50
-                rows = _return_feed_rows(entry, self.server.return_path_cache)
-                resp_rv = {
-                    "ok": True,
-                    "board_token": entry.board_token,
-                    "available": len(rows),
-                    **_return_feed_page(rows, query, offset, limit),
-                }
-                obs_result = {"ok": True, "total": resp_rv["total"], "shown": len(resp_rv["items"])}
-                self._send_json(HTTPStatus.OK, resp_rv)
-                return
-
-            if path == "/api/v1/ota/catalogs":
-                obs_result = self._handle_ota_catalogs_get()
-                return
-
-            if path == "/api/v1/ota/status":
-                obs_result = self._handle_ota_status_get()
-                return
-
-            if path == "/ota/manifest" or path.startswith("/ota/"):
-                ota_status = self._handle_ota("GET")
-                if ota_status >= 400:
-                    obs_status = "failed"
-                    obs_error_code = f"HTTP_{ota_status}"
-                else:
-                    obs_result = {"ok": True}
-                return
-
-            if path in _MCP_PATHS and self.server.mcp_host is not None:
-                if self._reject_draining():
-                    obs_status = "failed"
-                    obs_error_code = "DAEMON_DRAINING"
-                    return
-                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
-                obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
-                    self,
-                    profile=profile,
-                )
-                return
-
-            obs_status = "failed"
-            obs_error_code = "NOT_FOUND"
-            self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
-        except (VaultAccessDeniedError, VaultDecryptionError) as exc:
-            obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
-            self._send_json(
-                403,
-                {
-                    "ok": False,
-                    "error_code": obs_error_code,
-                    "message": VAULT_ACCESS_HINT,
-                    "error": VAULT_ACCESS_HINT,
-                },
-            )
-        except BoardTokenNotFoundError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "BOARD_TOKEN_NOT_FOUND"
-            self._send_error_json(HTTPStatus.NOT_FOUND, exc)
-        except (BridgeValidationError, ValueError) as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "BAD_REQUEST"
-            self._send_error_json(HTTPStatus.BAD_REQUEST, exc)
-        except Exception as exc:
-            obs_status = "failed"
-            obs_error = exc
-            self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
-        finally:
-            self._record_observability(
-                f"GET {path}",
-                req_id=req_id,
-                session_id=session_id,
-                args_summary=None,
-                collector=collector,
-                status=obs_status,
-                result=obs_result,
-                error=obs_error,
-                error_code=obs_error_code,
-            )
-            reset_timing_collector(token)
-
-    def do_POST(self) -> None:
-        path = urlparse(self.path).path.rstrip("/")
-        life = self.server.life
-        control = (
-            path.startswith("/api/v1/jobs/")
-            or path in (
-                "/api/v1/sessions/heartbeat", "/api/v1/sessions/disconnect",
-                "/api/v1/sessions/complete",
-            )
-            or path in ("/api/v1/lifecycle/heartbeat", "/api/v1/lifecycle/release")
-            or path in _MCP_PATHS
-            or path in ("/control/stop", "/control/drain", "/control/upgrade")
-        )
-        with life.lock:
-            admitted = not life.stopping and (not life.draining or control)
-            if admitted:
-                life.active += 1
-                if not control or path in _MCP_PATHS:
-                    life.work_posts.add(threading.current_thread())
-        if not admitted:
-            self._reject_draining()
-            return
-        try:
-            if path not in _MCP_PATHS:
-                self.connection.settimeout(self.post_io_timeout_s)
-            # Only opt-in solve requests can be cancelled by transport id.
-            # Do not propagate this capability into writes, control or CI.
-            raw_id = (self.headers.get("X-Request-Id") or "").strip()
-            ticket = raw_id if (
-                path in {
-                    "/api/v1/analyze", "/api/v1/board/thermal", "/api/v1/integrity",
-                    "/api/v1/gnd-return/scan", "/api/v1/gnd-return/identify",
-                    "/api/v1/gate/collision", "/api/v1/vcs/diff",
-                } and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
-            ) else None
-            request_token = current_request_id.set(ticket)
-            try:
-                self._with_vault(self._serve_post)
-            finally:
-                current_request_id.reset(request_token)
-        finally:
-            with life.lock:
-                life.active -= 1
-                life.work_posts.discard(threading.current_thread())
-
-    def _serve_post(self) -> None:
-        raw_path = urlparse(self.path).path.rstrip("/") or "/"
-        if (
-            raw_path != "/ota/manifest"
-            and not raw_path.startswith(("/ota/", "/api/v1/vcs/", "/api/v1/ci/"))
-            and self._reject_disallowed_host()
-        ):
-            with contextlib.suppress(Exception):
-                self._read_body()
-            return
-        # /control/* enforce stricter rules (any Origin -> CSRF_FORBIDDEN).
-        if raw_path not in ("/control/stop", "/control/drain", "/control/upgrade") and (
-            self._reject_disallowed_origin()
-        ):
-            # Drain the body so the connection stays well-formed for the client.
-            with contextlib.suppress(Exception):
-                self._read_body()
-            return
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        query = parse_qs(parsed.query)
-        req_id = self._request_id()
-        session_id = self._request_session_id()
-        collector = TimingCollector(request_id=req_id, path=f"POST {path}")
-        token = activate_timing_collector(collector)
-        self.server.execution_history.start(
-            f"POST {path}",
-            request_id=req_id,
-            session_id=session_id,
-            args={"content_type": (self.headers.get("Content-Type") or "").split(";")[0].strip()},
-        )
-        obs_status = "completed"
-        obs_result: Any = None
-        obs_error: BaseException | None = None
-        obs_error_code: str | None = None
-        telemetry_props: dict[str, Any] = {}
-        self._last_http_status = None
-        try:
-            if path == "/ota/manifest" or path.startswith("/ota/"):
-                ota_status = self._handle_ota("POST")
-                if ota_status >= 400:
-                    obs_status = "failed"
-                    obs_error_code = f"HTTP_{ota_status}"
-                return
-
-            if path in ("/control/drain", "/control/stop", "/control/upgrade") and (
-                not is_loopback_host(self.client_address[0])
-                or len(self.headers.get_all("X-EprjPhys-Control") or []) != 1
-            ):
-                with contextlib.suppress(Exception):
-                    self._read_body()
-                self.close_connection = True
-                self._send_json(
-                    403,
-                    {
-                        "ok": False,
-                        "error_code": "CSRF_FORBIDDEN",
-                        "error": "Expected a local peer and one X-EprjPhys-Control header.",
-                    },
-                )
-                return
-
-            if path == "/control/upgrade":
-                body = self._read_body()
-                status_code, guard_payload = validate_upgrade_request(self.headers)
-                if status_code != int(HTTPStatus.OK):
-                    obs_status = "failed"
-                    obs_error_code = str(
-                        guard_payload.get("error_code") or f"HTTP_{status_code}"
-                    )
-                    self._send_json(status_code, guard_payload, allow_envelope=False)
-                    return
-                data = self._decode_json_object(body, allow_empty=True)
-                self.server.scheduler.enforce_deadlines()
-                busy_now = self.server.is_busy_for_upgrade()
-                try:
-                    payload = self.server.upgrade_coordinator.handle_upgrade(
-                        data, busy_now=busy_now
-                    )
-                except EngineUpgradeError as exc:
-                    obs_status = "failed"
-                    obs_error_code = exc.code
-                    self._send_json(
-                        exc.http_status,
-                        {
-                            "ok": False,
-                            "error_code": exc.code,
-                            "error": sanitize_error_text(str(exc), max_chars=400),
-                            "user_message": exc.user_message,
-                        },
-                        allow_envelope=False,
-                    )
-                    return
-                obs_result = {"ok": True, "state": payload.get("state")}
-                self._send_json(HTTPStatus.OK, payload, allow_envelope=False)
-                return
-
-            if path == "/control/drain":
-                self._read_body()
-                status_code, payload = validate_drain_request(self.headers)
-                if status_code == int(HTTPStatus.OK):
-                    with self.server.life.lock:
-                        self.server.life.draining = True
-                    if self.server.mcp_host is not None:
-                        self.server.mcp_host.begin_drain()
-                    payload = {
-                        **payload,
-                        "active_requests": self.server.active_requests,
-                        "active_plans": self.server.active_plans,
-                    }
-                obs_result = payload
-                if status_code >= 400:
-                    obs_status = "failed"
-                    obs_error_code = str(payload.get("error_code") or f"HTTP_{status_code}")
-                self._send_json(status_code, payload, allow_envelope=False)
-                return
-
-            if path == "/control/stop":
-                self._read_body()
-                life = self.server.life
-                with life.lock:
-                    status_code, payload = validate_stop_request(
-                        self.headers,
-                        active_plans=self.server.active_plans,
-                        pending_requests=self.server.pending_requests_count(),
-                        has_uncertain=self.server.has_uncertain_state(),
-                    )
-                    if status_code == int(HTTPStatus.OK):
-                        life.stopping = True
-                        self.server.schedule_shutdown(delay_s=0.1)
-                obs_result = payload
-                if status_code >= 400:
-                    obs_status = "failed"
-                    obs_error_code = str(payload.get("error_code") or f"HTTP_{status_code}")
-                self._send_json(status_code, payload, allow_envelope=False)
-                return
-
-            body = self._read_body()
-
-            def schedule_read(owner, label, fn, lane="interactive"):
-                # Some handlers are scheduled before their own solve scope.
-                # Admit them with the same budget as progressive and cached reads.
-                data = self._decode_json_object(body)
-                enabled, ratio = _parse_performance_mode_params(data)
-                # Priority ("interactive") also covers long solves. Only known
-                # metadata/preview paths may use the reserved light queue.
-                light = (
-                    (label == "integrity" and data.get("action") in ("autofill", "hydrate"))
-                    or (label == "thermal" and data.get("catalog") is True)
-                    or (label == "gnd_return_identify" and data.get("preview") is True)
-                )
-                with performance_budget_scope(enabled, ratio=ratio):
-                    return self.server.scheduler.run(
-                        owner, label, fn, lane, resource="light" if light else "solve",
-                        payload=data,
-                    )
-
-            if path == "/api/v1/jobs/progress/cancel":
-                if not is_loopback_host(self.client_address[0]):
-                    self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
-                    return
-                data = self._decode_json_object(body)
-                obs_result = self._handle_job_progress(data.get("job_id"), cancel=True)
-                return
-
-            if path == "/api/v1/jobs/cancel":
-                if not is_loopback_host(self.client_address[0]):
-                    self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
-                    return
-                data = self._decode_json_object(body, allow_empty=True)
-                request_id = data.get("request_id")
-                if request_id is not None:
-                    if not isinstance(request_id, str) or not re.fullmatch(
-                        r"solve-[A-Za-z0-9-]{1,80}", request_id
-                    ):
-                        raise BridgeValidationError("Invalid solve request id")
-                    matched = self.server.scheduler.cancel_request(session_id, request_id)
-                    self._send_json(200, {"ok": True, "matched": matched})
-                    return
-                jid = data.get("id") or data.get("job_id")
-                if not isinstance(jid, str) or not jid.strip():
-                    raise BridgeValidationError("Missing job id")
-                jid = jid.strip()
-                vfp = vault_key_fingerprint()
-                cancelled = self.server.scheduler.cancel(session_id, jid, force=True)
-                pjob = self.server.progressive_jobs.cancel_any(jid, vfp)
-                if pjob is not None:
-                    cancelled = True
-                    self.server.scheduler.cancel(
-                        pjob.owner or session_id, pjob.scheduler_id, force=True
-                    )
-                with self.server._ci_jobs_lock:
-                    ci_entry = self.server.ci_jobs.get(jid)
-                    if isinstance(ci_entry, dict) and ci_entry.get("status") == "running":
-                        ev = ci_entry.get("cancel_event")
-                        if ev is not None and hasattr(ev, "set"):
-                            ev.set()
-                        ci_entry["status"] = "cancelled"
-                        if isinstance(ci_entry.get("progress"), dict):
-                            ci_entry["progress"] = {
-                                **ci_entry["progress"],
-                                "state": "cancelled",
-                            }
-                        cancelled = True
-                self.server.scheduler.enforce_deadlines()
-                self._send_json(200, {"ok": cancelled, "id": jid})
-                return
-
-            if path.startswith(("/api/v1/lifecycle/", "/api/v1/jobs/")):
-                if not is_loopback_host(self.client_address[0]) or session_id == "default":
-                    self._send_json(403, {"ok": False, "error_code": "LOCAL_CLIENT_REQUIRED"})
-                    return
-                data = self._decode_json_object(body, allow_empty=True)
-                if path in {
-                    "/api/v1/lifecycle/register",
-                    "/api/v1/lifecycle/heartbeat",
-                    "/api/v1/lifecycle/release",
-                }:
-                    release = path.endswith("/release")
-                    self.server.life.touch(
-                        session_id,
-                        str(data.get("kind", "eda")),
-                        (self.client_address[1], self.server.server_address[1]),
-                        release,
-                    )
-                    if release:
-                        self.server.scheduler.cancel(session_id)
-                elif path == "/api/v1/jobs/list":
-                    self._send_json(200, self._build_jobs_list_payload())
-                    return
-                else:
-                    self._send_json(404, {"ok": False})
-                    return
-                self._send_json(200, {"ok": True, **self._runtime_snapshot()})
-                return
-
-            if path == "/api/v1/telemetry/ingest":
-                obs_result = self._handle_telemetry_ingest(body)
-                if obs_result.get("ok") is False:
-                    obs_status = "failed"
-                    obs_error_code = str(obs_result.get("error_code") or "TELEMETRY_INVALID_BATCH")
-                return
-
-            if path == "/api/v1/telemetry/config":
-                obs_result = self._handle_telemetry_config_post(body)
-                return
-
-            if path in _MCP_PATHS:
-                if self._should_reject_mcp_post_while_draining(body):
-                    obs_status = "failed"
-                    obs_error_code = "DAEMON_DRAINING"
-                    return
-                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
-                if self.server.mcp_host is None:
-                    obs_status = "failed"
-                    obs_error_code = "MCP_HOST_UNAVAILABLE"
-                    self._send_json(
-                        HTTPStatus.SERVICE_UNAVAILABLE,
-                        {
-                            "ok": False,
-                            "error_code": "MCP_HOST_UNAVAILABLE",
-                            "error": "MCP Streamable HTTP host is not attached.",
-                        },
-                        allow_envelope=False,
-                    )
-                    return
-                with self.server.track_active_request():
-                    obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
-                        self,
-                        body=body,
-                        profile=profile,
-                    )
-                return
-
-            if path == "/api/v1/inspect":
-                with self.server.track_active_request(), collector.span("inspect_board"):
-                    payload = self.server.scheduler.run(
-                        session_id, "inspect", lambda: self._handle_inspect(body),
-                        "interactive", resource="parse",
-                    )
-                    obs_result = {
-                        "ok": True,
-                        "board_token_prefix": str(payload.get("board_token", ""))[:12],
-                    }
-                    counts = (payload.get("board_summary") or {}).get("counts") or {}
-                    telemetry_props = {
-                        "layers_bucket": bucket_count(counts.get("copper_layers")),
-                        "nets_bucket": bucket_count(counts.get("nets")),
-                        "pads_bucket": bucket_count(counts.get("pads")),
-                        "vias_bucket": bucket_count(counts.get("vias")),
-                        "traces_bucket": bucket_count(counts.get("traces")),
-                        "cache_hit": bool(payload.get("cache_hit", False)),
-                    }
-                return
-
-            if path == "/api/v1/topology/extract":
-                with self.server.track_active_request(), collector.span("topology_extract"):
-                    counts, hit = self.server.scheduler.run(
-                        session_id, "topology", lambda: self._handle_topology_extract(body),
-                        "interactive", resource="parse",
-                    )
-                    obs_result = {"ok": True, "cache_hit": hit}
-                    telemetry_props = {
-                        "nodes_bucket": bucket_count(counts["core_nodes"]),
-                        "edges_bucket": bucket_count(counts["edges"]),
-                        "paths_bucket": bucket_count(counts["data_paths"]),
-                        "cache_hit": hit,
-                    }
-                return
-
-            if path == "/api/v1/pinout/extract":
-                with self.server.track_active_request(), collector.span("pinout_extract"):
-                    payload = self.server.scheduler.run(
-                        session_id, "pinout", lambda: self._handle_pinout_extract(body, query),
-                        "interactive", resource="parse",
-                    )
-                    obs_result = {
-                        "ok": True,
-                        "pinout_ref": payload.get("project_digest", {}).get("pinout_ref"),
-                    }
-                    telemetry_props = {
-                        "pins_bucket": bucket_count(payload.get("total_pins")),
-                    }
-                return
-
-            if path == "/api/v1/board/thermal":
-                with self.server.track_active_request(), collector.span("thermal_trial"):
-                    payload = schedule_read(
-                        session_id, "thermal", lambda: self._handle_thermal(body)
-                    )
-                    obs_result = {"ok": True}
-                    self._send_json(HTTPStatus.OK, payload)
-                return
-
-            if path == "/api/v1/analyze":
-                with self.server.track_active_request(), collector.span("analyze_board"):
-                    payload = self._handle_analyze(body)
-                    summary_obj = payload.get("summary") or {}
-                    obs_result = {
-                        "ok": True,
-                        "net": summary_obj.get("net"),
-                        "worker_isolated": summary_obj.get("worker_isolated"),
-                    }
-                    telemetry_props = {
-                        "layers_bucket": bucket_count(len(payload.get("layers") or ())),
-                        "findings_bucket": bucket_count(len(payload.get("findings") or ())),
-                        "patches_bucket": bucket_count(len(payload.get("patches") or ())),
-                        "worker_isolated": bool(summary_obj.get("worker_isolated", False)),
-                        "cache_hit": bool(payload.get("cache_hit", False)),
-                    }
-                return
-
-            if path in {"/api/v1/what-if", "/api/what-if"}:
-                with self.server.track_active_request(), collector.span("what_if"):
-                    payload = schedule_read(
-                        session_id, "what_if", lambda: self._handle_what_if(body), "interactive"
-                    )
-                    obs_result = {
-                        "ok": True,
-                        "net": payload.get("net"),
-                        "injected_vias_count": payload.get("injected_vias_count"),
-                        "applied_patches_count": payload.get("applied_patches_count"),
-                        "widened_traces_count": payload.get("widened_traces_count"),
-                    }
-                    telemetry_props = {
-                        "injected_vias_bucket": bucket_count(payload.get("injected_vias_count")),
-                        "applied_patches_bucket": bucket_count(
-                            payload.get("applied_patches_count")
-                        ),
-                        "widened_traces_bucket": bucket_count(payload.get("widened_traces_count")),
-                    }
-                return
-
-            from eprjphys.naming import BOARD_STUDIES
-
-            if path == "/api/v1/results/page":
-                self._handle_result_page(self._decode_json_object(body))
-                obs_result = {"ok": True}
-                return
-
-            studies = {f"/api/v1/{cmd.domain}/{cmd.study}": cmd.study for cmd in BOARD_STUDIES}
-            studies["/api/v1/signal/channel"] = "channel"
-            if path in studies:
-                action = studies[path]
-                with self.server.track_active_request(), collector.span(action):
-                    self._handle_board_study(body, action)
-                    obs_result = {"ok": True}
-                return
-
-            if path in {"/api/v1/impedance", "/api/impedance"}:
-                with self.server.track_active_request(), collector.span("scan_impedance"):
-                    payload = self._handle_impedance(body)
-                    obs_result = {
-                        "ok": True,
-                        "scanned_nets_count": payload.get("scanned_nets_count"),
-                        "violations_count": payload.get("violations_count"),
-                    }
-                    telemetry_props = {
-                        "scanned_nets_bucket": bucket_count(payload.get("scanned_nets_count")),
-                        "violations_bucket": bucket_count(payload.get("violations_count")),
-                    }
-                return
-
-            if path == "/api/v1/gnd-return/identify":
-                with self.server.track_active_request(), collector.span("gnd_return_identify"):
-                    payload = schedule_read(
-                        session_id,
-                        "gnd_return_identify",
-                        lambda: self._handle_gnd_return_identify(body),
-                        "interactive",
-                    )
-                    obs_result = {
-                        "ok": True,
-                        "gnd_net": payload.get("primary_gnd_net"),
-                        "aggressors_count": len(payload.get("aggressors", ())),
-                        "victims_count": len(payload.get("victims", ())),
-                    }
-                    telemetry_props = {
-                        "aggressors_bucket": bucket_count(len(payload.get("aggressors", ()))),
-                        "victims_bucket": bucket_count(len(payload.get("victims", ()))),
-                    }
-                return
-
-            if path == "/api/v1/integrity":
-                with self.server.track_active_request(), collector.span("integrity"):
-                    schedule_read(
-                        session_id, "integrity", lambda: self._handle_integrity(body), "interactive"
-                    )
-                    obs_result = {"ok": True}
-                return
-
-            if path == "/api/v1/stitch/map":
-                self._handle_stitch_map(self._decode_json_object(body))
-                obs_result = {"ok": True}
-                return
-
-            if path in {
-                "/api/v1/stitch/coverage",
-                "/api/v1/stitch/plan",
-                "/api/v1/stitch/evaluate",
-            }:
-                action = path.rsplit("/", 1)[1]
-                stage = "stitch_" + action
-                data = self._decode_json_object(body)
-                with self.server.track_active_request(), collector.span(stage):
-                    if data.get("progressive") is True:
-                        telemetry_props = self._handle_stitch(data, action)
-                    else:
-                        telemetry_props = schedule_read(
-                            session_id,
-                            stage,
-                            lambda: self._handle_stitch(data, action),
-                            "interactive",
-                        )
-                    obs_result = {"ok": True, **telemetry_props}
-                return
-
-            if path == "/api/v1/gnd-return/scan":
-                with self.server.track_active_request(), collector.span("gnd_return_scan"):
-                    data = self._decode_json_object(body)
-                    payload = self._handle_gnd_return_scan(data)
-                    obs_result = {
-                        "ok": True,
-                        "gnd_net": payload.get("gnd_net"),
-                        "cache_hit": payload.get("cache_hit"),
-                    }
-                    telemetry_props = {
-                        "cache_hit": bool(payload.get("cache_hit", False)),
-                    }
-                return
-
-            if path in {"/api/v1/study/dc-via/preview", "/api/v1/study/return/preview"}:
-                dc = path == "/api/v1/study/dc-via/preview"
-                stage = "dc_via_study_preview" if dc else "return_study_preview"
-                with self.server.track_active_request(), collector.span(stage):
-                    payload = schedule_read(
-                        session_id, stage, lambda: self._handle_study_preview(body, dc=dc),
-                        "interactive",
-                    )
-                    if not payload["ok"]:
-                        obs_status = "failed"
-                        obs_error_code = payload["error_code"]
-                    telemetry_props = {
-                        "study_cache_hit": bool(payload["study_cache_hit"]),
-                        "rebuild_required": bool(payload["rebuild_required"]),
-                        "candidates_bucket": bucket_count(payload.get("candidate_count", 0)),
-                        "frequencies_bucket": bucket_count(len(payload.get("frequencies_hz", []))),
-                    }
-                    obs_result = {"ok": payload["ok"], **telemetry_props}
-                return
-
-            if path in {"/api/v1/recheck", "/api/recheck"}:
-                with self.server.track_active_request(), collector.span("recheck_board"):
-                    payload = schedule_read(
-                        session_id, "recheck", lambda: self._handle_recheck(body), "interactive"
-                    )
-                    obs_result = {
-                        "ok": True,
-                        "board_token_prefix": str(payload.get("board_token", ""))[:12],
-                    }
-                return
-
-            if path in {"/api/v1/report/comparison", "/api/report/comparison"}:
-                with self.server.track_active_request(), collector.span("comparison_report"):
-                    obs_result = schedule_read(
-                        session_id,
-                        "对比报告",
-                        lambda: self._handle_report_comparison(body),
-                        "normal",
-                    )
-                return
-
-            if path in {"/api/v1/scan-rails", "/api/scan-rails"}:
-                with self.server.track_active_request(), collector.span("scan_rails"):
-                    data = self._decode_json_object(body)
-                    if data.get("progressive") is True:
-                        payload = self._handle_scan_rails(data)
-                    else:
-                        payload = schedule_read(
-                            session_id, "scan_rails", lambda: self._handle_scan_rails(data),
-                            "interactive",
-                        )
-                    obs_result = {
-                        "ok": True,
-                        "scanned_count": payload.get("scanned_count"),
-                    }
-                    telemetry_props = {
-                        "scanned_rails_bucket": bucket_count(payload.get("scanned_count", 0)),
-                    }
-                return
-
-            if path in {"/api/v1/intent", "/api/intent"}:
-                obs_result = self._handle_intent_post(body)
-                return
-
-            if path == "/api/v1/cache/clear":
-                obs_result = self.server.scheduler.run(
-                    session_id, "清除缓存", lambda: self._handle_cache_clear(body), "write"
-                )
-                return
-
-            if path == "/api/v1/ota/apply":
-                obs_result = self._handle_ota_catalog_apply(body)
-                return
-
-            if path == "/api/v1/ota/rollback":
-                obs_result = self._handle_ota_catalog_rollback()
-                return
-
-            if path == "/api/v1/ota/sync":
-                obs_result = self._handle_ota_catalog_sync(body)
-                return
-
-            if path == "/api/v1/sessions/register":
-                obs_result = self._handle_session_register(body)
-                return
-
-            if path == "/api/v1/sessions/heartbeat":
-                obs_result = self._handle_session_heartbeat(body)
-                return
-
-            if path == "/api/v1/sessions/context":
-                obs_result = self._handle_session_context(body)
-                return
-
-            if path == "/api/v1/sessions/disconnect":
-                obs_result = self._handle_session_disconnect(body)
-                return
-
-            if path == "/api/v1/sessions/dispatch":
-                obs_result = self._handle_session_dispatch(body)
-                return
-
-            if path == "/api/v1/sessions/complete":
-                obs_result = self._handle_session_complete(body)
-                return
-
-            if path in _GATE_CHECK_ROUTES:
-                stage = "gate_" + path.rsplit("/", 1)[-1]
-                if stage in {"gate_padcheck", "gate_dfm"}:
-                    request = self._decode_json_object(body)
-                    if request.get("progressive") is True:
-                        from eprjphys.solvers.gate_progress import gate_stages
-
-                        gate = stage[5:]
-                        with self._maybe_enforce_session_routing(request):
-                            self._start_progressive(
-                                "gate/" + gate, gate_stages(gate),
-                                lambda job: self._geometry_gate(gate, request, job),
-                            )
-                        obs_result = {"ok": True, "progressive": True}
-                        return
-                with self.server.track_active_request(), collector.span(stage):
-                    obs_status, obs_result, telemetry_props, obs_error_code = (
-                        schedule_read(
-                            session_id,
-                            stage,
-                            lambda: self._dispatch_gate_check(path, body),
-                            "interactive",
-                        )
-                    )
-                return
-
-            if path in _VCS_CI_ROUTES:
-                data = self._decode_json_object(body, allow_empty=True)
-                enabled, ratio = _parse_performance_mode_params(data)
-                read = _project_readonly(path, data)
-                with performance_budget_scope(enabled, ratio=ratio):
-                    obs_status, obs_result, obs_error, obs_error_code = self.server.scheduler.run(
-                        session_id,
-                        "签核" if path == "/api/v1/ci/run" else "读取工程" if read else "工程事务",
-                        lambda: self._dispatch_vcs_or_ci(path, body, collector),
-                        "interactive" if read else "write",
-                    )
-                return
-
-            obs_status = "failed"
-            obs_error_code = "NOT_FOUND"
-            self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
-        except JobRejectedError as exc:
-            obs_status = "failed"
-            obs_error_code = str(exc)
-            self._send_json(
-                409,
-                {
-                    "ok": False,
-                    "error_code": str(exc),
-                    "error": str(exc),
+                    "error_code": code,
+                    "error": code,
                     "user_title": "本地引擎正忙",
                     "user_message": "当前已有计算或工程事务正在执行，请稍候片刻再重试。",
                     "hints": ["可在底部引擎状态面板中查看或取消正在进行的任务。"],
-                    "technical_detail": sanitize_error_text(str(exc), max_chars=400),
+                    "technical_detail": sanitize_error_text(code, max_chars=400),
                 },
             )
-        except LargeProjectConfirmRequiredError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "LARGE_PROJECT_CONFIRM_REQUIRED"
-            self._send_large_project_confirm_required(exc)
-        except OverflowError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "PAYLOAD_TOO_LARGE"
+            return RouteResult(obs_status="failed", obs_error_code=code)
+        if isinstance(exc, LargeProjectConfirmRequiredError):
+            ctx.board._send_large_project_confirm_required(exc)
+            return RouteResult(
+                obs_status="failed",
+                obs_error=exc,
+                obs_error_code="LARGE_PROJECT_CONFIRM_REQUIRED",
+            )
+        if isinstance(exc, OverflowError):
             self._send_error_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, exc)
-        except (VaultAccessDeniedError, VaultDecryptionError) as exc:
-            obs_status, obs_error, obs_error_code = "failed", exc, "VAULT_ACCESS_DENIED"
+            return RouteResult(
+                obs_status="failed",
+                obs_error=exc,
+                obs_error_code="PAYLOAD_TOO_LARGE",
+            )
+        if isinstance(exc, (VaultAccessDeniedError, VaultDecryptionError)):
             self._send_json(
                 403,
                 {
                     "ok": False,
-                    "error_code": obs_error_code,
+                    "error_code": "VAULT_ACCESS_DENIED",
                     "message": VAULT_ACCESS_HINT,
                     "error": VAULT_ACCESS_HINT,
                 },
             )
-        except BoardTokenNotFoundError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "BOARD_TOKEN_NOT_FOUND"
+            return RouteResult(
+                obs_status="failed",
+                obs_error=exc,
+                obs_error_code="VAULT_ACCESS_DENIED",
+            )
+        if isinstance(exc, BoardTokenNotFoundError):
             self._send_error_json(HTTPStatus.NOT_FOUND, exc)
-        except EnvelopeError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = exc.error_code
+            return RouteResult(
+                obs_status="failed",
+                obs_error=exc,
+                obs_error_code="BOARD_TOKEN_NOT_FOUND",
+            )
+        if isinstance(exc, EnvelopeError):
             env = make_error_envelope(
                 exc.error_code,
                 sanitize_error_text(exc.detail_message, max_chars=400),
@@ -1700,10 +710,8 @@ class _BridgeRequestHandler(
             env["hints"] = ["点击「同步并检查」重新读取当前 PCB 工程后再试。"]
             env["technical_detail"] = sanitize_error_text(exc.detail_message, max_chars=800)
             self._send_json(HTTPStatus.BAD_REQUEST, env)
-        except LeaseRoutingError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = exc.code
+            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
+        if isinstance(exc, LeaseRoutingError):
             payload = exc.to_dict()
             payload["error_type"] = "LeaseRoutingError"
             payload.setdefault("user_title", "工程会话切换中")
@@ -1713,10 +721,8 @@ class _BridgeRequestHandler(
             )
             payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
             self._send_json(_lease_error_http_status(exc.code), payload)
-        except CoordinatorError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = exc.error_code
+            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.code)
+        if isinstance(exc, CoordinatorError):
             payload = exc.to_envelope()
             payload["error_type"] = "CoordinatorError"
             payload.setdefault("user_title", "本地求解调度异常")
@@ -1726,10 +732,8 @@ class _BridgeRequestHandler(
             )
             payload.setdefault("technical_detail", sanitize_error_text(str(exc), max_chars=800))
             self._send_json(_coordinator_error_http_status(exc.error_code), payload)
-        except SolverWorkerError as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = exc.error_code
+            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
+        if isinstance(exc, SolverWorkerError):
             env = make_error_envelope(
                 exc.error_code,
                 sanitize_error_text(str(exc), max_chars=400),
@@ -1765,97 +769,244 @@ class _BridgeRequestHandler(
                 ]
             env["technical_detail"] = sanitize_error_text(str(exc), max_chars=800)
             self._send_json(_worker_error_http_status(exc.error_code), env)
-        except (
-            BridgeValidationError,
-            ValueError,
-            TypeError,
-            json.JSONDecodeError,
-            binascii.Error,
-            zipfile.BadZipFile,
-        ) as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "BAD_REQUEST"
+            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code=exc.error_code)
+        if isinstance(
+            exc,
+            (
+                BridgeValidationError,
+                ValueError,
+                TypeError,
+                json.JSONDecodeError,
+                binascii.Error,
+                zipfile.BadZipFile,
+            ),
+        ):
             self._send_error_json(HTTPStatus.BAD_REQUEST, exc)
+            return RouteResult(obs_status="failed", obs_error=exc, obs_error_code="BAD_REQUEST")
+        self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
+        return RouteResult(
+            obs_status="failed",
+            obs_error=exc,
+            obs_error_code="INTERNAL_SERVER_ERROR",
+        )
+
+    def _execute_request(self, method: HttpMethod) -> None:
+        """Shared request execution pipeline for GET, POST, and DELETE."""
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        route = BRIDGE_ROUTE_TABLE.match(method, path)
+        drain_on_error = route.drain_body_on_error if route is not None else (method == "POST")
+
+        if (
+            not BRIDGE_ROUTE_TABLE.is_host_exempt(method, path, route=route)
+            and self._reject_disallowed_host()
+        ):
+            if drain_on_error:
+                self._drain_request_body_quietly()
+            return
+
+        if (route is None or route.origin_mode != "control_csrf") and (
+            self._reject_disallowed_origin(route=route)
+        ):
+            if drain_on_error:
+                self._drain_request_body_quietly()
+            return
+
+        query = parse_qs(parsed.query)
+        req_id = self._request_id()
+        session_id = self._request_session_id()
+        operation = f"{method} {path}"
+        collector = TimingCollector(request_id=req_id, path=operation)
+        token = activate_timing_collector(collector)
+
+        if method == "GET":
+            start_args: dict[str, Any] | None = (
+                {"query_keys": sorted(query.keys())} if query else None
+            )
+        elif method == "POST":
+            start_args = {
+                "content_type": (self.headers.get("Content-Type") or "").split(";")[0].strip()
+            }
+        else:
+            start_args = None
+
+        self.server.execution_history.start(
+            operation,
+            request_id=req_id,
+            session_id=session_id,
+            args=start_args,
+        )
+        self._last_http_status = None
+        outcome = RouteResult()
+        ctx = self._request_context()
+        try:
+            if route is None:
+                if method == "POST":
+                    self._read_body()
+                outcome = RouteResult(obs_status="failed", obs_error_code="NOT_FOUND")
+                self._send_error_json(
+                    HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound"
+                )
+            elif route.origin_mode == "control_csrf" and self._reject_control_csrf():
+                outcome = RouteResult(obs_status="failed", obs_error_code="CSRF_FORBIDDEN")
+            else:
+                body = self._read_body() if route.read_body else b""
+                req = RouteRequest(
+                    method=method,
+                    path=path,
+                    query=query,
+                    body=body,
+                    req_id=req_id,
+                    session_id=session_id,
+                    collector=collector,
+                    schedule_read=self._make_schedule_read(body) if method == "POST" else None,
+                )
+                raw_outcome = route.handler(ctx, req)
+                if isinstance(raw_outcome, RouteResult):
+                    outcome = raw_outcome
+                elif raw_outcome is not None:
+                    outcome = RouteResult(obs_result=raw_outcome)
         except Exception as exc:
-            obs_status = "failed"
-            obs_error = exc
-            obs_error_code = "INTERNAL_SERVER_ERROR"
-            self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
+            outcome = self._map_exception_to_response(exc, ctx)
         finally:
             self._decoded_json_cache = None
             self._record_observability(
-                f"POST {path}",
+                operation,
                 req_id=req_id,
                 session_id=session_id,
                 args_summary=None,
                 collector=collector,
-                status=obs_status,
-                result=obs_result,
-                error=obs_error,
-                error_code=obs_error_code,
-                telemetry_props=telemetry_props,
+                status=outcome.obs_status,
+                result=outcome.obs_result,
+                error=outcome.obs_error,
+                error_code=outcome.obs_error_code,
+                telemetry_props=outcome.telemetry_props,
             )
             reset_timing_collector(token)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        if self._reject_disallowed_host():
+            return
+        if self._reject_disallowed_origin():
+            return
+        try:
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def end_headers(self) -> None:
+        # OTA responses already supply their own no-store and nosniff headers.
+        pending = getattr(self, "_headers_buffer", ())
+        headers = {line.partition(b":")[0].lower() for line in pending}
+        if b"cache-control" not in headers:
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, private")
+        if b"x-content-type-options" not in headers:
+            self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Pragma", "no-cache")
+        # Never interpret an unread or ambiguous body as the next request.
+        if getattr(self, "headers", None) is not None:
+            lengths = self.headers.get_all("Content-Length", [])
+            transfer = self.headers.get("Transfer-Encoding")
+            if (
+                (not self._body_consumed and (transfer or any(n != "0" for n in lengths)))
+                or len(lengths) > 1
+                or (transfer and lengths)
+            ):
+                self.close_connection = True
+        if b"content-length" not in headers and b"transfer-encoding" not in headers:
+            self.close_connection = True
+        if self.close_connection and b"connection" not in headers:
+            self.send_header("Connection", "close")
+        super().end_headers()
+
+    def _resolve_request_vault_key(self) -> bytes:
+        values = self.headers.get_all("X-EprjPhys-Vault-Key")
+        if not values:
+            return self.server.ephemeral_vault_key
+        if len(values) != 1 or not re.fullmatch("[0-9a-fA-F]{64}", values[0]):
+            raise BridgeValidationError(
+                "Supply one X-EprjPhys-Vault-Key with exactly 64 hexadecimal characters "
+                "or omit it to use the local vault.",
+                error_code="INVALID_VAULT_KEY",
+            )
+        return hkdf_sha256(bytes.fromhex(values[0]), salt=b"eprjphys/v1", info=b"bridge-vault")[:32]
+
+    def _with_vault(self, handler: Callable[[], None]) -> None:
+        instances = self.headers.get_all("X-EprjPhys-Instance-Id")
+        if instances and instances != [self.server.life.instance]:
+            self.close_connection = True
+            self._send_json(
+                409,
+                {
+                    "ok": False,
+                    "error_code": "DAEMON_INSTANCE_CHANGED",
+                    "error": "Daemon instance changed. Reconnect to the local engine.",
+                },
+            )
+            return
+        try:
+            key = self._resolve_request_vault_key()
+        except BridgeValidationError as exc:
+            self.close_connection = True
+            self._send_error_json(400, exc)
+            return
+        with vault_key_scope(key):
+            handler()
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._with_vault(self._serve_get)
+
+    def _serve_get(self) -> None:
+        self._execute_request("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self._normalized_route_path()
+        route = BRIDGE_ROUTE_TABLE.match("POST", path)
+        life = self.server.life
+        control = route is not None and route.draining_policy in {"allow_control", "mcp_post"}
+        track_work = True if route is None else route.track_work_post
+        with life.lock:
+            admitted = not life.stopping and (not life.draining or control)
+            if admitted:
+                life.active += 1
+                if track_work:
+                    life.work_posts.add(threading.current_thread())
+        if not admitted:
+            self._request_context().system._reject_draining()
+            return
+        try:
+            if route is None or route.apply_post_io_timeout:
+                self.connection.settimeout(self.post_io_timeout_s)
+            # Only opt-in solve requests can be cancelled by transport id.
+            # Do not propagate this capability into writes, control or CI.
+            raw_id = (self.headers.get("X-Request-Id") or "").strip()
+            ticket = (
+                raw_id
+                if (
+                    route is not None
+                    and route.allow_solve_cancel_ticket
+                    and re.fullmatch(r"solve-[A-Za-z0-9-]{1,80}", raw_id)
+                )
+                else None
+            )
+            request_token = current_request_id.set(ticket)
+            try:
+                self._with_vault(self._serve_post)
+            finally:
+                current_request_id.reset(request_token)
+        finally:
+            with life.lock:
+                life.active -= 1
+                life.work_posts.discard(threading.current_thread())
+
+    def _serve_post(self) -> None:
+        self._execute_request("POST")
 
     def do_DELETE(self) -> None:  # noqa: N802
         self._with_vault(self._serve_delete)
 
     def _serve_delete(self) -> None:
-        if self._reject_disallowed_host():
-            return
-        if self._reject_disallowed_origin():
-            return
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        req_id = self._request_id()
-        session_id = self._request_session_id()
-        collector = TimingCollector(request_id=req_id, path=f"DELETE {path}")
-        token = activate_timing_collector(collector)
-        self.server.execution_history.start(
-            f"DELETE {path}",
-            request_id=req_id,
-            session_id=session_id,
-            args=None,
-        )
-        obs_status = "completed"
-        obs_result: Any = None
-        obs_error: BaseException | None = None
-        obs_error_code: str | None = None
-        self._last_http_status = None
-        try:
-            if path in _MCP_PATHS and self.server.mcp_host is not None:
-                if self.server.draining and not self.headers.get(
-                    "Mcp-Session-Id"
-                ):
-                    self._reject_draining()
-                    obs_status = "failed"
-                    obs_error_code = "DAEMON_DRAINING"
-                    return
-                profile = PCB_PROFILE if path == PCB_MCP_PATH else None
-                obs_status, obs_result, obs_error_code = self.server.mcp_host.handle_http(
-                    self,
-                    body=b"",
-                    profile=profile,
-                )
-                return
-            obs_status = "failed"
-            obs_error_code = "NOT_FOUND"
-            self._send_error_json(HTTPStatus.NOT_FOUND, f"Unknown endpoint: {path}", "NotFound")
-        except Exception as exc:
-            obs_status = "failed"
-            obs_error = exc
-            self._send_error_json(HTTPStatus.INTERNAL_SERVER_ERROR, exc)
-        finally:
-            self._record_observability(
-                f"DELETE {path}",
-                req_id=req_id,
-                session_id=session_id,
-                args_summary=None,
-                collector=collector,
-                status=obs_status,
-                result=obs_result,
-                error=obs_error,
-                error_code=obs_error_code,
-            )
-            reset_timing_collector(token)
+        self._execute_request("DELETE")

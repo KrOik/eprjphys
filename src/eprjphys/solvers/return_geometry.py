@@ -153,10 +153,7 @@ def _clean_polygon(
         return None
     if poly.is_valid:
         return poly
-    if len(valid_holes) >= 16:
-        cleaned = repair_polygon_with_holes(exterior_mm, valid_holes)
-    else:
-        cleaned = make_valid(poly)
+    cleaned = repair_polygon_with_holes(exterior_mm, valid_holes) if len(valid_holes) >= 16 else make_valid(poly)
     return None if cleaned.is_empty else cleaned
 
 

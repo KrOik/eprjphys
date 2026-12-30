@@ -45,8 +45,8 @@ features:
     details: 滤波器拓扑参数计算、目标截止频率反算、波特图与阶跃响应、自定义预设、E24 标准阻容对齐、接口防护选型与外部接口识别。
     link: /filter-esd/filter-calculator-presets
     linkText: 查看教程
-  - title: 审查、签核、版本与趋势
-    details: 二维版本视觉对比、ECN 变更与物理归因、多阶段硬件签核、制板与三维干涉核验、版本库与二进制协作锁及多版本质量趋势分析。
+  - title: 审查、预检、版本与趋势
+    details: 二维版本视觉对比、ECN 变更与物理归因、多阶段硬件预检、制板与三维干涉核验、版本库与二进制协作锁及多版本质量趋势分析。
     link: /review/canvas-diff-modes
     linkText: 查看教程
   - title: 规则配置与自动化接口

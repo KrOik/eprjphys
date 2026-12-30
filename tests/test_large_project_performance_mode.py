@@ -7,17 +7,16 @@ import math
 import os
 import re
 import subprocess
-import threading
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from bridge_helpers import _post_json
+from bridge_helpers import running_bridge as _running_bridge
 from eprjphys.adapters import load_board
 from eprjphys.adapters.topology import draft_project_intent
 from eprjphys.core.ir import BoardGeometry, StackupLayer
@@ -42,7 +41,6 @@ from eprjphys.pipeline import run_board_analysis
 from eprjphys.server import http_bridge as http_bridge_mod
 from eprjphys.server.http_bridge import (
     _build_analysis_cache_key,
-    create_bridge_server,
 )
 from eprjphys.solvers.worker_runner import TerminableSolverRunner
 from eprjphys.vcs.store import HardwareRepo
@@ -53,38 +51,6 @@ IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
 PHYSICS_ANALYSIS_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "physics_analysis.js"
 
 
-@contextmanager
-def _running_bridge(cache_dir: Path | None = None) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        cache_dir=cache_dir,
-        quiet=True,
-    )
-    host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
-def _post_json(url: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read().decode("utf-8"))
 
 
 def _post_bytes(url: str, raw: bytes, filename: str) -> tuple[int, dict[str, Any]]:

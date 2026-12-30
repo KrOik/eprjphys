@@ -13,7 +13,9 @@ from eprjphys.core.component_catalog import (
 )
 from eprjphys.core.component_models import CapacitorModelSpec
 from eprjphys.core.intent import (
-    _ACTIVE_DEVICE_REF_RE,
+    ACTIVE_DEVICE_REF_RE as _ACTIVE_DEVICE_REF_RE,
+)
+from eprjphys.core.intent import (
     UNIT_CURRENT_A,
     LoadGroupIntent,
     LoadStep,

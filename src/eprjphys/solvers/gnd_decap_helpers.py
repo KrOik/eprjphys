@@ -24,10 +24,12 @@ from eprjphys.core.passive_fields import (
     PACKAGE_CAP_RL,
     capacitor_fields,
     package_cap_rl,
-    reactive as _parse_passive_reactive,
 )
 from eprjphys.core.passive_fields import (
-    _size as _passive_cap_package_size,
+    package_size as _passive_cap_package_size,
+)
+from eprjphys.core.passive_fields import (
+    reactive as _parse_passive_reactive,
 )
 from eprjphys.core.pinout import ProjectPinNetlist, natural_sort_key
 from eprjphys.core.progressive import current_progressive_tracker
@@ -198,9 +200,7 @@ def _is_passive_by_footprint(ref: str, comp: Component | None) -> bool:
         return True
     if desc and (_PASSIVE_SHIELD_MECH_FP_RE.search(desc) or _MAGNETICS_HINT_RE.search(desc)):
         return True
-    if val and _IND_VAL_RE.match(val) and not _MOSFET_REF_RE.match(ref):
-        return True
-    return False
+    return bool(val and _IND_VAL_RE.match(val) and not _MOSFET_REF_RE.match(ref))
 
 
 def is_connector_component(ref: str, comp: Component | None = None) -> bool:
