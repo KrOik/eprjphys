@@ -4,11 +4,15 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel
+from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, path_extra
 
 
 class RepositoryRequest(McpRequestModel):
-    repo_root: str = Field(min_length=1, description="Hardware repository directory.")
+    repo_root: str = Field(
+        min_length=1,
+        description="Hardware repository directory.",
+        json_schema_extra=path_extra(),
+    )
 
 
 class InitRequest(RepositoryRequest):
@@ -61,13 +65,23 @@ class TagRequest(RepositoryRequest):
 class CheckoutRequest(RepositoryRequest):
     ref: str = Field(min_length=1, description="Commit ID, tag or branch to extract.")
     output_path: str = Field(
-        min_length=1, description="New file under the repository, no overwrite."
+        min_length=1,
+        description="New file under the repository, no overwrite.",
+        json_schema_extra=path_extra(),
     )
 
 
 class RevertRequest(McpRequestModel):
-    repo_root: str | None = Field(None, description="Repository root for a local PCB.")
-    board_path: str | None = Field(None, description="Clean tracked PCB file.")
+    repo_root: str | None = Field(
+        None,
+        description="Repository root for a local PCB.",
+        json_schema_extra=path_extra(),
+    )
+    board_path: str | None = Field(
+        None,
+        description="Clean tracked PCB file.",
+        json_schema_extra=path_extra(),
+    )
     board_ref: str | None = Field(None, description="Board handle from workbench sync.")
     board_token: str | None = Field(None, description="Synchronized workspace token.")
     ref: str = Field(

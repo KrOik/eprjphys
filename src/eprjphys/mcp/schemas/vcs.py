@@ -8,7 +8,13 @@ from typing import Any, Literal
 
 from pydantic import Field, JsonValue, field_validator
 
-from eprjphys.mcp.schemas.common import McpOutputModel, McpRequestModel, ResponseDetail
+from eprjphys.mcp.schemas.common import (
+    PATH_KIND_VCS_REF_OR_PATH,
+    McpOutputModel,
+    McpRequestModel,
+    ResponseDetail,
+    path_extra,
+)
 
 WatermarkSurface = Literal[
     "ci",
@@ -43,10 +49,12 @@ class VcsStatusRequest(McpRequestModel):
         description=(
             "Hardware VCS repository root directory (defaults to '.' or managed board root)."
         ),
+        json_schema_extra=path_extra(),
     )
     board_path: str | None = Field(
         default=None,
         description="Optional working PCB path to check dirty state against HEAD.",
+        json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
@@ -80,6 +88,7 @@ class VcsCommitRequest(McpRequestModel):
     board_path: str | None = Field(
         default=None,
         description="PCB project path to commit.",
+        json_schema_extra=path_extra(),
     )
     board_ref: str | None = Field(
         default=None,
@@ -92,6 +101,7 @@ class VcsCommitRequest(McpRequestModel):
     repo_root: str | None = Field(
         default=None,
         description="Repository root directory.",
+        json_schema_extra=path_extra(),
     )
     author: str = Field(
         default="agent",
@@ -153,6 +163,7 @@ class VcsLogRequest(McpRequestModel):
     repo_root: str = Field(
         default=".",
         description="Hardware VCS repository root directory.",
+        json_schema_extra=path_extra(),
     )
     ref: str | None = Field(
         default=None,
@@ -221,14 +232,17 @@ class VcsDiffRequest(McpRequestModel):
     base: str = Field(
         min_length=1,
         description="Base VCS ref or PCB path.",
+        json_schema_extra=path_extra(PATH_KIND_VCS_REF_OR_PATH),
     )
     head: str = Field(
         min_length=1,
         description="Head VCS ref or PCB path.",
+        json_schema_extra=path_extra(PATH_KIND_VCS_REF_OR_PATH),
     )
     repo_root: str | None = Field(
         default=None,
         description="Repository root directory.",
+        json_schema_extra=path_extra(),
     )
     limit: int = Field(
         default=20,
@@ -257,18 +271,22 @@ class VcsDiffRequest(McpRequestModel):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     out_html: str | None = Field(
         default=None,
         description="New HTML visual diff path.",
+        json_schema_extra=path_extra(),
     )
     out_md: str | None = Field(
         default=None,
         description="New Markdown summary path.",
+        json_schema_extra=path_extra(),
     )
     out_csv: str | None = Field(
         default=None,
         description="New CSV change table path.",
+        json_schema_extra=path_extra(),
     )
     title: str | None = Field(
         default=None,
@@ -303,6 +321,7 @@ class VcsLockRequest(McpRequestModel):
     repo_root: str = Field(
         default=".",
         description="Repository root directory.",
+        json_schema_extra=path_extra(),
     )
     target: str = Field(
         min_length=1,
@@ -362,6 +381,7 @@ class VcsUnlockRequest(McpRequestModel):
     repo_root: str = Field(
         default=".",
         description="Hardware VCS repository root directory.",
+        json_schema_extra=path_extra(),
     )
     target: str | None = Field(
         default=None,
@@ -400,6 +420,7 @@ class VcsLocksRequest(McpRequestModel):
     repo_root: str = Field(
         default=".",
         description="Hardware VCS repository root directory.",
+        json_schema_extra=path_extra(),
     )
     include_expired: bool = Field(
         default=False,
@@ -427,10 +448,12 @@ class WatermarkEmbedRequest(McpRequestModel):
     src_path: str | None = Field(
         default=None,
         description="Source file path (exclusive with text).",
+        json_schema_extra=path_extra(),
     )
     dst_path: str | None = Field(
         default=None,
         description="Output file path (default in-place).",
+        json_schema_extra=path_extra(),
     )
     text: str | None = Field(
         default=None,
@@ -479,6 +502,7 @@ class WatermarkExtractRequest(McpRequestModel):
     src_path: str | None = Field(
         default=None,
         description="Filesystem path of the file/archive to inspect (exclusive with `text`).",
+        json_schema_extra=path_extra(),
     )
     text: str | None = Field(
         default=None,

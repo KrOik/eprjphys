@@ -14,6 +14,7 @@ from eprjphys.mcp.schemas.common import (
     IndexedBoardSourceMixin,
     McpOutputModel,
     McpRequestModel,
+    path_extra,
 )
 from eprjphys.orchestration.thermal_schemas import ThermalSolveOptions, ThermalTrialDeviceSpec
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
@@ -45,7 +46,9 @@ class PowerScreeningMixin(BoardSourceMixin):
 class PowerAnalysisBaseRequest(BoardSourceMixin):
     """Shared 2.5D DC IR / coupled electro-thermal solver parameters."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     net: str | None = Field(default=None, description="Rail net.")
     source_refs: list[str] | None = Field(default=None, description="Source refs.")
     sink_refs: list[str] | None = Field(default=None, description="Load refs.")
@@ -97,7 +100,9 @@ class PowerSolveResponse(McpOutputModel):
 class PowerHeatmapRequest(PowerAnalysisBaseRequest):
     """Input schema for `eprjphys_power_heatmap`."""
 
-    output_html: str = Field(min_length=1, description="Output .html path.")
+    output_html: str = Field(
+        min_length=1, description="Output .html path.", json_schema_extra=path_extra()
+    )
 
 
 class PowerHeatmapResponse(McpOutputModel):
@@ -110,14 +115,18 @@ class PowerHeatmapResponse(McpOutputModel):
 class PowerPdntargetRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_pdn_target`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     config: TargetOptions | None = Field(default=None, description="Target options.")
 
 
 class PowerIntegrityRequest(BoardSourceMixin):
     """Shared input schema for `zprofile`, `margins`, and `crosstalk` power integrity tools."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerZprofileRequest(PowerIntegrityRequest):
@@ -142,7 +151,9 @@ class PowerIntegrityResponse(McpOutputModel):
 class PowerTriageRequest(PowerScreeningMixin):
     """Input schema for `eprjphys_power_scan`."""
 
-    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Power-intent YAML.", json_schema_extra=path_extra()
+    )
     dx_mm: float = Field(default=0.5, gt=0.0, description="Mesh pitch (mm).")
     coupled: bool = Field(default=False, description="Coupled thermal solve.")
     ambient_temp_c: float = Field(default=25.0, description="Ambient temp (C).")
@@ -160,7 +171,9 @@ class PowerTriageResponse(McpOutputModel):
 class PowerViastudyRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_via_study`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     config: TrialOptions | None = Field(None, description="Via/copper trial.")
 
 
@@ -178,7 +191,9 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
         default="compact",
         description="Detail ('changes' needs 2nd PCB).",
     )
-    after_board_path: str | None = Field(default=None, min_length=1, description="2nd PCB path.")
+    after_board_path: str | None = Field(
+        default=None, min_length=1, description="2nd PCB path.", json_schema_extra=path_extra()
+    )
     after_board_ref: str | None = Field(default=None, min_length=1, description="2nd c_* ref.")
     after_pcb_index: int | None = Field(default=None, ge=1, description="2nd PCB index.")
     pairs: list[PadPairSpec] | None = Field(
@@ -215,7 +230,9 @@ class PowerResistanceResponse(McpOutputModel):
 class PowerThermalCatalogRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_thermal_catalog`."""
 
-    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Power-intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerThermalCatalogResponse(McpOutputModel):
@@ -228,7 +245,9 @@ class PowerThermalCatalogResponse(McpOutputModel):
 class PowerThermalSolveRequest(ThermalSolveOptions, BoardSourceMixin):
     """Input schema for `eprjphys_power_thermal_solve`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerThermalSolveResponse(McpOutputModel):
