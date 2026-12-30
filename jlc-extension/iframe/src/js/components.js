@@ -578,8 +578,8 @@
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
       const demoTitle = connected
-        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
+        ? '一键加载内置参考示例板，保留在当前工作空间'
+        : '离线瞬时预览内置参考示例板，无需连接引擎';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -640,8 +640,8 @@
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const demoTitle = connected
-        ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
+        ? '一键加载内置参考示例板，保留在当前工作空间'
+        : '离线瞬时预览内置参考示例板，无需连接引擎';
       const blocks = host.matches && host.matches('[data-eds-board-actions]')
         ? [host]
         : Array.from(host.querySelectorAll('[data-eds-board-actions]'));

@@ -23,16 +23,16 @@ def _post(base: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, An
     return http_json(f"{base}{path}", method="POST", payload=body, timeout=120.0)
 
 
-def test_demo_board_package_data_parses_official_stm32_board() -> None:
+def test_demo_board_package_data_parses_apache_reference_board() -> None:
     assert demo_board_bytes()[:2] == b"PK"
     intent = demo_intent_text()
     assert "+5V" in intent and "3V3" in intent
     board = load_board(demo_board_path())
     assert len(board.copper_layers()) == 2
-    assert {"+5V", "3V3", "GND", "USB_D+_PA12", "USB_D-_PA11"} <= set(board.nets)
-    assert len(board.components) >= 30
-    assert len(board.vias) >= 100
-    assert not board.nets["PA14/SWCLK"].is_high_speed
+    assert {"+5V", "3V3", "GND", "USB_DP", "USB_DM", "SWCLK"} <= set(board.nets)
+    assert len(board.components) >= 25
+    assert len(board.vias) >= 35
+    assert not board.nets["SWCLK"].is_high_speed
 
 
 @pytest.mark.parametrize("dx_mm", [0.2, 0.5])
@@ -123,7 +123,7 @@ def test_builtin_sample_inspect_loads_intent_and_exports_copy(demo_analysis: Any
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
+@pytest.mark.parametrize("demo_analysis", ["SWCLK"], indirect=True)
 def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analysis: Any) -> None:
     _, _, _, analysis = demo_analysis
     findings = analysis["findings"]
@@ -140,10 +140,10 @@ def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analys
     stitching = [p for p in patches if p["kind"] == "add_stitching_via"]
     (patch,) = stitching
     assert patch["hole_mil"] >= 12 and patch["diameter_mil"] >= 25
-    assert patch["dual_layer_copper"] and patch["signal_net"] == "PA14/SWCLK"
+    assert patch["dual_layer_copper"] and patch["signal_net"] == "SWCLK"
     (fixed,) = (f for f in findings if patch["patch_id"] in f["fix_patch_ids"])
     assert fixed["rule_code"] == "SI_MISSING_STITCH"
-    assert (fixed["x_mm"], fixed["y_mm"]) == (24.13, 20.066)
+    assert (fixed["x_mm"], fixed["y_mm"]) == pytest.approx((47.0, 18.8), abs=0.05)
     assert fixed["fix_steps"] == [patch["action_text"]]
     for row in analysis["return_path_violations"]:
         if row["id"] == fixed["id"]:
@@ -154,7 +154,7 @@ def test_demo_board_analysis_reports_structured_findings_and_patches(demo_analys
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("demo_analysis", ["PA14/SWCLK"], indirect=True)
+@pytest.mark.parametrize("demo_analysis", ["SWCLK"], indirect=True)
 def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -> None:
     base, _, inspected, analysis = demo_analysis
     native_ids = [p["patch_id"] for p in analysis["patches"] if p["kind"] == "add_stitching_via"]
@@ -171,8 +171,8 @@ def test_demo_board_what_if_patch_preview_improves_metrics(demo_analysis: Any) -
     # The same single transition must disappear from the grouped report.
     before_count = what_if["before"]["split_crossings_count"]
     assert before_count == analysis["summary"]["split_crossings_count"]
-    assert before_count == 16
-    assert what_if["after"]["split_crossings_count"] == 15
+    assert before_count == 3
+    assert what_if["after"]["split_crossings_count"] == 2
 
 
 @pytest.mark.integration

@@ -17,7 +17,6 @@ EXT_DIR = REPO_ROOT / "jlc-extension"
 REQUIRED_LICENSE_FILES: tuple[str, ...] = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
-    "LICENSES/GPL-3.0-only.txt",
 )
 
 
@@ -75,7 +74,7 @@ def test_opentelemetry_apache_license_matches_root_license_verbatim() -> None:
     assert extracted_terms == expected_terms
 
 
-def test_third_party_notices_covers_three_noto_serif_sc_and_gpl3_demo() -> None:
+def test_third_party_notices_covers_three_noto_serif_sc_and_apache_demo() -> None:
     notices = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
 
     # three (MIT)
@@ -89,15 +88,25 @@ def test_third_party_notices_covers_three_noto_serif_sc_and_gpl3_demo() -> None:
     assert "scene/media/headlines.woff2" in notices
     assert ofl_text in notices
 
-    # GPL-3.0 demo board reference and verbatim license file
-    gpl_path = REPO_ROOT / "LICENSES" / "GPL-3.0-only.txt"
-    assert gpl_path.is_file()
-    gpl_text = gpl_path.read_text(encoding="utf-8")
-    assert "GNU GENERAL PUBLIC LICENSE" in gpl_text
-    assert "Version 3, 29 June 2007" in gpl_text
-    assert "END OF TERMS AND CONDITIONS" in gpl_text
-    assert "LICENSES/GPL-3.0-only.txt" in notices
+    # Canvas MIT attributions
+    assert "@tscircuit/circuit-to-canvas" in notices
+    assert "InteractiveHtmlBom" in notices
+
+    # Original Apache-2.0 reference board provenance (no GPL-3.0 board or license file)
+    assert not (REPO_ROOT / "LICENSES" / "GPL-3.0-only.txt").exists()
+    assert "GPL-3.0" not in notices
+    assert "LICENSES/GPL-3.0-only.txt" not in notices
     assert "src/eprjphys/demo/eprjphys_demo.epro2" in notices
+    assert "scripts/build_demo_board.py" in notices
+
+
+def test_web_and_offline_license_emitters_include_bundled_canvas_notices() -> None:
+    for rel in ("docs/guide/.vitepress/landing.mts", "scene/offline.js"):
+        src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "OFL.txt" in src, f"{rel} missing Noto Serif SC OFL.txt"
+        assert "LICENSE" in src, f"{rel} missing three/LICENSE"
+        assert "@tscircuit/circuit-to-canvas" in src, f"{rel} missing @tscircuit/circuit-to-canvas"
+        assert "InteractiveHtmlBom" in src, f"{rel} missing InteractiveHtmlBom"
 
 
 def test_readme_and_docs_guide_license_disclose_dual_license_scope() -> None:
@@ -138,18 +147,25 @@ def test_built_wheel_sdist_and_eext_bundle_all_required_license_files(tmp_path: 
     assert wheel_path.is_file()
     assert sdist_path.is_file()
 
-    # 1. Verify wheel contains all required license files and passes validate_engine_wheel
+    # 1. Verify wheel contains all required license files, zero GPL-3.0 files, and passes validate_engine_wheel
     _verify_wheel_licenses(wheel_path, version)
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        assert not any("GPL" in name.upper() for name in zf.namelist()), (
+            "Wheel must not contain any GPL license files"
+        )
     be.validate_engine_wheel(wheel_path.read_bytes(), version)
 
-    # 2. Verify sdist contains all required license files
+    # 2. Verify sdist contains all required license files and zero GPL-3.0 files
     with tarfile.open(sdist_path, "r:gz") as tf:
         sdist_names = set(tf.getnames())
         prefix = f"eprjphys-{version}"
         for rel in REQUIRED_LICENSE_FILES:
             assert f"{prefix}/{rel}" in sdist_names, f"sdist missing {rel}"
+        assert not any("GPL" in name.upper() for name in sdist_names), (
+            "sdist must not contain any GPL license files"
+        )
 
-    # 3. Build .eext archive and verify archive licenses and size budget
+    # 3. Build .eext archive and verify archive licenses, zero GPL-3.0 content, and size budget
     out_eext = tmp_path / "eprjphys.eext"
     be.build_eext(
         EXT_DIR,
@@ -163,6 +179,13 @@ def test_built_wheel_sdist_and_eext_bundle_all_required_license_files(tmp_path: 
     assert out_eext.is_file()
     assert out_eext.stat().st_size <= be.MAX_EEXT_SIZE_BYTES
     _verify_eext_licenses(out_eext)
+    with zipfile.ZipFile(out_eext, "r") as zf:
+        assert not any("GPL" in name.upper() for name in zf.namelist()), (
+            ".eext archive must not contain any GPL license files"
+        )
+        iframe_html = zf.read("iframe/index.html").decode("utf-8", errors="ignore")
+        assert "offline-demo-stm32f103" not in iframe_html
+        assert "立创地阔星" not in iframe_html
 
     # 4. Removing any required license file from the wheel must fail validation
     dist_info = f"eprjphys-{version}.dist-info"

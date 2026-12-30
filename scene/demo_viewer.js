@@ -1,5 +1,5 @@
 // Interactive offline PCB demo viewer backed by PcbCanvasEngine and the
-// precomputed STM32F103 demo snapshot (zero local install required).
+// precomputed Apache-2.0 reference board snapshot (zero local install required).
 
 const SNAPSHOT_URL = new URL('../src/eprjphys/demo/demo_snapshot.json', import.meta.url)
 const ENGINE_URLS = [
@@ -90,7 +90,7 @@ export async function openInteractiveDemo(dialog) {
   }
 
   const statusEl = dialog.querySelector('#demoCoordReadout')
-  if (statusEl) statusEl.textContent = '正在加载预计算 STM32F103 示例板快照…'
+  if (statusEl) statusEl.textContent = '正在加载预计算参考示例板快照…'
 
   const { snapshot, PcbCanvasEngine } = await loadResources()
   const canvas = dialog.querySelector('#demoPcbCanvas')
@@ -136,7 +136,7 @@ export async function openInteractiveDemo(dialog) {
   }
 
   if (boardTitleEl) {
-    const filename = snapshot.inspect?.filename || '立创地阔星STM32F103示例板.epro2'
+    const filename = snapshot.inspect?.filename || 'eprjphys_reference_2layer.epro2'
     boardTitleEl.textContent = filename + ' · ' + layerNames.length + '层'
   }
 

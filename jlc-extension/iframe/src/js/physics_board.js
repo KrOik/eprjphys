@@ -1682,7 +1682,7 @@
       (insp.default_rail && analyses[insp.default_rail] ? insp.default_rail : null) ||
       Object.keys(analyses)[0] || '';
 
-    const boardToken = insp.board_token || 'offline-demo-stm32f103';
+    const boardToken = insp.board_token || 'offline-demo-reference-2layer';
     d.AppStore.patchBoard({
       boardReadVersion: (st.boardReadVersion || 0) + 1,
       requestGen: (st.requestGen || 0) + 1,
@@ -1691,7 +1691,7 @@
       offlineDemo: true,
       boardToken,
       geometryHash: insp.geometry_hash || boardToken,
-      filename: insp.filename || '立创地阔星STM32F103示例板.epro2',
+      filename: insp.filename || 'eprjphys_reference_2layer.epro2',
       sample: insp.sample || { kind: 'builtin', offline_snapshot: true },
       loadedBoardIdentity: null,
       loadedDocumentUuid: null,

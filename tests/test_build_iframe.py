@@ -348,6 +348,10 @@ vm.runInContext(
   sandbox
 );
 vm.runInContext(
+  fs.readFileSync(path.join(srcJs, 'core_utils.js'), 'utf8'),
+  sandbox
+);
+vm.runInContext(
   fs.readFileSync(path.join(srcJs, 'core_state.js'), 'utf8') +
   '\\nthis.__CHECK_METRIC_LABELS = CHECK_METRIC_LABELS;',
   sandbox
@@ -499,7 +503,7 @@ const sandbox = {{
 }};
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-for (const f of ['core_state.js', 'store.js', 'ws_analytics.js']) {{
+for (const f of ['core_utils.js', 'core_state.js', 'store.js', 'ws_analytics.js']) {{
   vm.runInContext(fs.readFileSync(path.join(srcJs, f), 'utf8'), sandbox);
 }}
 console.log('ok');

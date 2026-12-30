@@ -32,11 +32,11 @@ Scope and Boundaries
    owners.
 
 3. **Source code and third-party components**:
-   EprjPhys source code in this repository is separately licensed under the
-   Apache License, Version 2.0 (see `LICENSE` at the repository root).
-   Third-party software, fonts, and example hardware datasets are attributed
-   with their respective licenses in `THIRD_PARTY_NOTICES.md` and
-   `LICENSES/GPL-3.0-only.txt` at the repository root.
+   EprjPhys source code and the built-in synthetic reference board in this
+   repository are separately licensed under the Apache License, Version 2.0
+   (see `LICENSE` at the repository root). Third-party software and fonts are
+   attributed with their respective licenses in `THIRD_PARTY_NOTICES.md` at
+   the repository root.
 
 For the complete Chinese licensing statement and usage boundaries, see
 `docs/guide/disclaimer.md`.

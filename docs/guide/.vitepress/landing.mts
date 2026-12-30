@@ -15,6 +15,19 @@ if (!hasLanding && process.env.EPRJPHYS_REQUIRE_LANDING === '1') {
 const three = dirname(createRequire(import.meta.url).resolve('three'))
 const assetsDir = 'assets/home'
 
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
+
+function extractThirdPartyNotice(noticesText: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = noticesText.match(
+    new RegExp(`##\\s+\\d+\\.\\s+${escaped}[\\s\\S]*?\`\`\`text\\r?\\n([\\s\\S]*?)\\r?\\n\`\`\``),
+  )
+  if (!match) {
+    throw new Error(`Missing third-party notice section for ${heading} in THIRD_PARTY_NOTICES.md`)
+  }
+  return `=== ${heading} ===\n${match[1].trim()}`
+}
+
 async function bundle(outDir?: string) {
   const result = await build({
     root,
@@ -27,8 +40,13 @@ async function bundle(outDir?: string) {
     plugins: [{
       name: 'home-licenses',
       generateBundle() {
-        const source = [resolve(three, '../LICENSE'), resolve(root, 'media/OFL.txt')]
-          .map(file => readFileSync(file, 'utf8')).join('\n')
+        const notices = readFileSync(resolve(repoRoot, 'THIRD_PARTY_NOTICES.md'), 'utf8')
+        const source = [
+          readFileSync(resolve(three, '../LICENSE'), 'utf8').trim(),
+          readFileSync(resolve(root, 'media/OFL.txt'), 'utf8').trim(),
+          extractThirdPartyNotice(notices, '@tscircuit/circuit-to-canvas'),
+          extractThirdPartyNotice(notices, 'InteractiveHtmlBom'),
+        ].join('\n\n') + '\n'
         this.emitFile({ type: 'asset', fileName: 'licenses.txt', source })
       },
     }],
