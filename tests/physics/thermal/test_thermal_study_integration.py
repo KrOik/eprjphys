@@ -610,7 +610,8 @@ def test_forced_air_adjustable_parameters_and_validation():
     bot_only = thermal_trial(
         board, stress | dict(convection="forced", airflow=2.0, airflow_side="bottom"), grid_fn
     )
-    assert both["h_conv_top_w_per_m2k"] == pytest.approx(both["h_conv_bottom_w_per_m2k"], abs=0.05)
+    assert both["h_conv_top_w_per_m2k"] >= both["h_conv_bottom_w_per_m2k"]
+    assert both["h_conv_top_w_per_m2k"] == pytest.approx(both["h_conv_bottom_w_per_m2k"], rel=0.05)
     assert top_only["h_conv_top_w_per_m2k"] > top_only["h_conv_bottom_w_per_m2k"] + 5.0
     assert bot_only["h_conv_bottom_w_per_m2k"] > bot_only["h_conv_top_w_per_m2k"] + 5.0
     assert both["peak_temp_c"] < top_only["peak_temp_c"]

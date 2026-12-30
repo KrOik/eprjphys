@@ -1600,3 +1600,160 @@ def test_frozen_physics_boundary_constants_unchanged():
     assert pytest.approx(1.589e-5) == _AIR_NU_300K
     assert pytest.approx(0.0263) == _AIR_K_300K
     assert pytest.approx(0.707) == _AIR_PR
+
+
+def test_coupled_25d_peak_map_island_and_heat_balance_guards(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from eprjphys.solvers import thermal_25d as t25d
+
+    layers = [
+        LayerCopperSpec(
+            name="TopLayer",
+            thickness_m=oz_to_m(1.0),
+            polygons=[box(0.0, 0.0, 10.0, 2.0)],
+            z_mm=0.0,
+        )
+    ]
+    src = [TerminalSpec("SRC", "TopLayer", LineString([(0.0, 0.0), (0.0, 2.0)]), voltage_v=3.3)]
+    snk = [TerminalSpec("SNK", "TopLayer", LineString([(10.0, 0.0), (10.0, 2.0)]), current_a=1.0)]
+
+    # 1. Secondary island in peak_map_c shifting while primary temperature_c is flat
+    # must prevent false single-step convergence (step 1 compares against initial temp_field).
+    orig_solve_joule = t25d.CachedThermalModel.solve_with_joule
+    island_temps = [40.0, 42.0, 42.0]
+    step_idx = 0
+
+    def _island_solve(self, *args, **kwargs):
+        nonlocal step_idx
+        res = orig_solve_joule(self, *args, **kwargs)
+        flat_primary = np.full_like(res.temperature_c, 25.0)
+        peak_map = flat_primary.copy()
+        peak_map[0, 0, 0] = island_temps[min(step_idx, len(island_temps) - 1)]
+        step_idx += 1
+        return replace(
+            res,
+            temperature_c=flat_primary,
+            peak_map_c=peak_map,
+            peak_temp_c=float(peak_map.max()),
+            boundary_converged=True,
+            heat_balance_error_w=0.0,
+        )
+
+    monkeypatch.setattr(t25d.CachedThermalModel, "solve_with_joule", _island_solve)
+    res_island = solve_coupled_electro_thermal_25d(
+        layers=layers,
+        sources=src,
+        sinks=snk,
+        dx_mm=1.0,
+        dy_mm=1.0,
+        ambient_temp_c=25.0,
+        damping=1.0,
+        tol_c=1e-2,
+        max_iter=5,
+    )
+    assert res_island.converged is True
+    assert res_island.iterations == 3
+    assert res_island.trace[0].max_delta_t_c == pytest.approx(15.0)
+    assert res_island.trace[1].max_delta_t_c == pytest.approx(2.0)
+    assert res_island.trace[2].max_delta_t_c == pytest.approx(0.0)
+
+    # 2. Heat balance error exceeding tolerance must block convergence.
+    def _bad_hb_solve(self, *args, **kwargs):
+        res = orig_solve_joule(self, *args, **kwargs)
+        return replace(
+            res,
+            boundary_converged=True,
+            heat_balance_error_w=max(1e-3, 0.1 * res.total_power_w),
+        )
+
+    monkeypatch.setattr(t25d.CachedThermalModel, "solve_with_joule", _bad_hb_solve)
+    res_hb = solve_coupled_electro_thermal_25d(
+        layers=layers,
+        sources=src,
+        sinks=snk,
+        dx_mm=1.0,
+        dy_mm=1.0,
+        ambient_temp_c=25.0,
+        tol_c=1e-2,
+        max_iter=4,
+    )
+    assert res_hb.converged is False
+    assert res_hb.iterations == 4
+
+
+def test_scalar_coupled_electro_thermal_divergence_and_ir_sync(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from eprjphys.solvers import electro_thermal as et
+    from eprjphys.solvers.dc_ir import solve_dc_ir_grid
+
+    copper = np.ones((4, 16), dtype=bool)
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:, 0] = True
+    snk[:, -1] = True
+
+    # 1. Converged scalar coupled solve synchronizes final_ir_result with steady_temp_c.
+    res = et.solve_coupled_electro_thermal(
+        copper_mask=copper,
+        dx_m=1e-3,
+        dy_m=1e-3,
+        thickness_m=oz_to_m(1.0),
+        source_mask=src,
+        sink_mask=snk,
+        current_a=5.0,
+        r_theta_c_per_w=40.0,
+        device_power_w=0.5,
+        ambient_temp_c=25.0,
+        tol_c=1e-1,
+    )
+    assert res.converged is True
+    assert res.thermal_runaway_risk is False
+    direct_ir = solve_dc_ir_grid(
+        copper_mask=copper,
+        dx_m=1e-3,
+        dy_m=1e-3,
+        thickness_m=oz_to_m(1.0),
+        source_mask=src,
+        sink_mask=snk,
+        current_a=5.0,
+        temp_c=res.steady_temp_c,
+    )
+    assert res.final_ir_result.joule_power_w == pytest.approx(direct_ir.joule_power_w, rel=1e-12)
+    assert res.joule_power_w == pytest.approx(direct_ir.joule_power_w, rel=1e-12)
+    assert res.total_power_w == pytest.approx(direct_ir.joule_power_w + 0.5, rel=1e-12)
+    assert res.final_ir_result.max_ir_drop_v == pytest.approx(direct_ir.max_ir_drop_v, rel=1e-12)
+
+    # 2. Three-step diverging residuals and rising temperatures stop early at iteration 4
+    # well below max_safe_temp_c.
+    orig_dc = et.solve_dc_ir_grid
+    powers = [0.2, 0.35, 0.65, 1.25, 2.5]
+    idx = 0
+
+    def _diverging_dc(*args, **kwargs):
+        nonlocal idx
+        base = orig_dc(*args, **kwargs)
+        p = powers[min(idx, len(powers) - 1)]
+        idx += 1
+        return replace(base, joule_power_w=p)
+
+    monkeypatch.setattr(et, "solve_dc_ir_grid", _diverging_dc)
+    div_res = et.solve_coupled_electro_thermal(
+        copper_mask=copper,
+        dx_m=1e-3,
+        dy_m=1e-3,
+        thickness_m=oz_to_m(1.0),
+        source_mask=src,
+        sink_mask=snk,
+        current_a=1.0,
+        r_theta_c_per_w=50.0,
+        ambient_temp_c=25.0,
+        damping=0.7,
+        max_iter=20,
+        max_safe_temp_c=250.0,
+    )
+    assert div_res.converged is False
+    assert div_res.thermal_runaway_risk is True
+    assert div_res.iterations == 4
+    assert div_res.steady_temp_c < 250.0
