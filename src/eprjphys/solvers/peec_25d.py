@@ -6,6 +6,8 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import splu
 
+from eprjphys.core.units import CU_SIGMA_20C
+
 MU = 4 * np.pi * 1e-7
 EPS = 8.8541878128e-12
 
@@ -166,7 +168,7 @@ def _gauss():
 
 def shielding(f_hz, thickness_m, scale_m):
     omega = 2 * np.pi * np.asarray(f_hz)
-    sigma = 5.8e7
+    sigma = CU_SIGMA_20C
     alpha = 0.5 * omega * MU * sigma * thickness_m * scale_m
     gamma = 1j * alpha / (1 + 1j * alpha)
     u = thickness_m * np.sqrt(omega * MU * sigma / 2)

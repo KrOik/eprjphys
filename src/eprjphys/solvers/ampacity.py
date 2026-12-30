@@ -22,6 +22,7 @@ from eprjphys.core.power_components import (
     stage_contacts,
 )
 from eprjphys.core.topology_parts import fuse_parts
+from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 from eprjphys.solvers import parallel_copper
 from eprjphys.solvers.analytical import ipc2152_approx_current_a
 from eprjphys.solvers.layout_copper import CopperAtlas, layout_pads
@@ -151,7 +152,7 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
     )
     if rise > 100 or (amps and amps > (17.5 if inner else 35)):
         return dict(result, reason="outside correlation range")
-    unit = ipc2152_approx_current_a(t / 25.4 / 0.0254, rise, inner)
+    unit = ipc2152_approx_current_a(t * MM_TO_METERS / MIL_TO_MM**2, rise, inner)
     required = (amps / unit) ** (1 / 0.725) if amps else None
     if required:
         result["required_mm"] = math.ceil(required * 1000) / 1000

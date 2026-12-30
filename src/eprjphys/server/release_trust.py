@@ -692,18 +692,21 @@ def _has_compiled_extensions(pkg_dir: Path) -> bool:
 
 
 def _has_compiled_build_info_ext(pkg_dir: Path) -> bool:
-    """Return True when `server/_compiled_build_info` is a compiled `.pyd`/`.so` module."""
-    server_dir = pkg_dir / "server"
-    if not server_dir.is_dir():
-        return False
-    if (server_dir / "_compiled_build_info.py").is_file():
-        return False
-    return any(
-        p.is_file()
-        and p.name.startswith("_compiled_build_info.")
-        and p.suffix.lower() in {".pyd", ".so"}
-        for p in server_dir.iterdir()
-    )
+    """Return True when `core/_compiled_build_info` (or legacy `server/`) is compiled."""
+    for sub in ("core", "server"):
+        sub_dir = pkg_dir / sub
+        if not sub_dir.is_dir():
+            continue
+        if (sub_dir / "_compiled_build_info.py").is_file():
+            return False
+        if any(
+            p.is_file()
+            and p.name.startswith("_compiled_build_info.")
+            and p.suffix.lower() in {".pyd", ".so"}
+            for p in sub_dir.iterdir()
+        ):
+            return True
+    return False
 
 
 def _verify_compiled_wheel_attestation(

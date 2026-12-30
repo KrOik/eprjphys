@@ -23,6 +23,7 @@ from typing import Any
 TIER_MARKERS: frozenset[str] = frozenset(
     {"unit", "integration", "node", "browser", "private_corpus"}
 )
+NON_UNIT_AUTO_EXCLUDE_MARKERS: frozenset[str] = TIER_MARKERS | frozenset({"e2e", "benchmark"})
 HEAVY_TIERS: tuple[str, ...] = ("browser", "private_corpus", "node", "integration")
 IGNORE_COMMENT_MARKER = "tier-guard: ignore"
 
@@ -98,8 +99,6 @@ INTEGRATION_MODULES: tuple[str, ...] = (
     "eprjphys.mcp.asgi_host",
     "eprjphys.mcp.stdio_tunnel",
 )
-
-BRIDGE_HELPERS_DATA_ONLY_EXPORTS: frozenset[str] = frozenset({"KICAD_V03_BOARD"})
 
 
 class TestItemInfo:
@@ -247,10 +246,7 @@ def _analyze_node_signals(
             if any(mod == nm or mod.startswith(f"{nm}.") for nm in NODE_MODULES):
                 signals.add("node")
             if any(mod == im or mod.startswith(f"{im}.") for im in INTEGRATION_MODULES):
-                if mod != "bridge_helpers" or any(
-                    alias.name not in BRIDGE_HELPERS_DATA_ONLY_EXPORTS for alias in sub.names
-                ):
-                    signals.add("integration")
+                signals.add("integration")
             for alias in sub.names:
                 if alias.name in BROWSER_CALL_NAMES:
                     signals.add("browser")
@@ -374,10 +370,7 @@ def analyze_test_file(file_path: Path, rel_path: str | None = None) -> FileTierA
                     imported_signals[bound].add("browser")
                 if is_node_mod or alias.name in NODE_SYMBOLS:
                     imported_signals[bound].add("node")
-                if (
-                    is_int_mod
-                    and (mod != "bridge_helpers" or alias.name not in BRIDGE_HELPERS_DATA_ONLY_EXPORTS)
-                ) or alias.name in INTEGRATION_SYMBOLS:
+                if is_int_mod or alias.name in INTEGRATION_SYMBOLS:
                     imported_signals[bound].add("integration")
         elif isinstance(stmt, ast.Import) and not _line_has_ignore(lines, stmt):
             for alias in stmt.names:
