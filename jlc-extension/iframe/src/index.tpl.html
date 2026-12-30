@@ -146,7 +146,7 @@
       collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
       confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
       syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-      checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+      checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
     };
   }
   const {
@@ -159,7 +159,7 @@
     collectHostDrcForSignoff, selectCiTarget, invalidateSignoff,
     confirmSignoffExport, vcsRunCiPipeline, vcsCancelCiPipeline, vcsGenerateCiTemplates, foldWorkbenchToPcb,
     syncInspectorCollapseState, renderContextBar, renderConditionsChip, openSettingsConfirmModal, closeSettingsConfirmModal, openSettingsPromptModal, openConnectDrawer,
-    checkBridgeEndpointDraft, resetBridgeEndpointCheck, closeConnectDrawer, openSettingsDrawer, closeSettingsDrawer, bindShellChrome
+    checkBridgeEndpointDraft, resetBridgeEndpointCheck, resetSettingsBridgeCheck, closeConnectDrawer, requestCloseConnectDrawer, openSettingsDrawer, closeSettingsDrawer, requestCloseSettingsDrawer, bindShellChrome
   } = createWorkspaceModule();
   // Same-origin fallback when the extension entry cannot inspect the host dialog.
 @@panel-focus
@@ -197,7 +197,7 @@
       getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
       syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
       buildRuleOverridesPayload,
-      openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
+      openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
     };
   }
   const {
@@ -208,7 +208,7 @@
     getActiveDesignRules, getCanvasControls, updateCanvasControls, updateTopologyStyle,
     syncAmbientTempOverrideUi, setCanonicalAmbientTempC,
     buildRuleOverridesPayload,
-    openDesignRulesModal, closeDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
+    openDesignRulesModal, closeDesignRulesModal, requestCloseDesignRulesModal, bindDesignRulesModal, getRulesModalFocusables
   } = createRulesModule();
 
   function createAnalysisModule() {

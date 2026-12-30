@@ -335,12 +335,12 @@ test('opening either dialog closes the other and watermark section stays hidden 
   vi.stubGlobal('EpWatermark', EpWatermark);
 
   expect(EpWatermark.getSettingsLockMode()).toBe('hidden');
-  api.openSettingsDrawer();
+  await api.openSettingsDrawer();
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
   expect(byId('cfgWatermarkSection').style.display).toBe('none');
 
-  api.openConnectDrawer();
+  await api.openConnectDrawer();
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(false);
 
@@ -348,7 +348,7 @@ test('opening either dialog closes the other and watermark section stays hidden 
     getSettingsLockMode: () => 'readonly',
     getSettingsState: () => ({ enabled: false, lockMode: 'readonly', fields: {} }),
   });
-  api.openSettingsDrawer();
+  await api.openSettingsDrawer();
   expect(byId('edsSettingsBackdrop').classList.contains('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
   expect(byId('cfgWatermarkSection').style.display).toBe('');
@@ -720,6 +720,8 @@ test('connect drawer closes immediately when clean and prompts before discarding
     await flushMicrotasks();
     expect(confirmBd.classList.contains('open')).toBe(true);
     expect(connectBd.classList.contains('open')).toBe(true);
+    expect(byId('edsConfirmBody').textContent).toContain('连接设置');
+    expect(byId('edsConfirmBody').textContent).not.toContain('工作台');
 
     // Concurrent click while confirm modal is open is ignored
     byId('btnCancelConnectDrawer').click();
@@ -742,4 +744,248 @@ test('connect drawer closes immediately when clean and prompts before discarding
     expect(confirmBd.classList.contains('open')).toBe(false);
     expect(connectBd.classList.contains('open')).toBe(false);
   }
+});
+
+test('settings drawer holds watermark and canvas controls in draft, guards all dismiss triggers, and commits only on Save', async () => {
+  stubShellChromeDeps();
+  let persistedWm = { enabled: false, fields: { build: '', channel: '', author: 'alice', project: '', custom: '' } };
+  const setEnabled = vi.fn((next) => {
+    persistedWm = { ...persistedWm, enabled: Boolean(next) };
+  });
+  const setEncodeFields = vi.fn((patch) => {
+    persistedWm = { ...persistedWm, fields: { ...persistedWm.fields, ...patch } };
+  });
+  vi.stubGlobal('EpWatermark', {
+    getSettingsLockMode: () => 'unlocked',
+    getSettingsState: () => ({ enabled: persistedWm.enabled, lockMode: 'unlocked', fields: { ...persistedWm.fields } }),
+    setEnabled,
+    setEncodeFields,
+  });
+  let persistedCc = {
+    leftClick: 'select',
+    leftDblClick: 'locate_eda',
+    leftDrag: 'pan',
+    middleDrag: 'pan',
+    middleClick: 'fit_view',
+    rightDrag: 'pan',
+    rightClick: 'clear_selection',
+    sideBackClick: 'view_back',
+    sideForwardClick: 'view_forward',
+    fitKey: 'k',
+    clearKey: 'Escape',
+    probeKey: 'm',
+  };
+  const updateCanvasControls = vi.fn((next) => {
+    persistedCc = { ...persistedCc, ...next };
+    return persistedCc;
+  });
+  vi.stubGlobal('getCanvasControls', () => ({ ...persistedCc }));
+  vi.stubGlobal('updateCanvasControls', updateCanvasControls);
+  vi.stubGlobal('applyTheme', vi.fn());
+  vi.stubGlobal('detectSystemTheme', () => 'light');
+  vi.stubGlobal('PerformanceGuard', { syncStatusPill: vi.fn() });
+
+  const api = await import('panel:settings');
+  api.bindShellChrome();
+
+  const settingsBd = byId('edsSettingsBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+  const triggers = [
+    () => byId('btnCloseSettingsDrawer').click(),
+    () => byId('btnCancelSettingsDrawer').click(),
+    () => settingsBd.dispatchEvent(new window.MouseEvent('click', { bubbles: true })),
+    () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
+    () => settingsBd.dispatchEvent(new Event('cancel', { cancelable: true })),
+  ];
+
+  // Clean close across all triggers
+  for (const trigger of triggers) {
+    await api.openSettingsDrawer();
+    expect(settingsBd.classList.contains('open')).toBe(true);
+    expect(api.hasUnsavedSettingsDrawerChanges()).toBe(false);
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(settingsBd.classList.contains('open')).toBe(false);
+  }
+
+  // Dirty close across all triggers leaves EpWatermark and canvas controls untouched
+  for (const trigger of triggers) {
+    await api.openSettingsDrawer();
+    const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkEnabled'));
+    wmChk.checked = true;
+    wmChk.dispatchEvent(new Event('change', { bubbles: true }));
+    const authorInp = /** @type {HTMLInputElement} */ (byId('cfgWmAuthor'));
+    authorInp.value = 'bob';
+    authorInp.dispatchEvent(new Event('input', { bubbles: true }));
+
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setEncodeFields).not.toHaveBeenCalled();
+    expect(api.hasUnsavedSettingsDrawerChanges()).toBe(true);
+
+    trigger();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+    expect(settingsBd.classList.contains('open')).toBe(true);
+
+    // Re-entrant cancel is ignored while confirm modal is open
+    byId('btnCancelSettingsDrawer').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(true);
+
+    // Continue editing keeps drawer open and draft intact
+    byId('btnConfirmCancel').click();
+    await flushMicrotasks();
+    expect(confirmBd.classList.contains('open')).toBe(false);
+    expect(settingsBd.classList.contains('open')).toBe(true);
+    expect(authorInp.value).toBe('bob');
+
+    // Confirm discard closes drawer without persisting
+    trigger();
+    await flushMicrotasks();
+    byId('btnConfirmOk').click();
+    await flushMicrotasks();
+    expect(settingsBd.classList.contains('open')).toBe(false);
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setEncodeFields).not.toHaveBeenCalled();
+  }
+
+  // Aborting perf-mode confirmation during Save does not commit canvas controls or watermark
+  await api.openSettingsDrawer();
+  const wmChk = /** @type {HTMLInputElement} */ (byId('cfgWatermarkEnabled'));
+  wmChk.checked = true;
+  wmChk.dispatchEvent(new Event('change', { bubbles: true }));
+  const authorInp = /** @type {HTMLInputElement} */ (byId('cfgWmAuthor'));
+  authorInp.value = 'charlie';
+  authorInp.dispatchEvent(new Event('input', { bubbles: true }));
+  const middleSel = /** @type {HTMLSelectElement} */ (byId('cfgCanvasControlsBody').querySelector('[data-ckey="middleClick"]'));
+  middleSel.value = 'zoom_out';
+  middleSel.dispatchEvent(new Event('change', { bubbles: true }));
+  /** @type {HTMLInputElement} */ (byId('cfgPerfModeEnabled')).checked = true;
+
+  const savePromise = api.saveSettingsDrawer();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmCancel').click();
+  await savePromise;
+  expect(settingsBd.classList.contains('open')).toBe(true);
+  expect(updateCanvasControls).not.toHaveBeenCalled();
+  expect(setEncodeFields).not.toHaveBeenCalled();
+  expect(setEnabled).not.toHaveBeenCalled();
+
+  // Saving now (perf mode unchecked by cancel) commits both canvas controls and watermark
+  await api.saveSettingsDrawer();
+  expect(settingsBd.classList.contains('open')).toBe(false);
+  expect(updateCanvasControls).toHaveBeenCalledWith(expect.objectContaining({ middleClick: 'zoom_out' }), { replace: true });
+  expect(setEncodeFields).toHaveBeenCalledWith(expect.objectContaining({ author: 'charlie' }));
+  expect(setEnabled).toHaveBeenCalledWith(true);
+});
+
+test('cross-dialog transitions between Connect, Settings, Engine Drawer, and Design Rules guard unsaved edits', async () => {
+  stubShellChromeDeps();
+  const engineOpen = vi.fn(async () => true);
+  vi.stubGlobal('EngineController', { open: engineOpen });
+
+  const api = await import('panel:settings');
+  api.bindShellChrome();
+
+  const connectBd = byId('edsConnectBackdrop');
+  const settingsBd = byId('edsSettingsBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+
+  // 1. Dirty Connect -> openSettingsDrawer prompts and aborts when user continues editing
+  await api.openConnectDrawer();
+  /** @type {HTMLInputElement} */ (byId('cfgOwner')).value = 'human:dirty-connect';
+  const toSettings1 = api.openSettingsDrawer();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(connectBd.classList.contains('open')).toBe(true);
+  expect(settingsBd.classList.contains('open')).toBe(false);
+  byId('btnConfirmCancel').click();
+  expect(await toSettings1).toBe(false);
+  expect(connectBd.classList.contains('open')).toBe(true);
+  expect(settingsBd.classList.contains('open')).toBe(false);
+
+  // Confirming discard closes Connect and opens Settings
+  const toSettings2 = api.openSettingsDrawer();
+  await flushMicrotasks();
+  byId('btnConfirmOk').click();
+  expect(await toSettings2).toBe(true);
+  expect(connectBd.classList.contains('open')).toBe(false);
+  expect(settingsBd.classList.contains('open')).toBe(true);
+
+  // 2. Dirty Settings -> openConnectDrawer prompts and aborts when user continues editing
+  /** @type {HTMLSelectElement} */ (byId('cfgThemeMode')).value = 'dark';
+  const toConnect1 = api.openConnectDrawer();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmCancel').click();
+  expect(await toConnect1).toBe(false);
+  expect(settingsBd.classList.contains('open')).toBe(true);
+  expect(connectBd.classList.contains('open')).toBe(false);
+
+  // Confirming discard closes Settings and opens Connect
+  const toConnect2 = api.openConnectDrawer();
+  await flushMicrotasks();
+  byId('btnConfirmOk').click();
+  expect(await toConnect2).toBe(true);
+  expect(settingsBd.classList.contains('open')).toBe(false);
+  expect(connectBd.classList.contains('open')).toBe(true);
+
+  // 3. Dirty Connect -> btnOpenEngineDrawer prompts and aborts if canceled
+  /** @type {HTMLInputElement} */ (byId('cfgOwner')).value = 'human:dirty-before-engine';
+  byId('btnOpenEngineDrawer').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  expect(engineOpen).not.toHaveBeenCalled();
+  byId('btnConfirmCancel').click();
+  await flushMicrotasks();
+  expect(connectBd.classList.contains('open')).toBe(true);
+  expect(engineOpen).not.toHaveBeenCalled();
+
+  byId('btnOpenEngineDrawer').click();
+  await flushMicrotasks();
+  byId('btnConfirmOk').click();
+  await flushMicrotasks();
+  expect(connectBd.classList.contains('open')).toBe(false);
+  expect(engineOpen).toHaveBeenCalledTimes(1);
+});
+
+test('Design Rules handoff buttons prompt before discarding unsaved rule edits', async () => {
+  stubShellChromeDeps();
+  const openIntentDrawer = vi.fn();
+  const openStyleEditor = vi.fn();
+  vi.stubGlobal('openIntentDrawer', openIntentDrawer);
+  vi.stubGlobal('TopologyWorkbench', { isOpen: () => false, open: vi.fn(), openStyleEditor });
+
+  const api = await import('panel:rules-modal');
+  api.bindShellChrome();
+  api.bindDesignRulesModal();
+
+  const rulesBd = byId('rulesModalBackdrop');
+  const confirmBd = byId('edsConfirmBackdrop');
+
+  api.openDesignRulesModal('drop');
+  const dropInput = /** @type {HTMLInputElement} */ (byId('rulesEditorPane').querySelector('[data-rkey="dropWarnPct"]'));
+  dropInput.value = '4.4';
+  dropInput.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(api.hasUnsavedDesignRuleChanges()).toBe(true);
+
+  // Handoff to Power Intent: cancel keeps Design Rules open and skips handoff
+  byId('btnRulesHandoffIntent').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmCancel').click();
+  await flushMicrotasks();
+  expect(rulesBd.classList.contains('open')).toBe(true);
+  expect(openIntentDrawer).not.toHaveBeenCalled();
+
+  // Handoff to Topology Style: confirm closes Design Rules and completes handoff
+  byId('btnRulesHandoffTopology').click();
+  await flushMicrotasks();
+  expect(confirmBd.classList.contains('open')).toBe(true);
+  byId('btnConfirmOk').click();
+  await flushMicrotasks();
+  expect(rulesBd.classList.contains('open')).toBe(false);
+  expect(openStyleEditor).toHaveBeenCalledWith('topo_cards', undefined);
 });
