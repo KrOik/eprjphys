@@ -148,8 +148,10 @@ def cmd_serve(
     resolve: Resolver,
 ) -> int:
     resolve("daemon_mod").apply_daemon_blas_limits()
+    from eprjphys.composition.mcp_runtime import wire_bridge_mcp_host_factory
     from eprjphys.server.http_bridge import run_bridge_server
 
+    wire_bridge_mcp_host_factory()
     return int(
         run_bridge_server(
             host=host,

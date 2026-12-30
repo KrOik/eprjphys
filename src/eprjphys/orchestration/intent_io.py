@@ -48,12 +48,15 @@ def _device_field_names() -> set[str]:
     return {f.name for f in dataclasses.fields(DevicePowerIntent)}
 
 
-def _safe_load_power_intent(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
+def safe_load_power_intent(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:
     """Load `power-intent.yaml`, preserving Phase 3 per-load fields even pre-merge."""
     from eprjphys.vcs.archive import materialized_board_path
 
     with materialized_board_path(path) as source:
         return _load_intent_source(source)
+
+
+_safe_load_power_intent = safe_load_power_intent
 
 
 def _load_intent_source(path: Path) -> tuple[PowerIntent, dict[str, dict[str, Any]]]:

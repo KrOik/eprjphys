@@ -20,9 +20,11 @@ from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.solvers.layout_review import LayoutCache
 from eprjphys.solvers.worker_runner import (
     SolverWorkerError,
-    _Win32JobGuard,
     current_cancel,
     current_deadline,
+)
+from eprjphys.solvers.worker_runner import (
+    Win32JobGuard as _Win32JobGuard,
 )
 
 from .findings import _run_layout_audit_with_overrides

@@ -52,8 +52,12 @@ def _ring_area(points: tuple[Point2D, ...]) -> float:
     return abs(twice_area) * 0.5
 
 
-def _polygon_area(poly: CopperPolygon) -> float:
+def polygon_area(poly: CopperPolygon) -> float:
+    """Return the net positive area (mm^2) of a copper polygon minus its holes."""
     return max(0.0, _ring_area(poly.exterior_mm) - fsum(map(_ring_area, poly.holes_mm)))
+
+
+_polygon_area = polygon_area
 
 
 def _primary_layer(stats: tuple[NetLayerStat, ...]) -> str | None:

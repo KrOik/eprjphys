@@ -27,6 +27,7 @@ from eprjphys.adapters.copper_contours import (
     _rings_to_copper_polygons,
     _tessellate_arc_mm,
     _tessellate_circle_mm,
+    parse_path_list,  # noqa: F401
 )
 from eprjphys.adapters.format_errors import DamagedArchiveError, describe_error
 from eprjphys.adapters.jlc_board_assembly import _assemble_board
@@ -39,16 +40,21 @@ from eprjphys.adapters.jlc_layers import (
 )
 from eprjphys.core.device_fields import display_field
 from eprjphys.core.ir import BoardGeometry, BoardOutline
+from eprjphys.core.zip_guard import (
+    MAX_ZIP_COMPRESSION_RATIO,
+    MAX_ZIP_MEMBER_BYTES,
+    MAX_ZIP_TOTAL_BYTES,
+    ZIP_RATIO_MIN_BYTES,
+    ZipByteBudget,
+    check_zip_archive_metadata,
+    check_zip_member_metadata,
+    iter_guarded_zip_lines,
+    validate_zip_member,
+)
 
 MIN_LCEDA_VERSION: tuple[int, int, int] = (4, 1, 105)
 
-# Zip-bomb guards for streamed `.epro2` / `.zip` archives (checked on metadata AND real bytes).
-MAX_ZIP_MEMBER_BYTES: int = 128 * 1024 * 1024
-MAX_ZIP_TOTAL_BYTES: int = 256 * 1024 * 1024
-MAX_ZIP_COMPRESSION_RATIO: float = 100.0
-# Ratio check only applies once a compressed member inflates beyond 64 KiB, so tiny
-# highly-repetitive records cannot trigger false positives.
-_ZIP_RATIO_MIN_BYTES: int = 64 * 1024
+_ZIP_RATIO_MIN_BYTES: int = ZIP_RATIO_MIN_BYTES
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _JLC_ARCHIVE_SUFFIXES: frozenset[str] = frozenset({".epro2", ".zip"})
 _JLC_STREAM_SUFFIXES: frozenset[str] = frozenset({".epcb2", ".epru"})
@@ -301,108 +307,48 @@ def inspect_lceda_cli(executable: str = "lceda-pro") -> LcedaCliStatus:
 
 def _check_zip_member_metadata(info: zipfile.ZipInfo) -> None:
     """Reject a member whose declared size or compression ratio looks like a zip bomb."""
-    if info.file_size > MAX_ZIP_MEMBER_BYTES:
-        raise ValueError(
-            f"Zip-bomb guard: archive member {info.filename!r} declares {info.file_size} bytes "
-            f"(size cap {MAX_ZIP_MEMBER_BYTES} bytes)."
-        )
-    if (
-        info.compress_type != zipfile.ZIP_STORED
-        and info.file_size > _ZIP_RATIO_MIN_BYTES
-        and info.file_size > MAX_ZIP_COMPRESSION_RATIO * max(info.compress_size, 1)
-    ):
-        ratio = info.file_size / max(info.compress_size, 1)
-        raise ValueError(
-            f"Zip-bomb guard: archive member {info.filename!r} compression ratio {ratio:.1f} "
-            f"exceeds {MAX_ZIP_COMPRESSION_RATIO:.0f}."
-        )
+    check_zip_member_metadata(
+        info,
+        max_member_bytes=MAX_ZIP_MEMBER_BYTES,
+        max_compression_ratio=MAX_ZIP_COMPRESSION_RATIO,
+        ratio_min_bytes=_ZIP_RATIO_MIN_BYTES,
+    )
 
 
 def _check_zip_archive_metadata(members: Iterable[zipfile.ZipInfo]) -> None:
     """Pre-flight check of the members we will actually stream (declared sizes only)."""
-    total = 0
-    for info in members:
-        _check_zip_member_metadata(info)
-        total += info.file_size
-    if total > MAX_ZIP_TOTAL_BYTES:
-        raise ValueError(
-            f"Zip-bomb guard: selected archive members declare {total} bytes in total "
-            f"(size cap {MAX_ZIP_TOTAL_BYTES} bytes)."
-        )
+    check_zip_archive_metadata(
+        members,
+        max_total_bytes=MAX_ZIP_TOTAL_BYTES,
+        member_checker=_check_zip_member_metadata,
+    )
 
 
-class _ZipByteBudget:
-    """Running total of decompressed bytes across every streamed archive member."""
-
-    __slots__ = ("total",)
-
-    def __init__(self) -> None:
-        self.total = 0
+_ZipByteBudget = ZipByteBudget
 
 
 def _iter_guarded_zip_lines(
     zf: zipfile.ZipFile,
     info: zipfile.ZipInfo,
-    budget: _ZipByteBudget,
+    budget: ZipByteBudget,
     *,
     chunk_size: int = 1 << 20,
 ) -> Iterator[bytes]:
-    """Stream `info` as newline-delimited byte lines, enforcing caps on *actual* bytes.
-
-    ZipInfo metadata is attacker-controlled, so the member cap, archive-wide total cap
-    and compression ratio are re-checked against bytes really produced by the decompressor.
-    Even a member with no newline at all therefore buffers at most `MAX_ZIP_MEMBER_BYTES`.
-    """
-    _check_zip_member_metadata(info)
-    member_bytes = 0
-    pending: list[bytes] = []
-    with zf.open(info, "r") as fh:
-        while True:
-            chunk = fh.read(chunk_size)
-            if not chunk:
-                break
-            member_bytes += len(chunk)
-            budget.total += len(chunk)
-            if member_bytes > MAX_ZIP_MEMBER_BYTES:
-                raise ValueError(
-                    f"Zip-bomb guard: archive member {info.filename!r} exceeded the "
-                    f"{MAX_ZIP_MEMBER_BYTES}-byte size cap while streaming."
-                )
-            if budget.total > MAX_ZIP_TOTAL_BYTES:
-                raise ValueError(
-                    f"Zip-bomb guard: archive exceeded the {MAX_ZIP_TOTAL_BYTES}-byte total "
-                    "decompressed size cap while streaming."
-                )
-            if (
-                info.compress_type != zipfile.ZIP_STORED
-                and member_bytes > _ZIP_RATIO_MIN_BYTES
-                and member_bytes > MAX_ZIP_COMPRESSION_RATIO * max(info.compress_size, 1)
-            ):
-                raise ValueError(
-                    f"Zip-bomb guard: archive member {info.filename!r} exceeded compression "
-                    f"ratio {MAX_ZIP_COMPRESSION_RATIO:.0f} while streaming."
-                )
-            # Split only the new chunk so very long single-line records stay linear-time.
-            parts = chunk.split(b"\n")
-            if len(parts) == 1:
-                pending.append(chunk)
-                continue
-            pending.append(parts[0])
-            yield b"".join(pending)
-            yield from parts[1:-1]
-            pending = [parts[-1]] if parts[-1] else []
-    if pending:
-        yield b"".join(pending)
+    """Stream `info` as newline-delimited byte lines, enforcing caps on *actual* bytes."""
+    return iter_guarded_zip_lines(
+        zf,
+        info,
+        budget,
+        chunk_size=chunk_size,
+        max_member_bytes=MAX_ZIP_MEMBER_BYTES,
+        max_total_bytes=MAX_ZIP_TOTAL_BYTES,
+        max_compression_ratio=MAX_ZIP_COMPRESSION_RATIO,
+        ratio_min_bytes=_ZIP_RATIO_MIN_BYTES,
+        member_checker=_check_zip_member_metadata,
+    )
 
 
-def _validate_zip_member(name: str) -> None:
-    """Reject zip-slip / absolute / drive-qualified archive member names."""
-    if not name or name.startswith(("/", "\\")) or ":" in name:
-        raise ValueError(f"Unsafe archive member path rejected: {name!r}")
-    norm = name.replace("\\", "/")
-    parts = PurePosixPath(norm).parts
-    if any(part == ".." for part in parts):
-        raise ValueError(f"Zip-slip archive member path rejected: {name!r}")
+_validate_zip_member = validate_zip_member
 
 
 def _is_jlc_zip_file(path: Path) -> bool:
@@ -433,7 +379,7 @@ def _open_archive(path: Path) -> Iterator[zipfile.ZipFile]:
         ) from exc
 
 
-def _resolve_jlc_source(path: Path) -> tuple[Path, bool]:
+def resolve_jlc_source(path: Path) -> tuple[Path, bool]:
     """Return the file or folder to read and whether it is an archive."""
     if not path.exists():
         raise FileNotFoundError(f"JLC EDA project path does not exist: {path}")
@@ -457,7 +403,10 @@ def _resolve_jlc_source(path: Path) -> tuple[Path, bool]:
     )
 
 
-class _BoardSource:
+_resolve_jlc_source = resolve_jlc_source
+
+
+class BoardSource:
     """Read the members of one project into a board state."""
 
     def __init__(self, path: Path, pcb_member: str | None, pcb_ordinal: int | None) -> None:
@@ -623,6 +572,9 @@ class _BoardSource:
         if suffix == ".epru":
             self._require_pcb_section(f"No PCB document section found in {name}")
         self._require_pcb_records(name)
+
+
+_BoardSource = BoardSource
 
 
 @dataclass(frozen=True, slots=True)

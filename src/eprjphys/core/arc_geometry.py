@@ -5,7 +5,7 @@ import math
 from eprjphys.core.ir import Point2D
 
 
-def _tessellate_arc_mm(
+def tessellate_arc_mm(
     p1: Point2D,
     p2: Point2D,
     angle_deg: float,
@@ -61,3 +61,8 @@ def _tessellate_arc_mm(
         pts.append((cx + radius * math.cos(ak), cy + radius * math.sin(ak)))
     pts.append(p2)
     return pts
+
+
+_tessellate_arc_mm = tessellate_arc_mm
+
+__all__ = ["tessellate_arc_mm"]

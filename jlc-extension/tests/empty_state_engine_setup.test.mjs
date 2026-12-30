@@ -141,11 +141,13 @@ test('inline endpoint check and apply in #engineDrawer shares validation and rem
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 
-  // 2. Applying loopback port updates active endpoint and stays in #engineDrawer
+  // 2. Applying loopback port updates active endpoint and read-only Connect summary without leaving #engineDrawer
   byId('engineBtnApplyUrl').click();
   await vi.advanceTimersByTimeAsync(10);
   expect(api.getValidatedBridgeBase()).toBe('http://127.0.0.1:51234');
-  expect(/** @type {HTMLInputElement} */ (byId('bridgeUrl')).value).toBe('http://127.0.0.1:51234');
+  expect(byId('bridgeUrl')).toBeNull();
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('http://127.0.0.1:51234');
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('本机回环');
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 
@@ -171,6 +173,8 @@ test('inline endpoint check and apply in #engineDrawer shares validation and rem
   api.closeSettingsConfirmModal(true);
   await vi.advanceTimersByTimeAsync(10);
   expect(api.getValidatedBridgeBase()).toBe(remote);
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain(remote);
+  expect(byId('cfgConnectEndpointSummary').textContent).toContain('远程 HTTPS');
   expect(drawer.hasAttribute('open')).toBe(true);
   expect(byId('edsConnectBackdrop').classList.contains('open')).toBe(false);
 });
