@@ -56,6 +56,8 @@ def _scan_rails(ctx: CiRunContext, stage: StageRun, loaded: BoardGeometry) -> No
     if budget is not None:
         rail_scan_kwargs["max_grid_cells"] = budget.max_grid_cells
         rail_scan_kwargs["max_rails"] = budget.max_rails
+    if getattr(ctx.target_cfg, "include_loop_gnd", False):
+        rail_scan_kwargs["include_loop_gnd"] = True
     stage.progress(0.02, "正在扫描电源轨…")
     rail_scan = ctx.deps.scan_all_rails(
         loaded,
@@ -143,6 +145,9 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
         if ctx.target_cfg.include_return_path
         else "正在对比基准板物理差异…",
     )
+    diff_kwargs: dict[str, Any] = {}
+    if getattr(ctx.target_cfg, "include_loop_gnd", False):
+        diff_kwargs["include_loop_gnd"] = True
     ctx.physics_diff = ctx.deps.run_board_diff(
         ctx.base_path,
         ctx.board_path,
@@ -153,6 +158,7 @@ def _compare_with_base(ctx: CiRunContext, stage: StageRun) -> None:
         include_impedance=ctx.target_cfg.include_impedance,
         head_board=ctx.board, head_rails=ctx.head_rails, head_impedance=ctx.head_impedance,
         force_refresh=False,
+        **diff_kwargs,
     )
     if ctx.semantic_diff_result is not None:
         with contextlib.suppress(ImportError):

@@ -725,7 +725,10 @@
       bindOverviewFilters();
       const overviewTable = body.querySelector('.phy-table-overview');
       if (tblCtrl && overviewTable) {
-        tblCtrl.bindSortHeaders(overviewTable, ovSortState, () => renderRightPane());
+        tblCtrl.bindSortHeaders(overviewTable, ovSortState, () => renderRightPane(), {
+          focusRoot: body,
+          scopeSelector: '.phy-table-overview',
+        });
       }
       if (overviewTable && typeof InspectableItems !== 'undefined' && InspectableItems &&
           typeof InspectableController !== 'undefined' && InspectableController) {

@@ -113,6 +113,12 @@ def close_ring(ring: Sequence[Point2D]) -> tuple[Point2D, ...]:
     return tuple(ring)
 
 
+def _primitive_width(item: SExpr) -> list[float]:
+    """Return primitive stroke width from KiCad 7+ `(stroke (width ...))` or KiCad 6 `(width ...)`."""
+    stroke = child(item, "stroke")
+    return numbers(child(stroke, "width")) if stroke is not None else numbers(child(item, "width"))
+
+
 def custom_land(node: list[SExpr]) -> Polygon | None:
     """Exact polygon primitives plus the KiCad anchor. Reject partial decoding."""
     options = child(node, "options")
@@ -139,8 +145,8 @@ def custom_land(node: list[SExpr]) -> Polygon | None:
     for item in primitives[1:]:
         if (
             head(item) != "gr_poly"
-            or child_str(item, "fill") != "yes"
-            or numbers(child(item, "width")) != [0]
+            or child_str(item, "fill") not in {"yes", "solid"}
+            or _primitive_width(item) != [0]
         ):
             return None
         pts = child(item, "pts")

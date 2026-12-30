@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import naming
+from eprjphys.mcp.path_anchoring import anchor_arguments_from_schema
 
 from .common import add_engine_args, validate_distinct_outputs
 
@@ -240,22 +241,16 @@ def run_live_cli_command(args: argparse.Namespace) -> dict[str, Any]:
         for key in args.live_mcp_fields
         if getattr(args, key, None) is not None
     }
-    for key in (
-        "repo_root",
-        "base_repo_root",
-        "board_path",
-        "gateway_export",
-        "dsn_input_path",
-        "dsn_output_path",
-        "ses_input_path",
-    ):
-        if key in fields:
-            path = fields[key].strip()
-            if not path:
-                raise ValueError(f"--{key.replace('_', '-')} requires a non-empty path.")
-            if key == "dsn_output_path" and ".." in Path(path).parts:
-                raise ValueError("--dsn-output-path cannot contain '..'.")
-            fields[key] = str(Path(path).resolve())
+    raw_dsn_out = fields.get("dsn_output_path")
+    if isinstance(raw_dsn_out, str) and ".." in Path(raw_dsn_out.strip()).parts:
+        raise ValueError("--dsn-output-path cannot contain '..'.")
+    fields = anchor_arguments_from_schema(
+        args.live_registration.input_schema,
+        fields,
+        Path.cwd(),
+        resolve=True,
+        reject_empty=True,
+    )
     if fields.get("dsn_output_path"):
         if not fields.get("dsn_input_path"):
             raise ValueError("--dsn-output-path requires --dsn-input-path.")

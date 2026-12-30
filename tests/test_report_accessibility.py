@@ -229,6 +229,7 @@ def test_report_semantic_landmarks_labels_and_controls() -> None:
     # Requirement 2: Accessible names for zoom buttons and all .table-search inputs
     assert parser.buttons_by_id["btn-zoom-out"].get("aria-label") == "缩小"
     assert parser.buttons_by_id["btn-zoom-in"].get("aria-label") == "放大"
+    assert parser.buttons_by_id["btn-theme-toggle"].get("aria-pressed") == "false"
     assert len(parser.search_inputs) == 5
     for inp in parser.search_inputs:
         assert (inp.get("aria-label") or "").strip() != ""
@@ -298,6 +299,17 @@ def test_report_css_focus_visible_print_and_wcag_aa_contrast() -> None:
     )
     assert (
         _contrast_ratio(_token(light_block, "--accent-fg"), _token(light_block, "--int-hover-bg"))
+        >= 4.5
+    )
+
+    # .canvas-footer .meta (#zoom-readout): uses --pcb-text on --pcb-bg in both themes
+    assert re.search(
+        r"\.canvas-footer\s+\.meta\s*\{[^}]*color:\s*var\(--pcb-text\)\s*;",
+        HTML_REPORT_CSS,
+    )
+    root_block = HTML_REPORT_CSS.split(":root {", 1)[1].split("}", 1)[0]
+    assert (
+        _contrast_ratio(_token(root_block, "--pcb-text"), _token(root_block, "--pcb-bg"))
         >= 4.5
     )
 
@@ -385,9 +397,13 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
         assert "1.0x" in reset_label
 
         # 5. Visible focus indicator on keyboard focus in both dark and light themes
+        theme_btn = page.locator("#btn-theme-toggle")
+        assert theme_btn.get_attribute("aria-pressed") == "false"
         for theme in ("dark", "light"):
             if theme == "light":
-                page.locator("#btn-theme-toggle").click()
+                theme_btn.click()
+                assert theme_btn.get_attribute("aria-pressed") == "true"
+                assert "浅色主题" in page.locator("#ro-note").inner_text()
             page.locator("#hotspots-panel input.table-search").focus()
             outline_style = page.evaluate(
                 "getComputedStyle(document.activeElement).outlineStyle"
@@ -397,5 +413,30 @@ def test_report_keyboard_interactions_in_chromium(tmp_path: Path) -> None:
             )
             assert outline_style != "none"
             assert outline_width != "0px"
+
+        # Verify #zoom-readout uses --pcb-text (#A6A6A6) in light theme
+        zoom_color = page.evaluate(
+            "getComputedStyle(document.getElementById('zoom-readout')).color"
+        )
+        assert zoom_color == "rgb(166, 166, 166)"
+
+        # Toggling theme back to dark resets aria-pressed and announces change
+        theme_btn.click()
+        assert theme_btn.get_attribute("aria-pressed") == "false"
+        assert "深色主题" in page.locator("#ro-note").inner_text()
+
+        # 6. Zoom button clicks announce zoom level via #ro-note without stealing focus
+        page.locator("#btn-zoom-in").click()
+        assert "已放大" in page.locator("#ro-note").inner_text()
+        assert "1.4x" in page.locator("#ro-note").inner_text()
+
+        page.locator("#btn-zoom-out").click()
+        assert "已缩小" in page.locator("#ro-note").inner_text()
+        assert "1.0x" in page.locator("#ro-note").inner_text()
+
+        page.locator("#btn-zoom-in").click()
+        page.locator("#btn-zoom-reset").click()
+        assert "已重置视图" in page.locator("#ro-note").inner_text()
+        assert "1.0x" in page.locator("#ro-note").inner_text()
 
         browser.close()

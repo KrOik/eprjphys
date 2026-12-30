@@ -1610,12 +1610,12 @@ def rasterize_board_copper_fill(
                             tht_poly_layers[i].append(geom)
         else:
             rect = to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
-            if pad.layer in positions:
-                shapes[positions[pad.layer]].append(rect)
-            elif multi:
+            if multi:
                 for i in layers:
                     shapes[i].append(rect)
                     tht_poly_layers[i].append(rect)
+            elif pad.layer in positions:
+                shapes[positions[pad.layer]].append(rect)
 
     land_trees = [shapely.STRtree(gs) if gs else None for gs in tht_poly_layers]
     active_vias = [
@@ -1691,9 +1691,9 @@ def rasterize_board_copper_fill(
 
 
 def is_multilayer_pad(pad: Pad, layer_idx_map: Mapping[str, int]) -> bool:
-    if pad.layer in layer_idx_map:
+    if not pad.is_conductive:
         return False
-    return pad.layer.strip().lower() in _MULTILAYER_NAMES or pad.drill_mm > 0.0
+    return pad.layer.strip().lower() in _MULTILAYER_NAMES or (pad.plated and pad.drill_mm > 0.0)
 
 
 class BoardGeometryIndex:

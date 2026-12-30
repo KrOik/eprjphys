@@ -105,7 +105,7 @@ class SceneIndex:
                 "pad",
                 positions[id(p)],
                 p.net,
-                pad_layers(p, self.layers),
+                pad_layers(p, self.layers, board=board),
                 land_shape(p, {}),
                 {"pad": label(p), "xy_mm": project(p, {})},
                 p.refdes,
@@ -130,7 +130,7 @@ class SceneIndex:
                 if shape is None:
                     self.omitted[kind] += 1
                     continue
-                layer = canonical_layer(region.layer)
+                layer = canonical_layer(region.layer, board=board)
                 layers = self.layers if layer == "Multi-Layer" else [layer]
                 details = {"bounds_mm": _bounds(shape)}
                 if kind == "keepout":
@@ -180,7 +180,7 @@ class SceneIndex:
                 kind,
                 i,
                 t.net,
-                frozenset([canonical_layer(t.layer)]),
+                frozenset([canonical_layer(t.layer, board=board)]),
                 trace_polygon(t),
                 dict(start_mm=list(t.start_mm), end_mm=list(t.end_mm), width_mm=t.width_mm),
             )
@@ -190,7 +190,7 @@ class SceneIndex:
                 kind,
                 i,
                 v.net,
-                via_layers(v, self.layers),
+                via_layers(v, self.layers, board=board),
                 via_copper_polygon(v),
                 dict(xy_mm=[v.x_mm, v.y_mm], drill_mm=v.drill_mm, pad_mm=v.pad_mm),
             )
@@ -302,11 +302,11 @@ class LocalScene:
 
     def _proximity(self, ref):
         hull = self.hulls[ref]
-        side = canonical_layer(self.index.parts[ref].layer)
+        side = canonical_layer(self.index.parts[ref].layer, board=self.index.board)
         others = []
         nearby = {self.saved.refs[i] for i in self.saved.part_tree.query(self._window(ref))}
         for r in nearby.union(self.moves):
-            if r == ref or canonical_layer(self.index.parts[r].layer) != side:
+            if r == ref or canonical_layer(self.index.parts[r].layer, board=self.index.board) != side:
                 continue
             other = self.hulls[r]
             gap = hull.distance(other)
@@ -383,7 +383,7 @@ class LocalScene:
                 nearby[other.kind].append(dict(meta, hull_gap_mm=round(distance, 6)))
             if other.kind == "keepout":
                 if distance <= _EPS and (
-                    canonical_layer(part.layer) in other.layers
+                    canonical_layer(part.layer, board=self.index.board) in other.layers
                     or any(not other.layers.isdisjoint(f.layers) for f in lands)
                 ):
                     keepouts.append(meta)

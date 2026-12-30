@@ -7,7 +7,7 @@ import contextlib
 import copy
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +88,57 @@ def _resolve_managed_repo_root(board_path: Path, repo_root: str | Path | None) -
     return str(repo_root) if repo_root is not None else None
 
 
+def apply_standalone_gate_waivers(
+    gate: str,
+    report: Mapping[str, Any],
+    *,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
+    board_path: str | Path | None = None,
+    min_score: float | None = None,
+) -> dict[str, Any]:
+    """Load manifest waivers for a standalone gate and apply them to `report`."""
+    waivers, fail_on_expired = load_gate_manifest_waivers(
+        manifest_path=manifest_path,
+        repo_root=repo_root,
+        board_path=board_path,
+    )
+    return apply_gate_waivers(
+        gate,
+        report,
+        waivers,
+        fail_on_expired_waivers=fail_on_expired,
+        min_score=min_score,
+    )
+
+
+def run_collision_gate(
+    mesh: Any,
+    *,
+    board: Any = None,
+    anchors: Any = None,
+    strict: bool = False,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
+    board_path: str | Path | None = None,
+    extra_fields: Mapping[str, Any] | None = None,
+    solver: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Execute 3D collision audit and apply project manifest waivers consistently."""
+    if solver is None:
+        from eprjphys.solvers.collision_3d import audit_collision_3d as solver
+
+    result = solver(mesh, anchors=anchors, board=board, strict=strict)
+    raw_payload: dict[str, Any] = {**(extra_fields or {}), **result.to_dict()}
+    return apply_standalone_gate_waivers(
+        "collision",
+        raw_payload,
+        manifest_path=manifest_path,
+        repo_root=repo_root,
+        board_path=board_path,
+    )
+
+
 def run_pcb_gate(
     action: str,
     path: Path,
@@ -122,16 +173,12 @@ def run_pcb_gate(
                 report.update(ok=False, verdict="fail")
     else:
         raise ValueError("Expected padcheck or dfm.")
-    waivers, fail_on_expired = load_gate_manifest_waivers(
+    report = apply_standalone_gate_waivers(
+        action,
+        report,
         manifest_path=manifest_path,
         repo_root=repo_root,
         board_path=path,
-    )
-    report = apply_gate_waivers(
-        action,
-        report,
-        waivers,
-        fail_on_expired_waivers=fail_on_expired,
         min_score=min_score if action == "dfm" else None,
     )
     return {**report, **selected.scope, "board_name": board.name, "board_modified_on_disk": False}
@@ -391,11 +438,11 @@ def run_gate_collision(
     obj_zip_base64: str | None = None,
     strict: bool = False,
     refresh_3d: bool = False,
+    manifest_path: str | Path | None = None,
+    repo_root: str | Path | None = None,
     runtime: McpRuntimeContext | None = None,
 ) -> dict[str, Any]:
     """Run local 3D component-body OBJ mesh collision and float/sink height checks."""
-    from eprjphys.solvers.collision_3d import audit_collision_3d
-
     resolved_board, pcb_idx = resolve_board_selector(
         runtime,
         board_path=board_path,
@@ -435,8 +482,15 @@ def run_gate_collision(
         refresh_3d=refresh_3d,
         exporter=_export_with_cli if resolved_board is not None else None,
     )
-    res = audit_collision_3d(mesh, board=board, strict=strict)
-    payload: dict[str, Any] = {"ok": True, **res.to_dict()}
+    payload = run_collision_gate(
+        mesh,
+        board=board,
+        strict=strict,
+        manifest_path=manifest_path,
+        repo_root=repo_root,
+        board_path=resolved_board or obj_path,
+        extra_fields={"ok": True},
+    )
     if resolved_board is not None and runtime is not None:
         payload["board_ref"] = mint_runtime_board_ref(
             runtime,
@@ -764,7 +818,9 @@ def run_gate_regression(
 
 
 __all__ = [
+    "apply_standalone_gate_waivers",
     "run_ci_signoff",
+    "run_collision_gate",
     "run_gate_assertions",
     "run_gate_collision",
     "run_gate_dfm",

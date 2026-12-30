@@ -706,10 +706,11 @@ def _ensure_board(
     board_or_path: BoardGeometry | Path | str,
     *,
     force_refresh: bool = False,
+    pcb_index: int | None = None,
 ) -> BoardGeometry:
     if isinstance(board_or_path, BoardGeometry):
         return board_or_path
-    return load_board_cached(board_or_path, force_refresh=force_refresh)
+    return load_board_cached(board_or_path, force_refresh=force_refresh, pcb_index=pcb_index)
 
 
 def resolve_epcb2_file(board_path: Path) -> Path | None:

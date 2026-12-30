@@ -380,7 +380,7 @@ class _BoardSpatialIndex:
         # Global via spatial index (point tree + exact Euclidean radius lookup).
         self._vias: list[Via] = list(board.vias)
         self._via_ranges: list[tuple[int, int] | None] = [
-            via_layer_range(v, self.layer_idx) for v in self._vias
+            via_layer_range(v, self.layer_idx, board=board) for v in self._vias
         ]
         self._max_via_half_pad: float = max(
             (max(v.pad_mm / 2.0, 1.0e-4) for v in self._vias),

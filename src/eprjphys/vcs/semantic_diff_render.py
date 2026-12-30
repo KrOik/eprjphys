@@ -107,6 +107,11 @@ def to_ai_summary(
                     "value": c.get("value"),
                     "footprint": c.get("footprint"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("added") or [])[:limit]
             ],
@@ -116,6 +121,11 @@ def to_ai_summary(
                     "value": c.get("value"),
                     "footprint": c.get("footprint"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("removed") or [])[:limit]
             ],
@@ -124,6 +134,11 @@ def to_ai_summary(
                     "refdes": c.get("refdes"),
                     "fields": c.get("fields"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("modified") or [])[:limit]
             ],

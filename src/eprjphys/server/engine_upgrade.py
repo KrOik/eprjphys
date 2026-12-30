@@ -872,8 +872,12 @@ def execute_switch_plan(
 ) -> dict[str, Any]:
     """Execute atomic old-daemon exit, backup, wheel install, self-test, and start/rollback."""
     from eprjphys.server import daemon as daemon_mod
+    from eprjphys.server.lifecycle import startup_lock
 
-    with upgrade_file_lock(plan.port, runtime_dir=plan.runtime_dir, timeout_s=30.0):
+    with (
+        upgrade_file_lock(plan.port, runtime_dir=plan.runtime_dir, timeout_s=30.0),
+        startup_lock(plan.port),
+    ):
         # 1. Wait for old daemon PID to exit and release loopback port; terminate if wedged.
         if plan.old_pid and plan.old_pid != os.getpid():
             wait_deadline = time.monotonic() + max(0.5, plan.stop_timeout_s)
@@ -910,7 +914,7 @@ def execute_switch_plan(
             stop_timeout_s=plan.stop_timeout_s,
         )
         starter = daemon_starter_fn or (
-            lambda p, exp_abi: daemon_mod.start(
+            lambda p, exp_abi: daemon_mod._start_locked(
                 cfg,
                 expected_abi=exp_abi,
                 expected_version=p.target_version if exp_abi is not None else None,
@@ -1015,6 +1019,7 @@ def execute_switch_plan(
 
 _DETACHED_BOOTSTRAP_CODE: str = """
 import contextlib
+import hashlib
 import json
 import os
 import pathlib
@@ -1140,6 +1145,85 @@ def _stdlib_lock(port, runtime_dir, timeout_s=30.0, stale_s=120.0):
             cur = json.loads(lock_path.read_text(encoding="utf-8"))
             if isinstance(cur, dict) and cur.get("token") == tok:
                 lock_path.unlink(missing_ok=True)
+
+
+def _win_username():
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        secur32 = ctypes.WinDLL("secur32", use_last_error=True)
+        secur32.GetUserNameExW.argtypes = [
+            wintypes.INT,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.ULONG),
+        ]
+        secur32.GetUserNameExW.restype = wintypes.BOOLEAN
+        size = wintypes.ULONG(0)
+        secur32.GetUserNameExW(2, None, ctypes.byref(size))
+        if size.value:
+            buf = ctypes.create_unicode_buffer(size.value)
+            if secur32.GetUserNameExW(2, buf, ctypes.byref(size)):
+                return buf.value
+    except Exception:
+        pass
+    domain = os.environ.get("USERDOMAIN", "")
+    name = os.environ.get("USERNAME", "")
+    return f"{domain}\\\\{name}" if domain and name else name
+
+
+@contextlib.contextmanager
+def _stdlib_startup_lock(port, timeout_s=30.0):
+    if os.name != "nt":
+        import fcntl
+
+        directory = pathlib.Path.home() / ".cache" / "eprjphys" / "locks"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(directory / f"startup-{int(port)}.lock", flags, 0o600)
+        try:
+            deadline = time.monotonic() + float(timeout_s)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Engine startup lock timed out") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.ReleaseMutex.restype = wintypes.BOOL
+    kernel.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    user = hashlib.sha256(_win_username().lower().encode()).hexdigest()[:20]
+    handle = kernel.CreateMutexW(None, False, f"Local\\\\EprjPhys-{user}-{int(port)}")
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    handle = wintypes.HANDLE(handle)
+    try:
+        if kernel.WaitForSingleObject(handle, int(float(timeout_s) * 1000)) not in (0, 128):
+            raise TimeoutError("Engine startup lock timed out")
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def _backup_pkg(site_dir, backup_dir):
@@ -1347,7 +1431,7 @@ def _main():
     target_ver = str(plan["target_version"])
     exp_abi = str(plan["expected_abi"]) if plan.get("expected_abi") else None
 
-    with _stdlib_lock(port, runtime_dir, timeout_s=30.0):
+    with _stdlib_lock(port, runtime_dir, timeout_s=30.0), _stdlib_startup_lock(port, timeout_s=30.0):
         if old_pid and int(old_pid) != os.getpid():
             wait_end = time.monotonic() + stop_timeout_s
             while time.monotonic() < wait_end:

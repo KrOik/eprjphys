@@ -218,6 +218,152 @@ def _assessment(atlas, board, a, b, amps, rise, copper_um, *, heating=False):
     )
 
 
+def _pulse_assess_row(
+    atlas,
+    board,
+    a_pads,
+    b_pads,
+    row,
+    *,
+    waveform,
+    ambient_temp_c,
+    tg_temp_c,
+    include_coupled,
+):
+    """Evaluate opt-in pulse heating on a screened path without steady-state 35 A / 100 C caps."""
+    from eprjphys.solvers.pulse_heating import (
+        screen_conductor_adiabatic,
+        screen_trace_pulse,
+        screen_via_pulse,
+    )
+
+    if waveform is None:
+        return {
+            "status": "unknown",
+            "verdict": "unknown",
+            "regime": "unknown",
+            "reason": "missing pulse current or I^2*t",
+        }
+
+    width_mm = row.get("width_mm")
+    copper_um = row.get("copper_um")
+    internal = bool(row.get("internal", False))
+    neck_hint = row.get("neck_hint_mm")
+
+    # If steady-state returned early due to 35 A / 17.5 A / 100 C correlation caps,
+    # still measure the single-layer corridor width directly for pulse screening.
+    if width_mm is None and copper_um is not None and row.get("layer"):
+        layer = row["layer"]
+        a_layer_pads = _layer_pads(a_pads, layer)
+        b_layer_pads = _layer_pads(b_pads, layer)
+        if a_layer_pads and b_layer_pads:
+            start = sh.union_all([pad_shape(p) for p in a_layer_pads])
+            end = sh.union_all([pad_shape(p) for p in b_layer_pads])
+            islands = [
+                p
+                for p in parallel_copper.drilled(atlas, board, a_pads[0].net, layer)
+                if p.intersection(start).area > 0 and p.intersection(end).area > 0
+            ]
+            if islands:
+                (width_val, xy), _ = max(
+                    ((_corridor(p, start, end), p) for p in islands),
+                    key=lambda pair: pair[0][0],
+                )
+                if width_val > 0.0:
+                    width_mm = round(width_val, 5)
+                    neck_hint = xy
+
+    if width_mm is not None and width_mm > 0.0 and copper_um is not None and copper_um > 0.0:
+        report = screen_trace_pulse(
+            width_mm=width_mm,
+            copper_um=copper_um,
+            waveform=waveform,
+            internal=internal,
+            ambient_temp_c=ambient_temp_c,
+            tg_temp_c=tg_temp_c,
+            include_coupled=include_coupled,
+            neck_hint_mm=neck_hint,
+        )
+        return report.to_dict()
+
+    # Fallback to multilayer witness spans and via barrels when no single-layer path exists.
+    ml = row.get("multilayer")
+    if isinstance(ml, dict):
+        candidates = []
+        for span in ml.get("spans", ()):
+            sw = span.get("width_mm")
+            st = span.get("copper_um")
+            if sw and sw > 0.0 and st and st > 0.0:
+                area_m2 = sw * MM_TO_METERS * st * 1.0e-6
+                candidates.append(
+                    (
+                        area_m2,
+                        "trace",
+                        span,
+                    )
+                )
+        for barrel in ml.get("barrels", ()):
+            wall_mm2 = barrel.get("wall_mm2")
+            if wall_mm2 and wall_mm2 > 0.0:
+                area_m2 = wall_mm2 * 1.0e-6
+                candidates.append((area_m2, "via", barrel))
+        if candidates:
+            area_m2, kind, spec = min(candidates, key=lambda item: item[0])
+            if kind == "trace":
+                report = screen_trace_pulse(
+                    width_mm=spec["width_mm"],
+                    copper_um=spec["copper_um"],
+                    waveform=waveform,
+                    internal=bool(spec.get("internal", False)),
+                    ambient_temp_c=ambient_temp_c,
+                    tg_temp_c=tg_temp_c,
+                    include_coupled=include_coupled,
+                    neck_hint_mm=spec.get("neck_hint_mm"),
+                )
+                return report.to_dict()
+            # Reconstruct drill diameter from wall_mm2 = pi * t * (d - t) -> d = wall_mm2/(pi*t) + t
+            p_um = float(spec.get("plating_um", 20.0))
+            t_mm = p_um * 1.0e-3
+            d_mm = float(spec["wall_mm2"]) / (math.pi * t_mm) + t_mm if t_mm > 0.0 else 0.0
+            if d_mm > 0.0 and p_um > 0.0:
+                report = screen_via_pulse(
+                    drill_mm=d_mm,
+                    plating_um=p_um,
+                    waveform=waveform,
+                    ambient_temp_c=ambient_temp_c,
+                    tg_temp_c=tg_temp_c,
+                    include_coupled=include_coupled,
+                )
+                return report.to_dict()
+            ad = screen_conductor_adiabatic(
+                area_m2,
+                waveform,
+                conductor_kind="via",
+                ambient_temp_c=ambient_temp_c,
+                tg_temp_c=tg_temp_c,
+            )
+            return {
+                "conductor_kind": "via",
+                "waveform_kind": waveform.kind,
+                "area_mm2": round(area_m2 * 1.0e6, 6),
+                "action_integral_a2s": round(ad.action_integral_a2s, 6),
+                "ambient_temp_c": round(ambient_temp_c, 3),
+                "tg_temp_c": round(tg_temp_c, 3),
+                "melt_temp_c": round(ad.melt_temp_c, 3),
+                "regime": ad.regime,
+                "verdict": ad.verdict,
+                "status": ad.verdict,
+                "adiabatic": ad.to_dict(),
+            }
+
+    return {
+        "status": "unknown",
+        "verdict": "unknown",
+        "regime": "unknown",
+        "reason": row.get("reason", "no continuous copper for pulse screening"),
+    }
+
+
 def _rating(part):
     # Only explicit output fields. Part numbers, fuses and connector limits are not loads.
     attrs = {**part.device, **(part.placement.attributes if part.placement else {})}
@@ -315,9 +461,40 @@ def screen_board(
     pinout=None,
     descriptions=None,
     heating=False,
+    pulse_current_a=None,
+    pulse_duration_s=None,
+    pulse_i2t_a2s=None,
+    pulse_ambient_c=25.0,
+    pulse_tg_c=135.0,
+    pulse_coupled=True,
 ):
     """Infer endpoints from converter topology or accept explicit same-net pad pairs."""
     rise = _positive(rise_c)
+    pulse_enabled = any(v is not None for v in (pulse_current_a, pulse_duration_s, pulse_i2t_a2s))
+    pulse_wf_global = None
+    if pulse_enabled:
+        from eprjphys.solvers.pulse_heating import PulseWaveform
+
+        if pulse_current_a is not None:
+            pulse_current_a = _positive(pulse_current_a)
+        if pulse_duration_s is not None:
+            pulse_duration_s = _positive(pulse_duration_s)
+        if pulse_i2t_a2s is not None:
+            pulse_i2t_a2s = _positive(pulse_i2t_a2s)
+        if pulse_current_a is not None and pulse_i2t_a2s is not None:
+            raise ValueError("specify either pulse_current_a or pulse_i2t_a2s, not both")
+        if pulse_current_a is not None and pulse_duration_s is None:
+            raise ValueError("pulse_current_a requires pulse_duration_s")
+        pulse_ambient_c = float(pulse_ambient_c)
+        pulse_tg_c = float(pulse_tg_c)
+        if not math.isfinite(pulse_ambient_c) or not math.isfinite(pulse_tg_c):
+            raise ValueError("pulse_ambient_c and pulse_tg_c must be finite")
+        if pulse_i2t_a2s is not None:
+            pulse_wf_global = PulseWaveform.from_action_integral(
+                pulse_i2t_a2s, duration_s=pulse_duration_s
+            )
+        elif pulse_current_a is not None and pulse_duration_s is not None:
+            pulse_wf_global = PulseWaveform.rectangular(pulse_current_a, pulse_duration_s)
     if copper_um is not None:
         copper_um = _positive(copper_um)
     thickness = {level.name: copper_um for level in board.copper_layers()} if copper_um else {}
@@ -381,6 +558,23 @@ def screen_board(
                 plating_um,
                 _corridor,
                 islands,
+            )
+        if pulse_enabled:
+            from eprjphys.solvers.pulse_heating import PulseWaveform
+
+            wf = pulse_wf_global
+            if wf is None and pulse_duration_s is not None and current is not None:
+                wf = PulseWaveform.rectangular(current, pulse_duration_s)
+            row["pulse_heating"] = _pulse_assess_row(
+                atlas,
+                board,
+                a_pads,
+                b_pads,
+                row,
+                waveform=wf,
+                ambient_temp_c=pulse_ambient_c,
+                tg_temp_c=pulse_tg_c,
+                include_coupled=bool(pulse_coupled),
             )
         rows.append(dict(row, role=role, source=source))
 
@@ -723,7 +917,7 @@ def screen_board(
     status = (
         "fail" if "fail" in statuses else "unknown" if gaps or "unknown" in statuses else "pass"
     )
-    return dict(
+    report = dict(
         schema="eprjphys.ampacity.v1",
         status=status,
         rise_c=rise,
@@ -735,3 +929,53 @@ def screen_board(
         scope="Status uses the single-layer screen. Multilayer estimates are conditional, "
         "with no automatic waiver for current sharing, ripple or barrel heating.",
     )
+    if pulse_enabled:
+        pulse_rows = [r["pulse_heating"] for r in rows if "pulse_heating" in r]
+        pulse_statuses = {p.get("status", "unknown") for p in pulse_rows}
+        pulse_status = (
+            "fail"
+            if "fail" in pulse_statuses
+            else "unknown"
+            if not pulse_rows or "unknown" in pulse_statuses
+            else "pass"
+        )
+        regime_rank = {"melt_risk": 3, "tg_exceeded": 2, "safe": 1, "unknown": 0}
+        worst_regime = (
+            max(
+                (p.get("regime", "unknown") for p in pulse_rows),
+                key=lambda reg: regime_rank.get(reg, 0),
+            )
+            if pulse_rows
+            else "unknown"
+        )
+        adiabatic_peaks = [
+            p["adiabatic"]["peak_temp_c"]
+            for p in pulse_rows
+            if isinstance(p.get("adiabatic"), dict) and p["adiabatic"].get("peak_temp_c") is not None
+        ]
+        coupled_peaks = [
+            p["coupled_transient"]["peak_temp_c"]
+            for p in pulse_rows
+            if isinstance(p.get("coupled_transient"), dict)
+            and p["coupled_transient"].get("peak_temp_c") is not None
+        ]
+        report["pulse_screening"] = {
+            "enabled": True,
+            "status": pulse_status,
+            "worst_regime": worst_regime,
+            "max_adiabatic_peak_temp_c": max(adiabatic_peaks) if adiabatic_peaks else None,
+            "max_coupled_peak_temp_c": max(coupled_peaks) if coupled_peaks else None,
+            "inputs": {
+                "pulse_current_a": pulse_current_a,
+                "pulse_duration_s": pulse_duration_s,
+                "pulse_i2t_a2s": pulse_i2t_a2s,
+                "ambient_temp_c": pulse_ambient_c,
+                "tg_temp_c": pulse_tg_c,
+                "coupled": bool(pulse_coupled),
+            },
+            "scope": (
+                "Opt-in pulse heating and melting screen. Bypasses steady-state 35 A / 17.5 A / "
+                "100 C correlation caps and never waives steady-state DC ampacity failures."
+            ),
+        }
+    return report

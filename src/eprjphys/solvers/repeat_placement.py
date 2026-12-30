@@ -158,7 +158,7 @@ def _evaluate(index, roles, gap, placement, unmapped):
     refs = [part.refdes for pair in pairs for part in pair]
     if len(set(refs)) != len(refs):
         return "blocked", ["repeated_reference"], []
-    faces = {canonical_layer(index.parts[r].layer) for r in refs}
+    faces = {canonical_layer(index.parts[r].layer, board=board) for r in refs}
     if not faces <= {"Top Layer", "Bottom Layer"}:
         return "unknown", ["unknown_face"], []
     if len(faces) != 1:
