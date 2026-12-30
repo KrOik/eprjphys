@@ -1160,7 +1160,9 @@
 
 .gnd-wb-left .gnd-map-pane :is(button, select) {
   font-size: var(--fs-meta);
-  height: 22px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-1);
 }
 
@@ -1685,7 +1687,9 @@
 
 .eds-mc-unpin-btn {
   margin-left: auto;
-  height: 20px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-1);
 }
 

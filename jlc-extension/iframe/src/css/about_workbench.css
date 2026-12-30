@@ -408,7 +408,9 @@ dialog.jlc-rules-backdrop .about-maximize {
   border: none;
   border-right: 1px solid var(--border-control);
   border-radius: 0;
-  height: 22px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 7px;
 }
 
@@ -791,7 +793,9 @@ dialog.jlc-rules-backdrop .about-maximize {
 
 .sp-bank-chip {
   width: 26px;
-  height: 18px;
+  min-width: var(--target-min);
+  height: var(--row-h-compact);
+  min-height: var(--target-min);
   border-radius: var(--radius);
   border: 1px solid var(--accent);
 }

@@ -2754,17 +2754,19 @@
         };
       },
       getBadge() {
-        if (state.vcs.ciBusy) return { text: '…', level: 'info' };
+        if (state.vcs.ciBusy) return { text: '…', level: 'info', symbolic: true, ariaLabel: '检查中' };
         const rep = completedSignoffReport();
         if (!rep) return null;
         const so = deriveSignoffInfo(rep);
         if (!so) return null;
         if (so.level === 'fail' || so.level === 'error') {
-          return { text: so.blockingCount > 0 ? String(so.blockingCount) : '✕', level: 'fail' };
+          return so.blockingCount > 0
+            ? { text: String(so.blockingCount), level: 'fail' }
+            : { text: '✕', level: 'fail', symbolic: true, ariaLabel: '失败' };
         }
-        if (so.level === 'warn') return { text: '!', level: 'warn' };
-        if (so.level === 'waived') return { text: '⚑', level: 'info' };
-        if (so.level === 'conditional' || so.level === 'full') return { text: '✓', level: 'pass' };
+        if (so.level === 'warn') return { text: '!', level: 'warn', symbolic: true, ariaLabel: '告警' };
+        if (so.level === 'waived') return { text: '⚑', level: 'info', symbolic: true, ariaLabel: '已豁免' };
+        if (so.level === 'conditional' || so.level === 'full') return { text: '✓', level: 'pass', symbolic: true, ariaLabel: '通过' };
         return null;
       },
       renderSecondaryActions(slotEl) {

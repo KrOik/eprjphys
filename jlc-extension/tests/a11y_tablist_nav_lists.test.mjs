@@ -142,3 +142,75 @@ test('filter_workbench.html exposes role="group" on preset grids and silkscreen_
   expect(preview?.getAttribute('role')).toBe('region');
   expect(preview?.getAttribute('aria-label')).toBe('丝印矢量预览');
 });
+
+test('rail buttons declare data-base-label containing visible label and Router.updateBadges syncs aria-label for empty, numeric, and symbolic badges', () => {
+  document.body.innerHTML = read('../iframe/src/html/shell_body.html');
+  const wsButtons = Array.from(document.querySelectorAll('.eds-rail-nav .eds-rail-item[data-ws]'));
+  expect(wsButtons.length).toBe(5);
+  for (const btn of wsButtons) {
+    const baseLabel = btn.getAttribute('data-base-label') || '';
+    const visibleLabel = (btn.querySelector('.eds-rail-label')?.textContent || '').trim();
+    expect(baseLabel.length).toBeGreaterThan(0);
+    expect(visibleLabel.length).toBeGreaterThan(0);
+    expect(baseLabel).toContain(visibleLabel);
+    expect(btn.getAttribute('aria-label')).toBe(baseLabel);
+  }
+
+  const routerSrc = read('../iframe/src/js/router.js');
+  const $ = (id) => document.getElementById(id);
+  const AppStore = { selection: null, get: () => ({ project: {}, board: {} }) };
+  const Bus = { on() {}, emit() {} };
+  const EDS = { mountPrimaryAction() {} };
+  const { Router } = new Function(
+    '$', 'AppStore', 'EDS', 'Bus', 'EpTelemetry', 'EpConfigBus', 'state', 'hideBanner', 'scheduleHeatmapRender',
+    `${routerSrc}\nreturn { Router };`
+  )($, AppStore, EDS, Bus, null, null, {}, () => {}, () => {});
+
+  const badges = {
+    physics: { text: '3', level: 'fail' },
+    review: { text: '✓', level: 'pass', symbolic: true, ariaLabel: '通过' },
+    signoff: { text: '2', level: 'fail' },
+    versions: { text: '锁', level: 'fail' },
+    analytics: null,
+  };
+  for (const ws of ['physics', 'review', 'signoff', 'versions', 'analytics']) {
+    Router.register(ws, { getBadge: () => badges[ws] });
+  }
+  Router.updateBadges();
+
+  const physicsBtn = document.querySelector('.eds-rail-item[data-ws="physics"]');
+  const physicsBadge = document.getElementById('railBadgePhysics');
+  expect(physicsBadge?.textContent).toBe('3');
+  expect(physicsBadge?.getAttribute('aria-hidden')).toBeNull();
+  expect(physicsBtn?.getAttribute('aria-label')).toContain('物理 3');
+
+  const reviewBtn = document.querySelector('.eds-rail-item[data-ws="review"]');
+  const reviewBadge = document.getElementById('railBadgeReview');
+  expect(reviewBadge?.textContent).toBe('✓');
+  expect(reviewBadge?.getAttribute('aria-hidden')).toBe('true');
+  expect(reviewBtn?.getAttribute('aria-label')).toBe('设计审查（通过）');
+
+  const signoffBtn = document.querySelector('.eds-rail-item[data-ws="signoff"]');
+  const signoffBadge = document.getElementById('railBadgeSignoff');
+  expect(signoffBadge?.textContent).toBe('2');
+  expect(signoffBadge?.getAttribute('aria-hidden')).toBeNull();
+  expect(signoffBtn?.getAttribute('aria-label')).toBe('投板预检 2');
+
+  const versionsBtn = document.querySelector('.eds-rail-item[data-ws="versions"]');
+  const versionsBadge = document.getElementById('railBadgeVersions');
+  expect(versionsBadge?.textContent).toBe('锁');
+  expect(versionsBadge?.getAttribute('aria-hidden')).toBeNull();
+  expect(versionsBtn?.getAttribute('aria-label')).toContain('版本 锁');
+
+  const analyticsBtn = document.querySelector('.eds-rail-item[data-ws="analytics"]');
+  const analyticsBadge = document.getElementById('railBadgeAnalytics');
+  expect(analyticsBadge?.textContent).toBe('');
+  expect(analyticsBadge?.getAttribute('aria-hidden')).toBeNull();
+  expect(analyticsBtn?.getAttribute('aria-label')).toBe('质量趋势');
+
+  // Clearing physics badge restores data-base-label
+  badges.physics = null;
+  Router.updateBadges();
+  expect(physicsBtn?.getAttribute('aria-label')).toBe('物理分析');
+});
+

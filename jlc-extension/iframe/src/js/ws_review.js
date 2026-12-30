@@ -4802,7 +4802,7 @@
         if ((sum.total_changes || 0) > 0) {
           return { text: String(sum.total_changes), level: (rc.high || 0) > 0 ? 'warn' : 'info' };
         }
-        return { text: '✓', level: 'pass' };
+        return { text: '✓', level: 'pass', symbolic: true, ariaLabel: '通过' };
       },
       render: renderReviewWorkspace,
       renderInspector: renderReviewInspector,
