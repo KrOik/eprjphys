@@ -81,6 +81,7 @@ def test_cli_and_mcp_decoupling_radius_share_the_same_project_scope(capsys):
 
 
 def test_cli_mcp_and_watermarks(tmp_path, capsys, monkeypatch):
+    get_telemetry_tracker().set_watermark(enabled=True)
     board = PUBLIC / "mini_4layer.eprj3"
     opts = {"domain": "power"}
     outputs = [tmp_path / f"topology.{ext}" for ext in ("md", "csv", "json")]

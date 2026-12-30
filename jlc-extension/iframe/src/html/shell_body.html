@@ -379,11 +379,12 @@
           </label>
           <span class="eds-form-hint">默认关闭。开启后解除大型工程的网格粗化与扫描截断，以原生精度全量求解，占用更高 CPU 与内存。</span>
         </div>
-        <div class="eds-form-row" id="cfgWatermarkSection" style="display:none;">
+        <div class="eds-form-row" id="cfgWatermarkSection">
           <strong>隐式水印</strong>
           <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
+          <label><input id="cfgWatermarkClipboardEnabled" type="checkbox" /> 启用剪贴板零宽水印</label>
           <span id="cfgWatermarkStatus" role="status"></span>
-          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。保存设置后将生效于剪贴板、导出文件与画布覆盖层。</span>
+          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。保存设置后将生效于导出文件与画布覆盖层；剪贴板零宽水印需单独开启。</span>
           <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
             <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
               <span>构建标识</span>

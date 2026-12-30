@@ -22,7 +22,7 @@ from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
     build_payload,
-    embed_html_watermark,
+    maybe_embed_html_watermark,
 )
 from eprjphys.report.design_tokens import EDS_TOKENS_CSS
 from eprjphys.vcs.metric_catalog import CATALOG
@@ -402,11 +402,11 @@ def render_visual_diff_html(
         css=_WORKBENCH_CSS,
         js=_WORKBENCH_JS,
     )
-    shell = embed_html_watermark(
+    shell = maybe_embed_html_watermark(
         rendered,
-        _build_visual_diff_watermark_payload(),
+        surface="visual_diff",
+        build_stamp=__version__,
         inject_overlay=True,
-        inject_copy_guard=True,
         inject_text_zw=True,
     )
     return shell.replace(marker, embedded_json, 1)

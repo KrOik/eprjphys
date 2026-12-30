@@ -494,13 +494,14 @@
     const wm = (typeof EpWatermark !== 'undefined' && EpWatermark) ? EpWatermark : null;
     const lockMode = (wm && typeof wm.getSettingsLockMode === 'function')
       ? wm.getSettingsLockMode()
-      : 'hidden';
+      : 'unlocked';
     const st = (wm && typeof wm.getSettingsState === 'function')
       ? wm.getSettingsState()
-      : { enabled: false, lockMode, fields: {} };
+      : { enabled: false, clipboardWatermarkEnabled: false, lockMode, fields: {} };
     return {
       lockMode,
       enabled: Boolean(st.enabled),
+      clipboardWatermarkEnabled: Boolean(st.clipboardWatermarkEnabled),
       fields: normalizeWatermarkDraftFields(st.fields),
     };
   }
@@ -512,6 +513,7 @@
         canvasControls: readPersistedCanvasControls(),
         watermark: {
           enabled: wmPersisted.enabled,
+          clipboardWatermarkEnabled: wmPersisted.clipboardWatermarkEnabled,
           fields: Object.assign({}, wmPersisted.fields),
         },
       };
@@ -535,6 +537,7 @@
       cfgPerfModeEnabled: $('cfgPerfModeEnabled') ? Boolean($('cfgPerfModeEnabled').checked) : false,
       canvasControls: JSON.stringify(canvasControls),
       cfgWatermarkEnabled: Boolean(wmState.enabled),
+      cfgWatermarkClipboardEnabled: Boolean(wmState.clipboardWatermarkEnabled),
       cfgWmBuild: wmFields.build,
       cfgWmChannel: wmFields.channel,
       cfgWmAuthor: wmFields.author,
@@ -913,10 +916,16 @@
       ? settingsDrawerDraft.watermark
       : persisted;
     const enabled = Boolean(source.enabled);
+    const clipboardEnabled = Boolean(source.clipboardWatermarkEnabled);
     const chk = $('cfgWatermarkEnabled');
     if (chk) {
       chk.checked = enabled;
       chk.disabled = isReadonly;
+    }
+    const clipChk = $('cfgWatermarkClipboardEnabled');
+    if (clipChk) {
+      clipChk.checked = clipboardEnabled;
+      clipChk.disabled = isReadonly;
     }
     if ($('cfgWatermarkStatus')) {
       $('cfgWatermarkStatus').textContent = isReadonly
@@ -1433,6 +1442,7 @@
       canvasControls: readPersistedCanvasControls(),
       watermark: {
         enabled: wmPersisted.enabled,
+        clipboardWatermarkEnabled: wmPersisted.clipboardWatermarkEnabled,
         fields: Object.assign({}, wmPersisted.fields),
       },
     };
@@ -1597,6 +1607,10 @@
         const nextEnabled = Boolean(settingsDrawerDraft.watermark.enabled);
         if (nextEnabled !== persistedWm.enabled && typeof EpWatermark.setEnabled === 'function') {
           EpWatermark.setEnabled(nextEnabled);
+        }
+        const nextClipEnabled = Boolean(settingsDrawerDraft.watermark.clipboardWatermarkEnabled);
+        if (nextClipEnabled !== persistedWm.clipboardWatermarkEnabled && typeof EpWatermark.setClipboardWatermarkEnabled === 'function') {
+          EpWatermark.setClipboardWatermarkEnabled(nextClipEnabled);
         }
       }
     }
@@ -1987,6 +2001,19 @@
         if (ev.currentTarget instanceof HTMLInputElement) {
           const draft = ensureSettingsDrawerDraft();
           draft.watermark.enabled = Boolean(ev.currentTarget.checked);
+        }
+        syncWatermarkSettingsUi();
+      });
+    }
+    if ($('cfgWatermarkClipboardEnabled')) {
+      $('cfgWatermarkClipboardEnabled').addEventListener('change', (ev) => {
+        if (readPersistedWatermarkState().lockMode !== 'unlocked') {
+          syncWatermarkSettingsUi();
+          return;
+        }
+        if (ev.currentTarget instanceof HTMLInputElement) {
+          const draft = ensureSettingsDrawerDraft();
+          draft.watermark.clipboardWatermarkEnabled = Boolean(ev.currentTarget.checked);
         }
         syncWatermarkSettingsUi();
       });

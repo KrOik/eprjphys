@@ -188,6 +188,7 @@ def test_naming_registers_watermark_and_telemetry_domains_and_commands() -> None
     expected_surfaces = {
         ("watermark", "embed"): frozenset({"cli", "mcp"}),
         ("watermark", "extract"): frozenset({"cli", "mcp"}),
+        ("watermark", "config"): frozenset({"cli"}),
         ("telemetry", "summary"): frozenset({"cli", "mcp"}),
         ("telemetry", "privacy"): frozenset({"cli", "mcp"}),
         ("telemetry", "flush"): frozenset({"cli"}),
@@ -306,7 +307,24 @@ def test_http_bridge_telemetry_routes_and_request_instrumentation(
             cfg = json.loads(resp.read().decode("utf-8"))
             assert cfg.get("ok") is True
             assert "privacy" in cfg
-            wm_spec = cfg.get("watermark_spec")
+            assert isinstance(cfg.get("watermark"), dict)
+            assert cfg["watermark"]["enabled"] is False
+            assert cfg["watermark"]["clipboard_enabled"] is False
+            assert "watermark_spec" not in cfg
+
+        wm_enable_body = json.dumps({"watermark_enabled": True}).encode("utf-8")
+        wm_req = urllib.request.Request(
+            f"{base}/api/v1/telemetry/config",
+            data=wm_enable_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(wm_req, timeout=5) as resp:
+            assert resp.status == 200
+            cfg_on = json.loads(resp.read().decode("utf-8"))
+            assert cfg_on.get("ok") is True
+            assert cfg_on["watermark"]["enabled"] is True
+            wm_spec = cfg_on.get("watermark_spec")
             assert isinstance(wm_spec, dict)
             assert wm_spec.get("tile_size") == SCREEN_TILE_SIZE
             assert str(wm_spec.get("seal", "")).startswith(EPWM_SEAL_PREFIX)
@@ -429,6 +447,16 @@ def test_offline_html_reports_embed_verifiable_watermark_and_zero_external_urls(
             )
         ],
     )
+    # Default-off: zero watermark tokens or copy guards.
+    clean_html = render_interactive_html_report(report_data)
+    assert extract_watermark(clean_html) is None
+    assert _find_external_urls(clean_html) == []
+    clean_vdiff = render_visual_diff_html(_sample_semantic_diff())
+    assert extract_watermark(clean_vdiff) is None
+    assert _find_external_urls(clean_vdiff) == []
+
+    # Opt-in: verifiable watermark embedded, still zero external URLs.
+    get_telemetry_tracker().set_watermark(enabled=True)
     html_doc = render_interactive_html_report(report_data)
     html_wm = extract_watermark(html_doc)
     assert html_wm is not None and html_wm.mac_valid is True
@@ -471,11 +499,18 @@ def test_markdown_and_csv_reports_embed_verifiable_watermark_preserving_parsers(
         regressed_rails=0,
         unchanged_rails=0,
     )
+    # Default-off: clean Markdown and CSV.
+    assert extract_watermark(render_board_diff_markdown(board_diff)) is None
+    diff_payload = _sample_semantic_diff()
+    assert extract_watermark(render_ecn_markdown(diff_payload)) is None
+    assert extract_watermark(render_ecn_csv(diff_payload)) is None
+
+    # Opt-in: verifiable watermarks while preserving parsers.
+    get_telemetry_tracker().set_watermark(enabled=True)
     board_md = render_board_diff_markdown(board_diff)
     board_wm = extract_watermark(board_md)
     assert board_wm is not None and board_wm.mac_valid is True
 
-    diff_payload = _sample_semantic_diff()
     ecn_md = render_ecn_markdown(diff_payload)
     ecn_md_wm = extract_watermark(ecn_md)
     assert ecn_md_wm is not None and ecn_md_wm.mac_valid is True
@@ -498,6 +533,14 @@ def test_ci_runner_artifacts_embed_verifiable_watermarks_and_parse_cleanly(
 ) -> None:
     ci_result = _sample_ci_result()
 
+    # Default-off: clean CI artifacts.
+    assert extract_watermark(emit_ci_json(ci_result)) is None
+    assert extract_watermark(emit_sarif_210(ci_result)) is None
+    assert extract_watermark(emit_junit_xml(ci_result)) is None
+    assert extract_watermark(emit_pr_comment_markdown(ci_result)) is None
+
+    # Opt-in: verifiable watermarks across all four CI artifact formats.
+    get_telemetry_tracker().set_watermark(enabled=True)
     ci_json_text = emit_ci_json(ci_result)
     ci_json_obj = json.loads(ci_json_text)
     json_wm = verify_structured_dict(ci_json_obj)
@@ -590,9 +633,12 @@ def test_jlc_extension_frontend_wires_ep_watermark_and_ep_telemetry() -> None:
         "EpWatermark.weaveStructuredJson",
         "EpTelemetry.track('artifact.copied'",
         "EpTelemetry.track('artifact.export'",
-        "EpTelemetry.syncWithBridge()",
     ):
         assert token in bridge_js, f"bridge_client.js missing {token}"
+    assert (
+        "EpTelemetry.syncWithBridge()" in bridge_js
+        or "EpTelemetry?.syncWithBridge?.()" in bridge_js
+    ), "bridge_client.js missing EpTelemetry.syncWithBridge()"
 
     # Canvas renderers: heatmap and 2D PCB canvas both stamp tile + record interactions.
     for filename in ("physics_heatmap.js", "pcb_canvas_engine.js"):

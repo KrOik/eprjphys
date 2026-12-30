@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .watermark import build_payload, encode_payload_seal
+from .watermark import maybe_encode_payload_seal
 
 # Unit power waves. Reference impedances for D/C are 2R and R/2 respectively.
 MIXED_ORDER = "D1,2 C1,2 D3,4 C3,4"
@@ -183,8 +183,9 @@ def read_touchstone(path: Path):
 
 def write_touchstone(path: Path, network: Touchstone, kind="Z", ref=50.0):
     n = len(network.names)
+    seal = maybe_encode_payload_seal(surface="cli")
     lines = [
-        f"! {encode_payload_seal(build_payload())}",
+        *([f"! {seal}"] if seal else []),
         "[Version] 2.0",
         f"# Hz {kind} RI R {ref:g}",
         f"[Number of Ports] {n}",

@@ -42,7 +42,7 @@ def test_stack_and_uncertainty():
     assert stack(load, 1, -12, 5, None, t)["status"] == "INCOMPLETE"
 
 
-def test_hydrate_untrusted_and_snapshot(tmp_path):
+def test_hydrate_untrusted_and_snapshot(enable_auto_watermark, tmp_path):
     path = tmp_path / "model.pdn.json"
     path.write_text(
         json.dumps(
@@ -110,7 +110,7 @@ def test_connected_sweep_and_thermal(tmp_path):
 
 
 @pytest.mark.integration
-def test_cli_and_mcp(tmp_path, capsys):
+def test_cli_and_mcp(enable_auto_watermark, tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
 
