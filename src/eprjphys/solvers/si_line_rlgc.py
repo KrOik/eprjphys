@@ -7,10 +7,11 @@ from functools import lru_cache
 import numpy as np
 
 from eprjphys.core.touchstone import MIX as MIX
+from eprjphys.core.units import CU_RHO_20C, NOMINAL_1OZ_COPPER_MM
 
 C0 = 299792458.0
 MU0 = 4e-7 * math.pi
-RHO = 1.724e-8
+RHO = CU_RHO_20C
 ROUGHNESS = {"smooth": (0, 0), "hvlp": (0.35e-6, 0.6), "standard_ed": (1.5e-6, 1.5)}
 ROUGHNESS_MODELS = ("huray", "groisse", "hammerstad")
 
@@ -35,7 +36,7 @@ class LineSpec:
     z0_ohm: float = 50
     eps_eff: float = 3.2
     width_mm: float = 0.18
-    t_mm: float = 0.035
+    t_mm: float = NOMINAL_1OZ_COPPER_MM
     er: float = 4.2
     tan_delta: float = 0.018
     roughness: str = "hvlp"

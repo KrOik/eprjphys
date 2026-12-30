@@ -18,7 +18,18 @@ from typing import Any
 import numpy as np
 
 from eprjphys.core.payload import dumps_canonical, quantize_float
-from eprjphys.core.units import MIL_TO_MM, mm_to_m, oz_to_m
+from eprjphys.core.stackup_presets import (
+    COPPER_THERMAL_K_W_PER_MK,
+    FR4_THERMAL_K_XY_W_PER_MK,
+    FR4_THERMAL_K_Z_W_PER_MK,
+)
+from eprjphys.core.units import (
+    MIL_TO_MM,
+    NOMINAL_1OZ_COPPER_M,
+    NOMINAL_1OZ_COPPER_MM,
+    mm_to_m,
+    oz_to_m,
+)
 from eprjphys.solvers.analytical import (
     copper_resistivity,
     two_resistor_junction_analytical,
@@ -525,7 +536,7 @@ def run_jlc_impedance_calibration() -> CaseComparisonResult:
     impedance calculation and inverse trace-width synthesis) within the 5% tolerance band.
     """
     tol = DEFAULT_TOLERANCE_BANDS["impedance"]
-    t_1oz_mm = 0.035
+    t_1oz_mm = NOMINAL_1OZ_COPPER_MM
 
     # Published JLCPCB controlled-impedance reference points (1 oz outer Cu, LPI solder mask):
     # (metric_name, width_mil, spacing_mil, preset_id, h_override_mm, er_override, expected_ohm)
@@ -616,7 +627,7 @@ def run_2r_junction_calibration() -> CaseComparisonResult:
     t_board_m = t_board_mm * 1.0e-3
     h_top = 12.0
     h_bot = 8.0
-    k_z = 0.3
+    k_z = FR4_THERMAL_K_Z_W_PER_MK
     ambient_c = 25.0
 
     power_w = 4.0
@@ -640,8 +651,8 @@ def run_2r_junction_calibration() -> CaseComparisonResult:
     )
 
     mats = ThermalMaterialProps(
-        k_cu_w_per_mk=385.0,
-        k_fr4_xy_w_per_mk=0.8,
+        k_cu_w_per_mk=COPPER_THERMAL_K_W_PER_MK,
+        k_fr4_xy_w_per_mk=FR4_THERMAL_K_XY_W_PER_MK,
         k_fr4_z_w_per_mk=k_z,
         h_conv_top_w_per_m2k=h_top,
         h_conv_bottom_w_per_m2k=h_bot,
@@ -659,7 +670,11 @@ def run_2r_junction_calibration() -> CaseComparisonResult:
         tj_max_c=125.0,
     )
     res = solve_thermal_25d(
-        layers=[ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0)],
+        layers=[
+            ThermalLayerSpec(
+                name="TopLayer", copper_thickness_m=NOMINAL_1OZ_COPPER_M, copper_fill=1.0
+            )
+        ],
         x_coords_mm=x_coords,
         y_coords_mm=y_coords,
         dx_mm=dx_mm,
@@ -762,7 +777,7 @@ def run_thermal_1d_conduction_calibration() -> CaseComparisonResult:
     """
     width_mm, height_mm = 20.0, 20.0
     area_m2 = mm_to_m(width_mm) * mm_to_m(height_mm)
-    h_top, h_bot, k_z, t_sub_mm = 12.0, 10.0, 0.3, 1.6
+    h_top, h_bot, k_z, t_sub_mm = 12.0, 10.0, FR4_THERMAL_K_Z_W_PER_MK, 1.6
     power_w, ambient_c = 2.0, 25.0
 
     g_top = h_top * area_m2
@@ -778,8 +793,8 @@ def run_thermal_1d_conduction_calibration() -> CaseComparisonResult:
     x_coords = np.arange(nx, dtype=np.float64) * dx_mm + 0.5 * dx_mm
     y_coords = np.arange(ny, dtype=np.float64) * dx_mm + 0.5 * dx_mm
     mats = ThermalMaterialProps(
-        k_cu_w_per_mk=385.0,
-        k_fr4_xy_w_per_mk=0.8,
+        k_cu_w_per_mk=COPPER_THERMAL_K_W_PER_MK,
+        k_fr4_xy_w_per_mk=FR4_THERMAL_K_XY_W_PER_MK,
         k_fr4_z_w_per_mk=k_z,
         h_conv_top_w_per_m2k=h_top,
         h_conv_bottom_w_per_m2k=h_bot,
@@ -794,8 +809,12 @@ def run_thermal_1d_conduction_calibration() -> CaseComparisonResult:
     )
     res = solve_thermal_25d(
         layers=[
-            ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
-            ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+            ThermalLayerSpec(
+                name="TopLayer", copper_thickness_m=NOMINAL_1OZ_COPPER_M, copper_fill=1.0
+            ),
+            ThermalLayerSpec(
+                name="BottomLayer", copper_thickness_m=NOMINAL_1OZ_COPPER_M, copper_fill=1.0
+            ),
         ],
         x_coords_mm=x_coords,
         y_coords_mm=y_coords,

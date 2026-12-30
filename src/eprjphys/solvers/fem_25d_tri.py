@@ -9,6 +9,8 @@ from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import splu
 from scipy.spatial import Delaunay, cKDTree
 
+from eprjphys.core.units import CU_ALPHA_20C
+
 from .analytical import copper_resistivity
 from .mesh_25d import build_board_layer_specs
 from .mesh_geometry import (
@@ -171,7 +173,7 @@ class TriangleBlock:
         local = self.mesh.node_values(temperature)
         blocks = []
         for k, spec, mapping in self.sheets:
-            alpha = spec.tcr_per_c if spec.tcr_per_c is not None else 0.00393
+            alpha = spec.tcr_per_c if spec.tcr_per_c is not None else CU_ALPHA_20C
             g_nodes = (
                 spec.thickness_m
                 / copper_resistivity(20)
@@ -200,7 +202,7 @@ class TriangleBlock:
             v = vias_arr[:, 1].astype(int)
             g_20c = vias_arr[:, 2]
             t_via = 0.5 * (t_all[u] + t_all[v])
-            g = g_20c / (1.0 + 0.00393 * (t_via - 20.0))
+            g = g_20c / (1.0 + CU_ALPHA_20C * (t_via - 20.0))
             a += coo_matrix(
                 (
                     np.r_[g, g, -g, -g],

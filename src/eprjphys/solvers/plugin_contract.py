@@ -34,6 +34,11 @@ from eprjphys.core.ir import (
     TraceSegment,
     Via,
 )
+from eprjphys.core.stackup_presets import (
+    COPPER_THERMAL_K_W_PER_MK,
+    FR4_THERMAL_K_XY_W_PER_MK,
+    FR4_THERMAL_K_Z_W_PER_MK,
+)
 from eprjphys.core.thermal_packages import get_package_template, match_package_template
 from eprjphys.solvers.benchmark_reference import (
     ReferenceCase,
@@ -654,9 +659,9 @@ def _coerce_materials(raw: Any) -> ThermalMaterialProps | None:
         return raw
     if isinstance(raw, Mapping):
         return ThermalMaterialProps(
-            k_cu_w_per_mk=float(raw.get("k_cu_w_per_mk", 385.0)),
-            k_fr4_xy_w_per_mk=float(raw.get("k_fr4_xy_w_per_mk", 0.8)),
-            k_fr4_z_w_per_mk=float(raw.get("k_fr4_z_w_per_mk", 0.3)),
+            k_cu_w_per_mk=float(raw.get("k_cu_w_per_mk", COPPER_THERMAL_K_W_PER_MK)),
+            k_fr4_xy_w_per_mk=float(raw.get("k_fr4_xy_w_per_mk", FR4_THERMAL_K_XY_W_PER_MK)),
+            k_fr4_z_w_per_mk=float(raw.get("k_fr4_z_w_per_mk", FR4_THERMAL_K_Z_W_PER_MK)),
             h_conv_top_w_per_m2k=float(raw.get("h_conv_top_w_per_m2k", 10.0)),
             h_conv_bottom_w_per_m2k=float(raw.get("h_conv_bottom_w_per_m2k", 8.0)),
             emissivity=float(raw.get("emissivity", 0.85)),
