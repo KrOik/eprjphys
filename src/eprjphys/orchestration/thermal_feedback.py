@@ -9,10 +9,11 @@ import numpy as np
 
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.solvers.dc_ir_25d import CachedDCIRModel, DcIr25DResult
+from eprjphys.solvers.electro_thermal import is_electro_thermal_diverging
 from eprjphys.solvers.loop_ir import build_return_model
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.solvers.thermal_25d import CachedThermalModel, Thermal25DResult
+from eprjphys.solvers.thermal_25d import CachedThermalModel, Thermal25DResult, _heat_balance_ok
 from eprjphys.solvers.thermal_runtime import initial_board_rise
 
 _MAX_ITERATIONS = 30
@@ -51,6 +52,8 @@ def solve_feedback(
     coupling = model.bind_rail_fragments(rail)
     ground_coupling = None
     fragment_c = (None if initial_delta is None else ambient + initial_delta[model.sec_all_nodes])
+    residuals: list[float] = []
+    peak_temps: list[float] = []
     for iteration in range(1, _MAX_ITERATIONS + 1):
         check_solver_cancelled()
         active = coupling.at_temperature(fragment_c)
@@ -97,10 +100,8 @@ def solve_feedback(
             result.return_notes = tuple(path.notes)
         if not np.isfinite(result.temperature_c).all():
             raise ValueError("温度场无效，请核对边界和功耗")
-        if (
-            not np.isfinite(result.peak_temp_c)
-            or max(result.peak_temp_c, float(np.max(result.temperature_c))) > _MAX_SAFE_TEMP_C
-        ):
+        peak_c = max(float(result.peak_temp_c), float(np.max(result.temperature_c)))
+        if not np.isfinite(result.peak_temp_c) or peak_c > _MAX_SAFE_TEMP_C:
             return ir, result, iteration, False
         residual = float(np.max(np.abs(result.temperature_c - temperature)))
         if len(coupling.src) or (ground_coupling is not None and len(ground_coupling.src)):
@@ -108,7 +109,11 @@ def solve_feedback(
             old = ambient if fragment_c is None else fragment_c
             residual = max(residual, float(np.max(abs(next_c-old))))
             fragment_c = next_c if iteration == 1 else _DAMPING*next_c + (1-_DAMPING)*old
-        if residual <= _TOL_C and result.boundary_converged:
+        residuals.append(residual)
+        peak_temps.append(peak_c)
+        if is_electro_thermal_diverging(residuals, peak_temps):
+            return ir, result, iteration, False
+        if residual <= _TOL_C and result.boundary_converged and _heat_balance_ok(result):
             return ir, result, iteration, True
         if iteration == 1:
             temperature = result.temperature_c
