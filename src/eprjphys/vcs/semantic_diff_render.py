@@ -12,9 +12,9 @@ from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
     build_payload,
-    encode_zero_width_token,
+    maybe_encode_zero_width_token,
+    maybe_weave_text_watermark,
     strip_text_watermark,
-    weave_text_watermark,
 )
 from eprjphys.vcs.semantic_diff_geometry import SCHEMA_DIFF_V1
 from eprjphys.version import __version__
@@ -107,6 +107,11 @@ def to_ai_summary(
                     "value": c.get("value"),
                     "footprint": c.get("footprint"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("added") or [])[:limit]
             ],
@@ -116,6 +121,11 @@ def to_ai_summary(
                     "value": c.get("value"),
                     "footprint": c.get("footprint"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("removed") or [])[:limit]
             ],
@@ -124,6 +134,11 @@ def to_ai_summary(
                     "refdes": c.get("refdes"),
                     "fields": c.get("fields"),
                     "bbox_mm": c.get("bbox_mm"),
+                    **(
+                        {"instance_location": c["instance_location"]}
+                        if c.get("instance_location")
+                        else {}
+                    ),
                 }
                 for c in (bom_diff.get("modified") or [])[:limit]
             ],
@@ -259,7 +274,7 @@ def render_ecn_markdown(diff_result: Mapping[str, Any], *, max_rows: int = 50) -
             )
 
     rendered = "\n".join(lines) + "\n"
-    return weave_text_watermark(rendered, _build_ecn_watermark_payload(surface="cli"))
+    return maybe_weave_text_watermark(rendered, surface="cli", build_stamp=__version__)
 
 
 def render_ecn_csv(diff_result: Mapping[str, Any]) -> str:
@@ -282,7 +297,7 @@ def render_ecn_csv(diff_result: Mapping[str, Any]) -> str:
     writer.writeheader()
     ecn_items = list(diff_result.get("ecn_items") or [])
     zw_token = (
-        encode_zero_width_token(_build_ecn_watermark_payload(surface="visual_diff"))
+        maybe_encode_zero_width_token(surface="visual_diff", build_stamp=__version__)
         if ecn_items
         else ""
     )

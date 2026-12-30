@@ -121,6 +121,45 @@ def register_watermark(wm_sub: Any, *, resolve: Resolver) -> None:
     )
     add_pretty_arg(hm_extract_p)
 
+    wm_cfg_p = wm_sub.add_parser(
+        "config",
+        help="Inspect or update automatic export watermarking opt-in settings.",
+    )
+    wm_toggle = wm_cfg_p.add_mutually_exclusive_group()
+    wm_toggle.add_argument(
+        "--enable",
+        dest="enabled",
+        action="store_true",
+        default=None,
+        help="Enable automatic EPWM v1 watermarking on exported reports and artifacts.",
+    )
+    wm_toggle.add_argument(
+        "--disable",
+        dest="enabled",
+        action="store_false",
+        help="Disable automatic EPWM v1 watermarking on exported reports and artifacts.",
+    )
+    wm_clip_toggle = wm_cfg_p.add_mutually_exclusive_group()
+    wm_clip_toggle.add_argument(
+        "--clipboard-enable",
+        dest="clipboard_enabled",
+        action="store_true",
+        default=None,
+        help="Enable clipboard copy-guard watermarking (independent of report watermarking).",
+    )
+    wm_clip_toggle.add_argument(
+        "--clipboard-disable",
+        dest="clipboard_enabled",
+        action="store_false",
+        help="Disable clipboard copy-guard watermarking.",
+    )
+    wm_cfg_p.add_argument("--build", type=str, default=None, help="Build metadata field (max 64 chars).")
+    wm_cfg_p.add_argument("--channel", type=str, default=None, help="Distribution channel field (max 48 chars).")
+    wm_cfg_p.add_argument("--author", type=str, default=None, help="Author metadata field (max 64 chars).")
+    wm_cfg_p.add_argument("--project", type=str, default=None, help="Project metadata field (max 64 chars).")
+    wm_cfg_p.add_argument("--custom", type=str, default=None, help="Custom metadata field (max 128 chars).")
+    add_pretty_arg(wm_cfg_p)
+
 
 def register_telemetry(tel_sub: Any, *, resolve: Resolver) -> None:
     valid_providers = resolve("VALID_PROVIDERS")
@@ -288,6 +327,30 @@ def cmd_watermark(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) 
         print(dumps_canonical(result, pretty=pretty))
         if bool(args.strict) and not bool(result.get("verified")):
             return exit_fn(result, failure="Watermark verification failed.")
+        return exit_fn(result)
+    if action == "config":
+        tracker = resolve("get_telemetry_tracker")()
+        field_updates = {
+            key: getattr(args, key)
+            for key in ("build", "channel", "author", "project", "custom")
+            if getattr(args, key, None) is not None
+        }
+        has_updates = (
+            args.enabled is not None
+            or args.clipboard_enabled is not None
+            or bool(field_updates)
+        )
+        wm_state = (
+            tracker.set_watermark(
+                enabled=args.enabled,
+                clipboard_enabled=args.clipboard_enabled,
+                fields=field_updates or None,
+            )
+            if has_updates
+            else tracker.get_watermark_state()
+        )
+        result = {"ok": True, "watermark": wm_state}
+        print(dumps_canonical(result, pretty=pretty))
         return exit_fn(result)
     return 1
 

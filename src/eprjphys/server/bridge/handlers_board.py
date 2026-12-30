@@ -42,8 +42,7 @@ from eprjphys.core.topology import (
     validate_decap_proximity_mm,
 )
 from eprjphys.core.vault_crypto import blind_cache_id, current_vault_key, vault_key_fingerprint
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.demo import (
     DEMO_BOARD_FILENAME,
     DEMO_PROJECT_KEY_SEED,
@@ -749,9 +748,8 @@ class BoardController(DomainController):
     def _analysis_stage_hits(self, entry, data, dx_mm, budget):
         hits = set()
         cap = max(500_000, budget.max_grid_cells) if budget else 500_000
-        with entry._grid_lock:
-            if (dx_mm, cap) in entry.discretizations:
-                hits.add("grid_roles")
+        if entry.has_discretization(dx_mm, cap, preset=entry.intent.stackup_preset):
+            hits.add("grid_roles")
         if data.get("force_refresh") or data.get("skip_board_audits"):
             return hits
         geometry = entry.geometry_hash
@@ -1057,13 +1055,10 @@ class BoardController(DomainController):
         return payload
 
     def _seal_power_result(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return seal_structured_dict(
+        return maybe_seal_structured_dict(
             payload,
-            build_watermark_payload(
-                surface="ext_ui",
-                install_fp=self.server.telemetry_tracker.config.install_fp,
-                build_stamp=self.server.build_info.get("build_stamp", ""),
-            ),
+            surface="ext_ui",
+            build_stamp=self.server.build_info.get("build_stamp", ""),
         )
 
     def _solver_cache_options(self, fn, *, clear=False, force_refresh=False) -> dict[str, Any]:
@@ -1409,6 +1404,97 @@ class BoardController(DomainController):
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
             return dict(ok=True, board_token=entry.board_token, **result)
+
+    def _require_thermal_volume(self, data):
+        from eprjphys.pipeline import compute_geometry_hash
+        from eprjphys.server.thermal_study import resolve_cached_thermal_volume
+
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        geom_hash = entry.geometry_hash if board is entry.board else ""
+        if not geom_hash:
+            geom_hash = compute_geometry_hash(board)
+        vol = resolve_cached_thermal_volume(geom_hash)
+        if vol is None:
+            raise BridgeValidationError(
+                "当前板卡尚无缓存的多层热分析结果，请先运行热检求解。",
+                error_code="THERMAL_CACHE_MISS",
+            )
+        return entry, vol
+
+    @staticmethod
+    def _parse_spatial_float(data, key: str) -> float:
+        raw = data.get(key)
+        if raw is None or isinstance(raw, bool):
+            raise BridgeValidationError(f"缺少或无效的数值参数: {key}")
+        try:
+            val = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise BridgeValidationError(f"无效的数值参数 {key}: {raw}") from exc
+        if not math.isfinite(val):
+            raise BridgeValidationError(f"参数 {key} 必须为有限数值")
+        return val
+
+    def _handle_thermal_probe_point(self, body):
+        from eprjphys.server.thermal_study import thermal_probe_point
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x_mm = self._parse_spatial_float(data, "x_mm")
+        y_mm = self._parse_spatial_float(data, "y_mm")
+        with self._maybe_enforce_session_routing(data):
+            payload = thermal_probe_point(vol, x_mm, y_mm)
+        return dict(ok=True, board_token=entry.board_token, **payload)
+
+    def _handle_thermal_line_profile(self, body):
+        from eprjphys.server.thermal_study import thermal_line_profile
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x0_mm = self._parse_spatial_float(data, "x0_mm")
+        y0_mm = self._parse_spatial_float(data, "y0_mm")
+        x1_mm = self._parse_spatial_float(data, "x1_mm")
+        y1_mm = self._parse_spatial_float(data, "y1_mm")
+        n_samples = data.get("n_samples", 64)
+        layer = data.get("layer")
+        with self._maybe_enforce_session_routing(data):
+            try:
+                payload = thermal_line_profile(
+                    vol,
+                    x0_mm,
+                    y0_mm,
+                    x1_mm,
+                    y1_mm,
+                    layer=layer,
+                    n_samples=n_samples,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        return dict(ok=True, board_token=entry.board_token, **payload)
+
+    def _handle_thermal_cross_section(self, body):
+        from eprjphys.server.thermal_study import thermal_cross_section
+
+        data = self._decode_json_object(body)
+        entry, vol = self._require_thermal_volume(data)
+        x0_mm = self._parse_spatial_float(data, "x0_mm")
+        y0_mm = self._parse_spatial_float(data, "y0_mm")
+        x1_mm = self._parse_spatial_float(data, "x1_mm")
+        y1_mm = self._parse_spatial_float(data, "y1_mm")
+        n_samples = data.get("n_samples", 32)
+        with self._maybe_enforce_session_routing(data):
+            try:
+                payload = thermal_cross_section(
+                    vol,
+                    x0_mm,
+                    y0_mm,
+                    x1_mm,
+                    y1_mm,
+                    n_samples=n_samples,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        return dict(ok=True, board_token=entry.board_token, **payload)
 
     def _handle_board_study(self, body, action):
         from eprjphys.server.board_studies import study_payload
@@ -1980,8 +2066,7 @@ class BoardController(DomainController):
                 if progressive:
                     payload["status"] = "done"
             elif progressive:
-                with entry._grid_lock:
-                    warm = (cfg.dx_mm, cfg.max_ac_cells) in entry.discretizations
+                warm = entry.has_discretization(cfg.dx_mm, cfg.max_ac_cells, preset=None)
                 stages = job_stages(
                     "gnd-return/scan",
                     entry.board,

@@ -51,6 +51,47 @@
 .th-forced-bar strong { color:var(--text-primary); }
 .th-forced-bar input[type=number] { width:60px; }
 .th-forced-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-transient-bar {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  padding:4px var(--sp-2); flex:none;
+  border-bottom:1px solid var(--border-seam); background:var(--bg-header);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-transient-bar strong { color:var(--text-primary); }
+.th-transient-bar input[type=number] { width:64px; }
+.th-transient-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-scrubber-bar {
+  display:flex; align-items:center; gap:var(--sp-2);
+  padding:4px var(--sp-2); flex:none;
+  border-top:1px solid var(--border-seam); background:var(--bg-toolbar);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-scrubber-bar input[type=range] {
+  flex:1; min-width:80px; accent-color:var(--accent); cursor:pointer;
+}
+#thScrubTime { color:var(--text-primary); white-space:nowrap; }
+.th-wf-box {
+  display:flex; flex-direction:column; gap:6px;
+  padding:8px; border-radius:var(--radius);
+  background:var(--bg-header); border:1px solid var(--border-subtle);
+}
+.th-transient-chart {
+  display:flex; flex-direction:column; gap:4px;
+  padding:6px var(--sp-3); height:100%; box-sizing:border-box;
+}
+.th-transient-legend {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-transient-legend .th-lg-item {
+  display:inline-flex; align-items:center; gap:4px; white-space:nowrap;
+}
+.th-transient-legend .th-lg-dot {
+  width:8px; height:8px; border-radius:50%; display:inline-block;
+}
+.th-transient-svg {
+  width:100%; flex:1; min-height:96px; max-height:140px; display:block; cursor:crosshair;
+}
 .th-hs-box {
   display:flex; flex-direction:column; gap:6px;
   padding:8px; border-radius:var(--radius);
@@ -88,7 +129,7 @@
   background:var(--bg-control); border:1px solid var(--border-control); border-radius:var(--radius);
 }
 #thLayer {
-  height:22px; font-size:var(--fs-meta);
+  height:var(--row-h-compact); min-height:var(--target-min); font-size:var(--fs-meta);
 }
 #thPointer.is-overflow {
   background:var(--verdict-fail-fg) !important;
@@ -136,7 +177,7 @@
 .th-filter { display:flex; gap:3px; }
 .th-sources .th-filter { padding:6px var(--sp-2); border-bottom:1px solid var(--border-subtle); background:var(--bg-header); }
 #thermalStudy .th-sources .th-filter button { flex:auto; padding:4px 2px; }
-#thermalStudy .th-filter button { flex:1; white-space:nowrap; font-size:var(--fs-meta); }
+#thermalStudy .th-filter button { flex:1; min-width:var(--target-min); min-height:var(--target-min); white-space:nowrap; font-size:var(--fs-meta); }
 #thermalStudy [aria-pressed="true"]:not(.btn) { color:var(--accent-fg); background:var(--int-selected-bg); font-weight:var(--fw-strong); }
 
 #thList { overflow:auto; flex:1; background:var(--bg-recessed); }
@@ -213,12 +254,12 @@
   color:var(--text-secondary); font-size:var(--fs-meta);
 }
 #thermalStudy .th-mapbar .th-filter {
-  display:inline-flex; align-items:center; gap:0; height:22px;
+  display:inline-flex; align-items:center; gap:0; min-height:var(--row-h-compact);
   border:1px solid var(--border-control); border-radius:var(--radius);
   background:var(--bg-control); overflow:hidden;
 }
 #thermalStudy .th-mapbar .th-filter button {
-  height:20px; padding:0 var(--sp-2); border-radius:0;
+  height:var(--row-h-compact); min-width:var(--target-min); min-height:var(--target-min); padding:0 var(--sp-2); border-radius:0;
   border-right:1px solid var(--border-control); color:var(--text-secondary);
 }
 #thermalStudy .th-mapbar .th-filter button:last-child { border-right:0; }
@@ -246,6 +287,48 @@
 #thTip .th-tip-main { font-weight:var(--fw-strong); color:var(--text-primary); }
 #thTip .th-tip-sub { color:var(--text-secondary); margin-top:2px; }
 
+.th-section-drawer {
+  display:flex; flex-direction:column; flex:none;
+  border-top:1px solid var(--border-seam);
+  background:var(--bg-dialog);
+}
+.th-section-head {
+  display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap;
+  padding:4px var(--sp-2);
+  border-bottom:1px solid var(--border-subtle);
+  background:var(--bg-toolbar);
+  font-size:var(--fs-meta);
+}
+.th-section-meta {
+  color:var(--text-secondary); font-family:var(--font-mono);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.th-section-pins {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+  padding:4px var(--sp-2);
+  border-bottom:1px solid var(--border-subtle);
+  background:var(--bg-header);
+  font-size:var(--fs-meta);
+}
+.th-pin-chip {
+  display:inline-flex; align-items:center; gap:4px;
+  padding:1px 6px; border-radius:var(--radius);
+  background:var(--bg-control); border:1px solid var(--border-control);
+  font-family:var(--font-mono); color:var(--text-primary);
+}
+#thermalStudy .th-pin-del {
+  padding:0 3px; line-height:1.2; color:var(--text-secondary);
+}
+.th-section-body {
+  position:relative; height:148px; width:100%; background:var(--bg-recessed);
+}
+#thSectionCanvas {
+  display:block; width:100%; height:100%;
+}
+#thSectionToggle[aria-expanded="true"] {
+  background:var(--int-selected-bg); border-color:var(--int-selected); color:var(--accent-fg);
+}
+
 #thRank { grid-column:1/3; grid-row:2; background:var(--bg-recessed); }
 #thRank .th-heading { white-space:nowrap; }
 #thResistanceStatus { overflow:hidden; text-overflow:ellipsis; }
@@ -266,6 +349,8 @@
 #thTable :is(td,th) { padding:6px 10px; border-bottom:1px solid var(--border-subtle); }
 #thTable th { position:sticky; top:0; background:var(--bg-header); color:var(--text-secondary); font-weight:500; font-size:var(--fs-meta); }
 #thTable th.sortable:hover { background:var(--int-hover-bg); color:var(--text-primary); }
+#thTable th.sortable .th-sort-btn { justify-content:flex-end; }
+#thTable th.sortable:first-child .th-sort-btn { justify-content:flex-start; }
 #thTable :is(td,th):first-child { text-align:left; border-left:3px solid transparent; }
 #thTable .active td:first-child { border-color:var(--accent); }
 #thTable tr[data-ref] { cursor:pointer; }

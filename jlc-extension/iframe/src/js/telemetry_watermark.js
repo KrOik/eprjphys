@@ -3,11 +3,11 @@
   // Loopback-only transport validated through getValidatedBridgeBase().
 
   // Source-level lock for implicit watermark settings UI:
-  // 'hidden'   (default: hidden from Settings dialog)
+  // 'unlocked' (default: user can toggle and edit encode fields)
   // 'readonly' (visible in Settings but disabled/grayed out)
-  // 'unlocked' (user can toggle and edit encode fields)
+  // 'hidden'   (hidden from Settings dialog)
   /** @type {'unlocked' | 'readonly' | 'hidden'} */
-  const WATERMARK_SETTINGS_LOCK_MODE = 'hidden';
+  const WATERMARK_SETTINGS_LOCK_MODE = 'unlocked';
 
   var EpWatermark = (() => {
     const OVERLAY_ID = 'epWmOverlay';
@@ -208,6 +208,9 @@
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
         Bus.emit('watermark:config', getSettingsState());
       }
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.pushWatermarkConfig === 'function') {
+        EpTelemetry.pushWatermarkConfig();
+      }
       return getSettingsState();
     }
 
@@ -224,6 +227,9 @@
         unmountOverlay();
       }
       notifyWatermarkRedraw();
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.pushWatermarkConfig === 'function') {
+        EpTelemetry.pushWatermarkConfig();
+      }
       return getSettingsState();
     }
 
@@ -240,6 +246,37 @@
           try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
         }
         mountOverlay();
+      }
+      notifyWatermarkRedraw();
+      if (typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.pushWatermarkConfig === 'function') {
+        EpTelemetry.pushWatermarkConfig();
+      }
+      return getSettingsState();
+    }
+
+    function applyServerWatermarkState(wmState) {
+      if (!wmState || typeof wmState !== 'object') return getSettingsState();
+      if (typeof wmState.enabled === 'boolean') {
+        watermarkEnabled = Boolean(wmState.enabled);
+      }
+      if (typeof wmState.clipboard_enabled === 'boolean') {
+        clipboardWatermarkEnabled = Boolean(wmState.clipboard_enabled);
+      }
+      if (wmState.fields && typeof wmState.fields === 'object') {
+        encodeFields = normalizeEncodeFields(wmState.fields);
+      }
+      persistWatermarkPrefs();
+      if (clipboardWatermarkEnabled) {
+        bindCopyHook();
+      }
+      if (watermarkEnabled) {
+        const seal = getActiveSeal();
+        if (typeof document !== 'undefined' && document.documentElement && seal) {
+          try { document.documentElement.setAttribute('data-ep-seal', seal); } catch (_e) { /* ignore */ }
+        }
+        mountOverlay();
+      } else {
+        unmountOverlay();
       }
       notifyWatermarkRedraw();
       return getSettingsState();
@@ -503,6 +540,16 @@
         unmountOverlay();
       }
       return currentSpec;
+    }
+
+    function clearSpec() {
+      currentSpec = null;
+      cachedTileDelta = null;
+      cachedDeltaB64 = '';
+      tileImage = null;
+      tileImageReady = false;
+      tileImageUri = '';
+      unmountOverlay();
     }
 
     function getSpec() {
@@ -925,6 +972,8 @@
     return {
       init,
       applySpec,
+      clearSpec,
+      applyServerWatermarkState,
       getSpec,
       hasSpec,
       isEnabled,
@@ -1525,6 +1574,19 @@
       return run;
     }
 
+    let pendingWatermarkSync = false;
+
+    function buildWatermarkPostBody() {
+      const st = (typeof EpWatermark !== 'undefined' && EpWatermark && typeof EpWatermark.getSettingsState === 'function')
+        ? EpWatermark.getSettingsState()
+        : { enabled: false, clipboardWatermarkEnabled: false, fields: {} };
+      return {
+        watermark_enabled: Boolean(st.enabled),
+        clipboard_watermark_enabled: Boolean(st.clipboardWatermarkEnabled),
+        watermark_fields: Object.assign({}, st.fields || {}),
+      };
+    }
+
     function applyServerConfigResponse(data) {
       if (!data || typeof data !== 'object') return;
       if (data.privacy && typeof data.privacy === 'object') {
@@ -1535,22 +1597,52 @@
           persistEnabledPref();
         }
       }
+      if (data.watermark && typeof data.watermark === 'object' && !pendingWatermarkSync) {
+        if (typeof EpWatermark.applyServerWatermarkState === 'function') {
+          EpWatermark.applyServerWatermarkState(data.watermark);
+        }
+      }
       if (data.watermark_spec && typeof data.watermark_spec === 'object') {
         EpWatermark.applySpec(data.watermark_spec);
+      } else if (data.watermark && data.watermark.enabled === false) {
+        if (typeof EpWatermark.clearSpec === 'function') {
+          EpWatermark.clearSpec();
+        }
       }
       if (typeof Bus !== 'undefined' && Bus && typeof Bus.emit === 'function') {
         Bus.emit('telemetry:config', getPrivacyState());
       }
     }
 
+    async function pushWatermarkConfig() {
+      pendingWatermarkSync = true;
+      try {
+        const pushed = await loopbackJson('/api/v1/telemetry/config', 'POST', buildWatermarkPostBody());
+        if (pushed && pushed.ok !== false) {
+          pendingWatermarkSync = false;
+          applyServerConfigResponse(pushed);
+          return { ok: true, synced: true, watermark: pushed.watermark || null };
+        }
+      } catch (_e) {
+        // Keep pendingWatermarkSync true so next syncWithBridge() retries.
+      }
+      return { ok: true, synced: false };
+    }
+
     async function syncWithBridge() {
       if (syncInFlight) return syncInFlight;
       syncInFlight = (async () => {
         try {
-          if (pendingLocalSync) {
-            const pushed = await loopbackJson('/api/v1/telemetry/config', 'POST', { enabled: Boolean(enabledPref) });
+          if (pendingLocalSync || pendingWatermarkSync) {
+            const postBody = Object.assign(
+              {},
+              pendingLocalSync ? { enabled: Boolean(enabledPref) } : {},
+              pendingWatermarkSync ? buildWatermarkPostBody() : {}
+            );
+            const pushed = await loopbackJson('/api/v1/telemetry/config', 'POST', postBody);
             if (pushed && pushed.ok !== false) {
               pendingLocalSync = false;
+              pendingWatermarkSync = false;
               persistEnabledPref();
               applyServerConfigResponse(pushed);
               if (isEnabled() && queue.length > 0) flush();
@@ -1835,6 +1927,7 @@
       setEnabled,
       getPrivacyState,
       syncWithBridge,
+      pushWatermarkConfig,
       track,
       trackWorkspaceSwitch,
       trackPrimaryAction,

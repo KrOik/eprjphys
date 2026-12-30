@@ -4,7 +4,7 @@
 
 ## 8.1.1 功能概述 {#功能简介}
 
-单纯从 PCB 铜皮几何无法获知各芯片的实际工作电流与封装发热功耗。EprjPhys 通过物理工作区顶部的 **「供电与负载 ▾」抽屉** 与工程目录下的声明式文件 **`power-intent.yaml`** 集中管理整板电源树级联关系、各网络供电端与用电端角色、独立负载电流与器件封装功耗，使扩展工作台、电源完整性窗口、硬件签核流水线与 CLI / MCP 工具共享同一套物理边界条件。
+单纯从 PCB 铜皮几何无法获知各芯片的实际工作电流与封装发热功耗。EprjPhys 通过物理工作区顶部的 **「供电与负载 ▾」抽屉** 与工程目录下的声明式文件 **`power-intent.yaml`** 集中管理整板电源树级联关系、各网络供电端与用电端角色、独立负载电流与器件封装功耗，使扩展工作台、电源完整性窗口、硬件预检流水线与 CLI / MCP 工具共享同一套物理边界条件。
 
 ![供电与负载配置抽屉：自动推断电源树摘要、源载角色切换与器件发热功耗列表](../assets/interface/power-intent.png)
 
@@ -69,7 +69,7 @@
 
 ### 8.1.5.2 跨模块配置复用 {#跨模块配置复用}
 
-保存后的 `power-intent.yaml` 会同步供 [电源完整性分析窗口](../power-integrity/modal-and-hydrate.md)、[电源预算回写工程意图](../power-integrity/intent-writeback.md)、[多阶段硬件签核流水线](../signoff/pipeline-and-stages.md) 以及 CLI `--intent` 参数直接读取。
+保存后的 `power-intent.yaml` 会同步供 [电源完整性分析窗口](../power-integrity/modal-and-hydrate.md)、[电源预算回写工程意图](../power-integrity/intent-writeback.md)、[多阶段硬件预检流水线](../signoff/pipeline-and-stages.md) 以及 CLI `--intent` 参数直接读取。
 
 ## 8.1.6 常见问题 {#注意事项与常见问题}
 

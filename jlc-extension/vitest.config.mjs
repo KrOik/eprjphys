@@ -128,7 +128,7 @@ const groups = {
       'initBridgeUrl', 'getValidatedBridgeBase', 'confirmAndApplyBridgeUrl', 'state'],
   },
   'panel:rules-modal': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+    files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'bridge_client', 'engine_version', 'shell_chrome',
       'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client', 'intent_presets',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor', 'rules_config'],
     exports: ['state', 'EpConfigBus', 'EpOtaCatalogs', 'TopologyStyles', 'ManifestRulesEditor',
@@ -137,8 +137,8 @@ const groups = {
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
-    files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
-    exports: ['EngineController', 'renderBuildTrustUi',
+    files: ['core_state', 'components', 'dialog_focus', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
+    exports: ['EDS', 'EngineController', 'renderBuildTrustUi',
       'formatRunningEngineVersion', 'evaluateEngineUpgradeNeed', 'verifyBundledArchiveBuffer',
       'computeSha256Hex', 'state'],
   },
@@ -154,7 +154,7 @@ const groups = {
   },
   'panel:ui-prefs': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'topology_styles', 'topology_style_editor',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'topology_styles', 'topology_style_editor',
       'config_hot_reload', 'ota_catalog_client', 'intent_presets',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'rules_config', 'shell_chrome', 'physics_intent',
@@ -182,9 +182,15 @@ const groups = {
   },
   'panel:teardown-viewport': {
     files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
-      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_canvas'],
+      'pcb_canvas_engine', 'pcb_viewport', 'physics_heatmap', 'thermal_section', 'thermal_canvas'],
     exports: ['Bus', 'state', 'PcbCanvasEngine', 'bindPcbViewport', 'getPcbCanvasEngine',
-      'bindCanvasLegend', 'createThermalCanvas'],
+      'bindCanvasLegend', 'createThermalSectionDrawer', 'createThermalCanvas'],
+  },
+  'panel:thermal-canvas': {
+    files: ['core_state', 'store', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'pcb_canvas_engine', 'pcb_viewport', 'thermal_section', 'thermal_canvas'],
+    exports: ['Bus', 'state', 'PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene',
+      'renderProbeFooter', 'createThermalSectionDrawer', 'createThermalCanvas'],
   },
   'panel:teardown-topology': {
     files: ['core_state', 'store', 'topology_styles', 'topology_filters', 'topology_layout',
@@ -209,8 +215,8 @@ const groups = {
     exports: ['Bus', 'state', 'FilterWorkbench'],
   },
   'panel:signoff': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
-    exports: ['state', 'Router', 'AppStore', 'Bus', 'WaiverPopover'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'menu_button', 'router', 'vcs_client', 'waiver_popover', 'ws_signoff'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'EDS', 'WaiverPopover', 'WsSignoff'],
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
@@ -249,7 +255,7 @@ const groups = {
   },
   'panel:standard-hero': {
     files: [
-      'core_state', 'store', 'components', 'router', 'bridge_client',
+      'core_state', 'store', 'components', 'menu_button', 'router', 'bridge_client',
       'physics_board', 'physics_heatmap', 'physics_inspector', 'physics_standard',
       'engine_version', 'build_trust', 'engine_controller',
     ],
@@ -266,7 +272,7 @@ const groups = {
   },
   'panel:readiness': {
     files: [
-      'core_state', 'store', 'components', 'router', 'config_hot_reload',
+      'core_state', 'store', 'components', 'menu_button', 'router', 'config_hot_reload',
       'intent_presets', 'physics_intent', 'physics_readiness', 'physics_impedance',
       'ws_physics', 'physics_standard', 'integrity', 'integrity_panel',
     ],
@@ -278,9 +284,9 @@ const groups = {
     ],
   },
   'panel:empty-engine': {
-    files: ['core_state', 'store', 'components', 'bridge_client', 'engine_version', 'shell_chrome',
+    files: ['core_state', 'store', 'components', 'menu_button', 'dialog_focus', 'bridge_client', 'engine_version', 'shell_chrome',
       'physics_inspector', 'physics_standard', 'engine_controller'],
-    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+    exports: ['state', 'Bus', 'EDS', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
       'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
       'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController',
       'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer',
@@ -290,6 +296,7 @@ const groups = {
   'panel:review-audit': {
     files: [
       'core_state', 'store', 'core_theme', 'components', 'router',
+      'table_controller',
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
@@ -298,13 +305,13 @@ const groups = {
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
   'panel:review-bom-branches': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController'],
     mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
   },
   'panel:onboarding': {
     files: [
-      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'spotlight_guide',
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'spotlight_guide',
       'router', 'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
       'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'rules_config', 'shell_chrome', 'ws_physics', 'physics_standard',
@@ -330,7 +337,7 @@ const groups = {
   },
   'panel:tables': {
     files: [
-      'core_state', 'store', 'components', 'config_hot_reload',
+      'core_state', 'store', 'components', 'dialog_focus', 'config_hot_reload',
       'intent_presets', 'physics_intent', 'physics_heatmap_overlays',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'waiver_popover', 'table_controller', 'inspectable_items',
@@ -360,9 +367,36 @@ const groups = {
     private: ['resolveLayerId'],
   },
   'panel:review-layer-color': {
-    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_review'],
     exports: ['LayerUtils', 'EscapeUtils'],
     private: ['layerColor', 'buildEcnCsv'],
+  },
+  'panel:menu-button': {
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'dialog_focus', 'menu_button', 'shortcuts',
+      'router', 'vcs_client', 'shell_chrome', 'ws_physics', 'physics_standard',
+      'waiver_popover', 'ws_signoff',
+    ],
+    exports: ['state', 'Bus', 'AppStore', 'EDS', 'Router', 'bindShellChrome', 'PhysicsPanel', 'WsSignoff'],
+  },
+  'panel:shortcuts': {
+    files: [
+      'core_utils', 'core_state', 'store', 'core_theme', 'components', 'shortcuts',
+      'dialog_focus', 'router', 'vcs_client', 'shell_chrome',
+      'topology_styles', 'topology_style_editor', 'config_hot_reload', 'ota_catalog_client',
+      'intent_presets', 'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
+      'rules_config',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine',
+      'ws_review',
+    ],
+    exports: [
+      'state', 'Bus', 'Router', 'AppStore', 'EDS',
+      'DEFAULT_CANVAS_CONTROLS', 'normalizeCanvasControls', 'getCanvasControls', 'updateCanvasControls',
+      'bindShellChrome', 'openSettingsDrawer', 'closeSettingsDrawer', 'saveSettingsDrawer',
+      'openShortcutsDialog', 'closeShortcutsDialog', 'isShortcutsDialogOpen', 'syncShortcutsDialogKeys',
+      'PcbCanvasEngine', 'WsReview',
+    ],
+    mocks: ['vcsCurrentDiff'],
   },
 };
 
@@ -398,7 +432,11 @@ export default defineConfig({
         'intent_presets', 'manifest_rules_intent', 'manifest_rules_views', 'silkscreen_catalog',
         'ws_analytics', 'gnd_workbench_curves',
       ].some(name => group.files.includes(name));
+      const needsShortcuts = [
+        'components', 'shell_chrome', 'rules_config', 'pcb_canvas_engine', 'ws_review',
+      ].some(name => group.files.includes(name));
       const wanted = [...group.files];
+      if (needsShortcuts && !wanted.includes('shortcuts')) wanted.unshift('shortcuts');
       if (needsCoreUtils && !wanted.includes('core_utils')) wanted.unshift('core_utils');
       if (needsProtocol && !wanted.includes('bridge_protocol')) wanted.unshift('bridge_protocol');
       if (needsSha256 && !wanted.includes('sha256_fallback')) wanted.unshift('sha256_fallback');

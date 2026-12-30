@@ -1126,7 +1126,7 @@
       },
       getBadge(ctx) {
         if (ctx.lock && ctx.lock.status === 'conflict') return { text: '锁', level: 'fail' };
-        if (ctx.revision && ctx.revision.dirty) return { text: '●', level: 'warn' };
+        if (ctx.revision && ctx.revision.dirty) return { text: '●', level: 'warn', symbolic: true, ariaLabel: '未提交变更' };
         return null;
       },
       getPrimaryAction(ctx) {

@@ -379,7 +379,9 @@
 }
 #calModal .sp-bank-chip {
   width: 26px;
-  height: 18px;
+  min-width: var(--target-min);
+  height: var(--row-h-compact);
+  min-height: var(--target-min);
   border-radius: var(--radius);
   border: 1px solid var(--accent);
   background: var(--accent-subtle);

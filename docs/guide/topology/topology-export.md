@@ -70,7 +70,7 @@ eprjphys board topology eprjphys_demo.epro2 --from-ref USB1 --to-ref U1 --max-ho
 - **隐式水印配置联动**：当在 [导出隐式水印配置](../rules/telemetry-and-watermark.md) 中启用了导出水印策略时，导出的结构化报告会按全局合规配置附带相应的溯源元信息标识。
 - **结果分析与配置建议**：
   - **原理图冻结基线留存**：在原理图评审冻结与转入 PCB 布局前，建议在「全板总览」下导出一份 `Markdown` 与 `JSON` 拓扑报告存入版本库，作为后续 [BOM 与网表差异对比](../review/tab-bom-netlist.md) 的架构参考基线；
-  - **核查 JSON / Markdown 末尾解析告警**：导出的JSON 中的 `parse_warnings` 列出解析提示；若报告中记录了未识别供电来源或孤立功能引脚，建议在投板签核前对照原理图逐条复核确认。
+  - **核查 JSON / Markdown 末尾解析告警**：导出的JSON 中的 `parse_warnings` 列出解析提示；若报告中记录了未识别供电来源或孤立功能引脚，建议在投板预检前对照原理图逐条复核确认。
 
 ## 25.4.6 常见问题 {#注意事项与常见问题}
 

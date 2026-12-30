@@ -1,5 +1,6 @@
 """Catalog policy must survive plan compilation, journaling and recovery."""
 
+import dataclasses
 import json
 import threading
 from pathlib import Path
@@ -17,7 +18,9 @@ from eprjphys.mcp.design_plan import (
     DesignPlanRunner,
     PlanStepSpec,
 )
-from eprjphys.mcp.router_base import DomainRouter
+from eprjphys.mcp.middleware import build_mcp_macro_execution_hooks
+from eprjphys.mcp.router_base import DomainRouter, RegisteredTool
+from eprjphys.mcp.routers.board import router as board_router
 from eprjphys.mcp.schemas.common import EmptyToolRequest, TargetRoutingMixin
 from eprjphys.mcp.toolsets import ToolsetCatalog
 from eprjphys.server.http_bridge import BridgeServer
@@ -399,3 +402,146 @@ def test_plan_resume_mcp_bridge_blocks_traversal_and_outside_root_writes(tmp_pat
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=5)
+
+
+def test_plan_pre_dispatch_board_source_error_marks_failed_not_uncertain(tmp_path):
+    catalog = ToolsetCatalog()
+    catalog.register_router(board_router)
+
+    base_hooks = build_mcp_macro_execution_hooks()
+    executed_tools: list[str] = []
+
+    def _spy_execute_step(**kwargs):
+        executed_tools.append(kwargs["tool_name"])
+        return base_hooks.execute_step(**kwargs)
+
+    hooks = dataclasses.replace(base_hooks, execute_step=_spy_execute_step)
+    run = run_macro_launch(
+        [{"id": "pinout", "tool": "eprjphys_board_pinout", "arguments": {}}],
+        log_path=tmp_path / "pinout.jsonl",
+        catalog=catalog,
+        hooks=hooks,
+    )
+
+    assert run["ok"] is False
+    assert run["status"] == "failed"
+    step = run["steps"]["pinout"]
+    assert step["status"] == "failed"
+    assert step["error_code"] == "INVALID_ARGUMENT"
+    assert step["retry_safe"] is False
+    assert executed_tools == []
+
+
+def test_plan_pre_dispatch_board_source_on_failure_continue_runs_independent_step(tmp_path):
+    catalog = ToolsetCatalog()
+    catalog.register_router(board_router)
+    calls: list[str] = []
+    demo_router = DomainRouter("demo")
+
+    def _read(_args):
+        calls.append("read")
+        return {"ok": True}
+
+    demo_router.add_tool(
+        "read",
+        _read,
+        description="Read",
+        request_model=EmptyToolRequest,
+        read_only=True,
+    )
+    catalog.register_router(demo_router)
+
+    base_hooks = build_mcp_macro_execution_hooks()
+    executed_tools: list[str] = []
+
+    def _spy_execute_step(**kwargs):
+        executed_tools.append(kwargs["tool_name"])
+        return base_hooks.execute_step(**kwargs)
+
+    hooks = dataclasses.replace(base_hooks, execute_step=_spy_execute_step)
+    run = run_macro_launch(
+        [
+            {
+                "id": "hazards",
+                "tool": "eprjphys_board_hazards",
+                "arguments": {},
+                "on_failure": "continue",
+            },
+            {
+                "id": "independent",
+                "tool": "eprjphys_demo_read",
+                "arguments": {},
+            },
+        ],
+        log_path=tmp_path / "continue.jsonl",
+        catalog=catalog,
+        hooks=hooks,
+    )
+
+    assert run["ok"] is False
+    assert run["status"] == "failed"
+    assert run["steps"]["hazards"]["status"] == "failed"
+    assert run["steps"]["hazards"]["error_code"] == "INVALID_ARGUMENT"
+    assert run["steps"]["hazards"]["retry_safe"] is False
+    assert run["steps"]["independent"]["status"] == "succeeded"
+    assert executed_tools == ["eprjphys_demo_read"]
+    assert calls == ["read"]
+
+
+def test_plan_pre_dispatch_unexpected_runtime_error_remains_uncertain(tmp_path):
+    handler_calls: list[str] = []
+    demo_router = DomainRouter("demo")
+
+    def _write(_args):
+        handler_calls.append("write")
+        return {"ok": True}
+
+    base_tool = demo_router.add_tool("boom", _write, description="Boom", read_only=False)
+
+    class _ExplodingPrepareTool(RegisteredTool):
+        def prepare_invocation(self, raw_arguments, runtime, call_ctx):
+            raise RuntimeError("unexpected prepare failure")
+
+    exploding_tool = _ExplodingPrepareTool(
+        name=base_tool.name,
+        domain=base_tool.domain,
+        action=base_tool.action,
+        description=base_tool.description,
+        meta=base_tool.meta,
+        handler=base_tool.handler,
+        request_model=base_tool.request_model,
+        response_model=base_tool.response_model,
+        input_schema=base_tool.input_schema,
+        output_schema=base_tool.output_schema,
+        catalog_schema=base_tool.catalog_schema,
+        title=base_tool.title,
+        is_async=base_tool.is_async,
+        handler_arity=base_tool.handler_arity,
+        handler_has_varargs=base_tool.handler_has_varargs,
+    )
+    catalog = ToolsetCatalog()
+    catalog.register(exploding_tool)
+
+    base_hooks = build_mcp_macro_execution_hooks()
+    executed_tools: list[str] = []
+
+    def _spy_execute_step(**kwargs):
+        executed_tools.append(kwargs["tool_name"])
+        return base_hooks.execute_step(**kwargs)
+
+    hooks = dataclasses.replace(base_hooks, execute_step=_spy_execute_step)
+    run = run_macro_launch(
+        [{"id": "boom", "tool": "eprjphys_demo_boom", "arguments": {}}],
+        log_path=tmp_path / "boom.jsonl",
+        catalog=catalog,
+        hooks=hooks,
+    )
+
+    assert run["ok"] is False
+    assert run["status"] == "uncertain"
+    step = run["steps"]["boom"]
+    assert step["status"] == "uncertain"
+    assert step["error_code"] == "INTERNAL_TOOL_ERROR"
+    assert step["retry_safe"] is False
+    assert executed_tools == []
+    assert handler_calls == []

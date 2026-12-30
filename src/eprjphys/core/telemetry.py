@@ -110,6 +110,7 @@ DEFAULT_RETENTION_DAYS: int = 90
 ENV_HOME: str = "EPRJPHYS_HOME"
 ENV_DO_NOT_TRACK: str = "DO_NOT_TRACK"
 ENV_TELEMETRY: str = "EPRJPHYS_TELEMETRY"
+ENV_WATERMARK: str = "EPRJPHYS_WATERMARK"
 ENV_PROVIDER: str = "EPRJPHYS_TELEMETRY_PROVIDER"
 ENV_ENDPOINT: str = "EPRJPHYS_TELEMETRY_ENDPOINT"
 ENV_KEY: str = "EPRJPHYS_TELEMETRY_KEY"
@@ -118,6 +119,28 @@ ENV_RELAY_CONFIG: str = "EPRJPHYS_TELEMETRY_RELAY_CONFIG"
 
 DNT_OPTOUT_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 TELEMETRY_DISABLE_VALUES: frozenset[str] = frozenset({"0", "false", "off", "no", "disabled"})
+WATERMARK_DISABLE_VALUES: frozenset[str] = TELEMETRY_DISABLE_VALUES
+WATERMARK_FIELD_LIMITS: dict[str, int] = {
+    "build": 64,
+    "channel": 48,
+    "author": 64,
+    "project": 64,
+    "custom": 128,
+}
+
+
+def _empty_watermark_fields() -> dict[str, str]:
+    return {k: "" for k in WATERMARK_FIELD_LIMITS}
+
+
+def normalize_watermark_fields(raw: Mapping[str, Any] | None) -> dict[str, str]:
+    """Normalize and bound the 5 user-configurable EPWM v1 metadata fields."""
+    src = raw if isinstance(raw, Mapping) else {}
+    out: dict[str, str] = {}
+    for key, limit in WATERMARK_FIELD_LIMITS.items():
+        val = src.get(key)
+        out[key] = str(val).strip()[:limit] if val is not None else ""
+    return out
 
 ProviderName = Literal["none", "posthog", "otlp", "umami", "webhook"]
 VALID_PROVIDERS: frozenset[str] = frozenset({"none", "posthog", "otlp", "umami", "webhook"})
@@ -1240,6 +1263,9 @@ class TelemetryConfig:
     gzip_enabled: bool = False
     flush_interval_s: float = DEFAULT_FLUSH_INTERVAL_S
     batch_size: int = DEFAULT_BATCH_SIZE
+    watermark_enabled: bool = False
+    clipboard_watermark_enabled: bool = False
+    watermark_fields: dict[str, str] = field(default_factory=_empty_watermark_fields)
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
     in_memory_fallback: bool = False
@@ -1279,8 +1305,21 @@ class TelemetryConfig:
         environ = os.environ if env is None else env
         dnt_raw = (environ.get(ENV_DO_NOT_TRACK) or "").strip().lower()
         tel_raw = (environ.get(ENV_TELEMETRY) or "").strip().lower()
+        wm_raw = (environ.get(ENV_WATERMARK) or "").strip().lower()
         dnt_optout = dnt_raw in DNT_OPTOUT_VALUES
         tel_optout = tel_raw in TELEMETRY_DISABLE_VALUES
+        wm_env_optout = wm_raw in WATERMARK_DISABLE_VALUES
+
+        if wm_env_optout:
+            effective_wm_enabled = False
+            effective_clip_wm_enabled = False
+            wm_locked_by_env = True
+            wm_opt_out_reason: str | None = f"env:{ENV_WATERMARK}"
+        else:
+            effective_wm_enabled = bool(self.watermark_enabled)
+            effective_clip_wm_enabled = bool(self.clipboard_watermark_enabled)
+            wm_locked_by_env = False
+            wm_opt_out_reason = None if self.watermark_enabled else "config:disabled"
 
         if dnt_optout:
             effective_enabled = False
@@ -1380,6 +1419,14 @@ class TelemetryConfig:
             "provider_from_env": provider_from_env,
             "endpoint_from_env": endpoint_from_env,
             "key_from_env": key_from_env,
+            "watermark_enabled": effective_wm_enabled,
+            "watermark_config_enabled": bool(self.watermark_enabled),
+            "clipboard_watermark_enabled": effective_clip_wm_enabled,
+            "clipboard_watermark_config_enabled": bool(self.clipboard_watermark_enabled),
+            "watermark_locked_by_env": wm_locked_by_env,
+            "watermark_env_optout": wm_env_optout,
+            "watermark_opt_out_reason": wm_opt_out_reason,
+            "watermark_fields": normalize_watermark_fields(self.watermark_fields),
         }
 
     def is_effective_enabled(self, *, env: Mapping[str, str] | None = None) -> bool:
@@ -1397,6 +1444,9 @@ class TelemetryConfig:
             "api_key": self.api_key,
             "flush_interval_s": float(self.flush_interval_s),
             "batch_size": int(self.batch_size),
+            "watermark_enabled": bool(self.watermark_enabled),
+            "clipboard_watermark_enabled": bool(self.clipboard_watermark_enabled),
+            "watermark_fields": normalize_watermark_fields(self.watermark_fields),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -1534,6 +1584,13 @@ class TelemetryConfig:
         except (TypeError, ValueError):
             batch_size = DEFAULT_BATCH_SIZE
 
+        watermark_enabled = bool(data.get("watermark_enabled", False))
+        clipboard_watermark_enabled = bool(data.get("clipboard_watermark_enabled", False))
+        raw_wm_fields = data.get("watermark_fields")
+        watermark_fields = normalize_watermark_fields(
+            raw_wm_fields if isinstance(raw_wm_fields, Mapping) else None
+        )
+
         now = _utc_now_iso()
         created_at = data.get("created_at") if isinstance(data.get("created_at"), str) else now
         updated_at = data.get("updated_at") if isinstance(data.get("updated_at"), str) else now
@@ -1548,6 +1605,9 @@ class TelemetryConfig:
             api_key=api_key,
             flush_interval_s=flush_interval_s,
             batch_size=batch_size,
+            watermark_enabled=watermark_enabled,
+            clipboard_watermark_enabled=clipboard_watermark_enabled,
+            watermark_fields=watermark_fields,
             created_at=created_at,
             updated_at=updated_at,
             in_memory_fallback=in_memory_fallback,
@@ -3984,6 +4044,46 @@ class TelemetryTracker:
         self._config.save()
         return self.get_privacy_state()
 
+    def get_watermark_state(self) -> dict[str, Any]:
+        """Return effective and persisted automatic watermarking opt-in settings."""
+        eff = self._config.effective_env_overrides(env=self._env)
+        return {
+            "enabled": bool(eff["watermark_enabled"]),
+            "config_enabled": bool(eff["watermark_config_enabled"]),
+            "clipboard_enabled": bool(eff["clipboard_watermark_enabled"]),
+            "clipboard_config_enabled": bool(eff["clipboard_watermark_config_enabled"]),
+            "locked_by_env": bool(eff["watermark_locked_by_env"]),
+            "opt_out_reason": eff["watermark_opt_out_reason"],
+            "fields": dict(eff["watermark_fields"]),
+        }
+
+    def set_watermark(
+        self,
+        *,
+        enabled: bool | None = None,
+        clipboard_enabled: bool | None = None,
+        fields: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Update and persist automatic watermarking opt-in settings in `telemetry.json`."""
+        if enabled is not None:
+            self._config.watermark_enabled = bool(enabled)
+        if clipboard_enabled is not None:
+            self._config.clipboard_watermark_enabled = bool(clipboard_enabled)
+        if fields is not None:
+            merged = dict(self._config.watermark_fields)
+            for key in WATERMARK_FIELD_LIMITS:
+                if key in fields and fields[key] is not None:
+                    merged[key] = str(fields[key])
+            self._config.watermark_fields = normalize_watermark_fields(merged)
+        if self._config.in_memory_fallback:
+            try:
+                self._config.telemetry_dir.mkdir(parents=True, exist_ok=True)
+                self._config.in_memory_fallback = False
+            except OSError:
+                pass
+        self._config.save()
+        return self.get_watermark_state()
+
     def summary(self) -> dict[str, Any]:
         """Return zero-PII telemetry rollup, queue status, and privacy state."""
         stats_view = self._spool.sync_stats()
@@ -4152,6 +4252,74 @@ def get_install_fingerprint(*, base_dir: Path | str | None = None) -> str:
     return get_telemetry_tracker(base_dir=base_dir).install_fp
 
 
+def get_watermark_config_snapshot(
+    *,
+    base_dir: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read effective automatic watermarking settings without disk creation or fingerprinting."""
+    environ = os.environ if env is None else env
+    wm_raw = (environ.get(ENV_WATERMARK) or "").strip().lower()
+    if wm_raw in WATERMARK_DISABLE_VALUES:
+        return {
+            "enabled": False,
+            "config_enabled": False,
+            "clipboard_enabled": False,
+            "clipboard_config_enabled": False,
+            "locked_by_env": True,
+            "opt_out_reason": f"env:{ENV_WATERMARK}",
+            "fields": _empty_watermark_fields(),
+        }
+
+    resolved = resolve_telemetry_dir(base_dir, env=environ)
+    if base_dir is None:
+        with _DEFAULT_TRACKER_LOCK:
+            tracker = _DEFAULT_TRACKER
+            tracker_dir = _DEFAULT_TRACKER_DIR
+        if tracker is not None and resolved == tracker_dir:
+            cfg = tracker._config
+            return {
+                "enabled": bool(cfg.watermark_enabled),
+                "config_enabled": bool(cfg.watermark_enabled),
+                "clipboard_enabled": bool(cfg.clipboard_watermark_enabled),
+                "clipboard_config_enabled": bool(cfg.clipboard_watermark_enabled),
+                "locked_by_env": False,
+                "opt_out_reason": None if cfg.watermark_enabled else "config:disabled",
+                "fields": normalize_watermark_fields(cfg.watermark_fields),
+            }
+
+    cfg_path = resolved / TELEMETRY_CONFIG_FILENAME
+    if cfg_path.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            parsed = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                wm_en = bool(parsed.get("watermark_enabled", False))
+                clip_en = bool(parsed.get("clipboard_watermark_enabled", False))
+                raw_fields = parsed.get("watermark_fields")
+                fields = normalize_watermark_fields(
+                    raw_fields if isinstance(raw_fields, Mapping) else None
+                )
+                return {
+                    "enabled": wm_en,
+                    "config_enabled": wm_en,
+                    "clipboard_enabled": clip_en,
+                    "clipboard_config_enabled": clip_en,
+                    "locked_by_env": False,
+                    "opt_out_reason": None if wm_en else "config:disabled",
+                    "fields": fields,
+                }
+
+    return {
+        "enabled": False,
+        "config_enabled": False,
+        "clipboard_enabled": False,
+        "clipboard_config_enabled": False,
+        "locked_by_env": False,
+        "opt_out_reason": "config:disabled",
+        "fields": _empty_watermark_fields(),
+    }
+
+
 __all__ = [
     "BACKOFF_BASE_S",
     "BACKOFF_MAX_S",
@@ -4168,6 +4336,7 @@ __all__ = [
     "ENV_PROVIDER",
     "ENV_RELAY_CONFIG",
     "ENV_TELEMETRY",
+    "ENV_WATERMARK",
     "HIGH_PRIORITY_EVENTS",
     "KNOWN_SURFACES",
     "MAX_DURATION_SAMPLES",
@@ -4187,6 +4356,8 @@ __all__ = [
     "TELEMETRY_SPOOL_PREV_FILENAME",
     "TELEMETRY_STATS_FILENAME",
     "VALID_PROVIDERS",
+    "WATERMARK_DISABLE_VALUES",
+    "WATERMARK_FIELD_LIMITS",
     "ExportResult",
     "PersistentTelemetrySpool",
     "ProviderName",
@@ -4206,6 +4377,8 @@ __all__ = [
     "derive_telemetry_identity",
     "get_install_fingerprint",
     "get_telemetry_tracker",
+    "get_watermark_config_snapshot",
+    "normalize_watermark_fields",
     "reset_default_tracker",
     "resolve_telemetry_dir",
     "sanitize_event_name",

@@ -180,9 +180,13 @@ def _batch_clearance_pairs(
             yield int(hit_i[k]), int(hit_j[k]), float(hit_d[k])
 
 
-def _component_body_polygons(comp: Component) -> list[tuple[str, BaseGeometry]]:
+def _component_body_polygons(
+    comp: Component,
+    *,
+    board: BoardGeometry | None = None,
+) -> list[tuple[str, BaseGeometry]]:
     """Extract Layer 48 / filled component body polygons per outer side."""
-    comp_side = layer_side(comp.layer) or "top"
+    comp_side = layer_side(comp.layer, board=board) or "top"
     selected = []
     for g in comp.footprint_graphics:
         if not g.paths_mm:
@@ -195,7 +199,7 @@ def _component_body_polygons(comp: Component) -> list[tuple[str, BaseGeometry]]:
 
     by_side: dict[str, list[BaseGeometry]] = defaultdict(list)
     for g in selected:
-        g_side = layer_side(g.layer)
+        g_side = layer_side(g.layer, board=board)
         side = g_side if g_side in {"top", "bottom"} else comp_side
         for path in g.paths_mm:
             if len(path) >= 3:
@@ -223,7 +227,7 @@ def _collect_bodies(
     """Return ``(refdes, side, body)`` from explicit outlines, else from IR graphics."""
     explicit = dict(body_outlines or {})
     sides = {
-        c.refdes: "bottom" if layer_side(c.layer) == "bottom" else "top"
+        c.refdes: "bottom" if layer_side(c.layer, board=board) == "bottom" else "top"
         for c in board.components
     }
     out: list[tuple[str, str, BaseGeometry]] = []
@@ -234,7 +238,9 @@ def _collect_bodies(
     for comp in board.components:
         if comp.refdes in explicit:
             continue
-        out.extend((comp.refdes, side, g) for side, g in _component_body_polygons(comp))
+        out.extend(
+            (comp.refdes, side, g) for side, g in _component_body_polygons(comp, board=board)
+        )
     return out
 
 
@@ -289,10 +295,14 @@ class _PolyItem:
     layers: frozenset[str]
 
 
-def _outer_sides_for_layers(layers: frozenset[str]) -> frozenset[str]:
+def _outer_sides_for_layers(
+    layers: frozenset[str],
+    *,
+    board: BoardGeometry | None = None,
+) -> frozenset[str]:
     sides: set[str] = set()
     for lname in layers:
-        s = layer_side(lname)
+        s = layer_side(lname, board=board)
         if s == "top":
             sides.add("top")
         elif s == "bottom":
@@ -385,8 +395,8 @@ def run_padcheck(
     hole_items: list[_HoleItem] = []
 
     for idx, pad in enumerate(checked(board.pads)):
-        layers = _pad_layers(pad, all_layers)
-        outer_sides = _outer_sides_for_layers(layers)
+        layers = _pad_layers(pad, all_layers, board=board)
+        outer_sides = _outer_sides_for_layers(layers, board=board)
         copper_geom = pad_copper_polygon(pad)
         if copper_geom is not None:
             exp = _pad_mask_expansion(pad, board)
@@ -422,8 +432,8 @@ def run_padcheck(
 
     via_items: list[_ViaItem] = []
     for idx, via in enumerate(checked(physical_vias(board))):
-        layers = _via_layers(via, all_layers)
-        outer_sides = _outer_sides_for_layers(layers)
+        layers = _via_layers(via, all_layers, board=board)
+        outer_sides = _outer_sides_for_layers(layers, board=board)
         copper_geom = via_copper_polygon(via)
         via_exp = _via_mask_expansion(via, board)
         untented = via_exp >= 0.0
@@ -498,7 +508,7 @@ def run_padcheck(
                         idx=first + offset,
                         trace=trace,
                         geom=geom,
-                        layer=canonical_layer(trace.layer),
+                        layer=canonical_layer(trace.layer, board=board),
                     )
                 )
 
@@ -506,7 +516,7 @@ def run_padcheck(
     for idx, cpoly in enumerate(checked(board.polygons)):
         geom = _valid_polygon(cpoly.exterior_mm, cpoly.holes_mm)
         if geom is not None:
-            canon = canonical_layer(cpoly.layer)
+            canon = canonical_layer(cpoly.layer, board=board)
             p_layers = frozenset(all_layers) if canon == "Multi-Layer" else frozenset({canon})
             poly_items.append(_PolyItem(idx=idx, poly=cpoly, geom=geom, layers=p_layers))
 
@@ -1096,7 +1106,7 @@ def run_padcheck(
                     label=f"Pad {p.pad.refdes}.{p.pad.pin}",
                     refs=(p.pad.refdes,) if p.pad.refdes else (),
                     nets=(p.pad.net,) if p.pad.net else (),
-                    layer=canonical_layer(p.pad.layer),
+                    layer=canonical_layer(p.pad.layer, board=board),
                 )
             for v in checked(via_items):
                 _check_outline(

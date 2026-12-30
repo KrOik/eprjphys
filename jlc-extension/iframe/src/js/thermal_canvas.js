@@ -58,9 +58,16 @@
 
     function syncScaleRange() {
       if (!field || !result) return;
-      let fMin = Number.isFinite(result.min_temp_c) ? result.min_temp_c : Infinity;
-      let fMax = Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : -Infinity;
-      if (!Number.isFinite(fMin) || !Number.isFinite(fMax)) {
+      const hasLockedScale = Number.isFinite(result._locked_scale_min_c)
+        && Number.isFinite(result._locked_scale_max_c)
+        && result._locked_scale_max_c > result._locked_scale_min_c;
+      let fMin = hasLockedScale
+        ? result._locked_scale_min_c
+        : (Number.isFinite(result.min_temp_c) ? result.min_temp_c : Infinity);
+      let fMax = hasLockedScale
+        ? result._locked_scale_max_c
+        : (Number.isFinite(result.peak_temp_c) ? result.peak_temp_c : -Infinity);
+      if (!hasLockedScale && (!Number.isFinite(fMin) || !Number.isFinite(fMax))) {
         for (const lf of result.fields || []) {
           for (const v of lf?.temp_c || []) {
             if (!Number.isFinite(v)) continue;
@@ -71,8 +78,10 @@
       }
       if (!Number.isFinite(fMin)) fMin = 25;
       if (!Number.isFinite(fMax)) fMax = fMin + 0.2;
-      for (const r of result.devices || []) {
-        if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
+      if (!hasLockedScale) {
+        for (const r of result.devices || []) {
+          if (Number.isFinite(r?.board_temp_c) && r.board_temp_c > fMax) fMax = r.board_temp_c;
+        }
       }
       const defOpacity = getDefaultOpacity();
       if (scaleCtrl) {
@@ -154,18 +163,113 @@
       return '板温 ' + value.toFixed(1) + ' °C' + (rise==null?'':' · 相对环境温升 '+(rise>0?'+':'')+rise.toFixed(1)+' °C');
     }
 
-    function sampleBoardTemp(xMm, yMm) {
-      if (!field || !result || !Array.isArray(result.origin_mm) || !(result.dx_mm > 0)) return NaN;
+    function resolveFieldForLayer(layerName, layerIndex) {
+      const fields = Array.isArray(result?.fields) ? result.fields : [];
+      if (!fields.length) return field;
+      if (layerName) {
+        const byName = fields.find(f =>
+          f && f.layer && (f.layer === layerName || engine._matchLayer(f.layer, layerName)),
+        );
+        if (byName) return byName;
+      }
+      if (Number.isInteger(layerIndex) && layerIndex >= 0 && layerIndex < fields.length) {
+        return fields[layerIndex];
+      }
+      return field;
+    }
+
+    function resolveFieldZ(f, idx, total) {
+      if (f && Number.isFinite(Number(f.z_mm))) return Number(f.z_mm);
+      const zArr = Array.isArray(result?.layer_z_mm) ? result.layer_z_mm : null;
+      const names = Array.isArray(result?.layer_names) ? result.layer_names : null;
+      if (zArr && names && f && f.layer) {
+        const mi = names.indexOf(f.layer);
+        if (mi >= 0 && Number.isFinite(Number(zArr[mi]))) return Number(zArr[mi]);
+      }
+      if (zArr && idx < zArr.length && Number.isFinite(Number(zArr[idx]))) return Number(zArr[idx]);
+      return total > 1 ? (idx * 1.6) / (total - 1) : 0;
+    }
+
+    function sampleFieldGrid(targetField, xMm, yMm) {
+      if (!targetField || !result || !Array.isArray(result.origin_mm) || !(result.dx_mm > 0)) return NaN;
       const [ox, oy] = result.origin_mm;
       const dx = result.dx_mm;
+      if (xMm < ox || xMm > ox + result.nx * dx || yMm < oy || yMm > oy + result.ny * dx) return NaN;
       return PcbCanvasEngine.sampleScalar(
-        field.temp_c,
+        targetField.temp_c,
         result.nx,
         result.ny,
         (xMm - ox) / dx - 0.5,
         (yMm - oy) / dx - 0.5,
       );
     }
+
+    function sampleBoardStack(xMm, yMm) {
+      const fields = Array.isArray(result?.fields) ? result.fields : [];
+      const layers = [];
+      for (let i = 0; i < fields.length; i += 1) {
+        const lf = fields[i];
+        if (!lf || !lf.temp_c) continue;
+        const tempC = sampleFieldGrid(lf, xMm, yMm);
+        layers.push({
+          index: i,
+          layer: lf.layer || ('L' + (i + 1)),
+          zMm: resolveFieldZ(lf, i, fields.length),
+          tempC: Number.isFinite(tempC) ? tempC : null,
+        });
+      }
+      const valid = layers.filter(l => l.tempC !== null);
+      const top = valid.length ? valid[0] : null;
+      const bot = valid.length ? valid[valid.length - 1] : null;
+      const deltaZ = (top && bot && valid.length >= 2) ? (top.tempC - bot.tempC) : null;
+      const dzMm = (top && bot && valid.length >= 2) ? Math.abs(bot.zMm - top.zMm) : 0;
+      const gradZ = (deltaZ !== null && dzMm > 1e-6) ? (deltaZ / dzMm) : null;
+      return {
+        activeTemp: sampleFieldGrid(field, xMm, yMm),
+        layers,
+        topTemp: top ? top.tempC : null,
+        bottomTemp: bot ? bot.tempC : null,
+        deltaZ,
+        gradZ,
+      };
+    }
+
+    function formatZStackReadout(stack) {
+      if (!stack || !Array.isArray(stack.layers)) return '';
+      const valid = stack.layers.filter(l => l.tempC !== null);
+      if (valid.length < 2) {
+        return Number.isFinite(stack.activeTemp) ? ('Tb ' + stack.activeTemp.toFixed(1) + ' °C') : '';
+      }
+      const parts = valid.map((l, idx) => 'L' + (idx + 1) + ' ' + l.tempC.toFixed(1) + '°');
+      let tail = '';
+      if (stack.deltaZ !== null && Number.isFinite(stack.deltaZ)) {
+        const sign = stack.deltaZ > 0 ? '+' : '';
+        tail = ' · ΔZ ' + sign + stack.deltaZ.toFixed(1) + ' °C';
+        if (stack.gradZ !== null && Number.isFinite(stack.gradZ)) {
+          tail += ' (' + stack.gradZ.toFixed(1) + ' °C/mm)';
+        }
+      }
+      return parts.join(' ') + tail;
+    }
+
+    function sampleBoardTemp(xMm, yMm, opts) {
+      const target = (opts && (opts.layer || Number.isInteger(opts.layerIndex)))
+        ? resolveFieldForLayer(opts.layer, opts.layerIndex)
+        : field;
+      return sampleFieldGrid(target, xMm, yMm);
+    }
+
+    const sectionDrawer = typeof createThermalSectionDrawer === 'function'
+      ? createThermalSectionDrawer({
+          onRemovePin: (id) => {
+            if (engine && typeof engine.removeProbePin === 'function') {
+              engine.removeProbePin(id);
+              syncThermalProbeReadout();
+              redraw();
+            }
+          },
+        })
+      : null;
 
     function buildViewOptions() {
       const showTraces = !$('thTraces') || $('thTraces').checked;
@@ -380,19 +484,31 @@
     }
 
     function syncThermalProbeReadout() {
-      if (!engine || typeof renderProbeFooter !== 'function') return false;
+      if (!engine) return false;
+      const sampleFn = (xMm, yMm, pt) => {
+        if (!field || !engine.isPointOnBoard(xMm, yMm)) {
+          return { value: null, unit: '°C', onCopper: false };
+        }
+        const v = sampleBoardTemp(xMm, yMm, pt ? { layer: pt.layer, layerIndex: pt.layerIndex } : null);
+        return { value: Number.isFinite(v) ? v : null, unit: '°C', onCopper: true };
+      };
       const meas = typeof engine.getProbeMeasurement === 'function'
-        ? engine.getProbeMeasurement({
-            unit: '°C',
-            sampleFn: (xMm, yMm) => {
-              if (!field || !engine.isPointOnBoard(xMm, yMm)) {
-                return { value: null, unit: '°C', onCopper: false };
-              }
-              const v = sampleBoardTemp(xMm, yMm);
-              return { value: Number.isFinite(v) ? v : null, unit: '°C', onCopper: true };
-            },
-          })
+        ? engine.getProbeMeasurement({ unit: '°C', sampleFn })
         : null;
+      const pinMeas = typeof engine.getProbePinMeasurements === 'function'
+        ? engine.getProbePinMeasurements({ unit: '°C', sampleFn })
+        : [];
+      if (sectionDrawer) {
+        sectionDrawer.update({
+          result,
+          activeLayer: resolveLayer() || '',
+          measurement: meas,
+          pins: pinMeas,
+          scaleLow,
+          scaleHigh,
+        });
+      }
+      if (typeof renderProbeFooter !== 'function') return false;
       return renderProbeFooter({
         container: $('thProbeReadout'),
         metricsEl: $('thProbeMetrics'),
@@ -732,13 +848,19 @@
 
       if (!inRuler && engine.isPointOnBoard(qx, qy)) {
         if (field) {
-          const value = sampleBoardTemp(qx, qy);
+          const stack = sampleBoardStack(qx, qy);
+          const value = stack.activeTemp;
           if (Number.isFinite(value)) {
+            const zText = formatZStackReadout(stack);
             if (readout) {
-              showReading(readout, qx, qy, 'Tb ' + value.toFixed(1) + ' °C');
+              showReading(readout, qx, qy, zText || ('Tb ' + value.toFixed(1) + ' °C'));
             }
             paintPointer(value);
-            showTooltip([boardReading(value)], px, py, cw, ch, null);
+            const tipLines = [boardReading(value)];
+            if (stack.layers.length >= 2 && zText) {
+              tipLines.push('Z向叠层 · ' + zText);
+            }
+            showTooltip(tipLines, px, py, cw, ch, null);
             return;
           }
         }
@@ -826,6 +948,17 @@
         redraw();
       };
     }
+    if ($('btnThPinProbe')) {
+      $('btnThPinProbe').onclick = () => {
+        if (!engine || typeof engine.getProbeState !== 'function' || typeof engine.addProbePin !== 'function') return;
+        const ps = engine.getProbeState();
+        if (ps.a) engine.addProbePin(ps.a.xMm, ps.a.yMm, ps.a);
+        if (ps.b) engine.addProbePin(ps.b.xMm, ps.b.yMm, ps.b);
+        if (sectionDrawer && !sectionDrawer.isOpen()) sectionDrawer.setOpen(true);
+        syncThermalProbeReadout();
+        redraw();
+      };
+    }
     if ($('btnThProbeCopy')) {
       $('btnThProbeCopy').onclick = async () => {
         const btn = $('btnThProbeCopy');
@@ -861,6 +994,9 @@
 
     return {
       fit,
+      sampleBoardTemp,
+      sampleBoardStack,
+      sectionDrawer,
       getExportContext() {
         return {
           canvas,
@@ -914,6 +1050,9 @@
         if (boardChanged) {
           hits = [];
           hoveredRef = null;
+          if (engine && typeof engine.clearProbePins === 'function') {
+            engine.clearProbePins();
+          }
         }
         if (!field) {
           externalHoverTemp = null;

@@ -478,6 +478,16 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
             )
             thermal.add_argument("--ambient-c", type=float, help="Ambient temperature (°C).")
             thermal.add_argument("--dx-mm", type=float, help="Thermal mesh pitch (mm).")
+            thermal.add_argument(
+                "--convection",
+                choices=("horizontal", "vertical", "forced", "constant", "vacuum"),
+                help="Thermal convection boundary mode.",
+            )
+            thermal.add_argument(
+                "--radiation-sink-c",
+                type=float,
+                help="Independent radiation sink temperature (°C, down to -270).",
+            )
             thermal.add_argument("--airflow", type=float, help="Apply forced cooling (m/s).")
             thermal.add_argument(
                 "--device-current", action="append", metavar="REF=A",
@@ -489,7 +499,129 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
             )
             thermal.add_argument("--mesh-check", action="store_true", help="Check mesh accuracy.")
             thermal.add_argument("--include-fields", action="store_true", help="Include 2D fields.")
+            thermal.add_argument(
+                "--transient", action="store_true",
+                help="Run transient time-domain thermal simulation instead of steady-state.",
+            )
+            thermal.add_argument(
+                "--duration-s", type=float, default=None,
+                help="Transient simulation duration in seconds.",
+            )
+            thermal.add_argument(
+                "--dt-s", type=float, default=None,
+                help="Fixed transient time step in seconds.",
+            )
+            thermal.add_argument(
+                "--n-steps", type=int, default=None,
+                help="Number of transient time steps (1..500).",
+            )
+            thermal.add_argument(
+                "--waveform", action="append", default=None, metavar="[REF=]SPEC",
+                help=(
+                    "Transient power waveform (global or per-device REF=SPEC), e.g. "
+                    "'pulse:0,0.05', 'duty_cycle:0.1,0.2', 'step:0.01', 'cooldown', "
+                    "'constant:1.0', or JSON object."
+                ),
+            )
+            thermal.add_argument(
+                "--initial-state", choices=("ambient", "scalar", "steady_preheat"),
+                default=None,
+                help="Transient initial thermal state.",
+            )
+            thermal.add_argument(
+                "--snapshots", type=int, default=None,
+                help="Maximum number of transient 2D field snapshots (0..24).",
+            )
         add_pretty_arg(thermal)
+
+    if action_filter in (None, "ac-loss"):
+        cmd = next(c for c in naming.COMMANDS if c.cli_path == ("power", "ac-loss"))
+        ac_p = power_sub.add_parser("ac-loss", help=cmd.summary, description=cmd.summary)
+        ac_p.add_argument("--width-mm", type=float, default=None, help="Trace width (mm).")
+        ac_p.add_argument(
+            "--thickness-mm", type=float, default=0.035, help="Copper thickness (mm, default 0.035)."
+        )
+        ac_p.add_argument("--gap-mm", type=float, default=None, help="Partner trace gap (mm).")
+        ac_p.add_argument(
+            "--partner-width-mm", type=float, default=None, help="Partner trace width (mm)."
+        )
+        ac_p.add_argument(
+            "--partner-thickness-mm",
+            type=float,
+            default=None,
+            help="Partner trace thickness (mm).",
+        )
+        ac_p.add_argument(
+            "--partner-z-mm", type=float, default=0.0, help="Partner bottom Z coordinate (mm)."
+        )
+        ac_p.add_argument(
+            "--undercut-mm", type=float, default=0.0, help="Trapezoidal etch undercut (mm)."
+        )
+        ac_p.add_argument(
+            "--current-a", type=float, default=1.0, help="Excitation current magnitude (A)."
+        )
+        ac_p.add_argument(
+            "--current-polarity",
+            choices=("opposite", "same"),
+            default="opposite",
+            help="Current polarity for a trace pair.",
+        )
+        ac_p.add_argument(
+            "--conductors-json",
+            type=str,
+            default=None,
+            help="JSON array (or path to JSON file) of explicit multi-conductor rectangles.",
+        )
+        ac_p.add_argument(
+            "--freq-hz",
+            "--frequencies-hz",
+            dest="frequencies_hz",
+            type=str,
+            default="1e5,1e6,5e6,1e7",
+            help="Comma-separated frequencies in Hz (e.g. 1e5,1e6,1e7).",
+        )
+        ac_p.add_argument("--temp-c", type=float, default=25.0, help="Copper temperature (°C).")
+        ac_p.add_argument(
+            "--roughness",
+            choices=("smooth", "hvlp", "standard_ed"),
+            default="smooth",
+            help="Copper foil surface roughness preset.",
+        )
+        ac_p.add_argument(
+            "--roughness-model",
+            choices=("huray", "groisse", "hammerstad"),
+            default="huray",
+            help="Surface roughness impedance model.",
+        )
+        ac_p.add_argument(
+            "--rq-um", type=float, default=None, help="Measured RMS roughness Rq (um)."
+        )
+        ac_p.add_argument(
+            "--boundary-mode",
+            choices=("open", "dowell_1d"),
+            default="open",
+            help="Domain boundary condition mode.",
+        )
+        ac_p.add_argument(
+            "--element-order",
+            type=int,
+            choices=(1, 2),
+            default=2,
+            help="Triangular FEM element order (1=P1, 2=P2).",
+        )
+        ac_p.add_argument(
+            "--min-skin-layers",
+            type=int,
+            default=3,
+            help="Minimum element layers per copper skin depth.",
+        )
+        ac_p.add_argument(
+            "--include-fields",
+            action="store_true",
+            help="Include 2D current-density map J_z(x, z).",
+        )
+        ac_p.add_argument("--out-json", type=Path, default=None, help="Write JSON output to file.")
+        add_pretty_arg(ac_p)
 
     if action_filter in (None, "solve"):
         analyze_p = power_sub.add_parser(
@@ -509,7 +641,7 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
         )
         analyze_p.add_argument(
             "--convection",
-            choices=("horizontal", "vertical", "forced", "constant"),
+            choices=("horizontal", "vertical", "forced", "constant", "vacuum"),
             default=None,
             help="Thermal convection boundary mode.",
         )
@@ -1205,6 +1337,62 @@ def _parse_device_powers_cli(
     return out
 
 
+def _parse_waveform_cli_spec(raw: str) -> dict[str, Any]:
+    """Parse a CLI waveform spec string (shorthand or JSON object) into a PowerWaveformSpec dict."""
+    text = raw.strip()
+    if not text:
+        raise ValueError("Empty waveform specification.")
+    if text.startswith("{"):
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON waveform must be an object.")
+        return parsed
+    if ":" not in text:
+        kind = text.lower()
+        if kind in {"constant", "cooldown", "step"}:
+            return {"type": kind}
+        raise ValueError(f"Waveform {raw!r} requires parameters (e.g. pulse:0,0.05).")
+    kind, _, params_str = text.partition(":")
+    kind = kind.strip().lower()
+    parts = [p.strip() for p in params_str.split(",") if p.strip()]
+    nums = [float(p) for p in parts]
+    if kind == "constant":
+        return {"type": "constant", "scale": nums[0] if nums else 1.0}
+    if kind == "step":
+        out: dict[str, Any] = {"type": "step", "t_on_s": nums[0] if nums else 0.0}
+        if len(nums) >= 2:
+            out["on_scale"] = nums[1]
+        if len(nums) >= 3:
+            out["off_scale"] = nums[2]
+        return out
+    if kind == "pulse":
+        if len(nums) == 1:
+            return {"type": "pulse", "t_start_s": 0.0, "pulse_width_s": nums[0]}
+        if len(nums) >= 2:
+            out = {"type": "pulse", "t_start_s": nums[0], "pulse_width_s": nums[1]}
+            if len(nums) >= 3:
+                out["on_scale"] = nums[2]
+            if len(nums) >= 4:
+                out["off_scale"] = nums[3]
+            return out
+        raise ValueError("pulse waveform expects pulse:width_s or pulse:t_start_s,width_s[,on,off].")
+    if kind == "duty_cycle":
+        if len(nums) < 2:
+            raise ValueError("duty_cycle waveform expects duty_cycle:period_s,duty[,on,off].")
+        out = {"type": "duty_cycle", "period_s": nums[0], "duty": nums[1]}
+        if len(nums) >= 3:
+            out["on_scale"] = nums[2]
+        if len(nums) >= 4:
+            out["off_scale"] = nums[3]
+        return out
+    if kind == "cooldown":
+        out = {"type": "cooldown", "t_off_s": nums[0] if nums else 0.0}
+        if len(nums) >= 2:
+            out["off_scale"] = nums[1]
+        return out
+    raise ValueError(f"Unsupported waveform shorthand {kind!r}. Pass a JSON object for piecewise_linear.")
+
+
 def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
     """Use the same typed inputs as MCP, without letting a config redirect the board."""
     from eprjphys.orchestration.thermal_schemas import ThermalSolveOptions
@@ -1213,7 +1401,12 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
     for key in ("board_path", "board_ref", "board_token", "intent_path", "response_detail"):
         if key in config:
             raise ValueError(f"{key} is not a thermal option. Use BOARD_PATH and --intent.")
-    for key, value in (("ambient_temp_c", args.ambient_c), ("dx_mm", args.dx_mm)):
+    for key, value in (
+        ("ambient_temp_c", args.ambient_c),
+        ("dx_mm", args.dx_mm),
+        ("convection", getattr(args, "convection", None)),
+        ("radiation_sink_temp_c", getattr(args, "radiation_sink_c", None)),
+    ):
         if value is not None:
             config[key] = value
     if args.airflow is not None:
@@ -1233,6 +1426,42 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
         if "devices" in config:
             raise ValueError("Specify heat sources either in --config or on the command line.")
         config["devices"] = devices
+
+    transient_flags_used = any(
+        getattr(args, attr, None) not in (None, False)
+        for attr in ("transient", "duration_s", "dt_s", "n_steps", "waveform", "initial_state", "snapshots")
+    )
+    if transient_flags_used or config.get("mode") == "transient":
+        config["mode"] = "transient"
+        tr_cfg = dict(config.get("transient") or {})
+        if getattr(args, "duration_s", None) is not None:
+            tr_cfg["duration_s"] = args.duration_s
+        if getattr(args, "dt_s", None) is not None:
+            tr_cfg["dt_s"] = args.dt_s
+        if getattr(args, "n_steps", None) is not None:
+            tr_cfg["n_steps"] = args.n_steps
+        if getattr(args, "initial_state", None) is not None:
+            tr_cfg["initial_state"] = args.initial_state
+        if getattr(args, "snapshots", None) is not None:
+            tr_cfg["max_snapshots"] = args.snapshots
+        dev_wfs: dict[str, dict[str, Any]] = {}
+        for raw_wf in getattr(args, "waveform", None) or ():
+            if "=" in raw_wf and not raw_wf.strip().startswith("{"):
+                ref_part, _, spec_part = raw_wf.partition("=")
+                dev_wfs[ref_part.strip()] = _parse_waveform_cli_spec(spec_part)
+            else:
+                tr_cfg["waveform"] = _parse_waveform_cli_spec(raw_wf)
+        if dev_wfs:
+            dev_list = list(config.get("devices") or [])
+            by_ref = {d["refdes"]: d for d in dev_list if isinstance(d, dict) and "refdes" in d}
+            for ref, wf_dict in dev_wfs.items():
+                if ref in by_ref:
+                    by_ref[ref]["waveform"] = wf_dict
+                else:
+                    dev_list.append({"refdes": ref, "waveform": wf_dict})
+            config["devices"] = dev_list
+        config["transient"] = tr_cfg
+
     req = ThermalSolveOptions.model_validate(config)
     return req.model_dump(mode="json", exclude_unset=True, exclude_none=True)
 
@@ -1240,6 +1469,52 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
 def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:
     dumps_canonical = resolve("dumps_canonical")
     exit_fn = resolve("result_exit_code")
+
+    if args.command == "ac-loss":
+        service = resolve("power_service")
+        conductors_list = None
+        if args.conductors_json:
+            raw_spec = args.conductors_json.strip()
+            spec_path = Path(raw_spec)
+            if not raw_spec.startswith("[") and spec_path.exists():
+                conductors_list = json.loads(spec_path.read_text(encoding="utf-8"))
+            else:
+                conductors_list = json.loads(raw_spec)
+            if not isinstance(conductors_list, list):
+                raise ValueError("--conductors-json must decode to a JSON list of conductors.")
+        freqs = [
+            float(tok.strip())
+            for tok in str(args.frequencies_hz).split(",")
+            if tok.strip()
+        ]
+        result = service.run_power_ac_loss(
+            width_mm=args.width_mm,
+            thickness_mm=args.thickness_mm,
+            gap_mm=args.gap_mm,
+            partner_width_mm=args.partner_width_mm,
+            partner_thickness_mm=args.partner_thickness_mm,
+            partner_z_mm=args.partner_z_mm,
+            undercut_mm=args.undercut_mm,
+            current_a=args.current_a,
+            current_polarity=args.current_polarity,
+            conductors=conductors_list,
+            frequencies_hz=freqs,
+            temp_c=args.temp_c,
+            roughness=args.roughness,
+            roughness_model=args.roughness_model,
+            rq_um=args.rq_um,
+            boundary_mode=args.boundary_mode,
+            element_order=args.element_order,
+            min_skin_layers=args.min_skin_layers,
+            include_fields=bool(args.include_fields),
+            surface="cli",
+        )
+        rendered = dumps_canonical(result, pretty=pretty)
+        if args.out_json:
+            args.out_json.parent.mkdir(parents=True, exist_ok=True)
+            args.out_json.write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
+        return exit_fn(result)
 
     if args.command in {"thermal-catalog", "thermal-solve"}:
         service = resolve("power_service")

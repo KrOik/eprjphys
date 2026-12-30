@@ -87,12 +87,13 @@ class TargetConfig:
     description: str = ""
     dx_mm: float = 0.5
     coupled: bool = False
+    include_loop_gnd: bool = False
     include_return_path: bool = True
     include_impedance: bool = True
     write_visual_diff: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "stages": list(self.stages),
             "description": self.description,
@@ -102,6 +103,9 @@ class TargetConfig:
             "include_impedance": bool(self.include_impedance),
             "write_visual_diff": bool(self.write_visual_diff),
         }
+        if self.include_loop_gnd:
+            out["include_loop_gnd"] = True
+        return out
 
 
 @dataclass(slots=True)
@@ -448,6 +452,11 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                         t_val.get("coupled"),
                         key == "physics-full" or (stages_raw is None and key == "tapeout-signoff"),
                         f"targets.{key}.coupled",
+                    ),
+                    include_loop_gnd=_as_bool(
+                        t_val.get("include_loop_gnd"),
+                        False,
+                        f"targets.{key}.include_loop_gnd",
                     ),
                     include_return_path=_as_bool(
                         t_val.get("include_return_path"),
@@ -1223,7 +1232,7 @@ def _gitea_workflow_template(manifest_path: str, target: str) -> str:
         "          cache: pip\n\n"
         "      - name: Install EprjPhys\n"
         "        run: pip install -e .\n\n"
-        "      - name: Run EprjPhys Hardware Signoff\n"
+        "      - name: Run EprjPhys Hardware Pre-check\n"
         "        run: |\n"
         f"          eprjphys ci run --manifest {manifest_path} --target {target} \\\n"
         "            --out-dir ci-artifacts --visual-diff\n\n"

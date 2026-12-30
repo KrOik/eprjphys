@@ -379,18 +379,77 @@ def _normalize_trace(tr: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalize_via(via: Mapping[str, Any]) -> dict[str, Any]:
+def _stackup_copper_order(snapshot: Mapping[str, Any]) -> list[str]:
+    """Return ordered, deduplicated copper layer names from a snapshot's stackup."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in _normalize_stackup(snapshot):
+        name = item.get("name") or ""
+        if item.get("kind") == "copper" and name and name not in seen:
+            seen.add(name)
+            out.append(name)
+    return out
+
+
+def normalize_via_layers(
+    *,
+    layers: Sequence[Any] | None = None,
+    start_layer: Any = None,
+    end_layer: Any = None,
+    copper_order: Sequence[str] | None = None,
+) -> list[str]:
+    """Normalize via layer endpoints or layer lists into an ordered full copper span.
+
+    When `copper_order` is supplied and contains all referenced layers, expands the
+    contiguous copper span `[min_idx .. max_idx]` in stackup order. Otherwise falls
+    back safely to a deduplicated, deterministically sorted list without raising.
+    """
+    raw: list[str] = []
+    if isinstance(layers, (list, tuple)) and layers:
+        for lyr in layers:
+            norm = _norm_str(lyr)
+            if norm and norm not in raw:
+                raw.append(norm)
+    else:
+        for lyr in (start_layer, end_layer):
+            norm = _norm_str(lyr)
+            if norm and norm not in raw:
+                raw.append(norm)
+
+    if not raw:
+        return []
+
+    if copper_order:
+        order_list: list[str] = []
+        order_idx: dict[str, int] = {}
+        for lyr in copper_order:
+            norm = _norm_str(lyr)
+            if norm and norm not in order_idx:
+                order_idx[norm] = len(order_list)
+                order_list.append(norm)
+        if order_list and all(lyr in order_idx for lyr in raw):
+            indices = [order_idx[lyr] for lyr in raw]
+            lo, hi = min(indices), max(indices)
+            return order_list[lo : hi + 1]
+
+    return sorted(raw)
+
+
+def _normalize_via(
+    via: Mapping[str, Any],
+    *,
+    copper_order: Sequence[str] | None = None,
+) -> dict[str, Any]:
     x = _q(via.get("x_mm", 0.0))
     y = _q(via.get("y_mm", 0.0))
     drill = _q(via.get("drill_mm", 0.0))
     outer = _q(via.get("outer_mm", via.get("pad_mm", max(drill, 0.2))))
-    raw_layers = via.get("layers")
-    if isinstance(raw_layers, (list, tuple)) and raw_layers:
-        layers = sorted({_norm_str(lyr) for lyr in raw_layers if _norm_str(lyr)})
-    else:
-        s = _norm_str(via.get("start_layer"))
-        e = _norm_str(via.get("end_layer"))
-        layers = sorted({lyr for lyr in (s, e) if lyr})
+    layers = normalize_via_layers(
+        layers=via.get("layers"),
+        start_layer=via.get("start_layer"),
+        end_layer=via.get("end_layer"),
+        copper_order=copper_order,
+    )
     r = max(outer * 0.5, 0.1)
     return {
         "id": _norm_str(via.get("id")),
@@ -515,26 +574,97 @@ def _normalize_outline(raw_outline: Any) -> list[list[list[float]]]:
     return rings
 
 
+def _component_instance_bboxes(
+    bom: Sequence[dict[str, Any]],
+    pads: Sequence[dict[str, Any]],
+) -> list[list[float]]:
+    """Compute an independent `bbox_mm` for each component instance in `bom`.
+
+    Single-instance `refdes` values follow the O(N) fast path; duplicate `refdes`
+    instances partition pads by layer affinity and spatial proximity so distinct
+    physical instances do not overwrite or merge each other's bounding boxes.
+    """
+    comp_indices_by_ref: dict[str, list[int]] = {}
+    for idx, comp in enumerate(bom):
+        ref = comp["refdes"]
+        if ref:
+            comp_indices_by_ref.setdefault(ref, []).append(idx)
+
+    pads_by_ref: dict[str, list[dict[str, Any]]] = {}
+    for pad in pads:
+        ref = pad["refdes"]
+        if ref and ref in comp_indices_by_ref:
+            pads_by_ref.setdefault(ref, []).append(pad)
+
+    boxes: list[list[float]] = [
+        [
+            _q(comp["x_mm"] - 0.8),
+            _q(comp["y_mm"] - 0.8),
+            _q(comp["x_mm"] + 0.8),
+            _q(comp["y_mm"] + 0.8),
+        ]
+        for comp in bom
+    ]
+
+    for ref, indices in comp_indices_by_ref.items():
+        ref_pads = pads_by_ref.get(ref)
+        if not ref_pads:
+            continue
+        if len(indices) == 1:
+            ub = _union_bbox([p["bbox_mm"] for p in ref_pads])
+            if ub is not None:
+                boxes[indices[0]] = [
+                    _q(ub[0] - 0.3),
+                    _q(ub[1] - 0.3),
+                    _q(ub[2] + 0.3),
+                    _q(ub[3] + 0.3),
+                ]
+            continue
+
+        assigned: dict[int, list[list[float]]] = {idx: [] for idx in indices}
+        for pad in ref_pads:
+            px, py = pad["x_mm"], pad["y_mm"]
+            pad_layer = pad.get("layer") or ""
+            best_idx = min(
+                indices,
+                key=lambda ci: (
+                    0
+                    if (
+                        not pad_layer
+                        or pad_layer == "Multi-Layer"
+                        or not bom[ci]["layer"]
+                        or pad_layer == bom[ci]["layer"]
+                    )
+                    else 1,
+                    math.hypot(px - bom[ci]["x_mm"], py - bom[ci]["y_mm"]),
+                    ci,
+                ),
+            )
+            assigned[best_idx].append(pad["bbox_mm"])
+
+        for ci in indices:
+            if assigned[ci]:
+                ub = _union_bbox(assigned[ci])
+                if ub is not None:
+                    boxes[ci] = [
+                        _q(ub[0] - 0.3),
+                        _q(ub[1] - 0.3),
+                        _q(ub[2] + 0.3),
+                        _q(ub[3] + 0.3),
+                    ]
+    return boxes
+
+
 def _component_bboxes(
     bom: Sequence[dict[str, Any]],
     pads: Sequence[dict[str, Any]],
 ) -> dict[str, list[float]]:
-    pad_boxes: dict[str, list[list[float]]] = {}
-    for pad in pads:
-        if pad["refdes"]:
-            pad_boxes.setdefault(pad["refdes"], []).append(pad["bbox_mm"])
+    instance_boxes = _component_instance_bboxes(bom, pads)
     out: dict[str, list[float]] = {}
-    for comp in bom:
+    for comp, box in zip(bom, instance_boxes, strict=True):
         ref = comp["refdes"]
-        if not ref:
-            continue
-        if ref in pad_boxes:
-            ub = _union_bbox(pad_boxes[ref])
-            if ub is not None:
-                out[ref] = [_q(ub[0] - 0.3), _q(ub[1] - 0.3), _q(ub[2] + 0.3), _q(ub[3] + 0.3)]
-                continue
-        x, y = comp["x_mm"], comp["y_mm"]
-        out[ref] = [_q(x - 0.8), _q(y - 0.8), _q(x + 0.8), _q(y + 0.8)]
+        if ref:
+            out[ref] = box
     return out
 
 
@@ -544,6 +674,7 @@ def _normalize_geometry(
 ) -> dict[str, Any]:
     geom = snapshot.get("geometry")
     geom_map: Mapping[str, Any] = geom if (type(geom) is dict or isinstance(geom, Mapping)) else {}
+    copper_order = _stackup_copper_order(snapshot)
     outline = _normalize_outline(geom_map.get("outline"))
     traces = [
         _normalize_trace(t)
@@ -551,7 +682,7 @@ def _normalize_geometry(
         if type(t) is dict or isinstance(t, Mapping)
     ]
     vias = [
-        _normalize_via(v)
+        _normalize_via(v, copper_order=copper_order)
         for v in (geom_map.get("vias") or ())
         if type(v) is dict or isinstance(v, Mapping)
     ]
@@ -570,7 +701,7 @@ def _normalize_geometry(
         for k in (geom_map.get("keepouts") or ())
         if type(k) is dict or isinstance(k, Mapping)
     ]
-    comp_boxes = _component_bboxes(bom, pads)
+    instance_boxes = _component_instance_bboxes(bom, pads)
     components = [
         {
             "refdes": c["refdes"],
@@ -581,17 +712,9 @@ def _normalize_geometry(
             "y_mm": c["y_mm"],
             "rotation_deg": c["rotation_deg"],
             "dnp": c["dnp"],
-            "bbox_mm": comp_boxes.get(
-                c["refdes"],
-                [
-                    _q(c["x_mm"] - 0.8),
-                    _q(c["y_mm"] - 0.8),
-                    _q(c["x_mm"] + 0.8),
-                    _q(c["y_mm"] + 0.8),
-                ],
-            ),
+            "bbox_mm": instance_boxes[idx],
         }
-        for c in bom
+        for idx, c in enumerate(bom)
         if c["refdes"]
     ]
     return {
@@ -676,6 +799,7 @@ __all__ = [
     "_bbox_from_points",
     "_bbox_iou",
     "_component_bboxes",
+    "_component_instance_bboxes",
     "_extract_meta",
     "_is_critical_net",
     "_is_ic_or_connector",
@@ -696,6 +820,8 @@ __all__ = [
     "_q",
     "_q_opt",
     "_q_pt",
+    "_stackup_copper_order",
     "_union_bbox",
     "_via_layer_bucket",
+    "normalize_via_layers",
 ]

@@ -113,11 +113,11 @@ class CachedBoardEntry:
     intent_source: str = "auto_draft"
     last_bundles: OrderedDict[str, BoardAnalysisBundle] = field(default_factory=OrderedDict)
     last_patches: OrderedDict[str, list[dict[str, Any]]] = field(default_factory=OrderedDict)
-    discretizations: OrderedDict[tuple[float, int], CachedDiscretization] = field(
+    discretizations: OrderedDict[tuple[float, int, str | None], CachedDiscretization] = field(
         default_factory=OrderedDict, repr=False
     )
     _grid_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _grid_inflight: dict[tuple[float, int], threading.Event] = field(
+    _grid_inflight: dict[tuple[float, int, str | None], threading.Event] = field(
         default_factory=dict, repr=False
     )
     _grid_generation: int = field(default=0, init=False, repr=False)
@@ -289,12 +289,43 @@ class CachedBoardEntry:
                 self._net_layer_profiles = compute_board_net_layer_profiles(self.board)
             return self._net_layer_profiles
 
+    @staticmethod
+    def _normalize_grid_preset(preset: str | None) -> str | None:
+        if preset is None:
+            return None
+        cleaned = str(preset).strip()
+        return cleaned or None
+
+    @classmethod
+    def _discretization_key(
+        cls,
+        dx_mm: float,
+        max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
+        preset: str | None = None,
+    ) -> tuple[float, int, str | None]:
+        return float(dx_mm), int(max_grid_cells), cls._normalize_grid_preset(preset)
+
+    def has_discretization(
+        self,
+        dx_mm: float,
+        max_grid_cells: int = DEFAULT_POWER_GRID_CELLS,
+        *,
+        preset: str | None = None,
+    ) -> bool:
+        """Thread-safe check for whether a discretization for ``(dx_mm, max_grid_cells, preset)`` is cached."""
+        key = self._discretization_key(dx_mm, max_grid_cells, preset)
+        with self._grid_lock:
+            return key in self.discretizations
+
     def get_discretization(
         self, dx_mm: float, max_grid_cells: int = DEFAULT_POWER_GRID_CELLS, *, preset: str | None = None
     ) -> CachedDiscretization:
-        """Look up by requested pitch and effective cap, never by pitch alone."""
-        key = float(dx_mm), int(max_grid_cells)
-        board = apply_stackup_preset(self.board, preset) if preset else self.board
+        """Look up by requested pitch, effective cap, and stackup preset."""
+        dx_val = float(dx_mm)
+        max_cells = int(max_grid_cells)
+        preset_key = self._normalize_grid_preset(preset)
+        key = dx_val, max_cells, preset_key
+        board = apply_stackup_preset(self.board, preset_key) if preset_key is not None else self.board
         while True:
             wait_event: threading.Event | None = None
             build_event: threading.Event | None = None
@@ -325,7 +356,7 @@ class CachedBoardEntry:
             assert build_event is not None
             built_grid: CachedDiscretization | None = None
             try:
-                built_grid = CachedDiscretization(board, *key)
+                built_grid = CachedDiscretization(board, dx_val, max_cells)
             finally:
                 with self._grid_lock:
                     if built_grid is not None and self._grid_generation == build_gen:
@@ -483,6 +514,9 @@ class CachedBoardEntry:
             self._grid_generation += 1
             count = len(self.discretizations)
             self.discretizations.clear()
+            for ev in self._grid_inflight.values():
+                ev.set()
+            self._grid_inflight.clear()
             return count
 
 

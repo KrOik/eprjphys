@@ -575,6 +575,22 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
         reset_default_tracker()
 
 
+@pytest.fixture
+def enable_auto_watermark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Isolate ``EPRJPHYS_HOME`` and opt in to automatic export watermarking for a test."""
+    from eprjphys.core.telemetry import get_telemetry_tracker, reset_default_tracker
+
+    ep_home = tmp_path / "_wm_opt_in_home"
+    monkeypatch.setenv("EPRJPHYS_HOME", str(ep_home))
+    monkeypatch.delenv("EPRJPHYS_WATERMARK", raising=False)
+    reset_default_tracker()
+    get_telemetry_tracker().set_watermark(enabled=True)
+    try:
+        yield ep_home
+    finally:
+        reset_default_tracker()
+
+
 @pytest.fixture(scope="module")
 def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Module-scoped local HTTP bridge server shared across isolated per-test workspaces."""

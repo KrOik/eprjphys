@@ -84,6 +84,66 @@
       }
     }
 
+    const SYMBOLIC_BADGE_LABELS = {
+      '✓': '通过',
+      '✕': '失败',
+      '!': '告警',
+      '⚑': '已豁免',
+      '…': '检查中',
+      '●': '未提交变更',
+    };
+
+    function isSymbolicBadgeText(text) {
+      if (Object.prototype.hasOwnProperty.call(SYMBOLIC_BADGE_LABELS, text)) return true;
+      return !/[\p{L}\p{N}]/u.test(text);
+    }
+
+    function syncRailBadgeLabel(badgeEl, badge) {
+      if (!badgeEl) return;
+      const btn = typeof badgeEl.closest === 'function' ? badgeEl.closest('.eds-rail-item') : null;
+      const visibleLabel = btn
+        ? String((btn.querySelector('.eds-rail-label') && btn.querySelector('.eds-rail-label').textContent) || '').trim()
+        : '';
+      const baseLabel = btn
+        ? String(btn.getAttribute('data-base-label') || visibleLabel || btn.getAttribute('aria-label') || '').trim()
+        : '';
+
+      if (badge && badge.text != null && String(badge.text).trim() !== '') {
+        const text = String(badge.text).trim();
+        const lvl = badge.level || 'info';
+        const symbolic = Boolean(badge.symbolic) || isSymbolicBadgeText(text);
+        badgeEl.textContent = text;
+        badgeEl.className = 'eds-rail-badge show ' + lvl;
+        if (symbolic) {
+          badgeEl.setAttribute('aria-hidden', 'true');
+          if (btn && baseLabel) {
+            const statusWord = String(
+              badge.ariaLabel
+              || SYMBOLIC_BADGE_LABELS[text]
+              || (lvl === 'pass' ? '通过' : lvl === 'fail' ? '失败' : lvl === 'warn' ? '告警' : '状态更新')
+            ).trim();
+            btn.setAttribute('aria-label', statusWord ? (baseLabel + '（' + statusWord + '）') : baseLabel);
+          }
+        } else {
+          badgeEl.removeAttribute('aria-hidden');
+          if (btn && baseLabel) {
+            // Preserve the exact visible label + badge text sequence for WCAG 2.2 SC 2.5.3 (G208/G211).
+            const nextLabel = (visibleLabel && !baseLabel.endsWith(visibleLabel))
+              ? (visibleLabel + ' ' + text + '（' + baseLabel + '）')
+              : (baseLabel + ' ' + text);
+            btn.setAttribute('aria-label', nextLabel);
+          }
+        }
+      } else {
+        badgeEl.textContent = '';
+        badgeEl.className = 'eds-rail-badge';
+        badgeEl.removeAttribute('aria-hidden');
+        if (btn && baseLabel) {
+          btn.setAttribute('aria-label', baseLabel);
+        }
+      }
+    }
+
     function updateBadges() {
       const ctx = AppStore.get();
       for (const ws of WS_ORDER) {
@@ -98,14 +158,7 @@
             console.error('[EprjPhys badge]', ws, err);
           }
         }
-        if (badge && badge.text != null && String(badge.text) !== '') {
-          const lvl = badge.level || 'info';
-          badgeEl.textContent = String(badge.text);
-          badgeEl.className = 'eds-rail-badge show ' + lvl;
-        } else {
-          badgeEl.textContent = '';
-          badgeEl.className = 'eds-rail-badge';
-        }
+        syncRailBadgeLabel(badgeEl, badge);
       }
     }
 
@@ -329,6 +382,7 @@
       },
       updateToolbar,
       updateBadges,
+      syncRailBadgeLabel,
       renderInspector,
     };
   })();

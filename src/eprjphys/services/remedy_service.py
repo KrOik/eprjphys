@@ -6,6 +6,7 @@ predictions persist in `runtime.artifacts` so `remedy_outcome` resolves `expecte
 without any module-level global stores.
 """
 
+import contextlib
 import copy
 import inspect
 import tempfile
@@ -14,12 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
+from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.units import MM_TO_MIL
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.handle_store import HandleStoreError
+from eprjphys.orchestration.what_if import coerce_additive_patch
+from eprjphys.patching.models import AdditivePatch, widening_disabled
 from eprjphys.report.html_report import PatchStatusEntry
+from eprjphys.services.board_selector import paths_match_board_handle
+from eprjphys.services.board_service import compute_board_snapshot_fingerprint
 from eprjphys.services.intent_service import (
     get_runtime_handle_store,
     mint_runtime_board_ref,
@@ -50,6 +55,202 @@ _MULTI_NET_SI_PATCH_KINDS: frozenset[str] = frozenset(
         "route_anchor_span",
     }
 )
+
+
+def resolve_selected_patch_ref(
+    runtime: McpRuntimeContext | None,
+    patch_ref: str,
+    *,
+    board_path: str | Path | None = None,
+    board_ref: str | None = None,
+    pcb_index: int | None = None,
+    net: str | None = None,
+) -> tuple[AdditivePatch, str | Path | None, str | None, int | None, str | None]:
+    """Resolve, authenticate, and deserialize a single `p_*` handle with conflict checks."""
+    clean_ref = patch_ref.strip()
+    store = get_runtime_handle_store(runtime)
+    try:
+        p_rec = store.resolve(clean_ref, expected_prefix="p")
+    except HandleStoreError as exc:
+        raise raise_handle_tool_error(exc) from exc
+
+    raw_patch = p_rec.payload.get("patch")
+    if not isinstance(raw_patch, Mapping):
+        raise McpToolError(
+            f"Patch handle {clean_ref!r} has malformed payload.",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={"handle": clean_ref, "reason": "malformed_patch_payload"},
+        )
+
+    patch_dict = copy.deepcopy(dict(raw_patch))
+    if p_rec.fingerprint is not None:
+        actual_fp = canonical_json_fingerprint(patch_dict)
+        if actual_fp != p_rec.fingerprint:
+            raise McpToolError(
+                f"Patch handle {clean_ref!r} payload digest does not match its recorded fingerprint.",
+                error_code="HANDLE_CONFLICT",
+                recovery_hints=[
+                    "Re-run read-only preview (`eprjphys_patch_propose`) to obtain a fresh `patch_ref`."
+                ],
+                retry_safe=False,
+                details={
+                    "handle": clean_ref,
+                    "reason": "patch_fingerprint_mismatch",
+                    "expected_fingerprint": p_rec.fingerprint,
+                    "actual_fingerprint": actual_fp,
+                },
+            )
+
+    handle_board_ref_raw = p_rec.payload.get("board_ref")
+    handle_board_ref = (
+        str(handle_board_ref_raw).strip()
+        if isinstance(handle_board_ref_raw, str) and handle_board_ref_raw.strip()
+        else None
+    )
+    clean_explicit_board_ref = (
+        board_ref.strip() if isinstance(board_ref, str) and board_ref.strip() else None
+    )
+    if (
+        clean_explicit_board_ref is not None
+        and handle_board_ref is not None
+        and clean_explicit_board_ref != handle_board_ref
+    ):
+        raise McpToolError(
+            f"Explicit `board_ref` {clean_explicit_board_ref!r} conflicts with `patch_ref` "
+            f"{clean_ref!r} (bound to {handle_board_ref!r}).",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={
+                "handle": clean_ref,
+                "reason": "board_ref_conflict",
+                "handle_board_ref": handle_board_ref,
+                "provided_board_ref": clean_explicit_board_ref,
+            },
+        )
+    inferred_board_ref = clean_explicit_board_ref or handle_board_ref
+
+    handle_board_path_raw = p_rec.payload.get("board_path")
+    handle_board_path = (
+        Path(handle_board_path_raw).resolve()
+        if isinstance(handle_board_path_raw, (str, Path)) and str(handle_board_path_raw).strip()
+        else None
+    )
+    explicit_board_path = (
+        Path(board_path).resolve()
+        if isinstance(board_path, (str, Path)) and str(board_path).strip()
+        else None
+    )
+    if (
+        explicit_board_path is not None
+        and handle_board_path is not None
+        and not paths_match_board_handle(explicit_board_path, handle_board_path)
+    ):
+        raise McpToolError(
+            f"Explicit `board_path` disagrees with `patch_ref` {clean_ref!r}.",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={
+                "handle": clean_ref,
+                "reason": "cross_board_reference",
+                "handle_board_path": str(handle_board_path),
+                "provided_board_path": str(explicit_board_path),
+            },
+        )
+    inferred_board_path: str | Path | None = (
+        board_path if explicit_board_path is not None else handle_board_path
+    )
+
+    handle_pcb_index_raw = (
+        p_rec.payload.get("pcb_index")
+        if p_rec.payload.get("pcb_index") is not None
+        else p_rec.metadata.get("pcb_index")
+    )
+    handle_pcb_index = int(handle_pcb_index_raw) if isinstance(handle_pcb_index_raw, int) else None
+    if pcb_index is not None and handle_pcb_index is not None and int(pcb_index) != handle_pcb_index:
+        raise McpToolError(
+            f"Explicit `pcb_index={pcb_index}` conflicts with `patch_ref` {clean_ref!r} "
+            f"(bound to pcb_index={handle_pcb_index}).",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={
+                "handle": clean_ref,
+                "reason": "pcb_index_conflict",
+                "handle_pcb_index": handle_pcb_index,
+                "provided_pcb_index": int(pcb_index),
+            },
+        )
+    inferred_pcb_index = pcb_index if pcb_index is not None else handle_pcb_index
+
+    allowed_nets = {
+        str(candidate).strip()
+        for candidate in (
+            p_rec.metadata.get("analysis_net"),
+            p_rec.metadata.get("net"),
+            patch_dict.get("net"),
+        )
+        if isinstance(candidate, str) and candidate.strip()
+    }
+    clean_explicit_net = net.strip() if isinstance(net, str) and net.strip() else None
+    if clean_explicit_net is not None and allowed_nets and clean_explicit_net not in allowed_nets:
+        raise McpToolError(
+            f"Explicit `net` {clean_explicit_net!r} conflicts with `patch_ref` {clean_ref!r}.",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={
+                "handle": clean_ref,
+                "reason": "cross_net_reference",
+                "handle_nets": sorted(allowed_nets),
+                "provided_net": clean_explicit_net,
+            },
+        )
+    inferred_net: str | None = clean_explicit_net
+    if inferred_net is None:
+        for candidate in (
+            p_rec.metadata.get("analysis_net"),
+            p_rec.metadata.get("net"),
+            patch_dict.get("net"),
+        ):
+            if isinstance(candidate, str) and candidate.strip():
+                inferred_net = candidate.strip()
+                break
+
+    default_net = str(patch_dict.get("net") or inferred_net or "").strip()
+    default_layer = str(patch_dict.get("layer") or "").strip()
+    try:
+        selected_patch = coerce_additive_patch(
+            patch_dict,
+            default_net=default_net,
+            default_layer=default_layer,
+            index=0,
+        )
+    except (TypeError, ValueError) as exc:
+        raise McpToolError(
+            f"Patch handle {clean_ref!r} contains an invalid patch specification: {exc}",
+            error_code="HANDLE_CONFLICT",
+            retry_safe=False,
+            details={"handle": clean_ref, "reason": "invalid_patch_payload"},
+        ) from exc
+
+    if widening_disabled(selected_patch.kind):
+        raise McpToolError(
+            f"Patch handle {clean_ref!r} specifies disabled patch kind {selected_patch.kind.value!r}.",
+            error_code="INVALID_ARGUMENT",
+            retry_safe=False,
+            details={
+                "handle": clean_ref,
+                "reason": "disabled_patch_kind",
+                "kind": selected_patch.kind.value,
+            },
+        )
+
+    return (
+        selected_patch,
+        inferred_board_path,
+        inferred_board_ref,
+        inferred_pcb_index,
+        inferred_net,
+    )
 
 
 def run_remedy_propose(
@@ -90,35 +291,40 @@ def run_remedy_propose(
     """Propose (and optionally apply when `dry_run=False`) DRC-gated additive copper/via patches."""
     inferred_board_ref = board_ref
     inferred_board_path = board_path
+    inferred_pcb_index = pcb_index
     inferred_net = net
+    selected_patch: AdditivePatch | None = None
+    clean_patch_ref = patch_ref.strip() if isinstance(patch_ref, str) and patch_ref.strip() else None
 
-    if patch_ref is not None and patch_ref.strip():
-        store = get_runtime_handle_store(runtime)
-        try:
-            p_rec = store.resolve(patch_ref.strip(), expected_prefix="p")
-        except HandleStoreError as exc:
-            raise raise_handle_tool_error(exc) from exc
-        if not inferred_board_path and p_rec.payload.get("board_path"):
-            inferred_board_path = str(p_rec.payload["board_path"])
-        if not inferred_board_ref and p_rec.payload.get("board_ref"):
-            inferred_board_ref = str(p_rec.payload["board_ref"])
-        patch_obj = p_rec.payload.get("patch")
-        if inferred_net is None and isinstance(patch_obj, Mapping) and patch_obj.get("net"):
-            inferred_net = str(patch_obj["net"])
+    if clean_patch_ref is not None:
+        (
+            selected_patch,
+            inferred_board_path,
+            inferred_board_ref,
+            inferred_pcb_index,
+            inferred_net,
+        ) = resolve_selected_patch_ref(
+            runtime,
+            clean_patch_ref,
+            board_path=board_path,
+            board_ref=board_ref,
+            pcb_index=pcb_index,
+            net=net,
+        )
 
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=inferred_board_path,
         board_ref=inferred_board_ref,
         board_token=board_token,
-        pcb_index=pcb_index,
+        pcb_index=inferred_pcb_index,
         required=True,
     )
     assert resolved_board is not None
 
     if (
         board_path is not None
-        and not board_ref
+        and not inferred_board_ref
         and resolved_board.exists()
         and hasattr(pipeline, "invalidate_board_cache")
     ):
@@ -127,6 +333,7 @@ def run_remedy_propose(
     if call_ctx is not None:
         call_ctx.report_progress_sync(0.1, 1.0, "Solving baseline physics & generating patches")
 
+    selected_patches = [selected_patch] if (selected_patch is not None and not dry_run) else None
     out = pipeline.run_patch(
         resolved_board,
         surface="mcp",
@@ -155,6 +362,8 @@ def run_remedy_propose(
         apply=not bool(dry_run),
         out_json=out_json,
         pretty=pretty,
+        selected_patches=selected_patches,
+        pcb_index=eff_pcb_index,
     )
 
     if call_ctx is not None:
@@ -162,22 +371,32 @@ def run_remedy_propose(
 
     if not dry_run:
         # Candidate handles belong to a preview snapshot, never to the post-write board.
-        return {
+        apply_res: dict[str, Any] = {
             **out,
             "ok": out.get("apply_status") in {"applied", "no_patches"},
             "retry_safe": False,
         }
+        if clean_patch_ref is not None:
+            apply_res["selected_patch_ref"] = clean_patch_ref
+            apply_res["patch_source"] = "patch_ref"
+        return apply_res
 
     patches_list: list[dict[str, Any]] = [
         dict(p) for p in (out.get("patches") or []) if isinstance(p, Mapping)
     ]
     out["patches"] = patches_list
 
+    board_fp: str | None = None
+    with contextlib.suppress(Exception):
+        if resolved_board.exists():
+            board_fp = compute_board_snapshot_fingerprint(resolved_board, pcb_index=eff_pcb_index)
+
     minted_board_ref = mint_runtime_board_ref(
         runtime,
         resolved_board,
         pcb_index=eff_pcb_index,
         board_name=str(out.get("board_name") or resolved_board.name),
+        fingerprint=board_fp,
         metadata={"target_net": out.get("target_net")},
     )
     target_net_str = str(out["target_net"]) if out.get("target_net") else None
@@ -482,9 +701,9 @@ def run_remedy_whatif(
         board_name=str(out.get("board_name") or explicit_board.name),
         metadata={"target_net": out.get("target_net") or out.get("net")},
     )
-    sealed = seal_structured_dict(
+    sealed = maybe_seal_structured_dict(
         {"ok": True, **out, "board_ref": minted_board_ref, "mode": "virtual_preview"},
-        build_watermark_payload(surface="mcp"),
+        surface="mcp",
     )
 
     if runtime is not None:
@@ -958,6 +1177,52 @@ def checked_length_plan(board: Any, args: Mapping[str, Any], **kwargs: Any) -> d
     return out
 
 
+def _live_preview_binding(
+    runtime: McpRuntimeContext | None,
+    args: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None]:
+    """Propagate live workspace_token and matching panel identity for live-bound previews."""
+    updated = dict(args)
+    raw_token = updated.get("board_token")
+    workspace_token = (
+        raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+    )
+    if workspace_token is None and runtime is not None and updated.get("board_ref"):
+        with contextlib.suppress(Exception):
+            rec_tok = resolve_runtime_board_ref(runtime, str(updated["board_ref"])).metadata.get(
+                "workspace_token"
+            )
+            if isinstance(rec_tok, str) and rec_tok.strip():
+                workspace_token = rec_tok.strip()
+                updated["board_token"] = workspace_token
+    if workspace_token and not updated.get("target_client_id"):
+        from eprjphys.services.board_snapshot import _resolve_active_bridge
+
+        bridge = _resolve_active_bridge(runtime)
+        if bridge is not None:
+            mailbox = getattr(bridge, "panel_mailbox", None)
+            lease_mgr = getattr(bridge, "lease_manager", None)
+            if mailbox is not None and hasattr(mailbox, "peers"):
+                with contextlib.suppress(Exception):
+                    panels = mailbox.peers(lease_mgr)
+                    target_doc = updated.get("target_document_uuid")
+                    matches = [
+                        panel
+                        for panel in panels
+                        if isinstance(panel, Mapping)
+                        and panel.get("board_token") == workspace_token
+                        and (not target_doc or panel.get("document_uuid") == target_doc)
+                    ]
+                    if len(matches) == 1:
+                        client_id = matches[0].get("client_id")
+                        if isinstance(client_id, str) and client_id.strip():
+                            updated["target_client_id"] = client_id.strip()
+                        doc_uuid = matches[0].get("document_uuid")
+                        if not target_doc and isinstance(doc_uuid, str) and doc_uuid.strip():
+                            updated["target_document_uuid"] = doc_uuid.strip()
+    return updated, workspace_token
+
+
 def run_remedy_meander(
     args: Mapping[str, Any],
     *,
@@ -987,6 +1252,7 @@ def run_remedy_meander(
             board_token=entry.board_token,
             target_document_uuid=entry.document_uuid,
         )
+    args, workspace_token = _live_preview_binding(runtime, args)
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),
@@ -1029,6 +1295,7 @@ def run_remedy_meander(
         resolved_board,
         pcb_index=eff_pcb_index,
         board_name=board.name or resolved_board.name,
+        metadata={"workspace_token": workspace_token} if workspace_token else None,
         board=board,
     )
     target_net_str = str(out["target_net"]) if out.get("target_net") else None
@@ -1388,6 +1655,7 @@ def run_remedy_anchors(
             board_token=entry.board_token,
             target_document_uuid=entry.document_uuid,
         )
+    args, workspace_token = _live_preview_binding(runtime, args)
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),
@@ -1431,6 +1699,7 @@ def run_remedy_anchors(
         resolved_board,
         pcb_index=eff_pcb_index,
         board_name=board.name or resolved_board.name,
+        metadata={"workspace_token": workspace_token} if workspace_token else None,
         board=board,
     )
     patches_list = prepare_execution(out, args, minted_board_ref, digest)

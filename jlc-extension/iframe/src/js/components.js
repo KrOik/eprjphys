@@ -1139,7 +1139,11 @@
     // Delegate to the result region so appended pages and replaced tables
     // share the same readout without registering a listener on every row.
     // Mount on document.body outside #edsApp's CSS transform so fixed viewport
-    // coordinates stay aligned with pointer clientX/clientY at any UI scale.
+    // coordinates stay aligned with item bounding rects at any UI scale.
+    const RESULT_HOVER_TIP_ID = 'edsResultHoverTip';
+    const RESULT_HOVER_HIDE_DELAY_MS = 200;
+    const RESULT_HOVER_ITEM_SELECTOR = 'tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip';
+    const RESULT_HOVER_EXCLUDE_SELECTOR = 'button, input, select, a, summary, [contenteditable], [data-term]';
     let activeResultHoverHide = null;
 
     function hideResultHover() {
@@ -1148,9 +1152,30 @@
       if (typeof fn === 'function') fn();
     }
 
+    function addDescribedBy(el, id) {
+      if (!el || !id) return;
+      const cur = (el.getAttribute('aria-describedby') || '').trim();
+      const tokens = cur ? cur.split(/\s+/) : [];
+      if (!tokens.includes(id)) {
+        tokens.push(id);
+        el.setAttribute('aria-describedby', tokens.join(' '));
+      }
+    }
+
+    function removeDescribedBy(el, id) {
+      if (!el || !id) return;
+      const cur = (el.getAttribute('aria-describedby') || '').trim();
+      if (!cur) return;
+      const next = cur.split(/\s+/).filter(token => token && token !== id);
+      if (next.length) el.setAttribute('aria-describedby', next.join(' '));
+      else el.removeAttribute('aria-describedby');
+    }
+
     try {
       if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-        document.addEventListener('keydown', hideResultHover, true);
+        document.addEventListener('keydown', event => {
+          if (event.key === 'Escape') hideResultHover();
+        }, true);
       }
       if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
         window.addEventListener('blur', hideResultHover);
@@ -1166,56 +1191,157 @@
     function bindResultHover(root) {
       if (!root?.addEventListener || root.closest('[data-result-hover]')) return;
       root.dataset.resultHover = '1';
-      let active, tip;
+      let active = null;
+      let tip = null;
+      let hideTimer = null;
+      let pointerOverTip = false;
+
+      const clearHideTimer = () => {
+        if (hideTimer != null) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+      };
+
+      const isTriggerFocused = () => Boolean(
+        active &&
+        typeof document !== 'undefined' &&
+        document.activeElement &&
+        (document.activeElement === active || active.contains(document.activeElement)) &&
+        !document.activeElement.closest?.(RESULT_HOVER_EXCLUDE_SELECTOR)
+      );
+
       const hide = () => {
+        clearHideTimer();
+        pointerOverTip = false;
         if (activeResultHoverHide === hide) activeResultHoverHide = null;
-        active = null;
+        if (active) {
+          removeDescribedBy(active, RESULT_HOVER_TIP_ID);
+          active = null;
+        }
         tip?.remove();
         tip = null;
       };
-      root.addEventListener('pointermove', event => {
-        const target = event.target;
-        const item = target?.closest?.('tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip');
-        if (!item || target.closest('button, input, select, a, summary, [contenteditable], [data-term]')) return hide();
-        if (item !== active || !tip?.isConnected) {
-          hideResultHover();
+
+      const scheduleHide = () => {
+        clearHideTimer();
+        hideTimer = setTimeout(() => {
+          hideTimer = null;
+          if (pointerOverTip || isTriggerFocused()) return;
           hide();
-          const lines = [];
-          const lane = item.closest('.si-lane-card')?.querySelector('.si-lane-title');
-          if (lane) lines.push(lane.textContent);
-          if (item.cells) {
-            const heads = item.closest('table').tHead?.rows[0]?.cells;
-            for (const cell of item.cells) {
-              const label = (heads?.[cell.cellIndex]?.innerText ?? heads?.[cell.cellIndex]?.textContent ?? '').trim();
-              if (label === '操作' || cell.querySelector('input,select')) continue;
-              const value = (cell.innerText ?? cell.textContent ?? '').trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
-              if (value) lines.push((label ? label + '  ' : '') + value);
-            }
-          } else {
-            lines.push((item.innerText ?? item.textContent ?? '').trim().replace(/\n+/g, ' '));
+        }, RESULT_HOVER_HIDE_DELAY_MS);
+      };
+
+      const positionTip = (item, el) => {
+        const rect = item.getBoundingClientRect();
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 0;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 0;
+        const width = el.offsetWidth || 0;
+        const height = el.offsetHeight || 0;
+        const x = (rect.left + rect.right - width) / 2;
+        const above = rect.top - height - 8;
+        const below = rect.bottom + 8;
+        const y = above >= 8 && below + height + 8 > vh ? above : below;
+        const maxLeft = Math.max(8, vw - width - 8);
+        const maxTop = Math.max(8, vh - height - 8);
+        el.style.left = Math.max(8, Math.min(x, maxLeft)) + 'px';
+        el.style.top = Math.max(8, Math.min(y, maxTop)) + 'px';
+      };
+
+      const show = item => {
+        hideResultHover();
+        hide();
+        const lines = [];
+        const lane = item.closest('.si-lane-card')?.querySelector('.si-lane-title');
+        if (lane) lines.push(lane.textContent);
+        if (item.cells) {
+          const heads = item.closest('table')?.tHead?.rows[0]?.cells;
+          for (const cell of item.cells) {
+            const label = (heads?.[cell.cellIndex]?.innerText ?? heads?.[cell.cellIndex]?.textContent ?? '').trim();
+            if (label === '操作' || cell.querySelector('input,select')) continue;
+            const value = (cell.innerText ?? cell.textContent ?? '').trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
+            if (value) lines.push((label ? label + '  ' : '') + value);
           }
-          if (item.dataset.params) lines.push(item.dataset.params);
-          if (!lines.length) return;
-          active = item;
-          tip = document.createElement('div');
-          tip.className = 'eds-mc-tooltip eds-result-hover';
-          tip.setAttribute('role', 'tooltip');
-          tip.textContent = lines.join('\n');
-          (document.body || root).appendChild(tip);
-          activeResultHoverHide = hide;
+        } else {
+          lines.push((item.innerText ?? item.textContent ?? '').trim().replace(/\n+/g, ' '));
         }
-        const width = tip.offsetWidth, height = tip.offsetHeight;
-        const left = event.clientX + width + 16 < window.innerWidth ? event.clientX + 12 : event.clientX - width - 12;
-        tip.style.left = Math.max(4, Math.min(window.innerWidth - width - 4, left)) + 'px';
-        tip.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, event.clientY - height / 2)) + 'px';
-      });
+        if (item.dataset.params) lines.push(item.dataset.params);
+        if (!lines.length) return;
+        active = item;
+        tip = document.createElement('div');
+        tip.id = RESULT_HOVER_TIP_ID;
+        tip.className = 'eds-mc-tooltip eds-result-hover';
+        tip.setAttribute('role', 'tooltip');
+        tip.textContent = lines.join('\n');
+        tip.addEventListener('pointerenter', () => {
+          pointerOverTip = true;
+          clearHideTimer();
+        });
+        tip.addEventListener('pointerleave', () => {
+          pointerOverTip = false;
+          scheduleHide();
+        });
+        (document.body || root).appendChild(tip);
+        addDescribedBy(active, RESULT_HOVER_TIP_ID);
+        activeResultHoverHide = hide;
+        positionTip(item, tip);
+      };
+
+      const handlePointer = event => {
+        const target = event.target;
+        if (target?.closest?.(RESULT_HOVER_EXCLUDE_SELECTOR)) {
+          hide();
+          return;
+        }
+        const item = target?.closest?.(RESULT_HOVER_ITEM_SELECTOR);
+        if (!item) {
+          if (active) scheduleHide();
+          return;
+        }
+        if (item === active && tip?.isConnected) {
+          clearHideTimer();
+          return;
+        }
+        show(item);
+      };
+
+      root.addEventListener('pointerover', handlePointer);
+      root.addEventListener('pointermove', handlePointer);
       root.addEventListener('pointerout', event => {
-        if (active && !active.contains(event.relatedTarget)) hide();
+        if (!active) return;
+        const related = event.relatedTarget;
+        if (related && (active.contains(related) || tip?.contains(related))) return;
+        scheduleHide();
       });
-      root.addEventListener('pointerleave', hide);
+      root.addEventListener('pointerleave', () => {
+        if (active) scheduleHide();
+      });
+      root.addEventListener('focusin', event => {
+        const target = event.target;
+        if (target?.closest?.(RESULT_HOVER_EXCLUDE_SELECTOR)) {
+          hide();
+          return;
+        }
+        const item = target?.closest?.(RESULT_HOVER_ITEM_SELECTOR);
+        if (!item) return;
+        if (item === active && tip?.isConnected) {
+          clearHideTimer();
+          return;
+        }
+        show(item);
+      });
+      root.addEventListener('focusout', event => {
+        if (!active) return;
+        const next = event.relatedTarget;
+        if (next && active.contains(next) && !next.closest?.(RESULT_HOVER_EXCLUDE_SELECTOR)) return;
+        if (pointerOverTip || active.matches?.(':hover')) return;
+        hide();
+      });
       root.addEventListener('pointerdown', hide);
       root.addEventListener('scroll', hide, true);
-      root.addEventListener('keydown', hide);
+      root.addEventListener('keydown', event => {
+        if (event.key === 'Escape') hide();
+      });
     }
 
     const activeAsyncActions = new Set();

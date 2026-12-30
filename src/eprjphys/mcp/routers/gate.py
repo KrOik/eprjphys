@@ -164,6 +164,8 @@ def handle_gate_collision(
         obj_zip_base64=req.obj_zip_base64,
         strict=req.strict,
         refresh_3d=req.refresh_3d,
+        manifest_path=req.manifest_path,
+        repo_root=req.repo_root,
         runtime=runtime,
     )
 

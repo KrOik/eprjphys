@@ -23,10 +23,14 @@ def panel(tmp_path, monkeypatch):
     board = _make_diff_board()
     monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, "pcb"))
     runtime = McpRuntimeContext(log_stream=io.StringIO())
-    bridge = Mock()
+    bridge = runtime.bridge_server = Mock()
     peer = SimpleNamespace(client_id="panel", document_uuid="pcb")
     bridge.lease_manager.resolve_target.return_value = (peer, None, None)
+    bridge.board_cache.latest.return_value = SimpleNamespace(
+        board_token="snapshot", document_uuid="pcb", managed_board_path=str(path)
+    )
     mailbox = bridge.panel_mailbox
+    mailbox.peers.return_value = [dict(client_id="panel", document_uuid="pcb", board_token="snapshot")]
     mailbox.write_token.return_value = "snapshot"
     mailbox.ask.return_value = COMMIT
     monkeypatch.setattr(wb, "_require_bridge", lambda *a, **kw: bridge)
@@ -243,10 +247,10 @@ def test_route_batch_only_dispatches_to_route_tool(panel):
             ),
         )
     ]
-    board_ref = panel.runtime.mint_board_ref(panel.path)
+    board_ref = panel.runtime.mint_board_ref(panel.path, metadata={"workspace_token": "snapshot"})
     batch = route_dispatch.prepare_execution(
         dict(status="planned", rule_check_passed=True, patches=patches),
-        dict(target_document_uuid="pcb"),
+        dict(target_document_uuid="pcb", target_client_id="panel", board_token="snapshot"),
         board_ref,
         route_dispatch.snapshot_digest(panel.path),
     )
@@ -257,3 +261,69 @@ def test_route_batch_only_dispatches_to_route_tool(panel):
     assert wb.run_workbench_orchestrate(panel.runtime, dict(patch_refs=refs))["ok"]
     panel.mailbox.ask.assert_called_once()
     assert panel.mailbox.ask.call_args.args[1] == "orchestrate"
+
+
+def test_equalize_rejects_offline_path_unpinned_handles_and_missing_document(
+    panel, tmp_path, monkeypatch
+):
+    offline = tmp_path / "offline.kicad_pcb"
+    offline.write_bytes(b"(kicad_pcb)")
+
+    # Offline board_path is rejected before panel dispatch.
+    res_offline = panel.apply(board_path=str(offline), nets=["USB_DP", "USB_DM"], target_skew_ps=0)
+    assert not res_offline["ok"]
+    assert res_offline["status"] == "blocked"
+    assert res_offline["retry_safe"] is False
+    assert "Synchronize and replan" in res_offline["error"]
+
+    # Unpinned board_ref (no workspace_token) raises STALE_BOARD.
+    unpinned_ref = panel.runtime.mint_board_ref(offline)
+    with pytest.raises(McpToolError) as exc_info:
+        panel.apply(board_ref=unpinned_ref, nets=["USB_DP", "USB_DM"], target_skew_ps=0)
+    assert exc_info.value.error_code == "STALE_BOARD"
+    assert exc_info.value.retry_safe is False
+
+    # Unpinned patch_refs minted from an offline preview raise STALE_BOARD.
+    offline_preview = remedy_service.run_remedy_meander(
+        dict(board_path=str(offline), nets=["USB_DP", "USB_DM"], target_skew_ps=0),
+        runtime=panel.runtime,
+    )
+    assert offline_preview["patch_refs"]
+    with pytest.raises(McpToolError) as exc_info:
+        panel.apply(patch_refs=offline_preview["patch_refs"])
+    assert exc_info.value.error_code == "STALE_BOARD"
+    assert exc_info.value.retry_safe is False
+
+    # Missing source_document UUID is rejected even when board_path matches managed_board_path.
+    board = _make_diff_board()
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, None))
+    res_missing_doc = panel.apply(
+        board_path=str(panel.path), nets=["USB_DP", "USB_DM"], target_skew_ps=0
+    )
+    assert not res_missing_doc["ok"]
+    assert res_missing_doc["status"] == "blocked"
+    assert res_missing_doc["retry_safe"] is False
+    assert "Synchronize and replan" in res_missing_doc["error"]
+
+    # Missing managed_board_path on the active panel snapshot is rejected.
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (board, "pcb"))
+    panel.runtime.bridge_server.board_cache.latest.return_value = SimpleNamespace(
+        board_token="snapshot", document_uuid="pcb", managed_board_path=None
+    )
+    res_no_managed = panel.apply(
+        board_path=str(panel.path), nets=["USB_DP", "USB_DM"], target_skew_ps=0
+    )
+    assert not res_no_managed["ok"]
+    assert res_no_managed["status"] == "blocked"
+    assert res_no_managed["retry_safe"] is False
+
+    panel.mailbox.ask.assert_not_called()
+
+    # Valid synchronized board_ref succeeds once managed_board_path is present.
+    panel.runtime.bridge_server.board_cache.latest.return_value = SimpleNamespace(
+        board_token="snapshot", document_uuid="pcb", managed_board_path=str(panel.path)
+    )
+    pinned_ref = panel.runtime.mint_board_ref(panel.path, metadata={"workspace_token": "snapshot"})
+    res_ok = panel.apply(board_ref=pinned_ref, nets=["USB_DP", "USB_DM"], target_skew_ps=0)
+    assert res_ok["ok"]
+    panel.mailbox.ask.assert_called_once()

@@ -14,6 +14,7 @@ from eprjphys.mcp.schemas.common import (
     IndexedBoardSourceMixin,
     McpOutputModel,
     McpRequestModel,
+    path_extra,
 )
 from eprjphys.orchestration.thermal_schemas import ThermalSolveOptions, ThermalTrialDeviceSpec
 from eprjphys.solvers.pad_probes import DEFAULT_GRID_CELLS, MAX_GRID_CELLS, MAX_PAIRS, MAX_PARTS
@@ -45,7 +46,9 @@ class PowerScreeningMixin(BoardSourceMixin):
 class PowerAnalysisBaseRequest(BoardSourceMixin):
     """Shared 2.5D DC IR / coupled electro-thermal solver parameters."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     net: str | None = Field(default=None, description="Rail net.")
     source_refs: list[str] | None = Field(default=None, description="Source refs.")
     sink_refs: list[str] | None = Field(default=None, description="Load refs.")
@@ -76,7 +79,7 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
 class PowerSolveRequest(PowerAnalysisBaseRequest, PowerScreeningMixin):
     """Input schema for `eprjphys_power_solve`."""
 
-    convection: Literal["horizontal", "vertical", "forced", "constant"] | None = Field(
+    convection: Literal["horizontal", "vertical", "forced", "constant", "vacuum"] | None = Field(
         default=None, description="Convection mode."
     )
     airflow_m_per_s: float | None = Field(
@@ -97,7 +100,9 @@ class PowerSolveResponse(McpOutputModel):
 class PowerHeatmapRequest(PowerAnalysisBaseRequest):
     """Input schema for `eprjphys_power_heatmap`."""
 
-    output_html: str = Field(min_length=1, description="Output .html path.")
+    output_html: str = Field(
+        min_length=1, description="Output .html path.", json_schema_extra=path_extra()
+    )
 
 
 class PowerHeatmapResponse(McpOutputModel):
@@ -110,14 +115,18 @@ class PowerHeatmapResponse(McpOutputModel):
 class PowerPdntargetRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_pdn_target`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     config: TargetOptions | None = Field(default=None, description="Target options.")
 
 
 class PowerIntegrityRequest(BoardSourceMixin):
     """Shared input schema for `zprofile`, `margins`, and `crosstalk` power integrity tools."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerZprofileRequest(PowerIntegrityRequest):
@@ -142,7 +151,9 @@ class PowerIntegrityResponse(McpOutputModel):
 class PowerTriageRequest(PowerScreeningMixin):
     """Input schema for `eprjphys_power_scan`."""
 
-    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Power-intent YAML.", json_schema_extra=path_extra()
+    )
     dx_mm: float = Field(default=0.5, gt=0.0, description="Mesh pitch (mm).")
     coupled: bool = Field(default=False, description="Coupled thermal solve.")
     ambient_temp_c: float = Field(default=25.0, description="Ambient temp (C).")
@@ -160,7 +171,9 @@ class PowerTriageResponse(McpOutputModel):
 class PowerViastudyRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_via_study`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
     config: TrialOptions | None = Field(None, description="Via/copper trial.")
 
 
@@ -178,7 +191,9 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
         default="compact",
         description="Detail ('changes' needs 2nd PCB).",
     )
-    after_board_path: str | None = Field(default=None, min_length=1, description="2nd PCB path.")
+    after_board_path: str | None = Field(
+        default=None, min_length=1, description="2nd PCB path.", json_schema_extra=path_extra()
+    )
     after_board_ref: str | None = Field(default=None, min_length=1, description="2nd c_* ref.")
     after_pcb_index: int | None = Field(default=None, ge=1, description="2nd PCB index.")
     pairs: list[PadPairSpec] | None = Field(
@@ -215,7 +230,9 @@ class PowerResistanceResponse(McpOutputModel):
 class PowerThermalCatalogRequest(BoardSourceMixin):
     """Input schema for `eprjphys_power_thermal_catalog`."""
 
-    intent_path: str | None = Field(default=None, description="Power-intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Power-intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerThermalCatalogResponse(McpOutputModel):
@@ -228,7 +245,9 @@ class PowerThermalCatalogResponse(McpOutputModel):
 class PowerThermalSolveRequest(ThermalSolveOptions, BoardSourceMixin):
     """Input schema for `eprjphys_power_thermal_solve`."""
 
-    intent_path: str | None = Field(default=None, description="Intent YAML.")
+    intent_path: str | None = Field(
+        default=None, description="Intent YAML.", json_schema_extra=path_extra()
+    )
 
 
 class PowerThermalSolveResponse(McpOutputModel):
@@ -238,17 +257,116 @@ class PowerThermalSolveResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class ConductorRectSpec(McpRequestModel):
+    """Single 2D cross-section conductor rectangle/trapezoid for `eprjphys_power_ac_loss`."""
+
+    x_min_mm: float = Field(description="Left X (mm).")
+    x_max_mm: float = Field(description="Right X (mm).")
+    z_min_mm: float = Field(description="Bottom Z (mm).")
+    z_max_mm: float = Field(description="Top Z (mm).")
+    name: str = Field(default="", description="Conductor label.")
+    undercut_mm: float = Field(default=0.0, ge=0.0, description="Etch undercut (mm).")
+    sigma_s_per_m: float | None = Field(default=None, gt=0.0, description="Conductivity (S/m).")
+    current_a: float = Field(default=0.0, description="Excitation I (A).")
+
+
+class PowerAcLossRequest(McpRequestModel):
+    """Input schema for `eprjphys_power_ac_loss`."""
+
+    width_mm: float | None = Field(default=None, gt=0.0, description="Trace width (mm).")
+    thickness_mm: float = Field(default=0.035, gt=0.0, description="Copper thickness (mm).")
+    gap_mm: float | None = Field(default=None, gt=0.0, description="Partner gap (mm).")
+    partner_width_mm: float | None = Field(default=None, gt=0.0, description="Partner width (mm).")
+    partner_thickness_mm: float | None = Field(
+        default=None, gt=0.0, description="Partner thickness (mm)."
+    )
+    partner_z_mm: float = Field(default=0.0, description="Partner bottom Z (mm).")
+    undercut_mm: float = Field(default=0.0, ge=0.0, description="Etch undercut (mm).")
+    current_a: float = Field(default=1.0, description="Excitation current (A).")
+    current_polarity: Literal["opposite", "same"] = Field(
+        default="opposite", description="Pair current polarity."
+    )
+    conductors: list[ConductorRectSpec] | None = Field(
+        default=None, max_length=32, description="Explicit multi-conductor stack."
+    )
+    frequencies_hz: list[float] | None = Field(
+        default=None, min_length=1, max_length=64, description="Frequencies (Hz)."
+    )
+    temp_c: float = Field(default=25.0, ge=-100.0, le=250.0, description="Copper temp (C).")
+    roughness: Literal["smooth", "hvlp", "standard_ed"] = Field(
+        default="smooth", description="Foil roughness preset."
+    )
+    roughness_model: Literal["huray", "groisse", "hammerstad"] = Field(
+        default="huray", description="Roughness model."
+    )
+    rq_um: float | None = Field(default=None, ge=0.0, description="RMS roughness Rq (um).")
+    boundary_mode: Literal["open", "dowell_1d"] = Field(
+        default="open", description="Domain BC mode."
+    )
+    element_order: Literal[1, 2] = Field(default=2, description="FEM order (1=P1, 2=P2).")
+    min_skin_layers: int = Field(default=3, ge=1, le=12, description="Layers per skin depth.")
+    include_fields: bool = Field(default=False, description="Include 2D J_z(x, z) map.")
+
+
+class PowerAcLossResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_ac_loss`."""
+
+    ok: bool = True
+class PowerProbePointRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_probe_point`."""
+
+    x_mm: float = Field(description="Board X coordinate (mm).")
+    y_mm: float = Field(description="Board Y coordinate (mm).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerLineProfileRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_line_profile`."""
+
+    x0_mm: float = Field(description="Start X coordinate (mm).")
+    y0_mm: float = Field(description="Start Y coordinate (mm).")
+    x1_mm: float = Field(description="End X coordinate (mm).")
+    y1_mm: float = Field(description="End Y coordinate (mm).")
+    layer: str | None = Field(default=None, description="Copper layer name (defaults to top).")
+    n_samples: int = Field(default=64, ge=2, le=512, description="Number of samples (2..512).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerCrossSectionRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_cross_section`."""
+
+    x0_mm: float = Field(description="Start X coordinate (mm).")
+    y0_mm: float = Field(description="Start Y coordinate (mm).")
+    x1_mm: float = Field(description="End X coordinate (mm).")
+    y1_mm: float = Field(description="End Y coordinate (mm).")
+    n_samples: int = Field(default=32, ge=2, le=512, description="Number of samples (2..512).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerThermalSpatialResponse(McpOutputModel):
+    """Structured output for thermal spatial query tools."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
 __all__ = [
+    "ConductorRectSpec",
     "PadSinkSpec",
+    "PowerAcLossRequest",
+    "PowerAcLossResponse",
     "PowerAnalysisBaseRequest",
+    "PowerCrossSectionRequest",
     "PowerFieldStudyResponse",
     "PowerHeatmapRequest",
     "PowerHeatmapResponse",
+    "PowerLineProfileRequest",
     "PowerZprofileRequest",
     "PowerMarginsRequest",
     "PowerCrosstalkRequest",
     "PowerIntegrityResponse",
     "PowerPdntargetRequest",
+    "PowerProbePointRequest",
     "PowerResistanceRequest",
     "PowerResistanceResponse",
     "PowerScreeningMixin",
@@ -258,6 +376,7 @@ __all__ = [
     "PowerThermalCatalogResponse",
     "PowerThermalSolveRequest",
     "PowerThermalSolveResponse",
+    "PowerThermalSpatialResponse",
     "PowerTriageRequest",
     "PowerTriageResponse",
     "PowerViastudyRequest",

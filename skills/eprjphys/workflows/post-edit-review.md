@@ -109,7 +109,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 | --- | --- |
 | 清单 | `schema=eprjphys.review.v1`，从当前门禁取 `board_sha256` 和 `scope_sha256`，`decisions` 存放逐项决策。 |
 | 决策 | `id` 对应 `issues[].id`。`reviewer`、`reason` 记录实际核查人和依据。`evidence` 引用同目录独立的 UTF-8 文本文件，扩展名为 .md、.txt 或 .json。`evidence_sha256` 绑定文件内容。 |
-| 证据正文 | 包含板摘要、问题 ID、理由原文、实测值与来源。列明适用条件、替代方案和剩余风险。 |
+| 证据正文 | 包含板摘要、问题 ID、理由原文、计算值与来源。列明适用条件、替代方案和剩余风险。 |
 | 局部发热 | `boundary` 与 `local_heating.required_boundary` 一致，正文含边界名、`demand_a` 和 `rise_limit_c` 数值以及接触散热依据。 |
 | 代理包络 | `fallback_envelope` 取 `fallback.proxy_source`。正文注明位号、轮廓来源、代理包络和量化机械净距。 |
 
@@ -131,7 +131,7 @@ eprjphys board layout-audit CANDIDATE --baseline baseline.json --candidate alter
 
 ## 能力定位与工程意义
 
-`eprjphys_patch_compare` 将单轨预测与改版求解对照，`eprjphys_board_diff` 可进一步检查其他轨、返回与阻抗。`eprjphys_ci_pads` 和 `eprjphys_ci_dfm` 补充焊盘几何和制造证据。保存版复算反映所读取的铜几何和模型，硬件实测另列。
+`eprjphys_patch_compare` 将单轨预测与改版求解对照，`eprjphys_board_diff` 可进一步检查其他轨、返回与阻抗。`eprjphys_ci_pads` 和 `eprjphys_ci_dfm` 补充焊盘几何和制造证据。保存版复算反映所读取的铜几何和模型，硬件实测另列。 <!-- eds-allow: copy -->
 
 ## 调用方式与结构化字段
 

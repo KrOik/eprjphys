@@ -12,9 +12,9 @@ from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
     build_payload,
-    embed_xml_watermark,
-    seal_structured_dict,
-    weave_text_watermark,
+    maybe_embed_xml_watermark,
+    maybe_seal_structured_dict,
+    maybe_weave_text_watermark,
 )
 from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_EN
 from eprjphys.report.rule_catalog import get_rule
@@ -36,10 +36,12 @@ def _build_ci_watermark_payload(*, carrier: str) -> WatermarkPayload:
 
 
 def emit_ci_json(result: Mapping[str, Any]) -> str:
-    """Emit deterministic canonical JSON for a CI pipeline result with EPWM v1 seal."""
-    sealed = seal_structured_dict(
+    """Emit deterministic canonical JSON for a CI pipeline result (EPWM v1 sealed on opt-in)."""
+    sealed = maybe_seal_structured_dict(
         result,
-        _build_ci_watermark_payload(carrier="struct_seal"),
+        surface="ci",
+        carrier="struct_seal",
+        build_stamp=__version__,
     )
     return canonical_json(sealed)
 
@@ -149,9 +151,11 @@ def emit_sarif_210(result: Mapping[str, Any]) -> str:
             }
         ],
     }
-    sealed_sarif = seal_structured_dict(
+    sealed_sarif = maybe_seal_structured_dict(
         sarif_doc,
-        _build_ci_watermark_payload(carrier="struct_seal"),
+        surface="ci",
+        carrier="struct_seal",
+        build_stamp=__version__,
     )
     return json.dumps(sealed_sarif, indent=2, ensure_ascii=False, allow_nan=False)
 
@@ -257,9 +261,10 @@ def emit_junit_xml(result: Mapping[str, Any]) -> str:
     raw_xml = '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(
         testsuites, encoding="unicode"
     )
-    return embed_xml_watermark(
+    return maybe_embed_xml_watermark(
         raw_xml,
-        _build_ci_watermark_payload(carrier="struct_seal"),
+        surface="ci",
+        build_stamp=__version__,
     )
 
 
@@ -420,7 +425,8 @@ def emit_pr_comment_markdown(result: Mapping[str, Any]) -> str:
     lines.append("")
 
     rendered = "\n".join(lines).rstrip() + "\n"
-    return weave_text_watermark(
+    return maybe_weave_text_watermark(
         rendered,
-        _build_ci_watermark_payload(carrier="unicode_zw"),
+        surface="ci",
+        build_stamp=__version__,
     )

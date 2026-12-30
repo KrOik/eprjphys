@@ -28,6 +28,32 @@ REQUIRED_GLOBAL_SECURITY_HEADERS = (
     "Permissions-Policy",
     "X-Content-Type-Options",
 )
+REQUIRED_TRADEMARK_ATTRIBUTIONS = (
+    "立创·地阔星",
+    "STM32",
+    "STM32F103",
+    "JLCPCB",
+    "LCSC",
+    "KiCad",
+    "USB",
+    "PCIe",
+    "IPC",
+    "JEDEC",
+    "Cloudflare",
+    "Ansys",
+    "Allegro",
+    "Keysight ADS",
+    "LTspice",
+    "HSPICE",
+    "Spectre",
+    "Simbeor",
+    "Altium",
+    "PSpice",
+)
+TRADEMARK_ATTRIBUTION_DOCS = (
+    "docs/guide/disclaimer.md",
+    "README.md",
+)
 
 MIN_HATCHLING_VERSION = (1, 27, 0)
 _HATCHLING_REQ_RE = re.compile(r"^hatchling\s*>=\s*(\d+)\.(\d+)(?:\.(\d+))?")
@@ -296,8 +322,22 @@ def _check_web_third_party_notices(root: Path, problems: list[str]) -> None:
                 )
 
 
+def _check_trademark_attributions(root: Path, problems: list[str]) -> None:
+    for rel in TRADEMARK_ATTRIBUTION_DOCS:
+        path = root / rel
+        if not path.is_file():
+            problems.append(f"{rel}: file not found")
+            continue
+        text = path.read_text(encoding="utf-8")
+        missing = [mark for mark in REQUIRED_TRADEMARK_ATTRIBUTIONS if mark not in text]
+        if missing:
+            problems.append(
+                f"{rel}: missing required trademark attribution(s): {', '.join(missing)}"
+            )
+
+
 def collect_compliance_issues(root: Path = ROOT) -> list[str]:
-    """Return all manifest ownership, PEP 639, licensing, and web security header violations."""
+    """Return all manifest ownership, PEP 639, licensing, trademark, and web security header violations."""
     problems: list[str] = []
     _check_pyproject(root, problems)
     _check_server_json(root, problems)
@@ -306,6 +346,7 @@ def collect_compliance_issues(root: Path = ROOT) -> list[str]:
     _check_netlify_headers(root, problems)
     _check_copyleft_free_bundles(root, problems)
     _check_web_third_party_notices(root, problems)
+    _check_trademark_attributions(root, problems)
     return problems
 
 

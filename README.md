@@ -153,4 +153,4 @@
 
 ## 商标与非关联声明
 
-本项目为独立开源项目，与 **嘉立创 EDA（JLCEDA）**、**EasyEDA** 或其所属公司不存在官方隶属、背书或授权代理关系。文中及文档提及的 **嘉立创 EDA**、**立创 EDA**、**JLCEDA**、**EasyEDA**、**立创·DAPLINK** 以及验证章节引用的开源工具名称（**scikit-fem**、**Elmer FEM**、**OpenEMS**、**Ngspice**）均归各自权利人或开源社区所有，仅用于说明适配环境、示例板卡与公开验证方法；完整许可与归属说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [网站与教程授权说明](docs/guide/disclaimer.md)。
+本项目为独立开源项目，与 **嘉立创 EDA（JLCEDA）**、**EasyEDA** 或其所属公司不存在官方隶属、背书或授权代理关系。文中及文档提及的 **嘉立创 EDA**、**立创 EDA**、**JLCEDA**、**EasyEDA**、**JLCPCB**、**LCSC**、**立创·DAPLINK**、**立创·地阔星**、**STM32**、**STM32F103**、**KiCad**、**USB**、**PCIe**、**IPC**、**JEDEC**、**Cloudflare**，验证章节引用的开源工具名称（**scikit-fem**、**Elmer FEM**、**OpenEMS**、**Ngspice**），以及文档提及的商业 EDA 与仿真工具名称（**Ansys**、**Allegro**、**Keysight ADS**、**LTspice**、**HSPICE**、**Spectre**、**Simbeor**、**Altium**、**PSpice**）均归各自权利人、标准组织或开源社区所有，仅用于说明适配环境、示例板卡、行业标准、格式兼容与公开验证方法；完整许可与归属说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [网站与教程授权说明](docs/guide/disclaimer.md)。

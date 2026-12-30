@@ -42,7 +42,15 @@ from shapely.geometry.base import BaseGeometry
 from eprjphys.core.engineering_values import parse_engineering_value
 from eprjphys.core.gate_findings import GateReport, not_runnable_report
 from eprjphys.core.ir import BoardGeometry, Component, Pad
-from eprjphys.core.net_classification import is_ground_net
+from eprjphys.core.net_classification import (
+    guess_voltage_from_net_name,
+    is_config_or_control_net,
+    is_ground_net,
+    is_polar_power_bus_net,
+    is_power_or_supply_net,
+    is_unassigned_net_name,
+    split_compound_net_segments,
+)
 from eprjphys.core.pcb_geometry import pad_copper_polygon
 from eprjphys.core.schematic_ir import SchematicLayoutSnapshot
 from eprjphys.core.units import MIL_TO_MM
@@ -69,6 +77,18 @@ _MPN_VALUE_RE = re.compile(r"^[A-Z]{1,5}-?[0-9][0-9A-Z\-]*$", re.I)
 _CAP_REF_RE = re.compile(r"^C", re.I)
 _RAIL_VOLT_RE = re.compile(r"^\s*\+?(\d+)V(\d+)\b", re.I)
 _LEAD_VOLT_RE = re.compile(r"^\s*\+?(\d+(?:\.\d+)?)")
+_POWER_CONTROL_SIGNAL_RE = re.compile(
+    r"(?:^|[_/-])(?:EN|ENABLE|ENB|PWREN|DET|SENSE|SEN|PG|PGOOD|POK|FAULT|NFAULT|"
+    r"OC|OCB|OVCUR|FLAG|RST|RESET|STAT|CHRG|STDBY|BOOT|BST|SW|LX|PH|FB|ADJ|COMP|"
+    r"SS|ILIM|UVLO|OVLO|ISET|TRIM)\d*#?$",
+    re.I,
+)
+_NEGATIVE_RAIL_RE = re.compile(
+    r"(?:^\s*-"
+    r"|(?:^|[_/.-])(?:[ADPS]?V(?:EE|SS)|V_?NEG|NEG|MINUS)(?:$|[_/.\d-])"
+    r"|-$)",
+    re.I,
+)
 _EDGES = ("left", "right", "top", "bottom")
 
 BBox = tuple[float, float, float, float]
@@ -1181,11 +1201,68 @@ def _ground_nets(
     return inferred, "inferred"
 
 
+def _is_positive_power_net(
+    name: str, board: BoardGeometry | None, gnd: set[str]
+) -> bool:
+    cleaned = (name or "").strip()
+    if not cleaned or cleaned.startswith("$") or is_unassigned_net_name(cleaned):
+        return False
+    if name in gnd or is_ground_net(
+        name, board, include_aliases=True, include_pack_negative=True
+    ):
+        return False
+    leaf = cleaned.rsplit("/", 1)[-1].strip() if cleaned.startswith("/") else cleaned
+    segs = split_compound_net_segments(cleaned)
+    if (
+        is_config_or_control_net(cleaned)
+        or _POWER_CONTROL_SIGNAL_RE.search(leaf)
+        or any(_POWER_CONTROL_SIGNAL_RE.search(seg) for seg in segs)
+    ):
+        return False
+    if _NEGATIVE_RAIL_RE.search(leaf) or any(_NEGATIVE_RAIL_RE.search(seg) for seg in segs):
+        return False
+    volts = guess_voltage_from_net_name(cleaned)
+    if volts is not None and volts <= 0.0:
+        return False
+    if board is not None:
+        info = board.nets.get(name)
+        if info is not None and info.is_power:
+            return True
+    return bool(is_power_or_supply_net(cleaned) or is_polar_power_bus_net(cleaned))
+
+
+def _positive_power_nets(
+    intent: Mapping[str, Any],
+    board: BoardGeometry | None,
+    circuit: _Circuit,
+    gnd: set[str],
+) -> tuple[set[str], str]:
+    powers = _as_mapping(intent.get("powers"))
+    up = {n for n, k in powers.items() if k == "up"}
+    if up:
+        return up, "declared"
+    inferred: set[str] = set()
+    if board is not None:
+        inferred.update(
+            n for n in board.nets if _is_positive_power_net(n, board, gnd)
+        )
+    for ref_pins in circuit.pins.values():
+        inferred.update(
+            n for n in ref_pins.values() if _is_positive_power_net(n, board, gnd)
+        )
+    return inferred, "inferred"
+
+
 def _intent_polarity(
-    rep: GateReport, parts: list[dict[str, Any]], circuit: _Circuit, gnd: set[str]
+    rep: GateReport,
+    parts: list[dict[str, Any]],
+    circuit: _Circuit,
+    gnd: set[str],
+    pos_power: set[str] | None = None,
 ) -> int:
     checked = 0
-    for part in parts:
+    positive_rails = pos_power or set()
+    for part in sorted(parts, key=lambda p: str(p.get("ref") or "")):
         pol = part.get("polarity") or {}
         if not pol:
             continue
@@ -1198,20 +1275,91 @@ def _intent_polarity(
             rep.skip(f"I001 {ref}", f"{ref}: part not found in the netlist; polarity not judged.")
             continue
         checked += 1
+        plus_on_gnd: list[tuple[str, str]] = []
+        minus_on_pos: list[tuple[str, str]] = []
         for pin, mark in sorted(pol.items()):
             net = ref_pins.get(pin, "")
             if mark == "+" and net in gnd:
-                rep.error(
-                    "I001",
+                plus_on_gnd.append((pin, net))
+            elif mark == "-" and net in positive_rails:
+                minus_on_pos.append((pin, net))
+        if plus_on_gnd and minus_on_pos:
+            plus_desc = ", ".join(
+                f"pin {pin} ('+') on ground net {net}" for pin, net in plus_on_gnd
+            )
+            minus_desc = ", ".join(
+                f"pin {pin} ('-') on positive rail {net}" for pin, net in minus_on_pos
+            )
+            nets = tuple(
+                dict.fromkeys([*(net for _, net in plus_on_gnd), *(net for _, net in minus_on_pos)])
+            )
+            rep.error(
+                "I001",
+                f"{ref} is wired backwards: {plus_desc} and {minus_desc} "
+                "(polarised part reversed).",
+                fix=(
+                    f"Rotate or rewire {ref} so '+' sits on the higher-potential net and '-' sits "
+                    "on the lower-potential net; mark a clamp/TVS with role 'shunt' if this is "
+                    "intentional."
+                ),
+                refdes=(ref,),
+                nets=nets,
+            )
+        elif plus_on_gnd:
+            if len(plus_on_gnd) == 1:
+                pin, net = plus_on_gnd[0]
+                msg = (
                     f"{ref} pin {pin} is marked '+' but sits on ground net {net} "
-                    "(polarised part wired backwards).",
-                    fix=(
-                        f"Rotate or rewire {ref} so pin {pin} sits on the higher-potential net; "
-                        "mark a clamp/TVS with role 'shunt' if this is intentional."
-                    ),
-                    refdes=(ref,),
-                    nets=(net,),
+                    "(polarised part wired backwards)."
                 )
+                fix = (
+                    f"Rotate or rewire {ref} so pin {pin} sits on the higher-potential net; "
+                    "mark a clamp/TVS with role 'shunt' if this is intentional."
+                )
+            else:
+                desc = ", ".join(f"pin {pin} on ground net {net}" for pin, net in plus_on_gnd)
+                msg = f"{ref} has '+' pins on ground ({desc}) (polarised part wired backwards)."
+                fix = (
+                    f"Rotate or rewire {ref} so '+' pins sit on the higher-potential net; "
+                    "mark a clamp/TVS with role 'shunt' if this is intentional."
+                )
+            rep.error(
+                "I001",
+                msg,
+                fix=fix,
+                refdes=(ref,),
+                nets=tuple(dict.fromkeys(net for _, net in plus_on_gnd)),
+            )
+        elif minus_on_pos:
+            if len(minus_on_pos) == 1:
+                pin, net = minus_on_pos[0]
+                msg = (
+                    f"{ref} pin {pin} is marked '-' but sits on positive power rail {net} "
+                    "(polarised part wired backwards)."
+                )
+                fix = (
+                    f"Rotate or rewire {ref} so pin {pin} sits on the lower-potential net; "
+                    "mark a clamp/TVS with role 'shunt' if this is intentional."
+                )
+            else:
+                desc = ", ".join(
+                    f"pin {pin} on positive rail {net}" for pin, net in minus_on_pos
+                )
+                msg = (
+                    f"{ref} has '-' pins on positive power rail ({desc}) "
+                    "(polarised part wired backwards)."
+                )
+                fix = (
+                    f"Rotate or rewire {ref} so '-' pins sit on the lower-potential net; "
+                    "mark a clamp/TVS with role 'shunt' if this is intentional."
+                )
+            rep.error(
+                "I001",
+                msg,
+                fix=fix,
+                refdes=(ref,),
+                nets=tuple(dict.fromkeys(net for _, net in minus_on_pos)),
+            )
     return checked
 
 
@@ -1471,7 +1619,7 @@ def _intent_pinout_source(rep: GateReport, parts: list[dict[str, Any]]) -> int:
 
 def _intent_roles(rep: GateReport, parts: list[dict[str, Any]], circuit: _Circuit) -> int:
     checked = 0
-    for part in parts:
+    for part in sorted(parts, key=lambda p: str(p.get("ref") or "")):
         roles: dict[str, str] = part.get("roles") or {}
         pin_roles: dict[str, list[str]] = part.get("pin_roles") or {}
         required = part.get("required_roles") or []
@@ -1479,7 +1627,7 @@ def _intent_roles(rep: GateReport, parts: list[dict[str, Any]], circuit: _Circui
             continue
         ref = part["ref"]
         checked += 1
-        for role in required:
+        for role in sorted(required):
             if role not in roles:
                 rep.error(
                     "I008",
@@ -1488,12 +1636,11 @@ def _intent_roles(rep: GateReport, parts: list[dict[str, Any]], circuit: _Circui
                     refdes=(ref,),
                 )
         claimed: dict[str, tuple[str, str]] = {}
-        actual_pins = circuit.pins.get(ref, {})
         for role in sorted(roles):
             net = roles[role]
             if role not in pin_roles:
                 continue
-            for pin in pin_roles[role]:
+            for pin in sorted(pin_roles[role]):
                 prev = claimed.get(pin)
                 if prev is not None and prev[1] != net:
                     rep.error(
@@ -1506,15 +1653,37 @@ def _intent_roles(rep: GateReport, parts: list[dict[str, Any]], circuit: _Circui
                     )
                     continue
                 claimed[pin] = (role, net)
-                actual = actual_pins.get(pin, "")
-                if actual and actual != net:
-                    rep.error(
-                        "I008",
-                        f"{ref} pin {pin}: role {role} binds {net} but the circuit has {actual}.",
-                        fix=f"Connect {ref} pin {pin} to {net}, or fix the role binding.",
-                        refdes=(ref,),
-                        nets=(net, actual),
-                    )
+        actual_pins = circuit.pins.get(ref)
+        if actual_pins is None:
+            rep.error(
+                "I008",
+                f"{ref}: part not found in the netlist; role bindings cannot be verified.",
+                fix=(
+                    f"Ensure {ref} exists in the schematic/PCB netlist, "
+                    "or fix the refdes in parts[]."
+                ),
+                refdes=(ref,),
+            )
+            continue
+        for pin in sorted(claimed):
+            role, net = claimed[pin]
+            actual = actual_pins.get(pin, "")
+            if not actual or is_unassigned_net_name(actual):
+                rep.error(
+                    "I008",
+                    f"{ref} pin {pin}: role {role} binds {net} but the pin is unconnected.",
+                    fix=f"Connect {ref} pin {pin} to {net}, or fix the role binding.",
+                    refdes=(ref,),
+                    nets=(net,),
+                )
+            elif actual != net:
+                rep.error(
+                    "I008",
+                    f"{ref} pin {pin}: role {role} binds {net} but the circuit has {actual}.",
+                    fix=f"Connect {ref} pin {pin} to {net}, or fix the role binding.",
+                    refdes=(ref,),
+                    nets=(net, actual),
+                )
     return checked
 
 
@@ -1527,7 +1696,8 @@ def _run_intent(
     parts = list(intent.get("parts") or [])
     circuit = _build_circuit(board, netlist, parts)
     gnd, gnd_source = _ground_nets(intent, board, circuit)
-    checked = _intent_polarity(rep, parts, circuit, gnd)
+    pos_power, _pos_power_source = _positive_power_nets(intent, board, circuit, gnd)
+    checked = _intent_polarity(rep, parts, circuit, gnd, pos_power)
     checked += _intent_decoupling(rep, intent, circuit, gnd)
     checked += _intent_pairs(rep, intent, circuit)
     checked += _intent_values(rep, intent, circuit)
@@ -1677,8 +1847,8 @@ class DeclarativeAssertionsResult:
 
     @property
     def passed(self) -> bool:
-        return bool(self.report.get("ok", False)) or (
-            not self.report.get("runnable", True) and self.error_count == 0
+        return bool(self.report.get("ok", False)) and bool(
+            self.report.get("runnable", False)
         )
 
     def to_dict(self) -> dict[str, Any]:

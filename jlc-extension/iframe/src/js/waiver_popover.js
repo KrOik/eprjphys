@@ -28,6 +28,7 @@
     let activePopover = null;
     let activeAnchor = null;
     let activeCleanup = null;
+    let activeOverlay = null;
 
     function esc(v) {
       return typeof escapeHtml === 'function' ? escapeHtml(v) : String(v == null ? '' : v);
@@ -239,13 +240,16 @@
       if (closeBtn) closeBtn.addEventListener('click', () => requestClose(true));
       if (cancelBtn) cancelBtn.addEventListener('click', () => requestClose(true));
 
+      const handleEscape = o.handleEscape !== false;
       const onKeyDown = (ev) => {
         if (ev.key !== 'Escape' || container.hidden) return;
         ev.preventDefault();
         ev.stopPropagation();
         requestClose(true);
       };
-      document.addEventListener('keydown', onKeyDown, true);
+      if (handleEscape) {
+        document.addEventListener('keydown', onKeyDown, true);
+      }
 
       if (form) {
         form.addEventListener('submit', async (ev) => {
@@ -306,7 +310,9 @@
       }
 
       return () => {
-        document.removeEventListener('keydown', onKeyDown, true);
+        if (handleEscape) {
+          document.removeEventListener('keydown', onKeyDown, true);
+        }
       };
     }
 
@@ -331,6 +337,11 @@
 
     function closePopover(restoreFocus = true) {
       const anchor = activeAnchor;
+      const overlay = activeOverlay;
+      activeOverlay = null;
+      if (overlay) {
+        try { overlay.detach({ restoreFocus: restoreFocus ? 'always' : false }); } catch (_e) {}
+      }
       if (activeCleanup) {
         try { activeCleanup(); } catch (_e) {}
         activeCleanup = null;
@@ -341,8 +352,8 @@
       if (anchor) {
         anchor.setAttribute('aria-expanded', 'false');
         anchor.classList.remove('is-waiver-open');
-        if (restoreFocus && anchor.isConnected && typeof anchor.focus === 'function') {
-          try { anchor.focus(); } catch (_e) {}
+        if (!overlay && restoreFocus && anchor.isConnected && typeof anchor.focus === 'function') {
+          try { anchor.focus({ preventScroll: true }); } catch (_e) {}
         }
       }
       activePopover = null;
@@ -371,11 +382,23 @@
         anchorEl.classList.add('is-waiver-open');
       }
 
+      const hasOverlayHelper = typeof EDS !== 'undefined' && Boolean(EDS?.DialogFocus?.attachOverlay);
+      if (hasOverlayHelper) {
+        activeOverlay = EDS.DialogFocus.attachOverlay(pop, {
+          opener: anchorEl || document.activeElement,
+          anchor: anchorEl || null,
+          dismissOnFocusOut: true,
+          isOpen: () => activePopover === pop && pop.isConnected,
+          close: (reason) => closePopover(reason !== 'focusout'),
+        });
+      }
+
       const unmountForm = mountForm(pop, prefill, {
         idPrefix: 'phyWaiver',
         source: o.source || 'physics_table_waiver',
         successBanner: o.successBanner,
         onSaved: o.onSaved,
+        handleEscape: !hasOverlayHelper,
         onClose: (restore) => closePopover(restore),
       });
 

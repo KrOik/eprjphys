@@ -302,6 +302,21 @@ def device_intents_to_heat_sources(
                 theta_jb_c_per_w=float(theta_jb) if theta_jb is not None else None,
                 theta_jc_c_per_w=float(theta_jc) if theta_jc is not None else None,
                 heatsink_rth_c_per_w=float(heatsink_rth) if heatsink_rth is not None else None,
+                heatsink_fin_density_per_cm=(
+                    float(dev.heatsink_fin_density_per_cm)
+                    if dev.heatsink_fin_density_per_cm is not None
+                    else None
+                ),
+                heatsink_conductivity_w_per_mk=(
+                    float(dev.heatsink_conductivity_w_per_mk)
+                    if dev.heatsink_conductivity_w_per_mk is not None
+                    else None
+                ),
+                heatsink_fin_height_mm=(
+                    float(dev.heatsink_fin_height_mm)
+                    if dev.heatsink_fin_height_mm is not None
+                    else None
+                ),
                 tj_max_c=float(tj_max) if tj_max is not None else None,
                 body_area_mm2=body_area_mm2,
                 epad_region=epad_region,

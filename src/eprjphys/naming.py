@@ -550,6 +550,13 @@ COMMANDS = (
         ("结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
     ),
     CommandName(
+        "power",
+        "ac-loss",
+        _BOTH,
+        "Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f).",
+        ("ac loss", "skin effect", "proximity", "趋肤效应", "邻近效应", "交流损耗", "交流铜损"),
+    ),
+    CommandName(
         "signal",
         "return-study",
         _BOTH,
@@ -739,9 +746,9 @@ COMMANDS = (
         "ci",
         "run",
         _BOTH,
-        "Run configured hardware signoff checks, including optional host DRC, and produce CI "
+        "Run configured hardware pre-checks, including optional host DRC, and produce CI "
         "reports.",
-        ("签核", "运行签核", "门禁"),
+        ("预检", "运行预检", "签核"),
     ),
     CommandName(
         "ci",
@@ -791,6 +798,13 @@ COMMANDS = (
         _BOTH,
         "Detect, decode and verify an EPWM watermark.",
         ("水印", "提取水印", "验证水印"),
+    ),
+    CommandName(
+        "watermark",
+        "config",
+        _CLI,
+        "Inspect or update automatic export watermarking opt-in settings.",
+        ("水印", "水印配置", "自动水印"),
     ),
     CommandName(
         "telemetry",

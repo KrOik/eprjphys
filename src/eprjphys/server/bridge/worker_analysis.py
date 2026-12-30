@@ -12,8 +12,7 @@ from typing import Any
 from eprjphys.core.dc_precheck import EnvelopePolicy, envelope_spec
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.patching.generator import (
     IrDropHotspot,
     OverloadedViaSpec,
@@ -407,6 +406,13 @@ def _analyze_cached_board_via_worker(
                     "epad_region": list(hs.epad_region) if hs.epad_region is not None else None,
                     "contact_wkb_hex": hs.contact_wkb_hex,
                     "jesd51_footprint_coupling": hs.jesd51_footprint_coupling,
+                    "theta_jc_bottom_c_per_w": hs.theta_jc_bottom_c_per_w,
+                    "psi_jt_c_per_w": hs.psi_jt_c_per_w,
+                    "psi_jb_c_per_w": hs.psi_jb_c_per_w,
+                    "pad_groups": asdict(hs.pad_groups) if hs.pad_groups is not None else None,
+                    "interconnect": (
+                        asdict(hs.interconnect) if hs.interconnect is not None else None
+                    ),
                 }
                 for hs in heat_sources
             ]
@@ -844,4 +850,4 @@ def _analyze_cached_board_via_worker(
         ),
     }
     _stamp_performance_metadata(payload, perf_budget)
-    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
+    return maybe_seal_structured_dict(payload, surface="ext_ui")

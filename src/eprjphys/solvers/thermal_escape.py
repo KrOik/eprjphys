@@ -65,6 +65,29 @@ def _barrel(drill_mm, plating_m, span_mm):
     )
 
 
+def compute_epad_via_wick_fraction(
+    drill_area_fraction: float,
+    *,
+    capped_or_plugged: bool = False,
+    wicking_multiplier: float = 1.0,
+    max_wick_fraction: float = 0.95,
+) -> float:
+    """Compute solder wicking area loss fraction f_wick from EPAD via-in-pad drill coverage.
+
+    Uncapped/unplugged thermal vias inside an exposed pad wick molten solder into the barrels,
+    reducing effective solder contact area by at least the exposed drill area fraction.
+    Capped/plugged/tented vias (VIPPO) prevent wicking and return 0.0.
+    """
+    if capped_or_plugged:
+        return 0.0
+    frac = float(drill_area_fraction)
+    if not math.isfinite(frac) or frac <= 0.0:
+        return 0.0
+    mult = max(float(wicking_multiplier), 0.0)
+    cap = min(max(float(max_wick_fraction), 0.0), 0.99)
+    return min(frac * mult, cap)
+
+
 def evaluate(ctx):
     """Each layer is a separate sink scenario. Never sum overlapping spans."""
     out = []
@@ -168,6 +191,7 @@ def evaluate(ctx):
             offset = (
                 sh.MultiPoint(qualified).centroid.distance(land.centroid) if qualified else None
             )
+            drill_frac = land.intersection(bores).area / land.area if land.area > 0.0 else 0.0
             out.append(
                 dict(
                     ref=ref,
@@ -176,9 +200,8 @@ def evaluate(ctx):
                     is_ground_net=p.net in gnd_nets,
                     layer=p.layer,
                     area_mm2=land.area,
-                    drill_area_fraction=(
-                        land.intersection(bores).area / land.area if land.area > 0.0 else 0.0
-                    ),
+                    drill_area_fraction=drill_frac,
+                    uncapped_wick_fraction=compute_epad_via_wick_fraction(drill_frac),
                     minimum_pitch_mm=min(spacings, default=None),
                     via_centroid_offset_mm=offset,
                     assumed_stackup=any(layer.assumed for layer in ctx.board.stackup)

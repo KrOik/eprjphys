@@ -38,6 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cad = ["cadquery-ocp>=7.7.0"]
 render = ["playwright>=1.49"]
 mkl = ["pypardiso>=0.4.6"]
 fem = [

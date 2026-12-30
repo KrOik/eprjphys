@@ -858,7 +858,7 @@
         s === '' ||
         /^(true|false|null|yes|no|on|off|~)$/i.test(s) ||
         /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s) ||
-        /[:#{}[\],&*?|<>=!%@`'"\\\n\r\t]/.test(s) ||
+        /[:#{}[\],&*?|<>=!%@\x60\x27\x22\\\n\r\t]/.test(s) ||
         /^\s|\s$/.test(s)
       ) {
         return JSON.stringify(s);

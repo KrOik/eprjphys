@@ -410,6 +410,7 @@ def test_model_label_cannot_turn_unrouted_pads_into_a_new_capacitor():
 
 @pytest.mark.integration
 def test_stm32_joint_cli_mcp_http_and_blind_file_seal(
+    enable_auto_watermark,
     enable_trace_widening, tmp_path: Path, capsys
 ):
     from conftest import McpSyncTestClient

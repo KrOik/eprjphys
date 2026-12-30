@@ -8,7 +8,7 @@
 
 ![大型多层板 2.5D 供电网络压降热力分布](../assets/getting-started/largeboard-power-heatmap.png)
 
-| 验证项 | 实测覆盖规模 | 验收结果 |
+| 验证项 | 验证覆盖规模 | 验收结果 |
 | --- | --- | --- |
 | 10 层核心板全电源轨求解 | `61 / 61` 条可解电源轨、`24,749` 段走线 | 100% KCL 守恒，零崩溃 |
 | 12 层主控板全电源轨求解 | `90 / 90` 条可解电源轨、`38,111` 段走线、`15,963` 处挖空、`590` 颗去耦电容 | 100% KCL 守恒，零崩溃 |
@@ -16,7 +16,7 @@
 | 12 层主控板焊盘与制板工艺全检 | `50,714` 条焊盘记录、`14,348` 条 DFM 记录 | 优化前后逐项完全一致 |
 | 渐进热检与全量热检一致性 | 2 层单源/双源/三源板 + 4 层十六源板 | 板温、结温与热阻矩阵最大温差 `< 0.0004 °C` |
 
-## 4.8.2 内置开源示例板实测复现（`eprjphys_demo.epro2`）
+## 4.8.2 内置开源示例板基准复现（`eprjphys_demo.epro2`）
 
 任何用户均可在安装 EprjPhys 后，直接使用随包分发的开源工程板 **立创·地阔星 STM32F103C8T6 开发板**（`src/eprjphys/demo/eprjphys_demo.epro2`）独立复现网格收敛与 KCL 守恒验收：
 
@@ -36,7 +36,7 @@ eprjphys power solve src/eprjphys/demo/eprjphys_demo.epro2 --intent src/eprjphys
 
 ## 4.8.3 多域模型边界与工程解读
 
-**多引脚并联供电口径（D1）。** 在星形布线的多引脚供电芯片上，EprjPhys 默认将该器件在同一网络上的全部引脚并联激励。若希望仅测试某单一引脚对之间的局部压降（例如与实验室单点表笔实测对齐），请使用点对点焊盘探针命令 `eprjphys power resistance --pair <源焊盘> <目标焊盘>` 并按需设置 `--port-radius-mm`。
+**多引脚并联供电口径（D1）。** 在星形布线的多引脚供电芯片上，EprjPhys 默认将该器件在同一网络上的全部引脚并联激励。若希望仅测试某单一引脚对之间的局部压降（例如与实验室单点表笔实测对齐），请使用点对点焊盘探针命令 `eprjphys power resistance --pair <源焊盘> <目标焊盘>` 并按需设置 `--port-radius-mm`。 <!-- eds-allow: copy -->
 
 **分层热传导模型（D2）。** EprjPhys 2.5D 热求解保留了表层 `35 µm` 铜箔与内层铜面之间的独立 FR4 绝缘芯层（各向异性导热），比单块均质等效导热系数近似更能反映局部焊盘下导热过孔的温降贡献；高功率密闭机箱场景建议配合开源三维流体/有限元工具（如 `Elmer FEM`）与实板红外热像仪复核。
 
@@ -54,4 +54,4 @@ EprjPhys 提供标准化导出与 JSON 校验入口，便于团队将自有板�
 
 ---
 
-相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.5 多板回归统计](regression.md) · [4.7 全引擎标准算例验证](canonical-benchmark.md) · [4.9 大板求解性能实测](performance-and-thermal-check.md)
+相关教程 · [4.1 验证测试概览](accuracy-and-benchmarks.md) · [4.5 多板回归统计](regression.md) · [4.7 全引擎标准算例验证](canonical-benchmark.md) · [4.9 大板求解性能基准](performance-and-thermal-check.md)

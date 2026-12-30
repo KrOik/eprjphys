@@ -3,10 +3,10 @@
 import json
 from pathlib import Path
 
-from eprjphys.core.watermark import embed_html_watermark
+from eprjphys.core.watermark import maybe_embed_html_watermark
+from eprjphys.version import __version__
 
 from .design_tokens import EDS_TOKENS_CSS
-from .html_report import _build_html_watermark_payload
 from .provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
 
 _INTEGRITY_CSS_FILES: tuple[str, ...] = (
@@ -71,4 +71,9 @@ document.getElementById('theme').onclick=()=>{{
 }};
 document.getElementById('print').onclick=()=>window.print();
 </script></body></html>"""
-    return embed_html_watermark(html, _build_html_watermark_payload(), inject_text_zw=False)
+    return maybe_embed_html_watermark(
+        html,
+        surface="html_report",
+        build_stamp=__version__,
+        inject_text_zw=False,
+    )

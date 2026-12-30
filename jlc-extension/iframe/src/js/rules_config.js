@@ -11,16 +11,49 @@
     rightClick: 'clear_selection',
     sideBackClick: 'view_back',
     sideForwardClick: 'view_forward',
+    singleCharShortcutsEnabled: true,
     fitKey: 'k',
     clearKey: 'Escape',
     probeKey: 'm',
+    helpToggleKey: '?',
+    reviewPrevEcnKey: '[',
+    reviewNextEcnKey: ']',
+    reviewRulerKey: 'm',
   };
+
+  const CANVAS_SHORTCUT_KEYS = new Set([
+    'fitKey',
+    'clearKey',
+    'probeKey',
+    'helpToggleKey',
+    'reviewPrevEcnKey',
+    'reviewNextEcnKey',
+    'reviewRulerKey',
+  ]);
 
   function normalizeCanvasControls(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = Object.assign({}, DEFAULT_CANVAS_CONTROLS);
+    const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+      || null;
+    if (typeof src.singleCharShortcutsEnabled === 'boolean') {
+      out.singleCharShortcutsEnabled = src.singleCharShortcutsEnabled;
+    }
     for (const k of Object.keys(DEFAULT_CANVAS_CONTROLS)) {
-      if (typeof src[k] === 'string' && src[k].trim()) {
+      if (k === 'singleCharShortcutsEnabled') continue;
+      if (CANVAS_SHORTCUT_KEYS.has(k)) {
+        if (Object.prototype.hasOwnProperty.call(src, k) && typeof src[k] === 'string') {
+          const trimmed = src[k].trim();
+          if (trimmed === '') {
+            out[k] = '';
+          } else {
+            out[k] = shortcutsApi && typeof shortcutsApi.normalizeChord === 'function'
+              ? (shortcutsApi.normalizeChord(trimmed) || trimmed)
+              : trimmed;
+          }
+        }
+      } else if (typeof src[k] === 'string' && src[k].trim()) {
         out[k] = src[k].trim();
       }
     }
@@ -1727,7 +1760,7 @@
       const layoutSub = mfSnap.stats.layoutCustomCount > 0
         ? `已自定义 ${mfSnap.stats.layoutCustomCount} 项`
         : '使用默认阈值（0 项自定义）';
-      const signoffSub = `包含 3D 碰撞门禁与 ${mfSnap.stats.targetCount} 个检查方案` +
+      const signoffSub = `包含 3D 碰撞阈值与 ${mfSnap.stats.targetCount} 个检查方案` +
         (mfSnap.stats.waiverCount > 0 ? `、${mfSnap.stats.waiverCount} 条豁免` : '');
 
       setScopeRowState('physical_rules', chkPhysical, subPhysical, {
@@ -1923,7 +1956,7 @@
             const gateCount = sm.gates && typeof sm.gates === 'object' ? Object.keys(sm.gates).length : 0;
             domains.signoff_manifest = {
               available: true,
-              sub: `${targetCount} 个检查方案、${gateCount} 项门禁配置、${waiverCount} 条豁免`,
+              sub: `${targetCount} 个检查方案、${gateCount} 项阈值配置、${waiverCount} 条豁免`,
             };
           }
         }

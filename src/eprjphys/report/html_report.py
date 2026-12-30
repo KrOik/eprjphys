@@ -34,9 +34,12 @@ from eprjphys.core.payload import (
 from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.watermark import (
     WatermarkPayload,
+    build_auto_watermark_payload,
     build_payload,
     embed_html_watermark,
     encode_zero_width_token,
+    is_clipboard_watermark_enabled,
+    maybe_embed_html_watermark,
     strip_text_watermark,
 )
 from eprjphys.patching.generator import DowngradedRecommendation
@@ -1303,11 +1306,15 @@ def render_interactive_html_report(
     If `out_path` is provided, writes the UTF-8 HTML document to disk as well.
     """
     payload_json = _json_for_script_tag(_build_embedded_payload(data), already_sanitized=True)
-    wm_payload = _build_html_watermark_payload()
+    wm_payload = build_auto_watermark_payload(
+        surface="html_report",
+        carrier="screen_tile",
+        build_stamp=__version__,
+    )
     board_title = html.escape(data.board_name)
     disclaimer_clean = strip_text_watermark(data.modeling_disclaimer)
     disclaimer_html = html.escape(disclaimer_clean)
-    if disclaimer_clean.strip():
+    if wm_payload is not None and disclaimer_clean.strip():
         disclaimer_html += encode_zero_width_token(wm_payload)
     nav_html, exec_summary_html = _render_executive_summary(data)
     comparison_html = _render_comparison_section(data.comparison)
@@ -1334,7 +1341,12 @@ def render_interactive_html_report(
       </div>
     </div>
     <div class="header-actions">
-      <button type="button" class="ctrl-btn" id="btn-theme-toggle">浅色主题</button>
+      <button
+        type="button"
+        class="ctrl-btn"
+        id="btn-theme-toggle"
+        aria-pressed="false"
+      >浅色主题</button>
       <button type="button" class="ctrl-btn" id="btn-print-report">打印 / PDF</button>
     </div>
   </header>
@@ -1434,37 +1446,41 @@ def render_interactive_html_report(
 </body>
 </html>
 """
-    doc = embed_html_watermark(
-        doc,
-        wm_payload,
-        inject_overlay=True,
-        inject_copy_guard=True,
-        inject_text_zw=True,
-    )
-    wm_match = _INLINE_WM_SCRIPT_RE.search(doc)
-    if wm_match is not None:
-        wm_js = wm_match.group(1)
-        doc = doc[: wm_match.start()] + "\n" + doc[wm_match.end() :]
-        if wm_js.startswith(_WM_SPEC_PREFIX) and _WM_SPEC_SEP in wm_js:
-            s_json, wm_rest = wm_js[len(_WM_SPEC_PREFIX) :].split(_WM_SPEC_SEP, 1)
-            spec_el = (
-                f'<div id="ep-wm-spec" hidden data-spec="{html.escape(s_json, quote=True)}"></div>'
-            )
-            wm_bootstrap = (
-                "(function(){var _el=document.getElementById('ep-wm-spec');"
-                "if(!_el)return;var S=JSON.parse(_el.getAttribute('data-spec')||'{}');"
-                f"window.__epWatermarkSpec=S;{wm_rest}"
-            )
-            before_spec, spec_sep, after_spec = doc.rpartition(_WM_SPEC_MARKER)
-            if spec_sep:
-                doc = before_spec + spec_el + after_spec
-            before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
-            if sep:
-                doc = before_marker + wm_bootstrap + after_marker
-        else:
-            before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
-            if sep:
-                doc = before_marker + wm_js + after_marker
+    if wm_payload is not None:
+        doc = embed_html_watermark(
+            doc,
+            wm_payload,
+            inject_overlay=True,
+            inject_copy_guard=is_clipboard_watermark_enabled(),
+            inject_text_zw=True,
+        )
+        wm_match = _INLINE_WM_SCRIPT_RE.search(doc)
+        if wm_match is not None:
+            wm_js = wm_match.group(1)
+            doc = doc[: wm_match.start()] + "\n" + doc[wm_match.end() :]
+            if wm_js.startswith(_WM_SPEC_PREFIX) and _WM_SPEC_SEP in wm_js:
+                s_json, wm_rest = wm_js[len(_WM_SPEC_PREFIX) :].split(_WM_SPEC_SEP, 1)
+                spec_el = (
+                    f'<div id="ep-wm-spec" hidden data-spec="{html.escape(s_json, quote=True)}"></div>'
+                )
+                wm_bootstrap = (
+                    "(function(){var _el=document.getElementById('ep-wm-spec');"
+                    "if(!_el)return;var S=JSON.parse(_el.getAttribute('data-spec')||'{}');"
+                    f"window.__epWatermarkSpec=S;{wm_rest}"
+                )
+                before_spec, spec_sep, after_spec = doc.rpartition(_WM_SPEC_MARKER)
+                if spec_sep:
+                    doc = before_spec + spec_el + after_spec
+                before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
+                if sep:
+                    doc = before_marker + wm_bootstrap + after_marker
+            else:
+                before_marker, sep, after_marker = doc.rpartition(_WM_BOOTSTRAP_MARKER)
+                if sep:
+                    doc = before_marker + wm_js + after_marker
+    else:
+        doc = doc.replace(f"  {_WM_SPEC_MARKER}\n", "").replace(_WM_SPEC_MARKER, "")
+        doc = doc.replace(f"    {_WM_BOOTSTRAP_MARKER}\n", "").replace(_WM_BOOTSTRAP_MARKER, "")
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(doc, encoding="utf-8", newline="\n")
@@ -1665,4 +1681,4 @@ canvas.onmousemove=ev=>{
 select.onchange=el('fit').onchange=draw;draw();
 </script></body></html>"""
     )
-    return embed_html_watermark(doc, _build_html_watermark_payload())
+    return maybe_embed_html_watermark(doc, surface="html_report", build_stamp=__version__)

@@ -22,6 +22,9 @@ Scans ``jlc-extension/iframe/src/**`` (``.css`` / ``.js`` / ``.html``), the asse
 * ``SELECT_THEME_STYLING_MISSING`` - ``jlc-extension/iframe/src/css/shell.css`` must declare
   ``color-scheme: dark`` under ``[data-theme="dark"]`` and explicitly style ``select option``
   and ``select optgroup`` with ``background`` and ``color`` using EDS ``var(--...)`` tokens.
+* ``OPACITY_BELOW_ONE`` - CSS ``opacity`` below ``1`` on non-disabled selectors outside
+  ``@keyframes``. Use semantic EDS tokens instead of opacity dimming. Escape hatch:
+  ``eds-allow: opacity`` on the same line.
 
 ``--report-only`` prints the findings but always exits 0 (used while workspaces are still
 being migrated). Without it the script exits 1 on any violation. Stdlib only.
@@ -82,6 +85,10 @@ FORBIDDEN_COPY_PHRASES: tuple[str, ...] = (
     "重新签核",
     "导出签核报告",
     "审查与签核",
+    "hardware signoff",
+    "Hardware Signoff",
+    "ansys_independent_verified",
+    "Ansys独立已验",
 )
 PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "实测",
@@ -92,6 +99,10 @@ PROVENANCE_COPY_PHRASES: tuple[str, ...] = (
     "重新签核",
     "导出签核报告",
     "审查与签核",
+    "hardware signoff",
+    "Hardware Signoff",
+    "ansys_independent_verified",
+    "Ansys独立已验",
 )
 ALLOWED_DISCLAIMER_PHRASES: tuple[str, ...] = (
     "不代替实测或投板签核",
@@ -103,6 +114,7 @@ ALLOW_HEX_MARKER = "eds-allow: hex"
 ALLOW_TERM_MARKER = "eds-allow: term"
 ALLOW_COPY_MARKER = "eds-allow: copy"
 ALLOW_DIALOG_MARKER = "eds-allow: dialog"
+ALLOW_OPACITY_MARKER = "eds-allow: opacity"
 
 IFRAME_SRC_DIR = "jlc-extension/iframe/src"
 IFRAME_INDEX = "jlc-extension/iframe/index.html"
@@ -284,6 +296,93 @@ _SELECT_OPTION_SEL_RE = re.compile(r"(?:^|\s)select\s*(?:>\s*)?option\b", re.I)
 _SELECT_OPTGROUP_SEL_RE = re.compile(r"(?:^|\s)select\s*(?:>\s*)?optgroup\b", re.I)
 _TOKEN_BG_RE = re.compile(r"\bbackground(?:-color)?\s*:[^;]*var\(--", re.I)
 _TOKEN_COLOR_RE = re.compile(r"(?<![-\w])color\s*:[^;]*var\(--", re.I)
+_KEYFRAMES_RE = re.compile(r"@(?:-[a-z]+-)?keyframes\b[^{]*\{", re.I)
+_OPACITY_DECL_RE = re.compile(r"(?<![-\w])opacity\s*:\s*(\d*\.?\d+)(%)?", re.I)
+_CSS_NOT_RE = re.compile(r":not\([^)]*\)", re.I)
+
+
+def _strip_css_keyframes(text: str) -> str:
+    """Blank out @keyframes blocks while preserving newline positions."""
+    out: list[str] = []
+    pos = 0
+    for m in _KEYFRAMES_RE.finditer(text):
+        if m.start() < pos:
+            continue
+        out.append(text[pos : m.start()])
+        depth = 1
+        idx = m.end()
+        while idx < len(text) and depth > 0:
+            ch = text[idx]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        out.append("\n" * text[m.start() : idx].count("\n"))
+        pos = idx
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split a CSS selector list by commas outside parenthesized functional pseudos."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            part = text[start:idx].strip()
+            if part:
+                parts.append(part)
+            start = idx + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _is_disabled_selector(selector: str) -> bool:
+    """Return True when a selector targets a disabled state (excluding :not(:disabled))."""
+    cleaned = _CSS_NOT_RE.sub("", selector)
+    return ":disabled" in cleaned.lower()
+
+
+def _opacity_violations(path: str, text: str) -> list[Violation]:
+    """Flag CSS opacity < 1 on non-disabled selectors outside @keyframes."""
+    no_comments = _CSS_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    stripped = _strip_css_keyframes(no_comments)
+    out: list[Violation] = []
+    for m in _CSS_RULE_RE.finditer(stripped):
+        raw_selector = m.group(1)
+        # Strip any outer @-rule prelude (e.g., "@media (...) {") if present.
+        if ";" in raw_selector:
+            raw_selector = raw_selector.rsplit(";", 1)[-1]
+        selectors = _split_top_level_commas(raw_selector)
+        if selectors and all(_is_disabled_selector(sel) for sel in selectors):
+            continue
+        body = m.group(2)
+        body_start = m.start(2)
+        for om in _OPACITY_DECL_RE.finditer(body):
+            val = float(om.group(1))
+            if om.group(2) == "%":
+                val /= 100.0
+            if val < 1.0:
+                lineno = stripped.count("\n", 0, body_start + om.start()) + 1
+                out.append(
+                    Violation(
+                        "OPACITY_BELOW_ONE",
+                        path,
+                        lineno,
+                        f"CSS opacity {om.group(1)}{om.group(2) or ''} below 1 on non-disabled "
+                        "selector; use opaque EDS tokens instead or annotate with "
+                        f"'{ALLOW_OPACITY_MARKER}'",
+                    )
+                )
+    return out
 
 
 def _select_theme_violations(path: str, text: str) -> list[Violation]:
@@ -557,13 +656,16 @@ def lint_ui_text(path: str, text: str, kind: str, expected_tokens: str) -> list[
     blanked, out = _check_token_block(path, text, expected_tokens)
     out += _font_violations(path, blanked)
     out += _hex_violations(path, blanked)
-    if kind == "html":
+    if kind == "css":
+        out += _opacity_violations(path, blanked)
+    elif kind == "html":
         out += _html_visible_violations(path, blanked)
     elif kind == "js":
         out += _js_visible_violations(path, blanked)
         out += _js_native_dialog_violations(path, blanked)
     out = _filter_allowed(out, lines, ALLOW_TERM_MARKER, "FORBIDDEN_TERM")
     out = _filter_allowed(out, lines, ALLOW_COPY_MARKER, "FORBIDDEN_COPY")
+    out = _filter_allowed(out, lines, ALLOW_OPACITY_MARKER, "OPACITY_BELOW_ONE")
     return _filter_allowed(out, lines, ALLOW_DIALOG_MARKER, "NATIVE_BROWSER_DIALOG")
 
 
@@ -622,7 +724,7 @@ def lint_repo_copy(path: str, text: str, suffix: str) -> list[Violation]:
                 content = (m_content.group(1) or m_content.group(2) or "") if m_content else ""
                 for _, phrase in _provenance_copy_hits(content):
                     out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
-    elif suffix in (".json", ".md", ".mts"):
+    elif suffix in (".json", ".md", ".mts", ".yml", ".yaml"):
         for lineno, line in _iter_lines(text):
             for _, phrase in _provenance_copy_hits(line):
                 out.append(_visible_violation(path, lineno, "FORBIDDEN_COPY", phrase))
@@ -647,8 +749,28 @@ def collect_repo_copy_targets(repo_root: Path) -> list[Path]:
         "docs/guide/index.md",
         "docs/guide/README.md",
         "scene/index.html",
+        "src/eprjphys/naming.py",
+        "src/eprjphys/vcs/manifest.py",
     ):
         _add(repo_root / rel)
+
+    guide_dir = repo_root / "docs/guide"
+    if guide_dir.is_dir():
+        for p in sorted(guide_dir.rglob("*.md")):
+            if any(part in {"node_modules", ".vitepress"} for part in p.relative_to(guide_dir).parts):
+                continue
+            _add(p)
+
+    skills_dir = repo_root / "skills"
+    if skills_dir.is_dir():
+        for p in sorted(skills_dir.rglob("*.md")):
+            _add(p)
+
+    ci_templates_dir = repo_root / "docs/ci-templates"
+    if ci_templates_dir.is_dir():
+        for p in sorted(ci_templates_dir.rglob("*")):
+            if p.is_file():
+                _add(p)
 
     skip_rel = {VISUAL_DIFF, HTML_ASSETS}
     for rel_dir in (

@@ -268,7 +268,7 @@
 }
 
 .gnd-port-card.disabled-port {
-  opacity: 0.65;
+  opacity: 0.65; /* eds-allow: opacity */
 }
 
 .gnd-port-card.disabled-port.is-low-conf {
@@ -1160,7 +1160,9 @@
 
 .gnd-wb-left .gnd-map-pane :is(button, select) {
   font-size: var(--fs-meta);
-  height: 22px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-1);
 }
 
@@ -1397,7 +1399,7 @@
 }
 
 .eds-mc-leg-item.is-muted {
-  opacity: 0.44;
+  opacity: 0.44; /* eds-allow: opacity */
 }
 
 .eds-mc-leg-item.is-muted .eds-mc-leg-label {
@@ -1608,6 +1610,7 @@
 .eds-mc-tooltip.eds-result-hover {
   position: fixed;
   z-index: 1000;
+  pointer-events: auto;
   max-width: min(420px, 90vw);
   max-height: 80vh;
   overflow: hidden;
@@ -1685,7 +1688,9 @@
 
 .eds-mc-unpin-btn {
   margin-left: auto;
-  height: 20px;
+  height: var(--row-h-compact);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
   padding: 0 var(--sp-1);
 }
 

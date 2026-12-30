@@ -64,13 +64,21 @@ def _evaluate_rail_gates(
     skipped_envelopes = list(getattr(rail_scan, "skipped_envelopes", []) or [])
 
     worst_ir_drop_mv: float | None = None
+    worst_loop_drop_mv: float | None = None
     worst_temp_rise_c: float | None = None
 
     for rail in rails:
         drop_mv = float(rail.max_drop_mv)
-        if worst_ir_drop_mv is None or drop_mv > worst_ir_drop_mv:
-            worst_ir_drop_mv = drop_mv
-        if gates.max_ir_drop_mv is not None and drop_mv > float(gates.max_ir_drop_mv):
+        loop_raw = getattr(rail, "loop_drop_mv", None)
+        loop_mv = float(loop_raw) if loop_raw is not None else None
+        if loop_mv is not None and (worst_loop_drop_mv is None or loop_mv > worst_loop_drop_mv):
+            worst_loop_drop_mv = loop_mv
+        effective_drop_mv = max(drop_mv, loop_mv) if loop_mv is not None else drop_mv
+        if worst_ir_drop_mv is None or effective_drop_mv > worst_ir_drop_mv:
+            worst_ir_drop_mv = effective_drop_mv
+        if gates.max_ir_drop_mv is not None and effective_drop_mv > float(gates.max_ir_drop_mv):
+            is_loop = loop_mv is not None and loop_mv > drop_mv
+            label = "loop IR-drop" if is_loop else "max IR-drop"
             findings.append(
                 _make_finding(
                     rule_id="GATE_MAX_IR_DROP_MV",
@@ -78,10 +86,10 @@ def _evaluate_rail_gates(
                     stage=stage_id,
                     net=rail.net,
                     message=(
-                        f"Rail '{rail.net}' max IR-drop {drop_mv:.2f} mV exceeds budget "
+                        f"Rail '{rail.net}' {label} {effective_drop_mv:.2f} mV exceeds budget "
                         f"{gates.max_ir_drop_mv:.2f} mV."
                     ),
-                    measured=drop_mv,
+                    measured=effective_drop_mv,
                     limit=float(gates.max_ir_drop_mv),
                 )
             )
@@ -104,6 +112,63 @@ def _evaluate_rail_gates(
                         limit=float(gates.max_temp_rise_c),
                     )
                 )
+
+    shared_grounds = list(getattr(rail_scan, "shared_grounds", []) or [])
+    if not shared_grounds:
+        single_sg = getattr(rail_scan, "shared_ground", None)
+        if single_sg is not None:
+            shared_grounds = [single_sg]
+    shared_gnd_bounce_mv: float | None = None
+    shared_gnd_joule_w: float | None = None
+    shared_gnd_via_util: float | None = None
+    shared_gnd_ov_count: int | None = None
+    for sg in shared_grounds:
+        sg_net = (
+            str(sg.get("ground_net") or "GND")
+            if isinstance(sg, Mapping)
+            else str(getattr(sg, "ground_net", "GND"))
+        )
+        sg_bounce = float(
+            sg.get("peak_gnd_bounce_mv", 0.0)
+            if isinstance(sg, Mapping)
+            else getattr(sg, "peak_gnd_bounce_mv", 0.0)
+        )
+        sg_joule = float(
+            sg.get("gnd_joule_power_w", 0.0)
+            if isinstance(sg, Mapping)
+            else getattr(sg, "gnd_joule_power_w", 0.0)
+        )
+        sg_via_util = float(
+            sg.get("gnd_via_max_utilization", 0.0)
+            if isinstance(sg, Mapping)
+            else getattr(sg, "gnd_via_max_utilization", 0.0)
+        )
+        sg_ov = int(
+            sg.get("gnd_overloaded_vias_count", 0)
+            if isinstance(sg, Mapping)
+            else getattr(sg, "gnd_overloaded_vias_count", 0)
+        )
+        if shared_gnd_bounce_mv is None or sg_bounce > shared_gnd_bounce_mv:
+            shared_gnd_bounce_mv = sg_bounce
+        shared_gnd_joule_w = (shared_gnd_joule_w or 0.0) + sg_joule
+        if shared_gnd_via_util is None or sg_via_util > shared_gnd_via_util:
+            shared_gnd_via_util = sg_via_util
+        shared_gnd_ov_count = (shared_gnd_ov_count or 0) + sg_ov
+        if sg_ov > 0:
+            findings.append(
+                _make_finding(
+                    rule_id="GATE_SHARED_GND_VIA_OVERLOAD",
+                    severity="error",
+                    stage=stage_id,
+                    net=sg_net,
+                    message=(
+                        f"Shared ground '{sg_net}' has {sg_ov} overloaded via(s) "
+                        f"(max utilization {sg_via_util:.2f}x)."
+                    ),
+                    measured=sg_ov,
+                    limit=0,
+                )
+            )
 
     has_rail_budget = gates.max_ir_drop_mv is not None or gates.max_temp_rise_c is not None
     env_by_net: dict[str, Mapping[str, Any]] = {}
@@ -179,12 +244,20 @@ def _evaluate_rail_gates(
                 )
             )
 
-    return findings, {
+    metrics: dict[str, Any] = {
         "rails_scanned": len(rails),
         "rails_skipped": len(skipped_rails),
         "worst_ir_drop_mv": _q(worst_ir_drop_mv, 3),
         "worst_temp_rise_c": _q(worst_temp_rise_c, 2),
     }
+    if worst_loop_drop_mv is not None:
+        metrics["worst_loop_drop_mv"] = _q(worst_loop_drop_mv, 3)
+    if shared_gnd_bounce_mv is not None:
+        metrics["shared_gnd_bounce_mv"] = _q(shared_gnd_bounce_mv, 3)
+        metrics["shared_gnd_joule_power_w"] = _q(shared_gnd_joule_w, 4)
+        metrics["shared_gnd_via_max_utilization"] = _q(shared_gnd_via_util, 4)
+        metrics["shared_gnd_overloaded_vias_count"] = int(shared_gnd_ov_count or 0)
+    return findings, metrics
 
 
 def _evaluate_impedance_gates(

@@ -412,23 +412,35 @@ class LcedaCliAdapter:
             self._rollback_lines(patch)
             return
         snap = self._snapshots.pop(patch.patch_id, None)
+        disk_error: Exception | None = None
         if snap is not None:
-            verified = restore_snapshot(snap)
-            if not verified:
-                raise LcedaCliCrashError(
-                    f"SHA-256 verification failed while restoring snapshot for {snap.path}"
-                )
+            try:
+                verified = restore_snapshot(snap)
+            except OSError as exc:
+                disk_error = exc
+            else:
+                if not verified:
+                    disk_error = LcedaCliCrashError(
+                        f"SHA-256 verification failed while restoring snapshot for {snap.path}"
+                    )
+        undo_error: Exception | None = None
         if self._session_id is not None:
             try:
-                self._client.invoke(
+                undo_resp = self._client.invoke(
                     self._session_id,
                     LCEDA_API_METHODS["doc_undo_last_command_group"],
                     code="return await eda.pcb_Document.undoLastCommandGroup();",
                 )
-            except LcedaCliError:
-                # Disk snapshot rollback is authoritative if editor command undo fails.
-                if snap is None:
-                    raise
+            except LcedaCliError as exc:
+                undo_error = exc
+            else:
+                if undo_resp.value is False:
+                    undo_error = LcedaCliError(
+                        "Editor undoLastCommandGroup returned False during rollback"
+                    )
+        if disk_error is not None or undo_error is not None:
+            self._uncertain = True
+            raise disk_error or undo_error
 
     def run_drc(self) -> DrcReport:
         sid = self._ensure_session()
@@ -649,10 +661,23 @@ class LcedaCliAdapter:
                     message="A custom writer cannot supply native LINE receipts",
                 )
             return self._transactional_lines(patch)
+        if patch_writer is not None and self._session_id is not None and not self._owns_session:
+            return TransactionalPatchResult(
+                patch_id=patch.patch_id,
+                status="validation_failed",
+                validation_ok=False,
+                rollback_verified=False,
+                message=(
+                    "Custom patch_writer requires an adapter-owned session so disk edits "
+                    "can be reloaded; externally injected session_id is not supported."
+                ),
+            )
         snapshot: FileSnapshot | None = None
         sid: str | None = None
+        baseline: DrcReport | None = None
         invoked_editor = False
         mutated = False
+        written_sha: str | None = None
 
         def _restore_disk() -> tuple[bool, str | None]:
             if snapshot is None:
@@ -668,12 +693,47 @@ class LcedaCliAdapter:
                 return False, "Disk snapshot SHA-256 verification mismatch after restore."
             return True, None
 
+        def _close_or_abort_owned_session(*, abort: bool = False) -> tuple[bool, str | None]:
+            nonlocal sid
+            active_sid = sid or self._session_id
+            if active_sid is None or not self._owns_session:
+                sid = None
+                return True, None
+            ok = True
+            err: str | None = None
+            try:
+                if abort:
+                    self._client.abort_session(active_sid)
+                else:
+                    try:
+                        self._client.close_session(active_sid, destroy=True)
+                    except LcedaCliError as close_exc:
+                        try:
+                            self._client.abort_session(active_sid)
+                        except LcedaCliError as abort_exc:
+                            ok = False
+                            err = (
+                                f"Failed to close ({type(close_exc).__name__}: {close_exc}) "
+                                f"or abort ({type(abort_exc).__name__}: {abort_exc}) owned session."
+                            )
+            except LcedaCliError as abort_exc:
+                ok = False
+                err = f"Failed to abort owned session ({type(abort_exc).__name__}): {abort_exc}"
+            finally:
+                self._session_id = None
+                self._owns_session = False
+                sid = None
+            return ok, err
+
         def _best_effort_undo_or_abort(abort_session: bool = False) -> tuple[bool, str | None]:
+            nonlocal sid
+            if patch_writer is not None:
+                return _close_or_abort_owned_session(abort=abort_session)
             if sid is None:
                 return True, None
             editor_ok = True
             undo_err: str | None = None
-            if invoked_editor and patch_writer is None:
+            if invoked_editor:
                 try:
                     undo_resp = self._client.invoke(
                         sid,
@@ -686,7 +746,7 @@ class LcedaCliAdapter:
                 except LcedaCliError as undo_exc:
                     editor_ok = False
                     undo_err = f"Editor undo failed ({type(undo_exc).__name__}): {undo_exc}"
-            elif mutated and patch_writer is None and not (abort_session and self._owns_session):
+            elif mutated and not (abort_session and self._owns_session):
                 editor_ok = False
                 undo_err = "Editor mutation outcome is unverified."
             if abort_session and self._owns_session:
@@ -694,7 +754,87 @@ class LcedaCliAdapter:
                     self._client.abort_session(sid)
                 self._session_id = None
                 self._owns_session = False
+                sid = None
             return editor_ok, undo_err
+
+        def _verified_rollback(*, abort_session: bool = False) -> tuple[bool, list[str]]:
+            """Restore disk snapshot, rebuild owned session (or undo external), and verify DRC."""
+            nonlocal sid
+            notes: list[str] = []
+            if self._owns_session or patch_writer is not None:
+                restored, restore_err = _restore_disk()
+                if restore_err:
+                    notes.append(restore_err)
+                close_ok = True
+                if abort_session:
+                    if sid is not None:
+                        try:
+                            self._client.abort_session(sid)
+                        except Exception as abort_exc:
+                            close_ok = False
+                            notes.append(
+                                f"Session abort failed ({type(abort_exc).__name__}): {abort_exc}"
+                            )
+                        finally:
+                            self._session_id = None
+                            self._owns_session = False
+                            sid = None
+                elif sid is not None or self._session_id is not None:
+                    try:
+                        self.close(destroy=True)
+                    except Exception as close_exc:
+                        close_ok = False
+                        notes.append(
+                            f"Session close failed ({type(close_exc).__name__}): {close_exc}"
+                        )
+                    finally:
+                        sid = None
+                if not restored or not close_ok or baseline is None:
+                    self._uncertain = True
+                    return False, notes
+                try:
+                    sid = self._ensure_session()
+                    self._activate_batch_target(sid, snapshot)
+                    if self._auto_repour:
+                        self._client.rebuild_copper_pours(sid)
+                    restored_drc = self._client.run_detailed_drc(sid)
+                    if same_drc(baseline, restored_drc):
+                        return True, notes
+                    notes.append("Post-rollback DRC fingerprint mismatch.")
+                except Exception as verify_exc:
+                    notes.append(
+                        f"Post-rollback verification failed ({type(verify_exc).__name__}): "
+                        f"{verify_exc}"
+                    )
+                self._uncertain = True
+                with contextlib.suppress(Exception):
+                    self.close(destroy=True)
+                sid = None
+                return False, notes
+
+            editor_ok, undo_err = _best_effort_undo_or_abort(abort_session=False)
+            if undo_err:
+                notes.append(undo_err)
+            restored, restore_err = _restore_disk()
+            if restore_err:
+                notes.append(restore_err)
+            if not editor_ok or not restored or baseline is None or sid is None:
+                self._uncertain = True
+                return False, notes
+            try:
+                if self._auto_repour:
+                    self._client.rebuild_copper_pours(sid)
+                restored_drc = self._client.run_detailed_drc(sid)
+                if same_drc(baseline, restored_drc):
+                    return True, notes
+                notes.append("Post-rollback DRC fingerprint mismatch.")
+            except Exception as verify_exc:
+                notes.append(
+                    f"Post-rollback DRC verification failed ({type(verify_exc).__name__}): "
+                    f"{verify_exc}"
+                )
+            self._uncertain = True
+            return False, notes
 
         def _with_restore_note(base_msg: str, *notes: str | None) -> str:
             joined = "; ".join(n for n in notes if n)
@@ -722,8 +862,19 @@ class LcedaCliAdapter:
             if patch_writer is not None:
                 if self._epcb2_path is None:
                     raise ValueError("epcb2_path is required when patch_writer is supplied.")
+                # Close the pre-patch owned session before mutating disk so no stale
+                # in-memory document can survive into post-patch repour/DRC or overwrite disk.
+                try:
+                    self.close(destroy=True)
+                finally:
+                    sid = None
                 mutated = True
                 patch_writer(self._epcb2_path, patch)
+                written_sha = (
+                    compute_sha256(self._epcb2_path.read_bytes())
+                    if self._epcb2_path.is_file()
+                    else None
+                )
             else:
                 code, args = _build_patch_invoke_script(patch, self._layer_id_to_name)
                 mutated = True
@@ -735,11 +886,7 @@ class LcedaCliAdapter:
             if self._epcb2_path is not None and self._epcb2_path.is_file():
                 val = self._client.validate_format(self._epcb2_path)
                 if not val.ok:
-                    editor_ok, undo_err = _best_effort_undo_or_abort()
-                    restored, restore_err = _restore_disk()
-                    rollback_verified = bool(editor_ok and restored)
-                    if not rollback_verified:
-                        self._uncertain = True
+                    rollback_verified, notes = _verified_rollback()
                     first = val.problems[0].message if val.problems else "format validation error"
                     return TransactionalPatchResult(
                         patch_id=patch.patch_id,
@@ -750,10 +897,18 @@ class LcedaCliAdapter:
                         rollback_verified=rollback_verified,
                         message=_with_restore_note(
                             f"Format validation failed ({val.error_count} errors): {first}",
-                            undo_err,
-                            restore_err,
+                            *notes,
                         ),
                     )
+
+            if patch_writer is not None:
+                sid = self._ensure_session()
+                reloaded_snapshot = (
+                    capture_snapshot(self._epcb2_path)
+                    if self._epcb2_path is not None and self._epcb2_path.is_file()
+                    else snapshot
+                )
+                self._activate_batch_target(sid, reloaded_snapshot)
 
             repour_count = 0
             if self._auto_repour:
@@ -764,11 +919,7 @@ class LcedaCliAdapter:
             new_errors = [item for item in new_issues if item.severity.lower() == "error"]
 
             if not complete_drc(after) or new_errors or (baseline.passed and not after.passed):
-                editor_ok, undo_err = _best_effort_undo_or_abort()
-                restored, restore_err = _restore_disk()
-                rollback_verified = bool(editor_ok and restored)
-                if not rollback_verified:
-                    self._uncertain = True
+                rollback_verified, notes = _verified_rollback()
                 base_msg = (
                     patch.fallback_advice
                     if complete_drc(after)
@@ -783,11 +934,110 @@ class LcedaCliAdapter:
                     after_drc_errors=after.error_count,
                     new_drc_issues=new_errors or new_issues,
                     rollback_verified=rollback_verified,
-                    message=_with_restore_note(base_msg, undo_err, restore_err),
+                    message=_with_restore_note(base_msg, *notes),
                 )
 
-            if not self._client.save_document(sid):
-                raise LcedaCliError("Document save failed")
+            if patch_writer is not None:
+                if repour_count > 0:
+                    if not self._client.save_document(sid):
+                        raise LcedaCliError("Document save failed")
+                    if self._epcb2_path is not None and self._epcb2_path.is_file():
+                        post_val = self._client.validate_format(self._epcb2_path)
+                        if not post_val.ok:
+                            rollback_verified, notes = _verified_rollback()
+                            first = (
+                                post_val.problems[0].message
+                                if post_val.problems
+                                else "post-save format validation error"
+                            )
+                            return TransactionalPatchResult(
+                                patch_id=patch.patch_id,
+                                status="validation_failed" if rollback_verified else "uncertain",
+                                validation_ok=False,
+                                repour_count=repour_count,
+                                baseline_drc_errors=baseline.error_count,
+                                after_drc_errors=after.error_count,
+                                rollback_verified=rollback_verified,
+                                message=_with_restore_note(
+                                    f"Post-save format validation failed ({post_val.error_count} errors): {first}",
+                                    *notes,
+                                ),
+                            )
+                    final_sha = (
+                        compute_sha256(self._epcb2_path.read_bytes())
+                        if self._epcb2_path is not None and self._epcb2_path.is_file()
+                        else None
+                    )
+                    if written_sha is not None and (
+                        final_sha is None
+                        or (
+                            snapshot is not None
+                            and written_sha != snapshot.sha256
+                            and final_sha == snapshot.sha256
+                        )
+                    ):
+                        rollback_verified, notes = _verified_rollback()
+                        return TransactionalPatchResult(
+                            patch_id=patch.patch_id,
+                            status="rolled_back" if rollback_verified else "uncertain",
+                            validation_ok=False,
+                            repour_count=repour_count,
+                            baseline_drc_errors=baseline.error_count,
+                            after_drc_errors=after.error_count,
+                            rollback_verified=rollback_verified,
+                            message=_with_restore_note(
+                                "Post-save disk SHA-256 reverted to pre-patch snapshot; "
+                                "editor save may have overwritten patch_writer changes.",
+                                *notes,
+                            ),
+                        )
+                else:
+                    final_sha = (
+                        compute_sha256(self._epcb2_path.read_bytes())
+                        if self._epcb2_path is not None and self._epcb2_path.is_file()
+                        else None
+                    )
+                    if written_sha is not None and final_sha != written_sha:
+                        rollback_verified, notes = _verified_rollback()
+                        return TransactionalPatchResult(
+                            patch_id=patch.patch_id,
+                            status="rolled_back" if rollback_verified else "uncertain",
+                            validation_ok=False,
+                            repour_count=repour_count,
+                            baseline_drc_errors=baseline.error_count,
+                            after_drc_errors=after.error_count,
+                            rollback_verified=rollback_verified,
+                            message=_with_restore_note(
+                                "On-disk SHA-256 drifted from patch_writer output without save.",
+                                *notes,
+                            ),
+                        )
+            else:
+                if not self._client.save_document(sid):
+                    raise LcedaCliError("Document save failed")
+                if self._epcb2_path is not None and self._epcb2_path.is_file():
+                    final_val = self._client.validate_format(self._epcb2_path)
+                    if not final_val.ok:
+                        rollback_verified, notes = _verified_rollback()
+                        first = (
+                            final_val.problems[0].message
+                            if final_val.problems
+                            else "format validation error"
+                        )
+                        return TransactionalPatchResult(
+                            patch_id=patch.patch_id,
+                            status="validation_failed" if rollback_verified else "uncertain",
+                            validation_ok=False,
+                            repour_count=repour_count,
+                            baseline_drc_errors=baseline.error_count,
+                            after_drc_errors=after.error_count,
+                            rollback_verified=rollback_verified,
+                            message=_with_restore_note(
+                                f"Post-save format validation failed "
+                                f"({final_val.error_count} errors): {first}",
+                                *notes,
+                            ),
+                        )
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,
                 status="applied",
@@ -801,15 +1051,19 @@ class LcedaCliAdapter:
             )
 
         except Exception as exc:
-            editor_ok, undo_err = _best_effort_undo_or_abort(
-                abort_session=isinstance(exc, LcedaCliTimeoutError)
-            )
-            restored, restore_err = _restore_disk()
-            rollback_verified = bool(editor_ok and restored)
-            status = "cli_error"
-            if mutated and not rollback_verified:
-                self._uncertain = True
-                status = "uncertain"
+            is_timeout = isinstance(exc, LcedaCliTimeoutError)
+            if mutated:
+                rollback_verified, notes = _verified_rollback(abort_session=is_timeout)
+                status = "cli_error" if rollback_verified else "uncertain"
+            else:
+                notes = []
+                rollback_verified = False
+                status = "cli_error"
+                if is_timeout and self._owns_session and sid is not None:
+                    with contextlib.suppress(LcedaCliError):
+                        self._client.abort_session(sid)
+                    self._session_id = None
+                    self._owns_session = False
             return TransactionalPatchResult(
                 patch_id=patch.patch_id,
                 status=status,
@@ -817,8 +1071,7 @@ class LcedaCliAdapter:
                 rollback_verified=rollback_verified,
                 message=_with_restore_note(
                     f"{type(exc).__name__}: {sanitize_error_text(str(exc))}",
-                    sanitize_error_text(undo_err) if undo_err else None,
-                    sanitize_error_text(restore_err) if restore_err else None,
+                    *(sanitize_error_text(n) for n in notes if n),
                 ),
             )
 

@@ -379,7 +379,9 @@ def test_existing_lateral_slot_is_rechecked_even_when_banks_are_still_connected(
     assert verify_patch_clearance(b, p) == (False, "missing_strap_support")
 
 
-def test_official_demo_remedy_propose_round_trip_and_epwm(enable_trace_widening, tmp_path, capsys):
+def test_official_demo_remedy_propose_round_trip_and_epwm(
+    enable_trace_widening, enable_auto_watermark, tmp_path, capsys
+):
     import hashlib
 
     from eprjphys.cli.main import main
