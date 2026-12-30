@@ -566,4 +566,54 @@ describe('Shared Physics & Thermal table sort, filter, and inline waiver', () =>
     expect(document.getElementById('btnSoWaiverCancel')).toBeTruthy();
     expect(document.getElementById('btnSoWaiverSave')).toBeTruthy();
   });
+
+  test('WaiverPopover dismisses on Tab focusout without pulling focus back, while Escape and Cancel restore focus to anchor', () => {
+    const anchor = document.createElement('button');
+    anchor.type = 'button';
+    anchor.textContent = '豁免';
+    anchor.getClientRects = () => [{ left: 10, top: 10, width: 50, height: 24 }];
+    const nextRowBtn = document.createElement('button');
+    nextRowBtn.type = 'button';
+    nextRowBtn.textContent = '下一行';
+    nextRowBtn.getClientRects = () => [{ left: 10, top: 44, width: 50, height: 24 }];
+    document.body.append(anchor, nextRowBtn);
+
+    // 1. Focusout to another control inside popover keeps popover open
+    anchor.focus();
+    WaiverPopover.openPopover(anchor, { rule_id: 'PHY_IR_DROP', scope: 'VDD_3V3' });
+    const pop = document.querySelector('.waiver-popover');
+    expect(pop).toBeTruthy();
+    const saveBtn = pop.querySelector('#phyWaiverSave');
+    const cancelBtn = pop.querySelector('#phyWaiverCancel');
+    cancelBtn.focus();
+    cancelBtn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: saveBtn }));
+    expect(document.querySelector('.waiver-popover')).toBe(pop);
+
+    // 2. Tabbing past the last control to nextRowBtn dismisses popover without pulling focus back to anchor
+    saveBtn.focus();
+    nextRowBtn.focus();
+    saveBtn.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: nextRowBtn }));
+    expect(document.querySelector('.waiver-popover')).toBeNull();
+    expect(anchor.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(nextRowBtn);
+
+    // 3. Escape closes popover, cancels event, and restores focus to anchor
+    anchor.focus();
+    WaiverPopover.openPopover(anchor, { rule_id: 'PHY_IR_DROP', scope: 'VDD_3V3' });
+    const pop2 = document.querySelector('.waiver-popover');
+    expect(pop2).toBeTruthy();
+    const escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    pop2.querySelector('#phyWaiverReason').dispatchEvent(escEv);
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(document.querySelector('.waiver-popover')).toBeNull();
+    expect(document.activeElement).toBe(anchor);
+
+    // 4. Explicit Cancel button restores focus to anchor
+    WaiverPopover.openPopover(anchor, { rule_id: 'PHY_IR_DROP', scope: 'VDD_3V3' });
+    const pop3 = document.querySelector('.waiver-popover');
+    expect(pop3).toBeTruthy();
+    pop3.querySelector('#phyWaiverCancel').click();
+    expect(document.querySelector('.waiver-popover')).toBeNull();
+    expect(document.activeElement).toBe(anchor);
+  });
 });

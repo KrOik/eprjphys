@@ -3,8 +3,8 @@
     <button type="button" class="btn" id="engineClose" aria-label="关闭引擎管理">关闭</button>
   </header>
   <div class="engineTabs" role="tablist" aria-label="引擎设置视图">
-    <button type="button" class="engineTab active" id="engineTabSetup" role="tab" aria-selected="true" aria-controls="enginePanelSetup" data-engine-tab="setup">连接与安装</button>
-    <button type="button" class="engineTab" id="engineTabAdvanced" role="tab" aria-selected="false" aria-controls="enginePanelAdvanced" data-engine-tab="advanced">高级与开发者</button>
+    <button type="button" class="engineTab active" id="engineTabSetup" role="tab" aria-selected="true" tabindex="0" aria-controls="enginePanelSetup" data-engine-tab="setup">连接与安装</button>
+    <button type="button" class="engineTab" id="engineTabAdvanced" role="tab" aria-selected="false" tabindex="-1" aria-controls="enginePanelAdvanced" data-engine-tab="advanced">高级与开发者</button>
   </div>
   <div id="enginePanelSetup" role="tabpanel" aria-labelledby="engineTabSetup">
     <section aria-live="polite">

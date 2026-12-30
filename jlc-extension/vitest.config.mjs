@@ -137,8 +137,8 @@ const groups = {
       'openSettingsConfirmModal', 'closeSettingsConfirmModal', 'bindShellChrome'],
   },
   'panel:engine': {
-    files: ['core_state', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
-    exports: ['EngineController', 'renderBuildTrustUi',
+    files: ['core_state', 'components', 'dialog_focus', 'physics_board', 'engine_version', 'build_trust', 'engine_controller'],
+    exports: ['EDS', 'EngineController', 'renderBuildTrustUi',
       'formatRunningEngineVersion', 'evaluateEngineUpgradeNeed', 'verifyBundledArchiveBuffer',
       'computeSha256Hex', 'state'],
   },
@@ -278,9 +278,9 @@ const groups = {
     ],
   },
   'panel:empty-engine': {
-    files: ['core_state', 'store', 'components', 'menu_button', 'bridge_client', 'engine_version', 'shell_chrome',
+    files: ['core_state', 'store', 'components', 'menu_button', 'dialog_focus', 'bridge_client', 'engine_version', 'shell_chrome',
       'physics_inspector', 'physics_standard', 'engine_controller'],
-    exports: ['state', 'Bus', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
+    exports: ['state', 'Bus', 'EDS', 'setConnStatus', 'initBridgeUrl', 'getValidatedBridgeBase',
       'confirmAndApplyBridgeUrl', 'closeSettingsConfirmModal', 'renderPhysicsGuideIntro',
       'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController',
       'openConnectDrawer', 'closeConnectDrawer', 'requestCloseConnectDrawer',
@@ -331,7 +331,7 @@ const groups = {
   },
   'panel:tables': {
     files: [
-      'core_state', 'store', 'components', 'config_hot_reload',
+      'core_state', 'store', 'components', 'dialog_focus', 'config_hot_reload',
       'intent_presets', 'physics_intent', 'physics_heatmap_overlays',
       'manifest_rules_views', 'manifest_rules_intent', 'manifest_rules_editor',
       'waiver_popover', 'table_controller', 'inspectable_items',
