@@ -290,6 +290,7 @@ const groups = {
   'panel:review-audit': {
     files: [
       'core_state', 'store', 'core_theme', 'components', 'router',
+      'table_controller',
       'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
       'vcs_client', 'ws_review',
     ],
@@ -298,8 +299,8 @@ const groups = {
     private: ['findSnapPoint', 'hitTestCanvas'],
   },
   'panel:review-bom-branches': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_versions', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_versions', 'ws_review'],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PhysicsTableController'],
     mocks: ['vcsCurrentDiff', 'downloadTextBlob'],
   },
   'panel:onboarding': {
@@ -360,7 +361,7 @@ const groups = {
     private: ['resolveLayerId'],
   },
   'panel:review-layer-color': {
-    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
+    files: ['core_utils', 'core_state', 'store', 'core_theme', 'components', 'router', 'table_controller', 'vcs_client', 'ws_review'],
     exports: ['LayerUtils', 'EscapeUtils'],
     private: ['layerColor', 'buildEcnCsv'],
   },
