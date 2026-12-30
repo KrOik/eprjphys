@@ -1495,8 +1495,9 @@
 
   const renderHeatmapCanvas = renderHeatmap;
 
-  function canvasEventToCoords(ev) {
-    return samplePcbViewport(state.plotRect, ev);
+  function canvasEventToCoords(ev, opts = undefined) {
+    const sampleOpts = opts ? Object.assign({ hitTest: false }, opts) : { hitTest: false };
+    return samplePcbViewport(state.plotRect, ev, sampleOpts);
   }
 
   function hitTestCanvasPatch(px, py) {
@@ -1519,22 +1520,45 @@
     return best;
   }
 
+  const canvasTooltipCache = {
+    tip: /** @type {HTMLElement | null} */ (null),
+    wrap: /** @type {HTMLElement | null} */ (null),
+    sig: '',
+    wrapW: 0,
+    wrapH: 0,
+    tipW: 0,
+    tipH: 0,
+    visible: false,
+    left: /** @type {number | null} */ (null),
+    top: /** @type {number | null} */ (null),
+  };
+
+  function invalidateCanvasTooltipLayout() {
+    canvasTooltipCache.wrap = null;
+    canvasTooltipCache.wrapW = 0;
+    canvasTooltipCache.wrapH = 0;
+    canvasTooltipCache.tipW = 0;
+    canvasTooltipCache.tipH = 0;
+  }
+
   function hideCanvasTooltip() {
     const tip = $('canvasTooltip');
-    if (tip) tip.classList.remove('show');
+    if (tip && (canvasTooltipCache.visible || tip.classList.contains('show'))) {
+      tip.classList.remove('show');
+    }
+    canvasTooltipCache.visible = false;
+    canvasTooltipCache.left = null;
+    canvasTooltipCache.top = null;
   }
 
   function showCanvasPatchTooltip(hb, px, py) {
     const tip = $('canvasTooltip');
     const wrap = $('heatmapCanvas') && $('heatmapCanvas').parentElement;
     if (!tip || !wrap || !hb) return;
-    const rows = [];
+    /** @type {Array<{text: string, className: string, spaced: boolean}>} */
+    const rowSpecs = [];
     function row(text, className = '', spaced = false) {
-      const el = document.createElement('div');
-      el.className = className;
-      if (spaced) el.style.marginTop = '3px';
-      el.textContent = text;
-      rows.push(el);
+      rowSpecs.push({ text: String(text), className, spaced });
     }
     if (hb.kind === 'split' && hb.item) {
       const sp = hb.item;
@@ -1578,16 +1602,57 @@
         row('此为建议新增修改点（非板上已有过孔），可在右侧「改板建议」勾选后一键应用', 'canvas-tooltip-meta', true);
       }
     }
-    tip.replaceChildren(...rows);
-    tip.classList.add('show');
-    const wrapRect = wrap.getBoundingClientRect();
-    const tipW = tip.offsetWidth || 220;
-    const tipH = tip.offsetHeight || 68;
+    let sig = '';
+    for (let i = 0; i < rowSpecs.length; i++) {
+      const r = rowSpecs[i];
+      sig += (i ? '\n' : '') + r.className + '\x1f' + (r.spaced ? '1' : '0') + '\x1f' + r.text;
+    }
+    const contentChanged = canvasTooltipCache.tip !== tip || canvasTooltipCache.sig !== sig || tip.childElementCount === 0;
+    if (contentChanged) {
+      const rows = [];
+      for (let i = 0; i < rowSpecs.length; i++) {
+        const r = rowSpecs[i];
+        const el = document.createElement('div');
+        el.className = r.className;
+        if (r.spaced) el.style.marginTop = '3px';
+        el.textContent = r.text;
+        rows.push(el);
+      }
+      tip.replaceChildren(...rows);
+      canvasTooltipCache.tip = tip;
+      canvasTooltipCache.sig = sig;
+      canvasTooltipCache.tipW = 0;
+      canvasTooltipCache.tipH = 0;
+    }
+    if (!canvasTooltipCache.visible || !tip.classList.contains('show')) {
+      tip.classList.add('show');
+      canvasTooltipCache.visible = true;
+    }
+    if (canvasTooltipCache.wrap !== wrap || !(canvasTooltipCache.wrapW > 0 && canvasTooltipCache.wrapH > 0)) {
+      const wrapRect = wrap.getBoundingClientRect();
+      canvasTooltipCache.wrap = wrap;
+      canvasTooltipCache.wrapW = wrapRect.width;
+      canvasTooltipCache.wrapH = wrapRect.height;
+    }
+    if (!(canvasTooltipCache.tipW > 0 && canvasTooltipCache.tipH > 0)) {
+      canvasTooltipCache.tipW = tip.offsetWidth || 220;
+      canvasTooltipCache.tipH = tip.offsetHeight || 68;
+    }
+    const tipW = canvasTooltipCache.tipW;
+    const tipH = canvasTooltipCache.tipH;
     let left = px + 14;
     let top = py - tipH - 10;
-    if (left + tipW > wrapRect.width - 8) left = Math.max(8, px - tipW - 14);
-    if (top < 8) top = Math.min(wrapRect.height - tipH - 8, py + 14);
-    tip.style.left = Math.round(left) + 'px';
-    tip.style.top = Math.round(top) + 'px';
+    if (left + tipW > canvasTooltipCache.wrapW - 8) left = Math.max(8, px - tipW - 14);
+    if (top < 8) top = Math.min(canvasTooltipCache.wrapH - tipH - 8, py + 14);
+    const nextLeft = Math.round(left);
+    const nextTop = Math.round(top);
+    if (canvasTooltipCache.left !== nextLeft) {
+      tip.style.left = nextLeft + 'px';
+      canvasTooltipCache.left = nextLeft;
+    }
+    if (canvasTooltipCache.top !== nextTop) {
+      tip.style.top = nextTop + 'px';
+      canvasTooltipCache.top = nextTop;
+    }
   }
 
