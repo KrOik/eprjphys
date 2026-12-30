@@ -273,9 +273,14 @@ const groups = {
       'renderEmptyOnboarding', 'PhysicsPanel', 'EngineController'],
   },
   'panel:review-audit': {
-    files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_review'],
-    exports: ['state', 'Router', 'AppStore', 'Bus'],
+    files: [
+      'core_state', 'store', 'core_theme', 'components', 'router',
+      'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render',
+      'vcs_client', 'ws_review',
+    ],
+    exports: ['state', 'Router', 'AppStore', 'Bus', 'PcbCanvasRender'],
     mocks: ['vcsCurrentDiff'],
+    private: ['findSnapPoint', 'hitTestCanvas'],
   },
 };
 

@@ -3215,6 +3215,7 @@
     const api = {
       RenderBase,
       attachTo,
+      createSpatialGrid,
       ensureBucketSpatial,
       querySpatialRange,
     };

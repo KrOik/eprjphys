@@ -267,13 +267,13 @@
 @@include js/pcb_canvas_engine.js
 @@include js/pcb_viewport.js
     return {
-      PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+      PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
       ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
       formatProbeCopyText, renderProbeFooter, syncProbeUiState
     };
   }
   const {
-    PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
+    PcbCanvasRender, PcbCanvasEngine, pcbEngineInstance, getPcbCanvasEngine, bindPcbViewport, boardSceneKey,
     ensureBoardScene, currentPcbScene, renderPcbViewport, samplePcbViewport,
     formatProbeCopyText, renderProbeFooter, syncProbeUiState
   } = createCanvasModule();
