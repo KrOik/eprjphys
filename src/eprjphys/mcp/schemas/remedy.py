@@ -15,6 +15,7 @@ from eprjphys.mcp.schemas.common import (
     McpRequestModel,
     ResultDetailMixin,
     TargetRoutingMixin,
+    path_extra,
 )
 from eprjphys.mcp.schemas.remedy_inputs import (
     CandidatePatch,
@@ -44,6 +45,7 @@ class SolverOptions(McpRequestModel):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     net: str | None = Field(
         default=None,
@@ -167,7 +169,14 @@ class RemedyProposeRequest(RemedyPhysicsMixin):
 
 
 class RemedyApplyProposalRequest(RemedyPhysicsMixin):
-    """Recompute and apply the requested rail proposal to an explicitly selected board."""
+    """Apply an approved `patch_ref` or recomputed rail proposal to an explicitly selected board."""
+
+    board_source_alternatives = ("patch_ref",)
+
+    patch_ref: str | None = Field(
+        default=None,
+        description="Optional approved `p_*` patch handle to apply exclusively without regenerating.",
+    )
 
     limit: StrictInt = Field(
         default=10,
@@ -178,7 +187,7 @@ class RemedyApplyProposalRequest(RemedyPhysicsMixin):
 
     dry_run: StrictBool = Field(
         json_schema_extra={"const": False},
-        description="Explicitly set false to authorize applying the regenerated proposal.",
+        description="Explicitly set false to authorize applying the proposal.",
     )
 
     @field_validator("dry_run")
@@ -273,6 +282,7 @@ class StitchOptions(IndexedBoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
 
 
@@ -400,6 +410,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     before_board_path: str | None = Field(
         default=None,
         description="Baseline PCB path.",
+        json_schema_extra=path_extra(),
     )
     before_board_ref: str | None = Field(
         default=None,
@@ -408,6 +419,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     after_board_path: str | None = Field(
         default=None,
         description="Updated PCB path.",
+        json_schema_extra=path_extra(),
     )
     after_board_ref: str | None = Field(
         default=None,
@@ -424,6 +436,7 @@ class RemedyOutcomeRequest(ResultDetailMixin, SolverOptions):
     output_html: str | None = Field(
         default=None,
         description="New HTML comparison report path.",
+        json_schema_extra=path_extra(),
     )
     applied_patches: list[PatchStatus] | None = Field(
         default=None,

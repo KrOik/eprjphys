@@ -124,6 +124,10 @@ _DEV_JS_OTA_SYNC_BODY_RE = re.compile(
     r"/\*\s*@@BEGIN_DEV_JS_OTA_SYNC_BODY\s*\*/.*?/\*\s*@@END_DEV_JS_OTA_SYNC_BODY\s*\*/",
     re.DOTALL,
 )
+_DEV_HOST_DOM_BLOCK_RE = re.compile(
+    r"/\*\s*@@BEGIN_DEV_HOST_DOM\s*\*/.*?/\*\s*@@END_DEV_HOST_DOM\s*\*/",
+    re.DOTALL,
+)
 
 _STORE_HOT_UPDATE_STUB = """function isConfirmedPatchResult(result, patches = undefined) {
     const kind = item => typeof item?.kind === 'string' ? item.kind.trim().toLowerCase() : '';
@@ -204,10 +208,16 @@ _STORE_HOT_UPDATE_STUB = """function isConfirmedPatchResult(result, patches = un
   }"""
 
 _STORE_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dynamic eval call", re.compile(r"\beval\s*\(")),
     ("dynamic Function constructor", re.compile(r"\bnew\s+Function\b|\bnew\s+functionCtor\b")),
     ("executable JS OTA manifest fetch", re.compile(r"['\"`]/ota/manifest['\"`]")),
     ("executable JS OTA bundle fetch", re.compile(r"['\"`]/ota/bundles/")),
+    ("unstripped dev JS OTA block marker", re.compile(r"@@BEGIN_DEV_JS_OTA")),
+    ("unstripped host DOM mutation block marker", re.compile(r"@@BEGIN_DEV_HOST_DOM")),
+    ("host DOM stylesheet injection marker", re.compile(r"eprjphys-collapsed-panel-style")),
+    ("synthetic host Escape event marker", re.compile(r"__eprjphysForwarded")),
 )
+_STORE_FORBIDDEN_MEMBER_RE = re.compile(r"^engine/.*\.exe$", re.IGNORECASE)
 
 
 def is_store_build_channel(
@@ -215,13 +225,31 @@ def is_store_build_channel(
     *,
     signed_release: bool = False,
     store_build: bool | None = None,
+    dev_js_ota: bool = False,
 ) -> bool:
-    """Return True when packaging a marketplace/store-distributed `.eext` build."""
-    if store_build is not None:
-        return bool(store_build)
-    if signed_release:
-        return True
-    return channel.strip().lower() in STORE_BUILD_CHANNELS
+    """Return True when packaging a marketplace/store-distributed `.eext` build.
+
+    Store-safe mode is the default for all builds. Pass ``dev_js_ota=True`` (or
+    ``store_build=False``) only on unsigned non-store channels for local developer
+    hot-swap iteration; combining it with ``signed_release=True``, ``store_build=True``,
+    or any channel in ``STORE_BUILD_CHANNELS`` raises ``ValueError``.
+    """
+    normalized = channel.strip().lower()
+    in_store_channel = normalized in STORE_BUILD_CHANNELS
+    if dev_js_ota and store_build is True:
+        raise ValueError("--dev-js-ota cannot be combined with --store.")
+    explicit_dev_opt_in = bool(dev_js_ota) or store_build is False
+    if explicit_dev_opt_in:
+        if signed_release:
+            raise ValueError(
+                "--dev-js-ota cannot be combined with --sign-key or signed release builds."
+            )
+        if in_store_channel:
+            raise ValueError(
+                f"--dev-js-ota cannot be combined with store channel {channel!r}."
+            )
+        return False
+    return True
 
 
 def strip_dev_js_ota_blocks(html_text: str) -> str:
@@ -232,13 +260,30 @@ def strip_dev_js_ota_blocks(html_text: str) -> str:
     return stripped
 
 
+def strip_dev_host_dom_blocks(text: str) -> str:
+    """Strip dev-only host IDE DOM mutation blocks from JS/HTML for store builds."""
+    return _DEV_HOST_DOM_BLOCK_RE.sub("", text)
+
+
 def validate_store_bundle_contents(
     rendered_files: dict[str, str],
     extra_byte_members: dict[str, tuple[bytes, int]],
     raw_files: list[tuple[Path, str]],
 ) -> list[str]:
-    """Audit all packaged JS/HTML members in a store-channel build for forbidden JS OTA paths."""
+    """Audit all packaged members in a store-channel build for forbidden paths and executables."""
     errors: list[str] = []
+    all_arcnames: list[str] = [
+        *rendered_files.keys(),
+        *extra_byte_members.keys(),
+        *(arcname for _src_path, arcname in raw_files),
+    ]
+    for arcname in all_arcnames:
+        norm_name = arcname.replace("\\", "/").lstrip("/")
+        if _STORE_FORBIDDEN_MEMBER_RE.match(norm_name):
+            errors.append(
+                f"Store-channel build audit FAILED: archive contains forbidden native executable member {arcname}."
+            )
+
     candidates: list[tuple[str, str]] = []
     for arcname, text in rendered_files.items():
         if arcname.endswith((".html", ".js", ".mjs")):
@@ -669,6 +714,7 @@ def build_eext(
     max_size_bytes: int | None = MAX_EEXT_SIZE_BYTES,
     include_ota_sources: bool = True,
     store_build: bool | None = None,
+    dev_js_ota: bool = False,
 ) -> Path:
     """Validate extension sources and package them into a `.eext` ZIP archive.
 
@@ -690,11 +736,11 @@ def build_eext(
         raise ValueError("extension.json must declare a valid version")
     stamp = (build_stamp or "").strip() or _compute_stamp(version, repo_root=repo_root)
     channel = resolve_watermark_channel(watermark_channel)
-    has_sign_key = private_key_path is not None and Path(private_key_path).is_file()
     is_store_build = is_store_build_channel(
         channel,
-        signed_release=has_sign_key,
+        signed_release=private_key_path is not None,
         store_build=store_build,
+        dev_js_ota=dev_js_ota,
     )
 
     wm = _load_watermark_module(repo_root)
@@ -832,8 +878,10 @@ def build_eext(
     pre_rendered: dict[str, str] = {}
     for arcname, src_path in stamped_files.items():
         text = src_path.read_text(encoding="utf-8").replace("__EPRJPHYS_VERSION__", version)
-        if is_store_build and arcname == "iframe/index.html":
-            text = strip_dev_js_ota_blocks(text)
+        if is_store_build:
+            if arcname == "iframe/index.html":
+                text = strip_dev_js_ota_blocks(text)
+            text = strip_dev_host_dom_blocks(text)
         if minify_mod is not None:
             if arcname.endswith(".html"):
                 text = minify_mod.minify_html(text)
@@ -1037,8 +1085,16 @@ def main(argv: list[str] | None = None) -> int:
         "--store",
         action="store_true",
         help=(
-            "Build a marketplace/store-channel .eext "
-            "(strips and audits against executable JS OTA)."
+            "Backward-compatible alias for the default store-safe build mode "
+            "(strips and audits against executable JS OTA and host DOM mutations)."
+        ),
+    )
+    parser.add_argument(
+        "--dev-js-ota",
+        action="store_true",
+        help=(
+            "Explicitly opt in to local dev JS hot-swap and host DOM helpers on an "
+            "unsigned non-store channel (rejected with --sign-key or store channels)."
         ),
     )
     parser.add_argument(
@@ -1049,14 +1105,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        channel = resolve_watermark_channel(args.watermark_channel)
+        is_store_build = is_store_build_channel(
+            channel,
+            signed_release=args.sign_key is not None,
+            store_build=True if args.store else None,
+            dev_js_ota=args.dev_js_ota,
+        )
         partials = prepare_extension(ext_dir, rebuild=not args.check_only)
         manifest = validate_extension_dir(ext_dir)
         precheck_info = ""
         if args.precheck:
             if args.check_only and not args.no_minify:
-                compacted = _load_minify_module(ext_dir).minify_html(
-                    (ext_dir / "iframe/index.html").read_text("utf-8")
-                )
+                html_text = (ext_dir / "iframe/index.html").read_text("utf-8")
+                if is_store_build:
+                    html_text = strip_dev_host_dom_blocks(strip_dev_js_ota_blocks(html_text))
+                compacted = _load_minify_module(ext_dir).minify_html(html_text)
                 if errors := iframe_validation_errors(compacted):
                     raise ValueError("\n".join(errors))
             pre = run_task_module_precheck(ext_dir)
@@ -1065,6 +1129,40 @@ def main(argv: list[str] | None = None) -> int:
                 f", iframe partials={partials}]"
             )
         if args.check_only:
+            if is_store_build:
+                version = str(manifest.get("version") or "").strip()
+                minify_mod = _load_minify_module(ext_dir) if not args.no_minify else None
+                check_rendered: dict[str, str] = {}
+                for arcname, src_path in (
+                    ("dist/index.js", ext_dir / "dist" / "index.js"),
+                    ("iframe/index.html", ext_dir / "iframe" / "index.html"),
+                ):
+                    text = src_path.read_text(encoding="utf-8").replace(
+                        "__EPRJPHYS_VERSION__", version
+                    )
+                    if arcname == "iframe/index.html":
+                        text = strip_dev_js_ota_blocks(text)
+                    text = strip_dev_host_dom_blocks(text)
+                    if minify_mod is not None:
+                        if arcname.endswith(".html"):
+                            text = minify_mod.minify_html(text)
+                        elif arcname.endswith(".js"):
+                            text = minify_mod.minify_js(text)
+                    check_rendered[arcname] = text.replace(
+                        BUILD_CHANNEL_PLACEHOLDER, "store"
+                    ).replace(ATTESTATION_FP_PLACEHOLDER, "")
+                if errors := iframe_validation_errors(check_rendered["iframe/index.html"]):
+                    raise ValueError("\n".join(errors))
+                check_raw: list[tuple[Path, str]] = [
+                    (ext_dir / "extension.json", "extension.json"),
+                ]
+                engine_dir = ext_dir / "engine"
+                if engine_dir.is_dir():
+                    for eng_file in sorted(engine_dir.rglob("*")):
+                        if eng_file.is_file():
+                            check_raw.append((eng_file, eng_file.relative_to(ext_dir).as_posix()))
+                if store_errors := validate_store_bundle_contents(check_rendered, {}, check_raw):
+                    raise ValueError("\n".join(store_errors))
             print(
                 f"Extension validation PASSED: {manifest['name']} "
                 f"v{manifest.get('version', '?')}{precheck_info}"
@@ -1094,6 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
             include_ota_sources=False,
             embed_skills_mcp=not args.no_embed_skills,
             store_build=True if args.store else None,
+            dev_js_ota=args.dev_js_ota,
         )
         if out.resolve() == default_out.resolve():
             digest = hashlib.sha256(out.read_bytes()).hexdigest()

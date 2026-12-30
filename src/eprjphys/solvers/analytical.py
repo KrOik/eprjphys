@@ -5,7 +5,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from eprjphys.core.units import CU_ALPHA_20C, CU_RHO_20C
+from eprjphys.core.units import (
+    CU_ALPHA_20C,
+    CU_MELTING_TEMP_C,
+    CU_RHO_20C,
+    CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +88,116 @@ def ipc2152_approx_current_a(
         raise ValueError("Cross-section and temperature rise must be positive.")
     k = 0.024 if internal else 0.048
     return k * (delta_t_c**0.44) * (cross_section_mil2**0.725)
+
+
+def _validate_onderdonk_common(
+    area_m2: float,
+    temp_initial_c: float,
+    rho_cp_j_per_m3k: float,
+) -> float:
+    if not math.isfinite(area_m2) or area_m2 <= 0.0:
+        raise ValueError(f"area_m2 must be finite and positive, got {area_m2!r}.")
+    if not math.isfinite(temp_initial_c):
+        raise ValueError(f"temp_initial_c must be finite, got {temp_initial_c!r}.")
+    if not math.isfinite(rho_cp_j_per_m3k) or rho_cp_j_per_m3k <= 0.0:
+        raise ValueError(f"rho_cp_j_per_m3k must be finite and positive, got {rho_cp_j_per_m3k!r}.")
+    scale_0 = 1.0 + CU_ALPHA_20C * (temp_initial_c - 20.0)
+    if scale_0 <= 0.0:
+        raise ValueError(
+            f"temp_initial_c={temp_initial_c!r} yields non-positive copper resistivity."
+        )
+    return scale_0
+
+
+def onderdonk_action_integral_a2s(
+    area_m2: float,
+    temp_final_c: float,
+    temp_initial_c: float = 25.0,
+    *,
+    rho_cp_j_per_m3k: float = CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+) -> float:
+    """Exact adiabatic Onderdonk action integral I^2*t [A^2*s] to heat copper from T_0 to T_f.
+
+    Integrates ``C_v * dT / dt = rho(T) * (I / A)^2`` with nonlinear resistivity
+    ``rho(T) = CU_RHO_20C * (1 + CU_ALPHA_20C * (T - 20))``:
+
+        I^2 * t = (C_v * A^2 / (rho_20 * alpha)) * ln((1 + alpha*(T_f - 20)) / (1 + alpha*(T_0 - 20)))
+    """
+    scale_0 = _validate_onderdonk_common(area_m2, temp_initial_c, rho_cp_j_per_m3k)
+    if not math.isfinite(temp_final_c):
+        raise ValueError(f"temp_final_c must be finite, got {temp_final_c!r}.")
+    if temp_final_c < temp_initial_c:
+        raise ValueError(
+            f"temp_final_c ({temp_final_c}) must be >= temp_initial_c ({temp_initial_c})."
+        )
+    if temp_final_c == temp_initial_c:
+        return 0.0
+    scale_f = 1.0 + CU_ALPHA_20C * (temp_final_c - 20.0)
+    prefactor = (rho_cp_j_per_m3k * area_m2 * area_m2) / (CU_RHO_20C * CU_ALPHA_20C)
+    return float(prefactor * math.log(scale_f / scale_0))
+
+
+def onderdonk_final_temp_c(
+    area_m2: float,
+    action_integral_a2s: float,
+    temp_initial_c: float = 25.0,
+    *,
+    rho_cp_j_per_m3k: float = CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+) -> float:
+    """Exact adiabatic final copper temperature [C] for an applied action integral I^2*t [A^2*s]."""
+    scale_0 = _validate_onderdonk_common(area_m2, temp_initial_c, rho_cp_j_per_m3k)
+    if not math.isfinite(action_integral_a2s) or action_integral_a2s < 0.0:
+        raise ValueError(
+            f"action_integral_a2s must be finite and non-negative, got {action_integral_a2s!r}."
+        )
+    if action_integral_a2s == 0.0:
+        return float(temp_initial_c)
+    exponent = (action_integral_a2s * CU_RHO_20C * CU_ALPHA_20C) / (
+        rho_cp_j_per_m3k * area_m2 * area_m2
+    )
+    if exponent > 700.0:
+        return math.inf
+    return float(20.0 + (scale_0 * math.exp(exponent) - 1.0) / CU_ALPHA_20C)
+
+
+def onderdonk_melting_current_a(
+    area_m2: float,
+    duration_s: float,
+    temp_initial_c: float = 25.0,
+    temp_melt_c: float = CU_MELTING_TEMP_C,
+    *,
+    rho_cp_j_per_m3k: float = CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+) -> float:
+    """Adiabatic copper melting current I_melt(t) [A] for a rectangular pulse of duration t [s]."""
+    if not math.isfinite(duration_s) or duration_s <= 0.0:
+        raise ValueError(f"duration_s must be finite and positive, got {duration_s!r}.")
+    i2t_melt = onderdonk_action_integral_a2s(
+        area_m2=area_m2,
+        temp_final_c=temp_melt_c,
+        temp_initial_c=temp_initial_c,
+        rho_cp_j_per_m3k=rho_cp_j_per_m3k,
+    )
+    return float(math.sqrt(i2t_melt / duration_s))
+
+
+def onderdonk_time_to_temp_s(
+    area_m2: float,
+    current_a: float,
+    temp_target_c: float,
+    temp_initial_c: float = 25.0,
+    *,
+    rho_cp_j_per_m3k: float = CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K,
+) -> float:
+    """Adiabatic time [s] for a constant current I [A] to heat copper from T_0 to T_target."""
+    if not math.isfinite(current_a) or current_a <= 0.0:
+        raise ValueError(f"current_a must be finite and positive, got {current_a!r}.")
+    i2t_target = onderdonk_action_integral_a2s(
+        area_m2=area_m2,
+        temp_final_c=temp_target_c,
+        temp_initial_c=temp_initial_c,
+        rho_cp_j_per_m3k=rho_cp_j_per_m3k,
+    )
+    return float(i2t_target / (current_a * current_a))
 
 
 @dataclass(frozen=True, slots=True)

@@ -44,6 +44,7 @@ from eprjphys.mcp.constants import (
     STANDARD_PROFILE,
     validate_client_info,
 )
+from eprjphys.mcp.path_anchoring import anchor_tool_arguments
 from eprjphys.server import daemon
 from eprjphys.server.build_info import get_abi_fingerprint
 
@@ -220,44 +221,6 @@ async def _cancellable_process_stdin(
                 await recv_stream.aclose()
                 await portal.stop(cancel_remaining=True)
 
-_CLIENT_RELATIVE_PATH_KEYS: frozenset[str] = frozenset(
-    {
-        "after_board_path",
-        "base_board",
-        "base_board_path",
-        "base_repo_root",
-        "before_board_path",
-        "board_path",
-        "carrier_path",
-        "design_path",
-        "dsn_input_path",
-        "dsn_output_path",
-        "dst_path",
-        "gateway_export",
-        "input_path",
-        "intent_path",
-        "log_path",
-        "manifest_path",
-        "netlist_path",
-        "obj_path",
-        "out_csv",
-        "out_dir",
-        "out_html",
-        "out_markdown",
-        "out_md",
-        "out_path",
-        "output_html",
-        "output_path",
-        "output_yaml",
-        "plan_path",
-        "reference_json",
-        "repo_root",
-        "ses_input_path",
-        "src_path",
-    }
-)
-
-
 def _anchor_client_relative_paths(msg: JSONRPCRequest, client_cwd: Path) -> JSONRPCRequest:
     """Anchor relative file/dir arguments in `tools/call` to the stdio client's `cwd`."""
     if msg.method != "tools/call" or not isinstance(msg.params, Mapping):
@@ -271,40 +234,12 @@ def _anchor_client_relative_paths(msg: JSONRPCRequest, client_cwd: Path) -> JSON
     if not isinstance(raw_args, Mapping):
         return msg
 
-    def anchor(value: Any) -> Any:
-        if not isinstance(value, str) or not value.strip():
-            return value
-        candidate = Path(value.strip())
-        if candidate.is_absolute():
-            return value
-        # Do not resolve or normalize '..': the output policy must still see it.
-        anchored = client_cwd / candidate
-        if not anchored.is_absolute():
-            raise ValueError("Drive-relative paths must use the client's current drive.")
-        return str(anchored)
-
-    updated_args = dict(raw_args)
-    for key in _CLIENT_RELATIVE_PATH_KEYS.intersection(raw_args):
-        updated_args[key] = anchor(raw_args[key])
-    # Intent import uses a list of file names; "output" in design objects is a net.
-    if isinstance(raw_args.get("inputs"), list):
-        updated_args["inputs"] = [anchor(value) for value in raw_args["inputs"]]
-        if "output" in raw_args:
-            updated_args["output"] = anchor(raw_args["output"])
-    config = raw_args.get("config")
-    if isinstance(config, Mapping) and "intent_path" in config:
-        updated_args["config"] = {**config, "intent_path": anchor(config["intent_path"])}
-    # VCS diff accepts either saved boards or commit/branch/tag names.
-    if "base" in raw_args and "head" in raw_args:
-        for key in ("base", "head"):
-            value = raw_args[key]
-            if isinstance(value, str) and value.strip():
-                candidate = Path(anchor(value))
-                if candidate.is_file() or candidate.suffix.lower() in {".epro2", ".eprj", ".eprj3"}:
-                    updated_args[key] = str(candidate)
-                elif not raw_args.get("repo_root"):
-                    # Unqualified VCS refs default to the caller's repository.
-                    updated_args["repo_root"] = str(client_cwd)
+    target_tool = outer.get("name") if via else name
+    updated_args = anchor_tool_arguments(
+        target_tool if isinstance(target_tool, str) else None,
+        raw_args,
+        client_cwd,
+    )
     if updated_args == raw_args:
         return msg
     new_params = dict(msg.params)

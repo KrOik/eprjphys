@@ -577,6 +577,18 @@ def register_ci(ci_sub: Any) -> None:
         default=None,
         help="1-based selection from board neighborhood --view boards.",
     )
+    collision_p.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional eprjphys.yaml manifest path for collision waivers.",
+    )
+    collision_p.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help="Optional Hardware VCS repository root for eprjphys.yaml waiver discovery.",
+    )
     add_pretty_arg(collision_p)
 
     assertions_p = ci_sub.add_parser(
@@ -953,7 +965,6 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 ObjMeshExportRequiredError,
                 resolve_obj_mesh_snapshot,
             )
-            from eprjphys.solvers.collision_3d import audit_collision_3d
 
             board = load_board(board_path, pcb_index=getattr(args, "pcb_index", None))
 
@@ -979,14 +990,23 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 print(dumps_canonical(rep, pretty=pretty))
                 return EXIT_NOT_RUNNABLE
 
-            col_res = audit_collision_3d(mesh, board=board, strict=strict)
-            payload = col_res.to_dict()
-            payload["schema"] = "eprjphys-gate-collision/1"
-            payload["gate"] = "collision"
-            payload["ok"] = bool(col_res.passed)
-            payload["runnable"] = True
+            payload = resolve("gate_service").run_collision_gate(
+                mesh,
+                board=board,
+                strict=strict,
+                manifest_path=getattr(args, "manifest", None),
+                repo_root=getattr(args, "repo_root", None),
+                board_path=board_path,
+                extra_fields={
+                    "schema": "eprjphys-gate-collision/1",
+                    "gate": "collision",
+                    "runnable": True,
+                },
+            )
+            passed = bool(payload.get("passed", False))
+            payload["ok"] = passed
             print(dumps_canonical(seal_cli_gate_json(payload), pretty=pretty))
-            return EXIT_OK if col_res.passed else EXIT_BLOCKING
+            return EXIT_OK if passed else EXIT_BLOCKING
 
         if action == "assertions":
             from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
@@ -1022,24 +1042,32 @@ def cmd_gate_local(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
                 placement_review=placement_review,
                 design_intent=design_intent,
                 schematic=schematic,
+                strict=strict,
             )
             payload = res.to_dict()
+            runnable = bool(payload.get("runnable", False))
             summary = payload.get("summary") or {}
             errs = int(summary.get("errors", 0) or 0)
             warns = int(summary.get("warnings", 0) or 0)
             blocking = errs > 0 or (strict and warns > 0)
             payload["schema"] = "eprjphys-gate-assertions/1"
             payload["gate"] = "assertions"
-            payload["ok"] = not blocking
-            payload["runnable"] = True
+            payload["runnable"] = runnable
             payload["strict"] = strict
-            payload["verdict"] = (
-                "fail"
-                if blocking
-                else ("conditional" if (warns > 0 or payload.get("skipped")) else "pass")
-            )
+            payload["ok"] = runnable and not blocking
+            payload["passed"] = runnable and not blocking
+            if not runnable:
+                payload["verdict"] = "not_runnable"
+            else:
+                payload["verdict"] = (
+                    "fail"
+                    if blocking
+                    else ("conditional" if (warns > 0 or payload.get("skipped")) else "pass")
+                )
             print(dumps_canonical(seal_cli_gate_json(payload), pretty=pretty))
-            return EXIT_BLOCKING if blocking else EXIT_OK
+            if not runnable:
+                return EXIT_NOT_RUNNABLE
+            return EXIT_BLOCKING if blocking else gate_exit_code(payload)
 
         if action == "electrical":
             from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot

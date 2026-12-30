@@ -83,9 +83,11 @@ def mint_runtime_board_ref(
     """Mint or reuse an instance-scoped `c_*` board reference handle on `runtime`."""
     resolved = Path(board_path).resolve()
     eff_name = board_name or resolved.name
-    try:
+    store = get_runtime_handle_store(runtime)
+
+    def _register_board() -> str:
         if runtime is not None and hasattr(runtime, "mint_board_ref"):
-            board_ref = str(
+            return str(
                 runtime.mint_board_ref(
                     resolved,
                     pcb_index=pcb_index,
@@ -94,21 +96,29 @@ def mint_runtime_board_ref(
                     metadata=metadata,
                 )
             )
-        else:
-            store = get_runtime_handle_store(runtime)
-            board_ref = store.register(
-                {"board_path": str(resolved), "pcb_index": pcb_index},
-                prefix="c",
-                payload={
-                    "board_path": str(resolved),
-                    "pcb_index": pcb_index,
-                    "board_name": eff_name,
-                },
-                fingerprint=fingerprint,
-                metadata=metadata,
-            )
+        return store.register(
+            {"board_path": str(resolved), "pcb_index": pcb_index},
+            prefix="c",
+            payload={
+                "board_path": str(resolved),
+                "pcb_index": pcb_index,
+                "board_name": eff_name,
+            },
+            fingerprint=fingerprint,
+            metadata=metadata,
+        )
+
+    try:
+        board_ref = _register_board()
     except HandleStoreError as exc:
-        raise raise_handle_tool_error(exc) from exc
+        if exc.code == "HANDLE_CONFLICT" and exc.handle:
+            store.invalidate(exc.handle, reason="board_refreshed")
+            try:
+                board_ref = _register_board()
+            except HandleStoreError as retry_exc:
+                raise raise_handle_tool_error(retry_exc) from retry_exc
+        else:
+            raise raise_handle_tool_error(exc) from exc
 
     if runtime is not None and board is not None:
         with contextlib.suppress(Exception):
@@ -139,9 +149,12 @@ def mint_runtime_patch_refs(
     extra_meta: dict[str, Any] = {}
     # Board handles can be refreshed in place. Preserve the preview's original identity.
     if runtime is not None:
-        token = resolve_runtime_board_ref(runtime, board_ref).metadata.get("workspace_token")
+        b_rec = resolve_runtime_board_ref(runtime, board_ref)
+        token = b_rec.metadata.get("workspace_token")
         if token:
             extra_meta["workspace_token"] = token
+        if b_rec.payload.get("pcb_index") is not None:
+            extra_meta["pcb_index"] = b_rec.payload["pcb_index"]
     if isinstance(analysis_net, str) and analysis_net.strip():
         extra_meta["analysis_net"] = analysis_net.strip()
     try:
@@ -166,6 +179,8 @@ def mint_runtime_patch_refs(
                 }
                 if resolved_path_str is not None:
                     payload["board_path"] = resolved_path_str
+                if extra_meta.get("pcb_index") is not None:
+                    payload["pcb_index"] = extra_meta["pcb_index"]
                 p_ref = store.register(
                     {
                         "board_ref": board_ref,

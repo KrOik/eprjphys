@@ -54,3 +54,41 @@ def test_pipeline_validate_and_analyze_kicad_pcb_with_parse_warnings(tmp_path: P
     )
     assert res["target_net"] == "+5V"
     assert res["max_ir_drop_mv"] > 0.0
+
+
+def test_pipeline_validate_kicad_custom_pad_warnings(tmp_path: Path) -> None:
+    pcb = """(kicad_pcb (version 20241229) (generator pcbnew)
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (net 0 "")
+  (net 1 "RF_OUT")
+  (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts"))
+  (footprint "RF_Pad" (layer "F.Cu") (at 10 10)
+    (property "Reference" "U1")
+    (pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net 1 "RF_OUT")
+      (options (anchor rect))
+      (primitives
+        (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+          (stroke (width 0) (type solid)) (fill solid))))
+  )
+  (footprint "Bad_Pad" (layer "F.Cu") (at 20 10)
+    (property "Reference" "U2")
+    (pad "2" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net 1 "RF_OUT")
+      (options (anchor rect))
+      (primitives
+        (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+          (stroke (width 0) (type solid)) (fill none))))
+  )
+)
+"""
+    pcb_path = tmp_path / "custom_pads.kicad_pcb"
+    pcb_path.write_text(pcb, encoding="utf-8")
+
+    val = run_validate(pcb_path)
+    assert val["valid_parse"] is True
+    assert any("U2.2" in w and "F.Cu" in w for w in val["parse_warnings"])
+    assert not any("U1.1" in w for w in val["parse_warnings"])

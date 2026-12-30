@@ -169,8 +169,21 @@ def _build_signoff(
     (an optional stage such as S5 native DRC did not execute, or 3D model coverage
     is partial with ``strict_3d_models=False``) > ``full``.
     """
-    executed = [r for r in stage_records if r.get("status") != "skipped"]
+    executed = [
+        r
+        for r in stage_records
+        if r.get("status") != "skipped"
+        and r.get("executed", True) is not False
+        and r.get("status") not in ("cancelled", "error")
+    ]
     skipped = [r for r in stage_records if r.get("status") == "skipped"]
+    anomalous_error = [r for r in stage_records if r.get("status") == "error"]
+    anomalous_fail = [
+        r
+        for r in stage_records
+        if r.get("status") in ("fail", "cancelled")
+        or (r.get("status") != "skipped" and r.get("executed", True) is False)
+    ]
     required_skipped = [str(r.get("id")) for r in skipped if r.get("required")]
     optional_skipped = [str(r.get("id")) for r in skipped if not r.get("required")]
     blocking_count = sum(1 for f in active_findings if f.get("blocks_signoff"))
@@ -182,9 +195,9 @@ def _build_signoff(
         and str(f.get("rule_id") or "") != "COLLISION3D_NO_3D_MODEL"
     ]
 
-    if overall_status == "error":
+    if overall_status == "error" or anomalous_error:
         level = "error"
-    elif overall_status == "fail" or required_skipped:
+    elif overall_status == "fail" or required_skipped or anomalous_fail:
         level = "fail"
     elif waived_findings:
         level = "waived"
@@ -252,13 +265,44 @@ def _release_review(report: Mapping[str, Any]) -> dict[str, Any]:
 
 def _ci_conditions(target_cfg: TargetConfig) -> dict[str, Any]:
     """Operating conditions of a CI target (feeds ledger `conditions_hash`)."""
-    return {
+    cond: dict[str, Any] = {
         "target": target_cfg.name,
         "dx_mm": float(target_cfg.dx_mm),
         "coupled": bool(target_cfg.coupled),
         "include_return_path": bool(target_cfg.include_return_path),
         "include_impedance": bool(target_cfg.include_impedance),
     }
+    if getattr(target_cfg, "include_loop_gnd", False):
+        cond["include_loop_gnd"] = True
+    return cond
+
+
+_STAGE_ERROR_COUNT_METRICS: tuple[str, ...] = (
+    "drc_errors",
+    "padcheck_errors",
+    "constraint_violations",
+    "format_audit_errors",
+    "electrical_errors",
+    "electrical_erc_errors",
+    "electrical_netcheck_errors",
+    "diff_geometry_errors",
+    "assertions_errors",
+    "dfm_errors",
+    "duplicate_refdes_count",
+)
+
+
+def _stage_has_recorded_error_count(rec: Mapping[str, Any]) -> bool:
+    raw_err = rec.get("error_count")
+    if isinstance(raw_err, (int, float)) and not isinstance(raw_err, bool) and raw_err > 0:
+        return True
+    metrics = rec.get("metrics")
+    if isinstance(metrics, Mapping):
+        for key in _STAGE_ERROR_COUNT_METRICS:
+            val = metrics.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                return True
+    return False
 
 
 def review_stages(
@@ -286,10 +330,66 @@ def review_stages(
     findings_by_stage: dict[str, list[dict[str, Any]]] = {}
     for f in active:
         findings_by_stage.setdefault(str(f.get("stage") or ""), []).append(f)
+    waived_by_stage: dict[str, list[dict[str, Any]]] = {}
+    for f in waived:
+        waived_by_stage.setdefault(str(f.get("stage") or ""), []).append(f)
+
+    def _record_integrity_alert(rec: dict[str, Any], st_findings: list[dict[str, Any]], reason: str) -> None:
+        rec["integrity_warning"] = reason
+        note = str(rec.get("note") or "").strip()
+        if reason not in note:
+            rec["note"] = f"{note} {reason}".strip() if note else reason
+        if not any(f.get("rule_id") == "SIGNOFF_STAGE_INTEGRITY_ERROR" for f in st_findings):
+            alert = _make_finding(
+                rule_id="SIGNOFF_STAGE_INTEGRITY_ERROR",
+                severity="error",
+                stage=str(rec.get("id") or rec.get("name") or "signoff"),
+                message=reason,
+            )
+            active.append(alert)
+            st_findings.append(alert)
+        rec["finding_count"] = max(int(rec.get("finding_count") or 0), len(st_findings))
+
     for rec in records:
-        if rec["status"] == "skipped":
+        prior_status = str(rec.get("status") or "").lower()
+        if prior_status == "skipped":
             continue
-        st_findings = findings_by_stage.get(rec["id"], [])
+        stage_id = str(rec.get("id") or "")
+        st_findings = findings_by_stage.setdefault(stage_id, [])
+        st_waived = waived_by_stage.get(stage_id, [])
+
+        # Fail-closed guard: never overwrite cancelled, error, or unexecuted stages to pass.
+        if prior_status in ("cancelled", "error") or rec.get("executed") is False:
+            if prior_status not in ("cancelled", "error"):
+                rec["status"] = "fail"
+            _record_integrity_alert(
+                rec,
+                st_findings,
+                (
+                    f"Stage '{stage_id}' cannot be marked pass because "
+                    f"status='{prior_status or 'unknown'}', executed={rec.get('executed')!r}."
+                ),
+            )
+            continue
+
+        # Fail-closed guard: a historical failed stage (or stage with recorded error counts)
+        # whose active AND waived findings are both empty cannot silently become pass.
+        if (
+            (prior_status == "fail" or _stage_has_recorded_error_count(rec))
+            and not st_findings
+            and not st_waived
+        ):
+            rec["status"] = "fail"
+            _record_integrity_alert(
+                rec,
+                st_findings,
+                (
+                    f"Stage '{stage_id}' recorded failure or error count in base report "
+                    "without corresponding active or waived findings."
+                ),
+            )
+            continue
+
         rec["finding_count"] = len(st_findings)
         warnings = [f for f in st_findings if f.get("severity") == "warning"]
         if any(f.get("severity") == "error" for f in st_findings):
@@ -483,14 +583,14 @@ def apply_gate_waivers(
             ),
             "unmapped": f"未归属实体 {unmapped} 个",
         }
-        strict = bool(out.get("strict", False))
-        cov_ratio = float(out.get("coverage_ratio", 1.0) or 0.0)
+        raw_cov = out.get("coverage_ratio")
+        cov_ratio = 1.0 if raw_cov is None else float(raw_cov)
         passed = err_cnt == 0
         if err_cnt > 0:
             verdict_status = "fail"
         elif waived:
             verdict_status = "waived"
-        elif cov_ratio < 1.0 and not strict:
+        elif warn_cnt > 0 or cov_ratio < 1.0:
             verdict_status = "conditional"
         else:
             verdict_status = "pass"

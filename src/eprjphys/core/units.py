@@ -19,6 +19,18 @@ CU_RHO_20C: float = 1.7241e-8  # Ohm * m
 CU_SIGMA_20C: float = 1.0 / CU_RHO_20C  # S / m (~5.80013e7)
 CU_ALPHA_20C: float = 0.00393  # 1 / K
 
+# Copper and FR4 thermal / melting constants for transient pulse-heating screening.
+CU_DENSITY_KG_PER_M3: float = 8960.0  # kg / m^3
+CU_SPECIFIC_HEAT_J_PER_KGK: float = 385.0  # J / (kg * K)
+CU_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K: float = 3.45e6  # J / (m^3 * K)
+CU_MELTING_TEMP_C: float = 1084.62  # deg C
+CU_LATENT_HEAT_FUSION_J_PER_KG: float = 205.0e3  # J / kg
+CU_VOLUMETRIC_LATENT_HEAT_FUSION_J_PER_M3: float = (
+    CU_DENSITY_KG_PER_M3 * CU_LATENT_HEAT_FUSION_J_PER_KG
+)  # J / m^3 (~1.8368e9)
+FR4_DEFAULT_TG_C: float = 135.0  # deg C (standard FR4 glass-transition temperature)
+FR4_VOLUMETRIC_HEAT_CAPACITY_J_PER_M3K: float = 1.60e6  # J / (m^3 * K)
+
 
 def mm_to_m(value_mm: float) -> float:
     """Convert millimeters to SI meters."""

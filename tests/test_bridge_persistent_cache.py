@@ -628,7 +628,7 @@ def test_clear_operators_clears_scene_bytes_bundles_patches_and_releases_grid():
     grid = _DummyGrid()
     grid_ref = weakref.ref(grid)
     bundle = _DummyBundle(grid)
-    entry.discretizations[(0.5, 500_000)] = grid  # type: ignore[assignment]
+    entry.discretizations[(0.5, 500_000, None)] = grid  # type: ignore[assignment]
     entry.set_last_bundle("VCC_3V3", bundle)  # type: ignore[arg-type]
     entry.set_last_patches("VCC_3V3", [{"patch_id": "p1"}])
     del grid, bundle
