@@ -83,7 +83,8 @@ def thermal_options(
         return trial
     mode = trial.setdefault("convection", env.convection)
     keys = [
-        "radiation", "emissivity", "edge_cooling", "connector_cooling", "small_board_convection"
+        "radiation", "emissivity", "radiation_sink_temp_c",
+        "edge_cooling", "connector_cooling", "small_board_convection",
     ]
     # A change of cooling mode invalidates coefficients for the original mode.
     if mode == env.convection and mode in {"forced", "constant"}:
@@ -98,6 +99,10 @@ def thermal_options(
             trial.setdefault(key, value)
     if trial.get("connector_cooling") is True and env.connector_conductance_w_per_k:
         trial.setdefault("connector_conductance_w_per_k", dict(env.connector_conductance_w_per_k))
+    if env.edge_clamps:
+        trial.setdefault("edge_clamps", list(env.edge_clamps))
+    if env.chassis_contacts:
+        trial.setdefault("chassis_contacts", list(env.chassis_contacts))
     return trial
 
 

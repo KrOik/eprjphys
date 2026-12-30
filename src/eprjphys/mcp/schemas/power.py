@@ -79,7 +79,7 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
 class PowerSolveRequest(PowerAnalysisBaseRequest, PowerScreeningMixin):
     """Input schema for `eprjphys_power_solve`."""
 
-    convection: Literal["horizontal", "vertical", "forced", "constant"] | None = Field(
+    convection: Literal["horizontal", "vertical", "forced", "constant", "vacuum"] | None = Field(
         default=None, description="Convection mode."
     )
     airflow_m_per_s: float | None = Field(
