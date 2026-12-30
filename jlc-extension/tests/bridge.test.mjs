@@ -320,3 +320,243 @@ test('host relays per-daemon bridge_session_token via MessageBus and iframe atta
 
   await host.deactivate();
 });
+
+test('host and iframe share endpoint normalization, build-channel resolution, and client ID generation via BridgeProtocol', async () => {
+  const { default: host } = await import('panel:host');
+  const api = await import('panel:bridge');
+  const { BridgeProtocol } = await import('panel:protocol');
+
+  const cases = [
+    ['', home, true],
+    [':49620', home, true],
+    ['49620', home, true],
+    ['0.0.0.0:49620', home, true],
+    ['http://0.0.0.0:49620/', home, true],
+    ['[::1]:49620', 'http://[::1]:49620', true],
+    ['http://[::1]:49620/', 'http://[::1]:49620', true],
+    ['localhost:8765', 'http://localhost:8765', true],
+    [remote, remote, false],
+    ['http://192.168.1.50:49620', null, false],
+    ['http://solver.corp.example:49620', null, false],
+    ['http://localhost:0', null, false],
+    ['http://localhost/path', null, false],
+    ['bad url', null, false],
+  ];
+
+  for (const [input, expected, expectedLoopback] of cases) {
+    expect(host.validateEngineEndpointUrl(input)).toBe(expected);
+    expect(api.parseEngineEndpointUrl(input)).toBe(expected);
+    expect(BridgeProtocol.parseEngineEndpointUrl(input)).toBe(expected);
+    expect(api.isLoopbackEndpointUrl(input)).toBe(expectedLoopback);
+    expect(BridgeProtocol.isLoopbackEndpointUrl(input)).toBe(expectedLoopback);
+  }
+
+  // Build channel parity for store, verified release, untrusted release, and dev builds.
+  const storeMeta = BridgeProtocol.resolveBuildChannel('store', '__EPRJPHYS_ATTESTATION_FP__', undefined, '0.4.3');
+  expect(storeMeta).toMatchObject({
+    buildChannel: 'store',
+    isStoreBuild: true,
+    isVerifiedRelease: false,
+    isDevBuild: true,
+    effectiveVersion: '0.4.3-dev',
+  });
+  const releaseMeta = BridgeProtocol.resolveBuildChannel(
+    'release',
+    BridgeProtocol.OFFICIAL_RELEASE_KEY_ID + ':deadbeef',
+    BridgeProtocol.OFFICIAL_RELEASE_KEY_ID,
+    '0.4.3',
+  );
+  expect(releaseMeta).toMatchObject({
+    buildChannel: 'release',
+    isStoreBuild: true,
+    isVerifiedRelease: true,
+    isDevBuild: false,
+    effectiveVersion: '0.4.3',
+  });
+  const untrustedRelease = BridgeProtocol.resolveBuildChannel('release', 'otherkey:deadbeef', undefined, '0.4.3');
+  expect(untrustedRelease).toMatchObject({
+    buildChannel: 'dev',
+    isStoreBuild: false,
+    isVerifiedRelease: false,
+    isDevBuild: true,
+  });
+
+  expect(BridgeProtocol.generateClientId('eprjphys-ext-')).toMatch(/^eprjphys-ext-[0-9a-f]{12}$/);
+  expect(BridgeProtocol.generateClientId('eprjphys-ui-')).toMatch(/^eprjphys-ui-[0-9a-f]{12}$/);
+});
+
+test('host, BridgeProtocol, and hot_update validateLoopbackOtaOrigin agree and attach OTA_ORIGIN_NOT_LOOPBACK code', async () => {
+  const { default: host } = await import('panel:host');
+  const { BridgeProtocol } = await import('panel:protocol');
+  const { eprjphysHotUpdate: hotUpdate } = await import('panel:task-runtime');
+
+  for (const [input, expected] of [
+    ['http://127.0.0.1:49620/', 'http://127.0.0.1:49620'],
+    ['http://localhost:49620', 'http://localhost:49620'],
+    ['http://[::1]:49620/', 'http://[::1]:49620'],
+  ]) {
+    expect(host.validateLoopbackOtaOrigin(input)).toBe(expected);
+    expect(BridgeProtocol.validateLoopbackOtaOrigin(input)).toBe(expected);
+    expect(hotUpdate.validateLoopbackOtaOrigin(input)).toBe(expected);
+  }
+
+  for (const bad of [
+    null,
+    'https://127.0.0.1:49620',
+    'https://example.com',
+    'http://192.168.1.50:49620',
+    'http://0.0.0.0:49620',
+    'http://localhost.evil.com:49620',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:70000',
+  ]) {
+    for (const validator of [
+      host.validateLoopbackOtaOrigin,
+      BridgeProtocol.validateLoopbackOtaOrigin,
+      hotUpdate.validateLoopbackOtaOrigin,
+    ]) {
+      let caught = null;
+      try {
+        validator(bad);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught.code).toBe('OTA_ORIGIN_NOT_LOOPBACK');
+    }
+  }
+});
+
+test('background host and foreground panel emit identical native DRC results and board context checks', async () => {
+  const payloads = [
+    {
+      errorCount: 2,
+      result: {
+        violations: [
+          { category: 'Clearance', netName: 'VCC_3V3', layerName: 'TopLayer', title: 'Pad spacing', position: { x: 12.5, y: 34.25 } },
+          { errorType: 'Width', net: 'GND', layerId: 2, description: 'Too narrow', x: 5, y: 8 },
+        ],
+      },
+    },
+    {
+      ok: false,
+      violations: [{ name: 'Short', net: 'USB_DP', layer: 'L1', message: 'Short circuit' }],
+    },
+    { complete: false, count: 0 },
+    { drcComplete: false, errors: [] },
+    { drcIncomplete: true, errors: [] },
+    { cancelled: true, errors: [] },
+    { error: 'DRC_TIMEOUT', errors: [] },
+    { truncated: true, items: [{ rule: 'R1', message: 'm1' }] },
+    { hasMore: true, list: [{ rule: 'R2', message: 'm2' }] },
+    { failedItems: 1, violations: [] },
+    { state: 'running', violations: [] },
+    { state: 'failed', total: 0 },
+    { totalCount: 3, violations: [{ rule: 'R3', message: 'only one' }] },
+  ];
+
+  const { BridgeProtocol } = await import('panel:protocol');
+
+  for (let i = 0; i < payloads.length; i += 1) {
+    const rawPayload = payloads[i];
+    let hostReply = null;
+    let heartbeatCalls = 0;
+
+    vi.resetModules();
+    vi.stubGlobal('hasEda', () => true);
+    vi.stubGlobal('eda', {
+      dmt_SelectControl: {
+        getCurrentDocumentInfo: async () => ({ uuid: 'pcb-1', parentProjectUuid: 'proj-1', documentType: 3, name: 'MainBoard' }),
+      },
+      dmt_Pcb: {
+        getCurrentPcbInfo: async () => ({ uuid: 'pcb-1', parentProjectUuid: 'proj-1', name: 'MainBoard' }),
+      },
+      dmt_Project: {
+        getCurrentProjectInfo: async () => ({ uuid: 'proj-1', friendlyName: 'DemoProj' }),
+      },
+      pcb_Drc: {
+        checkDetailed: async () => rawPayload,
+      },
+      sys_ClientUrl: {
+        request: async (url, _method, body) => {
+          if (url.endsWith('/status')) {
+            return { ok: true, status: 200, json: async () => ({ ok: true, service: 'eprjphys-daemon' }) };
+          }
+          if (url.endsWith('/api/v1/sessions/register')) {
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (url.endsWith('/api/v1/sessions/heartbeat')) {
+            heartbeatCalls += 1;
+            const parsed = JSON.parse(body);
+            if (parsed.workbench_result) {
+              hostReply = parsed.workbench_result;
+              return { ok: true, status: 200, json: async () => ({ ok: true }) };
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                ok: true,
+                workbench_command: heartbeatCalls === 1
+                  ? { id: 'cmd-' + i, action: 'native', document_uuid: 'pcb-1', project_uuid: 'proj-1' }
+                  : null,
+              }),
+            };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        },
+      },
+    });
+
+    const syncMod = await import('panel:sync');
+    const fgDrc = await syncMod.collectHostDrcForSignoff();
+
+    const { default: host } = await import('panel:host');
+    host.activate();
+    for (let tick = 0; tick < 30 && !hostReply; tick += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await host.deactivate();
+
+    expect(hostReply).not.toBeNull();
+    expect(hostReply.ok).toBe(true);
+    expect(hostReply.host_drc).toEqual(fgDrc);
+    expect(hostReply.host_drc).toEqual(BridgeProtocol.normalizeHostDrcResult(rawPayload));
+  }
+
+  // Strict board context check rejects non-PCB tabs and mismatched UUIDs.
+  expect(
+    await BridgeProtocol.probeActiveBoardContext(
+      {
+        dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ uuid: 'sch-1', documentType: 1 }) },
+        dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'pcb-1', parentProjectUuid: 'proj-1' }) },
+      },
+      { strict: true },
+    ),
+  ).toBeNull();
+  expect(
+    await BridgeProtocol.probeActiveBoardContext(
+      {
+        dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ uuid: 'pcb-A', documentType: 3, parentProjectUuid: 'proj-1' }) },
+        dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'pcb-B', parentProjectUuid: 'proj-1' }) },
+      },
+      { strict: true },
+    ),
+  ).toBeNull();
+  expect(
+    await BridgeProtocol.probeActiveBoardContext(
+      {
+        dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ uuid: 'pcb-1', documentType: 3, parentProjectUuid: 'proj-1', name: 'BoardA' }) },
+        dmt_Pcb: { getCurrentPcbInfo: async () => ({ uuid: 'pcb-1', parentProjectUuid: 'proj-1', name: 'BoardA' }) },
+        dmt_Project: { getCurrentProjectInfo: async () => ({ uuid: 'proj-1', friendlyName: 'ProjA' }) },
+      },
+      { strict: true },
+    ),
+  ).toEqual({
+    document_uuid: 'pcb-1',
+    project_uuid: 'proj-1',
+    board_name: 'BoardA',
+    project_name: 'ProjA',
+  });
+});
+

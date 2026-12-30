@@ -758,3 +758,51 @@ test('read-project-pinout skips PCB-only archive candidate and encodes schematic
   assert.ok(parsed.diag.attempts.some((a) => a.step === 'sys_FileManager.getSchematicFile' && a.status === 'pcb_only_no_schematic_entries'));
   assert.ok(parsed.diag.attempts.some((a) => a.step === 'sys_FileManager.getProjectFile' && a.status === 'ok'));
 });
+
+test('extractDrcInfo matches BridgeProtocol.normalizeHostDrcResult across incompleteness flags and envelopes', async () => {
+  const { BridgeProtocol } = await import('panel:protocol');
+  const mod = await loadModule({}, false);
+
+  const payloads = [
+    null,
+    undefined,
+    -1,
+    0,
+    3,
+    [],
+    [{ rule: 'Clearance', net: 'GND', layerName: 'TopLayer', title: 'Spacing', x: 1, y: 2 }],
+    { ok: false, violations: [{ rule: 'R1' }] },
+    { complete: false, violations: [] },
+    { drcComplete: false, errors: [] },
+    { incomplete: true, errors: [] },
+    { drcIncomplete: true, errors: [] },
+    { cancelled: true, items: [] },
+    { error: 'DRC_FAILED', list: [] },
+    { truncated: true, violations: [{ rule: 'R2' }] },
+    { hasMore: true, violations: [{ rule: 'R3' }] },
+    { failedItems: 2, violations: [] },
+    { state: 'incomplete', violations: [] },
+    { state: 'running', violations: [] },
+    { state: 'failed', totalCount: 0 },
+    { state: 'failed', violations: [] },
+    { state: 'passed', violations: [] },
+    { totalCount: 3, violations: [{ rule: 'R4' }] },
+    { errorCount: 1, violations: [{ rule: 'R5' }, { rule: 'R6' }] },
+    { errorCount: 2 },
+    { count: 0 },
+    { total: 4 },
+    { totalCount: 1, result: { errors: [{ rule: 'R7', layerId: 1, position: { x: 10, y: 20 } }] } },
+    { totalCount: 2, result: { errors: [{ rule: 'R8' }] } },
+    { ok: false, result: { violations: [{ rule: 'R9' }] } },
+    { result: { truncated: true, violations: [{ rule: 'R10' }] } },
+  ];
+
+  for (const raw of payloads) {
+    const taskInfo = mod.extractDrcInfo(raw);
+    const protoInfo = BridgeProtocol.normalizeHostDrcResult(raw);
+    assert.equal(taskInfo.incomplete, protoInfo.incomplete, `incomplete mismatch for ${JSON.stringify(raw)}`);
+    assert.equal(taskInfo.count, protoInfo.count, `count mismatch for ${JSON.stringify(raw)}`);
+    assert.equal(protoInfo.ok, !protoInfo.incomplete, `ok/incomplete invariant for ${JSON.stringify(raw)}`);
+  }
+});
+

@@ -17,7 +17,7 @@ function setup(...files) {
     showBanner() {}, showErrorBanner() {}, edsNum: n => n ?? null,
     EDS: { EmptyState: () => '', StageCard: d => d.stage_id + '=' + d.findings_count, MetricAtom: () => '', VerdictBadge: String, InspectorSection: () => '', TechDetails: () => '' },
   });
-  for (const name of ['core_state', ...files]) {
+  for (const name of ['bridge_protocol', 'core_state', ...files]) {
     const source = readFileSync(new URL('../iframe/src/js/' + name + '.js', import.meta.url), 'utf8');
     vm.runInContext(source, env, {filename:name});
   }

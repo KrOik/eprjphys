@@ -1724,27 +1724,7 @@
     } catch (_eDrc) {
       return null;
     }
-    const info = extractDrcInfo(raw);
-    const rawList = Array.isArray(info.items) ? info.items : [];
-    const violations = rawList.slice(0, 50).map((item) => {
-      if (!item || typeof item !== 'object') return { message: String(item || '') };
-      const pos = item.position || item;
-      return {
-        rule: String(item.rule || item.ruleName || item.type || item.category || item.errorType || item.name || ''),
-        net: String(item.net || item.netName || ''),
-        layer: String(item.layer || item.layerName || item.layerId || ''),
-        message: String(item.message || item.description || item.title || ''),
-        x: pos && Number.isFinite(Number(pos.x)) ? Number(pos.x) : undefined,
-        y: pos && Number.isFinite(Number(pos.y)) ? Number(pos.y) : undefined,
-      };
-    });
-    return {
-      ok: !info.incomplete,
-      count: Number.isFinite(Number(info.count)) ? Number(info.count) : violations.length,
-      incomplete: Boolean(info.incomplete),
-      violations,
-      source: 'eda_host_drc',
-    };
+    return BridgeProtocol.normalizeHostDrcResult(raw);
   }
 
   function selectCiTarget(target) {

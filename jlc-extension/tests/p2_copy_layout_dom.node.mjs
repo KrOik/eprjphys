@@ -20,7 +20,7 @@ function setup() {
   };
   const env = vm.createContext({window, document, Router, console, URL, URLSearchParams, AbortController,
     setTimeout, clearTimeout, vcsFormatShortTime:String, BUILT_IN_METRIC_CATALOG});
-  for (const file of ['core_state','store','components','physics_patching','ws_versions','ws_analytics']) {
+  for (const file of ['bridge_protocol','core_state','store','components','physics_patching','ws_versions','ws_analytics']) {
     vm.runInContext(read('js/'+file+'.js'),env,{filename:file});
   }
   const { state, EDS } = vm.runInContext('({state,EDS})',env);

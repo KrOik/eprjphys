@@ -104,76 +104,20 @@
   function canLocateBoardInEda() {
     return Boolean(hasEda() && state.loadedBoardIdentity && !state.sample);
   }
-  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
   function isLoopbackHostname(hostname) {
-    const host = String(hostname || '').toLowerCase();
-    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+    return BridgeProtocol.isLoopbackHostname(hostname);
   }
   function parseRawEndpointCandidate(rawUrl) {
-    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
-    if (!trimmed) return { empty: true, parsed: null };
-    if (/\s/.test(trimmed)) return { empty: false, parsed: null };
-    let candidate = trimmed;
-    if (/^:?\d{1,5}$/.test(trimmed)) {
-      const portNum = Number(trimmed.replace(/^:/, ''));
-      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return { empty: false, parsed: null };
-      candidate = 'http://' + '127.0.0.1:' + portNum;
-    } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-      if (trimmed.includes('://')) return { empty: false, parsed: null };
-      if (
-        /^\[[^\]]+\](?::\d{1,5})?$/.test(trimmed) ||
-        /^[a-zA-Z0-9.-]+:\d{1,5}$/.test(trimmed) ||
-        /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(trimmed) ||
-        /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(trimmed)
-      ) {
-        candidate = 'http://' + trimmed;
-      } else {
-        return { empty: false, parsed: null };
-      }
-    }
-    let parsed;
-    try {
-      parsed = new URL(candidate);
-    } catch (_e) {
-      return { empty: false, parsed: null };
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { empty: false, parsed: null };
-    if (parsed.username || parsed.password) return { empty: false, parsed: null };
-    if (!parsed.hostname) return { empty: false, parsed: null };
-    if (parsed.pathname && parsed.pathname !== '/') return { empty: false, parsed: null };
-    if (parsed.search || parsed.hash) return { empty: false, parsed: null };
-    if (parsed.port) {
-      const portNum = Number(parsed.port);
-      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return { empty: false, parsed: null };
-    }
-    if (parsed.hostname === '0.0.0.0') {
-      parsed.hostname = '127.0.0.1';
-    }
-    return { empty: false, parsed };
+    return BridgeProtocol.parseRawEndpointCandidate(rawUrl);
   }
   function isBlockedPlainHttpRemoteUrl(rawUrl) {
-    const res = parseRawEndpointCandidate(rawUrl);
-    if (!res.parsed) return false;
-    return res.parsed.protocol === 'http:' && !isLoopbackHostname(res.parsed.hostname);
+    return BridgeProtocol.isBlockedPlainHttpRemoteUrl(rawUrl);
   }
   function parseEngineEndpointUrl(rawUrl) {
-    const res = parseRawEndpointCandidate(rawUrl);
-    if (res.empty) return DEFAULT_BRIDGE_URL;
-    if (!res.parsed) return null;
-    if (res.parsed.protocol === 'http:' && !isLoopbackHostname(res.parsed.hostname)) {
-      return null;
-    }
-    return res.parsed.origin;
+    return BridgeProtocol.parseEngineEndpointUrl(rawUrl, DEFAULT_BRIDGE_URL);
   }
   function isLoopbackEndpointUrl(rawUrl) {
-    const origin = parseEngineEndpointUrl(rawUrl);
-    if (!origin) return false;
-    try {
-      const parsed = new URL(origin);
-      return isLoopbackHostname(parsed.hostname);
-    } catch (_e) {
-      return false;
-    }
+    return BridgeProtocol.isLoopbackEndpointUrl(rawUrl, DEFAULT_BRIDGE_URL);
   }
   function classifyEngineEndpoint(rawUrl) {
     const origin = parseEngineEndpointUrl(rawUrl);
@@ -231,21 +175,28 @@
   /** @type {string} */
   const BUILD_CHANNEL_TOKEN = '__EPRJPHYS_BUILD_CHANNEL__';
   const ATTESTATION_FP_TOKEN = '__EPRJPHYS_ATTESTATION_FP__';
-  const EXT_ATTESTATION_FP =
-    ATTESTATION_FP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? '' : ATTESTATION_FP_TOKEN;
-  const EXT_IS_VERIFIED_RELEASE =
-    BUILD_CHANNEL_TOKEN === 'release' &&
-    EXT_ATTESTATION_FP.indexOf(OFFICIAL_RELEASE_KEY_ID + ':') === 0;
-  const EXT_IS_STORE_BUILD = EXT_IS_VERIFIED_RELEASE || BUILD_CHANNEL_TOKEN === 'store';
-  const EXT_BUILD_CHANNEL = EXT_IS_VERIFIED_RELEASE
-    ? 'release'
-    : (BUILD_CHANNEL_TOKEN === 'store' ? 'store' : 'dev');
-  const EXT_IS_DEV_BUILD = !EXT_IS_VERIFIED_RELEASE;
-  const EXT_EFFECTIVE_VERSION = EXT_IS_DEV_BUILD
-    ? (EXTENSION_BASE_VERSION.indexOf('-dev') >= 0
-        ? EXTENSION_BASE_VERSION
-        : EXTENSION_BASE_VERSION + '-dev')
-    : EXTENSION_BASE_VERSION;
+  const EXT_BUILD_META =
+    typeof BridgeProtocol !== 'undefined' && BridgeProtocol && typeof BridgeProtocol.resolveBuildChannel === 'function'
+      ? BridgeProtocol.resolveBuildChannel(
+          BUILD_CHANNEL_TOKEN,
+          ATTESTATION_FP_TOKEN,
+          OFFICIAL_RELEASE_KEY_ID,
+          EXTENSION_BASE_VERSION,
+        )
+      : {
+          attestationFp: '',
+          isVerifiedRelease: false,
+          isStoreBuild: false,
+          buildChannel: 'dev',
+          isDevBuild: true,
+          effectiveVersion: EXTENSION_BASE_VERSION + '-dev',
+        };
+  const EXT_ATTESTATION_FP = EXT_BUILD_META.attestationFp;
+  const EXT_IS_VERIFIED_RELEASE = EXT_BUILD_META.isVerifiedRelease;
+  const EXT_IS_STORE_BUILD = EXT_BUILD_META.isStoreBuild;
+  const EXT_BUILD_CHANNEL = EXT_BUILD_META.buildChannel;
+  const EXT_IS_DEV_BUILD = EXT_BUILD_META.isDevBuild;
+  const EXT_EFFECTIVE_VERSION = EXT_BUILD_META.effectiveVersion;
 
   // Build commands only from validated local addresses. Never put free-form URL input
   // or the user's PCB paths into shell commands or the text sent to an AI client.
@@ -280,22 +231,10 @@
   }
 
   function makeClientId() {
-    let hex = '';
-    try {
-      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-        const bytes = new Uint8Array(6);
-        crypto.getRandomValues(bytes);
-        for (let i = 0; i < bytes.length; i += 1) {
-          hex += bytes[i].toString(16).padStart(2, '0');
-        }
-      }
-    } catch (_e) {
-      hex = '';
+    if (typeof BridgeProtocol !== 'undefined' && BridgeProtocol && typeof BridgeProtocol.generateClientId === 'function') {
+      return BridgeProtocol.generateClientId('eprjphys-ui-');
     }
-    if (!hex) {
-      hex = Math.floor(Math.random() * 0xffffffffffff).toString(16).padStart(12, '0');
-    }
-    return 'eprjphys-ui-' + hex;
+    return 'eprjphys-ui-000000000000';
   }
 
   const CLIENT_ID = makeClientId();

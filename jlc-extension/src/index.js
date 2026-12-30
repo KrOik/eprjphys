@@ -1,12 +1,13 @@
 var edaEsbuildExportName = (() => {
   'use strict';
 
+  /* @@bridge-protocol */
+
   const EXTENSION_VERSION = '__EPRJPHYS_VERSION__';
-  const OFFICIAL_RELEASE_KEY_ID = '0de81f3d7120800d';
-  const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49620';
+  const OFFICIAL_RELEASE_KEY_ID = BridgeProtocol.OFFICIAL_RELEASE_KEY_ID;
+  const DEFAULT_BRIDGE_URL = BridgeProtocol.DEFAULT_BRIDGE_URL;
   const BRIDGE_URL_STORAGE_KEY = 'eprjphys_bridge_url';
   const BRIDGE_URL_REMEMBER_REMOTE_KEY = 'eprjphys_bridge_url_remember_remote';
-  const LOCALHOST_URL_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
   const BUILD_STAMP_TOKEN = '__EPRJPHYS_BUILD_STAMP__';
   const BUILD_STAMP =
     BUILD_STAMP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? 'source' : BUILD_STAMP_TOKEN;
@@ -16,55 +17,26 @@ var edaEsbuildExportName = (() => {
   /** @type {string} */
   const BUILD_CHANNEL_TOKEN = '__EPRJPHYS_BUILD_CHANNEL__';
   const ATTESTATION_FP_TOKEN = '__EPRJPHYS_ATTESTATION_FP__';
-  const ATTESTATION_FP =
-    ATTESTATION_FP_TOKEN.indexOf('__EPRJPHYS_') === 0 ? '' : ATTESTATION_FP_TOKEN;
-  const IS_VERIFIED_RELEASE =
-    BUILD_CHANNEL_TOKEN === 'release' &&
-    ATTESTATION_FP.indexOf(OFFICIAL_RELEASE_KEY_ID + ':') === 0;
-  const BUILD_CHANNEL = IS_VERIFIED_RELEASE ? 'release' : 'dev';
-  const IS_DEV_BUILD = !IS_VERIFIED_RELEASE;
-  const EFFECTIVE_VERSION = IS_DEV_BUILD
-    ? EXTENSION_VERSION.indexOf('-dev') >= 0
-      ? EXTENSION_VERSION
-      : EXTENSION_VERSION + '-dev'
-    : EXTENSION_VERSION;
-  const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::([0-9]{1,5}))?\/?$/i;
+  const BUILD_META = BridgeProtocol.resolveBuildChannel(
+    BUILD_CHANNEL_TOKEN,
+    ATTESTATION_FP_TOKEN,
+    OFFICIAL_RELEASE_KEY_ID,
+    EXTENSION_VERSION,
+  );
+  const ATTESTATION_FP = BUILD_META.attestationFp;
+  const IS_VERIFIED_RELEASE = BUILD_META.isVerifiedRelease;
+  const BUILD_CHANNEL = BUILD_META.buildChannel;
+  const IS_DEV_BUILD = BUILD_META.isDevBuild;
+  const EFFECTIVE_VERSION = BUILD_META.effectiveVersion;
 
   function validateEngineEndpointUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return null;
-    const trimmed = rawUrl.trim().replace(/\/+$/, '');
-    if (!trimmed) return DEFAULT_BRIDGE_URL;
-    let parsed;
-    try {
-      parsed = new URL(trimmed);
-    } catch (_e) {
-      return null;
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    if (parsed.username || parsed.password) return null;
-    if (!parsed.hostname) return null;
-    if (parsed.pathname && parsed.pathname !== '/') return null;
-    if (parsed.search || parsed.hash) return null;
-    if (parsed.port) {
-      const portNum = Number(parsed.port);
-      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
-    }
-    const host = String(parsed.hostname || '').toLowerCase();
-    const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
-    if (parsed.protocol === 'http:' && !isLoopback) return null;
-    return parsed.origin;
+    return BridgeProtocol.parseEngineEndpointUrl(rawUrl, DEFAULT_BRIDGE_URL);
   }
 
   function isLoopbackEndpointUrl(rawUrl) {
-    const valid = validateEngineEndpointUrl(rawUrl);
-    if (!valid) return false;
-    try {
-      const parsed = new URL(valid);
-      const host = String(parsed.hostname || '').toLowerCase();
-      return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
-    } catch (_e) {
-      return false;
-    }
+    if (typeof rawUrl !== 'string') return false;
+    return BridgeProtocol.isLoopbackEndpointUrl(rawUrl, DEFAULT_BRIDGE_URL);
   }
 
   function getSavedBridgeUrl() {
@@ -100,47 +72,14 @@ var edaEsbuildExportName = (() => {
   }
 
   function generateClientId() {
-    let randHex = '';
-    try {
-      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-        const arr = new Uint8Array(6);
-        crypto.getRandomValues(arr);
-        for (let i = 0; i < arr.length; i += 1) {
-          randHex += arr[i].toString(16).padStart(2, '0');
-        }
-      }
-    } catch (_e) {
-      randHex = '';
-    }
-    if (!randHex) {
-      randHex = Math.floor(Math.random() * 0xffffffffffff)
-        .toString(16)
-        .padStart(12, '0');
-    }
-    return 'eprjphys-ext-' + randHex;
+    return BridgeProtocol.generateClientId('eprjphys-ext-');
   }
 
   const CLIENT_ID = generateClientId();
 
   function validateLoopbackOtaOrigin(rawUrl) {
-    if (typeof rawUrl !== 'string') {
-      throw new Error('OTA_ORIGIN_NOT_LOOPBACK');
-    }
-    const trimmed = rawUrl.trim();
-    const match = LOOPBACK_ORIGIN_RE.exec(trimmed);
-    if (!match) {
-      throw new Error('OTA_ORIGIN_NOT_LOOPBACK');
-    }
-    if (match[1] !== undefined) {
-      const port = Number(match[1]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error('OTA_ORIGIN_NOT_LOOPBACK');
-      }
-    }
-    return trimmed.replace(/\/+$/, '');
+    return BridgeProtocol.validateLoopbackOtaOrigin(rawUrl);
   }
-
-  /* @@bridge-protocol */
 
   function packJsonEnvelope(key, payload, statusOnly) {
     return BridgeProtocol.packJsonEnvelope(key, payload, statusOnly);
@@ -418,19 +357,7 @@ var edaEsbuildExportName = (() => {
   }
 
   async function activeBoard() {
-    let doc;
-    try { doc = await eda.dmt_SelectControl?.getCurrentDocumentInfo?.(); } catch (_) {}
-    if (doc && !['3', 'pcb'].includes(String(doc.documentType).toLowerCase())) return null;
-    let pcb, project;
-    try { pcb = await eda.dmt_Pcb?.getCurrentPcbInfo?.(); } catch (_) {}
-    if (doc?.uuid && pcb?.uuid && doc.uuid !== pcb.uuid) return null;
-    const document_uuid = doc?.uuid || pcb?.uuid;
-    if (!document_uuid) return null;
-    try { project = await eda.dmt_Project?.getCurrentProjectInfo?.(); } catch (_) {}
-    const project_uuid = doc?.parentProjectUuid || pcb?.parentProjectUuid || project?.uuid;
-    if (!project_uuid || [pcb?.parentProjectUuid, project?.uuid].some(id => id && id !== project_uuid)) return null;
-    return { document_uuid, project_uuid, board_name: pcb?.name || doc?.name || '',
-      project_name: project?.friendlyName || project?.name || '' };
+    return BridgeProtocol.probeActiveBoardContext(typeof eda !== 'undefined' ? eda : null, { strict: true });
   }
 
   async function localRequest(origin, path, data) {
@@ -543,21 +470,7 @@ var edaEsbuildExportName = (() => {
       } else if (command.action === 'native') {
         const drc = eda.pcb_Drc;
         const raw = drc.checkDetailed ? await drc.checkDetailed(true, true) : await drc.check();
-        const details = typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
-        const rows = Array.isArray(raw) ? raw : details?.violations || details?.errors || details?.items || details?.list;
-        const total = details?.totalCount;
-        const count = typeof raw === 'number' ? raw : total ?? (Array.isArray(rows) ? rows.length : undefined);
-        const incomplete = !Number.isSafeInteger(count) || count < 0 || details?.ok === false ||
-          details?.complete === false || details?.drcComplete === false || details?.incomplete || details?.drcIncomplete ||
-          details?.cancelled || details?.error || details?.truncated || details?.hasMore || details?.failedItems > 0 ||
-          (details?.state != null && !['passed', 'failed'].includes(details.state)) ||
-          (details?.state === 'failed' && !count) || (Array.isArray(rows) && total != null && rows.length !== total);
-        result.host_drc = { ok: !incomplete, count: Number.isSafeInteger(count) && count >= 0 ? count : 0, incomplete: Boolean(incomplete), source: 'eda_host_drc',
-          violations: Array.isArray(rows) ? rows.slice(0, 50).map(item => ({
-            rule: String(item?.rule || item?.ruleName || item?.type || ''),
-            net: String(item?.net || item?.netName || ''), layer: String(item?.layer || ''),
-            message: String(item?.message || item?.description || item || '').slice(0, 500),
-          })) : [] };
+        result.host_drc = BridgeProtocol.normalizeHostDrcResult(raw);
       } else if (command.action !== 'current') {
         throw new Error('该交互操作需要可见工作台。后台连接仅执行只读复核。');
       }
