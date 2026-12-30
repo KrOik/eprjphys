@@ -59,7 +59,7 @@ def _anchor_rpc(name: str, arguments: dict[str, Any], client_cwd: Path) -> dict[
 
 @pytest.mark.unit
 def test_schema_metadata_coverage_and_cython_annotation_rules(tmp_path: Path) -> None:
-    """Every path-annotated field across all 93 MCP tools and LIVE_COMMANDS is covered."""
+    """Every path-annotated field across all 96 MCP tools and LIVE_COMMANDS is covered."""
     schemas_dir = REPO_ROOT / "src" / "eprjphys" / "mcp" / "schemas"
     for py_file in sorted(schemas_dir.glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"))
@@ -72,7 +72,7 @@ def test_schema_metadata_coverage_and_cython_annotation_rules(tmp_path: Path) ->
 
     catalog = build_live_tool_catalog()
     tools = list(catalog.all_tools)
-    assert len(tools) == 93
+    assert len(tools) == 96
 
     index = get_tool_path_index()
     assert len(index) == len(tools)
