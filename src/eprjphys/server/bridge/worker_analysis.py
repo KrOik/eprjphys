@@ -407,6 +407,13 @@ def _analyze_cached_board_via_worker(
                     "epad_region": list(hs.epad_region) if hs.epad_region is not None else None,
                     "contact_wkb_hex": hs.contact_wkb_hex,
                     "jesd51_footprint_coupling": hs.jesd51_footprint_coupling,
+                    "theta_jc_bottom_c_per_w": hs.theta_jc_bottom_c_per_w,
+                    "psi_jt_c_per_w": hs.psi_jt_c_per_w,
+                    "psi_jb_c_per_w": hs.psi_jb_c_per_w,
+                    "pad_groups": asdict(hs.pad_groups) if hs.pad_groups is not None else None,
+                    "interconnect": (
+                        asdict(hs.interconnect) if hs.interconnect is not None else None
+                    ),
                 }
                 for hs in heat_sources
             ]

@@ -106,6 +106,7 @@ from eprjphys.solvers.thermal_3d_voxel import (
     build_solid_pcb_couplings,
     voxelize_solid_spec,
 )
+from eprjphys.solvers.thermal_escape import compute_epad_via_wick_fraction
 from eprjphys.solvers.thermal_linear import (
     MIB,
     GridFactor,
@@ -431,6 +432,174 @@ class BoardHeatSinkSpec:
     layer: str | None = None
 
 
+SOLDER_K_SAC305_W_PER_MK: float = 58.0
+LEADFRAME_K_COPPER_W_PER_MK: float = 385.0
+LEADFRAME_K_ALLOY42_W_PER_MK: float = 15.0
+MIN_EFFECTIVE_SOLDER_AREA_FRACTION: float = 0.05
+
+_LEAD_STYLE_DEFAULTS_MM: dict[str, tuple[float, float, float]] = {
+    # (lead_length_mm, lead_width_mm, lead_thickness_mm)
+    "gull_wing": (1.20, 0.35, 0.15),
+    "j_lead": (1.50, 0.40, 0.18),
+    "qfn": (0.45, 0.25, 0.20),
+}
+
+
+def compute_solder_resistance_c_per_w(
+    pad_area_mm2: float,
+    *,
+    standoff_mm: float = 0.075,
+    solder_k_w_per_mk: float = SOLDER_K_SAC305_W_PER_MK,
+    stencil_coverage: float = 0.75,
+    void_fraction: float = 0.0,
+    via_wick_fraction: float = 0.0,
+    min_effective_fraction: float = MIN_EFFECTIVE_SOLDER_AREA_FRACTION,
+) -> float:
+    """Compute explicit solder joint thermal resistance R_solder (C/W).
+
+    R_solder = h_standoff / (k_solder * A_pad * f_stencil * max((1 - f_void) * (1 - f_wick), floor))
+    """
+    a_mm2 = float(pad_area_mm2)
+    h_mm = float(standoff_mm)
+    k_s = float(solder_k_w_per_mk)
+    f_st = float(stencil_coverage)
+    if not (math.isfinite(a_mm2) and a_mm2 > 0.0):
+        raise ValueError("pad_area_mm2 must be positive finite.")
+    if not (math.isfinite(h_mm) and h_mm > 0.0):
+        raise ValueError("standoff_mm must be positive finite.")
+    if not (math.isfinite(k_s) and k_s > 0.0):
+        raise ValueError("solder_k_w_per_mk must be positive finite.")
+    if not (math.isfinite(f_st) and f_st > 0.0):
+        raise ValueError("stencil_coverage must be positive finite.")
+    f_v = min(max(float(void_fraction), 0.0), 1.0)
+    f_w = min(max(float(via_wick_fraction), 0.0), 1.0)
+    floor = max(float(min_effective_fraction), 1.0e-6)
+    eff_frac = max((1.0 - f_v) * (1.0 - f_w), floor)
+    a_eff_m2 = (a_mm2 * 1.0e-6) * f_st * eff_frac
+    return (h_mm * 1.0e-3) / (k_s * a_eff_m2)
+
+
+def compute_lead_resistance_c_per_w(
+    *,
+    lead_style: Literal["gull_wing", "j_lead", "qfn"] = "gull_wing",
+    leadframe_alloy: Literal["copper", "alloy42"] = "copper",
+    leadframe_k_w_per_mk: float | None = None,
+    lead_length_mm: float | None = None,
+    lead_width_mm: float | None = None,
+    lead_thickness_mm: float | None = None,
+    pad_area_mm2: float | None = None,
+    solder_fillet_rth_c_per_w: float | None = None,
+    solder_k_w_per_mk: float = SOLDER_K_SAC305_W_PER_MK,
+    solder_standoff_mm: float = 0.075,
+    void_fraction: float = 0.0,
+    min_effective_fraction: float = MIN_EFFECTIVE_SOLDER_AREA_FRACTION,
+) -> float:
+    """Compute single-lead thermal resistance R_lead = L/(k*w*t) + R_solder_fillet (C/W)."""
+    def_l, def_w, def_t = _LEAD_STYLE_DEFAULTS_MM.get(
+        lead_style, _LEAD_STYLE_DEFAULTS_MM["gull_wing"]
+    )
+    l_mm = float(lead_length_mm) if lead_length_mm is not None else def_l
+    w_mm = float(lead_width_mm) if lead_width_mm is not None else def_w
+    t_mm = float(lead_thickness_mm) if lead_thickness_mm is not None else def_t
+    if leadframe_k_w_per_mk is not None:
+        k_lf = float(leadframe_k_w_per_mk)
+    elif leadframe_alloy == "alloy42":
+        k_lf = LEADFRAME_K_ALLOY42_W_PER_MK
+    else:
+        k_lf = LEADFRAME_K_COPPER_W_PER_MK
+    if not all(math.isfinite(x) and x > 0.0 for x in (l_mm, w_mm, t_mm, k_lf)):
+        raise ValueError("Lead dimensions and leadframe conductivity must be positive finite.")
+    r_leadframe = (l_mm * 1.0e-3) / (k_lf * (w_mm * 1.0e-3) * (t_mm * 1.0e-3))
+    if solder_fillet_rth_c_per_w is not None:
+        r_fillet = float(solder_fillet_rth_c_per_w)
+        if not math.isfinite(r_fillet) or r_fillet < 0.0:
+            raise ValueError("solder_fillet_rth_c_per_w must be non-negative finite.")
+    else:
+        a_pad = (
+            float(pad_area_mm2)
+            if (pad_area_mm2 is not None and float(pad_area_mm2) > 0.0)
+            else max(w_mm * max(0.5 * l_mm, 0.4), 0.08)
+        )
+        r_fillet = compute_solder_resistance_c_per_w(
+            a_pad,
+            standoff_mm=solder_standoff_mm,
+            solder_k_w_per_mk=solder_k_w_per_mk,
+            stencil_coverage=1.0,
+            void_fraction=void_fraction,
+            via_wick_fraction=0.0,
+            min_effective_fraction=min_effective_fraction,
+        )
+    return r_leadframe + r_fillet
+
+
+def compute_bga_ball_resistance_c_per_w(
+    *,
+    ball_height_mm: float = 0.25,
+    pad_radius_mm: float = 0.15,
+    mid_radius_mm: float | None = None,
+    solder_k_w_per_mk: float = SOLDER_K_SAC305_W_PER_MK,
+    void_fraction: float = 0.0,
+    min_effective_fraction: float = MIN_EFFECTIVE_SOLDER_AREA_FRACTION,
+) -> float:
+    """Compute single BGA solder ball resistance R_ball = h_ball / (k_solder * pi * r_pad * r_mid)."""
+    h_mm = float(ball_height_mm)
+    r_pad = float(pad_radius_mm)
+    r_mid = float(mid_radius_mm) if mid_radius_mm is not None else 1.2 * r_pad
+    k_s = float(solder_k_w_per_mk)
+    if not all(math.isfinite(x) and x > 0.0 for x in (h_mm, r_pad, r_mid, k_s)):
+        raise ValueError("BGA ball dimensions and solder conductivity must be positive finite.")
+    f_v = min(max(float(void_fraction), 0.0), 1.0)
+    floor = max(float(min_effective_fraction), 1.0e-6)
+    eff_frac = max(1.0 - f_v, floor)
+    return (h_mm * 1.0e-3) / (k_s * math.pi * (r_pad * 1.0e-3) * (r_mid * 1.0e-3) * eff_frac)
+
+
+@dataclass(frozen=True, slots=True)
+class InterconnectConfig:
+    """Configurable solder, leadframe, and BGA ball parameters for multi-node interconnect modeling."""
+
+    solder_k_w_per_mk: float = SOLDER_K_SAC305_W_PER_MK
+    solder_standoff_mm: float = 0.075
+    stencil_coverage: float = 0.75
+    void_fraction: float = 0.0
+    via_wick_fraction: float = 0.0
+    min_effective_solder_fraction: float = MIN_EFFECTIVE_SOLDER_AREA_FRACTION
+    leadframe_alloy: Literal["copper", "alloy42"] = "copper"
+    leadframe_k_w_per_mk: float | None = None
+    lead_style: Literal["auto", "gull_wing", "j_lead", "qfn"] = "auto"
+    lead_length_mm: float | None = None
+    lead_width_mm: float | None = None
+    lead_thickness_mm: float | None = None
+    solder_fillet_rth_c_per_w: float | None = None
+    bga_ball_height_mm: float = 0.25
+    bga_pad_radius_mm: float | None = None
+    bga_mid_radius_mm: float | None = None
+    bga_die_shadow_ratio: float = 0.5
+    bga_substrate_r_spread_c_per_w: float | None = None
+    # Optional explicit branch overrides for analytical validation or custom packages.
+    r_epad_branch_c_per_w: float | None = None
+    r_lead_per_pin_c_per_w: float | None = None
+    r_j_to_leads_internal_c_per_w: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PadContactGroups:
+    """Typed mounting-face solder pad groups separating EPAD, peripheral leads, and BGA balls."""
+
+    package_kind: Literal["epad_leads", "leaded", "bga", "generic"] = "generic"
+    epad_wkb_hex: str | None = None
+    epad_area_mm2: float = 0.0
+    lead_wkb_hex: str | None = None
+    lead_count: int = 0
+    lead_area_mm2: float = 0.0
+    lead_pad_wkbs: tuple[str, ...] = ()
+    bga_inner_wkb_hex: str | None = None
+    bga_outer_wkb_hex: str | None = None
+    bga_inner_count: int = 0
+    bga_outer_count: int = 0
+    bga_mean_pad_radius_mm: float = 0.0
+
+
 @dataclass(frozen=True, slots=True)
 class HeatSourceSpec:
     """Component package or localized board heat source (Watts)."""
@@ -462,11 +631,16 @@ class HeatSourceSpec:
     heatsink_h_conv_w_per_m2k: float | None = None
     heatsink_rho_cp_j_per_m3k: float | None = None
     package_capacitance_j_per_k: float | None = None
+    theta_jc_bottom_c_per_w: float | None = None
+    psi_jt_c_per_w: float | None = None
+    psi_jb_c_per_w: float | None = None
+    pad_groups: PadContactGroups | None = None
+    interconnect: InterconnectConfig | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class DeviceThermalResult:
-    """Per-device junction and board thermal summary (JEDEC 2R or surface model)."""
+    """Per-device junction and board thermal summary (JEDEC 2R, multi-node, or surface model)."""
 
     refdes: str
     layer: str
@@ -480,6 +654,17 @@ class DeviceThermalResult:
     heat_to_top_w: float
     heat_to_board_ratio: float
     model_kind: Literal["2r", "surface", "3d_voxel"]
+    case_top_temp_c: float | None = None
+    heat_to_epad_w: float | None = None
+    heat_to_leads_w: float | None = None
+    heat_to_balls_inner_w: float | None = None
+    heat_to_balls_outer_w: float | None = None
+    psi_jt_implied_c_per_w: float | None = None
+    psi_jb_implied_c_per_w: float | None = None
+    psi_jt_spec_c_per_w: float | None = None
+    psi_jb_spec_c_per_w: float | None = None
+    energy_balance_rel_err: float | None = None
+    network_topology: Literal["legacy_2r", "epad_leads", "bga", "leaded", "surface"] = "legacy_2r"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1032,8 +1217,20 @@ def _extract_thermal_hotspots(
 
 
 @dataclass(frozen=True, slots=True)
+class _BoardBranchCoupling:
+    """One interconnect branch connecting an internal package node to PCB grid/foil nodes."""
+
+    branch_kind: Literal["epad", "leads", "bga_inner", "bga_outer"]
+    src_node_idx: int
+    cell_ids: np.ndarray
+    contact_nodes: np.ndarray
+    cell_weights: np.ndarray
+    g_cells: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
 class _JunctionNodeSpec:
-    """Internal precomputed 2R junction node coupling to the 2.5D board grid."""
+    """Internal precomputed 2R or compact multi-node package coupling to the 2.5D board grid."""
 
     refdes: str
     layer: str
@@ -1054,6 +1251,13 @@ class _JunctionNodeSpec:
     case_emissivity: float | None = None
     package_capacitance_j_per_k: float | None = None
     solid_attached: bool = False
+    network_topology: Literal["legacy_2r", "epad_leads", "bga", "leaded"] = "legacy_2r"
+    top_node_idx: int | None = None
+    internal_node_indices: tuple[int, ...] = ()
+    internal_edges: tuple[tuple[int, int, float], ...] = ()
+    board_branches: tuple[_BoardBranchCoupling, ...] = ()
+    psi_jt_spec_c_per_w: float | None = None
+    psi_jb_spec_c_per_w: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1117,6 +1321,19 @@ def _is_mechanical_only_pad(pad: Any) -> bool:
     return bool(pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str)
 
 
+def _pad_land_polygon(pad: Pad) -> BaseGeometry | None:
+    """Return 2D polygonal copper land for a single pad with drill holes subtracted."""
+    if pad.copper_polygons:
+        land = shapely.union_all([to_polygon_geom(cp) for cp in pad.copper_polygons])
+    else:
+        land = to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
+    if len(pad.drill_outline_mm) >= 3:
+        land = land.difference(extract_polygonal(Polygon(pad.drill_outline_mm)))
+    elif pad.drill_mm > 0:
+        land = land.difference(to_polygon_geom((pad.x_mm, pad.y_mm, pad.drill_mm / 2)))
+    return land if land.area > 0.0 else None
+
+
 def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
     """Preserve all physical solder contacts (EPAD/Tab + peripheral leads), excluding mechanical-only pads.
 
@@ -1131,17 +1348,157 @@ def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
         selected = [epad]
     lands = []
     for pad in selected:
-        if pad.copper_polygons:
-            land = shapely.union_all([to_polygon_geom(cp) for cp in pad.copper_polygons])
-        else:
-            land = to_polygon_geom((pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm))
-        if len(pad.drill_outline_mm) >= 3:
-            land = land.difference(extract_polygonal(Polygon(pad.drill_outline_mm)))
-        elif pad.drill_mm > 0:
-            land = land.difference(to_polygon_geom((pad.x_mm, pad.y_mm, pad.drill_mm / 2)))
-        if land.area > 0:
+        land = _pad_land_polygon(pad)
+        if land is not None:
             lands.append(land)
     return shapely.union_all(lands).wkb_hex if lands else None
+
+
+_BGA_HINT_RE = re.compile(r"(?:BGA|WLCSP|CSP|FBGA|LFBGA|TFBGA|PBGA|VFBGA|UFBGA)", re.I)
+
+
+def _is_bga_pad_array(
+    pads: Sequence[Pad],
+    *,
+    footprint: str = "",
+    package_family: str | None = None,
+) -> bool:
+    """Detect whether a mounting-face pad array represents a BGA/CSP ball grid."""
+    if len(pads) < 4:
+        return False
+    hint = f"{footprint or ''} {package_family or ''}"
+    if _BGA_HINT_RE.search(hint):
+        return True
+    if len(pads) < 9:
+        return False
+    # Geometric heuristic: >= 3 distinct X and >= 3 distinct Y grid lines with interior balls.
+    xs = np.array([float(p.x_mm) for p in pads], dtype=np.float64)
+    ys = np.array([float(p.y_mm) for p in pads], dtype=np.float64)
+    span_x = float(xs.max() - xs.min())
+    span_y = float(ys.max() - ys.min())
+    if span_x <= 0.0 or span_y <= 0.0:
+        return False
+    tol = max(0.05, 0.04 * min(span_x, span_y))
+    ux = np.unique(np.round(xs / tol))
+    uy = np.unique(np.round(ys / tol))
+    if len(ux) < 3 or len(uy) < 3:
+        return False
+    # Check that pads are roughly square/circular (aspect ratio <= 1.6) and interior pads exist.
+    aspects = [
+        max(float(p.width_mm), float(p.height_mm)) / max(min(float(p.width_mm), float(p.height_mm)), 1e-6)
+        for p in pads
+        if float(p.width_mm) > 0.0 and float(p.height_mm) > 0.0
+    ]
+    if not aspects or float(np.median(aspects)) > 1.6:
+        return False
+    xmin, xmax = float(xs.min()), float(xs.max())
+    ymin, ymax = float(ys.min()), float(ys.max())
+    interior = np.sum(
+        (xs > xmin + 0.15 * span_x)
+        & (xs < xmax - 0.15 * span_x)
+        & (ys > ymin + 0.15 * span_y)
+        & (ys < ymax - 0.15 * span_y)
+    )
+    return int(interior) >= 1
+
+
+def extract_typed_pad_contacts(
+    pads: Sequence[Pad],
+    epad: Pad | None,
+    *,
+    footprint: str = "",
+    package_family: str | None = None,
+    die_shadow_ratio: float = 0.5,
+) -> PadContactGroups:
+    """Split mounting-face pads into typed contact groups for EPAD, peripheral leads, and BGA balls."""
+    electrical: list[Pad] = [p for p in pads if not _is_mechanical_only_pad(p)]
+    if epad is not None and epad not in electrical and not _is_mechanical_only_pad(epad):
+        electrical.append(epad)
+    if not electrical:
+        return PadContactGroups(package_kind="generic")
+
+    if epad is None and _is_bga_pad_array(
+        electrical, footprint=footprint, package_family=package_family
+    ):
+        xs = np.array([float(p.x_mm) for p in electrical], dtype=np.float64)
+        ys = np.array([float(p.y_mm) for p in electrical], dtype=np.float64)
+        cx = 0.5 * (float(xs.min()) + float(xs.max()))
+        cy = 0.5 * (float(ys.min()) + float(ys.max()))
+        hx = max(0.5 * (float(xs.max()) - float(xs.min())), 1.0e-6)
+        hy = max(0.5 * (float(ys.max()) - float(ys.min())), 1.0e-6)
+        ratio = min(max(float(die_shadow_ratio), 0.15), 0.85)
+        inner_lands: list[BaseGeometry] = []
+        outer_lands: list[BaseGeometry] = []
+        radii: list[float] = []
+        scored: list[tuple[float, BaseGeometry]] = []
+        for p in electrical:
+            land = _pad_land_polygon(p)
+            if land is None:
+                continue
+            radii.append(math.sqrt(land.area / math.pi))
+            nx_d = abs(float(p.x_mm) - cx) / hx
+            ny_d = abs(float(p.y_mm) - cy) / hy
+            d_inf = max(nx_d, ny_d)
+            scored.append((d_inf, land))
+            if d_inf <= ratio + 1.0e-9:
+                inner_lands.append(land)
+            else:
+                outer_lands.append(land)
+        # Ensure both die-shadow and perimeter zones are populated when >= 4 balls exist.
+        if (not inner_lands or not outer_lands) and len(scored) >= 4:
+            scored.sort(key=lambda item: item[0])
+            split = max(1, min(len(scored) - 1, int(round(len(scored) * ratio * ratio))))
+            inner_lands = [item[1] for item in scored[:split]]
+            outer_lands = [item[1] for item in scored[split:]]
+        inner_u = shapely.union_all(inner_lands) if inner_lands else None
+        outer_u = shapely.union_all(outer_lands) if outer_lands else None
+        return PadContactGroups(
+            package_kind="bga",
+            bga_inner_wkb_hex=inner_u.wkb_hex if inner_u is not None and inner_u.area > 0 else None,
+            bga_outer_wkb_hex=outer_u.wkb_hex if outer_u is not None and outer_u.area > 0 else None,
+            bga_inner_count=len(inner_lands),
+            bga_outer_count=len(outer_lands),
+            bga_mean_pad_radius_mm=float(np.mean(radii)) if radii else 0.15,
+        )
+
+    if epad is not None:
+        epad_land = _pad_land_polygon(epad)
+        lead_lands: list[BaseGeometry] = []
+        lead_wkbs: list[str] = []
+        for p in electrical:
+            if p is epad:
+                continue
+            land = _pad_land_polygon(p)
+            if land is not None:
+                lead_lands.append(land)
+                lead_wkbs.append(land.wkb_hex)
+        lead_u = shapely.union_all(lead_lands) if lead_lands else None
+        return PadContactGroups(
+            package_kind="epad_leads",
+            epad_wkb_hex=epad_land.wkb_hex if epad_land is not None else None,
+            epad_area_mm2=float(epad_land.area) if epad_land is not None else 0.0,
+            lead_wkb_hex=lead_u.wkb_hex if lead_u is not None and lead_u.area > 0 else None,
+            lead_count=len(lead_lands),
+            lead_area_mm2=float(lead_u.area) if lead_u is not None else 0.0,
+            lead_pad_wkbs=tuple(lead_wkbs),
+        )
+
+    lead_lands = []
+    lead_wkbs = []
+    for p in electrical:
+        land = _pad_land_polygon(p)
+        if land is not None:
+            lead_lands.append(land)
+            lead_wkbs.append(land.wkb_hex)
+    lead_u = shapely.union_all(lead_lands) if lead_lands else None
+    pkg_kind: Literal["leaded", "generic"] = "leaded" if len(lead_lands) >= 2 else "generic"
+    return PadContactGroups(
+        package_kind=pkg_kind,
+        lead_wkb_hex=lead_u.wkb_hex if lead_u is not None and lead_u.area > 0 else None,
+        lead_count=len(lead_lands),
+        lead_area_mm2=float(lead_u.area) if lead_u is not None else 0.0,
+        lead_pad_wkbs=tuple(lead_wkbs),
+    )
 
 
 def detect_epad_pad(ref_pads: Sequence[Any], comp: Any | None = None) -> Any | None:
@@ -1711,8 +2068,52 @@ def extract_device_heat_sources_from_board(
             # even when the package name happens to match a 2R template.
             theta_jb = theta_jc = theta_ja = heatsink_rth = epad_region = None
             contact_wkb = block_contact.wkb_hex if block_contact is not None else None
+            pad_groups = None
+            theta_jc_bot = psi_jt = psi_jb = None
+            interconnect_cfg = None
         else:
             contact_wkb = _pad_contact_wkb_hex(layer_pads, epad_pad)
+            pad_groups = extract_typed_pad_contacts(
+                layer_pads,
+                epad_pad,
+                footprint=footprint_str,
+                package_family=template.package_family if template is not None else pkg_family,
+            )
+            # Only flow verified multi-node thermal metadata when junction model is enabled (V1/V3).
+            if theta_jb is not None and resolved is not None and not resolved.pad_heat_only:
+                theta_jc_bot = resolved.theta_jc_bottom_c_per_w
+                psi_jt = resolved.psi_jt_c_per_w
+                psi_jb = resolved.psi_jb_c_per_w
+            else:
+                theta_jc_bot = psi_jt = psi_jb = None
+            # Estimate uncapped via-in-pad wicking loss when thermal vias pierce the EPAD.
+            interconnect_cfg = None
+            if (
+                theta_jb is not None
+                and pad_groups is not None
+                and pad_groups.package_kind == "epad_leads"
+                and pad_groups.epad_wkb_hex is not None
+                and pad_groups.epad_area_mm2 > 0.0
+                and getattr(board, "vias", None)
+            ):
+                epad_geom = shapely.from_wkb(pad_groups.epad_wkb_hex)
+                uncapped_bores = []
+                for v in board.vias:
+                    if float(getattr(v, "drill_mm", 0.0) or 0.0) <= 0.0:
+                        continue
+                    if float(getattr(v, "fill_k_w_per_mk", 0.0) or 0.0) > 0.0:
+                        continue
+                    pt = shapely.Point(float(v.x_mm), float(v.y_mm))
+                    if epad_geom.covers(pt):
+                        uncapped_bores.append(pt.buffer(0.5 * float(v.drill_mm), quad_segs=24))
+                if uncapped_bores:
+                    drill_frac = (
+                        epad_geom.intersection(shapely.union_all(uncapped_bores)).area
+                        / pad_groups.epad_area_mm2
+                    )
+                    wick_frac = compute_epad_via_wick_fraction(drill_frac)
+                    if wick_frac > 0.0:
+                        interconnect_cfg = InterconnectConfig(via_wick_fraction=wick_frac)
         sources.append(
             HeatSourceSpec(
                 name=refdes,
@@ -1735,9 +2136,17 @@ def extract_device_heat_sources_from_board(
                 body_area_mm2=body_area_mm2,
                 epad_region=epad_region,
                 theta_ja_c_per_w=float(theta_ja) if theta_ja is not None else None,
-                jesd51_footprint_coupling=theta_jb is not None,
+                jesd51_footprint_coupling=bool(
+                    theta_jb is not None
+                    and (pad_groups is None or pad_groups.package_kind == "generic")
+                ),
                 contact_wkb_hex=contact_wkb,
                 uniform_component_area=block,
+                theta_jc_bottom_c_per_w=float(theta_jc_bot) if theta_jc_bot is not None else None,
+                psi_jt_c_per_w=float(psi_jt) if psi_jt is not None else None,
+                psi_jb_c_per_w=float(psi_jb) if psi_jb is not None else None,
+                pad_groups=pad_groups,
+                interconnect=interconnect_cfg,
             )
         )
 
@@ -2046,6 +2455,8 @@ class CachedThermalModel:
         self.n_grid = self.n_layers * self.ny * self.nx
         self.junction_specs = junction_specs
         self.surface_specs = surface_specs
+        self._n_pkg_nodes = sum(1 + len(j.internal_node_indices) for j in junction_specs)
+        self._has_multi_node = any(bool(j.board_branches) for j in junction_specs)
         self.n_total = len(base_diag)  # grid, junctions, then secondary foil fragments
         self.ambient_temp_c = ambient_temp_c
         self.materials = materials
@@ -2104,7 +2515,11 @@ class CachedThermalModel:
         self.solid_meshes = solid_meshes
         self.solid_node_offsets = solid_node_offsets
         self.n_solid_voxels = sum(m.n_cells for m in solid_meshes)
-        self.solid_node_start = self.n_grid + len(self.junction_specs)
+        self.solid_node_start = (
+            solid_node_offsets[0]
+            if solid_node_offsets
+            else (self.n_grid + len(self.junction_specs))
+        )
         self.solid_ext_nodes = (
             solid_ext_nodes if solid_ext_nodes is not None else np.zeros(0, dtype=np.int32)
         )
@@ -2295,7 +2710,8 @@ class CachedThermalModel:
             and len(self.sec_all_nodes) == 0
             and self.n_solid_voxels == 0
             and self.n_voxel_nodes == 0
-            and len(self.junction_specs) <= 64
+            and not self._has_multi_node
+            and self._n_pkg_nodes <= 64
         ):
             hier = self._schur_hierarchy
             if hier is None or self._schur_shape != matrix.shape or not hier.try_update_diagonal(
@@ -2749,22 +3165,6 @@ class CachedThermalModel:
                 remaining_budget -= mesh_s.n_cells
                 solid_meshes_list.append(mesh_s)
 
-        n_solid_voxels = sum(m.n_cells for m in solid_meshes_list)
-        n_junc_expected = sum(
-            src.power_w > 0 and src.theta_jb_c_per_w is not None for src in heat_sources
-        )
-        solid_node_start = n_grid + n_junc_expected
-        solid_node_offsets_list: list[int] = []
-        cur_solid_off = solid_node_start
-        for m_s in solid_meshes_list:
-            solid_node_offsets_list.append(cur_solid_off)
-            cur_solid_off += m_s.n_cells
-
-        next_node = solid_node_start + n_solid_voxels
-        fragment_start = {}
-        for i, graph in foil.items():
-            fragment_start[i] = next_node
-            next_node += len(graph.secondary_cells)
         # Pre-check which components have valid manifold 3D solids so we avoid
         # double-injecting power via both a 2R junction node and 3D voxels.
         effective_3d_specs: list[Solid3DThermalSpec] = list(solid_3d_specs)
@@ -2777,6 +3177,62 @@ class CachedThermalModel:
                 for s in s3d.solids
             ):
                 voxel_refdes_map[s3d.refdes] = s_i
+        next_node = n_grid
+        foil_rel_start: dict[int, int] = {}
+        n_foil_sec = 0
+        for i, graph in foil.items():
+            foil_rel_start[i] = n_foil_sec
+            n_foil_sec += len(graph.secondary_cells)
+
+        def _rasterize_contact(
+            geom: Any,
+            layer_i: int,
+            clip_mask: np.ndarray | None,
+            uniform_area: bool,
+        ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+            w_arr = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, clip_mask)
+            hr, hc = np.nonzero(w_arr > 0.0)
+            if len(hr) == 0:
+                return None
+            c_ids = node_id[layer_i, hr, hc]
+            c_weights = w_arr[hr, hc]
+            c_nodes = c_ids
+            if layer_i in foil and isinstance(geom, BaseGeometry):
+                graph = foil[layer_i]
+                split_ids = node_id[layer_i].ravel()[graph.secondary_cells]
+                selected = np.flatnonzero(np.isin(split_ids, c_ids))
+                if selected.size:
+                    pos = np.searchsorted(c_ids, split_ids[selected])
+                    secondary = _contact_intersection_areas(graph.secondary_parts[selected], geom)
+                    total = np.zeros(len(c_ids))
+                    if uniform_area:
+                        total[:] = c_weights * geom.area
+                    else:
+                        total[pos] = _contact_intersection_areas(
+                            graph.primary_parts[selected], geom
+                        )
+                        np.add.at(total, pos, secondary)
+                    hits = (secondary > 0) & (total[pos] > 0.0)
+                    if np.any(hits):
+                        shares = c_weights[pos[hits]] * secondary[hits] / total[pos[hits]]
+                        np.subtract.at(c_weights, pos[hits], shares)
+                        np.maximum(c_weights, 0.0, out=c_weights)
+                        # Tag secondary foil nodes with negative indices until package nodes finish.
+                        sec_tags = -(1 + foil_rel_start[layer_i] + selected[hits])
+                        c_nodes = np.r_[c_ids, sec_tags]
+                        c_ids = np.r_[c_ids, split_ids[selected[hits]]]
+                        c_weights = np.r_[c_weights, shares]
+                        w_sum = float(c_weights.sum())
+                        if w_sum > 0.0:
+                            c_weights /= w_sum
+            return c_ids, c_nodes, c_weights
+
+        def _geom_area_mm2(geom: Any, n_cells_fallback: int) -> float:
+            if isinstance(geom, BaseGeometry):
+                return max(float(geom.area), 1.0e-6)
+            if isinstance(geom, tuple) and len(geom) == 4:
+                return max(float(geom[2]) * float(geom[3]), 1.0e-6)
+            return max(float(n_cells_fallback) * dx_mm * dy_mm, 1.0e-6)
 
         for src in heat_sources:
             if src.name in voxel_refdes_map:
@@ -2802,52 +3258,22 @@ class CachedThermalModel:
             if src.power_w == 0.0:
                 continue
             l_i = layer_idx[src.layer]
-            contact = src.epad_region if src.epad_region is not None else src.region
-            if src.contact_wkb_hex is not None:
-                contact = shapely.from_wkb(src.contact_wkb_hex)
-            # Heat reaches other layers via board conductances and plated holes.
-            weights = _region_overlap_weights(
-                contact, x_arr, y_arr, dx_mm, dy_mm,
-                None if src.contact_clipped_to_board else a_board,
-            )
-            hit_r, hit_c = np.nonzero(weights > 0.0)
-            if len(hit_r) == 0:
-                raise ValueError(
-                    f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
-                )
-            cell_ids = node_id[l_i, hit_r, hit_c]
-            cell_weights = weights[hit_r, hit_c]
+            clip_mask = None if src.contact_clipped_to_board else a_board
 
-            n_cells = len(cell_ids)
-            contact_nodes = cell_ids
-            if l_i in foil and isinstance(contact, BaseGeometry):
-                # A small pad may be the secondary island in a plane cell.
-                # Retain raster IDs for heat-map reporting, but deposit heat
-                # on the actual pad node, never the larger unrelated plane.
-                graph = foil[l_i]
-                split_ids = node_id[l_i].ravel()[graph.secondary_cells]
-                selected = np.flatnonzero(np.isin(split_ids, cell_ids))
-                if selected.size:
-                    pos = np.searchsorted(cell_ids, split_ids[selected])
-                    secondary = _contact_intersection_areas(graph.secondary_parts[selected], contact)
-                    total = np.zeros(len(cell_ids))
-                    if src.uniform_component_area:
-                        # A heat block covers solder mask and substrate as well
-                        # as copper. Uncovered area stays on the dielectric grid.
-                        total[:] = cell_weights * contact.area
-                    else:
-                        total[pos] = _contact_intersection_areas(
-                            graph.primary_parts[selected], contact
-                        )
-                        np.add.at(total, pos, secondary)
-                    hits = secondary > 0
-                    shares = cell_weights[pos[hits]] * secondary[hits] / total[pos[hits]]
-                    np.subtract.at(cell_weights, pos[hits], shares)
-                    np.maximum(cell_weights, 0.0, out=cell_weights)
-                    contact_nodes = np.r_[cell_ids, fragment_start[l_i] + selected[hits]]
-                    cell_ids = np.r_[cell_ids, split_ids[selected[hits]]]
-                    cell_weights = np.r_[cell_weights, shares]
-                    cell_weights /= cell_weights.sum()
+            # Determine whether to build a compact multi-node interconnect network (<= 4 nodes)
+            # or honor legacy JEDEC 2R footprint coupling (jesd51_footprint_coupling=True).
+            use_multi_node = (
+                src.theta_jb_c_per_w is not None
+                and not src.jesd51_footprint_coupling
+                and (
+                    (
+                        src.pad_groups is not None
+                        and src.pad_groups.package_kind in {"epad_leads", "bga", "leaded"}
+                    )
+                    or (src.epad_region is not None and src.contact_wkb_hex is not None)
+                    or (src.epad_region is not None and src.interconnect is not None)
+                )
+            )
 
             case_emissivity: float | None = None
             if src.case_emissivity is not None:
@@ -2884,6 +3310,492 @@ class CachedThermalModel:
                         "must be positive."
                     )
 
+                if use_multi_node:
+                    cfg = src.interconnect or InterconnectConfig()
+                    pg = src.pad_groups
+                    j_node_idx = next_node
+                    next_node += 1
+                    extra_nodes: list[int] = []
+                    internal_edges: list[tuple[int, int, float]] = []
+                    board_branches: list[_BoardBranchCoupling] = []
+
+                    # Allocate explicit case-top node C_top when a finite positive R_jc_top exists
+                    # and heatsink_rth is not an ideal 0 K/W short to ambient.
+                    top_node_idx: int | None = None
+                    if (
+                        theta_jc is not None
+                        and theta_jc > 0.0
+                        and (hs_rth is None or hs_rth > 0.0)
+                    ):
+                        top_node_idx = next_node
+                        next_node += 1
+                        extra_nodes.append(top_node_idx)
+                        internal_edges.append((j_node_idx, top_node_idx, 1.0 / theta_jc))
+
+                    pkg_kind = pg.package_kind if pg is not None else "epad_leads"
+                    topology: Literal["legacy_2r", "epad_leads", "bga", "leaded"] = "epad_leads"
+
+                    if pkg_kind == "bga" and pg is not None:
+                        topology = "bga"
+                        inner_geom = (
+                            shapely.from_wkb(pg.bga_inner_wkb_hex)
+                            if pg.bga_inner_wkb_hex is not None
+                            else None
+                        )
+                        outer_geom = (
+                            shapely.from_wkb(pg.bga_outer_wkb_hex)
+                            if pg.bga_outer_wkb_hex is not None
+                            else None
+                        )
+                        r_pad_mm = (
+                            float(cfg.bga_pad_radius_mm)
+                            if cfg.bga_pad_radius_mm is not None
+                            else (
+                                pg.bga_mean_pad_radius_mm
+                                if pg.bga_mean_pad_radius_mm > 0.0
+                                else 0.15
+                            )
+                        )
+                        r_ball = compute_bga_ball_resistance_c_per_w(
+                            ball_height_mm=cfg.bga_ball_height_mm,
+                            pad_radius_mm=r_pad_mm,
+                            mid_radius_mm=cfg.bga_mid_radius_mm,
+                            solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                            void_fraction=cfg.void_fraction,
+                            min_effective_fraction=cfg.min_effective_solder_fraction,
+                        )
+                        r_ball_nom = compute_bga_ball_resistance_c_per_w(
+                            ball_height_mm=cfg.bga_ball_height_mm,
+                            pad_radius_mm=r_pad_mm,
+                            mid_radius_mm=cfg.bga_mid_radius_mm,
+                            solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                            void_fraction=0.0,
+                            min_effective_fraction=cfg.min_effective_solder_fraction,
+                        )
+                        n_in = max(int(pg.bga_inner_count), 1)
+                        n_out = max(int(pg.bga_outer_count), 0)
+                        if (
+                            src.theta_jc_bottom_c_per_w is not None
+                            and float(src.theta_jc_bottom_c_per_w) > 0.0
+                        ):
+                            r_j_sub = float(src.theta_jc_bottom_c_per_w)
+                        else:
+                            r_j_sub = max(theta_jb - r_ball_nom / float(n_in), 0.25 * theta_jb)
+                        r_spread = (
+                            float(cfg.bga_substrate_r_spread_c_per_w)
+                            if (
+                                cfg.bga_substrate_r_spread_c_per_w is not None
+                                and float(cfg.bga_substrate_r_spread_c_per_w) > 0.0
+                            )
+                            else max(0.5 * theta_jb, 2.0)
+                        )
+                        s_inner_idx = next_node
+                        next_node += 1
+                        extra_nodes.append(s_inner_idx)
+                        internal_edges.append((j_node_idx, s_inner_idx, 1.0 / r_j_sub))
+                        if inner_geom is not None:
+                            rast_in = _rasterize_contact(
+                                inner_geom, l_i, clip_mask, src.uniform_component_area
+                            )
+                            if rast_in is not None:
+                                c_ids_i, c_nodes_i, c_w_i = rast_in
+                                g_in = float(n_in) / r_ball
+                                board_branches.append(
+                                    _BoardBranchCoupling(
+                                        branch_kind="bga_inner",
+                                        src_node_idx=s_inner_idx,
+                                        cell_ids=c_ids_i,
+                                        contact_nodes=c_nodes_i,
+                                        cell_weights=c_w_i,
+                                        g_cells=g_in * c_w_i,
+                                    )
+                                )
+                        if outer_geom is not None and n_out > 0:
+                            rast_out = _rasterize_contact(
+                                outer_geom, l_i, clip_mask, src.uniform_component_area
+                            )
+                            if rast_out is not None:
+                                s_outer_idx = next_node
+                                next_node += 1
+                                extra_nodes.append(s_outer_idx)
+                                internal_edges.append((s_inner_idx, s_outer_idx, 1.0 / r_spread))
+                                c_ids_o, c_nodes_o, c_w_o = rast_out
+                                g_out = float(n_out) / r_ball
+                                board_branches.append(
+                                    _BoardBranchCoupling(
+                                        branch_kind="bga_outer",
+                                        src_node_idx=s_outer_idx,
+                                        cell_ids=c_ids_o,
+                                        contact_nodes=c_nodes_o,
+                                        cell_weights=c_w_o,
+                                        g_cells=g_out * c_w_o,
+                                    )
+                                )
+
+                    elif pkg_kind == "leaded" and pg is not None:
+                        topology = "leaded"
+                        n_leads = max(int(pg.lead_count), 1)
+                        lead_style_use: Literal["gull_wing", "j_lead", "qfn"] = (
+                            "gull_wing" if cfg.lead_style == "auto" else cfg.lead_style
+                        )
+                        pad_area_single = (
+                            pg.lead_area_mm2 / float(n_leads) if pg.lead_area_mm2 > 0.0 else None
+                        )
+                        r_lead_single = (
+                            float(cfg.r_lead_per_pin_c_per_w)
+                            if cfg.r_lead_per_pin_c_per_w is not None
+                            else compute_lead_resistance_c_per_w(
+                                lead_style=lead_style_use,
+                                leadframe_alloy=cfg.leadframe_alloy,
+                                leadframe_k_w_per_mk=cfg.leadframe_k_w_per_mk,
+                                lead_length_mm=cfg.lead_length_mm,
+                                lead_width_mm=cfg.lead_width_mm,
+                                lead_thickness_mm=cfg.lead_thickness_mm,
+                                pad_area_mm2=pad_area_single,
+                                solder_fillet_rth_c_per_w=cfg.solder_fillet_rth_c_per_w,
+                                solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                                solder_standoff_mm=cfg.solder_standoff_mm,
+                                void_fraction=cfg.void_fraction,
+                                min_effective_fraction=cfg.min_effective_solder_fraction,
+                            )
+                        )
+                        r_lead_nom = (
+                            float(cfg.r_lead_per_pin_c_per_w)
+                            if cfg.r_lead_per_pin_c_per_w is not None
+                            else compute_lead_resistance_c_per_w(
+                                lead_style=lead_style_use,
+                                leadframe_alloy=cfg.leadframe_alloy,
+                                leadframe_k_w_per_mk=cfg.leadframe_k_w_per_mk,
+                                lead_length_mm=cfg.lead_length_mm,
+                                lead_width_mm=cfg.lead_width_mm,
+                                lead_thickness_mm=cfg.lead_thickness_mm,
+                                pad_area_mm2=pad_area_single,
+                                solder_fillet_rth_c_per_w=cfg.solder_fillet_rth_c_per_w,
+                                solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                                solder_standoff_mm=cfg.solder_standoff_mm,
+                                void_fraction=0.0,
+                                min_effective_fraction=cfg.min_effective_solder_fraction,
+                            )
+                        )
+                        if cfg.r_j_to_leads_internal_c_per_w is not None:
+                            r_j_leads = float(cfg.r_j_to_leads_internal_c_per_w)
+                        else:
+                            r_j_leads = max(theta_jb - r_lead_nom / float(n_leads), 0.2 * theta_jb)
+                        if r_j_leads > 0.0:
+                            p_leads_idx = next_node
+                            next_node += 1
+                            extra_nodes.append(p_leads_idx)
+                            internal_edges.append((j_node_idx, p_leads_idx, 1.0 / r_j_leads))
+                        else:
+                            p_leads_idx = j_node_idx
+
+                        # Couple each lead pad individually to its actual copper island when available.
+                        lead_cids_list: list[np.ndarray] = []
+                        lead_cnodes_list: list[np.ndarray] = []
+                        lead_g_list: list[np.ndarray] = []
+                        if pg.lead_pad_wkbs:
+                            g_pin = 1.0 / r_lead_single
+                            for wkb in pg.lead_pad_wkbs:
+                                rast_p = _rasterize_contact(
+                                    shapely.from_wkb(wkb), l_i, clip_mask, src.uniform_component_area
+                                )
+                                if rast_p is not None:
+                                    c_i, c_n, c_w = rast_p
+                                    lead_cids_list.append(c_i)
+                                    lead_cnodes_list.append(c_n)
+                                    lead_g_list.append(g_pin * c_w)
+                        elif pg.lead_wkb_hex is not None:
+                            rast_l = _rasterize_contact(
+                                shapely.from_wkb(pg.lead_wkb_hex),
+                                l_i,
+                                clip_mask,
+                                src.uniform_component_area,
+                            )
+                            if rast_l is not None:
+                                c_i, c_n, c_w = rast_l
+                                lead_cids_list.append(c_i)
+                                lead_cnodes_list.append(c_n)
+                                lead_g_list.append((float(n_leads) / r_lead_single) * c_w)
+                        if lead_g_list:
+                            c_ids_l = np.concatenate(lead_cids_list)
+                            c_nodes_l = np.concatenate(lead_cnodes_list)
+                            g_l = np.concatenate(lead_g_list)
+                            g_sum = float(np.sum(g_l))
+                            board_branches.append(
+                                _BoardBranchCoupling(
+                                    branch_kind="leads",
+                                    src_node_idx=p_leads_idx,
+                                    cell_ids=c_ids_l,
+                                    contact_nodes=c_nodes_l,
+                                    cell_weights=g_l / g_sum if g_sum > 0.0 else g_l,
+                                    g_cells=g_l,
+                                )
+                            )
+
+                    else:
+                        # EPAD + peripheral leads topology (keeps epad_region separate from contact_wkb_hex).
+                        topology = "epad_leads"
+                        if pg is not None and pg.epad_wkb_hex is not None:
+                            epad_geom: Any = shapely.from_wkb(pg.epad_wkb_hex)
+                            epad_area_mm2 = pg.epad_area_mm2
+                        elif src.epad_region is not None:
+                            epad_geom = (
+                                to_polygon_geom(src.epad_region)
+                                if not isinstance(src.epad_region, BaseGeometry)
+                                else src.epad_region
+                            )
+                            epad_area_mm2 = float(epad_geom.area)
+                        else:
+                            epad_geom = None
+                            epad_area_mm2 = 0.0
+
+                        lead_geom: BaseGeometry | None = None
+                        lead_pad_wkbs: tuple[str, ...] = ()
+                        if pg is not None and pg.lead_wkb_hex is not None:
+                            lead_geom = shapely.from_wkb(pg.lead_wkb_hex)
+                            lead_count = max(int(pg.lead_count), 1)
+                            lead_area_mm2 = pg.lead_area_mm2
+                            lead_pad_wkbs = pg.lead_pad_wkbs
+                        elif src.contact_wkb_hex is not None and epad_geom is not None:
+                            full_contact = shapely.from_wkb(src.contact_wkb_hex)
+                            diff_geom = full_contact.difference(epad_geom)
+                            if diff_geom.area > 1.0e-6:
+                                lead_geom = diff_geom
+                                lead_area_mm2 = float(diff_geom.area)
+                                lead_count = (
+                                    len(diff_geom.geoms)
+                                    if hasattr(diff_geom, "geoms")
+                                    else 1
+                                )
+                            else:
+                                lead_count = 0
+                                lead_area_mm2 = 0.0
+                        else:
+                            lead_count = 0
+                            lead_area_mm2 = 0.0
+
+                        if epad_geom is not None:
+                            rast_ep = _rasterize_contact(
+                                epad_geom, l_i, clip_mask, src.uniform_component_area
+                            )
+                            if rast_ep is not None:
+                                c_ids_ep, c_nodes_ep, c_w_ep = rast_ep
+                                ep_area = (
+                                    epad_area_mm2
+                                    if epad_area_mm2 > 0.0
+                                    else _geom_area_mm2(epad_geom, len(c_ids_ep))
+                                )
+                                r_solder_ep = compute_solder_resistance_c_per_w(
+                                    ep_area,
+                                    standoff_mm=cfg.solder_standoff_mm,
+                                    solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                                    stencil_coverage=cfg.stencil_coverage,
+                                    void_fraction=cfg.void_fraction,
+                                    via_wick_fraction=cfg.via_wick_fraction,
+                                    min_effective_fraction=cfg.min_effective_solder_fraction,
+                                )
+                                r_solder_nom = compute_solder_resistance_c_per_w(
+                                    ep_area,
+                                    standoff_mm=cfg.solder_standoff_mm,
+                                    solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                                    stencil_coverage=cfg.stencil_coverage,
+                                    void_fraction=0.0,
+                                    via_wick_fraction=0.0,
+                                    min_effective_fraction=cfg.min_effective_solder_fraction,
+                                )
+                                if cfg.r_epad_branch_c_per_w is not None:
+                                    r_tot_ep = float(cfg.r_epad_branch_c_per_w)
+                                    if r_tot_ep <= 0.0:
+                                        raise ValueError("r_epad_branch_c_per_w must be positive.")
+                                    # When an explicit EPAD branch resistance is given, preserve exact
+                                    # series sum R_j_epad + R_solder = r_epad_branch_c_per_w at nominal
+                                    # solder, while letting void/wick perturbations shift R_solder.
+                                    if r_solder_nom < r_tot_ep:
+                                        r_j_ep = r_tot_ep - r_solder_nom
+                                        r_sol_use = r_solder_ep
+                                    else:
+                                        r_j_ep = 0.0
+                                        r_sol_use = r_tot_ep * (r_solder_ep / r_solder_nom)
+                                elif (
+                                    src.theta_jc_bottom_c_per_w is not None
+                                    and float(src.theta_jc_bottom_c_per_w) > 0.0
+                                ):
+                                    r_j_ep = float(src.theta_jc_bottom_c_per_w)
+                                    r_sol_use = r_solder_ep
+                                else:
+                                    r_j_ep = max(theta_jb - r_solder_nom, 0.2 * theta_jb)
+                                    r_sol_use = r_solder_ep
+
+                                if r_j_ep > 0.0:
+                                    p_epad_idx = next_node
+                                    next_node += 1
+                                    extra_nodes.append(p_epad_idx)
+                                    internal_edges.append((j_node_idx, p_epad_idx, 1.0 / r_j_ep))
+                                else:
+                                    p_epad_idx = j_node_idx
+                                g_ep_solder = 1.0 / r_sol_use
+                                board_branches.append(
+                                    _BoardBranchCoupling(
+                                        branch_kind="epad",
+                                        src_node_idx=p_epad_idx,
+                                        cell_ids=c_ids_ep,
+                                        contact_nodes=c_nodes_ep,
+                                        cell_weights=c_w_ep,
+                                        g_cells=g_ep_solder * c_w_ep,
+                                    )
+                                )
+
+                        if lead_geom is not None and lead_count > 0:
+                            lead_style_ep: Literal["gull_wing", "j_lead", "qfn"] = (
+                                "qfn" if cfg.lead_style == "auto" else cfg.lead_style
+                            )
+                            pad_area_l = (
+                                lead_area_mm2 / float(lead_count) if lead_area_mm2 > 0.0 else None
+                            )
+                            r_lead_pin = (
+                                float(cfg.r_lead_per_pin_c_per_w)
+                                if cfg.r_lead_per_pin_c_per_w is not None
+                                else compute_lead_resistance_c_per_w(
+                                    lead_style=lead_style_ep,
+                                    leadframe_alloy=cfg.leadframe_alloy,
+                                    leadframe_k_w_per_mk=cfg.leadframe_k_w_per_mk,
+                                    lead_length_mm=cfg.lead_length_mm,
+                                    lead_width_mm=cfg.lead_width_mm,
+                                    lead_thickness_mm=cfg.lead_thickness_mm,
+                                    pad_area_mm2=pad_area_l,
+                                    solder_fillet_rth_c_per_w=cfg.solder_fillet_rth_c_per_w,
+                                    solder_k_w_per_mk=cfg.solder_k_w_per_mk,
+                                    solder_standoff_mm=cfg.solder_standoff_mm,
+                                    void_fraction=cfg.void_fraction,
+                                    min_effective_fraction=cfg.min_effective_solder_fraction,
+                                )
+                            )
+                            r_j_leads_ep = (
+                                float(cfg.r_j_to_leads_internal_c_per_w)
+                                if cfg.r_j_to_leads_internal_c_per_w is not None
+                                else max(4.0 * theta_jb, 25.0)
+                            )
+                            # Keep total extra internal nodes <= 3 (total <= 4 including J).
+                            if r_j_leads_ep > 0.0 and len(extra_nodes) < 3:
+                                p_leads_idx = next_node
+                                next_node += 1
+                                extra_nodes.append(p_leads_idx)
+                                internal_edges.append((j_node_idx, p_leads_idx, 1.0 / r_j_leads_ep))
+                                g_leads_tot = float(lead_count) / r_lead_pin
+                            else:
+                                p_leads_idx = j_node_idx
+                                g_leads_tot = 1.0 / (
+                                    r_j_leads_ep + r_lead_pin / float(lead_count)
+                                )
+                            lead_cids_ep: list[np.ndarray] = []
+                            lead_cnodes_ep: list[np.ndarray] = []
+                            lead_g_ep: list[np.ndarray] = []
+                            if lead_pad_wkbs:
+                                g_per_pad = g_leads_tot / float(len(lead_pad_wkbs))
+                                for wkb in lead_pad_wkbs:
+                                    rast_p = _rasterize_contact(
+                                        shapely.from_wkb(wkb),
+                                        l_i,
+                                        clip_mask,
+                                        src.uniform_component_area,
+                                    )
+                                    if rast_p is not None:
+                                        c_i, c_n, c_w = rast_p
+                                        lead_cids_ep.append(c_i)
+                                        lead_cnodes_ep.append(c_n)
+                                        lead_g_ep.append(g_per_pad * c_w)
+                            else:
+                                rast_l = _rasterize_contact(
+                                    lead_geom, l_i, clip_mask, src.uniform_component_area
+                                )
+                                if rast_l is not None:
+                                    c_i, c_n, c_w = rast_l
+                                    lead_cids_ep.append(c_i)
+                                    lead_cnodes_ep.append(c_n)
+                                    lead_g_ep.append(g_leads_tot * c_w)
+                            if lead_g_ep:
+                                c_ids_l = np.concatenate(lead_cids_ep)
+                                c_nodes_l = np.concatenate(lead_cnodes_ep)
+                                g_l = np.concatenate(lead_g_ep)
+                                g_sum = float(np.sum(g_l))
+                                board_branches.append(
+                                    _BoardBranchCoupling(
+                                        branch_kind="leads",
+                                        src_node_idx=p_leads_idx,
+                                        cell_ids=c_ids_l,
+                                        contact_nodes=c_nodes_l,
+                                        cell_weights=g_l / g_sum if g_sum > 0.0 else g_l,
+                                        g_cells=g_l,
+                                    )
+                                )
+
+                    if not board_branches:
+                        # Fallback to legacy contact if multi-node geometries did not overlap grid.
+                        next_node = j_node_idx
+                        use_multi_node = False
+                    else:
+                        all_cids = np.concatenate([b.cell_ids for b in board_branches])
+                        all_cnodes = np.concatenate([b.contact_nodes for b in board_branches])
+                        all_g = np.concatenate([b.g_cells for b in board_branches])
+                        g_tot_all = float(np.sum(all_g))
+                        all_w = all_g / g_tot_all if g_tot_all > 0.0 else np.full(len(all_cids), 1.0 / len(all_cids))
+                        if src.body_area_mm2 is not None and float(src.body_area_mm2) > 0.0:
+                            body_area_m2 = float(src.body_area_mm2) * 1.0e-6
+                        else:
+                            body_mask = terminal_to_mask(src.region, x_arr, y_arr, dx_mm, dy_mm)
+                            n_body_cells = int(np.count_nonzero(body_mask)) or len(all_cids)
+                            body_area_m2 = _infer_region_area_m2(
+                                src.region, n_body_cells, cell_area_m2
+                            )
+                        case_len_m = math.sqrt(body_area_m2)
+                        if mats.convection_orientation != "vertical":
+                            case_len_m /= 4.0
+                        junction_specs.append(
+                            _JunctionNodeSpec(
+                                refdes=src.name,
+                                layer=src.layer,
+                                layer_idx=l_i,
+                                node_idx=j_node_idx,
+                                power_w=float(src.power_w),
+                                theta_jb_c_per_w=theta_jb,
+                                theta_jc_c_per_w=theta_jc,
+                                heatsink_rth_c_per_w=hs_rth,
+                                tj_max_c=float(src.tj_max_c) if src.tj_max_c is not None else None,
+                                body_area_m2=body_area_m2,
+                                cell_ids=all_cids,
+                                cell_weights=all_w,
+                                g_jb=1.0 / theta_jb,
+                                g_cells=all_g,
+                                contact_nodes=all_cnodes,
+                                case_char_length_m=case_len_m,
+                                network_topology=topology,
+                                top_node_idx=top_node_idx,
+                                internal_node_indices=tuple(extra_nodes),
+                                internal_edges=tuple(internal_edges),
+                                board_branches=tuple(board_branches),
+                                psi_jt_spec_c_per_w=src.psi_jt_c_per_w,
+                                psi_jb_spec_c_per_w=src.psi_jb_c_per_w,
+                            )
+                        )
+                        continue
+
+                # Legacy 2R footprint coupling (jesd51_footprint_coupling=True or simple 2R spec).
+                if src.jesd51_footprint_coupling and src.contact_wkb_hex is not None:
+                    contact = shapely.from_wkb(src.contact_wkb_hex)
+                elif src.epad_region is not None:
+                    contact = src.epad_region
+                elif src.contact_wkb_hex is not None:
+                    contact = shapely.from_wkb(src.contact_wkb_hex)
+                else:
+                    contact = src.region
+                rast = _rasterize_contact(contact, l_i, clip_mask, src.uniform_component_area)
+                if rast is None:
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
+                    )
+                cell_ids, contact_nodes, cell_weights = rast
+                n_cells = len(cell_ids)
+
                 if src.body_area_mm2 is not None and float(src.body_area_mm2) > 0.0:
                     body_area_m2 = float(src.body_area_mm2) * 1.0e-6
                 else:
@@ -2900,7 +3812,8 @@ class CachedThermalModel:
                 case_len_m = math.sqrt(body_area_m2)
                 if mats.convection_orientation != "vertical":
                     case_len_m /= 4.0
-                j_node_idx = n_grid + len(junction_specs)
+                j_node_idx = next_node
+                next_node += 1
                 if isinstance(src.region, tuple) and len(src.region) == 4:
                     junction_footprints_mm[src.name] = (
                         float(src.region[0]),
@@ -2917,6 +3830,7 @@ class CachedThermalModel:
                         max(b3 - b1, dy_mm),
                     )
                 else:
+                    hit_r, hit_c = np.divmod(cell_ids % (ny * nx), nx)
                     x_min_h, x_max_h = float(x_arr[hit_c].min()), float(x_arr[hit_c].max())
                     y_min_h, y_max_h = float(y_arr[hit_r].min()), float(y_arr[hit_r].max())
                     junction_footprints_mm[src.name] = (
@@ -2950,9 +3864,20 @@ class CachedThermalModel:
                             else None
                         ),
                         solid_attached=src.name in explicitly_attached_juncs,
+                        psi_jt_spec_c_per_w=src.psi_jt_c_per_w,
+                        psi_jb_spec_c_per_w=src.psi_jb_c_per_w,
                     )
                 )
             else:
+                contact = src.epad_region if src.epad_region is not None else src.region
+                if src.contact_wkb_hex is not None:
+                    contact = shapely.from_wkb(src.contact_wkb_hex)
+                rast = _rasterize_contact(contact, l_i, clip_mask, src.uniform_component_area)
+                if rast is None:
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} on layer {src.layer!r} does not overlap grid."
+                    )
+                cell_ids, contact_nodes, cell_weights = rast
                 np.add.at(device_power_map_w.ravel(), cell_ids, float(src.power_w) * cell_weights)
                 surface_specs.append(
                     _SurfaceDeviceSpec(
@@ -2972,7 +3897,46 @@ class CachedThermalModel:
                     )
                 )
 
-        n_total = n_grid + len(junction_specs) + n_solid_voxels
+        foil_base = next_node
+        fragment_start: dict[int, int] = {
+            i: foil_base + rel for i, rel in foil_rel_start.items()
+        }
+        n_total = foil_base + n_foil_sec
+
+        def _resolve_foil_nodes(arr: np.ndarray) -> np.ndarray:
+            if n_foil_sec == 0 or not np.any(arr < 0):
+                return arr
+            return np.where(arr < 0, foil_base + (-arr - 1), arr)
+
+        if n_foil_sec > 0:
+            junction_specs = [
+                replace(
+                    j,
+                    contact_nodes=(
+                        _resolve_foil_nodes(j.contact_nodes)
+                        if j.contact_nodes is not None
+                        else None
+                    ),
+                    board_branches=tuple(
+                        replace(br, contact_nodes=_resolve_foil_nodes(br.contact_nodes))
+                        for br in j.board_branches
+                    ),
+                )
+                for j in junction_specs
+            ]
+            surface_specs = [
+                replace(s, contact_nodes=_resolve_foil_nodes(s.contact_nodes))
+                for s in surface_specs
+            ]
+
+        n_solid_voxels = sum(m.n_cells for m in solid_meshes_list)
+        solid_node_start = n_total
+        solid_node_offsets_list: list[int] = []
+        cur_solid_off = solid_node_start
+        for m_s in solid_meshes_list:
+            solid_node_offsets_list.append(cur_solid_off)
+            cur_solid_off += m_s.n_cells
+        n_total += n_solid_voxels
 
         u_x = node_id[:, :, :-1].ravel()
         v_x = node_id[:, :, 1:].ravel()
@@ -3136,8 +4100,11 @@ class CachedThermalModel:
         edge_v_parts = [v_x, v_y, v_z, *wall_v]
         edge_g_parts = [g_x, g_y, g_z, *wall_g]
         for i, graph in foil.items():
-            secondary = np.arange(n_total, n_total + len(graph.secondary_cells), dtype=np.int32)
-            n_total += len(secondary)
+            secondary = np.arange(
+                fragment_start[i],
+                fragment_start[i] + len(graph.secondary_cells),
+                dtype=np.int32,
+            )
             nodes = np.concatenate((node_id[i].ravel(), secondary))
             edge_u_parts.extend((nodes[graph.u], secondary))
             edge_v_parts.extend((nodes[graph.v], nodes[graph.secondary_cells]))
@@ -3146,10 +4113,23 @@ class CachedThermalModel:
                 graph.substrate_factor * k_diel_xy_arr[i] * (t_cu[i] + t_diel_share[i]),
             ))
         for junc in junction_specs:
-            n_c = len(junc.cell_ids)
-            edge_u_parts.append(np.full(n_c, junc.node_idx, dtype=np.int64))
-            edge_v_parts.append(junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes)
-            edge_g_parts.append(junc.g_cells)
+            if junc.board_branches:
+                for u_n, v_n, g_val in junc.internal_edges:
+                    edge_u_parts.append(np.array([u_n], dtype=np.int64))
+                    edge_v_parts.append(np.array([v_n], dtype=np.int64))
+                    edge_g_parts.append(np.array([g_val], dtype=np.float64))
+                for br in junc.board_branches:
+                    n_c = len(br.cell_ids)
+                    edge_u_parts.append(np.full(n_c, br.src_node_idx, dtype=np.int64))
+                    edge_v_parts.append(br.contact_nodes)
+                    edge_g_parts.append(br.g_cells)
+            else:
+                n_c = len(junc.cell_ids)
+                edge_u_parts.append(np.full(n_c, junc.node_idx, dtype=np.int64))
+                edge_v_parts.append(
+                    junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes
+                )
+                edge_g_parts.append(junc.g_cells)
 
         voxel_network: Assembled3DVoxelNetwork | None = None
         if effective_3d_specs:
@@ -3632,16 +4612,16 @@ class CachedThermalModel:
             if self.solid_patch_rhs_w is not None
             else 0.0
         )
+        total_power_w = float(np.sum(power_map_w)) + sum(
+            float(rhs[junc.node_idx]) for junc in self.junction_specs
+        )
         solid_3d_power_w = (
             float(sum(d.power_w for d in self.voxel_network.devices)) * p_scale
             if self.voxel_network is not None
             else 0.0
         )
         total_power_w = (
-            float(np.sum(power_map_w))
-            + float(np.sum(rhs[self.n_grid : self.n_grid + n_junc]))
-            + solid_patch_power_w
-            + solid_3d_power_w
+            total_power_w + solid_patch_power_w + solid_3d_power_w
         )
 
         if self.solid_fixed_nodes.size:
@@ -3950,13 +4930,18 @@ class CachedThermalModel:
 
             packages = np.zeros(n_junc)
             for k, junc in enumerate(self.junction_specs):
-                idx = junc.node_idx
+                has_ctop = junc.top_node_idx is not None
+                idx = junc.top_node_idx if has_ctop else junc.node_idx
                 if junc.solid_attached:
                     packages[k] = 0.0
                     continue
                 theta = junc.theta_jc_c_per_w
                 if junc.heatsink_rth_c_per_w is not None:
-                    res = (theta or 0.) + junc.heatsink_rth_c_per_w
+                    res = (
+                        junc.heatsink_rth_c_per_w
+                        if has_ctop
+                        else ((theta or 0.) + junc.heatsink_rth_c_per_w)
+                    )
                     gs = gt = 1. / res if res > 0 else 0.
                 elif theta is not None and junc.body_area_m2 > 0.:
                     bot = self.n_layers > 1 and junc.layer_idx == self.n_layers - 1
@@ -3988,10 +4973,11 @@ class CachedThermalModel:
                             return natural
                         return mats.h_conv_bottom_w_per_m2k if bot else mats.h_conv_top_w_per_m2k
 
+                    r_film_area = 0.0 if has_ctop else (theta * junc.body_area_m2)
                     gs, gt, _, _ = film(
                         rises[idx],
                         junc.body_area_m2,
-                        theta * junc.body_area_m2,
+                        r_film_area,
                         case_h,
                         emissivity=junc.case_emissivity,
                     )
@@ -4292,29 +5278,77 @@ class CachedThermalModel:
                           if np.any(sec_final != jac) else mat_csr)
         matrix_solved = mat_csr_solved[free][:,free] if clamp_ids else mat_csr_solved
         temp_c = amb + delta_t_flat[:self.n_grid].reshape(temp_c.shape)
-        junc_temp_c = amb + delta_t_flat[self.n_grid:self.n_grid+n_junc]
+        junc_temp_c = np.array(
+            [amb + delta_t_flat[junc.node_idx] for junc in self.junction_specs],
+            dtype=np.float64,
+        )
+        top_node_temp_c = np.array(
+            [
+                amb + delta_t_flat[junc.top_node_idx if junc.top_node_idx is not None else junc.node_idx]
+                for junc in self.junction_specs
+            ],
+            dtype=np.float64,
+        )
         out_power_map_w = power_map_w.copy()
         out_power_flat = out_power_map_w.ravel()
         device_results: list[DeviceThermalResult] = []
 
         for k, junc in enumerate(self.junction_specs):
             t_j = float(junc_temp_c[k])
+            t_top = float(top_node_temp_c[k])
             eff_j_p = junc.power_w * p_scale
-            contacts = junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes
-            t_b_cells = self.ambient_temp_c + delta_t_flat[contacts]
-            t_board_eff = float(np.sum(junc.cell_weights * t_b_cells))
-            q_cells = junc.g_cells * (t_j - t_b_cells)
-            np.add.at(out_power_flat, junc.cell_ids, q_cells)
-            heat_to_board_w = float(np.sum(q_cells))
+            q_epad: float | None = None
+            q_leads: float | None = None
+            q_balls_in: float | None = None
+            q_balls_out: float | None = None
+            if junc.board_branches:
+                heat_to_board_w = 0.0
+                for br in junc.board_branches:
+                    t_src = self.ambient_temp_c + float(delta_t_flat[br.src_node_idx])
+                    t_b_br = self.ambient_temp_c + delta_t_flat[br.contact_nodes]
+                    q_br_cells = br.g_cells * (t_src - t_b_br)
+                    np.add.at(out_power_flat, br.cell_ids, q_br_cells)
+                    q_br_tot = float(np.sum(q_br_cells))
+                    heat_to_board_w += q_br_tot
+                    if br.branch_kind == "epad":
+                        q_epad = (q_epad or 0.0) + q_br_tot
+                    elif br.branch_kind == "leads":
+                        q_leads = (q_leads or 0.0) + q_br_tot
+                    elif br.branch_kind == "bga_inner":
+                        q_balls_in = (q_balls_in or 0.0) + q_br_tot
+                    elif br.branch_kind == "bga_outer":
+                        q_balls_out = (q_balls_out or 0.0) + q_br_tot
+                contacts = junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes
+                t_b_cells = self.ambient_temp_c + delta_t_flat[contacts]
+                t_board_eff = float(np.sum(junc.cell_weights * t_b_cells))
+            else:
+                contacts = junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes
+                t_b_cells = self.ambient_temp_c + delta_t_flat[contacts]
+                t_board_eff = float(np.sum(junc.cell_weights * t_b_cells))
+                q_cells = junc.g_cells * (t_j - t_b_cells)
+                np.add.at(out_power_flat, junc.cell_ids, q_cells)
+                heat_to_board_w = float(np.sum(q_cells))
             if junc.node_idx in self.junction_solid_branches:
                 s_nodes, s_conds = self.junction_solid_branches[junc.node_idx]
                 t_solid_c = self.ambient_temp_c + delta_t_flat[s_nodes]
-                heat_to_top_w = float(np.sum(s_conds * (t_j - t_solid_c)))
+                heat_to_top_w = float(np.sum(s_conds * (t_top - t_solid_c)))
             else:
-                heat_to_top_w = float(g_top_solved[k] * (t_j - self.ambient_temp_c))
+                heat_to_top_w = float(g_top_solved[k] * (t_top - self.ambient_temp_c))
+            case_top_temp_c = float(t_top) if junc.top_node_idx is not None else None
             ratio = heat_to_board_w / eff_j_p if eff_j_p > 0.0 else 1.0
             margin_c = (junc.tj_max_c - t_j) if junc.tj_max_c is not None else None
             over_temp = bool(junc.tj_max_c is not None and t_j > junc.tj_max_c)
+            eb_rel_err = (
+                abs(eff_j_p - (heat_to_board_w + heat_to_top_w)) / eff_j_p
+                if eff_j_p > 0.0
+                else 0.0
+            )
+            psi_jt_imp = (
+                (t_j - case_top_temp_c) / eff_j_p
+                if (case_top_temp_c is not None and eff_j_p > 0.0)
+                else None
+            )
+            psi_jb_imp = (t_j - t_board_eff) / eff_j_p if eff_j_p > 0.0 else None
             device_results.append(
                 DeviceThermalResult(
                     refdes=junc.refdes,
@@ -4329,6 +5363,17 @@ class CachedThermalModel:
                     heat_to_top_w=heat_to_top_w,
                     heat_to_board_ratio=ratio,
                     model_kind="2r",
+                    case_top_temp_c=case_top_temp_c,
+                    heat_to_epad_w=q_epad,
+                    heat_to_leads_w=q_leads,
+                    heat_to_balls_inner_w=q_balls_in,
+                    heat_to_balls_outer_w=q_balls_out,
+                    psi_jt_implied_c_per_w=psi_jt_imp,
+                    psi_jb_implied_c_per_w=psi_jb_imp,
+                    psi_jt_spec_c_per_w=junc.psi_jt_spec_c_per_w,
+                    psi_jb_spec_c_per_w=junc.psi_jb_spec_c_per_w,
+                    energy_balance_rel_err=eb_rel_err,
+                    network_topology=junc.network_topology,
                 )
             )
 
@@ -4352,6 +5397,8 @@ class CachedThermalModel:
                     heat_to_top_w=0.0,
                     heat_to_board_ratio=1.0,
                     model_kind="surface",
+                    energy_balance_rel_err=0.0,
+                    network_topology="surface",
                 )
             )
 
@@ -4521,7 +5568,8 @@ class CachedThermalModel:
             else 0.0
         )
         top_package_heat_w = (
-            float(np.sum(g_top_solved * (junc_temp_c - self.ambient_temp_c))) + solid_ext_heat_w
+            float(np.sum(g_top_solved * (top_node_temp_c - self.ambient_temp_c)))
+            + solid_ext_heat_w
         )
         ambient_heat_w = (
             face_heat_w
@@ -4840,6 +5888,8 @@ class CachedThermalModel:
                 contacts = junc.cell_ids if junc.contact_nodes is None else junc.contact_nodes
                 tj0 = self.ambient_temp_c + float(np.sum(junc.cell_weights * delta_t[contacts]))
             delta_t[junc.node_idx] = tj0 - self.ambient_temp_c
+            for extra_idx in junc.internal_node_indices:
+                delta_t[extra_idx] = tj0 - self.ambient_temp_c
 
         if self.voxel_network is not None and self.voxel_network.n_voxels > 0:
             s0 = self.voxel_network.start_node_idx

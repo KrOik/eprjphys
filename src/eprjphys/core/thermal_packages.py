@@ -1946,6 +1946,12 @@ class ResolvedThermalSpec:
     template: PackageThermalTemplate | None = None
     theta_jb_provenance: dict[str, Any] | None = None
     theta_jc_top_provenance: dict[str, Any] | None = None
+    theta_jc_bottom_c_per_w: float | None = None
+    psi_jt_c_per_w: float | None = None
+    psi_jb_c_per_w: float | None = None
+    theta_jc_bottom_provenance: dict[str, Any] | None = None
+    psi_jt_provenance: dict[str, Any] | None = None
+    psi_jb_provenance: dict[str, Any] | None = None
     # Five-dimensional independent status & traceable evidence fields (V1-V6)
     identity_status: str = "footprint_only_unknown_mpn"
     thermal_model_status: str = "template_estimate"
@@ -1964,6 +1970,9 @@ class ResolvedThermalSpec:
             "theta_ja_c_per_w": self.theta_ja_c_per_w,
             "theta_jb_c_per_w": self.theta_jb_c_per_w,
             "theta_jc_top_c_per_w": self.theta_jc_top_c_per_w,
+            "theta_jc_bottom_c_per_w": self.theta_jc_bottom_c_per_w,
+            "psi_jt_c_per_w": self.psi_jt_c_per_w,
+            "psi_jb_c_per_w": self.psi_jb_c_per_w,
             "tj_max_c": self.tj_max_c,
             "body_size_mm": list(self.body_size_mm) if self.body_size_mm else None,
             "has_exposed_pad": self.has_exposed_pad,
@@ -1974,6 +1983,9 @@ class ResolvedThermalSpec:
             "theta_ja_provenance": self.theta_ja_provenance,
             "theta_jb_provenance": self.theta_jb_provenance,
             "theta_jc_top_provenance": self.theta_jc_top_provenance,
+            "theta_jc_bottom_provenance": self.theta_jc_bottom_provenance,
+            "psi_jt_provenance": self.psi_jt_provenance,
+            "psi_jb_provenance": self.psi_jb_provenance,
             "tj_max_provenance": self.tj_max_provenance,
             "identity_status": self.identity_status,
             "thermal_model_status": self.thermal_model_status,
@@ -2089,6 +2101,9 @@ def resolve_component_thermal_spec(
     ds_theta_ja = thermal_meta.get("theta_ja_c_per_w") if thermal_meta else None
     ds_theta_jb = thermal_meta.get("theta_jb_c_per_w") if thermal_meta else None
     ds_theta_jc = thermal_meta.get("theta_jc_top_c_per_w") if thermal_meta else None
+    ds_theta_jc_bottom = thermal_meta.get("theta_jc_bottom_c_per_w") if thermal_meta else None
+    ds_psi_jt = thermal_meta.get("psi_jt_c_per_w") if thermal_meta else None
+    ds_psi_jb = thermal_meta.get("psi_jb_c_per_w") if thermal_meta else None
     ds_tj_max = thermal_meta.get("tj_max_c") if thermal_meta else None
     rating = rating_for(component) if component is not None else {}
     ev = evidence_for(component) if component is not None else None
@@ -2117,6 +2132,13 @@ def resolve_component_thermal_spec(
         ev_tm_status = str(ev.get("thermal_model_status") or "")
         if ev.get("theta_ja_c_per_w") is not None:
             ds_theta_ja = float(ev["theta_ja_c_per_w"])
+        if not is_passive_ev:
+            if ev.get("theta_jc_bottom_c_per_w") is not None:
+                ds_theta_jc_bottom = float(ev["theta_jc_bottom_c_per_w"])
+            if ev.get("psi_jt_c_per_w") is not None:
+                ds_psi_jt = float(ev["psi_jt_c_per_w"])
+            if ev.get("psi_jb_c_per_w") is not None:
+                ds_psi_jb = float(ev["psi_jb_c_per_w"])
         if ev_tm_status == "manufacturer_verified":
             ev_jb = ev.get("theta_jb_c_per_w")
             ev_jc = ev.get("theta_jc_top_c_per_w")
@@ -2349,8 +2371,19 @@ def resolve_component_thermal_spec(
             value, "package_template", "medium", f"{tpl.package_family} {label}: {tpl.source_note}"
         )
 
+    theta_jc_bottom = (
+        float(ds_theta_jc_bottom)
+        if (not is_passive_ev and ds_theta_jc_bottom is not None)
+        else None
+    )
+    psi_jt = float(ds_psi_jt) if (not is_passive_ev and ds_psi_jt is not None) else None
+    psi_jb = float(ds_psi_jb) if (not is_passive_ev and ds_psi_jb is not None) else None
+
     jb_prov = resistance_provenance(theta_jb, ds_theta_jb is not None, "theta_jb")
     jc_prov = resistance_provenance(theta_jc_top, ds_theta_jc is not None, "theta_jc_top")
+    jc_bot_prov = resistance_provenance(theta_jc_bottom, True, "theta_jc_bottom")
+    psi_jt_prov = resistance_provenance(psi_jt, True, "psi_jt")
+    psi_jb_prov = resistance_provenance(psi_jb, True, "psi_jb")
     # Preserve the legacy summary source for theta_ja; 2R fields have independent origins.
     summary = theta_ja_prov or tj_max_prov
     summary_source = (
@@ -2390,6 +2423,12 @@ def resolve_component_thermal_spec(
         theta_ja_provenance=theta_ja_prov,
         theta_jb_provenance=jb_prov,
         theta_jc_top_provenance=jc_prov,
+        theta_jc_bottom_c_per_w=theta_jc_bottom,
+        psi_jt_c_per_w=psi_jt,
+        psi_jb_c_per_w=psi_jb,
+        theta_jc_bottom_provenance=jc_bot_prov,
+        psi_jt_provenance=psi_jt_prov,
+        psi_jb_provenance=psi_jb_prov,
         tj_max_provenance=tj_max_prov,
         template=tpl,
         identity_status=identity_status,
