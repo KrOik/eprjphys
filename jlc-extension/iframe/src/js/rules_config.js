@@ -11,16 +11,49 @@
     rightClick: 'clear_selection',
     sideBackClick: 'view_back',
     sideForwardClick: 'view_forward',
+    singleCharShortcutsEnabled: true,
     fitKey: 'k',
     clearKey: 'Escape',
     probeKey: 'm',
+    helpToggleKey: '?',
+    reviewPrevEcnKey: '[',
+    reviewNextEcnKey: ']',
+    reviewRulerKey: 'm',
   };
+
+  const CANVAS_SHORTCUT_KEYS = new Set([
+    'fitKey',
+    'clearKey',
+    'probeKey',
+    'helpToggleKey',
+    'reviewPrevEcnKey',
+    'reviewNextEcnKey',
+    'reviewRulerKey',
+  ]);
 
   function normalizeCanvasControls(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = Object.assign({}, DEFAULT_CANVAS_CONTROLS);
+    const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+      || null;
+    if (typeof src.singleCharShortcutsEnabled === 'boolean') {
+      out.singleCharShortcutsEnabled = src.singleCharShortcutsEnabled;
+    }
     for (const k of Object.keys(DEFAULT_CANVAS_CONTROLS)) {
-      if (typeof src[k] === 'string' && src[k].trim()) {
+      if (k === 'singleCharShortcutsEnabled') continue;
+      if (CANVAS_SHORTCUT_KEYS.has(k)) {
+        if (Object.prototype.hasOwnProperty.call(src, k) && typeof src[k] === 'string') {
+          const trimmed = src[k].trim();
+          if (trimmed === '') {
+            out[k] = '';
+          } else {
+            out[k] = shortcutsApi && typeof shortcutsApi.normalizeChord === 'function'
+              ? (shortcutsApi.normalizeChord(trimmed) || trimmed)
+              : trimmed;
+          }
+        }
+      } else if (typeof src[k] === 'string' && src[k].trim()) {
         out[k] = src[k].trim();
       }
     }
