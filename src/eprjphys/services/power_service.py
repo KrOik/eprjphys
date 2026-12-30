@@ -398,13 +398,14 @@ def run_power_thermal_solve(
     surface: str = "mcp",
 ) -> dict[str, Any]:
     """Spread selected heat sources into the board and solve the steady thermal field."""
+    from eprjphys.orchestration.board_cache import compute_geometry_hash
     from eprjphys.orchestration.intent_io import resolve_rail_inputs
     from eprjphys.orchestration.thermal_inputs import joule_inputs, thermal_options
     from eprjphys.orchestration.thermal_study import (
         THERMAL_MESH_MAX_CELLS,
+        cached_thermal_trial,
         resolve_pinout_for_board,
         thermal_catalog,
-        thermal_trial,
     )
     from eprjphys.solvers.mesh_25d import BoardDiscretization
 
@@ -432,7 +433,16 @@ def run_power_thermal_solve(
     def _get_grid(pitch: float):
         return BoardDiscretization(board, pitch, max_grid_cells=mesh_cap)
 
-    result = thermal_trial(board, trial_data, _get_grid, dc=dc, pinout=pinout)
+    geom_hash = compute_geometry_hash(board)
+    result = cached_thermal_trial(
+        board,
+        trial_data,
+        _get_grid,
+        dc=dc,
+        geometry_hash=geom_hash,
+        pinout=pinout,
+        intent=intent,
+    )
     out: dict[str, Any] = {"board_name": board.name, **result}
     if not include_fields:
         out.pop("fields", None)
@@ -554,14 +564,99 @@ def run_power_ac_loss(
     )
 
 
+def _resolve_or_solve_thermal_volume(
+    board_path: Path,
+    *,
+    intent_path: Path | None = None,
+) -> tuple[str, dict[str, Any]]:
+    from eprjphys.orchestration.board_cache import compute_geometry_hash
+    from eprjphys.orchestration.thermal_study import resolve_cached_thermal_volume
+
+    board, intent = _thermal_board(board_path, intent_path)
+    geom_hash = compute_geometry_hash(board)
+    vol = resolve_cached_thermal_volume(geom_hash)
+    if vol is None:
+        run_power_thermal_solve(
+            board_path,
+            {},
+            intent_path=intent_path,
+            include_fields=False,
+            surface="mcp",
+        )
+        vol = resolve_cached_thermal_volume(geom_hash)
+    if vol is None:
+        raise ValueError("未能从缓存中获取多层热分析结果，请先运行 thermal_solve。")
+    return board.name, vol
+
+
+def run_power_probe_point(
+    board_path: Path,
+    *,
+    x_mm: float,
+    y_mm: float,
+    intent_path: Path | None = None,
+    surface: str = "mcp",
+) -> dict[str, Any]:
+    """Query interpolated temperatures through all copper layers at (x_mm, y_mm)."""
+    from eprjphys.orchestration.thermal_study import thermal_probe_point
+
+    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
+    res = thermal_probe_point(vol, x_mm, y_mm)
+    return {"board_name": board_name, **res}
+
+
+def run_power_line_profile(
+    board_path: Path,
+    *,
+    x0_mm: float,
+    y0_mm: float,
+    x1_mm: float,
+    y1_mm: float,
+    layer: str | None = None,
+    n_samples: int = 64,
+    intent_path: Path | None = None,
+    surface: str = "mcp",
+) -> dict[str, Any]:
+    """Query a 1D temperature line profile along (x0, y0) -> (x1, y1)."""
+    from eprjphys.orchestration.thermal_study import thermal_line_profile
+
+    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
+    res = thermal_line_profile(
+        vol, x0_mm, y0_mm, x1_mm, y1_mm, layer=layer, n_samples=n_samples
+    )
+    return {"board_name": board_name, **res}
+
+
+def run_power_cross_section(
+    board_path: Path,
+    *,
+    x0_mm: float,
+    y0_mm: float,
+    x1_mm: float,
+    y1_mm: float,
+    n_samples: int = 32,
+    intent_path: Path | None = None,
+    surface: str = "mcp",
+) -> dict[str, Any]:
+    """Query a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all layers."""
+    from eprjphys.orchestration.thermal_study import thermal_cross_section
+
+    board_name, vol = _resolve_or_solve_thermal_volume(board_path, intent_path=intent_path)
+    res = thermal_cross_section(vol, x0_mm, y0_mm, x1_mm, y1_mm, n_samples=n_samples)
+    return {"board_name": board_name, **res}
+
+
 __all__ = [
     "run_analyze",
     "run_field_preview",
     "run_power_ac_loss",
+    "run_power_cross_section",
     "run_power_crosstalk",
     "run_power_heatmap",
+    "run_power_line_profile",
     "run_power_margins",
     "run_power_pdntarget",
+    "run_power_probe_point",
     "run_power_resistance",
     "run_power_solve",
     "run_power_thermal_catalog",

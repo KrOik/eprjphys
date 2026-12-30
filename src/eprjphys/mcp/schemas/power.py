@@ -312,6 +312,42 @@ class PowerAcLossResponse(McpOutputModel):
     """Structured output for `eprjphys_power_ac_loss`."""
 
     ok: bool = True
+class PowerProbePointRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_probe_point`."""
+
+    x_mm: float = Field(description="Board X coordinate (mm).")
+    y_mm: float = Field(description="Board Y coordinate (mm).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerLineProfileRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_line_profile`."""
+
+    x0_mm: float = Field(description="Start X coordinate (mm).")
+    y0_mm: float = Field(description="Start Y coordinate (mm).")
+    x1_mm: float = Field(description="End X coordinate (mm).")
+    y1_mm: float = Field(description="End Y coordinate (mm).")
+    layer: str | None = Field(default=None, description="Copper layer name (defaults to top).")
+    n_samples: int = Field(default=64, ge=2, le=512, description="Number of samples (2..512).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerCrossSectionRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_cross_section`."""
+
+    x0_mm: float = Field(description="Start X coordinate (mm).")
+    y0_mm: float = Field(description="Start Y coordinate (mm).")
+    x1_mm: float = Field(description="End X coordinate (mm).")
+    y1_mm: float = Field(description="End Y coordinate (mm).")
+    n_samples: int = Field(default=32, ge=2, le=512, description="Number of samples (2..512).")
+    intent_path: str | None = Field(default=None, description="Intent YAML.")
+
+
+class PowerThermalSpatialResponse(McpOutputModel):
+    """Structured output for thermal spatial query tools."""
+
+    ok: bool = True
+    board_ref: str | None = None
 
 
 __all__ = [
@@ -320,14 +356,17 @@ __all__ = [
     "PowerAcLossRequest",
     "PowerAcLossResponse",
     "PowerAnalysisBaseRequest",
+    "PowerCrossSectionRequest",
     "PowerFieldStudyResponse",
     "PowerHeatmapRequest",
     "PowerHeatmapResponse",
+    "PowerLineProfileRequest",
     "PowerZprofileRequest",
     "PowerMarginsRequest",
     "PowerCrosstalkRequest",
     "PowerIntegrityResponse",
     "PowerPdntargetRequest",
+    "PowerProbePointRequest",
     "PowerResistanceRequest",
     "PowerResistanceResponse",
     "PowerScreeningMixin",
@@ -337,6 +376,7 @@ __all__ = [
     "PowerThermalCatalogResponse",
     "PowerThermalSolveRequest",
     "PowerThermalSolveResponse",
+    "PowerThermalSpatialResponse",
     "PowerTriageRequest",
     "PowerTriageResponse",
     "PowerViastudyRequest",

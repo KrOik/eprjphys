@@ -280,6 +280,7 @@ interface PanelTags {
   "btnStitchPlan": "button";
   "btnStitchScan": "button";
   "btnStitchToggle": "button";
+  "btnThPinProbe": "button";
   "btnThProbeClear": "button";
   "btnThProbeCopy": "button";
   "btnThermal": "button";
@@ -1130,6 +1131,15 @@ interface PanelTags {
   "thScaleMax": "span";
   "thScaleMin": "span";
   "thScaleSide": "div";
+  "thSectionCanvas": "canvas";
+  "thSectionClose": "button";
+  "thSectionDrawer": "div";
+  "thSectionExportCsv": "button";
+  "thSectionMeta": "span";
+  "thSectionMode1d": "button";
+  "thSectionMode2d": "button";
+  "thSectionPins": "div";
+  "thSectionToggle": "button";
   "thShowInspector": "button";
   "thShowSources": "button";
   "thSolve": "button";
