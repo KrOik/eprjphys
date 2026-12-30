@@ -33,6 +33,7 @@
 
   function getPhysicsParamsStaleReason() {
     if (typeof state === 'undefined' || !state || !state.analysis) return null;
+    if (state.offlineDemo) return null;
     if (state.analysisRun || state.analysisProgress || state.boardDirty) return null;
     const s = state.analysis.summary || {};
     const provCond = (state.analysis.provenance && state.analysis.provenance.conditions) || {};
@@ -189,6 +190,7 @@
         (thermal && progress?.pendingItems?.has('thermal_coupled'))) {
       opts = {
         ...opts, value: null, unit: '', displayValue: progress.stopped ? '未完成' : '计算中…', severity: null,
+        baseline: null, incomparable: false,
         missingReason: null, subtext: progress.stopped ? '已停止剩余子项' :
           progress.current_detail_zh || progress.current_label_zh || '正在求解',
       };
@@ -196,8 +198,43 @@
     el.outerHTML = EDS.MetricAtom(Object.assign({ id: elId, compact: true }, opts));
   }
 
+  function renderDcBaselineBar(dcCmp, hasAnalysis) {
+    const bar = $('dcBaselineBar');
+    if (!bar) return;
+    if (!dcCmp || !dcCmp.baseline) {
+      bar.hidden = true;
+      bar.classList.remove('is-incomparable');
+      return;
+    }
+    const fmt = typeof formatDcBaselineSummary === 'function'
+      ? formatDcBaselineSummary(dcCmp.baseline)
+      : { shortText: '基准已固定', fullTooltip: '' };
+    const sumEl = $('dcBaselineSummary');
+    if (sumEl) {
+      sumEl.textContent = fmt.shortText;
+      sumEl.title = fmt.fullTooltip;
+    }
+    const warnEl = $('dcBaselineWarn');
+    if (warnEl) {
+      warnEl.hidden = !dcCmp.incomparable;
+      warnEl.textContent = dcCmp.incomparable ? '不可直接比较' : '';
+      warnEl.title = dcCmp.reason || '范围、版本或工况不一致';
+    }
+    const repinBtn = $('btnDcBaselineRepin');
+    if (repinBtn) {
+      repinBtn.hidden = !(dcCmp.incomparable && hasAnalysis && !state.analysisRun);
+    }
+    bar.classList.toggle('is-incomparable', Boolean(dcCmp.incomparable));
+    bar.hidden = false;
+  }
+
   function renderKpis() {
     const hasAnalysis = Boolean(state.analysis);
+    if (typeof syncDcBaselineButton === 'function') syncDcBaselineButton();
+    const dcCmp = typeof getDcBaselineComparison === 'function'
+      ? getDcBaselineComparison(hasAnalysis ? state.analysis : null)
+      : null;
+    renderDcBaselineBar(dcCmp, hasAnalysis);
     const s = (state.analysis && state.analysis.summary) || {};
     const paramStale = syncPhysicsParamStaleTag();
     const boardStale = Boolean(state.boardDirty && hasAnalysis);
@@ -251,12 +288,15 @@
     const loopPart = s.loop_drop_mv != null && Number.isFinite(Number(s.loop_drop_mv))
       ? ' · 回路 ' + fmtNum(s.loop_drop_mv, 2) + ' mV'
       : '';
+    const dcIncomp = Boolean(dcCmp && dcCmp.incomparable);
     mountMetricCard('kpiCardDrop', {
       metricKey: 'max_drop_mv', termKey: 'ir_drop',
       label: trial ? '试算最大压降' : '正极最大压降',
       unit: 'mV',
       digits: 3,
       value: drop,
+      baseline: dcCmp ? dcCmp.drop : null,
+      incomparable: dcIncomp,
       severity: dropSev,
       stale: paramStale,
       subtext: (drop == null ? '无数据' : ((dropPct != null ? fmtNum(dropPct, 2) + '% · 警告/错误 ' + dropWarn + '%/' + dropFail + '% · ' : '警告/错误 90/150 mV · ') + (dropSev === 'fail' ? '压降过大' : dropSev === 'warn' ? '略偏大' : '正常') + loopPart)),
@@ -274,6 +314,8 @@
       unit: 'A/mm²',
       digits: 1,
       value: j,
+      baseline: dcCmp ? dcCmp.j : null,
+      incomparable: dcIncomp,
       severity: jSev,
       stale: paramStale,
       subtext: (j == null ? '无数据' : '警告/错误 ' + jWarnLim + '/' + jErrLim + ' A/mm²'),
@@ -321,6 +363,8 @@
       unit: '°C',
       digits: 1,
       value: t,
+      baseline: dcCmp ? dcCmp.tmax : null,
+      incomparable: dcIncomp,
       displayValue: t == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: tSev,
       stale: paramStale,
@@ -336,6 +380,8 @@
       kind: 'delta',
       digits: 2,
       value: rise,
+      baseline: dcCmp ? dcCmp.dt : null,
+      incomparable: dcIncomp,
       displayValue: rise == null ? (coupledRequested ? '未生成' : '未开启') : undefined,
       severity: dtSev,
       stale: paramStale,
@@ -353,12 +399,25 @@
       const jVal = j != null ? (fmtNum(j, 1) + ' A/mm²') : '—';
       const tVal = t != null ? (fmtNum(t, 1) + ' °C') : (coupledRequested ? '未生成' : '未开启');
       const dtVal = rise != null ? ((rise >= 0 ? '+' : '') + fmtNum(rise, 1) + ' K') : (coupledRequested ? '未生成' : '未开启');
+      const compactDelta = (metricKey, val, baseVal, unit, digits) => (
+        dcCmp && !dcIncomp && val != null && baseVal != null && Number.isFinite(Number(val)) && Number.isFinite(Number(baseVal))
+          ? (' ' + EDS.QualityDelta(metricKey, Number(val) - Number(baseVal), unit, digits))
+          : ''
+      );
+      const incompChip = dcIncomp
+        ? ' <span class="eds-ma-chip chip-incomparable" title="' + escapeHtml(dcCmp.reason || '范围、版本或工况不一致') + '">不可直接比较</span>'
+        : '';
       compactSumEl.innerHTML =
         staleTag + netTag + escapeHtml(trialTag) +
-        '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong> · ' +
-        '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong> · ' +
-        'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong> · ' +
-        'ΔT <strong class="' + sevCls(dtSev).trim() + '">' + escapeHtml(dtVal) + '</strong>';
+        '压降 <strong class="' + sevCls(dropSev).trim() + '">' + escapeHtml(dropVal) + '</strong>' +
+        compactDelta('max_drop_mv', drop, dcCmp && dcCmp.drop, 'mV', 1) + ' · ' +
+        '|J| <strong class="' + sevCls(jSev).trim() + '">' + escapeHtml(jVal) + '</strong>' +
+        compactDelta('peak_j_a_per_mm2', j, dcCmp && dcCmp.j, 'A/mm²', 1) + ' · ' +
+        'Tmax <strong class="' + sevCls(tSev).trim() + '">' + escapeHtml(tVal) + '</strong>' +
+        compactDelta('peak_temp_c', t, dcCmp && dcCmp.tmax, '°C', 1) + ' · ' +
+        'ΔT <strong class="' + sevCls(dtSev).trim() + '">' + escapeHtml(dtVal) + '</strong>' +
+        compactDelta('peak_temp_rise_c', rise, dcCmp && dcCmp.dt, 'K', 1) +
+        incompChip;
     }
 
     // Update issue sub-nav count badges (overloaded vias, return-path splits, native patches)
@@ -1416,12 +1475,75 @@
     pointer.hidden = false;
   }
 
+  let lastPhysicsPlotExportMeta = null;
+
+  function syncPhysicsCanvasExportButton(enabled) {
+    const btn = typeof $ === 'function' ? $('btnCanvasExportPng') : null;
+    if (btn) btn.disabled = !enabled;
+  }
+
+  function exportPhysicsHeatmapPng() {
+    const canvas = typeof $ === 'function' ? $('heatmapCanvas') : null;
+    if (!canvas || !state.plotRect || (!state.analysis && !state.stitchReport)) {
+      if (typeof showBanner === 'function') showBanner('完成检查后可导出热图快照。', 'warn');
+      return Promise.resolve(null);
+    }
+    if (typeof PhysicsExport === 'undefined' || !PhysicsExport) return Promise.resolve(null);
+    const meta = lastPhysicsPlotExportMeta || {};
+    const modeLabels = {
+      drop_mv: '压降 (mV)',
+      j_a_mm2: '电流密度 (A/mm²)',
+      temp_c: '温度 (°C)',
+    };
+    const modeKey = meta.mode || state.activeMode || 'drop_mv';
+    const modeLabel = modeLabels[modeKey] || String(modeKey);
+    const netName = meta.net || state.analysis?.summary?.net || (typeof $ === 'function' && $('railSelect')?.value) || 'board';
+    const layerRaw = state.activeLayer || '';
+    const layerObj = (state.analysis?.heatmaps || []).find((h) => h && layerNamesMatch(h.layer, layerRaw));
+    const layerLabel = layerRaw
+      ? formatLayerDisplay(layerRaw, layerObj?.layer_display)
+      : '全部铜层';
+    const minLabel = (typeof $ === 'function' && $('legendMin')?.textContent) || (meta.vmin != null ? String(meta.vmin) : '');
+    const maxLabel = (typeof $ === 'function' && $('legendMax')?.textContent) || (meta.vmax != null ? String(meta.vmax) : '');
+    const rangeText = (minLabel && maxLabel && minLabel !== '—' && maxLabel !== '—')
+      ? ('范围: ' + minLabel + ' ~ ' + maxLabel)
+      : '';
+    const safeNet = PhysicsExport.sanitizeFilenameSegment(netName, 'board');
+    const safeLayer = PhysicsExport.sanitizeFilenameSegment(layerRaw || 'layer', 'layer');
+    const safeMode = PhysicsExport.sanitizeFilenameSegment(modeKey, 'field');
+    const filename = 'eprjphys_' + safeNet + '_' + safeLayer + '_' + safeMode + '.png';
+    return PhysicsExport.exportCanvasPngSnapshot({
+      canvas,
+      filename,
+      legend: {
+        visible: Boolean(meta.hasData !== false && minLabel && maxLabel && minLabel !== '--' && minLabel !== '—'),
+        minLabel,
+        maxLabel,
+        unit: meta.unit || '',
+        colorRamp: meta.colorRamp,
+        logScale: Boolean(meta.logScale),
+      },
+      metadata: [
+        '网络: ' + netName,
+        '铜层: ' + layerLabel,
+        '模式: ' + modeLabel,
+        rangeText,
+      ].filter(Boolean),
+    });
+  }
+
   function renderHeatmap() {
     const canvas = $('heatmapCanvas');
-    if (!canvas || !canvas.parentElement) return;
+    if (!canvas || !canvas.parentElement) {
+      syncPhysicsCanvasExportButton(false);
+      return;
+    }
     const unloaded = !state.boardToken && !state.analysis;
     if (unloaded) renderPhysicsCanvasGuide('intro');
-    if (!canvas.clientWidth || !canvas.clientHeight) return;
+    if (!canvas.clientWidth || !canvas.clientHeight) {
+      syncPhysicsCanvasExportButton(false);
+      return;
+    }
     const report = state.stitchReport;
     const drawer = $('stitchDrawer')?.classList.contains('show');
     const selectedMap = drawer && report && report.board_token === state.boardToken &&
@@ -1438,6 +1560,18 @@
     const thermal = m || getActiveHeatmap();
     const plot = m ? {hm:m, fieldArr:StitchCanvas.decode(m).values, unit:'mm',
       mode:m.kind, vmin:0,vmax:m.target_mm,colorRamp} : scalarPlot(thermal);
+    lastPhysicsPlotExportMeta = plot
+      ? {
+          net: plot.net || state.analysis?.summary?.net || '',
+          mode: plot.mode || state.activeMode,
+          unit: plot.unit || '',
+          vmin: plot.vmin,
+          vmax: plot.vmax,
+          hasData: plot.hasData !== false,
+          colorRamp: plot.colorRamp,
+          logScale: Boolean(plot.hm && plot.hm.logScale),
+        }
+      : null;
     const theme = getCanvasThemeTokens();
     const engine = getPcbCanvasEngine();
     const standard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active();
@@ -1447,6 +1581,7 @@
       highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
       plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
     });
+    syncPhysicsCanvasExportButton(Boolean(state.plotRect && (state.analysis || m)));
     syncPhysicsProbeReadout();
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
@@ -1495,8 +1630,9 @@
 
   const renderHeatmapCanvas = renderHeatmap;
 
-  function canvasEventToCoords(ev) {
-    return samplePcbViewport(state.plotRect, ev);
+  function canvasEventToCoords(ev, opts = undefined) {
+    const sampleOpts = opts ? Object.assign({ hitTest: false }, opts) : { hitTest: false };
+    return samplePcbViewport(state.plotRect, ev, sampleOpts);
   }
 
   function hitTestCanvasPatch(px, py) {
@@ -1519,22 +1655,45 @@
     return best;
   }
 
+  const canvasTooltipCache = {
+    tip: /** @type {HTMLElement | null} */ (null),
+    wrap: /** @type {HTMLElement | null} */ (null),
+    sig: '',
+    wrapW: 0,
+    wrapH: 0,
+    tipW: 0,
+    tipH: 0,
+    visible: false,
+    left: /** @type {number | null} */ (null),
+    top: /** @type {number | null} */ (null),
+  };
+
+  function invalidateCanvasTooltipLayout() {
+    canvasTooltipCache.wrap = null;
+    canvasTooltipCache.wrapW = 0;
+    canvasTooltipCache.wrapH = 0;
+    canvasTooltipCache.tipW = 0;
+    canvasTooltipCache.tipH = 0;
+  }
+
   function hideCanvasTooltip() {
     const tip = $('canvasTooltip');
-    if (tip) tip.classList.remove('show');
+    if (tip && (canvasTooltipCache.visible || tip.classList.contains('show'))) {
+      tip.classList.remove('show');
+    }
+    canvasTooltipCache.visible = false;
+    canvasTooltipCache.left = null;
+    canvasTooltipCache.top = null;
   }
 
   function showCanvasPatchTooltip(hb, px, py) {
     const tip = $('canvasTooltip');
     const wrap = $('heatmapCanvas') && $('heatmapCanvas').parentElement;
     if (!tip || !wrap || !hb) return;
-    const rows = [];
+    /** @type {Array<{text: string, className: string, spaced: boolean}>} */
+    const rowSpecs = [];
     function row(text, className = '', spaced = false) {
-      const el = document.createElement('div');
-      el.className = className;
-      if (spaced) el.style.marginTop = '3px';
-      el.textContent = text;
-      rows.push(el);
+      rowSpecs.push({ text: String(text), className, spaced });
     }
     if (hb.kind === 'split' && hb.item) {
       const sp = hb.item;
@@ -1578,16 +1737,57 @@
         row('此为建议新增修改点（非板上已有过孔），可在右侧「改板建议」勾选后一键应用', 'canvas-tooltip-meta', true);
       }
     }
-    tip.replaceChildren(...rows);
-    tip.classList.add('show');
-    const wrapRect = wrap.getBoundingClientRect();
-    const tipW = tip.offsetWidth || 220;
-    const tipH = tip.offsetHeight || 68;
+    let sig = '';
+    for (let i = 0; i < rowSpecs.length; i++) {
+      const r = rowSpecs[i];
+      sig += (i ? '\n' : '') + r.className + '\x1f' + (r.spaced ? '1' : '0') + '\x1f' + r.text;
+    }
+    const contentChanged = canvasTooltipCache.tip !== tip || canvasTooltipCache.sig !== sig || tip.childElementCount === 0;
+    if (contentChanged) {
+      const rows = [];
+      for (let i = 0; i < rowSpecs.length; i++) {
+        const r = rowSpecs[i];
+        const el = document.createElement('div');
+        el.className = r.className;
+        if (r.spaced) el.style.marginTop = '3px';
+        el.textContent = r.text;
+        rows.push(el);
+      }
+      tip.replaceChildren(...rows);
+      canvasTooltipCache.tip = tip;
+      canvasTooltipCache.sig = sig;
+      canvasTooltipCache.tipW = 0;
+      canvasTooltipCache.tipH = 0;
+    }
+    if (!canvasTooltipCache.visible || !tip.classList.contains('show')) {
+      tip.classList.add('show');
+      canvasTooltipCache.visible = true;
+    }
+    if (canvasTooltipCache.wrap !== wrap || !(canvasTooltipCache.wrapW > 0 && canvasTooltipCache.wrapH > 0)) {
+      const wrapRect = wrap.getBoundingClientRect();
+      canvasTooltipCache.wrap = wrap;
+      canvasTooltipCache.wrapW = wrapRect.width;
+      canvasTooltipCache.wrapH = wrapRect.height;
+    }
+    if (!(canvasTooltipCache.tipW > 0 && canvasTooltipCache.tipH > 0)) {
+      canvasTooltipCache.tipW = tip.offsetWidth || 220;
+      canvasTooltipCache.tipH = tip.offsetHeight || 68;
+    }
+    const tipW = canvasTooltipCache.tipW;
+    const tipH = canvasTooltipCache.tipH;
     let left = px + 14;
     let top = py - tipH - 10;
-    if (left + tipW > wrapRect.width - 8) left = Math.max(8, px - tipW - 14);
-    if (top < 8) top = Math.min(wrapRect.height - tipH - 8, py + 14);
-    tip.style.left = Math.round(left) + 'px';
-    tip.style.top = Math.round(top) + 'px';
+    if (left + tipW > canvasTooltipCache.wrapW - 8) left = Math.max(8, px - tipW - 14);
+    if (top < 8) top = Math.min(canvasTooltipCache.wrapH - tipH - 8, py + 14);
+    const nextLeft = Math.round(left);
+    const nextTop = Math.round(top);
+    if (canvasTooltipCache.left !== nextLeft) {
+      tip.style.left = nextLeft + 'px';
+      canvasTooltipCache.left = nextLeft;
+    }
+    if (canvasTooltipCache.top !== nextTop) {
+      tip.style.top = nextTop + 'px';
+      canvasTooltipCache.top = nextTop;
+    }
   }
 

@@ -15,21 +15,32 @@ from eprjphys.core.interface_profiles import parse_net_class
 from eprjphys.core.ir import AssemblyVariantSpec, BoardDesignRules, BoardGeometry
 from eprjphys.formats.kicad_sexpr import (
     SExpr,
-    _atoms,
-    _child,
-    _child_str,
-    _children,
-    _head,
     parse_sexpr,
 )
 from eprjphys.formats.kicad_sexpr import (
-    _footprint_text as _footprint_text,
+    atoms as _atoms,
+)
+from eprjphys.formats.kicad_sexpr import (
+    child as _child,
+)
+from eprjphys.formats.kicad_sexpr import (
+    child_str as _child_str,
+)
+from eprjphys.formats.kicad_sexpr import (
+    children as _children,
+)
+from eprjphys.formats.kicad_sexpr import (
+    footprint_text as _footprint_text,
+)
+from eprjphys.formats.kicad_sexpr import (
+    head as _head,
 )
 
 _SCH_UNIT_TAG_RE = re.compile(r"_(\d+)_\d+$")
 
 
-def _resolve_source_path(path: Path) -> Path:
+def resolve_source_path(path: Path) -> Path:
+    """Resolve a KiCad project directory, `.kicad_pro`, or `.kicad_pcb` path to `.kicad_pcb`."""
     if path.is_dir():
         candidates = sorted(path.glob("*.kicad_pcb"))
         if not candidates:
@@ -41,6 +52,9 @@ def _resolve_source_path(path: Path) -> Path:
             raise FileNotFoundError(f"No board file {sibling.name} next to project {path.name}")
         return sibling
     return path
+
+
+_resolve_source_path = resolve_source_path
 
 
 def _pos_rule_mm(value: object) -> float | None:
@@ -238,4 +252,5 @@ __all__ = [
     "_project_data",
     "_resolve_source_path",
     "_schematic_fields",
+    "resolve_source_path",
 ]

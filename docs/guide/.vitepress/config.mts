@@ -78,10 +78,10 @@ export default defineConfig({
         ],
       },
       {
-        text: '审查与签核',
+        text: '审查与预检',
         items: [
           { text: '设计审查', link: '/review/canvas-diff-modes' },
-          { text: '硬件签核', link: '/signoff/pipeline-and-stages' },
+          { text: '硬件预检', link: '/signoff/pipeline-and-stages' },
           { text: '版本与协作锁', link: '/versions/repo-branches-snapshots' },
           { text: '质量趋势', link: '/analytics/trends-and-filters' },
           { text: '故障排查', link: '/automation/troubleshooting-faq' },

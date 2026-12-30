@@ -319,7 +319,7 @@
           '<div class="eds-trend-head"><span class="eds-trend-title">' + escapeHtml(title) + '</span></div>' +
           EmptyState({
             title: '暂无可绘制趋势',
-            description: '账本中少于 2 个可比版本，运行签核后将自动累积趋势数据。',
+            description: '账本中少于 2 个可比版本，运行预检后将自动累积趋势数据。',
           }) +
         '</div>';
       }
@@ -576,16 +576,36 @@
       const syncTitle = edaReady
         ? '从当前嘉立创 EDA 导出并读取打开的 PCB'
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
-      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+      const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
       const demoTitle = connected
         ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '引擎未连接，点击打开引擎状态并连接求解器';
+        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
       const demoIdAttr = o.demoId ? ' id="' + escapeHtml(o.demoId) + '"' : '';
       const autoAttr = o.autoAnalyze ? ' data-board-auto-analyze="1"' : ' data-board-auto-analyze="0"';
       const showSettings = o.showSettingsLink !== false;
+      const dropHintHtml = o.compact
+        ? '<div class="eds-board-drop-hint-inline">支持拖放 <code>.kicad_pcb</code> / <code>.epro2</code> / <code>.epcb2</code> / <code>.epru</code> / <code>.eprj3</code> 导入</div>'
+        : '<button type="button" class="eds-board-drop-hint" data-board-action="file-drop" title="' + escapeHtml(fileTitle) + '"' + disabledAttr + '>' +
+            '<span class="eds-board-drop-icon" aria-hidden="true">' +
+              '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' +
+                '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>' +
+                '<polyline points="14 2 14 8 20 8"/>' +
+                '<path d="M12 18v-6"/>' +
+                '<path d="m9 15 3-3 3 3"/>' +
+              '</svg>' +
+            '</span>' +
+            '<span class="eds-board-drop-title">拖放 PCB 文件到此处导入</span>' +
+            '<span class="eds-board-drop-formats">' +
+              '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+              '<span class="eds-board-format-chip">.epro2</span>' +
+              '<span class="eds-board-format-chip">.epcb2</span>' +
+              '<span class="eds-board-format-chip">.epru</span>' +
+              '<span class="eds-board-format-chip">.eprj3</span>' +
+            '</span>' +
+          '</button>';
       const settingsHtml = showSettings
         ? '<div class="eds-board-load-secondary">' +
             '<button type="button" class="btn btn-xs btn-ghost eds-board-settings-link" data-board-action="settings">' +
@@ -594,6 +614,7 @@
           '</div>'
         : '';
       return '<div class="eds-board-load-actions' + (o.compact ? ' is-compact' : '') + '" data-eds-board-actions' + autoAttr + '>' +
+        dropHintHtml +
         '<div class="eds-board-load-buttons">' +
           '<button type="button" class="' + syncCls + '"' + syncIdAttr + ' data-board-action="sync" title="' + escapeHtml(syncTitle) + '"' + disabledAttr + '>' +
             escapeHtml(syncLabel) +
@@ -620,13 +641,14 @@
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const demoTitle = connected
         ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '引擎未连接，点击打开引擎状态并连接求解器';
+        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
       const blocks = host.matches && host.matches('[data-eds-board-actions]')
         ? [host]
         : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
       for (const block of blocks) {
         const syncBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="sync"]'));
         const fileBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file"]'));
+        const fileDropBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="file-drop"]'));
         const demoBtn = /** @type {HTMLButtonElement | null} */ (block.querySelector('[data-board-action="demo"]'));
         if (syncBtn) {
           syncBtn.disabled = busy;
@@ -636,6 +658,9 @@
         if (fileBtn) {
           fileBtn.disabled = busy;
           fileBtn.classList.toggle('btn-primary', !edaReady);
+        }
+        if (fileDropBtn) {
+          fileDropBtn.disabled = busy;
         }
         if (demoBtn) {
           demoBtn.disabled = busy;
@@ -674,7 +699,7 @@
             } else if (typeof handleReadCurrentPcb === 'function') {
               handleReadCurrentPcb({ autoAnalyze });
             }
-          } else if (action === 'file') {
+          } else if (action === 'file' || action === 'file-drop') {
             if (typeof o.onFile === 'function') {
               o.onFile();
             } else {
@@ -682,23 +707,6 @@
               if (input && typeof input.click === 'function') input.click();
             }
           } else if (action === 'demo') {
-            if (!isEngineConnected()) {
-              if (typeof showBanner === 'function') {
-                showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
-                  recovery: 'engine',
-                  actionLabel: '打开引擎状态',
-                  onAction: () => {
-                    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                      EngineController.open();
-                    }
-                  },
-                });
-              }
-              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                EngineController.open();
-              }
-              return;
-            }
             if (typeof o.onDemo === 'function') {
               o.onDemo();
             } else if (typeof handleOpenBuiltinDemo === 'function') {

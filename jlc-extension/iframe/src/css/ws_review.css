@@ -640,6 +640,48 @@ body.wb-standard .ws-rev-adv-only {
   font-weight: var(--fw-strong);
 }
 
+.ws-rev-bom-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.ws-rev-bom-count {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ws-rev-bom-count strong {
+  color: var(--text-primary);
+  font-weight: var(--fw-strong);
+}
+
+.ws-rev-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+}
+.ws-rev-sort-btn:hover,
+.ws-rev-sort-btn.active {
+  color: var(--text-primary);
+}
+.ws-rev-sort-icon {
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+.ws-rev-sort-btn.active .ws-rev-sort-icon {
+  color: var(--accent-fg);
+}
+
 .ws-rev-table {
   width: 100%;
   border-collapse: collapse;

@@ -28,8 +28,9 @@ def read_placement_metadata(
     path: Path | str, board: BoardGeometry, *, pcb_index: int | None = None
 ) -> dict:
     """Read lock evidence from the selected saved document. Never merge PCB record IDs."""
-    from eprjphys.adapters.jlc_eprj3 import _BoardSource, _resolve_jlc_source
-    from eprjphys.adapters.jlc_footprints import _mm
+    from eprjphys.adapters.jlc_eprj3 import BoardSource as _BoardSource
+    from eprjphys.adapters.jlc_eprj3 import resolve_jlc_source as _resolve_jlc_source
+    from eprjphys.adapters.jlc_footprints import jlc_to_mm as _mm
     from eprjphys.adapters.pcb_documents import pcb_documents
 
     path = Path(path)

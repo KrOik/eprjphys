@@ -40,7 +40,7 @@ from eprjphys.adapters.kicad_project import (
     _resolve_source_path,
     _schematic_fields,
 )
-from eprjphys.core.arc_geometry import _tessellate_arc_mm as _tessellate_arc_mm
+from eprjphys.core.arc_geometry import tessellate_arc_mm as _tessellate_arc_mm  # noqa: F401
 from eprjphys.core.ir import (
     BoardGeometry,
     BoardOutline,
@@ -58,59 +58,89 @@ from eprjphys.core.net_classification import summarize_unassigned_copper
 from eprjphys.core.stackup_presets import ALUMINUM_BASE_K_W_PER_MK, infer_substrate_thermal_k
 from eprjphys.core.units import mm_to_m, oz_to_m
 from eprjphys.formats.kicad_geometry import (
-    _ARC_CHORD_ERROR_MM as _ARC_CHORD_ERROR_MM,
+    ARC_CHORD_ERROR_MM as _ARC_CHORD_ERROR_MM,
+)
+from eprjphys.formats.kicad_geometry import (  # noqa: F401
+    LAND_QUAD_SEGS as _LAND_QUAD_SEGS,
 )
 from eprjphys.formats.kicad_geometry import (
-    _LAND_QUAD_SEGS as _LAND_QUAD_SEGS,
+    arc_geometry as _arc_geometry,
 )
 from eprjphys.formats.kicad_geometry import (
-    _arc_geometry as _arc_geometry,
+    arc_points as _arc_points,
 )
 from eprjphys.formats.kicad_geometry import (
-    _arc_points as _arc_points,
+    close_ring as _close,
 )
 from eprjphys.formats.kicad_geometry import (
-    _close as _close,
+    custom_land as _custom_land,
 )
 from eprjphys.formats.kicad_geometry import (
-    _custom_land as _custom_land,
+    flip_y as _flip_y,
 )
 from eprjphys.formats.kicad_geometry import (
-    _flip_y as _flip_y,
+    land_outline as _land_outline,
 )
 from eprjphys.formats.kicad_geometry import (
-    _land_outline as _land_outline,
+    net_name as _net_name,
 )
 from eprjphys.formats.kicad_geometry import (
-    _net_name as _net_name,
+    pts_ring as _pts_ring,
 )
 from eprjphys.formats.kicad_geometry import (
-    _pts_ring as _pts_ring,
+    rotate_local as _rotate_local,
 )
 from eprjphys.formats.kicad_geometry import (
-    _rotate_local as _rotate_local,
-)
-from eprjphys.formats.kicad_geometry import (
-    _xy as _xy,
+    xy as _xy,
 )
 from eprjphys.formats.kicad_sexpr import (  # noqa: F401
-    _ESCAPES,
-    _TOKEN_RE,
+    ESCAPES as _ESCAPES,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    TOKEN_RE as _TOKEN_RE,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
     SExpr,
-    _atoms,
-    _child,
-    _child_str,
-    _children,
-    _first_indexed,
-    _first_number,
-    _head,
-    _index_children,
-    _indexed_str,
-    _numbers,
-    _odd_trailing,
-    _to_float,
-    _unescape,
     parse_sexpr,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    atoms as _atoms,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    child as _child,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    child_str as _child_str,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    children as _children,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    first_indexed as _first_indexed,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    first_number as _first_number,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    head as _head,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    index_children as _index_children,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    indexed_str as _indexed_str,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    numbers as _numbers,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    odd_trailing as _odd_trailing,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    to_float as _to_float,
+)
+from eprjphys.formats.kicad_sexpr import (  # noqa: F401
+    unescape as _unescape,
 )
 
 if TYPE_CHECKING:
