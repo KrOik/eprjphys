@@ -27,6 +27,7 @@
       <button id="btnThermal" class="btn btn-xs" type="button" aria-controls="thermalStudy" aria-pressed="false" disabled>发热</button>
     </div>
     <span class="spacer"></span>
+    <button id="btnDcBaseline" class="btn btn-xs dc-baseline-btn" type="button" aria-pressed="false" disabled title="将当前压降求解结果固定为对比基准，修改叠层、电流、地回路、环境温度或改板后即时查看指标变化">设为基准</button>
     <span id="cachePill" class="cache-pill sr-only" title="当前结果缓存来源"></span>
     <button id="btnAnalyze" class="btn btn-xs sr-only" type="button" disabled>同步并检查</button>
   </div>
@@ -256,6 +257,13 @@
   <div class="ws-phy-kpis" id="phyKpiStrip">
     <span id="paramStaleTag" class="dirty-tag param-stale-tag" hidden role="status">参数已修改，需重算。</span>
     <span id="phyKpiWaiting" hidden>同步并检查后显示计算结果。</span>
+    <div id="dcBaselineBar" class="dc-baseline-bar" hidden>
+      <span class="dc-baseline-dot" aria-hidden="true"></span>
+      <span id="dcBaselineSummary" class="dc-baseline-summary"></span>
+      <span id="dcBaselineWarn" class="badge warn dc-baseline-warn" hidden></span>
+      <button id="btnDcBaselineRepin" class="btn btn-xs btn-ghost dc-baseline-repin" type="button" hidden title="将当前网络的求解结果重新设为对比基准">改设当前为基准</button>
+      <button id="btnDcBaselineClear" class="btn btn-xs btn-ghost dc-baseline-clear" type="button" title="清除当前对比基准">清除基准</button>
+    </div>
     <div id="stdVerdict" class="std-only eds-metric-atom compact"></div>
     <div id="kpiCardDrop" class="eds-metric-atom compact"></div>
     <div id="kpiCardJ" class="eds-metric-atom compact"></div>

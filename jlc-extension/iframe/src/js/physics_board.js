@@ -583,6 +583,10 @@
       const prevGeom = state.geometryHash;
       if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
       const switchingBoards = Boolean(state.boardToken && !keepInputs && !keepAnalysis);
+      if (switchingBoards && typeof shouldClearDcBaselineForBoard === 'function' &&
+          shouldClearDcBaselineForBoard(identity, data.filename || filename)) {
+        state.dcBaseline = null;
+      }
       if (!keepInputs && !keepAnalysis) clearBoardPowerIntent();
       state.boardToken = data.board_token;
       TopologyWorkbench.invalidate();
@@ -884,6 +888,10 @@
       projectName: '',
     };
     if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
+    if (typeof shouldClearDcBaselineForBoard === 'function' &&
+        shouldClearDcBaselineForBoard(restoredIdentity, data.filename || resp.filename || '')) {
+      state.dcBaseline = null;
+    }
     clearBoardPowerIntent();
     state.boardToken = boardToken;
     TopologyWorkbench.invalidate();

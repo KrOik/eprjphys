@@ -236,7 +236,9 @@
       getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
       invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-      cancelAnalysis
+      cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+      shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+      syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
     };
   }
   const {
@@ -256,7 +258,9 @@
     getPhysicsAdvSolverOptions, applyPhysicsOperatingPoint, getT1SolverOptions, cacheGet, cachePut,
     invalidateBoardClientCache, pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze, analysisProgressLabel,
-    cancelAnalysis
+    cancelAnalysis, getActiveStackupPresetLabel, captureDcBaseline,
+    shouldClearDcBaselineForBoard, getDcBaselineComparison, formatDcBaselineSummary,
+    syncDcBaselineButton, pinDcBaseline, clearDcBaseline, toggleDcBaseline
   } = createAnalysisModule();
 
   function createCanvasModule() {

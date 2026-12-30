@@ -8,7 +8,9 @@
 .std-physics .ws-phy-params [data-integrity-open],
 .std-physics #btnExportPinout, .std-physics #btnLocalFile, .std-physics #btnPhysicsGuide,
 .std-physics #pcbCanvasToolbar, .std-physics .pane-head-actions label:has(#chkShowPatchOverlay),
-.std-physics #phyKpiStrip .eds-ma-chips, .std-physics #tabCntOverview,
+.std-physics #phyKpiStrip .eds-ma-chips:not(:has(.chip-incomparable)),
+.std-physics #phyKpiStrip .eds-ma-chips > :not(.chip-incomparable),
+.std-physics #tabCntOverview,
 .std-physics #rightTabs [data-rtab]:not(.active):not([data-rtab="overview"],[data-rtab="capacity"],[data-rtab="patches"]),
 .std-physics:not(.std-selected) #btnClearHighlight { display: none !important; }
 .std-physics #edsWsToolbar { flex-wrap: wrap; height:auto; padding-block:var(--sp-1); gap:var(--sp-1); }
