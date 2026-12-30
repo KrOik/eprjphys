@@ -23,6 +23,7 @@ router = DomainRouter(domain="plan", default_toolset="plan")
     timeout_s=600.0,
     read_only=False,
     destructive=True,
+    delegates_write_lane=True,
 )
 def handle_macro_launch(
     req: MacroLaunchRequest,
@@ -49,6 +50,7 @@ def handle_macro_launch(
     timeout_s=600.0,
     read_only=False,
     destructive=True,
+    delegates_write_lane=True,
 )
 def handle_macro_recover(
     req: MacroRecoverRequest,
