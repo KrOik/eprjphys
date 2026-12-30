@@ -711,15 +711,19 @@
   function onEngineReady(data) {
     if (typeof WorkbenchBridge !== 'undefined') WorkbenchBridge.start();
     if (data && typeof data === 'object') {
-      state.engineVersion = typeof data.version === 'string' ? data.version.trim() : '';
-      state.engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
+      const engineVersion = typeof data.version === 'string' ? data.version.trim() : '';
+      const engineDisplayVersion = typeof formatRunningEngineVersion === 'function'
         ? formatRunningEngineVersion(data)
-        : state.engineVersion;
-      state.engineInstallKind = typeof data.install_kind === 'string' ? data.install_kind.trim() : '';
-      state.engineBuildStamp = typeof data.build_stamp === 'string' ? data.build_stamp.trim() : '';
-      state.engineBuildTrust = data.build_trust && typeof data.build_trust === 'object'
-        ? data.build_trust
-        : null;
+        : engineVersion;
+      AppStore.patchEngine({
+        engineVersion,
+        engineDisplayVersion,
+        engineInstallKind: typeof data.install_kind === 'string' ? data.install_kind.trim() : '',
+        engineBuildStamp: typeof data.build_stamp === 'string' ? data.build_stamp.trim() : '',
+        engineBuildTrust: data.build_trust && typeof data.build_trust === 'object'
+          ? data.build_trust
+          : null,
+      }, { silent: true });
       renderBuildTrustUi();
       ThermalStudy.sync();
     }

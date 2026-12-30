@@ -967,7 +967,10 @@
               numOrEmpty(h.drop_mv),
               numOrEmpty(h.current_density_a_mm2),
             ];
-            if (anyHsTemp) base.push(hsTemps[i] != null && Number.isFinite(Number(hsTemps[i])) ? Number(hsTemps[i]) : '');
+            if (anyHsTemp) {
+              const ht = hsTempOf(h);
+              base.push(ht != null && Number.isFinite(Number(ht)) ? Number(ht) : '');
+            }
             base.push(
               numOrEmpty(h.x_mm),
               numOrEmpty(h.y_mm),

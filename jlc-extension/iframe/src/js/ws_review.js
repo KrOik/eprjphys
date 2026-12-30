@@ -1310,9 +1310,9 @@
       const next = { scale, ox: w * 0.5 - cx * scale, oy: h * 0.5 - cy * scale };
       const d = resolveDeps();
       if (animate) {
-        d.AppStore.patchVcs({ diffTargetCam: next });
+        d.AppStore.patchVcs({ diffTargetCam: next }, { silent: true });
       } else {
-        d.AppStore.patchVcs({ diffCam: next, diffTargetCam: null });
+        d.AppStore.patchVcs({ diffCam: next, diffTargetCam: null }, { silent: true });
       }
     }
 
@@ -1851,11 +1851,11 @@
         paintSlot(w, h);
       } else {
         const prevCam = state.vcs.diffCam;
-        state.vcs.diffCam = { scale: prevCam.scale, ox: paintOx, oy: paintOy };
+        resolveDeps().AppStore.patchVcs({ diffCam: { scale: prevCam.scale, ox: paintOx, oy: paintOy } }, { silent: true });
         try {
           paintSlot(fullW, fullH);
         } finally {
-          state.vcs.diffCam = prevCam;
+          resolveDeps().AppStore.patchVcs({ diffCam: prevCam }, { silent: true });
         }
       }
 
@@ -2185,7 +2185,7 @@
         c.ox += (tc.ox - c.ox) * k;
         c.oy += (tc.oy - c.oy) * k;
         if (Math.abs(c.scale - tc.scale) < 0.02 && Math.abs(c.ox - tc.ox) < 0.5 && Math.abs(c.oy - tc.oy) < 0.5) {
-          resolveDeps().AppStore.patchVcs({ diffCam: Object.assign({}, tc), diffTargetCam: null });
+          resolveDeps().AppStore.patchVcs({ diffCam: Object.assign({}, tc), diffTargetCam: null }, { silent: true });
         }
       }
 
@@ -3833,7 +3833,7 @@
       const fitBtn = panel.querySelector('#wsRevFit');
       if (fitBtn) {
         fitBtn.addEventListener('click', () => {
-          resolveDeps().AppStore.patchVcs({ diffFocusBox: null });
+          resolveDeps().AppStore.patchVcs({ diffFocusBox: null }, { silent: true });
           fitBbox(state.vcs.diffBoardBbox, true);
           scheduleDraw();
         });

@@ -394,6 +394,7 @@ interface PanelTags {
   "cfgTaskRollback": "button";
   "cfgTechSummary": "div";
   "cfgThemeMode": "select";
+  "cfgWatermarkClipboardEnabled": "input";
   "cfgWatermarkEnabled": "input";
   "cfgWatermarkFields": "div";
   "cfgWatermarkHint": "span";
@@ -1148,6 +1149,11 @@ interface PanelTags {
   "thScaleMax": "span";
   "thScaleMin": "span";
   "thScaleSide": "div";
+  "thScrubLockScale": "input";
+  "thScrubPlay": "button";
+  "thScrubRange": "input";
+  "thScrubTime": "span";
+  "thScrubberBar": "div";
   "thSectionCanvas": "canvas";
   "thSectionClose": "button";
   "thSectionDrawer": "div";
@@ -1157,11 +1163,6 @@ interface PanelTags {
   "thSectionMode2d": "button";
   "thSectionPins": "div";
   "thSectionToggle": "button";
-  "thScrubLockScale": "input";
-  "thScrubPlay": "button";
-  "thScrubRange": "input";
-  "thScrubTime": "span";
-  "thScrubberBar": "div";
   "thShowInspector": "button";
   "thShowSources": "button";
   "thSnapshots": "input";

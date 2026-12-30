@@ -1091,7 +1091,7 @@
 
   function pinDcBaseline() {
     if (!state.analysis || state.analysisRun) return false;
-    state.dcBaseline = captureDcBaseline(state.analysis);
+    AppStore.patchAnalysis({ dcBaseline: captureDcBaseline(state.analysis) }, { silent: true });
     syncDcBaselineButton();
     if (typeof renderKpis === 'function') renderKpis();
     if (typeof renderRightPane === 'function') renderRightPane();
@@ -1101,7 +1101,7 @@
 
   function clearDcBaseline() {
     if (!state.dcBaseline) return false;
-    state.dcBaseline = null;
+    AppStore.patchAnalysis({ dcBaseline: null }, { silent: true });
     syncDcBaselineButton();
     if (typeof renderKpis === 'function') renderKpis();
     if (typeof renderRightPane === 'function') renderRightPane();

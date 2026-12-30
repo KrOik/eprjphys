@@ -263,9 +263,11 @@ test('Settings displays probeKey (m) and #edsShortcutsDialog reflects custom can
   expect(probeInput).toBeTruthy();
   expect(probeInput.value).toBe('m');
 
-  // Updating probeKey in Settings persists to canvas controls and updates the cheat sheet modal.
+  // Updating probeKey in Settings stages a draft until Save commits it to canvas controls.
   probeInput.value = 'p';
   probeInput.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(getCanvasControls().probeKey).toBe('m');
+  document.getElementById('btnSaveSettingsDrawer')?.click();
   expect(getCanvasControls().probeKey).toBe('p');
 
   openShortcutsDialog();

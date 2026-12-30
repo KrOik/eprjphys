@@ -1810,6 +1810,7 @@
             }
           });
         });
+        syncTableExportButtons(filtered.length > 0);
         return;
       }
       const header=['作用范围','措施','参数',''];
@@ -3001,7 +3002,8 @@
         };
       }
       $('thTable')?.addEventListener('click', ev => {
-        const svg = ev.target && ev.target.closest ? ev.target.closest('.th-transient-svg') : null;
+        const target = ev.target instanceof Element ? ev.target : null;
+        const svg = target ? /** @type {SVGElement | null} */ (target.closest('.th-transient-svg')) : null;
         if (!svg) return;
         const snaps = result?.mode === 'transient' && Array.isArray(result.transient?.snapshots)
           ? result.transient.snapshots

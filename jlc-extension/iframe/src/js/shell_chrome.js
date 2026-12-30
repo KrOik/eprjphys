@@ -424,7 +424,7 @@
     ['cfgWmProject', 'project'],
     ['cfgWmCustom', 'custom'],
   ];
-  /** @type {{ canvasControls: Record<string, string | boolean>, watermark: { enabled: boolean, fields: Record<string, string> } } | null} */
+  /** @type {{ canvasControls: Record<string, string | boolean>, watermark: { enabled: boolean, clipboardWatermarkEnabled: boolean, fields: Record<string, string> } } | null} */
   let settingsDrawerDraft = null;
   /** @type {Record<string, string | boolean> | null} */
   let settingsDrawerInitialValues = null;

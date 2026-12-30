@@ -12,7 +12,7 @@ const html = readFileSync(new URL('../iframe/index.html', import.meta.url), 'utf
 const doc = parse(html);
 const linter = new Linter();
 const platform = [
-  'AbortController', 'Blob', 'DOMParser', 'Element', 'Event', 'File', 'FileReader',
+  'AbortController', 'Blob', 'CSS', 'DOMParser', 'Element', 'Event', 'File', 'FileReader',
   'HTMLButtonElement', 'HTMLElement', 'HTMLInputElement', 'HTMLSelectElement',
   'HTMLTableRowElement', 'HTMLTextAreaElement', 'Image', 'IntersectionObserver',
   'KeyboardEvent', 'MutationObserver', 'Node', 'Option', 'Path2D', 'ResizeObserver',

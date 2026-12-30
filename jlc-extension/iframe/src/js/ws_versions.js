@@ -41,7 +41,7 @@
 
     function formatWorkdirRevLabel(ctx, isDirty) {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const br = (v.branch && String(v.branch).trim())
         || (ctx && ctx.revision && ctx.revision.branch && String(ctx.revision.branch).trim())
         || 'HEAD';
@@ -186,7 +186,7 @@
 
     function buildGraphModel(ctx) {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const commits = Array.isArray(v.commits) ? v.commits : [];
       const branches = Array.isArray(v.branches) ? v.branches : [];
       const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
@@ -336,7 +336,7 @@
       const remTxt = lock.remainingSec > 0 ? ('剩余 ' + EDS.formatDuration(lock.remainingSec)) : '';
       const hoverId = lock.id ? ('锁编号: ' + lock.id) : '';
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
 
       let cls = 'state-unlocked';
       let icon = UNLOCK_SVG;
@@ -413,7 +413,7 @@
 
     function renderEditorPendingAlertHtml() {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       if (!v.editorPending) return '';
       const headCid = v.headCommit && v.headCommit.commit_id ? String(v.headCommit.commit_id) : '';
       const busy = Boolean(v.revisionBusy || v.commitBusy || v.statusBusy);
@@ -454,7 +454,7 @@
 
     function renderCommitComposerHtml(ctx) {
       /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const isConflict = Boolean(ctx && ctx.lock && ctx.lock.status === 'conflict');
       const commitDisabled = Boolean(v.commitBusy || v.revisionBusy || v.statusBusy || v.editorPending || v.historyOnly || isConflict);
       const conflictTitle = isConflict
@@ -485,7 +485,7 @@
 
     function renderSecondaryComposerHtml() {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       if (composerMode === 'tag') {
         const refShort = tagTargetRef === 'HEAD' ? 'HEAD' : shortSha(tagTargetRef);
         const tagHeader = refShort === 'HEAD'
@@ -554,7 +554,7 @@
 
     function renderSidebarHtml(model) {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const branches = Array.isArray(v.branches) ? v.branches : [];
       const tags = Array.isArray(v.tags) ? v.tags : [];
 
@@ -618,7 +618,7 @@
 
     function renderCommitRowsHtml(model, ctx, sel) {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const tagsByCommit = getTagsByCommit();
       const branchesByCommit = getBranchesByCommit();
 
@@ -975,7 +975,7 @@
     function renderLockInspector(ctx) {
       const lock = ctx.lock || { status: 'unlocked' };
       const rawLock = (vcsGetActiveLockState() || {}).lock || null;
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       const statusText = lock.status === 'mine'
         ? ('已锁定（' + EDS.formatOwnerShort(lock.owner) + '）')
         : (lock.status === 'conflict' ? ('已被他人锁定（' + EDS.formatOwnerShort(lock.owner) + '）') : '未锁定');
@@ -1063,7 +1063,7 @@
 
     function hasLoadedBoardOrChanges(ctx) {
       /** @type {Partial<typeof state.vcs>} */
-      const v = state.vcs || {};
+      const v = /** @type {any} */ (state.vcs || {});
       return Boolean(
         (ctx && ctx.board && (ctx.board.loaded || ctx.board.displayName || ctx.board.boardPath)) ||
         (ctx && ctx.revision && ctx.revision.dirty) ||
@@ -1076,7 +1076,7 @@
     function bindCommitComposerEvents(panel) {
       const commitInput = panel.querySelector('#wsvCommitMsgInput');
       if (commitInput) {
-        commitInput.addEventListener('input', () => { state.vcs.commitMsg = commitInput.value; });
+        commitInput.addEventListener('input', () => { AppStore.patchVcs({ commitMsg: commitInput.value }, { silent: true }); });
         commitInput.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter') {
             ev.preventDefault();
@@ -1088,7 +1088,7 @@
       const chkReleaseLock = panel.querySelector('#chkWsvReleaseLockOnCommit');
       if (chkReleaseLock) {
         chkReleaseLock.addEventListener('change', () => {
-          state.vcs.releaseLockOnCommit = chkReleaseLock.checked;
+          AppStore.patchVcs({ releaseLockOnCommit: chkReleaseLock.checked }, { silent: true });
         });
       }
       const btnToggleCommit = panel.querySelector('#btnWsvToggleCommitComposer');
@@ -1102,7 +1102,7 @@
       if (btnSubCommit) {
         btnSubCommit.addEventListener('click', async () => {
           const msg = commitInput ? commitInput.value.trim() : String(state.vcs.commitMsg || '').trim();
-          state.vcs.commitMsg = msg;
+          AppStore.patchVcs({ commitMsg: msg }, { silent: true });
           if (!msg) {
             if (typeof showBanner === 'function') {
               showBanner('请输入提交说明 (Commit Message)，例如：优化 USB 差分走线与晶振禁区。', 'warn');
@@ -1131,7 +1131,7 @@
       },
       getPrimaryAction(ctx) {
         /** @type {Partial<typeof state.vcs> & {historyOnly?: boolean}} */
-        const v = state.vcs || {};
+        const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
         if (!ctx.project.connected && !pcbReady) return null;
         if (v.editorPending && v.initialized) return null;
@@ -1168,7 +1168,7 @@
       renderSecondaryActions(slotEl, ctx) {
         if (!ctx.project.connected && !hasLoadedBoardOrChanges(ctx)) return;
         /** @type {Partial<typeof state.vcs>} */
-        const v = state.vcs || {};
+        const v = /** @type {any} */ (state.vcs || {});
         const mkBtn = (label, onClick, disabled, title) => {
           const b = document.createElement('button');
           b.type = 'button';
@@ -1196,7 +1196,7 @@
       render(panel, ctx) {
         initBusOnce();
         /** @type {Partial<typeof state.vcs>} */
-        const v = state.vcs || {};
+        const v = /** @type {any} */ (state.vcs || {});
         const pcbReady = hasLoadedBoardOrChanges(ctx);
 
         if (!ctx.project.connected && !pcbReady) {
@@ -1284,7 +1284,7 @@
         const btnDismiss = panel.querySelector('#btnWsvDismissAlert');
         if (btnDismiss) {
           btnDismiss.addEventListener('click', () => {
-            state.vcs.conflictAlert = null;
+            AppStore.patchVcs({ conflictAlert: null }, { silent: true });
             Router.refreshActive();
           });
         }
@@ -1353,7 +1353,7 @@
         const btnRenew = panel.querySelector('#btnWsvRenewLock');
         if (btnRenew) {
           btnRenew.addEventListener('click', () => {
-            const active = (typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {};
+            const active = /** @type {{ lock?: any }} */ ((typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {});
             const curLock = active.lock || null;
             const curReason = state.vcs.lockReason !== '' && state.vcs.lockReason != null
               ? state.vcs.lockReason
@@ -1671,7 +1671,7 @@
         const btnInsRenew = bodyEl.querySelector('#btnWsvInsRenewLock');
         if (btnInsRenew) {
           btnInsRenew.addEventListener('click', () => {
-            const active = (typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {};
+            const active = /** @type {{ lock?: any }} */ ((typeof vcsGetActiveLockState === 'function' ? vcsGetActiveLockState() : null) || {});
             const curLock = active.lock || null;
             const curReason = state.vcs.lockReason !== '' && state.vcs.lockReason != null
               ? state.vcs.lockReason

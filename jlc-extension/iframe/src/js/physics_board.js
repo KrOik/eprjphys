@@ -1014,7 +1014,7 @@
     if (typeof invalidateStitchPreview === 'function') invalidateStitchPreview('已同步 PCB，请重新规划。');
     if (typeof shouldClearDcBaselineForBoard === 'function' &&
         shouldClearDcBaselineForBoard(restoredIdentity, data.filename || resp.filename || '')) {
-      state.dcBaseline = null;
+      d.AppStore.patchAnalysis({ dcBaseline: null }, { silent: true });
     }
     clearBoardPowerIntent();
     d.AppStore.patchBoard({ boardToken });

@@ -12,7 +12,7 @@ function loadStoreEnv(extraGlobals = {}) {
     rafQueue.push(cb);
     return rafQueue.length;
   });
-  const src = readJs('core_state.js') + '\n' + readJs('store.js') + '\nreturn { state, Bus, AppStore };';
+  const src = readJs('core_utils.js') + '\n' + readJs('core_state.js') + '\n' + readJs('store.js') + '\nreturn { state, Bus, AppStore };';
   const paramNames = ['requestAnimationFrame', ...Object.keys(extraGlobals)];
   const paramValues = [rafSpy, ...Object.values(extraGlobals)];
   const env = new Function(...paramNames, src)(...paramValues);

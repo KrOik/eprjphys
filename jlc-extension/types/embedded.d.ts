@@ -13,3 +13,11 @@ declare const EDS_PROVENANCE_COPY: {
   disclaimer_en: string;
   labels: Record<string, string>;
 };
+
+// Provided by @@demo-snapshot from src/eprjphys/demo/demo_snapshot.json.
+declare const BUILT_IN_DEMO_SNAPSHOT: {
+  inspect?: Record<string, any>;
+  scene?: Record<string, any>;
+  analyses?: Record<string, any>;
+  default_rail?: string;
+} | null | undefined;

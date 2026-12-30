@@ -983,8 +983,7 @@
         })
       : false;
     if (!confirmed) return false;
-    state.vcs.statusBusy = true;
-    state.vcs.conflictAlert = null;
+    resolveDeps().AppStore.patchVcs({ statusBusy: true, conflictAlert: null }, { silent: true });
     notifyVcsUpdated('branch-delete-start');
     let deleted = false;
     try {
@@ -1000,7 +999,7 @@
     } catch (err) {
       vcsShowErrorBanner(err, '删除分支失败');
     } finally {
-      state.vcs.statusBusy = false;
+      resolveDeps().AppStore.patchVcs({ statusBusy: false }, { silent: true });
       notifyVcsUpdated('branch-delete-end');
     }
     return deleted;

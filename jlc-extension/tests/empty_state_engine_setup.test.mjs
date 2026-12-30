@@ -57,7 +57,7 @@ test('Empty pane renders disconnected readiness and auto-transitions on connect'
   expect(advBody.querySelector('[data-empty-action="setup"]')?.textContent).toBe('配置并启动引擎');
   expect(advBody.querySelector('[data-empty-action="remote"]')?.textContent).toBe('配置远程地址');
   expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="sync"]')).disabled).toBe(true);
-  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="demo"]')).disabled).toBe(true);
+  expect(/** @type {HTMLButtonElement} */ (advBody.querySelector('[data-empty-action="demo"]')).disabled).toBe(false);
 
   // Transition state.connected via setConnStatus -> surface updates automatically
   api.setConnStatus(true, '就绪', daemonHealth);

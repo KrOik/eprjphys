@@ -2856,8 +2856,8 @@
         }
         const btnMenu = slotEl.querySelector('#btnSoMoreMenu');
         const pop = slotEl.querySelector('#soMoreMenuPop');
-        if (btnMenu instanceof HTMLElement && pop instanceof HTMLElement) {
-          if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+        if (btnMenu && pop) {
+          if (typeof HTMLElement !== 'undefined' && btnMenu instanceof HTMLElement && pop instanceof HTMLElement && typeof EDS !== 'undefined' && EDS?.MenuButton) {
             EDS.MenuButton.configure(pop, {
               trigger: btnMenu,
               visibility: 'class',
@@ -2875,7 +2875,7 @@
         }
         const closeMenu = () => {
           ui.menuOpen = false;
-          if (pop instanceof HTMLElement && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+          if (typeof HTMLElement !== 'undefined' && pop instanceof HTMLElement && typeof EDS !== 'undefined' && EDS?.MenuButton) {
             EDS.MenuButton.close(pop, { restoreFocus: false });
             return;
           }

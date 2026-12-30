@@ -97,20 +97,23 @@ test('stopped daemon in Standard mode renders 3-step checklist with inline copy 
   await flushMicrotasks(2);
   expect(copySpy).toHaveBeenCalledWith(snap.commands.uv, { skipWatermark: true, source: 'setup' });
 
-  // Retry button is primary CTA, while sync and demo are disabled and cannot trigger disconnect banner.
+  // Retry button is primary CTA; sync stays disabled while offline demo preview stays enabled (PR #174).
   const retryBtn = overlay.querySelector('#btnPhyGuideRetry');
   const syncBtn = overlay.querySelector('#btnPhyGuideSync');
   const demoBtn = overlay.querySelector('#btnPhyGuideDemo');
   expect(retryBtn?.classList.contains('btn-primary')).toBe(true);
   expect(syncBtn?.disabled).toBe(true);
   expect(syncBtn?.hasAttribute('data-std-click')).toBe(false);
-  expect(demoBtn?.disabled).toBe(true);
+  expect(demoBtn?.disabled).toBe(false);
 
   syncBtn.click();
-  demoBtn.click();
   await flushMicrotasks(2);
   expect(demoSpy).not.toHaveBeenCalled();
   expect(bannerSpy).not.toHaveBeenCalled();
+
+  demoBtn.click();
+  await flushMicrotasks(2);
+  expect(demoSpy).toHaveBeenCalledTimes(1);
 });
 
 test('PERMISSION_REQUIRED and INCOMPATIBLE display the specific block reason from state.engineBlockReason', async () => {
@@ -174,7 +177,7 @@ test('auto-updates #phyCanvasGuideOverlay when daemon transitions from UNAVAILAB
   const overlay = document.getElementById('phyCanvasGuideOverlay');
   expect(EngineController.phase).toBe('UNAVAILABLE');
   expect(overlay.querySelector('#btnPhyGuideSync')?.disabled).toBe(true);
-  expect(overlay.querySelector('#btnPhyGuideDemo')?.disabled).toBe(true);
+  expect(overlay.querySelector('#btnPhyGuideDemo')?.disabled).toBe(false);
 
   // Daemon starts -> next retry connects automatically
   online = true;
@@ -266,5 +269,5 @@ test('PROBING phase shows non-blocking probing state without error actions', asy
   expect(overlay.querySelector('[data-step="engine"]')?.classList.contains('is-probing')).toBe(true);
   expect(overlay.querySelector('#btnPhyGuideRetry')).toBeNull();
   expect(overlay.querySelector('#btnPhyGuideSync')?.disabled).toBe(true);
-  expect(overlay.querySelector('#btnPhyGuideDemo')?.disabled).toBe(true);
+  expect(overlay.querySelector('#btnPhyGuideDemo')?.disabled).toBe(false);
 });

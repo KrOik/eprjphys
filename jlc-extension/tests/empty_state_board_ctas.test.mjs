@@ -61,11 +61,11 @@ test('bindBoardLoadActions wires fileInput, settings drawer, offline EngineContr
   const onDemo = vi.fn();
   EDS.bindBoardLoadActions(host, { autoAnalyze: false, onSync, onDemo });
 
-  // Clicking Try Demo Board while disconnected opens EngineController.open() and shows warning banner
+  // Clicking Try Demo Board while disconnected invokes onDemo for offline snapshot preview (PR #174)
   host.querySelector('[data-board-action="demo"]').click();
-  expect(engineOpen).toHaveBeenCalledTimes(1);
-  expect(showBanner).toHaveBeenCalledTimes(1);
-  expect(onDemo).not.toHaveBeenCalled();
+  expect(onDemo).toHaveBeenCalledTimes(1);
+  expect(engineOpen).not.toHaveBeenCalled();
+  expect(showBanner).not.toHaveBeenCalled();
 
   // Clicking Open Local File triggers #fileInput.click()
   host.querySelector('[data-board-action="file"]').click();
@@ -85,14 +85,14 @@ test('bindBoardLoadActions wires fileInput, settings drawer, offline EngineContr
   host.querySelector('[data-board-action="sync"]').click();
   host.querySelector('[data-board-action="demo"]').click();
   expect(onSync).not.toHaveBeenCalled();
-  expect(onDemo).not.toHaveBeenCalled();
+  expect(onDemo).toHaveBeenCalledTimes(1);
 
   // Clearing busy re-enables buttons and allows demo click
   state.activeBusyTasks = 0;
   Bus.emit('context', {});
   expect(host.querySelector('[data-board-action="demo"]').disabled).toBe(false);
   host.querySelector('[data-board-action="demo"]').click();
-  expect(onDemo).toHaveBeenCalledTimes(1);
+  expect(onDemo).toHaveBeenCalledTimes(2);
 });
 
 test('handleOpenBuiltinDemo respects autoAnalyze=false and opens EngineController when offline', async () => {

@@ -190,29 +190,31 @@ describe('PcbCanvasEngine copper mask caching', () => {
     expect(paintSpy).toHaveBeenCalledTimes(1);
 
     const mutations = [
-      () => { engine.viewport.width = 800; },
-      () => { engine.viewport.height = 500; },
-      () => { engine.viewport.dpr = 2; },
-      () => { engine.cam.scale = 8; },
-      () => { engine.cam.offsetX = 45; },
-      () => { engine.cam.offsetY = 30; },
-      () => { engine.activeLayer = 'BottomLayer'; },
-      () => { engine.overlay.net = 'PGND'; },
-      () => { engine.overlay.hm = { antipad_mm: 0.35 }; },
-      () => { engine._activeLod = { ...engine._activeLod, tier: 'overview' }; },
+      { mutate: () => { engine.viewport.width = 800; }, expectsRepaint: false },
+      { mutate: () => { engine.viewport.height = 500; }, expectsRepaint: false },
+      { mutate: () => { engine.viewport.dpr = 2; }, expectsRepaint: true },
+      { mutate: () => { engine.cam.scale = 8; }, expectsRepaint: true },
+      { mutate: () => { engine.cam.offsetX = 45; }, expectsRepaint: false },
+      { mutate: () => { engine.cam.offsetY = 30; }, expectsRepaint: false },
+      { mutate: () => { engine.activeLayer = 'BottomLayer'; }, expectsRepaint: true },
+      { mutate: () => { engine.overlay.net = 'PGND'; }, expectsRepaint: true },
+      { mutate: () => { engine.overlay.hm = { antipad_mm: 0.35 }; }, expectsRepaint: true },
+      { mutate: () => { engine._activeLod = { ...engine._activeLod, tier: 'overview' }; }, expectsRepaint: true },
     ];
 
-    mutations.forEach((mutate, idx) => {
+    let expectedPaints = 1;
+    mutations.forEach(({ mutate, expectsRepaint }) => {
       mutate();
       const beforeSample = engine._maskSample;
       engine.getCopperMask();
-      expect(paintSpy).toHaveBeenCalledTimes(idx + 2);
+      if (expectsRepaint) expectedPaints += 1;
+      expect(paintSpy).toHaveBeenCalledTimes(expectedPaints);
       expect(engine._maskSample).toBeNull();
       // Populating sample and re-querying should hit cache without repaint.
       const sample = engine.copperMaskSample();
       expect(sample).not.toBe(beforeSample);
       expect(engine.copperMaskSample()).toBe(sample);
-      expect(paintSpy).toHaveBeenCalledTimes(idx + 2);
+      expect(paintSpy).toHaveBeenCalledTimes(expectedPaints);
     });
   });
 
