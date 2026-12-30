@@ -22,8 +22,24 @@ const html = output.find(item => item.fileName === 'index.html').source
 const js = output.find(item => item.isEntry).code.replaceAll('</script', '<\\/script')
 const css = output.find(item => item.fileName.endsWith('.css')).source
 const icon = Buffer.from(output.find(item => /icon-64.*\.png$/.test(item.fileName)).source)
-const licenses = ['node_modules/three/LICENSE', 'media/OFL.txt']
-  .map(path => readFileSync(path, 'utf8')).join('\n')
+function extractThirdPartyNotice(noticesText, heading) {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = noticesText.match(
+    new RegExp(`##\\s+\\d+\\.\\s+${escaped}[\\s\\S]*?\`\`\`text\\r?\\n([\\s\\S]*?)\\r?\\n\`\`\``),
+  )
+  if (!match) {
+    throw new Error(`Missing third-party notice section for ${heading} in THIRD_PARTY_NOTICES.md`)
+  }
+  return `=== ${heading} ===\n${match[1].trim()}`
+}
+
+const notices = readFileSync('../THIRD_PARTY_NOTICES.md', 'utf8')
+const licenses = [
+  readFileSync('node_modules/three/LICENSE', 'utf8').trim(),
+  readFileSync('media/OFL.txt', 'utf8').trim(),
+  extractThirdPartyNotice(notices, '@tscircuit/circuit-to-canvas'),
+  extractThirdPartyNotice(notices, 'InteractiveHtmlBom'),
+].join('\n\n') + '\n'
 const offline = html
   .replace(/href="\.\/assets\/[^"]+\.png"/, () => 'href="data:image/png;base64,' + icon.toString('base64') + '"')
   .replace(/<link [^>]*rel="preload"[^>]*>/g, '')

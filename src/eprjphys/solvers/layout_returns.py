@@ -175,9 +175,9 @@ def _best_loop(ctx, supply, ground, caps, *, exact=False):
         nw_g = routes_map.get(ground.net) if routes_map else None
         r_s = nw_s.roots.get(supply) if nw_s is not None else None
         r_g = nw_g.roots.get(ground) if nw_g is not None else None
-        if r_s is not None:
+        if r_s is not None and len(r_s) == 4:
             ds_row, _, unb_s, lim_s = r_s
-        if r_g is not None:
+        if r_g is not None and len(r_g) == 4:
             dg_row, _, unb_g, lim_g = r_g
         if len(ordered_caps) >= 3 and (ds_row is not None or dg_row is not None):
             def _graph_est(pair):

@@ -174,8 +174,8 @@
     const disabledTitle = !connected ? ' title="请先连接计算引擎"' : '';
     const demoDisabledAttr = busy ? ' disabled' : '';
     const demoTitle = connected
-      ? ' title="一键加载内置 STM32F103 示例板"'
-      : ' title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"';
+      ? ' title="一键加载内置参考示例板"'
+      : ' title="离线瞬时预览内置参考示例板，无需连接引擎"';
     const syncBtnClass = connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
     const demoBtnClass = !connected ? 'btn btn-xs btn-primary' : 'btn btn-xs';
     const syncLabel = connected ? '同步并检查' : '同步并检查（需先连接引擎）';

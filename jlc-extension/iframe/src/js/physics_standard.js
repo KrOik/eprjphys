@@ -256,7 +256,7 @@
         ? '已加载 ' + esc(state.filename || '当前 PCB') + '。'
         : isReady
           ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验示例板。'
-          : '无需等待引擎连接，点击下方「体验示例板」即可离线预览 STM32F103 示例板。';
+          : '无需等待引擎连接，点击下方「体验示例板」即可离线预览内置参考示例板。';
       const step3Desc = '自动检查压降、载流、温升与地平面回流问题，双击热点回到 EDA 定位。';
       let actionsHtml = '';
       if (isReady) {
@@ -266,11 +266,11 @@
           button('引擎设置', 'id="btnPhyGuideEngineSetup"');
       } else if (isProbing) {
         actionsHtml = button('正在连接引擎…', 'id="btnPhyGuideSync" disabled aria-disabled="true"', 'btn-primary') +
-          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"') +
+          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置参考示例板，无需连接引擎"') +
           button('引擎设置', 'id="btnPhyGuideEngineSetup"');
       } else {
         actionsHtml = button(isPermission ? '已开启，重新检测' : '重新连接', 'id="btnPhyGuideRetry"', 'btn-primary') +
-          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"') +
+          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置参考示例板，无需连接引擎"') +
           button('引擎设置', 'id="btnPhyGuideEngineSetup"') +
           button('同步并检查', 'id="btnPhyGuideSync" disabled aria-disabled="true" title="请先连接计算引擎"');
       }

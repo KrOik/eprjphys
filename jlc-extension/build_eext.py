@@ -109,7 +109,6 @@ MAX_EEXT_SIZE_BYTES = 5 * 1024 * 1024  # 5.00 MiB hard budget
 REQUIRED_ARCHIVE_LICENSE_FILES: tuple[str, ...] = (
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
-    "LICENSES/GPL-3.0-only.txt",
 )
 
 _DEV_JS_OTA_BLOCK_RE = re.compile(

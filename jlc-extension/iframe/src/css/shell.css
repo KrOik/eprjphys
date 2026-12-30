@@ -1538,7 +1538,7 @@ dialog.eds-shortcuts-dialog {
   gap: 2px;
   padding: var(--sp-2);
   border-radius: var(--radius);
-  background: var(--bg-surface);
+  background: var(--bg-recessed);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1569,7 +1569,7 @@ dialog.eds-shortcuts-dialog {
   margin-bottom: var(--sp-2);
   padding: var(--sp-2);
   border-radius: var(--radius);
-  background: var(--bg-surface);
+  background: var(--bg-recessed);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1615,7 +1615,7 @@ dialog.eds-shortcuts-dialog {
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--radius);
   border: 1px solid var(--verdict-warn-fg);
-  background: var(--bg-surface);
+  background: var(--bg-recessed);
   color: var(--verdict-warn-fg);
   font-size: var(--fs-meta);
   line-height: 1.4;
