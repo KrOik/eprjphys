@@ -50,7 +50,7 @@ def _obstacles(board, layer):
     layers = ordered_copper_layers(board)
 
     def applies(name):
-        return canonical_layer(name) in {layer, "Multi-Layer", "*.Cu", "*"}
+        return canonical_layer(name, board=board) in {layer, "Multi-Layer", "*.Cu", "*"}
 
     for pad in board.pads:
         if pad.is_placeholder:
@@ -59,7 +59,7 @@ def _obstacles(board, layer):
             yield _Obstacle("hole", pad_drill_polygon(pad))
         elif pad.drill_mm:
             yield _Obstacle("hole", sh.Point(pad.x_mm, pad.y_mm), radius=pad.drill_mm / 2)
-        if layer in pad_layers(pad, layers):
+        if layer in pad_layers(pad, layers, board=board):
             if pad.copper_polygons:
                 # Do not merge different layer lands or silently substitute a bounding
                 # box for an invalid explicit contour when authoring new metal.
@@ -77,7 +77,7 @@ def _obstacles(board, layer):
                 continue
             yield _Obstacle("pad", geom, pad.net, pin=_pin(pad))
     for via in physical_vias(board):
-        if layer in via_layers(via, layers):
+        if layer in via_layers(via, layers, board=board):
             center = sh.Point(via.x_mm, via.y_mm)
             yield _Obstacle("via", center, via.net, via.pad_mm / 2)
             yield _Obstacle("hole", center, radius=via.drill_mm / 2)
@@ -323,11 +323,11 @@ def _plan(board, groups, width_mm, clearance_mm, *, joint):
         not (board.nets[pads[p].net].is_ground or is_ground_like_net(pads[p].net)) for p in shared
     ):
         return stop("unknown", "unsupported_shared_endpoint")
-    layers = {canonical_layer(p.layer) for p in pads.values()}
+    layers = {canonical_layer(p.layer, board=board) for p in pads.values()}
     if len(layers) != 1:
         return stop("blocked", "different_layers")
     layer = layers.pop()
-    names = [s for s in board.copper_layers() if canonical_layer(s.name) == layer]
+    names = [s for s in board.copper_layers() if canonical_layer(s.name, board=board) == layer]
     if len(names) != 1 or names[0].layer_id is None or layer == "Multi-Layer":
         return stop("unknown", "unresolved_copper_layer")
     try:

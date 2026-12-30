@@ -792,12 +792,18 @@ def _check_d001(report: GateReport, copper: list[_Copper], cfg: ResolvedDfmRules
                 )
 
 
-def _check_d002(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfmRules) -> None:
+def _check_d002(
+    report: GateReport,
+    traces: list[TraceSegment],
+    cfg: ResolvedDfmRules,
+    *,
+    board: BoardGeometry | None = None,
+) -> None:
     for ti, trace in enumerate(traces, 1):
         floor = max(cfg.track_width_mm, cfg.net_widths_mm.get(trace.net, 0.0))
         if trace.width_mm >= floor - _TOL_MM:
             continue
-        layer = canonical_layer(trace.layer)
+        layer = canonical_layer(trace.layer, board=board)
         at_pt = (
             (trace.start_mm[0] + trace.end_mm[0]) / 2.0,
             (trace.start_mm[1] + trace.end_mm[1]) / 2.0,
@@ -922,7 +928,7 @@ def _check_d004(
         geom = valid_polygon(poly.exterior_mm, poly.holes_mm, min_area=_EPS)
         if geom is None:
             continue
-        canon = canonical_layer(poly.layer)
+        canon = canonical_layer(poly.layer, board=board)
         layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
         fills_by_net[poly.net].append((geom, layers))
 
@@ -1239,13 +1245,13 @@ def _check_d011(
         exposed = _exposed_pad_geom(pad, geom, board)
         if exposed is None:
             continue
-        sides = {layer_side(name) for name in layers}
+        sides = {layer_side(name, board=board) for name in layers}
         for side in ("top", "bottom"):
             if side in sides or "both" in sides:
                 by_side[side].append((pad, exposed))
     trees = {side: STRtree([g for _, g in items]) for side, items in by_side.items() if items}
     for st in board.silkscreen_texts:
-        side = layer_side(st.layer)
+        side = layer_side(st.layer, board=board)
         if side not in trees:
             continue
         text_box = silkscreen_text_box(st)
@@ -1282,13 +1288,19 @@ def _check_d011(
             break  # one finding per text string
 
 
-def _check_d012(report: GateReport, traces: list[TraceSegment], cfg: ResolvedDfmRules) -> None:
+def _check_d012(
+    report: GateReport,
+    traces: list[TraceSegment],
+    cfg: ResolvedDfmRules,
+    *,
+    board: BoardGeometry | None = None,
+) -> None:
     joints: dict[tuple[str, str, int, int], list[tuple[int, float, float]]] = defaultdict(list)
     for ti, t in enumerate(traces):
         if not _has_net(t.net):
             continue
         (x1, y1), (x2, y2) = t.start_mm, t.end_mm
-        layer = canonical_layer(t.layer)
+        layer = canonical_layer(t.layer, board=board)
         for (x, y), (vx, vy) in (((x1, y1), (x2 - x1, y2 - y1)), ((x2, y2), (x1 - x2, y1 - y2))):
             joints[(t.net, layer, round(x * 1e4), round(y * 1e4))].append((ti, vx, vy))
     seen: set[tuple[int, int]] = set()
@@ -1338,7 +1350,7 @@ def _check_bodies(
     for comp in sorted(board.components, key=lambda c: (c.refdes, c.component_id)):
         body = component_body_box(comp, pad_geoms.get(comp.refdes, ()))
         if body is not None:
-            bodies.append((comp, body, layer_side(comp.layer) or "top"))
+            bodies.append((comp, body, layer_side(comp.layer, board=board) or "top"))
 
     body_tree = STRtree([g for _, g, _ in bodies])
     for i, (ca, ga, sa) in enumerate(bodies):
@@ -1352,7 +1364,7 @@ def _check_bodies(
             if overlap <= _EPS:
                 continue
             at_pt = geometry_midpoint(ga, gb)
-            layer = canonical_layer(ca.layer)
+            layer = canonical_layer(ca.layer, board=board)
             obj_id = f"{ca.refdes} ↔ {cb.refdes}"
             report.error(
                 "D013",
@@ -1378,7 +1390,7 @@ def _check_bodies(
             if inside.covers(body):
                 continue
             at_pt = (comp.x_mm, comp.y_mm)
-            layer = canonical_layer(comp.layer)
+            layer = canonical_layer(comp.layer, board=board)
             outside_area = float(body.difference(outline).area)
             report.error(
                 "D014",
@@ -1498,7 +1510,7 @@ def run_copper_dfm(
         geom = pad_copper_polygon(pad)
         if geom is None:
             continue
-        layers = pad_layers(pad, all_layers, include_multilayer=True)
+        layers = pad_layers(pad, all_layers, include_multilayer=True, board=board)
         pad_entries.append((pad, geom, layers))
         if pad.refdes:
             pad_geoms[pad.refdes].append(geom)
@@ -1514,7 +1526,7 @@ def run_copper_dfm(
                     "",
                     "",
                     geom,
-                    via_layers(via, all_layers, include_multilayer=True),
+                    via_layers(via, all_layers, include_multilayer=True, board=board),
                     obj_id=f"V{vi}",
                 )
             )
@@ -1528,7 +1540,7 @@ def run_copper_dfm(
         geom = (trace_geoms[ti-1] if trace.width_mm > 0 and trace.start_mm != trace.end_mm
                 else trace_polygon(trace))
         if geom is not None:
-            layer = canonical_layer(trace.layer)
+            layer = canonical_layer(trace.layer, board=board)
             copper.append(
                 _Copper(
                     "track",
@@ -1544,7 +1556,7 @@ def run_copper_dfm(
     for pi, poly in enumerate(checked(board.polygons), 1):
         geom = valid_polygon(poly.exterior_mm, poly.holes_mm, min_area=_EPS)
         if geom is not None:
-            canon = canonical_layer(poly.layer)
+            canon = canonical_layer(poly.layer, board=board)
             layers = _all_layers(all_layers) if canon == "Multi-Layer" else frozenset({canon})
             copper.append(
                 _Copper(
@@ -1560,7 +1572,7 @@ def run_copper_dfm(
 
     outline, cutouts = _resolve_outline(report, board)
     gate_step("model", "clearance")
-    _check_d002(report, board.traces, cfg)
+    _check_d002(report, board.traces, cfg, board=board)
     _check_d001(report, copper, cfg)
     gate_step("clearance", "outline")
     if outline is not None:
@@ -1577,7 +1589,7 @@ def run_copper_dfm(
     _check_vias(report, vias, cfg)
     _check_pad_holes(report, board.pads, cfg)
     _check_d011(report, board, pad_entries)
-    _check_d012(report, board.traces, cfg)
+    _check_d012(report, board.traces, cfg, board=board)
 
     gate_step("routing", "results")
     weights = _effective_weights()

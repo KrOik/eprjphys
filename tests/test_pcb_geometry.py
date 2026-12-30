@@ -9,7 +9,10 @@ from shapely import box
 
 from eprjphys.core.ir import (
     BoardGeometry,
+    BoardOutline,
+    Component,
     CopperPolygon,
+    FootprintGraphic,
     Pad,
     StackupLayer,
     TraceSegment,
@@ -240,3 +243,249 @@ def test_padcheck_2d_compatibility_reexports() -> None:
     assert padcheck_2d.via_copper_polygon is via_copper_polygon
     assert padcheck_2d.via_drill_polygon is via_drill_polygon
     assert padcheck_2d.trace_polygon is trace_polygon
+
+
+def test_static_context_free_fallback_avoids_ambiguous_l2_bottom() -> None:
+    assert canonical_layer("L2") == "L2"
+    assert canonical_layer("2") == "2"
+    assert canonical_layer("L4") == "L4"
+    assert layer_side("L2") is None
+    assert layer_side("2") is None
+    assert placement_faces("L2") == ""
+    assert placement_faces("2") == ""
+
+    assert canonical_layer("TopLayer") == "Top Layer"
+    assert canonical_layer("B.Cu") == "Bottom Layer"
+    assert canonical_layer("Multi-Layer") == "Multi-Layer"
+
+
+def test_single_and_two_layer_stackup_aware_resolution() -> None:
+    board_1l = BoardGeometry(
+        name="1layer",
+        stackup=[StackupLayer("L1", 0, "copper", 35e-6)],
+    )
+    assert ordered_copper_layers(board_1l) == ["Top Layer"]
+    assert canonical_layer("L1", board=board_1l) == "Top Layer"
+    assert layer_side("L1", board=board_1l) == "top"
+    assert placement_faces("L1", board=board_1l) == "F"
+
+    board_2l_l = BoardGeometry(
+        name="2layer_L",
+        stackup=[
+            StackupLayer("L1", 0, "copper", 35e-6),
+            StackupLayer("L2", 1, "copper", 35e-6),
+        ],
+    )
+    assert ordered_copper_layers(board_2l_l) == ["Top Layer", "Bottom Layer"]
+    assert canonical_layer("L2", board=board_2l_l) == "Bottom Layer"
+    assert layer_side("L2", board=board_2l_l) == "bottom"
+    assert placement_faces("L2", board=board_2l_l) == "B"
+
+    board_2l_num = BoardGeometry(
+        name="2layer_num",
+        stackup=[
+            StackupLayer("1", 0, "copper", 35e-6),
+            StackupLayer("2", 1, "copper", 35e-6),
+        ],
+    )
+    assert ordered_copper_layers(board_2l_num) == ["Top Layer", "Bottom Layer"]
+    assert canonical_layer("2", board=board_2l_num) == "Bottom Layer"
+    assert layer_side("2", board=board_2l_num) == "bottom"
+    assert placement_faces("2", board=board_2l_num) == "B"
+
+
+def test_four_layer_mixed_naming_no_false_short_and_blind_via() -> None:
+    from eprjphys.solvers.copper_dfm import run_copper_dfm
+    from eprjphys.solvers.padcheck_2d import run_padcheck
+
+    blind_via = Via("GND", 5.0, 5.0, 0.2, 0.4, "Top Layer", "L2", hole_type="blind")
+    board = BoardGeometry(
+        name="4layer_mixed",
+        outline=BoardOutline(exterior_mm=_rect(0.0, 0.0, 20.0, 20.0)),
+        stackup=[
+            StackupLayer("Top Layer", 0, "copper", 35e-6),
+            StackupLayer("L2", 1, "copper", 18e-6),
+            StackupLayer("L3", 2, "copper", 18e-6),
+            StackupLayer("Bottom Layer", 3, "copper", 35e-6),
+        ],
+        traces=[
+            TraceSegment("GND", "L2", (2.0, 10.0), (18.0, 10.0), 0.3),
+            TraceSegment("SIG_A", "Bottom Layer", (2.0, 10.0), (18.0, 10.0), 0.3),
+        ],
+        vias=[blind_via],
+    )
+
+    layers = ordered_copper_layers(board)
+    assert layers == ["Top Layer", "L2", "L3", "Bottom Layer"]
+    assert via_layers(blind_via, layers, board=board) == frozenset({"Top Layer", "L2"})
+
+    dfm_report = run_copper_dfm(board)
+    assert not any(f["code"] == "D001" for f in dfm_report["findings"])
+
+    padcheck_report = run_padcheck(board)
+    assert not any(f["code"] == "TRACK_CLEAR" for f in padcheck_report["findings"])
+
+
+def test_multilayer_numeric_and_custom_stackup_bottom_components() -> None:
+    from eprjphys.solvers.board_space import BoardSpace
+    from eprjphys.solvers.copper_dfm import run_copper_dfm
+    from eprjphys.solvers.layout_repairs import _envelopes
+    from eprjphys.solvers.padcheck_2d import run_padcheck
+    from eprjphys.solvers.placement_scene import NeighborhoodIndex
+
+    board_4l = BoardGeometry(
+        name="4layer_numeric",
+        outline=BoardOutline(exterior_mm=_rect(0.0, 0.0, 20.0, 20.0)),
+        stackup=[
+            StackupLayer("L1", 0, "copper", 35e-6),
+            StackupLayer("L2", 1, "copper", 18e-6),
+            StackupLayer("L3", 2, "copper", 18e-6),
+            StackupLayer("L4", 3, "copper", 35e-6),
+        ],
+        components=[
+            Component(
+                refdes="R1",
+                component_id="comp_r1",
+                layer="L4",
+                x_mm=10.0,
+                y_mm=10.0,
+                footprint="0603",
+                value="10k",
+                footprint_graphics=(
+                    FootprintGraphic(
+                        layer="Component Shape",
+                        paths_mm=(_rect(9.0, 9.0, 11.0, 11.0),),
+                        width_mm=0.1,
+                        filled=True,
+                    ),
+                ),
+            ),
+            Component(
+                refdes="R2",
+                component_id="comp_r2",
+                layer="L4",
+                x_mm=10.5,
+                y_mm=10.0,
+                footprint="0603",
+                value="10k",
+                footprint_graphics=(
+                    FootprintGraphic(
+                        layer="Component Shape",
+                        paths_mm=(_rect(9.5, 9.0, 11.5, 11.0),),
+                        width_mm=0.1,
+                        filled=True,
+                    ),
+                ),
+            ),
+            Component(
+                refdes="R3",
+                component_id="comp_r3",
+                layer="L1",
+                x_mm=10.0,
+                y_mm=10.0,
+                footprint="0603",
+                value="10k",
+                footprint_graphics=(
+                    FootprintGraphic(
+                        layer="Component Shape",
+                        paths_mm=(_rect(9.0, 9.0, 11.0, 11.0),),
+                        width_mm=0.1,
+                        filled=True,
+                    ),
+                ),
+            ),
+        ],
+        pads=[
+            Pad("R1", "1", "NET1", "L4", 9.5, 10.0, 0.8, 0.8),
+            Pad("R1", "2", "NET2", "L4", 10.5, 10.0, 0.8, 0.8),
+            Pad("R2", "1", "NET3", "L4", 10.0, 10.0, 0.8, 0.8),
+            Pad("R2", "2", "NET4", "L4", 11.0, 10.0, 0.8, 0.8),
+            Pad("R3", "1", "NET5", "L1", 9.5, 10.0, 0.8, 0.8),
+            Pad("R3", "2", "NET6", "L1", 10.5, 10.0, 0.8, 0.8),
+        ],
+    )
+
+    assert ordered_copper_layers(board_4l) == ["Top Layer", "L2", "L3", "Bottom Layer"]
+    assert canonical_layer("L4", board=board_4l) == "Bottom Layer"
+    assert layer_side("L4", board=board_4l) == "bottom"
+    assert placement_faces("L4", board=board_4l) == "B"
+    assert layer_side("L2", board=board_4l) is None
+    assert placement_faces("L2", board=board_4l) == ""
+
+    # 6-layer numeric naming
+    board_6l = BoardGeometry(
+        name="6layer_numeric",
+        stackup=[StackupLayer(f"L{i}", i - 1, "copper", 35e-6) for i in range(1, 7)],
+    )
+    assert ordered_copper_layers(board_6l) == [
+        "Top Layer",
+        "L2",
+        "L3",
+        "L4",
+        "L5",
+        "Bottom Layer",
+    ]
+    assert layer_side("L6", board=board_6l) == "bottom"
+    assert placement_faces("L6", board=board_6l) == "B"
+    assert layer_side("L4", board=board_6l) is None
+
+    # Custom layer names resolved consistently
+    board_custom = BoardGeometry(
+        name="4layer_custom",
+        stackup=[
+            StackupLayer("Top_Cu", 0, "copper", 35e-6),
+            StackupLayer("GND_L2", 1, "copper", 18e-6),
+            StackupLayer("PWR_L3", 2, "copper", 18e-6),
+            StackupLayer("Bot_Cu", 3, "copper", 35e-6),
+        ],
+    )
+    assert ordered_copper_layers(board_custom) == [
+        "Top Layer",
+        "GND_L2",
+        "PWR_L3",
+        "Bottom Layer",
+    ]
+    assert canonical_layer("Bot_Cu", board=board_custom) == "Bottom Layer"
+    assert canonical_layer("gnd_l2", board=board_custom) == "GND_L2"
+    assert layer_side("Bot_Cu", board=board_custom) == "bottom"
+    assert placement_faces("Bot_Cu", board=board_custom) == "B"
+
+    # Downstream solvers classify L4 components on Bottom Layer and detect overlap
+    index = NeighborhoodIndex(board_4l)
+    space = BoardSpace(index).measure(None, "Bottom Layer", offset=0, limit=10, full=False)
+    assert space["unknown_face_count"] == 0
+    assert space["rows"][0][0] == "Bottom Layer"
+    assert space["rows"][0][1] == 2
+
+    state, _ = index.observe(["R1", "R2", "R3"], {}, radius=2.0, clearance=0.2, limit=10)
+    assert state["hull_overlaps"] == 1
+    assert state["overlap_pairs"] == [["R1", "R2"]]
+
+    env, _ = _envelopes(board_4l, {})
+    assert "B" in env["R1"] and "B" in env["R2"] and "F" in env["R3"]
+
+    dfm_report = run_copper_dfm(board_4l)
+    d013 = [f for f in dfm_report["findings"] if f["code"] == "D013"]
+    assert len(d013) == 1
+    assert set(d013[0]["refdes"]) == {"R1", "R2"}
+    assert d013[0]["layer"] == "Bottom Layer"
+
+    padcheck_report = run_padcheck(board_4l)
+    body_findings = [f for f in padcheck_report["findings"] if f["code"] == "BODY"]
+    assert body_findings
+    assert all("R3" not in f["refdes"] for f in body_findings)
+    assert all(f["layer"] == "Bottom Layer" for f in body_findings)
+
+
+def test_ordered_copper_layers_no_stackup_natural_order() -> None:
+    board = BoardGeometry(
+        name="no_stackup",
+        traces=[
+            TraceSegment("N1", "Bottom Layer", (0.0, 0.0), (1.0, 0.0), 0.2),
+            TraceSegment("N2", "L10", (0.0, 1.0), (1.0, 1.0), 0.2),
+            TraceSegment("N3", "L2", (0.0, 2.0), (1.0, 2.0), 0.2),
+            TraceSegment("N4", "L3", (0.0, 3.0), (1.0, 3.0), 0.2),
+            TraceSegment("N5", "Top Layer", (0.0, 4.0), (1.0, 4.0), 0.2),
+        ],
+    )
+    assert ordered_copper_layers(board) == ["Top Layer", "L2", "L3", "L10", "Bottom Layer"]
