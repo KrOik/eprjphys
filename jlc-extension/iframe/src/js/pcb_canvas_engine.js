@@ -130,6 +130,8 @@
         this._bboxCache = null;
         /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number, lodTier: string, dpr: number, overlayTexVersion: number } | null }>} */
         this._boardBaseCache = new Map();
+        /** @type {Map<string, { canvas: HTMLCanvasElement, key: string | null, meta: { staticKey: string, scale: number, offsetX: number, offsetY: number, width: number, height: number } | null }>} */
+        this._boardDetailCache = new Map();
         /** @type {HTMLCanvasElement | null} */
         this._boardDetail = null;
         /** @type {HTMLCanvasElement | null} */
@@ -225,6 +227,7 @@
         this._layerPaletteCache.clear();
         this._cancelStagedRefinement();
         this._clearBoardBaseCache();
+        this._clearBoardDetailCache();
         return this;
       }
 
@@ -245,6 +248,22 @@
         this._boardBase = null;
         this._boardBaseKey = null;
         this._boardBaseMeta = null;
+      }
+
+      _clearBoardDetailCache() {
+        if (this._boardDetailCache) {
+          for (const entry of this._boardDetailCache.values()) {
+            if (entry && entry.canvas) {
+              entry.canvas.width = 0;
+              entry.canvas.height = 0;
+            }
+          }
+          this._boardDetailCache.clear();
+        }
+        releaseCanvas(this._boardDetail);
+        this._boardDetail = null;
+        this._boardDetailKey = null;
+        this._boardDetailMeta = null;
       }
 
       getLayerSwatchColor(layerName) {
@@ -353,10 +372,7 @@
         this._cancelStagedRefinement();
         this._releaseOverlayBuffers();
         this._clearBoardBaseCache();
-        releaseCanvas(this._boardDetail);
-        this._boardDetail = null;
-        this._boardDetailKey = null;
-        this._boardDetailMeta = null;
+        this._clearBoardDetailCache();
         releaseCanvas(this._traceLayerCanvas);
         this._traceLayerCanvas = null;
         return this;
@@ -401,8 +417,14 @@
       setScene(scene, opts) {
         this._cancelStagedRefinement();
         const nextScene = scene && typeof scene === 'object' ? scene : null;
-        if (!nextScene || nextScene !== this.scene) {
+        const o = opts || {};
+        const sceneChanged = nextScene !== this.scene;
+        if (!nextScene || sceneChanged) {
           this.releaseBuffers();
+          if (!nextScene || o.preserveProbe !== true) {
+            this.clearProbe();
+            this.interactionMode = 'select';
+          }
         } else {
           this._resetMaskCacheFields();
           this._maskSample = null;
@@ -423,8 +445,7 @@
           : [];
         this._layerPaletteCache.clear();
         this._clearBoardBaseCache();
-        this._boardDetailKey = null;
-        this._boardDetailMeta = null;
+        this._clearBoardDetailCache();
         this._fieldSurfaceMeta = null;
         this._fieldSurfaceKey = null;
         this._wideMask = null;
@@ -432,7 +453,6 @@
         this._visualBboxScene = null;
         this._visualBbox = null;
         this._buildLayerBuckets();
-        const o = opts || {};
         if (this.scene && !this.activeLayer && this._copperLayerOrder.length > 0) {
           this.activeLayer = this._copperLayerOrder[0] || null;
         }
@@ -465,8 +485,7 @@
           this._cancelStagedRefinement();
           this.viewOptions = next;
           this._clearBoardBaseCache();
-          this._boardDetailKey = null;
-          this._boardDetailMeta = null;
+          this._clearBoardDetailCache();
         }
         return this;
       }
@@ -572,6 +591,7 @@
           tracesByNet: new Map(),
           padsByNet: new Map(),
           padsByRef: new Map(),
+          viasByNet: new Map(),
           _spatial: null,
         }));
         const pushBucketMap = (map, mapKey, item) => {
@@ -666,7 +686,11 @@
           const v = vias[i];
           if (!v) continue;
           const idxs = resolveViaIndices(v);
-          for (let k = 0; k < idxs.length; k += 1) buckets[idxs[k]].vias.push(v);
+          for (let k = 0; k < idxs.length; k += 1) {
+            const b = buckets[idxs[k]];
+            b.vias.push(v);
+            pushBucketMap(b.viasByNet, v.net, v);
+          }
         }
 
         const comps = Array.isArray(sc.components) ? sc.components : [];
@@ -740,6 +764,7 @@
             tracesByNet: new Map(),
             padsByNet: new Map(),
             padsByRef: new Map(),
+            viasByNet: new Map(),
             _spatial: null,
           };
         }
@@ -762,8 +787,6 @@
         const changed = prevEff !== null && nextEff !== null && prevEff !== nextEff;
         if (prevEff !== nextEff) {
           this._cancelStagedRefinement();
-          this._boardDetailKey = null;
-          this._boardDetailMeta = null;
         }
         if (changed && typeof EpTelemetry !== 'undefined' && EpTelemetry && typeof EpTelemetry.recordCanvasInteraction === 'function') {
           EpTelemetry.recordCanvasInteraction('pcb_2d', 'layer');
@@ -1897,6 +1920,7 @@
         } else if (!canStage) {
           this._cancelStagedRefinement();
         }
+        this._drawBoardDetailHighlights(ctx, copper);
         this._drawComponentHighlights(ctx, components);
         this._drawCopperSegmentHighlights(ctx);
         this._drawViaHighlights(ctx);

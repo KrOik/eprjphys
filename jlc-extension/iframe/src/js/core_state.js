@@ -354,6 +354,7 @@
     rails: [],
     boardSummary: null,
     analysis: null,
+    dcBaseline: null, // Lightweight snapshot of pinned DC Drop solve for inline KPI deltas
     analysisRun: null,
     analysisProgress: null,
     lastCacheOrigin: null, // 'client' | 'server_memory' | 'server_disk' | 'computed'
@@ -414,6 +415,7 @@
     readinessBoardToken: null,
     readinessLoading: false,
     readinessError: '',
+    readinessErrorObj: null,
     intentDirty: false,
     intentSource: 'draft', // 'draft' | 'memory' | 'file'
     intentPath: '',

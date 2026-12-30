@@ -23,6 +23,7 @@ from typing import Any
 TIER_MARKERS: frozenset[str] = frozenset(
     {"unit", "integration", "node", "browser", "private_corpus"}
 )
+NON_UNIT_AUTO_EXCLUDE_MARKERS: frozenset[str] = TIER_MARKERS | frozenset({"e2e", "benchmark"})
 HEAVY_TIERS: tuple[str, ...] = ("browser", "private_corpus", "node", "integration")
 IGNORE_COMMENT_MARKER = "tier-guard: ignore"
 
@@ -67,6 +68,10 @@ INTEGRATION_SYMBOLS: frozenset[str] = frozenset(
         "BridgeServer",
         "create_bridge_server",
         "_running_bridge",
+        "running_bridge",
+        "_serve",
+        "post_bridge_json",
+        "shared_bridge_url",
         "ClientSession",
         "stdio_client",
         "streamable_http_client",
@@ -81,6 +86,7 @@ INTEGRATION_SYMBOLS: frozenset[str] = frozenset(
 INTEGRATION_STRING_TOKENS: tuple[str, ...] = ("EPRJPHYS_LIVE_EDA",)
 
 INTEGRATION_MODULES: tuple[str, ...] = (
+    "bridge_helpers",
     "eprjphys.server.daemon",
     "eprjphys.server.http_bridge",
     "eprjphys.mcp.asgi_host",

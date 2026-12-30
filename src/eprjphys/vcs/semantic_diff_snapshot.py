@@ -7,6 +7,7 @@ from typing import Any
 
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.units import OZ_TO_METERS
 from eprjphys.vcs.semantic_diff_geometry import (
     SCHEMA_SNAPSHOT_V1,
     _bbox_from_points,
@@ -26,7 +27,7 @@ def snapshot_from_board_geometry(
     stackup_rows: list[dict[str, Any]] = []
     for layer in board.ordered_stackup():
         thickness_mm = _q(layer.thickness_m * 1000.0, 4)
-        copper_oz = _q(layer.thickness_m / 34.798e-6, 3) if layer.kind == "copper" else None
+        copper_oz = _q(layer.thickness_m / OZ_TO_METERS, 3) if layer.kind == "copper" else None
         stackup_rows.append(
             {
                 "name": layer.name,

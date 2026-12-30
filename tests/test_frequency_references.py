@@ -19,6 +19,7 @@ from eprjphys.core.ir import (
     TraceSegment,
 )
 from eprjphys.core.telemetry import reset_default_tracker
+from eprjphys.core.units import CU_RHO_20C
 from eprjphys.solvers.gnd_return import (
     GndReturnScanConfig,
     _build_frequency_pattern,
@@ -65,7 +66,7 @@ def _analytic_line(f, line):
     at_1g = debye(1e9)
     eps = line.er * (1 - line.tan_delta * (debye(f) - at_1g.real) / at_1g.imag)
     s = 2j * np.pi * f
-    rho = 1.724e-8
+    rho = CU_RHO_20C
     area = line.t_mm * line.width_mm * 1e-6
     dc = rho / area
     skin_time = (area / ((line.t_mm + line.width_mm) * 1e-3)) ** 2 * MU / rho

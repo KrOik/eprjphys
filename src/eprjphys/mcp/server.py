@@ -95,6 +95,15 @@ def create_bridge_mcp_host(
     )
 
 
+def _register_bridge_mcp_host_factory() -> None:
+    from eprjphys.server.bridge.server import register_default_mcp_host_factory
+
+    register_default_mcp_host_factory(create_bridge_mcp_host)
+
+
+_register_bridge_mcp_host_factory()
+
+
 async def run_standalone_stdio_async(
     *,
     profile: str = STANDARD_PROFILE,

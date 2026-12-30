@@ -17,7 +17,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from eprjphys.adapters.jlc_schematic import (
     extract_pinout_from_eda_netlist,
@@ -73,6 +73,8 @@ from .bridge_common import (
 
 @dataclass(slots=True)
 class CachedBoardEntry:
+    MAX_RAIL_CACHE_ENTRIES: ClassVar[int] = 8
+
     board_token: str
     filename: str
     board: BoardGeometry
@@ -107,8 +109,8 @@ class CachedBoardEntry:
     intent_path: str | None = None
     draft_intent: PowerIntent | None = None
     intent_source: str = "auto_draft"
-    last_bundles: dict[str, BoardAnalysisBundle] = field(default_factory=dict)
-    last_patches: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    last_bundles: OrderedDict[str, BoardAnalysisBundle] = field(default_factory=OrderedDict)
+    last_patches: OrderedDict[str, list[dict[str, Any]]] = field(default_factory=OrderedDict)
     discretizations: OrderedDict[tuple[float, int], CachedDiscretization] = field(
         default_factory=OrderedDict, repr=False
     )
@@ -225,6 +227,34 @@ class CachedBoardEntry:
                 self._parity_pins = with_pcb_parity(self._pins, self.board)
             return self._parity_pins
 
+    def set_last_bundle(self, net: str, bundle: BoardAnalysisBundle) -> None:
+        with self._rail_cache_lock:
+            self.last_bundles[net] = bundle
+            self.last_bundles.move_to_end(net)
+            while len(self.last_bundles) > self.MAX_RAIL_CACHE_ENTRIES:
+                self.last_bundles.popitem(last=False)
+
+    def get_last_bundle(self, net: str) -> BoardAnalysisBundle | None:
+        with self._rail_cache_lock:
+            bundle = self.last_bundles.get(net)
+            if bundle is not None:
+                self.last_bundles.move_to_end(net)
+            return bundle
+
+    def set_last_patches(self, net: str, patches: list[dict[str, Any]]) -> None:
+        with self._rail_cache_lock:
+            self.last_patches[net] = patches
+            self.last_patches.move_to_end(net)
+            while len(self.last_patches) > self.MAX_RAIL_CACHE_ENTRIES:
+                self.last_patches.popitem(last=False)
+
+    def get_last_patches(self, net: str) -> list[dict[str, Any]] | None:
+        with self._rail_cache_lock:
+            patches = self.last_patches.get(net)
+            if patches is not None:
+                self.last_patches.move_to_end(net)
+            return patches
+
     def expire_rail_results(self, ttl: float) -> None:
         # Bound the lifetime of in-process intermediate results as well; a
         # freshly missed AnalysisCache must not serve expired rail sub-solves.
@@ -232,6 +262,8 @@ class CachedBoardEntry:
             now = time.monotonic()
             if now - self._rail_epoch >= ttl:
                 self.rail_solves.clear()
+                self.last_bundles.clear()
+                self.last_patches.clear()
                 self.impedance_summary_cache.clear()
                 self.rp_violations_cache.clear()
                 self.last_rp_crossings = []
@@ -308,14 +340,14 @@ class CachedBoardEntry:
 
     def invalidate_intent_caches(self) -> None:
         """Clear intent-dependent rail solves, study caches, and port/mounting caches."""
-        self.last_bundles.clear()
-        self.last_patches.clear()
         self.port_cache = GndPortCache()
         self.mountings = MountingCache()
         self.channels = ChannelCache()
         self.layout_review = LayoutCache()
         with self._rail_cache_lock:
             self.rail_solves.clear()
+            self.last_bundles.clear()
+            self.last_patches.clear()
             self.rail_scan_cache.clear()
             self.rp_violations_cache.clear()
             self.last_rp_crossings = []
@@ -331,12 +363,16 @@ class CachedBoardEntry:
         self.layout_review = LayoutCache()
         with self._scene_lock:
             self._scene = None
+            self._scene_raw_bytes.clear()
+            self._scene_gzip_bytes.clear()
         with self._pins_lock:
             self._pins = self._parity_pins = self._live_pins = None
         # Match the study -> grid lock order used by the interactive previews.
         # Drop references; a running solve still owns its immutable snapshot.
         with self._rail_cache_lock:
             self.rail_solves.clear()
+            self.last_bundles.clear()
+            self.last_patches.clear()
             self._net_layer_profiles = None
             self.rail_scan_cache.clear()
             self.rp_violations_cache.clear()

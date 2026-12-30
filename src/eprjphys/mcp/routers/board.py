@@ -5,9 +5,6 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 """
 
 import contextlib
-import hashlib
-import json
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -73,7 +70,6 @@ from eprjphys.services.board_selector import (
 from eprjphys.services.board_service import (
     compute_board_snapshot_fingerprint,
     load_board_for_scope,
-    resolve_epcb2_file,
     run_board_contrast,
     run_board_hazards,
     run_board_neighborhood,
@@ -82,6 +78,11 @@ from eprjphys.services.board_service import (
     run_board_sanity,
     run_board_topology,
     validate_output_path,
+)
+from eprjphys.services.layout_audit_service import (
+    resolve_layout_audit_file_reference,
+    run_ampacity_screen,
+    run_layout_audit,
 )
 
 _ARTIFACT_URI_PREFIX: str = "eprjphys://artifacts/"
@@ -815,54 +816,16 @@ def handle_board_neighborhood(
     return attach_next_cursor(out, scope=scope)
 
 
-def _resolve_audit_board_file(path: Path, *, pcb_index: int | None) -> Path:
-    from eprjphys.adapters.kicad_project import _resolve_source_path
-
-    if pcb_index is None and (
-        path.suffix.lower() in {".kicad_pcb", ".kicad_pro"}
-        or (path.is_dir() and any(path.glob("*.kicad_pcb")))
-    ):
-        return _resolve_source_path(path)
-    return path
-
-
-def _load_local_kicad_sheet_ratings(
-    board: BoardGeometry,
-    base_path: Path,
-    sheet_name: str | None,
-) -> dict[str, str]:
-    from eprjphys.solvers import ampacity as ampacity_mod
-
-    if not sheet_name:
-        return {}
-    if Path(sheet_name).name != sheet_name:
-        raise ValueError("sheet must be a local .kicad_sch basename")
-    parent_dir = base_path if base_path.is_dir() else base_path.parent
-    sheet = parent_dir / sheet_name
-    if (
-        sheet.name != sheet_name
-        or sheet.suffix.lower() != ".kicad_sch"
-        or sheet.resolve().parent != parent_dir.resolve()
-        or sheet.is_symlink()
-    ):
-        raise ValueError("sheet must be a local .kicad_sch basename")
-    return ampacity_mod._sheet_ratings(board, sheet)
-
-
 def _resolve_layout_audit_reference(
     runtime: McpRuntimeContext,
-    raw_ref: str,
+    raw_ref: str | Path,
 ) -> tuple[dict[str, Any], str, Path | None]:
-    from eprjphys.solvers import layout_gate, native_audit
+    from eprjphys.solvers import layout_gate
 
-    clean = raw_ref.strip()
+    clean = str(raw_ref).strip()
     candidate_path = Path(clean)
     if not clean.startswith(_ARTIFACT_URI_PREFIX) and candidate_path.is_file():
-        digest = native_audit.sha256(candidate_path)
-        doc = json.loads(candidate_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(doc, Mapping):
-            raise ValueError(f"Expected JSON object in layout-audit report {clean!r}.")
-        return dict(doc), digest, candidate_path
+        return resolve_layout_audit_file_reference(candidate_path)
 
     art_id = clean
     if art_id.startswith(_ARTIFACT_URI_PREFIX):
@@ -884,11 +847,7 @@ def _resolve_layout_audit_reference(
         return doc, layout_gate.fingerprint(doc), None
 
     # Fall through to regular file open so missing paths raise standard FileNotFoundError.
-    digest = native_audit.sha256(candidate_path)
-    doc = json.loads(candidate_path.read_text(encoding="utf-8-sig"))
-    if not isinstance(doc, Mapping):
-        raise ValueError(f"Expected JSON object in layout-audit report {clean!r}.")
-    return dict(doc), digest, candidate_path
+    return resolve_layout_audit_file_reference(candidate_path)
 
 
 @router.tool(
@@ -902,9 +861,6 @@ def handle_board_ampacity(
     req: BoardAmpacityRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    from eprjphys.adapters.jlc_schematic import extract_project_pinout
-    from eprjphys.solvers.ampacity import _positive, screen_board
-
     source = resolve_request_board_source(
         runtime,
         board_path=req.board_path,
@@ -914,52 +870,34 @@ def handle_board_ampacity(
         supports_pcb_index=True,
         invalidate_fresh_path=(req.board_ref is None),
     )
-    src_path = _resolve_audit_board_file(source.board_path, pcb_index=source.pcb_index)
-    digest = hashlib.sha256(src_path.read_bytes()).hexdigest() if src_path.is_file() else None
-    board_obj = load_board_for_scope(src_path, pcb_index=source.pcb_index)
-    if board_obj is None:
-        raise ValueError("Selected source does not contain a PCB layout.")
-
-    descriptions = _load_local_kicad_sheet_ratings(board_obj, src_path, req.sheet)
-    pinout = extract_project_pinout(src_path, board=board_obj)
-    ratings = {k: _positive(v) for k, v in (req.ratings or {}).items()}
-    loads = {k: _positive(v) for k, v in (req.loads or {}).items()}
-    layer_um = {k: _positive(v) for k, v in (req.layer_um or {}).items()}
-    paths = [(a, b, _positive(i)) for a, b, i in (req.paths or ())]
-
-    report = screen_board(
-        board_obj,
-        ratings=ratings,
-        loads=loads,
-        paths=paths,
-        rise_c=_positive(req.rise_c),
-        copper_um=_positive(req.copper_um) if req.copper_um is not None else None,
-        layer_um=layer_um,
-        plating_um=_positive(req.plating_um) if req.plating_um is not None else None,
-        pinout=pinout,
-        descriptions=descriptions,
-        heating=req.local_heating,
+    result = run_ampacity_screen(
+        source.board_path,
+        pcb_index=source.pcb_index,
+        sheet=req.sheet,
+        ratings=req.ratings,
+        loads=req.loads,
+        paths=req.paths,
+        rise_c=req.rise_c,
+        copper_um=req.copper_um,
+        layer_um=req.layer_um,
+        plating_um=req.plating_um,
+        local_heating=req.local_heating,
+        strict=req.strict,
+        use_cache=True,
     )
-    if digest is not None:
-        if hashlib.sha256(src_path.read_bytes()).hexdigest() != digest:
-            raise ValueError("board changed during ampacity screen")
-        report["board_sha256"] = digest
-
     board_ref = mint_and_cache_board_ref(
         runtime,
         source.board_path,
         pcb_index=source.pcb_index,
-        board_name=board_obj.name,
-        board=board_obj,
+        board_name=result.board.name,
+        board=result.board,
     )
-    status_code = {"pass": 0, "fail": 1, "unknown": 2}[report["status"]]
-    exit_code = status_code if req.strict else 0
-    passed = (exit_code == 0) if req.strict else (report["status"] == "pass")
+    passed = (result.exit_code == 0) if req.strict else (result.report["status"] == "pass")
     return {
         "ok": True,
-        **report,
+        **result.report,
         "passed": passed,
-        "exit_code": exit_code,
+        "exit_code": result.exit_code,
         "board_ref": board_ref,
     }
 
@@ -1082,37 +1020,6 @@ def handle_board_layout_audit(
     req: BoardLayoutAuditRequest,
     runtime: McpRuntimeContext,
 ) -> dict[str, Any]:
-    import math
-
-    from eprjphys.solvers import ampacity as ampacity_mod
-    from eprjphys.solvers import layout_choice, layout_gate, native_audit
-    from eprjphys.solvers.assembly_check import check_assembly, read_root
-    from eprjphys.solvers.copper_loops import check_loops
-    from eprjphys.solvers.layout_audit import SCHEMA as LAYOUT_AUDIT_SCHEMA
-    from eprjphys.solvers.layout_audit import audit
-
-    def _default_clearance(board_path: Path) -> float | None:
-        pro = board_path.with_suffix(".kicad_pro")
-        if board_path.suffix.lower() != ".kicad_pcb" or not pro.is_file() or pro.is_symlink():
-            return None
-        try:
-            config = json.loads(pro.read_text(encoding="utf-8-sig"))
-            rules = config.get("board", {}).get("design_settings", {}).get("rules", {})
-            values = [
-                rules.get("min_clearance"),
-                *(
-                    r.get("clearance")
-                    for r in config.get("net_settings", {}).get("classes", [])
-                    if r.get("name") == "Default"
-                ),
-            ]
-            return max(
-                (n for n in values if type(n) in (float, int) and math.isfinite(n) and n > 0),
-                default=None,
-            )
-        except (OSError, ValueError, TypeError, AttributeError):
-            return None
-
     source = resolve_request_board_source(
         runtime,
         board_path=req.board_path,
@@ -1122,225 +1029,62 @@ def handle_board_layout_audit(
         supports_pcb_index=True,
         invalidate_fresh_path=(req.board_ref is None),
     )
-
-    board_obj: BoardGeometry | None = None
-
-    def _run_report() -> dict[str, Any]:
-        nonlocal board_obj
-        path = _resolve_audit_board_file(source.board_path, pcb_index=source.pcb_index)
-        is_kicad = path.suffix.lower() == ".kicad_pcb"
-        if req.sheet and Path(req.sheet).name != req.sheet:
-            raise ValueError("expected a local schematic basename")
-
-        def _compute_digest() -> str:
-            if path.is_file():
-                return native_audit.sha256(path)
-            epcb = resolve_epcb2_file(path)
-            if epcb is not None and epcb.is_file():
-                return native_audit.sha256(epcb)
-            return (
-                compute_board_snapshot_fingerprint(
-                    path,
-                    pcb_index=source.pcb_index,
-                    refresh=True,
-                )
-                or ""
-            )
-
-        digest = _compute_digest()
-        inputs = (
-            layout_gate.project_hashes(path, req.sheet)
-            if (req.gate and path.is_file())
-            else ({path.name: digest} if req.gate else {})
-        )
-
-        raw_refs = ([req.baseline] if req.baseline else []) + list(req.candidates or [])
-        if len(raw_refs) > 32:
-            raise ValueError("at most 32 other candidates")
-        resolved_refs = [_resolve_layout_audit_reference(runtime, item) for item in raw_refs]
-        hashes = {f"candidate/{i}": h for i, (_, h, _) in enumerate(resolved_refs, 1)}
-        reports = [doc for doc, _, _ in resolved_refs]
-
-        board_obj = load_board_for_scope(path, pcb_index=source.pcb_index)
-        if board_obj is None:
-            raise ValueError("Selected source does not contain a PCB layout.")
-
-        bodies: dict[str, Any] = {}
-        root = None
-        placement: dict[str, Any] = {}
-        if is_kicad:
-            root = read_root(path)
-            assembly, bodies = check_assembly(
-                root,
-                board_obj,
-                fab_gap=req.fab_gap_mm,
-                courtyard_gap=req.courtyard_gap_mm,
-                placement=placement,
-            )
-        else:
-            assembly = dict(
-                status="unchecked",
-                findings=[],
-                coverage={},
-                unknown=["no supported nominal fabrication and courtyard source"],
-            )
-        loops = check_loops(board_obj, root)
-        descriptions = _load_local_kicad_sheet_ratings(board_obj, path, req.sheet)
-
-        ratings = {k: ampacity_mod._positive(v) for k, v in (req.ratings or {}).items()}
-        loads = {k: ampacity_mod._positive(v) for k, v in (req.loads or {}).items()}
-        layer_um = {k: ampacity_mod._positive(v) for k, v in (req.layer_um or {}).items()}
-        metal = dict(
-            copper_um=ampacity_mod._positive(req.copper_um) if req.copper_um is not None else None,
-            layer_um=layer_um,
-            plating_um=(
-                ampacity_mod._positive(req.plating_um) if req.plating_um is not None else None
-            ),
-        )
-        routing = dict(
-            pairs=[list(p) for p in (req.signal_pairs or ())],
-            trunks=[list(t) for t in (req.trunks or ())],
-            returns=[list(r) for r in (req.return_paths or ())],
-            gap=req.pair_gap_mm,
-            unpaired=req.unpaired_mm,
-            stub=req.stub_mm,
-            return_gap=req.return_gap_mm,
-            balanced_vias=req.balanced_vias,
-            max_vias=req.pair_max_vias,
-            max_skew=req.pair_max_skew_mm,
-            search_clearance=(
-                req.search_clearance_mm
-                if req.search_clearance_mm is not None
-                else _default_clearance(path)
-            ),
-        )
-        result = audit(
-            board_obj,
-            bodies=bodies,
-            sensitive=list(req.sensitive or ()),
-            emitters=list(req.emitters or ()),
-            ratings=ratings,
-            loads=loads,
-            rise_c=ampacity_mod._positive(req.rise_c),
-            descriptions=descriptions,
-            assembly=assembly,
-            copper_loops=loops,
-            placement=placement,
-            heating=req.local_heating,
-            paths=[(a, b, ampacity_mod._positive(i)) for a, b, i in (req.paths or ())],
-            metal=metal,
-            routing=routing,
-            space_options=dict(
-                keep_clear=[list(p) for p in (req.keep_clear or ())],
-                isolate=[[a, b, ampacity_mod._positive(n)] for a, b, n in (req.isolate or ())],
-                isolation_mm=req.isolation_mm,
-            ),
-            loop_options=dict(
-                loops=list(req.functional_loops or ()),
-                max_length=req.loop_max_length_mm,
-                max_area=req.loop_max_area_mm2,
-                max_stretch=req.loop_max_stretch,
-            ),
-            decap_escape_max_mm=req.decap_escape_max_mm,
-            baseline=reports[0] if req.baseline else None,
-        )
-        result["board_sha256"] = digest
-        if req.gate:
-            if result["ampacity"] is None:
-                result["ampacity"] = ampacity_mod.screen_board(
-                    board_obj,
-                    rise_c=req.rise_c,
-                    heating=req.local_heating,
-                    descriptions=descriptions,
-                    **metal,
-                )
-            try:
-                if root is None:
-                    raise ValueError("native cross-check requires KiCad PCB")
-                result["native_drc"] = native_audit.native_check(path, root, assembly)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                result["native_drc"] = dict(status="unchecked", failure=str(exc))
-        else:
-            result["native_drc"] = dict(status="unchecked")
-
-        if reports:
-            result["selection"] = layout_choice.select(result, reports)
-            rechecked_hashes = {
-                f"candidate/{i}": (native_audit.sha256(p) if p is not None else h)
-                for i, (_, h, p) in enumerate(resolved_refs, 1)
-            }
-            if rechecked_hashes != hashes:
-                raise ValueError("candidate changed during audit")
-
-        if req.gate:
-            res_path = Path(req.resolutions_path) if req.resolutions_path else None
-            result["gate"] = layout_gate.evaluate(
-                result,
-                inputs | hashes,
-                resolutions=res_path,
-            )
-            result["status"] = result["gate"]["status"]
-        else:
-            result["gate"] = dict(status="unchecked", reason="run --gate before handoff")
-
-        if reports or req.drc_counts is not None:
-            from eprjphys.solvers.layout_recovery import review_iteration
-
-            result["recovery"] = review_iteration(
-                result, reports[0] if req.baseline else None, drc_counts=req.drc_counts
-            )
-        if _compute_digest() != digest or (
-            req.gate and path.is_file() and inputs != layout_gate.project_hashes(path, req.sheet)
-        ):
-            raise ValueError("board or project changed during audit")
-        return result
-
-    try:
-        result = _run_report()
-    except Exception as exc:
-        if not req.gate:
-            raise
-        result = dict(
-            schema=LAYOUT_AUDIT_SCHEMA,
-            status="unchecked",
-            gate=dict(
-                schema=layout_gate.SCHEMA,
-                status="unchecked",
-                exit_code=2,
-                failure=f"{type(exc).__name__}: {exc}",
-            ),
-        )
-
-    if req.gate:
-        exit_code = int(result["gate"]["exit_code"])
-    elif req.strict:
-        decision = result.get("comparison", {}).get("decision")
-        choice = result.get("selection", {})
-        if (
-            result.get("findings")
-            or decision in {"keep_baseline", "review_tradeoff", "unsafe_regression"}
-            or (choice and (choice["recommended_index"] != 0 or choice["status"] != "selected"))
-        ):
-            exit_code = 1
-        elif result.get("unknown") or decision == "incomplete":
-            exit_code = 2
-        else:
-            exit_code = 0
-    else:
-        exit_code = 0
-
+    result = run_layout_audit(
+        source.board_path,
+        pcb_index=source.pcb_index,
+        drc_counts=req.drc_counts,
+        baseline=req.baseline,
+        candidates=req.candidates,
+        functional_loops=req.functional_loops,
+        balanced_vias=req.balanced_vias,
+        pair_max_vias=req.pair_max_vias,
+        pair_max_skew_mm=req.pair_max_skew_mm,
+        search_clearance_mm=req.search_clearance_mm,
+        keep_clear=req.keep_clear,
+        isolate=req.isolate,
+        isolation_mm=req.isolation_mm,
+        loop_max_stretch=req.loop_max_stretch,
+        loop_max_length_mm=req.loop_max_length_mm,
+        loop_max_area_mm2=req.loop_max_area_mm2,
+        sensitive=req.sensitive,
+        emitters=req.emitters,
+        sheet=req.sheet,
+        ratings=req.ratings,
+        loads=req.loads,
+        rise_c=req.rise_c,
+        copper_um=req.copper_um,
+        layer_um=req.layer_um,
+        plating_um=req.plating_um,
+        signal_pairs=req.signal_pairs,
+        trunks=req.trunks,
+        return_paths=req.return_paths,
+        pair_gap_mm=req.pair_gap_mm,
+        unpaired_mm=req.unpaired_mm,
+        stub_mm=req.stub_mm,
+        return_gap_mm=req.return_gap_mm,
+        decap_escape_max_mm=req.decap_escape_max_mm,
+        paths=req.paths,
+        local_heating=req.local_heating,
+        fab_gap_mm=req.fab_gap_mm,
+        courtyard_gap_mm=req.courtyard_gap_mm,
+        gate=req.gate,
+        resolutions=req.resolutions_path,
+        strict=req.strict,
+        use_cache=True,
+        reference_resolver=lambda raw: _resolve_layout_audit_reference(runtime, raw),
+    )
     board_ref = mint_and_cache_board_ref(
         runtime,
         source.board_path,
         pcb_index=source.pcb_index,
-        board_name=(board_obj.name if board_obj is not None else source.board_path.name),
-        board=board_obj,
+        board_name=(result.board.name if result.board is not None else source.board_path.name),
+        board=result.board,
     )
     return {
         "ok": True,
-        **result,
-        "passed": exit_code == 0,
-        "exit_code": exit_code,
+        **result.report,
+        "passed": result.exit_code == 0,
+        "exit_code": result.exit_code,
         "board_ref": board_ref,
     }
 

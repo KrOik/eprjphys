@@ -206,7 +206,7 @@
     Object.assign(state, {
       boardToken: null, loadedBoardIdentity: null, loadedDocumentUuid: null,
       lastUpload: null, canvasSignature: null, geometryHash: null,
-      filename: '', sample: null, boardSummary: null, rails: [], analysis: null,
+      filename: '', sample: null, boardSummary: null, rails: [], analysis: null, dcBaseline: null,
       pcbScene: null, pcbSceneToken: null, inspectParseWarnings: [],
       intentData: null, intentPath: '', intentSource: 'draft', intentDirty: false,
       railRolesByNet: {}, devicePowers: [], gitRevision: null,
@@ -243,6 +243,7 @@
         const control = $(id);
         if (control) control.disabled = true;
       }
+      if (typeof syncDcBaselineButton === 'function') syncDcBaselineButton();
       AppStore.clearSelection('physics');
       TopologyWorkbench.invalidate();
       AppStore.refresh();
