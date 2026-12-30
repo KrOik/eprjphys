@@ -33,13 +33,19 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
-    compute_path_sha256 as _compute_path_sha256,
-)
-from eprjphys.vcs.ci_runner import (
+    _resolve_design_json,
+    compute_run_conditions,
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
+    resolve_intent_override,
+    resolve_partial_plan_with_reason,
+    resolve_settings,
     run_ci_pipeline,
+    validate_partial_base_report,
+)
+from eprjphys.vcs.ci_runner import (
+    compute_path_sha256 as _compute_path_sha256,
 )
 from eprjphys.vcs.lifecycle import (
     editor_source,
@@ -59,6 +65,7 @@ from eprjphys.vcs.manifest import (
     save_manifest,
     validate_manifest,
 )
+from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 from eprjphys.vcs.store import (
     HardwareRepo,
     IntegrityError,
@@ -1529,6 +1536,12 @@ class VcsController(DomainController):
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
+        raw_pcb_index = data.get("pcb_index")
+        pcb_index: int | None = None
+        if raw_pcb_index is not None:
+            if isinstance(raw_pcb_index, bool) or not isinstance(raw_pcb_index, int) or raw_pcb_index < 0:
+                raise BridgeValidationError("'pcb_index' must be a non-negative integer.")
+            pcb_index = int(raw_pcb_index)
         raw_stages = data.get("stages")
         requested_stages: list[str] | None = None
         if raw_stages is not None:
@@ -1632,26 +1645,85 @@ class VcsController(DomainController):
                     if (
                         isinstance(base_entry, dict)
                         and base_entry.get("vault") == vault_key_fingerprint()
-                        and base_entry.get("status") == "done"
-                        and isinstance(base_entry.get("report"), Mapping)
                     ):
-                        base_report = copy.deepcopy(dict(base_entry["report"]))
+                        if base_entry.get("status") == "done" and isinstance(
+                            base_entry.get("report"), Mapping
+                        ):
+                            base_report = copy.deepcopy(dict(base_entry["report"]))
+                        elif base_entry.get("status") == "cancelled":
+                            raw_rep = base_entry.get("report")
+                            base_report = (
+                                {**copy.deepcopy(dict(raw_rep)), "status": "cancelled", "cancelled": True}
+                                if isinstance(raw_rep, Mapping)
+                                else {"status": "cancelled", "cancelled": True}
+                            )
             current_sha = ""
             if board_p.exists():
                 with contextlib.suppress(Exception):
                     current_sha = _compute_path_sha256(board_p)
-            base_matches = (
-                base_report is not None
-                and bool(base_report.get("source_integrity_verified", False))
-                and str(base_report.get("target") or "") == target
-                and bool(current_sha)
-                and str(base_report.get("source_sha256") or "") == current_sha
-            )
-            if not base_matches:
+            downgraded = True
+            reject_reason: str | None = None
+            try:
+                precheck_settings = resolve_settings(
+                    board_p,
+                    manifest=manifest_obj,
+                    manifest_path=manifest_p,
+                    target=target,
+                    repo_root=repo_root,
+                    now_date=None,
+                    host_schematic=None,
+                    schematic_fetch_diag=None,
+                    rule_overrides=rule_overrides,
+                    layout_limit_overrides=layout_limit_overrides,
+                )
+                precheck_design = _resolve_design_json(
+                    precheck_settings.manifest.constraints,
+                    manifest_path=precheck_settings.manifest_path,
+                    board_path=board_p,
+                )
+                with contextlib.ExitStack() as precheck_stack:
+                    _, precheck_intent_path = resolve_intent_override(
+                        intent_override, precheck_stack
+                    )
+                    precheck_conditions = compute_run_conditions(
+                        manifest=precheck_settings.manifest,
+                        manifest_path=precheck_settings.manifest_path,
+                        board_path=board_p,
+                        target_cfg=precheck_settings.target_cfg,
+                        rules=precheck_settings.rules,
+                        layout_limits=precheck_settings.layout_limits,
+                        layout_stage=precheck_settings.layout_stage,
+                        design=precheck_design,
+                        intent_override_path=precheck_intent_path,
+                        host_drc=host_drc,
+                        host_schematic=precheck_settings.host_schematic,
+                        review=None,
+                        settings_blob=None,
+                    )
+                _, _, _, downgraded, reject_reason = resolve_partial_plan_with_reason(
+                    requested_stages=requested_stages,
+                    target_stages=precheck_settings.target_cfg.stages,
+                    base_report=base_report,
+                    source_sha256=current_sha,
+                    target=target,
+                    pcb_index=pcb_index,
+                    current_conditions=precheck_conditions,
+                    current_conditions_hash=_conditions_hash(precheck_conditions),
+                )
+            except Exception:
+                base_ok, reject_reason = validate_partial_base_report(
+                    base_report,
+                    source_sha256=current_sha,
+                    target=target,
+                    pcb_index=pcb_index,
+                )
+                downgraded = not base_ok
+            if downgraded:
                 if require_full_signoff:
+                    detail = f" ({reject_reason})" if reject_reason else ""
                     raise BridgeValidationError(
                         "Partial stage rerun with require_full_signoff=True requires a completed "
-                        "base_job_id matching the current board SHA-256 and target.",
+                        f"base_job_id matching the current board, pcb_index, target, and conditions{detail}.",
                         error_code="PARTIAL_RERUN_BASE_REQUIRED",
                     )
                 requested_stages = None
@@ -1722,6 +1794,7 @@ class VcsController(DomainController):
                             return
                         report_async = run_ci_pipeline(
                             board_p,
+                            pcb_index=pcb_index,
                             _inspected_board=inspected_board,
                             manifest_path=manifest_p,
                             manifest=manifest_obj,
@@ -1877,6 +1950,7 @@ class VcsController(DomainController):
         ):
             report = run_ci_pipeline(
                 board_p,
+                pcb_index=pcb_index,
                 _inspected_board=inspected_board,
                 manifest_path=manifest_p,
                 manifest=manifest_obj,
