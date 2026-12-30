@@ -173,8 +173,10 @@
 .std-physics.std-empty .phy-guide-actions { justify-content:flex-start; margin-top:var(--sp-3); }
 
 #stdMenu { position:fixed; z-index:80; right:auto; max-height:85vh; overflow-y:auto; }
-#stdMenu .so-menu-item { justify-content:flex-start; gap:4px; }
+#stdMenu .so-menu-item { justify-content:flex-start; gap:6px; }
 #stdMenu .so-menu-item:focus-visible { outline:2px solid var(--int-focus); outline-offset:-2px; }
+#stdMenu .so-menu-check { display:inline-flex; align-items:center; justify-content:center; width:14px; height:14px; border:1px solid var(--border-control-hi); border-radius:3px; font-size:11px; line-height:1; flex:none; }
+#stdMenu .so-menu-item[aria-checked="true"] .so-menu-check { background:var(--accent); border-color:var(--accent); color:var(--accent-on); }
 .std-physics:has(#stdSide:not([hidden])) #edsInspectorBody { display:none; }
 .std-physics #stdSide { padding:0; }
 .std-physics:is(.std-focused,.std-preview) #phyKpiStrip { display:none; }

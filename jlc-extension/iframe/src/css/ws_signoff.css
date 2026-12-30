@@ -537,8 +537,19 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   gap: var(--sp-2);
 }
 
+.so-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .so-menu-item:hover:not(:disabled) {
   background: var(--int-hover-bg);
+}
+
+.so-menu-item:focus-visible {
+  outline: 2px solid var(--int-focus);
+  outline-offset: -2px;
 }
 
 .so-menu-item:disabled {
