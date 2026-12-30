@@ -3,31 +3,27 @@
 from __future__ import annotations
 
 import colorsys
-import importlib.util
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 from eprjphys.report import design_tokens as dt
+from script_loader import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load_lint() -> ModuleType:
-    path = REPO_ROOT / "scripts" / "check_ui_spec.py"
-    spec = importlib.util.spec_from_file_location("check_ui_spec", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # dataclasses resolve annotations via sys.modules
-    spec.loader.exec_module(module)
-    return module
-
-
-lint = _load_lint()
+@pytest.fixture(scope="module")
+def lint() -> Iterator[ModuleType]:
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec"
+    ) as module:
+        yield module
 
 
 def _rgb(hex_colour: str) -> tuple[float, float, float]:
@@ -271,14 +267,14 @@ def _rules(report: dict[str, object]) -> list[str]:
     return sorted(v["rule"] for v in violations)
 
 
-def test_lint_clean_fixture_passes(tmp_path: Path) -> None:
+def test_lint_clean_fixture_passes(tmp_path: Path, lint: ModuleType) -> None:
     _clean_repo(tmp_path)
     report = lint.check_ui_spec(tmp_path)
     assert report["ok"], report["violations"]
     assert lint.main(["--root", str(tmp_path)]) == 0
 
 
-def test_lint_flags_each_rule(tmp_path: Path) -> None:
+def test_lint_flags_each_rule(tmp_path: Path, lint: ModuleType) -> None:
     _clean_repo(tmp_path)
     _write(
         tmp_path,
@@ -306,7 +302,7 @@ def test_lint_flags_each_rule(tmp_path: Path) -> None:
     assert lint.main(["--root", str(tmp_path), "--report-only"]) == 0
 
 
-def test_lint_token_block_mismatch_and_missing(tmp_path: Path) -> None:
+def test_lint_token_block_mismatch_and_missing(tmp_path: Path, lint: ModuleType) -> None:
     _clean_repo(tmp_path)
     index = tmp_path / "jlc-extension/iframe/index.html"
     index.write_text(
@@ -320,7 +316,7 @@ def test_lint_token_block_mismatch_and_missing(tmp_path: Path) -> None:
     assert "TOKEN_BLOCK_MISSING" in _rules(lint.check_ui_spec(tmp_path))
 
 
-def test_lint_python_report_strings(tmp_path: Path) -> None:
+def test_lint_python_report_strings(tmp_path: Path, lint: ModuleType) -> None:
     _clean_repo(tmp_path)
     _write(
         tmp_path,
@@ -337,7 +333,7 @@ def test_lint_python_report_strings(tmp_path: Path) -> None:
     ]
 
 
-def test_lint_python_fstring_preserves_data_eds_tech(tmp_path: Path) -> None:
+def test_lint_python_fstring_preserves_data_eds_tech(tmp_path: Path, lint: ModuleType) -> None:
     _clean_repo(tmp_path)
     _write(
         tmp_path,
@@ -359,7 +355,7 @@ def test_lint_python_fstring_preserves_data_eds_tech(tmp_path: Path) -> None:
     assert _rules(lint.check_ui_spec(tmp_path)) == ["FORBIDDEN_TERM"]
 
 
-def test_lint_runs_on_real_repo_in_report_only_mode() -> None:
+def test_lint_runs_on_real_repo_in_report_only_mode(lint: ModuleType) -> None:
     assert lint.main(["--root", str(REPO_ROOT), "--report-only", "--max-lines", "0"]) == 0
 
 
@@ -375,7 +371,9 @@ def test_dialog_tokens_and_html_assets_share_eds_tokens() -> None:
     assert "url(" not in HTML_REPORT_CSS and "http" not in HTML_REPORT_CSS
 
 
-def test_lint_flags_native_browser_dialogs_and_missing_html_assets_tokens(tmp_path: Path) -> None:
+def test_lint_flags_native_browser_dialogs_and_missing_html_assets_tokens(
+    tmp_path: Path, lint: ModuleType
+) -> None:
     _clean_repo(tmp_path)
     _write(
         tmp_path,

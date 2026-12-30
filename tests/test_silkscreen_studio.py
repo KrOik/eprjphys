@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
-import shutil
-import subprocess
-import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from node_helpers import run_node_json
+from script_loader import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FETCH_SVGS_PY = REPO_ROOT / "scripts" / "fetch_silkscreen_svgs.py"
@@ -580,50 +579,29 @@ function loadModule(eda) {
 """
 
 
-def _run_node(tmp_path: Path, filename: str, script: str, *args: Path) -> dict:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    harness = tmp_path / filename
-    harness.write_text(script, encoding="utf-8")
-    proc = subprocess.run(
-        [node, str(harness), *(str(a) for a in args)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert proc.returncode == 0, f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}"
-    return json.loads(proc.stdout.strip())
-
-
-def _load_fetch_silkscreen_module():
-    spec = importlib.util.spec_from_file_location("fetch_silkscreen_svgs_under_test", FETCH_SVGS_PY)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.mark.node
 def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> None:
     assert MANIFEST_JSON.is_file(), f"missing official SVG manifest: {MANIFEST_JSON}"
-    fetcher = _load_fetch_silkscreen_module()
-    manifest = json.loads(MANIFEST_JSON.read_text(encoding="utf-8"))
-    marks_map = manifest["marks"]
-    assert manifest["fetched_count"] == len(marks_map) >= 26
-    processed_dir = MANIFEST_JSON.parent / "processed"
-    for mid, entry in marks_map.items():
-        assert len(entry["sha256"]) == 64
-        assert entry["source_url"].startswith("https://")
-        assert entry["spec_url"].startswith("https://")
-        fetcher.validate_license_hint(entry.get("license_hint"), mid)
-        svg_file = processed_dir / f"{mid}.svg"
-        assert svg_file.is_file(), f"missing processed SVG file: {svg_file}"
-        assert svg_file.read_text(encoding="utf-8").strip() == entry["processed_svg"].strip()
+    with load_script_module(FETCH_SVGS_PY, module_name="fetch_silkscreen_svgs_under_test") as fetcher:
+        manifest = json.loads(MANIFEST_JSON.read_text(encoding="utf-8"))
+        marks_map = manifest["marks"]
+        assert manifest["fetched_count"] == len(marks_map) >= 26
+        processed_dir = MANIFEST_JSON.parent / "processed"
+        for mid, entry in marks_map.items():
+            assert len(entry["sha256"]) == 64
+            assert entry["source_url"].startswith("https://")
+            assert entry["spec_url"].startswith("https://")
+            fetcher.validate_license_hint(entry.get("license_hint"), mid)
+            svg_file = processed_dir / f"{mid}.svg"
+            assert svg_file.is_file(), f"missing processed SVG file: {svg_file}"
+            assert svg_file.read_text(encoding="utf-8").strip() == entry["processed_svg"].strip()
 
-    result = _run_node(tmp_path, "catalog_harness.cjs", _CATALOG_HARNESS, CATALOG_JS, MANIFEST_JSON)
+    result = run_node_json(
+        _CATALOG_HARNESS,
+        script_path=tmp_path / "catalog_harness.cjs",
+        args=(CATALOG_JS, MANIFEST_JSON),
+        timeout=60,
+    )
     assert result["ok"] is True
     assert result["markCount"] == len(marks_map) + 11
     assert result["officialCount"] == len(marks_map)
@@ -634,14 +612,24 @@ def test_silkscreen_catalog_completeness_and_svg_rendering(tmp_path: Path) -> No
 
 @pytest.mark.node
 def test_silkscreen_renderer_compose_and_dfm(tmp_path: Path) -> None:
-    result = _run_node(tmp_path, "renderer_harness.cjs", _RENDERER_HARNESS, CATALOG_JS, RENDERER_JS)
+    result = run_node_json(
+        _RENDERER_HARNESS,
+        script_path=tmp_path / "renderer_harness.cjs",
+        args=(CATALOG_JS, RENDERER_JS),
+        timeout=60,
+    )
     assert result["ok"] is True
     assert result["dfmPassLevel"] == "pass"
 
 
 @pytest.mark.node
 def test_task_module_silkscreen_place_and_delete(tmp_path: Path) -> None:
-    result = _run_node(tmp_path, "bridge_harness.cjs", _BRIDGE_HARNESS, TASK_MODULE_JS)
+    result = run_node_json(
+        _BRIDGE_HARNESS,
+        script_path=tmp_path / "bridge_harness.cjs",
+        args=(TASK_MODULE_JS,),
+        timeout=60,
+    )
     assert result == {
         "topPlace": True,
         "bottomPlace": True,
@@ -764,7 +752,12 @@ process.stdout.write(JSON.stringify({ ok: true }) + '\n');
 
 @pytest.mark.node
 def test_watermark_default_off_hot_reload_and_lock_modes(tmp_path: Path) -> None:
-    result = _run_node(tmp_path, "watermark_harness.cjs", _WATERMARK_HARNESS, WATERMARK_JS)
+    result = run_node_json(
+        _WATERMARK_HARNESS,
+        script_path=tmp_path / "watermark_harness.cjs",
+        args=(WATERMARK_JS,),
+        timeout=60,
+    )
     assert result == {"ok": True}
 
 
@@ -810,7 +803,12 @@ process.stdout.write(JSON.stringify({ ok: true }) + '\n');
 
 @pytest.mark.node
 def test_remote_solver_engine_url_validation(tmp_path: Path) -> None:
-    result = _run_node(tmp_path, "remote_url_harness.cjs", _REMOTE_URL_HARNESS, CORE_STATE_JS)
+    result = run_node_json(
+        _REMOTE_URL_HARNESS,
+        script_path=tmp_path / "remote_url_harness.cjs",
+        args=(CORE_STATE_JS,),
+        timeout=60,
+    )
     assert result == {"ok": True}
 
 
@@ -1080,8 +1078,11 @@ process.stdout.write(JSON.stringify({ ok: true, qrAspects }) + '\n');
 
 @pytest.mark.node
 def test_qr_code_and_barcode_generators_and_layouts(tmp_path: Path) -> None:
-    result = _run_node(
-        tmp_path, "qr_barcode_harness.cjs", _QR_BARCODE_HARNESS, CATALOG_JS, RENDERER_JS
+    result = run_node_json(
+        _QR_BARCODE_HARNESS,
+        script_path=tmp_path / "qr_barcode_harness.cjs",
+        args=(CATALOG_JS, RENDERER_JS),
+        timeout=60,
     )
     assert result["ok"] is True
 
@@ -1104,10 +1105,15 @@ def test_qr_code_and_barcode_generators_and_layouts(tmp_path: Path) -> None:
     assert ".silk-param-field.full-width" in wb_css
 
 
+@pytest.fixture
+def fetcher():
+    with load_script_module(FETCH_SVGS_PY, module_name="fetch_silkscreen_svgs_under_test") as mod:
+        yield mod
+
+
 def test_fetch_silkscreen_svgs_license_allowlist(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fetcher
 ) -> None:
-    fetcher = _load_fetch_silkscreen_module()
 
     for allowed in (
         "Public domain",

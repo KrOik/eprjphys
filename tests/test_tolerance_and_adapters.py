@@ -24,11 +24,8 @@ from eprjphys.solvers.tolerance_stack import stack
 
 
 @pytest.fixture(autouse=True)
-def isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path / "private"))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    reset_default_tracker()
-    yield
+def _use_isolated_home(isolated_home, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_HOME", str(isolated_home / "private"))
     reset_default_tracker()
 
 

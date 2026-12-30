@@ -3,29 +3,13 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from node_helpers import run_node_json as _run_node
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _run_node(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-"],
-        input=script,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    return json.loads(proc.stdout.strip())
 
 
 pytestmark = pytest.mark.node

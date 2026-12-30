@@ -19,29 +19,43 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 @contextmanager
-def running_bridge(cache_root: Path) -> Iterator[str]:
-    """Start an isolated local HTTP bridge server and yield its base URL."""
+def running_bridge_server(
+    cache_root: Path | None = None,
+    *,
+    cache_dir: Path | None = None,
+    **server_kwargs: Any,
+) -> Iterator[tuple[BridgeServer, str]]:
+    """Start an isolated local HTTP bridge server and yield ``(server, base_url)``."""
+    resolved_cache_dir = (
+        cache_dir
+        if cache_dir is not None
+        else (cache_root / "_bridge_cache" if cache_root is not None else None)
+    )
+    quiet = server_kwargs.pop("quiet", True)
     server = create_bridge_server(
         host="127.0.0.1",
         port=0,
-        quiet=True,
-        cache_dir=cache_root / "_bridge_cache",
+        quiet=quiet,
+        cache_dir=resolved_cache_dir,
+        **server_kwargs,
     )
-    host, port = server.server_address[:2]
+    with _serve(server) as pair:
+        yield pair
 
-    def _run() -> None:
-        try:
-            server.serve_forever(poll_interval=0.01)
-        finally:
-            server.server_close()
 
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5.0)
+@contextmanager
+def running_bridge(
+    cache_root: Path | None = None,
+    *,
+    cache_dir: Path | None = None,
+    **server_kwargs: Any,
+) -> Iterator[str]:
+    """Start an isolated local HTTP bridge server and yield its base URL."""
+    with running_bridge_server(cache_root, cache_dir=cache_dir, **server_kwargs) as (
+        _server,
+        base_url,
+    ):
+        yield base_url
 
 
 @contextmanager
@@ -82,14 +96,69 @@ def _http(
         return err.code, hdrs, err.read()
 
 
-def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    status, _, raw = _http(
+def http_json_with_headers(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+) -> tuple[int, dict[str, str], dict[str, Any]]:
+    """Send an HTTP request via ``_NO_PROXY_OPENER`` and decode a JSON response."""
+    req_headers = dict(headers or {})
+    body = data
+    if body is None and payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+    status, hdrs, raw = _http(
         url,
-        method="POST",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        method=method,
+        data=body,
+        headers=req_headers,
+        timeout=timeout,
     )
-    return status, json.loads(raw.decode("utf-8"))
+    return status, hdrs, json.loads(raw.decode("utf-8"))
+
+
+def http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+) -> tuple[int, dict[str, Any]]:
+    """Send an HTTP request via ``_NO_PROXY_OPENER`` and return ``(status, json_body)``."""
+    status, _hdrs, parsed = http_json_with_headers(
+        url,
+        method=method,
+        payload=payload,
+        data=data,
+        headers=headers,
+        timeout=timeout,
+    )
+    return status, parsed
+
+
+def _post_json(url: str, body: dict[str, Any], *, timeout: float = 30.0) -> tuple[int, dict[str, Any]]:
+    return http_json(url, method="POST", payload=body, timeout=timeout)
+
+
+def post_json(
+    base_url: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 45.0,
+) -> tuple[int, dict[str, Any]]:
+    """POST JSON to ``base_url + path`` and return ``(status, json_body)``."""
+    status, _hdrs, parsed = post_bridge_json(
+        base_url, path, body, headers=headers, timeout=timeout
+    )
+    return status, parsed
 
 
 def post_bridge_json(
@@ -98,20 +167,20 @@ def post_bridge_json(
     body: dict[str, Any] | None = None,
     *,
     headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
 ) -> tuple[int, dict[str, str], dict[str, Any]]:
     """POST JSON to ``base_url + path`` and return ``(status, headers, json_body)``."""
     req_headers = {"Content-Type": "application/json"}
     if headers:
         req_headers.update(headers)
     payload_bytes = json.dumps(body).encode("utf-8") if body is not None else b""
-    status, hdrs, raw = _http(
+    return http_json_with_headers(
         f"{base_url}{path}",
         method="POST",
         data=payload_bytes,
         headers=req_headers,
-        timeout=30.0,
+        timeout=timeout,
     )
-    return status, hdrs, json.loads(raw.decode("utf-8"))
 
 
 # 4-layer KiCad PCB containing:

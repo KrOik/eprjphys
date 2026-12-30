@@ -4,33 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from eprjphys.vcs.metric_catalog import catalog_as_dict
+from node_helpers import run_node_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js"
 SRC_CSS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "css"
-
-
-def _run_node(script: str) -> dict:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, "-"],
-        input=script,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert proc.returncode == 0, f"Node failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
-    return json.loads(proc.stdout.strip())
 
 
 @pytest.mark.node
@@ -123,7 +106,7 @@ function renderBoth(dirty) {{
 
 console.log(JSON.stringify({{ clean: renderBoth(false), dirty: renderBoth(true) }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script)
 
     clean_panel = res["clean"]["panelHtml"]
     clean_ins = res["clean"]["insHtml"]
@@ -366,7 +349,7 @@ sandbox.bridgeRequest = async (path, method, body) => {{
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     assert res["title"] == "版本管理 (Git)"
     assert res["primaryLabel"] == "提交版本 (Commit)"
     assert res["primaryDisabled"] is False
@@ -538,7 +521,7 @@ chkListeners.forEach((fn) => fn());
 const unmergedHtml = panel.innerHTML;
 console.log(JSON.stringify({{ mergedHtml, connectedHtml, unmergedHtml }}));
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     merged_html = res["mergedHtml"]
     unmerged_html = res["unmergedHtml"]
 
@@ -764,7 +747,7 @@ vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     for nm, pair in res["invalidResults"].items():
         assert pair["branchErr"], f"Expected branch rejection for {nm!r}"
         assert pair["tagErr"], f"Expected tag rejection for {nm!r}"
@@ -991,7 +974,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     assert res["busyDuringSync"] is True
     assert res["c1"] is True
     assert res["c2"] is False
@@ -1163,7 +1146,7 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     assert "与当前提交一致" not in res["panelHtml"]
     assert "待同步至画布" in res["panelHtml"]
     assert "btnWsvForceResumeEditorSync" in res["panelHtml"]
@@ -1278,7 +1261,7 @@ const wb = vm.runInContext('WorkbenchBridge', sandbox);
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     assert res["r1Ok"] is True and res["r1Verified"] is True, res["r1Err"]
     assert res["r2Ok"] is True and res["r2Verified"] is True, res["r2Err"]
     assert res["r3Ok"] is False
@@ -1509,7 +1492,7 @@ const flushMicrotasks = async () => {{
   }}));
 }})();
 """
-    res = _run_node(script)
+    res = run_node_json(script)
     assert res["pathsBeforeStatus"] == ["/api/v1/vcs/status"]
     assert res["pathsBeforeLogOrLedgerSettle"] == [
         "/api/v1/vcs/status",
