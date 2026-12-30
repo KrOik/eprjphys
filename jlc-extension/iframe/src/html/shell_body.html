@@ -122,6 +122,11 @@
       <span class="eds-ctx-chip ctx-fixed" id="ctxConditionsChip" title="当前求解工况">2.0 A · 3.3 V · 25 °C</span>
     </div>
     <div class="eds-ctx-right">
+      <span class="eds-ctx-chip offline-demo" id="ctxOfflineDemoBadge" hidden role="status" title="当前正在浏览离线预计算示例板快照，连接本地引擎后可修改参数并分析自己的 PCB">
+        <span class="eds-offline-dot" aria-hidden="true"></span>
+        <span>演示预览模式 · 离线快照</span>
+        <button type="button" class="btn btn-xs btn-primary eds-ctx-resync-btn" id="btnOfflineDemoConnect" title="打开本地引擎设置并升级为实时求解">连接本地引擎</button>
+      </span>
       <span class="eds-ctx-chip" id="ctxLockChip" title="二进制文件锁状态">未加锁</span>
       <span class="eds-ctx-chip stale" id="ctxStaleChip" hidden role="status" title="画布已修改，请重新同步并检查">
         <span id="ctxStaleText">⚠ 画布已变更</span>
@@ -340,7 +345,7 @@
           <summary>画布交互与快捷键</summary>
           <div class="eds-tech-details-body">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:var(--sp-1);margin-bottom:var(--sp-2);">
-              <span class="eds-form-hint" style="margin:0;">修改鼠标操作与快捷键后立即生效并自动保存（默认与嘉立创 EDA 一致）。</span>
+              <span class="eds-form-hint" style="margin:0;">修改鼠标操作与快捷键后，点击“保存设置”后生效（默认与嘉立创 EDA 一致）。</span>
               <button type="button" class="btn btn-xs" id="btnResetCanvasControls">恢复默认绑定</button>
             </div>
             <div id="cfgCanvasControlsBody"></div>
@@ -378,7 +383,7 @@
           <strong>隐式水印</strong>
           <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
           <span id="cfgWatermarkStatus" role="status"></span>
-          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。开启后将实时生效于剪贴板、导出文件与画布覆盖层。</span>
+          <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。保存设置后将生效于剪贴板、导出文件与画布覆盖层。</span>
           <div id="cfgWatermarkFields" style="display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-1);margin-top:var(--sp-1);">
             <label style="display:flex;flex-direction:column;gap:2px;font-size:var(--fs-meta);">
               <span>构建标识</span>

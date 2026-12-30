@@ -30,6 +30,7 @@ interface PanelTags {
   "btnCancelExport3d": "button";
   "btnCancelPanelModal": "button";
   "btnCancelSettingsDrawer": "button";
+  "btnCanvasExportPng": "button";
   "btnCanvasFit": "button";
   "btnCanvasProbe": "button";
   "btnClearHighlight": "button";
@@ -61,6 +62,13 @@ interface PanelTags {
   "btnExport3dLocal": "button";
   "btnExportComparisonHtml": "button";
   "btnExportComparisonHtmlTop": "button";
+  "btnExportDpImpedanceCsv": "button";
+  "btnExportHotspotsCsv": "button";
+  "btnExportOverviewCsv": "button";
+  "btnExportRailsCsv": "button";
+  "btnExportSeImpedanceCsv": "button";
+  "btnExportSplitsCsv": "button";
+  "btnExportViasCsv": "button";
   "btnFltAddCustom": "button";
   "btnFltAddCustomEsd": "button";
   "btnFltApplyE24": "button";
@@ -257,9 +265,6 @@ interface PanelTags {
   "btnSoMoreMenu": "button";
   "btnSoRerun": "button";
   "btnSoToggleCollision3d": "button";
-  "btnSoWaiverCancel": "button";
-  "btnSoWaiverClose": "button";
-  "btnSoWaiverSave": "button";
   "btnSplitsLoadMore": "button";
   "btnSplitsOpenGndWb": "button";
   "btnStdCanvasProbe": "button";
@@ -412,6 +417,7 @@ interface PanelTags {
   "chkGndTraceMutual": "input";
   "chkGndVias": "input";
   "chkHidePassed": "input";
+  "chkHideWaived": "input";
   "chkHlComponents": "input";
   "chkHlCopper": "input";
   "chkHlModified": "input";
@@ -1013,12 +1019,6 @@ interface PanelTags {
   "silkWidthReadout": "div";
   "silkscreenWorkbenchPanel": "section";
   "soTargetSelect": "select";
-  "soWaiverApprover": "input";
-  "soWaiverExpires": "input";
-  "soWaiverForm": "form";
-  "soWaiverReason": "textarea";
-  "soWaiverRuleId": "input";
-  "soWaiverScope": "input";
   "spRefOverlaySelect": "select";
   "spUnitSelect": "select";
   "splitsFeedSearch": "input";
@@ -1080,6 +1080,9 @@ interface PanelTags {
   "thDrop": "span";
   "thEdgeCooling": "input";
   "thEmissivity": "input";
+  "thExportDeratingSvg": "button";
+  "thExportPng": "button";
+  "thExportTable": "button";
   "thFit": "button";
   "thFold": "button";
   "thFoot": "div";

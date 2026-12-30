@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from bridge_helpers import http_json as _bridge_http_json
 from eprjphys.core.ir import BoardGeometry, Component, Pad, StackupLayer
 from eprjphys.core.ota_registry import (
     OtaCatalogRegistry,
@@ -603,17 +604,12 @@ def test_remote_sync_client_fail_closed_and_verified_pull(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def _http_json(
+
+
+def _ota_http_json(
     base_url: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None
 ) -> tuple[int, dict[str, Any]]:
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(f"{base_url}{path}", data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read().decode("utf-8"))
+    return _bridge_http_json(f"{base_url}{path}", method=method, payload=body, timeout=5.0)
 
 
 @pytest.mark.integration
@@ -637,25 +633,25 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
     base_url = f"http://127.0.0.1:{server.port}"
     try:
         # Health & status advertise ota_catalog_enabled & revision "0"
-        st, health = _http_json(base_url, "/health")
+        st, health = _ota_http_json(base_url, "/health")
         assert st == 200
         assert health["ota_catalog_enabled"] is True
         assert health["ota_catalog_revision"] == "0"
 
-        st, dstatus = _http_json(base_url, "/status")
+        st, dstatus = _ota_http_json(base_url, "/status")
         assert st == 200
         assert dstatus["ota_catalog_enabled"] is True
         assert dstatus["ota_catalog_revision"] == "0"
 
         # GET /api/v1/ota/catalogs
-        st, cats = _http_json(base_url, "/api/v1/ota/catalogs")
+        st, cats = _ota_http_json(base_url, "/api/v1/ota/catalogs")
         assert st == 200
         assert cats["ok"] is True
         assert cats["revision"] == "0"
         assert "catalogs" in cats and "design_rules" in cats["catalogs"]
 
         # GET /api/v1/ota/status
-        st, ota_st = _http_json(base_url, "/api/v1/ota/status")
+        st, ota_st = _ota_http_json(base_url, "/api/v1/ota/status")
         assert st == 200
         assert ota_st["store_enabled"] is True
         assert ota_st["require_signature"] is True
@@ -673,14 +669,14 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
                 },
             },
         }
-        st_unsigned, unsigned_res = _http_json(
+        st_unsigned, unsigned_res = _ota_http_json(
             base_url, "/api/v1/ota/apply", method="POST", body={"pack": pack}
         )
         assert st_unsigned == 403
         assert unsigned_res["error_code"] == "OTA_SIGNATURE_INVALID"
 
         # Untrusted HTTP request body cannot downgrade require_signature=False
-        st_downgrade, downgrade_res = _http_json(
+        st_downgrade, downgrade_res = _ota_http_json(
             base_url,
             "/api/v1/ota/apply",
             method="POST",
@@ -691,7 +687,7 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
 
         # Signed pack succeeds
         sig = sign_ota_pack(pack, seed)
-        st, applied = _http_json(
+        st, applied = _ota_http_json(
             base_url,
             "/api/v1/ota/apply",
             method="POST",
@@ -703,16 +699,16 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
         assert applied["revision"] == "2026.07.1"
 
         # Health and /api/v1/ota/catalogs now reflect revision 2026.07.1
-        st, health2 = _http_json(base_url, "/health")
+        st, health2 = _ota_http_json(base_url, "/health")
         assert health2["ota_catalog_revision"] == "2026.07.1"
 
-        st, cats2 = _http_json(base_url, "/api/v1/ota/catalogs")
+        st, cats2 = _ota_http_json(base_url, "/api/v1/ota/catalogs")
         assert cats2["revision"] == "2026.07.1"
         assert cats2["catalogs"]["design_rules"]["drop_error_pct"] == pytest.approx(3.5)
         assert cats2["catalogs"]["esd_catalog"][0]["mpn"] == "OTA_TVS_5V"
 
         # Invalid signature -> 403
-        st, bad_sig = _http_json(
+        st, bad_sig = _ota_http_json(
             base_url,
             "/api/v1/ota/apply",
             method="POST",
@@ -722,13 +718,13 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
         assert bad_sig["error_code"] == "OTA_SIGNATURE_INVALID"
 
         # POST /api/v1/ota/sync (unconfigured) -> clean structured response
-        st, sync_res = _http_json(base_url, "/api/v1/ota/sync", method="POST", body={})
+        st, sync_res = _ota_http_json(base_url, "/api/v1/ota/sync", method="POST", body={})
         assert st == 200
         assert sync_res["ok"] is False
         assert sync_res["status"] == "unconfigured"
 
         # POST /api/v1/ota/sync with http:// -> 403
-        st, sync_http = _http_json(
+        st, sync_http = _ota_http_json(
             base_url,
             "/api/v1/ota/sync",
             method="POST",
@@ -738,7 +734,7 @@ def test_http_bridge_ota_catalog_endpoints(tmp_path: Path):
         assert sync_http["error_code"] == "OTA_SYNC_HTTPS_REQUIRED"
 
         # POST /api/v1/ota/rollback -> back to revision "0"
-        st, rb = _http_json(base_url, "/api/v1/ota/rollback", method="POST", body={})
+        st, rb = _ota_http_json(base_url, "/api/v1/ota/rollback", method="POST", body={})
         assert st == 200
         assert rb["ok"] is True
         assert rb["rolled_back"] is True
@@ -813,7 +809,7 @@ def test_ota_sync_rejects_non_public_hosts_ips_and_userinfo_before_connecting(tm
             "https://token@example.com/manifest.json",
         ]
         for target in blocked_urls:
-            st, res = _http_json(
+            st, res = _ota_http_json(
                 base_url,
                 "/api/v1/ota/sync",
                 method="POST",
@@ -1098,7 +1094,7 @@ def test_http_bridge_ota_sync_sanitizes_internal_errors(tmp_path: Path):
     thread.start()
     base_url = f"http://127.0.0.1:{server.port}"
     try:
-        st_net, res_net = _http_json(
+        st_net, res_net = _ota_http_json(
             base_url,
             "/api/v1/ota/sync",
             method="POST",
@@ -1109,7 +1105,7 @@ def test_http_bridge_ota_sync_sanitizes_internal_errors(tmp_path: Path):
         assert "10.0.0.42" not in res_net["error"]
         assert "Connection refused" not in res_net["error"]
 
-        st_val, res_val = _http_json(
+        st_val, res_val = _ota_http_json(
             base_url,
             "/api/v1/ota/sync",
             method="POST",

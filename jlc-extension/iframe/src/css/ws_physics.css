@@ -1427,6 +1427,13 @@ canvas.is-probe-mode {
   color: var(--text-secondary);
   white-space: nowrap;
 }
+.hide-waived-toggle {
+  padding: 0 var(--sp-2);
+  flex-shrink: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 .overview-actions { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); font-size: var(--fs-meta); color: var(--text-secondary); }
 
 /* What-If & Post-Patch Comparison Card (Horizontal Multi-Column Grid) */
@@ -2093,6 +2100,61 @@ canvas.is-probe-mode {
 }
 .issue-filters label { display:inline-flex; align-items:center; gap:var(--sp-1); }
 .issue-filters select { width:auto; max-width: min(28vw, 300px); height:var(--row-h-compact); }
+.phy-table-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-toolbar);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+}
+.phy-table-toolbar-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.phy-table-toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.phy-table-toolbar input[type="search"],
+.phy-table-toolbar input[type="text"] {
+  width: 170px;
+  max-width: 100%;
+  height: var(--row-h-compact);
+  box-sizing: border-box;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  background: var(--bg-control);
+  color: var(--text-primary);
+  font-size: var(--fs-meta);
+}
+.phy-table-toolbar select {
+  width: auto;
+  max-width: min(26vw, 240px);
+  height: var(--row-h-compact);
+  font-size: var(--fs-meta);
+}
+.phy-tbl-counter {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: var(--num-variant);
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.phy-tbl-hide-waived {
+  cursor: pointer;
+}
 #splitsFeedCounter { margin-right:auto; }
 #splitsFeedSearch { width:150px; height:var(--row-h-compact); }
 #splitsFeedSentinel { padding:var(--sp-2); color:var(--text-secondary); text-align:center; }
@@ -2152,26 +2214,27 @@ canvas.is-probe-mode {
 .phy-table-overview .col-obj { width: 132px; }
 .phy-table-overview .col-desc { width: auto; }
 .phy-table-overview .col-pos { width: 104px; }
+.phy-table-overview .col-act { width: 88px; }
 
 .phy-table-hotspots .col-rank { width: 42px; }
 .phy-table-hotspots .col-sev { width: 76px; }
 .phy-table-hotspots .col-layer { width: 96px; }
 .phy-table-hotspots .col-metric { width: 124px; }
 .phy-table-hotspots .col-desc { width: auto; }
-.phy-table-hotspots .col-act { width: 148px; }
+.phy-table-hotspots .col-act { width: 176px; }
 
 .phy-table-vias .col-sev { width: 72px; }
 .phy-table-vias .col-via { width: 76px; }
 .phy-table-vias .col-curr { width: 116px; }
 .phy-table-vias .col-util { width: 68px; }
 .phy-table-vias .col-desc { width: auto; }
-.phy-table-vias .col-act { width: 132px; }
+.phy-table-vias .col-act { width: 164px; }
 
 .phy-table-splits .col-sev { width: 76px; }
 .phy-table-splits .col-net { width: 124px; }
 .phy-table-splits .col-layer { width: 128px; }
 .phy-table-splits .col-desc { width: auto; }
-.phy-table-splits .col-act { width: 132px; }
+.phy-table-splits .col-act { width: 164px; }
 
 .phy-table-patches .col-chk { width: 34px; }
 .phy-table-patches .col-kind { width: 152px; }
@@ -2277,4 +2340,18 @@ canvas.is-probe-mode {
   overflow: auto;
   padding: var(--sp-1) 0;
 }
+
+/* Inline CSV / PNG export controls in Physics toolbars and table headers */
+.canvas-export-btn,
+.meta-export-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
 

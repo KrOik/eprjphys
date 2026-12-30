@@ -2,12 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import threading
-import urllib.error
-import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -15,41 +9,18 @@ from typing import Any
 import numpy as np
 import pytest
 
+from bridge_helpers import http_json
+from bridge_helpers import running_bridge as _running_bridge
 from eprjphys.adapters import load_board
 from eprjphys.demo import DEMO_BOARD_FILENAME, demo_board_bytes, demo_board_path, demo_intent_text
 from eprjphys.pipeline import run_integrity
 from eprjphys.server import http_bridge
 from eprjphys.server.bridge.handlers_board import _integrity_sweep_config
-from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs.archive import read_board_bytes
 
 
-@contextmanager
-def _running_bridge() -> Iterator[str]:
-    server = create_bridge_server(host="127.0.0.1", port=0, quiet=True)
-    host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
 def _post(base: str, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-    req = urllib.request.Request(
-        f"{base}{path}",
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120.0) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read())
+    return http_json(f"{base}{path}", method="POST", payload=body, timeout=120.0)
 
 
 def test_demo_board_package_data_parses_official_stm32_board() -> None:

@@ -47,6 +47,11 @@
       if (typeof fitPcbCanvasView === 'function') fitPcbCanvasView();
     });
   }
+  if ($('btnCanvasExportPng')) {
+    $('btnCanvasExportPng').addEventListener('click', () => {
+      if (typeof exportPhysicsHeatmapPng === 'function') exportPhysicsHeatmapPng();
+    });
+  }
   if ($('btnCanvasProbe')) {
     $('btnCanvasProbe').addEventListener('click', () => {
       const engine = typeof getPcbCanvasEngine === 'function' ? getPcbCanvasEngine() : null;
@@ -212,6 +217,13 @@
       state.hidePassed = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
       renderRightPane();
       scheduleHeatmapRender();
+    });
+  }
+  if ($('chkHideWaived')) {
+    $('chkHideWaived').checked = Boolean(state.hideWaived);
+    $('chkHideWaived').addEventListener('change', (ev) => {
+      state.hideWaived = Boolean(/** @type {HTMLInputElement} */ (ev.target).checked);
+      renderRightPane();
     });
   }
 

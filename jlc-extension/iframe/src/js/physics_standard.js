@@ -205,7 +205,7 @@
         ? '已加载 ' + esc(state.filename || '当前 PCB') + '。'
         : isReady
           ? '在嘉立创 EDA 中打开 PCB 后即可同步，也可打开本地文件或体验示例板。'
-          : '连接引擎后可自动同步当前打开的 PCB，或打开本地文件与示例板。';
+          : '无需等待引擎连接，点击下方「体验示例板」即可离线预览 STM32F103 示例板。';
       const step3Desc = '自动检查压降、载流、温升与地平面回流问题，双击热点回到 EDA 定位。';
       let actionsHtml = '';
       if (isReady) {
@@ -215,13 +215,13 @@
           button('引擎设置', 'id="btnPhyGuideEngineSetup"');
       } else if (isProbing) {
         actionsHtml = button('正在连接引擎…', 'id="btnPhyGuideSync" disabled aria-disabled="true"', 'btn-primary') +
-          button('体验示例板', 'id="btnPhyGuideDemo" disabled aria-disabled="true"') +
+          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"') +
           button('引擎设置', 'id="btnPhyGuideEngineSetup"');
       } else {
         actionsHtml = button(isPermission ? '已开启，重新检测' : '重新连接', 'id="btnPhyGuideRetry"', 'btn-primary') +
+          button('体验示例板（离线预览）', 'id="btnPhyGuideDemo" title="离线瞬时预览内置 STM32F103 示例板，无需连接引擎"') +
           button('引擎设置', 'id="btnPhyGuideEngineSetup"') +
-          button('同步并检查', 'id="btnPhyGuideSync" disabled aria-disabled="true" title="请先连接计算引擎"') +
-          button('体验示例板', 'id="btnPhyGuideDemo" disabled aria-disabled="true" title="请先连接计算引擎"');
+          button('同步并检查', 'id="btnPhyGuideSync" disabled aria-disabled="true" title="请先连接计算引擎"');
       }
       overlay.innerHTML =
         '<div class="phy-guide-card" data-engine-phase="' + esc(phase) + '">' +
@@ -248,7 +248,7 @@
       const demoBtn = overlay.querySelector('#btnPhyGuideDemo');
       if (demoBtn instanceof HTMLButtonElement) {
         demoBtn.onclick = () => {
-          if (!isReady || !state.connected) return;
+          if (state.txRunning || state.activeBusyTasks > 0) return;
           if (typeof handleOpenBuiltinDemo === 'function') handleOpenBuiltinDemo();
         };
       }
@@ -579,10 +579,28 @@
           `<td>${badge(g.count,g.error?'err':'warn')}</td>${td(g.msg)}<td>${button(action,'')}</td></tr>`;
       }).join('');
       const comparison = state.comparisonResult ? button('改板前后对比','data-go-patches') : '';
-      body.innerHTML = (loopSummary ? '<div class="list-meta-bar"><span>' + loopSummary + '</span></div>' : '') +
+      const offlineCard = state.offlineDemo
+        ? '<div class="phy-offline-lock-card" id="phyOfflineLockCard" role="status">' +
+            '<div class="phy-offline-lock-head">' +
+              '<span>演示预览模式 · 室温 ' + esc(fmtNum(s.ambient_temp_c ?? 25, 0)) + ' °C · 负载 ' + esc(s.current_a != null ? fmtNum(s.current_a, 2) + ' A' : '预设') + '</span>' +
+              '<span aria-hidden="true">🔒</span>' +
+            '</div>' +
+            '<div class="phy-offline-lock-foot">' +
+              '<span>连接本地引擎后可修改参数并重算</span>' +
+              button('连接本地引擎', 'data-offline-connect', 'btn-primary') +
+            '</div>' +
+          '</div>'
+        : '';
+      body.innerHTML = offlineCard +
+        (loopSummary ? '<div class="list-meta-bar"><span>' + loopSummary + '</span></div>' : '') +
         (comparison ? row(comparison) : '') +
         (html ? '<table><thead><tr><th>检查项</th><th>检查范围</th><th>条数</th><th>主要发现</th><th>操作</th></tr></thead><tbody>'+html+'</tbody></table>' :
           EDS.EmptyState({description:s.overall_summary || '没有待显示的问题。'}));
+      body.querySelector('[data-offline-connect]')?.addEventListener('click', () => {
+        if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+          EngineController.open({ expandSetup: true });
+        }
+      });
       body.querySelector('[data-go-patches]')?.addEventListener('click',()=>choose('patches'));
       body.querySelectorAll('[data-group]').forEach(tr=>tr.onclick=()=>focused ? back() : openGroup(list[Number(tr.dataset.group)]));
       return true;

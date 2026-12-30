@@ -16,6 +16,7 @@ import pytest
 
 from eprjphys.core import watermark as wm
 from eprjphys.server import build_info
+from script_loader import temporary_sys_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXT_DIR = REPO_ROOT / "jlc-extension"
@@ -54,13 +55,11 @@ def test_jlc_engine_bundle_uses_python_project_version(tmp_path: Path) -> None:
 
 
 def _load_release_shield_modules():
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
-    from release_shield import cli, config, jlc_plugin_adapter, windows_engine_adapter
+    with temporary_sys_path(REPO_ROOT / "scripts"):
+        pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
+        from release_shield import cli, config, jlc_plugin_adapter, windows_engine_adapter
 
-    return cli, config, jlc_plugin_adapter, windows_engine_adapter
+        return cli, config, jlc_plugin_adapter, windows_engine_adapter
 
 
 # ---------------------------------------------------------------------------

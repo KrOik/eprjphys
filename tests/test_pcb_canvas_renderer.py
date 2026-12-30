@@ -7,67 +7,39 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
-import urllib.request
-from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
+from bridge_helpers import http_json, running_bridge
 from eprjphys.demo import demo_board_bytes
-from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    pass
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
+
 PCB_ENGINE_JS = REPO_ROOT / "jlc-extension" / "iframe" / "src" / "js" / "pcb_canvas_engine.js"
-
-
-@contextmanager
-def _running_bridge() -> Iterator[str]:
-    server = create_bridge_server(host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
-
-
-def _http_json(
-    url: str,
-    *,
-    method: str = "GET",
-    body: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=15.0) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
 @pytest.mark.integration
 def test_http_bridge_board_scene_returns_full_geometry() -> None:
     """GET /api/v1/board/scene returns outline/pours/traces/pads/vias/components."""
     raw = demo_board_bytes()
-    with _running_bridge() as base_url:
-        status, inspected = _http_json(
+    with running_bridge() as base_url:
+        status, inspected = http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=raw,
+            data=raw,
             headers={"Content-Type": "application/octet-stream"},
         )
         assert status == 200
         assert inspected["ok"] is True
         board_token = inspected["board_token"]
 
-        sc_status, sc_payload = _http_json(
+        sc_status, sc_payload = http_json(
             f"{base_url}/api/v1/board/scene?board_token={board_token}"
         )
         assert sc_status == 200

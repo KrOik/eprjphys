@@ -41,14 +41,7 @@ from eprjphys.solvers.field_operator import BranchResponse
 from eprjphys.solvers.joint_fields import JointFields
 from eprjphys.solvers.joint_impedance import TDK_FITS, series_model
 
-
-@pytest.fixture(autouse=True)
-def isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
+pytestmark = pytest.mark.usefixtures("isolated_home")
 
 
 rect = ((0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0), (0.0, 0.0))

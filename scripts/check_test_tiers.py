@@ -56,6 +56,10 @@ PRIVATE_CORPUS_STRING_TOKENS: tuple[str, ...] = (
 
 NODE_EXECUTABLES: frozenset[str] = frozenset({"node", "npm", "npx"})
 
+NODE_SYMBOLS: frozenset[str] = frozenset({"run_node_json", "run_node"})
+
+NODE_MODULES: tuple[str, ...] = ("node_helpers",)
+
 INTEGRATION_SYMBOLS: frozenset[str] = frozenset(
     {
         "McpSyncTestClient",
@@ -69,9 +73,12 @@ INTEGRATION_SYMBOLS: frozenset[str] = frozenset(
         "create_bridge_server",
         "_running_bridge",
         "running_bridge",
+        "running_bridge_server",
         "_serve",
-        "post_bridge_json",
         "shared_bridge_url",
+        "http_json",
+        "http_json_with_headers",
+        "post_bridge_json",
         "ClientSession",
         "stdio_client",
         "streamable_http_client",
@@ -224,6 +231,11 @@ def _analyze_node_signals(
                     signals.add("browser")
                 if any(
                     alias.name == mod or alias.name.startswith(f"{mod}.")
+                    for mod in NODE_MODULES
+                ):
+                    signals.add("node")
+                if any(
+                    alias.name == mod or alias.name.startswith(f"{mod}.")
                     for mod in INTEGRATION_MODULES
                 ):
                     signals.add("integration")
@@ -231,11 +243,15 @@ def _analyze_node_signals(
             mod = sub.module or ""
             if mod == "playwright" or mod.startswith("playwright."):
                 signals.add("browser")
+            if any(mod == nm or mod.startswith(f"{nm}.") for nm in NODE_MODULES):
+                signals.add("node")
             if any(mod == im or mod.startswith(f"{im}.") for im in INTEGRATION_MODULES):
                 signals.add("integration")
             for alias in sub.names:
                 if alias.name in BROWSER_CALL_NAMES:
                     signals.add("browser")
+                if alias.name in NODE_SYMBOLS:
+                    signals.add("node")
                 if alias.name in INTEGRATION_SYMBOLS:
                     signals.add("integration")
         elif isinstance(sub, ast.Call):
@@ -262,6 +278,8 @@ def _analyze_node_signals(
                 and sub.args[0].value in NODE_EXECUTABLES
             ):
                 signals.add("node")
+            if call_name in NODE_SYMBOLS:
+                signals.add("node")
             if call_name in INTEGRATION_SYMBOLS:
                 signals.add("integration")
             if call_name in ("run", "Popen", "check_output", "check_call") and sub.args:
@@ -273,6 +291,8 @@ def _analyze_node_signals(
         elif isinstance(sub, ast.Name):
             if sub.id in BROWSER_CALL_NAMES:
                 signals.add("browser")
+            if sub.id in NODE_SYMBOLS:
+                signals.add("node")
             if sub.id in INTEGRATION_SYMBOLS:
                 signals.add("integration")
         elif (
@@ -342,11 +362,14 @@ def analyze_test_file(file_path: Path, rel_path: str | None = None) -> FileTierA
         if isinstance(stmt, ast.ImportFrom) and not _line_has_ignore(lines, stmt):
             mod = stmt.module or ""
             is_int_mod = any(mod == im or mod.startswith(f"{im}.") for im in INTEGRATION_MODULES)
+            is_node_mod = any(mod == nm or mod.startswith(f"{nm}.") for nm in NODE_MODULES)
             is_pw_mod = mod == "playwright" or mod.startswith("playwright.")
             for alias in stmt.names:
                 bound = alias.asname or alias.name
                 if is_pw_mod or alias.name in BROWSER_CALL_NAMES:
                     imported_signals[bound].add("browser")
+                if is_node_mod or alias.name in NODE_SYMBOLS:
+                    imported_signals[bound].add("node")
                 if is_int_mod or alias.name in INTEGRATION_SYMBOLS:
                     imported_signals[bound].add("integration")
         elif isinstance(stmt, ast.Import) and not _line_has_ignore(lines, stmt):
@@ -354,6 +377,11 @@ def analyze_test_file(file_path: Path, rel_path: str | None = None) -> FileTierA
                 bound = alias.asname or alias.name.split(".")[0]
                 if alias.name == "playwright" or alias.name.startswith("playwright."):
                     imported_signals[bound].add("browser")
+                if any(
+                    alias.name == nm or alias.name.startswith(f"{nm}.")
+                    for nm in NODE_MODULES
+                ):
+                    imported_signals[bound].add("node")
                 if any(
                     alias.name == im or alias.name.startswith(f"{im}.")
                     for im in INTEGRATION_MODULES

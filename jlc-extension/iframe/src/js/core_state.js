@@ -334,6 +334,7 @@
     geometryHash: null,
     filename: '',
     sample: null,
+    offlineDemo: false,
     lastUpload: null, // Sealed upload metadata for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
     loadedDocumentUuid: null,
@@ -447,6 +448,8 @@
     railScanSort: { key: 'rank', dir: 'asc' },
     showPatchOverlay: true,
     hidePassed: true,
+    hideWaived: false,
+    tableStates: {},
     canvasPatchHitboxes: [],
     hoveredPatchId: null,
     exportingReport: false,

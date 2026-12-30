@@ -100,4 +100,27 @@ export function attachViewer(currentSlide) {
     if (event.clientX < rect.left || event.clientX > rect.right ||
         event.clientY < rect.top || event.clientY > rect.bottom) viewer.close()
   })
+
+  const demoDialog = document.querySelector('#demoViewer')
+  const demoTriggers = document.querySelectorAll('#btnInteractiveDemo, [data-open-demo-viewer]')
+  if (demoDialog && demoTriggers.length) {
+    demoDialog.querySelector('.demo-close')?.addEventListener('click', () => demoDialog.close())
+    demoDialog.addEventListener('click', event => {
+      if (event.target !== demoDialog) return
+      const rect = demoDialog.getBoundingClientRect()
+      if (event.clientX < rect.left || event.clientX > rect.right ||
+          event.clientY < rect.top || event.clientY > rect.bottom) demoDialog.close()
+    })
+    for (const trigger of demoTriggers) {
+      trigger.addEventListener('click', async () => {
+        try {
+          const mod = await import('./demo_viewer.js')
+          await mod.openInteractiveDemo(demoDialog)
+        } catch (err) {
+          const readout = demoDialog.querySelector('#demoCoordReadout')
+          if (readout) readout.textContent = '交互式演示加载失败：' + (err?.message || err)
+        }
+      })
+    }
+  }
 }

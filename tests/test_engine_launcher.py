@@ -15,6 +15,7 @@ from eprjphys.server.launcher import (
     maybe_run_double_click_launcher,
     run_double_click_launcher,
 )
+from script_loader import temporary_sys_path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,13 +120,11 @@ def test_is_frozen_build_detects_nuitka_globals() -> None:
 
 
 def _load_adapter():
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
-    from release_shield import windows_engine_adapter
+    with temporary_sys_path(REPO_ROOT / "scripts"):
+        pytest.importorskip("release_shield", reason="Optional release tooling is not installed")
+        from release_shield import windows_engine_adapter
 
-    return windows_engine_adapter
+        return windows_engine_adapter
 
 
 def test_release_extras_written_with_crlf_utf8_and_demo(tmp_path: Path) -> None:
