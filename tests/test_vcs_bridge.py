@@ -1393,15 +1393,21 @@ def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
 
         symlink_target = outside_dir / "symlink_victim.kicad_pcb"
         symlink_path = repo_root / "link_out.kicad_pcb"
-        symlink_path.symlink_to(symlink_target)
-        st, _, err = _post_json(
-            base_url,
-            "/api/v1/vcs/checkout",
-            {"repo_root": str(repo_root), "ref": c1_id, "output_path": "link_out.kicad_pcb"},
-        )
-        assert st == 400
-        assert err["error"]["code"] == "bad_request"
-        assert not symlink_target.exists()
+        try:
+            symlink_path.symlink_to(symlink_target)
+        except OSError:
+            symlink_supported = False
+        else:
+            symlink_supported = True
+        if symlink_supported:
+            st, _, err = _post_json(
+                base_url,
+                "/api/v1/vcs/checkout",
+                {"repo_root": str(repo_root), "ref": c1_id, "output_path": "link_out.kicad_pcb"},
+            )
+            assert st == 400
+            assert err["error"]["code"] == "bad_request"
+            assert not symlink_target.exists()
 
         # 2. /api/v1/vcs/visual-diff rejects traversal, outside absolute paths, non-HTML suffix,
         #    .git/.eprjphys, symlinks, and missing repo_root writes.
