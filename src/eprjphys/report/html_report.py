@@ -504,9 +504,10 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
     nav_links: list[str] = [
         '<a href="#executive-summary-panel">执行摘要</a>',
         '<a href="#heatmap-panel">热力图</a>',
-        '<a href="#before-after-panel">优化对比</a>',
-        f'<a href="#hotspots-panel">热点 ({len(data.hotspots)})</a>',
     ]
+    if data.comparison is not None:
+        nav_links.append('<a href="#before-after-panel">优化对比</a>')
+    nav_links.append(f'<a href="#hotspots-panel">热点 ({len(data.hotspots)})</a>')
     if data.device_junctions:
         j_cnt = len(data.device_junctions)
         nav_links.append(f'<a href="#device-junction-panel">器件结温 ({j_cnt})</a>')
@@ -543,12 +544,7 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
 
 def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     if comp is None:
-        return (
-            '<section class="panel" id="before-after-panel">'
-            '<h2><span class="tier-tag">明细</span> 优化前后对比</h2>'
-            '<p class="muted">本报告未附带优化对比数据。</p>'
-            "</section>"
-        )
+        return ""
 
     before_t = (
         f"{comp.before_peak_temp_c:.2f} &deg;C" if comp.before_peak_temp_c is not None else "N/A"
