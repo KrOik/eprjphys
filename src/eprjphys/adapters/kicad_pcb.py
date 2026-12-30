@@ -709,6 +709,7 @@ def _assemble_kicad_board(root: list[SExpr], *, name: str) -> BoardGeometry:
                     vias=vias,
                     index=len(components),
                     skipped=skipped,
+                    warnings=warnings,
                 )
             except _UNREADABLE_EXC as exc:
                 ref = _footprint_text(item, "reference") or f"FP{len(components) + 1}"
@@ -769,6 +770,7 @@ def _parse_footprint(
     index: int,
     copper_set: frozenset[str] | set[str] | None = None,
     skipped: _SkippedPrimitives | None = None,
+    warnings: list[str] | None = None,
 ) -> None:
     fp_tags = _index_children(fp)
     at_nums = _numbers(_first_indexed(fp_tags, "at"))
@@ -914,16 +916,23 @@ def _parse_footprint(
                 if radius or has_drill_offset or p_rot % 90 or is_multi:
                     ring = _land_outline(pad_x_mm, pad_y_mm, w, h, p_rot, radius)
                     land = tuple(CopperPolygon(net, lyr, ring) for lyr in land_layers)
-            if shape == "custom" and (local := _custom_land(pad_node)) is not None:
-                world = affinity.translate(
-                    affinity.rotate(local, p_rot, origin=(0, 0)), pad_x_mm, pad_y_mm
-                )
-                if plated:
-                    ext = tuple(world.exterior.coords)
-                    holes = tuple(tuple(r.coords) for r in world.interiors)
-                    land = tuple(CopperPolygon(net, lyr, ext, holes) for lyr in land_layers)
-                x0, y0, x1, y1 = world.bounds
-                bw, bh = x1 - x0, y1 - y0
+            if shape == "custom":
+                local = _custom_land(pad_node)
+                if local is not None:
+                    world = affinity.translate(
+                        affinity.rotate(local, p_rot, origin=(0, 0)), pad_x_mm, pad_y_mm
+                    )
+                    if plated:
+                        ext = tuple(world.exterior.coords)
+                        holes = tuple(tuple(r.coords) for r in world.interiors)
+                        land = tuple(CopperPolygon(net, lyr, ext, holes) for lyr in land_layers)
+                    x0, y0, x1, y1 = world.bounds
+                    bw, bh = x1 - x0, y1 - y0
+                elif warnings is not None:
+                    warnings.append(
+                        f"Custom pad {refdes}.{pin} on {layer!r} has unsupported primitives; "
+                        "falling back to anchor dimensions."
+                    )
             if drill_mm > 0 and (len(drill_nums) >= 2 or has_drill_offset):
                 dw = drill_nums[0]
                 dh = drill_nums[1] if len(drill_nums) >= 2 else drill_nums[0]
