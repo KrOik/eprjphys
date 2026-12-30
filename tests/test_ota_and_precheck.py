@@ -944,3 +944,150 @@ def test_build_eext_store_channel_strips_js_hotswap_and_enforces_guard(tmp_path:
     )
     assert any("bundle" in e for e in errs_bundle), errs_bundle
 
+    errs_eval = build_eext.validate_store_bundle_contents(
+        {"dist/index.js": "const x = eval('1 + 1');"},
+        {},
+        [],
+    )
+    assert any("eval" in e for e in errs_eval), errs_eval
+
+    errs_exe = build_eext.validate_store_bundle_contents(
+        {"dist/index.js": "console.log('ok');"},
+        {"engine/Bootstrap.exe": (b"MZ", zipfile.ZIP_STORED)},
+        [],
+    )
+    assert any("engine/Bootstrap.exe" in e for e in errs_exe), errs_exe
+
+    errs_host_dom = build_eext.validate_store_bundle_contents(
+        {"dist/index.js": "const id = 'eprjphys-collapsed-panel-style';"},
+        {},
+        [],
+    )
+    assert any("stylesheet" in e for e in errs_host_dom), errs_host_dom
+
+
+def test_build_eext_defaults_to_store_safe_and_enforces_dev_js_ota_guardrails(
+    tmp_path: Path,
+) -> None:
+    # 1. Default build with NO flags produces a store-safe archive
+    out_default = tmp_path / "default.eext"
+    pkg_default = subprocess.run(
+        [sys.executable, str(BUILD_EEXT_PY), "--output", str(out_default)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert pkg_default.returncode == 0, (
+        f"default build_eext failed:\n{pkg_default.stdout}\n{pkg_default.stderr}"
+    )
+    with zipfile.ZipFile(out_default, "r") as zf:
+        assert "hot_update.js" not in zf.namelist()
+        dist_js = zf.read("dist/index.js").decode("utf-8")
+        iframe_html = zf.read("iframe/index.html").decode("utf-8")
+        for name, content in (("dist/index.js", dist_js), ("iframe/index.html", iframe_html)):
+            assert "@@BEGIN_DEV_JS_OTA" not in content, name
+            assert "@@BEGIN_DEV_HOST_DOM" not in content, name
+            assert "eprjphys-collapsed-panel-style" not in content, name
+            assert "__eprjphysForwarded" not in content, name
+            assert "new Function" not in content, name
+            assert "/ota/manifest" not in content, name
+            assert "/ota/bundles/" not in content, name
+        # Verify runtime build channel token is 'store'
+        node_check = subprocess.run(
+            ["node", "-"],
+            input=dist_js + "\nconsole.log(JSON.stringify(edaEsbuildExportName.getBuildInfo()));",
+            encoding="utf-8",
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(node_check.stdout)["buildChannel"] == "store"
+
+    # 2. --dev-js-ota + --sign-key must exit non-zero with a clear error
+    fake_key = tmp_path / "dummy.pem"
+    fake_key.write_text("dummy", encoding="utf-8")
+    bad_signed = subprocess.run(
+        [
+            sys.executable,
+            str(BUILD_EEXT_PY),
+            "--dev-js-ota",
+            "--sign-key",
+            str(fake_key),
+            "--output",
+            str(tmp_path / "bad_signed.eext"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert bad_signed.returncode != 0
+    assert "--dev-js-ota" in bad_signed.stderr
+    assert not (tmp_path / "bad_signed.eext").exists()
+
+    # 3. --dev-js-ota + --watermark-channel store must exit non-zero with a clear error
+    bad_store_chan = subprocess.run(
+        [
+            sys.executable,
+            str(BUILD_EEXT_PY),
+            "--dev-js-ota",
+            "--watermark-channel",
+            "store",
+            "--output",
+            str(tmp_path / "bad_store_chan.eext"),
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert bad_store_chan.returncode != 0
+    assert "--dev-js-ota" in bad_store_chan.stderr
+    assert not (tmp_path / "bad_store_chan.eext").exists()
+
+    # 4. --dev-js-ota + --store must exit non-zero
+    bad_store_flag = subprocess.run(
+        [
+            sys.executable,
+            str(BUILD_EEXT_PY),
+            "--dev-js-ota",
+            "--store",
+            "--check-only",
+        ],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert bad_store_flag.returncode != 0
+    assert "--dev-js-ota" in bad_store_flag.stderr
+
+    # 5. --dev-js-ota on an unsigned non-store channel succeeds and sets buildChannel to 'dev'
+    out_dev = tmp_path / "dev_ota.eext"
+    ok_dev = subprocess.run(
+        [sys.executable, str(BUILD_EEXT_PY), "--dev-js-ota", "--output", str(out_dev)],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert ok_dev.returncode == 0, f"--dev-js-ota failed:\n{ok_dev.stdout}\n{ok_dev.stderr}"
+    with zipfile.ZipFile(out_dev, "r") as zf:
+        dev_dist = zf.read("dist/index.js").decode("utf-8")
+        dev_check = subprocess.run(
+            ["node", "-"],
+            input=dev_dist + "\nconsole.log(JSON.stringify(edaEsbuildExportName.getBuildInfo()));",
+            encoding="utf-8",
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(dev_check.stdout)["buildChannel"] == "dev"
+
+

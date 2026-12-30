@@ -29,6 +29,7 @@ from eprjphys.mcp.schemas.remedy import (
     RemedyWhatifResponse,
 )
 from eprjphys.services.remedy_service import (
+    resolve_selected_patch_ref,
     run_remedy_anchors,
     run_remedy_meander,
     run_remedy_outcome,
@@ -92,8 +93,35 @@ def handle_apply_proposal(
 ) -> dict[str, Any]:
     if req.dry_run is not False:
         raise ValueError("Explicit dry_run=false required to apply a proposal.")
-    pinned = req.model_copy(update=_write_source(req, runtime))
-    return _proposal(pinned, runtime, call_ctx, dry_run=False, patch_ref=None)
+    effective_req = req
+    clean_patch_ref = (
+        req.patch_ref.strip() if isinstance(req.patch_ref, str) and req.patch_ref.strip() else None
+    )
+    if clean_patch_ref is not None:
+        (
+            _,
+            inferred_board_path,
+            inferred_board_ref,
+            inferred_pcb_index,
+            inferred_net,
+        ) = resolve_selected_patch_ref(
+            runtime,
+            clean_patch_ref,
+            board_path=req.board_path,
+            board_ref=req.board_ref,
+            pcb_index=req.pcb_index,
+            net=req.net,
+        )
+        effective_req = req.model_copy(
+            update={
+                "board_path": str(inferred_board_path) if inferred_board_path is not None else None,
+                "board_ref": inferred_board_ref,
+                "pcb_index": inferred_pcb_index,
+                "net": inferred_net,
+            }
+        )
+    pinned = effective_req.model_copy(update=_write_source(effective_req, runtime))
+    return _proposal(pinned, runtime, call_ctx, dry_run=False, patch_ref=clean_patch_ref)
 
 
 def _proposal(

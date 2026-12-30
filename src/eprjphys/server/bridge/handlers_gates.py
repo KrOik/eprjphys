@@ -10,9 +10,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from eprjphys.adapters.jlc_eprj3 import load_jlc_board
 from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
-from eprjphys.adapters.kicad_pcb import load_kicad_board
 from eprjphys.adapters.lceda_cli import LcedaCliClient
 from eprjphys.adapters.obj_mesh_loader import (
     ObjMeshExportRequiredError,
@@ -24,6 +22,7 @@ from eprjphys.core.schematic_ir import BBox, Component3DAnchor
 from eprjphys.core.telemetry import bucket_count
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import maybe_seal_structured_dict
+from eprjphys.orchestration import project_cache
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 
@@ -105,12 +104,30 @@ class GateController(DomainController):
         }
         return out
 
+    @staticmethod
+    def _parse_pcb_index(data: Mapping[str, Any]) -> int | None:
+        raw = data.get("pcb_index")
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+            raise BridgeValidationError(
+                "Invalid 'pcb_index': expected a positive integer (>= 1)."
+            )
+        return raw
+
     def _resolve_gate_board(
         self,
         data: Mapping[str, Any],
         *,
         required: bool = True,
-    ) -> tuple[BoardGeometry | None, Path | None, str | None, CachedBoardEntry | None]:
+    ) -> tuple[
+        BoardGeometry | None,
+        Path | None,
+        str | None,
+        CachedBoardEntry | None,
+        dict[str, Any],
+    ]:
+        pcb_index = self._parse_pcb_index(data)
         repo_root = _vcs_opt_str(data, "repo_root")
         base_root = Path(repo_root).resolve() if repo_root else None
 
@@ -120,10 +137,14 @@ class GateController(DomainController):
             token_raw = board_ref
 
         if token_raw:
+            if pcb_index is not None:
+                raise BridgeValidationError(
+                    "Cannot specify 'pcb_index' together with 'board_token'."
+                )
             entry = self.ctx.board._require_cached_entry(token_raw)
             _, fb_board = self.ctx.vcs._resolve_board_token_fallback({"board_token": token_raw})
             resolved_p = Path(fb_board) if fb_board and Path(fb_board).exists() else None
-            return entry.board, resolved_p, entry.board_token, entry
+            return entry.board, resolved_p, entry.board_token, entry, {}
 
         raw_path = (
             _vcs_opt_str(data, "board_path")
@@ -135,14 +156,15 @@ class GateController(DomainController):
                 raise BridgeValidationError(
                     "Missing required 'board_token', 'board_path', or 'project_path'."
                 )
-            return None, None, None, None
+            return None, None, None, None, {}
 
         board_p = _vcs_resolve_path(raw_path, base_root)
         if not board_p.exists():
             raise FileNotFoundError(f"Board or project path does not exist: {board_p}")
-        is_kicad = board_p.suffix.lower() == ".kicad_pcb"
-        board = load_kicad_board(board_p) if is_kicad else load_jlc_board(board_p)
-        return board, board_p, None, None
+        selected = project_cache.read_project(board_p, pcb_index)
+        selected.require_single()
+        board = selected.board
+        return board, board_p, None, None, dict(selected.scope)
 
     @staticmethod
     def _resolve_gate_design(
@@ -258,7 +280,7 @@ class GateController(DomainController):
     def _geometry_gate(self, gate, data, job=None):
         if job:
             job.start("gate_model")
-        board, board_p, token, _ = self._resolve_gate_board(data, required=True)
+        board, board_p, token, _, scope = self._resolve_gate_board(data, required=True)
         strict = bool(data.get("strict", False))
         rules = _vcs_opt_dict(data, "rules")
         if job:
@@ -292,7 +314,9 @@ class GateController(DomainController):
             fail_on_expired_waivers=fail_on_expired,
             min_score=min_score,
         )
-        raw = {**result, "ok": True, "passed": bool(result.get("ok", False))}
+        raw = {**result, **scope, "ok": True, "passed": bool(result.get("ok", False))}
+        if board is not None:
+            raw["board_name"] = board.name
         if token:
             raw["board_token"] = token
         if data.get("paged") is True and not data.get("summary_only"):
@@ -340,7 +364,10 @@ class GateController(DomainController):
             and not has_inline_anchors
             and not _vcs_opt_str(data, "obj_path")
         )
-        board, board_p, token, _ = self._resolve_gate_board(data, required=need_board)
+        board, board_p, token, _, scope = self._resolve_gate_board(data, required=need_board)
+        effective_pcb_title = pcb_title or (
+            board.name if board is not None and board.name else None
+        )
 
         repo_root = _vcs_opt_str(data, "repo_root")
         base_root = (
@@ -360,7 +387,7 @@ class GateController(DomainController):
             root_dir = proj.parent if proj.is_file() else proj
             out_obj = root_dir / ".tmp" / "audit3d" / "board.obj"
             client = LcedaCliClient()
-            exp_res = client.export_3d_component_obj(proj, pcb_title, out_obj)
+            exp_res = client.export_3d_component_obj(proj, effective_pcb_title, out_obj)
             comps = exp_res.get("components")
             if isinstance(comps, list):
                 exported_components.extend(comps)
@@ -413,6 +440,10 @@ class GateController(DomainController):
             waivers,
             fail_on_expired_waivers=fail_on_expired,
         )
+        if scope:
+            raw_payload.update(scope)
+        if board is not None:
+            raw_payload["board_name"] = board.name
         if token:
             raw_payload["board_token"] = token
         payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
@@ -430,7 +461,7 @@ class GateController(DomainController):
     def _handle_gate_assertions(
         self, data: Mapping[str, Any]
     ) -> tuple[str, dict[str, Any], dict[str, Any], str | None]:
-        board, board_p, token, entry = self._resolve_gate_board(data, required=False)
+        board, board_p, token, entry, scope = self._resolve_gate_board(data, required=False)
         repo_root = _vcs_opt_str(data, "repo_root")
         base_root = (
             Path(repo_root).resolve() if repo_root else (board_p.parent if board_p else None)
@@ -463,7 +494,9 @@ class GateController(DomainController):
                 design_intent=design_intent,
                 schematic=schematic,
             )
-        raw_payload: dict[str, Any] = {"ok": True, **result.to_dict()}
+        raw_payload: dict[str, Any] = {"ok": True, **result.to_dict(), **scope}
+        if board is not None:
+            raw_payload["board_name"] = board.name
         if token:
             raw_payload["board_token"] = token
         payload = self._seal_gate_payload(self._slice_gate_findings(raw_payload, data))
@@ -479,7 +512,7 @@ class GateController(DomainController):
     def _handle_gate_electrical(
         self, data: Mapping[str, Any]
     ) -> tuple[str, dict[str, Any], dict[str, Any], str | None]:
-        board, board_p, token, entry = self._resolve_gate_board(data, required=False)
+        board, board_p, token, entry, scope = self._resolve_gate_board(data, required=False)
         repo_root = _vcs_opt_str(data, "repo_root")
         base_root = (
             Path(repo_root).resolve() if repo_root else (board_p.parent if board_p else None)
@@ -525,7 +558,9 @@ class GateController(DomainController):
                 include_audit_bundle=include_audit_bundle,
             )
         res_dict = result.to_dict()
-        raw_payload: dict[str, Any] = {"ok": True, **res_dict}
+        raw_payload: dict[str, Any] = {"ok": True, **res_dict, **scope}
+        if board is not None:
+            raw_payload["board_name"] = board.name
         if token:
             raw_payload["board_token"] = token
         payload = self._seal_gate_payload(raw_payload)

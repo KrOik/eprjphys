@@ -140,14 +140,14 @@ def inject_virtual_vias(
     return cloned, injected
 
 
-def _coerce_what_if_patch(
+def coerce_additive_patch(
     item: AdditivePatch | Mapping[str, Any],
     *,
     default_net: str,
     default_layer: str,
     index: int,
 ) -> AdditivePatch:
-    """Normalize an `AdditivePatch` or dict payload into an `AdditivePatch` for virtual apply."""
+    """Normalize an `AdditivePatch` or dict payload into an `AdditivePatch`."""
     if isinstance(item, AdditivePatch):
         if item.net or not default_net:
             return item
@@ -228,6 +228,9 @@ def _coerce_what_if_patch(
         params=params,
         rationale=str(item.get("rationale") or ""),
     )
+
+
+_coerce_what_if_patch = coerce_additive_patch
 
 
 @dataclass(slots=True)

@@ -495,8 +495,18 @@
       tblCtrl.bindToolbar(body, 'impedance', impFilter, () => renderImpedanceTab(body), { debounceMs: 120 });
       const seTbl = body.querySelector('[data-imp-table="se"]');
       const dpTbl = body.querySelector('[data-imp-table="dp"]');
-      if (seTbl) tblCtrl.bindSortHeaders(seTbl, seSortState, () => renderImpedanceTab(body));
-      if (dpTbl) tblCtrl.bindSortHeaders(dpTbl, dpSortState, () => renderImpedanceTab(body));
+      if (seTbl) {
+        tblCtrl.bindSortHeaders(seTbl, seSortState, () => renderImpedanceTab(body), {
+          focusRoot: body,
+          scopeSelector: '[data-imp-table="se"]',
+        });
+      }
+      if (dpTbl) {
+        tblCtrl.bindSortHeaders(dpTbl, dpSortState, () => renderImpedanceTab(body), {
+          focusRoot: body,
+          scopeSelector: '[data-imp-table="dp"]',
+        });
+      }
     }
 
     const btnSeCsv = body.querySelector('#btnExportSeImpedanceCsv');

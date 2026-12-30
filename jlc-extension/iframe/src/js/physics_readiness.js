@@ -536,7 +536,7 @@
               ? '<span class="mono">' + esc(String(sug.value)) + '</span>' +
                 (typeof EpProvenance !== 'undefined' && EpProvenance ? EpProvenance.pillHtml(sug) : '')
               : '<span class="cell-sub">—</span>';
-            return '<tr data-params="' + esc((it.source === 'estimate' ? '推断项' : '板级参数') + ' · ' + missKey) + '">' +
+            return '<tr tabindex="0" data-params="' + esc((it.source === 'estimate' ? '推断项' : '板级参数') + ' · ' + missKey) + '">' +
               '<td class="mono">' + esc(it.subject || '') + '</td>' +
               '<td>' + esc(READINESS_REASONS[missKey] || missKey) + '</td>' +
               '<td>' + sugHtml + '</td>' +

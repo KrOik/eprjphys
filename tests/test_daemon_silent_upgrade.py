@@ -1510,3 +1510,595 @@ def test_verified_wheel_rejects_disallowed_entries_in_verify_and_both_unpackers(
         )
     assert list(detached_site.iterdir()) == []
 
+
+# ---------------------------------------------------------------------------
+# Dual-lock hierarchy regressions (upgrade_file_lock before startup_lock)
+# ---------------------------------------------------------------------------
+
+
+def _load_detached_bootstrap_namespace() -> dict[str, Any]:
+    code = engine_upgrade._DETACHED_BOOTSTRAP_CODE.rsplit("raise SystemExit(_main())", 1)[0]
+    ns: dict[str, Any] = {}
+    exec(compile(code, "<detached_bootstrap>", "exec"), ns)
+    return ns
+
+
+def _make_synthetic_daemon_status(
+    cfg: daemon.DaemonConfig,
+    *,
+    version: str,
+    abi_fingerprint: str,
+    instance_id: str,
+    pid: int,
+    extra: dict[str, Any] | None = None,
+) -> daemon.DaemonStatus:
+    payload = daemon.build_status_payload(
+        host=cfg.host,
+        port=cfg.port,
+        version=version,
+        extra={
+            "base_version": version,
+            "pid": pid,
+            "protocol_version": 1,
+            "instance_id": instance_id,
+            "lifecycle_state": "READY",
+            "abi_fingerprint": abi_fingerprint,
+            "draining": False,
+            "mcp_enabled": True,
+            "dynamic_toolsets": True,
+            "dynamic_toolsets_available": True,
+            "enable_unsafe": False,
+            **(extra or {}),
+        },
+    )
+    return daemon.DaemonStatus(
+        state="running",
+        ok=True,
+        host=cfg.host,
+        port=cfg.port,
+        service=daemon.DAEMON_SERVICE_NAME,
+        version=version,
+        pid=pid,
+        payload=payload,
+    )
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork multiprocessing")
+def test_daemon_start_waits_for_active_upgrade_lock_and_reprobes_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent `daemon.start()` must block while `upgrade_file_lock` or `_stdlib_lock` is held,
+    then re-probe `/status` before spawning so it never launches a competing daemon mid-upgrade.
+    """
+    import multiprocessing
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    rdir = tmp_path / "runtime"
+    port = _pick_free_port()
+    ctx = multiprocessing.get_context("fork")
+
+    # Part 1: Active upgrade_file_lock blocks daemon.start(); after release, re-probe sees
+    # upgraded daemon online and skips spawner completely.
+    child_entered = ctx.Event()
+    probed = ctx.Event()
+    spawner_called = ctx.Event()
+    upgraded_online = ctx.Event()
+    result_queue = ctx.Queue()
+
+    def _fake_status(cfg: daemon.DaemonConfig) -> daemon.DaemonStatus:
+        probed.set()
+        if upgraded_online.is_set():
+            return _make_synthetic_daemon_status(
+                cfg,
+                version="0.4.3",
+                abi_fingerprint="abi-upgraded",
+                instance_id="a" * 32,
+                pid=os.getpid(),
+            )
+        return daemon.DaemonStatus(state="offline", ok=False, host=cfg.host, port=cfg.port)
+
+    def _start_worker() -> None:
+        monkeypatch.setattr(daemon, "status", _fake_status)
+        monkeypatch.setattr(daemon, "verify_listener", lambda _st: None)
+        cfg = daemon.DaemonConfig(host="127.0.0.1", port=port, start_timeout_s=5.0)
+        child_entered.set()
+        st = daemon.start(
+            cfg,
+            spawner=lambda *_a, **_kw: spawner_called.set(),
+            expected_abi="abi-upgraded",
+            expected_version="0.4.3",
+            runtime_dir=rdir,
+        )
+        result_queue.put((st.state, st.version))
+
+    proc = ctx.Process(target=_start_worker)
+    try:
+        with upgrade_file_lock(port, runtime_dir=rdir, timeout_s=5.0):
+            proc.start()
+            assert child_entered.wait(5.0)
+            assert not probed.wait(0.25)
+            assert not spawner_called.is_set()
+            upgraded_online.set()
+        proc.join(10.0)
+        assert proc.exitcode == 0
+        assert probed.is_set()
+        assert not spawner_called.is_set()
+        assert result_queue.get(timeout=2.0) == ("running", "0.4.3")
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(2.0)
+
+    # Part 2: Active detached `_stdlib_lock` also blocks daemon.start() until released.
+    ns = _load_detached_bootstrap_namespace()
+    stdlib_lock = ns["_stdlib_lock"]
+    child2_entered = ctx.Event()
+    spawner2_called = ctx.Event()
+    lock_released = ctx.Event()
+    order_queue = ctx.Queue()
+
+    def _status_after_spawn(cfg: daemon.DaemonConfig) -> daemon.DaemonStatus:
+        if spawner2_called.is_set():
+            return _make_synthetic_daemon_status(
+                cfg,
+                version="0.4.3",
+                abi_fingerprint="abi-upgraded",
+                instance_id="b" * 32,
+                pid=os.getpid(),
+            )
+        return daemon.DaemonStatus(state="offline", ok=False, host=cfg.host, port=cfg.port)
+
+    def _start_worker_offline() -> None:
+        monkeypatch.setattr(daemon, "status", _status_after_spawn)
+        monkeypatch.setattr(daemon, "verify_listener", lambda _st: None)
+        cfg = daemon.DaemonConfig(host="127.0.0.1", port=port, start_timeout_s=5.0)
+        child2_entered.set()
+
+        def _spawner(*_a: Any, **_kw: Any) -> None:
+            order_queue.put(lock_released.is_set())
+            spawner2_called.set()
+
+        daemon.start(cfg, spawner=_spawner, runtime_dir=rdir)
+
+    proc2 = ctx.Process(target=_start_worker_offline)
+    try:
+        with stdlib_lock(port, rdir, timeout_s=5.0):
+            proc2.start()
+            assert child2_entered.wait(5.0)
+            assert not spawner2_called.wait(0.25)
+            lock_released.set()
+        proc2.join(10.0)
+        assert proc2.exitcode == 0
+        assert spawner2_called.is_set()
+        assert order_queue.get(timeout=2.0) is True
+    finally:
+        if proc2.is_alive():
+            proc2.terminate()
+            proc2.join(2.0)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork multiprocessing")
+def test_concurrent_ensure_daemon_rollover_and_execute_switch_plan_never_deadlock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Concurrent `ensure_daemon()` rollover and `execute_switch_plan()` must acquire locks in
+    the same canonical order (`upgrade_file_lock` -> `startup_lock`) and never AB-BA deadlock.
+    """
+    import multiprocessing
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    rdir = tmp_path / "runtime"
+    port = _pick_free_port()
+    ctx = multiprocessing.get_context("fork")
+
+    old_instance = "1" * 32
+    new_instance = "2" * 32
+
+    def _make_status(
+        cfg: daemon.DaemonConfig,
+        *,
+        upgraded: bool,
+    ) -> daemon.DaemonStatus:
+        return _make_synthetic_daemon_status(
+            cfg,
+            version="0.4.3" if upgraded else "0.4.2",
+            abi_fingerprint="abi-new" if upgraded else "abi-old",
+            instance_id=new_instance if upgraded else old_instance,
+            pid=os.getpid(),
+        )
+
+    # Direction A: execute_switch_plan holds both locks first while ensure_daemon rollover contends.
+    switch_holding = ctx.Event()
+    rollover_started = ctx.Event()
+    daemon_upgraded = ctx.Event()
+    drain_called = ctx.Event()
+    err_queue = ctx.Queue()
+
+    def _switch_first_worker() -> None:
+        try:
+            monkeypatch.setattr(daemon, "can_bind_loopback", lambda *_a: True)
+
+            def _starter(p: SwitchPlan, exp_abi: str | None) -> daemon.DaemonStatus:
+                switch_holding.set()
+                rollover_started.wait(5.0)
+                daemon_upgraded.set()
+                return daemon.DaemonStatus(
+                    state="running",
+                    ok=True,
+                    host=p.host,
+                    port=p.port,
+                    service=daemon.DAEMON_SERVICE_NAME,
+                    version=p.target_version,
+                    pid=os.getpid(),
+                )
+
+            plan = SwitchPlan(
+                host="127.0.0.1",
+                port=port,
+                old_pid=None,
+                old_create_time=None,
+                target_python="python",
+                daemon_extra_args=(),
+                site_packages_dir=None,
+                staged_wheel_path=None,
+                wheel_sha256=None,
+                target_version="0.4.3",
+                expected_abi="abi-new",
+                runtime_dir=rdir,
+            )
+            res = execute_switch_plan(plan, daemon_starter_fn=_starter)
+            err_queue.put(("switch", res["ok"], None))
+        except BaseException as exc:
+            err_queue.put(("switch", False, f"{type(exc).__name__}: {exc}"))
+
+    def _rollover_second_worker() -> None:
+        try:
+            assert switch_holding.wait(5.0)
+            monkeypatch.setattr(
+                daemon,
+                "status",
+                lambda cfg: _make_status(cfg, upgraded=daemon_upgraded.is_set()),
+            )
+            monkeypatch.setattr(daemon, "verify_listener", lambda _st: None)
+            monkeypatch.setattr(daemon, "drain", lambda *_a, **_kw: drain_called.set())
+            rollover_started.set()
+            cfg = daemon.DaemonConfig(host="127.0.0.1", port=port, start_timeout_s=5.0)
+            st = daemon.ensure_daemon(
+                cfg,
+                expected_abi="abi-new",
+                expected_version="0.4.3",
+                runtime_dir=rdir,
+            )
+            err_queue.put(("rollover", st.version == "0.4.3", None))
+        except BaseException as exc:
+            err_queue.put(("rollover", False, f"{type(exc).__name__}: {exc}"))
+
+    p_sw = ctx.Process(target=_switch_first_worker)
+    p_ro = ctx.Process(target=_rollover_second_worker)
+    try:
+        p_sw.start()
+        p_ro.start()
+        p_sw.join(10.0)
+        p_ro.join(10.0)
+        assert p_sw.exitcode == 0
+        assert p_ro.exitcode == 0
+        results = dict((k, (ok, err)) for k, ok, err in (err_queue.get(2.0), err_queue.get(2.0)))
+        assert results["switch"] == (True, None)
+        assert results["rollover"] == (True, None)
+        assert not drain_called.is_set()
+    finally:
+        for proc in (p_sw, p_ro):
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(2.0)
+
+    # Direction B: ensure_daemon rollover holds both locks first while execute_switch_plan contends.
+    rollover_holding = ctx.Event()
+    switch_started = ctx.Event()
+    err_queue2 = ctx.Queue()
+
+    def _rollover_first_worker() -> None:
+        try:
+            monkeypatch.setattr(daemon, "status", lambda cfg: _make_status(cfg, upgraded=False))
+            monkeypatch.setattr(daemon, "verify_listener", lambda _st: None)
+            monkeypatch.setattr(daemon, "_engine_process", lambda _st: None)
+            monkeypatch.setattr(daemon, "drain", lambda *_a, **_kw: {"ok": True})
+            monkeypatch.setattr(daemon, "stop", lambda *_a, **_kw: {"ok": True})
+            monkeypatch.setattr(daemon, "can_bind_loopback", lambda *_a: True)
+
+            def _fake_start_locked(cfg: daemon.DaemonConfig, **_kw: Any) -> daemon.DaemonStatus:
+                rollover_holding.set()
+                switch_started.wait(5.0)
+                return _make_status(cfg, upgraded=True)
+
+            monkeypatch.setattr(daemon, "_start_locked", _fake_start_locked)
+            cfg = daemon.DaemonConfig(host="127.0.0.1", port=port, start_timeout_s=5.0)
+            st = daemon.ensure_daemon(
+                cfg,
+                expected_abi="abi-new",
+                expected_version="0.4.3",
+                runtime_dir=rdir,
+            )
+            err_queue2.put(("rollover", st.version == "0.4.3", None))
+        except BaseException as exc:
+            err_queue2.put(("rollover", False, f"{type(exc).__name__}: {exc}"))
+
+    def _switch_second_worker() -> None:
+        try:
+            assert rollover_holding.wait(5.0)
+            monkeypatch.setattr(daemon, "can_bind_loopback", lambda *_a: True)
+            switch_started.set()
+            plan = SwitchPlan(
+                host="127.0.0.1",
+                port=port,
+                old_pid=None,
+                old_create_time=None,
+                target_python="python",
+                daemon_extra_args=(),
+                site_packages_dir=None,
+                staged_wheel_path=None,
+                wheel_sha256=None,
+                target_version="0.4.3",
+                expected_abi="abi-new",
+                runtime_dir=rdir,
+            )
+            res = execute_switch_plan(
+                plan,
+                daemon_starter_fn=lambda p, _abi: daemon.DaemonStatus(
+                    state="running",
+                    ok=True,
+                    host=p.host,
+                    port=p.port,
+                    service=daemon.DAEMON_SERVICE_NAME,
+                    version=p.target_version,
+                    pid=os.getpid(),
+                ),
+            )
+            err_queue2.put(("switch", res["ok"], None))
+        except BaseException as exc:
+            err_queue2.put(("switch", False, f"{type(exc).__name__}: {exc}"))
+
+    p_ro2 = ctx.Process(target=_rollover_first_worker)
+    p_sw2 = ctx.Process(target=_switch_second_worker)
+    try:
+        p_ro2.start()
+        p_sw2.start()
+        p_ro2.join(10.0)
+        p_sw2.join(10.0)
+        assert p_ro2.exitcode == 0
+        assert p_sw2.exitcode == 0
+        results2 = dict(
+            (k, (ok, err)) for k, ok, err in (err_queue2.get(2.0), err_queue2.get(2.0))
+        )
+        assert results2["rollover"] == (True, None)
+        assert results2["switch"] == (True, None)
+    finally:
+        for proc in (p_ro2, p_sw2):
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(2.0)
+
+
+def test_detached_bootstrap_stdlib_startup_lock_parity_and_mutual_exclusion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `_DETACHED_BOOTSTRAP_CODE` uses only Python stdlib imports, acquires
+    `_stdlib_startup_lock` mutually exclusively with `lifecycle.startup_lock` on POSIX, and
+    uses the identical `Local\\EprjPhys-{user}-{port}` named mutex contract on Windows.
+    """
+    import ast
+    import sys
+
+    # 1. Pure stdlib import check on _DETACHED_BOOTSTRAP_CODE
+    tree = ast.parse(engine_upgrade._DETACHED_BOOTSTRAP_CODE)
+    stdlib_names = set(sys.stdlib_module_names)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name.split(".")[0] in stdlib_names
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] in stdlib_names
+
+    ns = _load_detached_bootstrap_namespace()
+    stdlib_startup_lock = ns["_stdlib_startup_lock"]
+
+    # 2. Windows named-mutex parity check (mocking os.name == 'nt' and WinDLL)
+    created_names: list[str] = []
+    waited_ms: list[int] = []
+    released: list[int] = []
+    closed: list[int] = []
+
+    class _FakeKernel32:
+        class _Fn:
+            def __init__(self, impl: Any) -> None:
+                self._impl = impl
+                self.restype: Any = None
+                self.argtypes: Any = None
+
+            def __call__(self, *args: Any) -> Any:
+                return self._impl(*args)
+
+        def __init__(self) -> None:
+            self.CreateMutexW = self._Fn(self._create)
+            self.WaitForSingleObject = self._Fn(self._wait)
+            self.ReleaseMutex = self._Fn(self._release)
+            self.CloseHandle = self._Fn(self._close)
+
+        def _create(self, _sec: Any, _initial: Any, name: str) -> int:
+            created_names.append(name)
+            return 777
+
+        def _wait(self, _handle: Any, ms: int) -> int:
+            waited_ms.append(ms)
+            return 0
+
+        def _release(self, handle: Any) -> int:
+            released.append(int(handle.value))
+            return 1
+
+        def _close(self, handle: Any) -> int:
+            closed.append(int(handle.value))
+            return 1
+
+    import ctypes
+
+    fake_kernel = _FakeKernel32()
+    fake_os = type(
+        "FakeOS", (), {"name": "nt", "environ": {"USERDOMAIN": "ACME", "USERNAME": "Alice"}}
+    )
+    orig_os = ns["os"]
+    orig_win_user = ns["_win_username"]
+    try:
+        ns["os"] = fake_os
+        ns["_win_username"] = lambda: "ACME\\Alice"
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_kw: fake_kernel, raising=False)
+        with stdlib_startup_lock(49620, timeout_s=30.0):
+            pass
+    finally:
+        ns["os"] = orig_os
+        ns["_win_username"] = orig_win_user
+
+    expected_user_hash = hashlib.sha256(b"acme\\alice").hexdigest()[:20]
+    assert created_names == [f"Local\\EprjPhys-{expected_user_hash}-49620"]
+    assert waited_ms == [30000]
+    assert released == [777]
+    assert closed == [777]
+
+    # 3. POSIX cross-process mutual exclusion with lifecycle.startup_lock in both directions
+    if hasattr(os, "fork"):
+        import multiprocessing
+
+        from eprjphys.server.lifecycle import startup_lock
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        port = _pick_free_port()
+        ctx = multiprocessing.get_context("fork")
+
+        # _stdlib_startup_lock blocks lifecycle.startup_lock
+        acquired_lifecycle = ctx.Event()
+
+        def _take_lifecycle() -> None:
+            with startup_lock(port):
+                acquired_lifecycle.set()
+
+        p1 = ctx.Process(target=_take_lifecycle)
+        try:
+            with stdlib_startup_lock(port, timeout_s=5.0):
+                p1.start()
+                assert not acquired_lifecycle.wait(0.25)
+            assert acquired_lifecycle.wait(5.0)
+            p1.join(5.0)
+            assert p1.exitcode == 0
+        finally:
+            if p1.is_alive():
+                p1.terminate()
+                p1.join(2.0)
+
+        # lifecycle.startup_lock blocks _stdlib_startup_lock
+        acquired_stdlib = ctx.Event()
+
+        def _take_stdlib() -> None:
+            with stdlib_startup_lock(port, timeout_s=5.0):
+                acquired_stdlib.set()
+
+        p2 = ctx.Process(target=_take_stdlib)
+        try:
+            with startup_lock(port):
+                p2.start()
+                assert not acquired_stdlib.wait(0.25)
+            assert acquired_stdlib.wait(5.0)
+            p2.join(5.0)
+            assert p2.exitcode == 0
+        finally:
+            if p2.is_alive():
+                p2.terminate()
+                p2.join(2.0)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork multiprocessing")
+def test_recover_stuck_waits_for_active_upgrade_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`recover_stuck()` must wait for any active `upgrade_file_lock` before probing or
+    terminating a daemon process.
+    """
+    import multiprocessing
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    rdir = tmp_path / "runtime"
+    port = _pick_free_port()
+    ctx = multiprocessing.get_context("fork")
+
+    child_entered = ctx.Event()
+    probed = ctx.Event()
+    terminated = ctx.Event()
+    instance_id = "c" * 32
+
+    def _recover_worker() -> None:
+        cfg = daemon.DaemonConfig(host="127.0.0.1", port=port, stop_timeout_s=0.05)
+        item = {"id": "stuck", "lane": "normal", "subscribers": 0}
+        stale = _make_synthetic_daemon_status(
+            cfg,
+            version="0.4.2",
+            abi_fingerprint="abi-old",
+            instance_id=instance_id,
+            pid=os.getpid(),
+            extra={
+                "lifecycle_state": "DRAINING",
+                "draining": True,
+                "jobs": {"running": 1, "queued": 0, "items": [item]},
+                "clients": {},
+                "pending_requests": 0,
+                "active_plans": 0,
+                "has_uncertain": False,
+                "peer_count": 0,
+            },
+        )
+        offline = daemon.DaemonStatus(state="offline", ok=False, host="127.0.0.1", port=port)
+        probes = iter([stale, stale, offline])
+
+        def _fake_status(_cfg: daemon.DaemonConfig) -> daemon.DaemonStatus:
+            probed.set()
+            return next(probes)
+
+        proc = Mock(pid=stale.pid)
+        proc.terminate.side_effect = lambda: terminated.set()
+        proc.wait.return_value = 0
+
+        monkeypatch.setattr(daemon, "status", _fake_status)
+        monkeypatch.setattr(daemon, "_engine_process", lambda _st: proc)
+        monkeypatch.setattr(daemon, "_cancel_orphaned_reads", Mock())
+        monkeypatch.setattr(daemon, "verify_listener", Mock())
+        busy = daemon.DaemonStopRefusedError(
+            "busy", code="DAEMON_BUSY", details={"has_uncertain": False, "active_plans": 0}
+        )
+        monkeypatch.setattr(daemon, "stop", Mock(side_effect=busy))
+
+        child_entered.set()
+        res = daemon.recover_stuck(cfg, instance_id, runtime_dir=rdir)
+        assert res["offline_confirmed"] is True
+
+    child = ctx.Process(target=_recover_worker)
+    try:
+        with upgrade_file_lock(port, runtime_dir=rdir, timeout_s=5.0):
+            child.start()
+            assert child_entered.wait(5.0)
+            assert not probed.wait(0.25)
+            assert not terminated.is_set()
+        child.join(10.0)
+        assert child.exitcode == 0
+        assert probed.is_set()
+        assert terminated.is_set()
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(2.0)
+
+

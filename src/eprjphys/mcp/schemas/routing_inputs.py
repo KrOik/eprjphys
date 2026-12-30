@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
-from eprjphys.mcp.schemas.common import McpRequestModel
+from eprjphys.mcp.schemas.common import McpRequestModel, path_extra
 
 Name = Annotated[str, Field(min_length=1)]
 Keepout = tuple[StrictFloat, StrictFloat, Annotated[StrictFloat, Field(ge=0)]]
@@ -245,16 +245,19 @@ class AnchorOptions(RouteOptions):
         default=None,
         min_length=1,
         description="Source DSN path.",
+        json_schema_extra=path_extra(),
     )
     dsn_output_path: str | None = Field(
         default=None,
         min_length=1,
         description="Compiled DSN output path.",
+        json_schema_extra=path_extra(),
     )
     ses_input_path: str | None = Field(
         default=None,
         min_length=1,
         description="SES import/output path.",
+        json_schema_extra=path_extra(),
     )
     run_freerouting: StrictBool = Field(
         default=False,

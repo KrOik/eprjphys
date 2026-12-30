@@ -73,7 +73,7 @@ def _contours(ctx, placement):
     for p in ctx.board.pads:
         if p.is_placeholder:
             continue
-        for side in "FB" if p.drill_mm else placement_faces(p.layer):
+        for side in "FB" if p.drill_mm else placement_faces(p.layer, board=ctx.board):
             pads[side, p.refdes].append((p.pin, pad_shape(p)))
     for ref, part in placement.items():
         for (face, kind), shape in part["shapes"].items():
@@ -125,7 +125,7 @@ def _evacuate(ctx, placement, band, side, hits):
         fixed.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if face in placement_faces(k.layer)
+            if face in placement_faces(k.layer, board=board)
             and k.blocks_placement
         )
         if face == side:
@@ -194,7 +194,7 @@ def corridors(ctx, quality, placement, requested):
             if (s, a) in shapes
             and (s, b) in shapes
             and all(
-                any(placement_faces(p.layer) == s for p in ctx.pads_for(ref))
+                any(placement_faces(p.layer, board=ctx.board) == s for p in ctx.pads_for(ref))
                 or shapes[s, ref][0] != "pad_hull"
                 for ref in key
             )

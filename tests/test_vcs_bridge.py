@@ -466,7 +466,7 @@ def test_vcs_lifecycle_branches_tags_locks_and_checkout(tmp_path: Path, shared_b
     assert len(tag_waived["tags"]) == 1
 
     # 8. Checkout rev 1 and verify byte-exact restoration
-    restored_path = tmp_path / "restored_v1.kicad_pcb"
+    restored_path = repo_root / "restored" / "restored_v1.kicad_pcb"
     st, _, co_res = _post_json(
         base_url,
         "/api/v1/vcs/checkout",
@@ -567,7 +567,7 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(
     assert "http://" not in vdiff_inline["html"]
     assert "https://" not in vdiff_inline["html"]
 
-    out_html = tmp_path / "artifacts" / "diff.html"
+    out_html = repo_root / "artifacts" / "diff.html"
     st, _, vdiff_file = _post_json(
         base_url,
         "/api/v1/vcs/visual-diff",
@@ -580,13 +580,13 @@ def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(
         },
     )
     assert st == 200
-    assert vdiff_file["out_path"] == str(out_html)
+    assert vdiff_file["out_path"] == str(out_html.resolve())
     assert "html" not in vdiff_file
     assert out_html.is_file()
     assert len(out_html.read_bytes()) == vdiff_file["html_bytes"]
 
     # 12. CI run with emitters, visual diff artifact, and VCS ledger/check recording
-    ci_out_dir = tmp_path / "ci_out"
+    ci_out_dir = repo_root / "ci_out"
     st, _, ci_res = _post_json(
         base_url,
         "/api/v1/ci/run",
@@ -1350,13 +1350,22 @@ def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
         assert st == 200
         c1_id = c1["commit"]["commit_id"]
 
-        # 1. /api/v1/vcs/checkout rejects traversal, .eprjphys, and .git targets
+        outside_dir = tmp_path / "outside_canaries"
+        outside_dir.mkdir()
+
+        # 1. /api/v1/vcs/checkout rejects traversal, outside absolute paths, non-PCB extensions,
+        #    .eprjphys/.git targets, existing files, and symlinks without creating files or dirs.
+        checkout_canary_dir = outside_dir / "checkout_sub"
         for bad_out in (
             "../escaped.kicad_pcb",
             ".eprjphys/config.json",
             ".git/hooks/pre-commit",
             str(repo_root / ".eprjphys" / "objects" / "evil.kicad_pcb"),
             str(repo_root / ".git" / "config"),
+            str(outside_dir / "checkout_canary.txt"),
+            str(checkout_canary_dir / "checkout_canary.kicad_pcb"),
+            "non_pcb_output.txt",
+            "board.kicad_pcb",
         ):
             st, _, err = _post_json(
                 base_url,
@@ -1365,36 +1374,145 @@ def test_vcs_bridge_path_traversal_metadata_guards_and_no_cwd_leak(
             )
             assert st == 400, (bad_out, st, err)
             assert err["error"]["code"] == "bad_request"
+            assert str(outside_dir) not in err["error"]["message"]
+            assert str(repo_root) not in err["error"]["message"]
+        assert not (outside_dir / "checkout_canary.txt").exists()
+        assert not checkout_canary_dir.exists()
+        assert not (repo_root / "non_pcb_output.txt").exists()
 
-        # 2. /api/v1/vcs/visual-diff rejects traversal, non-HTML suffix, .git/.eprjphys, and CWD writes
+        existing_pcb = repo_root / "existing_copy.kicad_pcb"
+        existing_pcb.write_text("do-not-overwrite", encoding="utf-8")
+        st, _, err = _post_json(
+            base_url,
+            "/api/v1/vcs/checkout",
+            {"repo_root": str(repo_root), "ref": c1_id, "output_path": "existing_copy.kicad_pcb"},
+        )
+        assert st == 400
+        assert err["error"]["code"] == "bad_request"
+        assert existing_pcb.read_text(encoding="utf-8") == "do-not-overwrite"
+
+        symlink_target = outside_dir / "symlink_victim.kicad_pcb"
+        symlink_path = repo_root / "link_out.kicad_pcb"
+        try:
+            symlink_path.symlink_to(symlink_target)
+        except OSError:
+            symlink_supported = False
+        else:
+            symlink_supported = True
+        if symlink_supported:
+            st, _, err = _post_json(
+                base_url,
+                "/api/v1/vcs/checkout",
+                {"repo_root": str(repo_root), "ref": c1_id, "output_path": "link_out.kicad_pcb"},
+            )
+            assert st == 400
+            assert err["error"]["code"] == "bad_request"
+            assert not symlink_target.exists()
+
+        # 2. /api/v1/vcs/visual-diff rejects traversal, outside absolute paths, non-HTML suffix,
+        #    .git/.eprjphys, symlinks, and missing repo_root writes.
+        vdiff_canary_dir = outside_dir / "vdiff_sub"
         for bad_vdiff in (
             {"repo_root": str(repo_root), "out_path": "../escape.html"},
             {"repo_root": str(repo_root), "out_path": ".eprjphys/diff.html"},
             {"repo_root": str(repo_root), "out_path": ".git/diff.html"},
             {"repo_root": str(repo_root), "out_path": "evil.py"},
+            {"repo_root": str(repo_root), "out_path": str(vdiff_canary_dir / "vdiff_canary.html")},
         ):
             st, _, err = _post_json(
                 base_url,
                 "/api/v1/vcs/visual-diff",
-                {**bad_vdiff, "base_ref": c1_id, "head_ref": c1_id},
+                {**bad_vdiff, "base_ref": c1_id, "head_ref": c1_id, "return_html": False},
             )
             assert st == 400, (bad_vdiff, st, err)
             assert err["error"]["code"] == "bad_request"
+            assert str(outside_dir) not in err["error"]["message"]
+            assert str(repo_root) not in err["error"]["message"]
+        assert not vdiff_canary_dir.exists()
 
-        # Relative out_path without repo_root must not write into server CWD
-        st, _, err = _post_json(
-            base_url,
-            "/api/v1/vcs/visual-diff",
-            {
-                "base_path": str(board_file),
-                "head_path": str(board_file),
-                "out_path": "cwd_leak.html",
-            },
-        )
-        assert st == 400
+        # Relative and absolute out_path without repo_root must not write to disk
+        for no_repo_out in ("cwd_leak.html", str(outside_dir / "no_repo_vdiff.html")):
+            st, _, err = _post_json(
+                base_url,
+                "/api/v1/vcs/visual-diff",
+                {
+                    "base_path": str(board_file),
+                    "head_path": str(board_file),
+                    "out_path": no_repo_out,
+                    "return_html": False,
+                },
+            )
+            assert st == 400, (no_repo_out, st, err)
+            assert err["error"]["code"] == "bad_request"
         assert not (cwd_dir / "cwd_leak.html").exists()
+        assert not (outside_dir / "no_repo_vdiff.html").exists()
 
-        # 3. _vcs_resolve_path must not traverse out of repo_root or fall back to server CWD
+        # 3. /api/v1/ci/run rejects outside absolute out_dir, relative traversal without repo_root,
+        #    and .git/.eprjphys targets in both sync and async_job=True modes.
+        ci_outside_canary = outside_dir / "ci_canary"
+        ci_git_canary = repo_root / ".git" / "ci_meta_canary"
+        ci_eprj_canary = repo_root / ".eprjphys" / "ci_meta_canary"
+        for async_flag in (False, True):
+            for bad_ci in (
+                {
+                    "repo_root": str(repo_root),
+                    "board_path": "board.kicad_pcb",
+                    "target": "pr-fast",
+                    "out_dir": str(ci_outside_canary),
+                },
+                {
+                    "repo_root": str(repo_root),
+                    "board_path": "board.kicad_pcb",
+                    "target": "pr-fast",
+                    "out_dir": ".git/ci_meta_canary",
+                },
+                {
+                    "repo_root": str(repo_root),
+                    "board_path": "board.kicad_pcb",
+                    "target": "pr-fast",
+                    "out_dir": ".eprjphys/ci_meta_canary",
+                },
+                {
+                    "board_path": str(board_file),
+                    "target": "pr-fast",
+                    "out_dir": "../escaped_ci_no_repo",
+                },
+                {
+                    "board_path": str(board_file),
+                    "target": "pr-fast",
+                    "out_dir": str(ci_outside_canary),
+                },
+            ):
+                st, _, err = _post_json(
+                    base_url,
+                    "/api/v1/ci/run",
+                    {**bad_ci, "async_job": async_flag},
+                )
+                assert st == 400, (async_flag, bad_ci, st, err)
+                assert err["error"]["code"] == "bad_request"
+                assert str(outside_dir) not in err["error"]["message"]
+                assert str(repo_root) not in err["error"]["message"]
+        assert not ci_outside_canary.exists()
+        assert not ci_git_canary.exists()
+        assert not ci_eprj_canary.exists()
+        assert not (cwd_dir.parent / "escaped_ci_no_repo").exists()
+
+        # Defense in depth: write_artifacts directly rejects .git and .eprjphys targets.
+        from eprjphys.vcs.ci.report import write_artifacts
+
+        for meta_dir in (repo_root / ".git" / "direct_ci", repo_root / ".eprjphys" / "direct_ci"):
+            with pytest.raises(ValueError, match=r"\.git or \.eprjphys"):
+                write_artifacts(
+                    {"project": "test", "artifacts": {}},
+                    meta_dir,
+                    semantic_diff=None,
+                    repo=None,
+                    base_label="Base",
+                    head_label="Head",
+                )
+            assert not meta_dir.exists()
+
+        # 4. _vcs_resolve_path must not traverse out of repo_root or fall back to server CWD
         st, _, err = _post_json(
             base_url,
             "/api/v1/vcs/status",

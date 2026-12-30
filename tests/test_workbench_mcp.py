@@ -619,6 +619,17 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     monkeypatch.setattr(real_ar, "plan_anchor_routes", _fake_plan_anchor_routes)
 
     data = saved(bridge)
+    session = {
+        **IDENTITY,
+        "client_id": "panel_orch",
+        "is_ready": True,
+        "document_type": "pcb",
+        "board_token": data["board_token"],
+        "workbench_protocol": 1,
+    }
+    post(bridge, "/api/v1/sessions/register", session)
+    beat = "/api/v1/sessions/heartbeat"
+    post(bridge, beat, session)
     planned = rpc(
         bridge,
         "patch_plan_route",
@@ -642,18 +653,6 @@ def test_remedy_anchors_and_workbench_orchestrate_drc_retry(bridge, monkeypatch)
     assert planned["ok"], planned
     assert planned["patch_refs"], planned
     assert "gateway_ops" not in planned
-
-    session = {
-        **IDENTITY,
-        "client_id": "panel_orch",
-        "is_ready": True,
-        "document_type": "pcb",
-        "board_token": data["board_token"],
-        "workbench_protocol": 1,
-    }
-    post(bridge, "/api/v1/sessions/register", session)
-    beat = "/api/v1/sessions/heartbeat"
-    post(bridge, beat, session)
     target = {"target_client_id": "panel_orch", "target_document_uuid": "pcb_mini2"}
 
     received_commands = []
@@ -808,8 +807,18 @@ def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
     monkeypatch.setattr(remedy_service, "mint_runtime_patch_refs", mint)
     preview = remedy_service.run_remedy_anchors(args)
     assert preview["status"] == "blocked" and preview["patch_refs"] == []
+    from types import SimpleNamespace
+
     bridge = Mock()
-    bridge.lease_manager.resolve_target.return_value = ("test", None, None)
+    peer = SimpleNamespace(client_id="panel", document_uuid="pcb_mini2")
+    bridge.lease_manager.resolve_target.return_value = (peer, None, None)
+    bridge.board_cache.latest.return_value = SimpleNamespace(
+        board_token="tok", document_uuid="pcb_mini2", managed_board_path=str(BOARD)
+    )
+    bridge.panel_mailbox.peers.return_value = [
+        dict(client_id="panel", document_uuid="pcb_mini2", board_token="tok")
+    ]
+    bridge.panel_mailbox.write_token.return_value = "tok"
     monkeypatch.setattr(workbench_service, "_require_bridge", lambda *a, **kw: bridge)
     monkeypatch.setattr(
         workbench_service, "resolve_board_path_from_selectors", lambda *a, **kw: BOARD
@@ -820,13 +829,26 @@ def test_blocked_search_no_handles_or_panel_calls(monkeypatch):
 
 
 @pytest.mark.integration
-def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
+def test_patch_refs_keep_polarity_and_grouping_across_ports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from unittest.mock import Mock
 
+    from eprjphys.services import route_dispatch
     from eprjphys.services import workbench_service as wb
 
+    path = tmp_path / "board.epro2"
+    path.write_bytes(b"v1")
+    monkeypatch.setattr(route_dispatch, "route_source", lambda *a: (None, "pcb"))
     bridge = Mock()
-    bridge.lease_manager.resolve_target.return_value = ("test", None, None)
+    peer = SimpleNamespace(client_id="panel", document_uuid="pcb")
+    bridge.lease_manager.resolve_target.return_value = (peer, None, None)
+    bridge.board_cache.latest.return_value = SimpleNamespace(
+        board_token="tok", document_uuid="pcb", managed_board_path=str(path)
+    )
+    bridge.panel_mailbox.peers.return_value = [
+        dict(client_id="panel", document_uuid="pcb", board_token="tok")
+    ]
+    bridge.panel_mailbox.write_token.return_value = "tok"
     bridge.panel_mailbox.ask.return_value = {"ok": True, "committed": True}
     monkeypatch.setattr(wb, "_require_bridge", lambda *a, **kw: bridge)
     monkeypatch.setattr(wb, "resolve_board_path_from_selectors", lambda *a, **kw: None)
@@ -850,7 +872,7 @@ def test_patch_refs_keep_polarity_and_grouping_across_ports(monkeypatch):
                 },
             }
         )
-    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (patches, None))
+    monkeypatch.setattr(wb, "_resolve_patch_handles", lambda *a: (patches, str(path)))
     reply = wb.run_workbench_orchestrate(None, {"patch_refs": ["p_a", "p_b"]})
     assert reply["ok"]
     sent = bridge.panel_mailbox.ask.call_args.args[2]

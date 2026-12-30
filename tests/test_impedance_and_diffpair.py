@@ -553,13 +553,28 @@ def test_incomplete_diff_pair_unrouted_mate_not_failing_se() -> None:
     for net in ("DS5_DP", "PCIE_TX1_P"):
         chk = by_net[net]
         assert chk.passed is True
+        assert chk.suggested_width_mm is None
         assert "差分对不完整" in chk.note
 
     step_chk = by_net["STEP_DP"]
     assert step_chk.passed is False
+    assert step_chk.suggested_width_mm is None
     assert "差分对不完整" in step_chk.note
     assert "突变" in step_chk.note
     assert report.violations_count == 1
+    assert report.passed is False
+    assert [u["kind"] for u in report.unresolved_sections] == [
+        "incomplete_diff_pair",
+        "incomplete_diff_pair",
+        "incomplete_diff_pair",
+    ]
+    assert [(u["pair_name"], u["routed_net"], u["missing_net"]) for u in report.unresolved_sections] == [
+        ("DS5", "DS5_DP", "DS5_DM"),
+        ("PCIE_TX1", "PCIE_TX1_P", "PCIE_TX1_N"),
+        ("STEP", "STEP_DP", "STEP_DM"),
+    ]
+    assert "DS5_DM" in report.note and "PCIE_TX1_N" in report.note and "STEP_DM" in report.note
+    assert "补齐" in report.note
 
 
 def test_usb_diff_pair_naming_variants_target_90_ohm() -> None:
@@ -771,3 +786,208 @@ def test_asymmetric_stripline_in2_reference_layer_order_and_field2d_consistency(
     assert in2_near_copper.z0_ohm == pytest.approx(in1_near_copper.z0_ohm, rel=1e-3)
     assert in2_far_explicit.z0_ohm == pytest.approx(in1_far_explicit.z0_ohm, rel=1e-3)
     assert in2_far_copper.z0_ohm == pytest.approx(in1_far_copper.z0_ohm, rel=1e-3)
+
+
+def _ref_plane(layer: str, net: str = "GND") -> CopperPolygon:
+    return CopperPolygon(
+        net=net,
+        layer=layer,
+        exterior_mm=((-5.0, -5.0), (35.0, -5.0), (35.0, 15.0), (-5.0, 15.0)),
+    )
+
+
+def test_auto_solver_fails_closed_without_reference_copper_and_preserves_formula_mode() -> None:
+    board = BoardGeometry(
+        name="no_ref_ground",
+        stackup=_stackup_4layer(4.2),
+        nets={"CLK_100M": NetInfo("CLK_100M")},
+        traces=[_seg("CLK_100M", (0.0, 5.0), (25.0, 5.0), 0.36)],
+    )
+
+    rep_auto = scan_board_impedance(board, solver="auto", auto_detect_stackup=False)
+    rep_f2d = scan_board_impedance(board, solver="field_2d", auto_detect_stackup=False)
+
+    assert rep_auto.passed is False
+    assert rep_f2d.passed is False
+    assert rep_auto.single_ended_checks == []
+    assert len(rep_auto.unresolved_sections) == 1
+    assert rep_auto.unresolved_sections[0]["net"] == "CLK_100M"
+    assert rep_auto.unresolved_sections[0]["available"] is False
+    assert "reference ground" in rep_auto.unresolved_sections[0]["reason"].lower()
+    assert "No reference ground" in rep_auto.note
+    assert rep_auto.unresolved_sections == rep_f2d.unresolved_sections
+
+    # Explicit formula / closed_form modes remain pure stackup theoretical calculators.
+    for mode in ("formula", "closed_form"):
+        rep_formula = scan_board_impedance(board, solver=mode, auto_detect_stackup=False)
+        assert rep_formula.passed is True
+        assert rep_formula.unresolved_sections == []
+        assert len(rep_formula.single_ended_checks) == 1
+
+
+def test_auto_solver_keeps_intact_microstrip_on_formula_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import eprjphys.solvers.impedance as imp_mod
+
+    calls = 0
+    orig_scan_field = imp_mod._scan_field_section
+
+    def _spy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_scan_field(*args, **kwargs)
+
+    monkeypatch.setattr(imp_mod, "_scan_field_section", _spy)
+
+    board = BoardGeometry(
+        name="intact_microstrip",
+        stackup=_stackup_4layer(4.2),
+        nets={"CLK_100M": NetInfo("CLK_100M"), "GND": NetInfo("GND", is_ground=True)},
+        traces=[_seg("CLK_100M", (0.0, 5.0), (25.0, 5.0), 0.36)],
+        polygons=[_ref_plane("Inner1_GND")],
+    )
+    report = scan_board_impedance(board, solver="auto", auto_detect_stackup=False)
+    assert report.passed is True
+    assert report.unresolved_sections == []
+    assert len(report.single_ended_checks) == 1
+    assert calls == 0
+
+
+def test_auto_solver_routes_coplanar_only_microstrip_to_field_2d() -> None:
+    # No lower reference plane, only same-layer coplanar ground pours on both sides.
+    coplanar_bottom = CopperPolygon(
+        net="GND",
+        layer="TopLayer",
+        exterior_mm=((-5.0, -5.0), (35.0, -5.0), (35.0, 4.6), (-5.0, 4.6)),
+    )
+    coplanar_top = CopperPolygon(
+        net="GND",
+        layer="TopLayer",
+        exterior_mm=((-5.0, 5.4), (35.0, 5.4), (35.0, 15.0), (-5.0, 15.0)),
+    )
+    board = BoardGeometry(
+        name="coplanar_only",
+        stackup=_stackup_4layer(4.2),
+        nets={"CLK_100M": NetInfo("CLK_100M"), "GND": NetInfo("GND", is_ground=True)},
+        traces=[_seg("CLK_100M", (0.0, 5.0), (25.0, 5.0), 0.36)],
+        polygons=[coplanar_bottom, coplanar_top],
+    )
+    rep_auto = scan_board_impedance(board, solver="auto", auto_detect_stackup=False)
+    rep_f2d = scan_board_impedance(board, solver="field_2d", auto_detect_stackup=False)
+    assert rep_auto.unresolved_sections == []
+    assert len(rep_auto.single_ended_checks) == 1
+    assert rep_auto.single_ended_checks[0].z0_ohm == pytest.approx(
+        rep_f2d.single_ended_checks[0].z0_ohm, rel=1e-4
+    )
+
+
+def test_auto_solver_stripline_missing_single_reference_routes_to_field_2d(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import eprjphys.solvers.impedance as imp_mod
+
+    sym_stackup = [
+        StackupLayer("TopLayer", 1, "copper", 35e-6),
+        StackupLayer("D1", 2, "dielectric", 0.20e-3, "FR4", permittivity=4.2),
+        StackupLayer("Mid", 3, "copper", 35e-6),
+        StackupLayer("D2", 4, "dielectric", 0.20e-3, "FR4", permittivity=4.2),
+        StackupLayer("BottomLayer", 5, "copper", 35e-6),
+    ]
+
+    calls = 0
+    orig_scan_field = imp_mod._scan_field_section
+
+    def _spy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_scan_field(*args, **kwargs)
+
+    monkeypatch.setattr(imp_mod, "_scan_field_section", _spy)
+
+    def _make_board(planes: list[CopperPolygon]) -> BoardGeometry:
+        return BoardGeometry(
+            name="sym_stripline",
+            stackup=sym_stackup,
+            nets={"CLK_100M": NetInfo("CLK_100M"), "GND": NetInfo("GND", is_ground=True)},
+            traces=[_seg("CLK_100M", (0.0, 5.0), (25.0, 5.0), 0.15, layer="Mid")],
+            polygons=planes,
+        )
+
+    # Intact dual-reference symmetric stripline stays on closed-form path.
+    rep_both = scan_board_impedance(
+        _make_board([_ref_plane("TopLayer"), _ref_plane("BottomLayer")]),
+        solver="auto",
+        auto_detect_stackup=False,
+    )
+    assert rep_both.passed is True
+    assert calls == 0
+    z_both = rep_both.single_ended_checks[0].z0_ohm
+
+    # Missing upper reference plane (BottomLayer absent) routes to 2D field solver.
+    rep_missing_upper = scan_board_impedance(
+        _make_board([_ref_plane("TopLayer")]),
+        solver="auto",
+        auto_detect_stackup=False,
+    )
+    assert calls > 0
+    assert rep_missing_upper.unresolved_sections == []
+    assert rep_missing_upper.single_ended_checks[0].z0_ohm > z_both + 10.0
+
+    # Missing lower reference plane (TopLayer absent) also routes to 2D field solver.
+    calls = 0
+    rep_missing_lower = scan_board_impedance(
+        _make_board([_ref_plane("BottomLayer")]),
+        solver="auto",
+        auto_detect_stackup=False,
+    )
+    assert calls > 0
+    assert rep_missing_lower.unresolved_sections == []
+    assert rep_missing_lower.single_ended_checks[0].z0_ohm > z_both + 10.0
+    rep_missing_lower_f2d = scan_board_impedance(
+        _make_board([_ref_plane("BottomLayer")]),
+        solver="field_2d",
+        auto_detect_stackup=False,
+    )
+    assert rep_missing_lower.single_ended_checks[0].z0_ohm == pytest.approx(
+        rep_missing_lower_f2d.single_ended_checks[0].z0_ohm, rel=1e-4
+    )
+
+
+@pytest.mark.parametrize("width_mm", [0.10, 0.36])
+def test_incomplete_diff_pair_fails_closed_regardless_of_single_line_z0(width_mm: float) -> None:
+    board = BoardGeometry(
+        name="usb_half_routed",
+        stackup=_stackup_4layer(4.2),
+        nets={
+            "USB_DP": NetInfo("USB_DP"),
+            "USB_DN": NetInfo("USB_DN"),
+            "GND": NetInfo("GND", is_ground=True),
+        },
+        traces=[_seg("USB_DP", (0.0, 5.0), (25.0, 5.0), width_mm)],
+        polygons=[_ref_plane("Inner1_GND")],
+    )
+    for solver in ("formula", "auto"):
+        report = scan_board_impedance(board, solver=solver, auto_detect_stackup=False)
+        assert report.passed is False
+        assert report.violations_count == 0
+        assert report.diff_pair_checks == []
+        assert len(report.single_ended_checks) == 1
+        se = report.single_ended_checks[0]
+        assert se.net == "USB_DP"
+        assert se.passed is True
+        assert se.suggested_width_mm is None
+        assert len(report.unresolved_sections) == 1
+        unresolved = report.unresolved_sections[0]
+        assert unresolved["kind"] == "incomplete_diff_pair"
+        assert unresolved["pair_name"] == "USB"
+        assert unresolved["routed_net"] == "USB_DP"
+        assert unresolved["missing_net"] == "USB_DN"
+        assert "USB_DN" in unresolved["fix_suggestion"]
+        assert "USB_DP" in report.note and "USB_DN" in report.note
+        compact = report.to_compact_dict()
+        assert compact["passed"] is False
+        assert compact["unresolved_sections"] == report.unresolved_sections
+        assert dumps_canonical(compact) == dumps_canonical(
+            scan_board_impedance(board, solver=solver, auto_detect_stackup=False).to_compact_dict()
+        )
