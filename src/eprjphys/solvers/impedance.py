@@ -207,7 +207,7 @@ def etch_trapezoid_widths_mm(
     In PCB fabrication, chemical etching narrows the top of the copper trace relative to
     its base: ``w_top = w_bottom - undercut`` where ``undercut = 2 * t / etch_factor``
     (e.g. for 1 oz = 35 um copper and ``etch_factor = 4.0``, total undercut is
-    ``17.5 um ≈ 0.69 mil``, matching JLCPCB / Polar Si9000 manufacturing profiles).
+    ``17.5 um ≈ 0.69 mil``, matching JLCPCB controlled-impedance manufacturing profiles).
     """
     _validate_positive(bottom_width_mm=bottom_width_mm)
     if not math.isfinite(t_mm) or t_mm < 0.0:
@@ -1940,7 +1940,9 @@ def _scan_field_section(xs, backend, resolution):
         return {
             "available": False,
             "reason": str(exc),
-            "warnings": ["overlapping_coplanar_pour_omitted"] if xs.ignored_overlapping_pour else [],
+            "warnings": (
+                ["overlapping_coplanar_pour_omitted"] if xs.ignored_overlapping_pour else []
+            ),
         }
 
 

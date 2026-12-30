@@ -215,6 +215,8 @@ def board_geometry_to_dict(board: BoardGeometry) -> dict[str, Any]:
                 "thermal_k_z_w_per_mk": layer.thermal_k_z_w_per_mk,
                 "loss_tangent": layer.loss_tangent,
                 "assumed": list(layer.assumed),
+                "foil_record": layer.foil_record,
+                "tcr_per_c": layer.tcr_per_c,
             }
             for layer in board.stackup
         ],
@@ -377,6 +379,10 @@ def board_geometry_from_dict(data: Mapping[str, Any]) -> BoardGeometry:
                     else float(item["thermal_k_z_w_per_mk"])
                 ),
                 assumed=tuple(item.get("assumed", ())),
+                # Old contracts predate foil provenance and may contain parser defaults.
+                foil_record=(None, None) if "foil_record" not in item and item["kind"] == "copper"
+                else (tuple(item["foil_record"]) if item.get("foil_record") is not None else None),
+                tcr_per_c=item.get("tcr_per_c"),
                 loss_tangent=(
                     None if item.get("loss_tangent") is None else float(item["loss_tangent"])
                 ),
@@ -1267,10 +1273,11 @@ EXTERNAL_CASE_SCHEMA_VERSION: str = "1.0.0"
 EXTERNAL_REFERENCE_SCHEMA_VERSION: str = "1.0.0"
 SUPPORTED_EXTERNAL_SOLVERS: tuple[str, ...] = (
     "generic",
-    "siwave",
-    "icepak",
+    "fem_dc_3d",
+    "fem_thermal_3d",
     "elmer",
     "openems",
+    "ngspice",
 )
 SUPPORTED_REFERENCE_DOMAINS: tuple[str, ...] = (
     "dc_ir",
@@ -1288,10 +1295,11 @@ SUPPORTED_REFERENCE_DOMAINS: tuple[str, ...] = (
 
 _SOLVER_RECOMMENDED_FORMATS: dict[str, str] = {
     "generic": "json",
-    "siwave": "edb/siwave",
-    "icepak": "icepak_ecad",
+    "fem_dc_3d": "json_fem_dc",
+    "fem_thermal_3d": "json_fem_thermal",
     "elmer": "elmer_sif",
     "openems": "openems_csxcad",
+    "ngspice": "spice_netlist",
 }
 
 
@@ -2141,7 +2149,7 @@ class ExternalSolverBridgePlugin:
     """Thin plugin adapter for external heavy-solver case export and reference import.
 
     Provides standardized, zero-dependency handoff payloads for optional external
-    signoff solvers (ANSYS SIwave / Icepak, Elmer FEM, OpenEMS) and canonical
+    signoff solvers (3D DC/Thermal FEM, Elmer FEM, OpenEMS, Ngspice) and canonical
     validation/normalization of external reference results.
     """
 

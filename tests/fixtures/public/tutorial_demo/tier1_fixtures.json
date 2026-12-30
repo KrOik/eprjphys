@@ -1,0 +1,1283 @@
+{
+  "schema_version": 1,
+  "description": "Verified Tier 1 deterministic mock payloads for tutorial automation (never labeled as real solver or real EDA output).",
+  "board_meta": {
+    "name": "DAPLINK_SANITIZED_DEMO",
+    "filename": "daplink_sanitized.epro2",
+    "layers": 4,
+    "board_token": "3167ce593d5d571917648021fe022c395256d5b4082b15a3fcfef586d4e10103"
+  },
+  "filter_esd": {
+    "inspect": {
+      "board_summary": {
+        "bbox_mm": [
+          0.0,
+          0.0,
+          50.8,
+          30.48
+        ],
+        "board_name": "DAPLINK_SANITIZED_DEMO",
+        "component_refs": [
+          "C1",
+          "C2",
+          "J1",
+          "J2",
+          "U1",
+          "U2",
+          "U3",
+          "Y1"
+        ],
+        "counts": {
+          "copper_layers": 4,
+          "keepouts": 0,
+          "nets": 9,
+          "pads": 29,
+          "polygons": 0,
+          "traces": 16,
+          "vias": 6
+        },
+        "host_perf_profile": {
+          "available_ram_mb": 22396,
+          "cpu_threads": 15,
+          "cpu_total_threads": 20,
+          "enabled": true,
+          "max_ac_cells": 60000,
+          "max_field_crossings": 24,
+          "max_grid_cells": 6718800,
+          "max_input_bytes": 64000000,
+          "max_output_bytes": 32000000,
+          "max_rails": null,
+          "memory_limit_mb": 16797,
+          "perf_cpu_threads": 15,
+          "perf_memory_limit_mb": 16797,
+          "ratio": 0.75,
+          "solve_slots": 7,
+          "total_ram_mb": 31669,
+          "worker_timeout_ms": 900000
+        },
+        "large_project": {
+          "copper_layers": 4,
+          "dx_mm": 0.5,
+          "estimated_grid_cells": 24888,
+          "estimated_grid_cells_0p5mm": 24888,
+          "is_large": false,
+          "nets": 9,
+          "reasons_zh": [],
+          "span_mm": [
+            50.8,
+            30.48
+          ],
+          "thresholds": {
+            "copper_layers": 6,
+            "grid_cells": 500000,
+            "nets": 300,
+            "primitives": 15000
+          },
+          "total_primitives": 51
+        },
+        "layer_displays": [
+          "顶层",
+          "内层1 (GND)",
+          "内层2 (PWR)",
+          "底层"
+        ],
+        "layers": [
+          "TopLayer",
+          "Inner1_GND",
+          "Inner2_PWR",
+          "BottomLayer"
+        ],
+        "net_names": [
+          "+3V3",
+          "+5V",
+          "GND",
+          "OSC_IN",
+          "OSC_OUT",
+          "SWCLK",
+          "SWDIO",
+          "USB_DM",
+          "USB_DP"
+        ]
+      },
+      "board_token": "3167ce593d5d571917648021fe022c395256d5b4082b15a3fcfef586d4e10103",
+      "cache_hit": false,
+      "cached_analyses": 0,
+      "cached_boards": 1,
+      "default_rail": "+3V3",
+      "filename": "board.epro2",
+      "geometry_hash": "ae6975f4e2210f46dd0ed13a941e6921cffe6578ecd60e254e8f26bb93bb2fc4",
+      "ok": true,
+      "parse_warnings": [],
+      "rails": [
+        {
+          "analyzable": true,
+          "confirmed": false,
+          "current_is_default": true,
+          "current_provenance": {
+            "basis": "Sum of 1 downstream load/stage flow(s) on +3V3 (0.035 A)",
+            "confidence": "low",
+            "source": "power_tree_derived",
+            "value": 0.035
+          },
+          "current_state": "unknown",
+          "decoupling_cap_refs": [
+            "C2"
+          ],
+          "field_provenance": {
+            "max_ir_drop_mv": {
+              "basis": "Voltage-class DC IR drop budget (2.5% of 3.3 V = 82.5 mV)",
+              "confidence": "low",
+              "source": "power_tree_derived",
+              "value": 82.5
+            },
+            "nominal_voltage_v": {
+              "basis": "fixed-output part suffix",
+              "confidence": "medium",
+              "source": "power_tree_derived",
+              "value": 3.3
+            },
+            "suggested_current_a": {
+              "basis": "Sum of 1 downstream load/stage flow(s) on +3V3 (0.035 A)",
+              "confidence": "low",
+              "source": "power_tree_derived",
+              "value": 0.035
+            },
+            "supply_limit_a": {
+              "basis": "AMS1117 (AMS AMS1117 1A Low Dropout Voltage Regulator Datasheet): Iout_max=1 A",
+              "confidence": "high",
+              "source": "datasheet_catalog",
+              "value": 1.0
+            }
+          },
+          "layer_count": 2,
+          "layer_stats": [
+            {
+              "layer": "TopLayer",
+              "layer_display": "顶层",
+              "pad_area_mm2": 1.992254,
+              "pad_count": 4,
+              "pour_area_mm2": 0.0,
+              "trace_area_mm2": 4.949879,
+              "trace_count": 3,
+              "trace_length_mm": 15.314125
+            },
+            {
+              "layer": "Inner2_PWR",
+              "layer_display": "内层2 (PWR)",
+              "pad_area_mm2": 0.0,
+              "pad_count": 0,
+              "pour_area_mm2": 0.0,
+              "trace_area_mm2": 9.579703,
+              "trace_count": 1,
+              "trace_length_mm": 18.857683
+            }
+          ],
+          "load_limits_a": {},
+          "load_refs": [
+            "U1"
+          ],
+          "max_current_a": null,
+          "net": "+3V3",
+          "nominal_voltage_v": 3.3,
+          "operating_current_a": null,
+          "optional_load_refs": [
+            "J2"
+          ],
+          "pad_count": 4,
+          "primary_layer": "Inner2_PWR",
+          "primary_layer_display": "内层2 (PWR)",
+          "role_defaults": {
+            "load_bases": {
+              "J2": "Expansion/interface connector default 50 mA",
+              "U1": "MCU active prior",
+              "U2": "peripheral IC prior"
+            },
+            "load_currents_a": {
+              "J2": 0.05,
+              "U1": 0.035,
+              "U2": 0.01
+            },
+            "load_limits_a": {
+              "J2": 0.5,
+              "U1": 0.15,
+              "U2": 0.05
+            },
+            "load_sources": {
+              "J2": "heuristic_default",
+              "U1": "heuristic_default",
+              "U2": "heuristic_default"
+            },
+            "sink_weights": {
+              "U1": 1.0
+            },
+            "source_roles": {
+              "U2": {
+                "basis": "AMS1117 (AMS AMS1117 1A Low Dropout Voltage Regulator Datasheet): Iout_max=1 A",
+                "label_zh": "LDO 稳压输出",
+                "rating_a": 1.0,
+                "source": "datasheet_catalog"
+              }
+            },
+            "supply_basis": "AMS1117 (AMS AMS1117 1A Low Dropout Voltage Regulator Datasheet): Iout_max=1 A",
+            "supply_limit_a": 1.0,
+            "supply_source": "datasheet_catalog",
+            "total_load_current_a": 0.035
+          },
+          "role_source": "schematic",
+          "source_refs": [
+            "U2"
+          ],
+          "stress_current_a": null,
+          "suggested_current_a": 0.035,
+          "supply_limit_a": 1.0,
+          "unanalysable_reason": null,
+          "voltage_inferred": true,
+          "voltage_is_default": false,
+          "voltage_provenance": {
+            "basis": "fixed-output part suffix",
+            "confidence": "medium",
+            "source": "power_tree_derived",
+            "value": 3.3
+          }
+        },
+        {
+          "analyzable": true,
+          "confirmed": false,
+          "current_is_default": true,
+          "current_provenance": {
+            "basis": "Sum of 1 downstream load/stage flow(s) on +5V (0.04 A)",
+            "confidence": "low",
+            "source": "power_tree_derived",
+            "value": 0.04
+          },
+          "current_state": "unknown",
+          "decoupling_cap_refs": [
+            "C1"
+          ],
+          "field_provenance": {
+            "max_ir_drop_mv": {
+              "basis": "Voltage-class DC IR drop budget (2.5% of 5 V = 125 mV)",
+              "confidence": "low",
+              "source": "power_tree_derived",
+              "value": 125.0
+            },
+            "nominal_voltage_v": {
+              "basis": "J1: usb_vbus label or USB default; check negotiated voltage",
+              "confidence": "medium",
+              "source": "power_tree_derived",
+              "value": 5.0
+            },
+            "suggested_current_a": {
+              "basis": "Sum of 1 downstream load/stage flow(s) on +5V (0.04 A)",
+              "confidence": "low",
+              "source": "power_tree_derived",
+              "value": 0.04
+            }
+          },
+          "layer_count": 1,
+          "layer_stats": [
+            {
+              "layer": "TopLayer",
+              "layer_display": "顶层",
+              "pad_area_mm2": 1.589674,
+              "pad_count": 4,
+              "pour_area_mm2": 0.0,
+              "trace_area_mm2": 7.462557,
+              "trace_count": 2,
+              "trace_length_mm": 14.280771
+            }
+          ],
+          "load_limits_a": {},
+          "load_refs": [
+            "U2"
+          ],
+          "max_current_a": null,
+          "net": "+5V",
+          "nominal_voltage_v": 5.0,
+          "operating_current_a": null,
+          "optional_load_refs": [],
+          "pad_count": 4,
+          "primary_layer": "TopLayer",
+          "primary_layer_display": "顶层",
+          "role_defaults": {
+            "load_bases": {
+              "J1": "Expansion/interface connector default 50 mA",
+              "U2": "Downstream load flow on +5V (0.04 A)",
+              "U3": "peripheral IC prior"
+            },
+            "load_currents_a": {
+              "J1": 0.05,
+              "U2": 0.04,
+              "U3": 0.01
+            },
+            "load_limits_a": {
+              "J1": 0.5,
+              "U2": 1.005,
+              "U3": 0.05
+            },
+            "load_sources": {
+              "J1": "heuristic_default",
+              "U2": "power_tree_derived",
+              "U3": "heuristic_default"
+            },
+            "sink_weights": {
+              "U2": 1.0
+            },
+            "source_roles": {
+              "J1": {
+                "basis": "USB Type-C native VBUS budget 1.5 A",
+                "label_zh": "USB Type-C 供电入口",
+                "rating_a": 1.5,
+                "source": "interface_profile"
+              }
+            },
+            "supply_basis": "USB Type-C native VBUS budget 1.5 A",
+            "supply_limit_a": 1.5,
+            "supply_source": "interface_profile",
+            "total_load_current_a": 0.04
+          },
+          "role_source": "auto_power",
+          "source_refs": [
+            "J1"
+          ],
+          "stress_current_a": null,
+          "suggested_current_a": 0.04,
+          "supply_limit_a": null,
+          "unanalysable_reason": null,
+          "voltage_inferred": true,
+          "voltage_is_default": false,
+          "voltage_provenance": {
+            "basis": "J1: usb_vbus label or USB default; check negotiated voltage",
+            "confidence": "medium",
+            "source": "power_tree_derived",
+            "value": 5.0
+          }
+        }
+      ],
+      "workspace": {
+        "board_path": "/opt/eprjphys_demo/.eprjphys/workspaces/board-8aaaa81eb5-026b08853f04/board.epro2",
+        "editor_source_saved": false,
+        "intent_path": null,
+        "managed": true,
+        "project_key": "board-8aaaa81eb5-026b08853f04",
+        "project_name": "board",
+        "repo_root": "/opt/eprjphys_demo/.eprjphys/workspaces/board-8aaaa81eb5-026b08853f04",
+        "source_sha256": "a0cdf38bd4a2a8bc895582bc174f205a431045e2edb1cb6c3b8cce7457f1425f",
+        "vcs_initialized": true
+      }
+    },
+    "detected_ports": [
+      {
+        "refdes": "J1",
+        "port_type": "usb2",
+        "label": "USB Type-C (J1)",
+        "nets": [
+          "+5V",
+          "USB_DP",
+          "USB_DM",
+          "GND"
+        ],
+        "recommended_esd": "USBLC6-2SC6",
+        "max_capacitance_pf": 3.0
+      },
+      {
+        "refdes": "J2",
+        "port_type": "swd",
+        "label": "SWD Debug Header (J2)",
+        "nets": [
+          "+3V3",
+          "SWCLK",
+          "SWDIO",
+          "GND"
+        ],
+        "recommended_esd": "ESD5Z3.3T1G",
+        "max_capacitance_pf": 15.0
+      }
+    ],
+    "filter_presets": {
+      "notch_50hz": {
+        "topology": "twin_t",
+        "cutoff_hz": 50.0,
+        "r1": 31831.0,
+        "c1": 1e-07
+      },
+      "rc_10khz": {
+        "topology": "rc_lowpass",
+        "cutoff_hz": 10000.0,
+        "r1": 1600.0,
+        "c1": 1e-08
+      }
+    }
+  },
+  "engine": {
+    "health_ready": {
+      "abi_fingerprint": "abi1-89c877fbd6cba13ab0d56979",
+      "active_plans": 0,
+      "active_requests": 0,
+      "base_version": "0.4.42",
+      "build_channel": "dev",
+      "build_stamp": "0.4.42-fixture",
+      "build_trust": {
+        "artifact_sha256": null,
+        "attestation_fingerprint": null,
+        "base_version": "0.4.42",
+        "channel": "dev",
+        "effective_build_stamp": "0.4.42-dev+nogit+202612301658",
+        "effective_version": "0.4.42-dev",
+        "is_dev": true,
+        "key_id": "0de81f3d7120800d",
+        "reason": "source_checkout",
+        "signature_valid": false,
+        "signed_at": null,
+        "verified": false
+      },
+      "cache_stats": {
+        "disk_enabled": false,
+        "disk_hits": 0,
+        "entries": 0,
+        "hits": 0,
+        "memory_hits": 0,
+        "misses": 0
+      },
+      "cached_analyses": 0,
+      "cached_boards": 0,
+      "capabilities": [
+        "leases",
+        "jobs",
+        "managed-start",
+        "control-upgrade"
+      ],
+      "clients": {
+        "hosts": 0
+      },
+      "default_owner": "human:demo_user",
+      "display_version": "0.4.42-dev",
+      "draining": false,
+      "git_commit": "0000000",
+      "has_uncertain": false,
+      "install_kind": "editable",
+      "installed_wheel_sha256": null,
+      "instance_binding": true,
+      "instance_id": "de07c21c34b3445496344468ce6faee8",
+      "is_dev": true,
+      "jobs": {
+        "items": [],
+        "queued": 0,
+        "recent": [],
+        "running": 0
+      },
+      "last_update_error": null,
+      "lease": {
+        "active_client_id": null,
+        "has_uncertain": false,
+        "lease_term": 0,
+        "peer_count": 0,
+        "peers": [],
+        "pending_requests": 0
+      },
+      "lifecycle_state": "READY",
+      "ok": true,
+      "ota_catalog_enabled": true,
+      "ota_catalog_revision": "0",
+      "ota_enabled": false,
+      "ownership": "manual",
+      "pending_requests": 0,
+      "pending_update": null,
+      "protocol_version": 1,
+      "scheduler_limits": {
+        "fast": 1,
+        "light": 4,
+        "normal": 2,
+        "parse": 2,
+        "performance": 7
+      },
+      "service": "eprjphys-daemon",
+      "solver_stack": {
+        "numpy": true,
+        "pyamg": true,
+        "pyclipper": true,
+        "pyyaml": true,
+        "scikit_fem": true,
+        "scipy": true,
+        "shapely": true
+      },
+      "tools_fingerprint": "e9cbd613d944dc54e62d5670f573d59411b32916f34afb7e5df0719403c6e779",
+      "update_state": "UNMANAGED",
+      "uptime_s": 12.0,
+      "vault_mode": "local",
+      "version": "0.4.42-dev"
+    },
+    "health_disconnected": {
+      "status": 503,
+      "body": {
+        "ok": false,
+        "error": "engine_offline"
+      }
+    },
+    "jobs_idle": {
+      "cached_analyses": 0,
+      "cached_boards": 0,
+      "capabilities": [
+        "leases",
+        "jobs",
+        "managed-start",
+        "control-upgrade"
+      ],
+      "clients": {
+        "hosts": 0
+      },
+      "draining": false,
+      "install_kind": "editable",
+      "installed_wheel_sha256": null,
+      "instance_binding": true,
+      "instance_id": "de07c21c34b3445496344468ce6faee8",
+      "items": [],
+      "jobs": {
+        "items": [],
+        "queued": 0,
+        "recent": [],
+        "running": 0
+      },
+      "last_update_error": null,
+      "lifecycle_state": "READY",
+      "ok": true,
+      "ownership": "manual",
+      "pending_update": null,
+      "protocol_version": 1,
+      "queued": 0,
+      "recent": [],
+      "running": 0,
+      "scheduler_limits": {
+        "fast": 1,
+        "light": 4,
+        "normal": 2,
+        "parse": 2,
+        "performance": 7
+      },
+      "tools_fingerprint": "e9cbd613d944dc54e62d5670f573d59411b32916f34afb7e5df0719403c6e779",
+      "update_state": "UNMANAGED",
+      "uptime_s": 12.0,
+      "vault_mode": "local"
+    },
+    "jobs_busy": {
+      "cached_analyses": 0,
+      "cached_boards": 0,
+      "capabilities": [
+        "leases",
+        "jobs",
+        "managed-start",
+        "control-upgrade"
+      ],
+      "clients": {
+        "hosts": 0
+      },
+      "draining": false,
+      "install_kind": "editable",
+      "installed_wheel_sha256": null,
+      "instance_binding": true,
+      "instance_id": "de07c21c34b3445496344468ce6faee8",
+      "items": [
+        {
+          "job_id": "job_fixture_001",
+          "kind": "coupled_solve",
+          "net": "+3V3",
+          "source": "panel",
+          "progress": 0.62,
+          "stage": "solve_thermal",
+          "elapsed_s": 1.4
+        },
+        {
+          "job_id": "job_fixture_002",
+          "kind": "gnd_return_scan",
+          "net": "GND",
+          "source": "mcp",
+          "progress": 0.0,
+          "stage": "queued"
+        }
+      ],
+      "jobs": {
+        "items": [],
+        "queued": 0,
+        "recent": [],
+        "running": 0
+      },
+      "last_update_error": null,
+      "lifecycle_state": "BUSY",
+      "ok": true,
+      "ownership": "manual",
+      "pending_update": null,
+      "protocol_version": 1,
+      "queued": [
+        {
+          "job_id": "job_fixture_002",
+          "kind": "gnd_return_scan",
+          "net": "GND",
+          "source": "mcp",
+          "progress": 0.0,
+          "stage": "queued"
+        }
+      ],
+      "recent": [],
+      "running": [
+        {
+          "job_id": "job_fixture_001",
+          "kind": "coupled_solve",
+          "net": "+3V3",
+          "source": "panel",
+          "progress": 0.62,
+          "stage": "solve_thermal",
+          "elapsed_s": 1.4
+        }
+      ],
+      "scheduler_limits": {
+        "fast": 1,
+        "light": 4,
+        "normal": 2,
+        "parse": 2,
+        "performance": 7
+      },
+      "tools_fingerprint": "e9cbd613d944dc54e62d5670f573d59411b32916f34afb7e5df0719403c6e779",
+      "update_state": "UNMANAGED",
+      "uptime_s": 12.0,
+      "vault_mode": "local"
+    },
+    "update_available": {
+      "abi_fingerprint": "abi1-89c877fbd6cba13ab0d56979",
+      "active_plans": 0,
+      "active_requests": 0,
+      "base_version": "0.4.42",
+      "build_channel": "dev",
+      "build_stamp": "0.4.42-fixture",
+      "build_trust": {
+        "artifact_sha256": null,
+        "attestation_fingerprint": null,
+        "base_version": "0.4.42",
+        "channel": "dev",
+        "effective_build_stamp": "0.4.42-dev+nogit+202612301658",
+        "effective_version": "0.4.42-dev",
+        "is_dev": true,
+        "key_id": "0de81f3d7120800d",
+        "reason": "source_checkout",
+        "signature_valid": false,
+        "signed_at": null,
+        "verified": false
+      },
+      "cache_stats": {
+        "disk_enabled": false,
+        "disk_hits": 0,
+        "entries": 0,
+        "hits": 0,
+        "memory_hits": 0,
+        "misses": 0
+      },
+      "cached_analyses": 0,
+      "cached_boards": 0,
+      "capabilities": [
+        "leases",
+        "jobs",
+        "managed-start",
+        "control-upgrade"
+      ],
+      "clients": {
+        "hosts": 0
+      },
+      "default_owner": "human:demo_user",
+      "display_version": "0.4.42-dev",
+      "draining": false,
+      "git_commit": "0000000",
+      "has_uncertain": false,
+      "install_kind": "editable",
+      "installed_wheel_sha256": null,
+      "instance_binding": true,
+      "instance_id": "de07c21c34b3445496344468ce6faee8",
+      "is_dev": true,
+      "jobs": {
+        "items": [],
+        "queued": 0,
+        "recent": [],
+        "running": 0
+      },
+      "last_update_error": null,
+      "lease": {
+        "active_client_id": null,
+        "has_uncertain": false,
+        "lease_term": 0,
+        "peer_count": 0,
+        "peers": [],
+        "pending_requests": 0
+      },
+      "lifecycle_state": "READY",
+      "ok": true,
+      "ota_catalog_enabled": true,
+      "ota_catalog_revision": "0",
+      "ota_enabled": false,
+      "ownership": "manual",
+      "pending_requests": 0,
+      "pending_update": {
+        "version": "0.4.43",
+        "channel": "stable",
+        "ready": true
+      },
+      "protocol_version": 1,
+      "scheduler_limits": {
+        "fast": 1,
+        "light": 4,
+        "normal": 2,
+        "parse": 2,
+        "performance": 7
+      },
+      "service": "eprjphys-daemon",
+      "solver_stack": {
+        "numpy": true,
+        "pyamg": true,
+        "pyclipper": true,
+        "pyyaml": true,
+        "scikit_fem": true,
+        "scipy": true,
+        "shapely": true
+      },
+      "tools_fingerprint": "e9cbd613d944dc54e62d5670f573d59411b32916f34afb7e5df0719403c6e779",
+      "update_state": "AVAILABLE",
+      "uptime_s": 12.0,
+      "vault_mode": "local",
+      "version": "0.4.42-dev"
+    }
+  },
+  "rules": {
+    "manifest_read": {
+      "exists": false,
+      "layout_limits_catalog": [
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 1.0,
+          "enabled": true,
+          "id": "LAY_PROTECTION_STUB",
+          "minimum": false,
+          "title_zh": "接口保护支线长度",
+          "unit": "mm",
+          "value": 1.0
+        },
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 0.5,
+          "enabled": true,
+          "id": "LAY_PROTECTION_ORDER",
+          "minimum": false,
+          "title_zh": "接口保护顺序多出长度",
+          "unit": "mm",
+          "value": 0.5
+        },
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 2.0,
+          "enabled": true,
+          "id": "LAY_PROTECTION_RETURN",
+          "minimum": false,
+          "title_zh": "接口保护接地绕远距离",
+          "unit": "mm",
+          "value": 2.0
+        },
+        {
+          "category_zh": "电源去耦",
+          "default_enabled": true,
+          "default_value": 1,
+          "enabled": true,
+          "id": "LAY_DECOUPLING_MISSING",
+          "minimum": true,
+          "title_zh": "电源脚去耦电容数量",
+          "unit": "颗",
+          "value": 1
+        },
+        {
+          "category_zh": "电源去耦",
+          "default_enabled": true,
+          "default_value": 1,
+          "enabled": true,
+          "id": "LAY_DECOUPLING_OPEN",
+          "minimum": true,
+          "title_zh": "退耦电容闭合供电回路",
+          "unit": "条",
+          "value": 1
+        },
+        {
+          "category_zh": "电源去耦",
+          "default_enabled": true,
+          "default_value": 10.0,
+          "enabled": true,
+          "id": "LAY_DECOUPLING_LENGTH",
+          "minimum": false,
+          "title_zh": "退耦电容供电回路长度",
+          "unit": "mm",
+          "value": 10.0
+        },
+        {
+          "category_zh": "电源去耦",
+          "default_enabled": true,
+          "default_value": 6.0,
+          "enabled": true,
+          "id": "LAY_DECOUPLING_AREA",
+          "minimum": false,
+          "title_zh": "退耦电容供电回路面积",
+          "unit": "mm²",
+          "value": 6.0
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 3.0,
+          "enabled": true,
+          "id": "LAY_FEEDBACK_LENGTH",
+          "minimum": false,
+          "title_zh": "稳压反馈电阻引线长度",
+          "unit": "mm",
+          "value": 3.0
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0.5,
+          "enabled": true,
+          "id": "LAY_FEEDBACK_CLEARANCE",
+          "minimum": true,
+          "title_zh": "稳压反馈线距开关区净距",
+          "unit": "mm",
+          "value": 0.5
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0.2,
+          "enabled": true,
+          "id": "LAY_SHUNT_SHARED",
+          "minimum": false,
+          "title_zh": "电流采样线共用铜路长度",
+          "unit": "mm",
+          "value": 0.2
+        },
+        {
+          "category_zh": "散热设计",
+          "default_enabled": true,
+          "default_value": 1,
+          "enabled": true,
+          "id": "LAY_THERMAL_VIAS",
+          "minimum": true,
+          "title_zh": "芯片底部焊盘散热过孔数",
+          "unit": "个",
+          "value": 1
+        },
+        {
+          "category_zh": "散热设计",
+          "default_enabled": true,
+          "default_value": 0.3,
+          "enabled": true,
+          "id": "LAY_POUR_NECK",
+          "minimum": true,
+          "title_zh": "覆铜细颈最窄连接宽度",
+          "unit": "mm",
+          "value": 0.3
+        },
+        {
+          "category_zh": "散热设计",
+          "default_enabled": true,
+          "default_value": 0.6,
+          "enabled": true,
+          "id": "LAY_PAD_SPOKES",
+          "minimum": true,
+          "title_zh": "功率焊盘连接线总宽",
+          "unit": "mm",
+          "value": 0.6
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0.5,
+          "enabled": true,
+          "id": "LAY_SENSITIVE_CLEARANCE",
+          "minimum": true,
+          "title_zh": "快速信号距敏感器件净距",
+          "unit": "mm",
+          "value": 0.5
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0,
+          "enabled": true,
+          "id": "LAY_CRYSTAL_VIA",
+          "minimum": false,
+          "title_zh": "晶振内部过孔数量",
+          "unit": "个",
+          "value": 0
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0.0,
+          "enabled": true,
+          "id": "LAY_CRYSTAL_NEXT_LAYER_VOID",
+          "minimum": false,
+          "title_zh": "晶振下一层未挖空覆铜面积",
+          "unit": "mm²",
+          "value": 0.0
+        },
+        {
+          "category_zh": "敏感电路",
+          "default_enabled": true,
+          "default_value": 0.3,
+          "enabled": true,
+          "id": "LAY_CRYSTAL_THIN_POUR",
+          "minimum": true,
+          "title_zh": "晶振内部细铺铜最窄宽度",
+          "unit": "mm",
+          "value": 0.3
+        },
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 0,
+          "enabled": true,
+          "id": "BATTERY_B_MINUS_DIRECT_GND_SHORT",
+          "minimum": false,
+          "title_zh": "电池负极直连系统地处数",
+          "unit": "处",
+          "value": 0
+        },
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 0,
+          "enabled": true,
+          "id": "EXTERNAL_PORT_MISSING_ESD_PROTECTION",
+          "minimum": false,
+          "title_zh": "外部端口未防护信号线数",
+          "unit": "条",
+          "value": 0
+        },
+        {
+          "category_zh": "接口防护",
+          "default_enabled": true,
+          "default_value": 0,
+          "enabled": true,
+          "id": "EXTERNAL_HEADER_UNPROTECTED_POWER",
+          "minimum": false,
+          "title_zh": "外部排针未保护电源轨数",
+          "unit": "路",
+          "value": 0
+        },
+        {
+          "category_zh": "走线工艺",
+          "default_enabled": true,
+          "default_value": 90.0,
+          "enabled": true,
+          "id": "LAY_ACUTE_ANGLE",
+          "minimum": true,
+          "title_zh": "锐角走线（酸蚀陷阱）",
+          "unit": "deg",
+          "value": 90.0
+        },
+        {
+          "category_zh": "焊盘工艺",
+          "default_enabled": true,
+          "default_value": 0.2,
+          "enabled": true,
+          "id": "LAY_VIA_IN_PAD",
+          "minimum": true,
+          "title_zh": "未塞孔盘中孔/吸锡净距",
+          "unit": "mm",
+          "value": 0.2
+        },
+        {
+          "category_zh": "走线工艺",
+          "default_enabled": true,
+          "default_value": 0.5,
+          "enabled": true,
+          "id": "LAY_COPPER_EDGE_CLEARANCE",
+          "minimum": true,
+          "title_zh": "铜皮/走线距板边净距",
+          "unit": "mm",
+          "value": 0.5
+        },
+        {
+          "category_zh": "焊盘工艺",
+          "default_enabled": true,
+          "default_value": 2.5,
+          "enabled": true,
+          "id": "LAY_TOMBSTONE_ASYMMETRY",
+          "minimum": false,
+          "title_zh": "小封装阻容热不对称（立碑风险）",
+          "unit": "倍",
+          "value": 2.5
+        },
+        {
+          "category_zh": "装配工艺",
+          "default_enabled": true,
+          "default_value": 1.5,
+          "enabled": true,
+          "id": "LAY_MOUNTING_HOLE_KEEPOUT",
+          "minimum": true,
+          "title_zh": "安装孔周边器件禁布距",
+          "unit": "mm",
+          "value": 1.5
+        },
+        {
+          "category_zh": "装配工艺",
+          "default_enabled": false,
+          "default_value": 3.0,
+          "enabled": false,
+          "id": "LAY_COMPONENT_EDGE_CLEARANCE",
+          "minimum": true,
+          "title_zh": "贴片器件距板边工艺距",
+          "unit": "mm",
+          "value": 3.0
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 2.0,
+          "enabled": false,
+          "id": "LAY_3W_CROSSTALK_SPACING",
+          "minimum": true,
+          "title_zh": "高速/时钟线 3W 串扰间距",
+          "unit": "倍线宽",
+          "value": 2.0
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 20.0,
+          "enabled": false,
+          "id": "LAY_20H_PLANE_PULLBACK",
+          "minimum": true,
+          "title_zh": "电源层相对地层 20H 内缩",
+          "unit": "H",
+          "value": 20.0
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 0.5,
+          "enabled": false,
+          "id": "LAY_HS_PLANE_SPLIT_CROSSING",
+          "minimum": false,
+          "title_zh": "高速信号跨参考平面分割",
+          "unit": "mm",
+          "value": 0.5
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 2.54,
+          "enabled": false,
+          "id": "LAY_RETURN_VIA_DISTANCE",
+          "minimum": false,
+          "title_zh": "高速换层伴随回流地过孔距",
+          "unit": "mm",
+          "value": 2.54
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 2.0,
+          "enabled": false,
+          "id": "LAY_HS_STUB_LENGTH",
+          "minimum": false,
+          "title_zh": "高速信号分支残桩（Stub）长",
+          "unit": "mm",
+          "value": 2.0
+        },
+        {
+          "category_zh": "信号完整性",
+          "default_enabled": false,
+          "default_value": 0.13,
+          "enabled": false,
+          "id": "LAY_DIFF_INTRA_SKEW",
+          "minimum": false,
+          "title_zh": "差分对内等长偏差",
+          "unit": "mm",
+          "value": 0.13
+        }
+      ],
+      "manifest": {
+        "constraints": {
+          "board_size_max_mm": {
+            "height": null,
+            "width": null
+          },
+          "design_intent": {},
+          "design_json": null,
+          "dfm_rules": {},
+          "disallowed_dnp_nets": [],
+          "edge_clearance_mm": null,
+          "forbidden_keepout_overlap": true,
+          "min_trace_width_mm": {
+            "by_net": {},
+            "default": null
+          },
+          "min_via_count_per_net": {},
+          "placement_review": {},
+          "required_bom_fields": []
+        },
+        "gates": {
+          "enable_3d_collision": false,
+          "enable_dfm_precheck": false,
+          "enable_padcheck": true,
+          "fab_band_violations_count": null,
+          "fail_on_expired_waivers": true,
+          "fail_on_parse_warnings": false,
+          "max_critical_ecn": 0,
+          "max_fext_pct": null,
+          "max_high_ecn": null,
+          "max_impedance_violations": null,
+          "max_ir_drop_mv": null,
+          "max_ir_drop_regression_mv": 10.0,
+          "max_ir_drop_regression_pct": 5.0,
+          "max_lane_scd21_db": null,
+          "max_lane_sdc21_db": null,
+          "max_lane_sdd11_db": null,
+          "max_layout_findings": null,
+          "max_next_pct": null,
+          "max_padcheck_errors": 0,
+          "max_pdn_transient_undershoot_mv": null,
+          "max_return_split_increase": 0,
+          "max_temp_rise_c": null,
+          "min_dfm_score": null,
+          "min_lane_eye_height_mv": null,
+          "min_lane_pda_height_mv": null,
+          "min_lane_pda_width_ui": null,
+          "min_lane_sdd21_db": null,
+          "min_pdn_worst_z_margin_db": null,
+          "min_switcher_victim_margin_pct": null,
+          "min_tolerance_stack_worst_margin_mv": null,
+          "required_stages": null,
+          "strict_3d_models": false,
+          "worst_ic_pdn_ratio": null,
+          "worst_lane_insertion_loss_db": null
+        },
+        "layout_limits": {},
+        "project": {
+          "backend": "auto",
+          "board": "board.epro2",
+          "default_branch": "main",
+          "intent": null,
+          "name": "board",
+          "protected_branches": [
+            "main",
+            "release/*"
+          ]
+        },
+        "rules": {},
+        "schema_version": "eprjphys/manifest/v1",
+        "targets": {
+          "physics-full": {
+            "coupled": true,
+            "description": "对比基线版本的设计变更，执行电源压降、温升与项目规则检查。",
+            "dx_mm": 0.5,
+            "include_impedance": false,
+            "include_return_path": false,
+            "name": "physics-full",
+            "stages": [
+              "semantic_diff",
+              "physics",
+              "constraints"
+            ],
+            "write_visual_diff": false
+          },
+          "pr-fast": {
+            "coupled": false,
+            "description": "日常检查 PCB 网络连接是否符合原理图，运行原生 DRC。",
+            "dx_mm": 0.5,
+            "include_impedance": false,
+            "include_return_path": false,
+            "name": "pr-fast",
+            "stages": [
+              "netcheck",
+              "native_drc"
+            ],
+            "write_visual_diff": false
+          },
+          "tapeout-signoff": {
+            "coupled": true,
+            "description": "投板前运行全套检查，包含电热耦合、回流扫描、阻抗扫描、原生 DRC。",
+            "dx_mm": 0.5,
+            "include_impedance": true,
+            "include_return_path": true,
+            "name": "tapeout-signoff",
+            "stages": [
+              "integrity",
+              "bom_netlist",
+              "semantic_diff",
+              "physics",
+              "constraints",
+              "native_drc"
+            ],
+            "write_visual_diff": true
+          }
+        },
+        "waivers": []
+      },
+      "ok": true,
+      "path": "eprjphys.yaml",
+      "validation_errors": [],
+      "yaml_text": "# EprjPhys Declarative Hardware CI/CD Manifest\nschema_version: eprjphys/manifest/v1\n\nproject:\n  name: \"board\"\n  board: \"board.epro2\"\n  backend: auto  # auto | jlc\n  intent: null   # optional path to power_intent.yaml\n  default_branch: main\n  protected_branches:\n    - main\n    - \"release/*\"\n\ntargets:\n  pr-fast:\n    description: 日常检查 PCB 网络连接是否符合原理图，运行原生 DRC。\n    stages:\n      - netcheck\n      - native_drc\n    dx_mm: 0.5\n    coupled: false\n    include_return_path: false\n    include_impedance: false\n    write_visual_diff: false\n  physics-full:\n    description: 对比基线版本的设计变更，执行电源压降、温升与项目规则检查。\n    stages:\n      - semantic_diff\n      - physics\n      - constraints\n    dx_mm: 0.5\n    coupled: true\n    include_return_path: false\n    include_impedance: false\n    write_visual_diff: false\n  tapeout-signoff:\n    description: 投板前运行全套检查，包含电热耦合、回流扫描、阻抗扫描、原生 DRC。\n    stages:\n      - integrity\n      - bom_netlist\n      - semantic_diff\n      - physics\n      - constraints\n      - native_drc\n    dx_mm: 0.5\n    coupled: true\n    include_return_path: true\n    include_impedance: true\n    write_visual_diff: true\n\ngates:\n  max_critical_ecn: 0\n  max_high_ecn: null\n  max_ir_drop_mv: null\n  max_ir_drop_regression_pct: 5.0\n  max_ir_drop_regression_mv: 10.0\n  max_return_split_increase: 0\n  max_impedance_violations: null\n  max_temp_rise_c: null\n  fail_on_parse_warnings: false\n  fail_on_expired_waivers: true\n\nconstraints:\n  board_size_max_mm:\n    width: null\n    height: null\n  edge_clearance_mm: 0.3\n  min_trace_width_mm:\n    default: 0.127\n    by_net: {}\n  min_via_count_per_net: {}\n  forbidden_keepout_overlap: true\n  required_bom_fields:\n    - value\n    - footprint\n  disallowed_dnp_nets: []\n\nwaivers: []\n"
+    },
+    "manifest_save": {
+      "ok": true,
+      "path": "eprjphys.yaml",
+      "validation_errors": []
+    },
+    "ota_catalogs": {
+      "active": false,
+      "catalogs": {
+        "channel_profiles": [],
+        "design_rules": {},
+        "esd_catalog": [],
+        "filter_presets": [],
+        "interface_profiles": [],
+        "layout_limits": {},
+        "net_patterns": {},
+        "performance_budget": {},
+        "port_presets": [],
+        "topology_block_rules": []
+      },
+      "manifest": {
+        "domains_summary": {},
+        "min_engine_version": "",
+        "notes": "",
+        "pack_id": "builtin",
+        "published_at": "",
+        "revision": "0",
+        "schema_version": 1
+      },
+      "ok": true,
+      "revision": "0",
+      "sha256": ""
+    }
+  },
+  "host_contract": {
+    "project_info": {
+      "name": "DAPLINK_SANITIZED_DEMO",
+      "uuid": "pcb_daplink_sanitized",
+      "eda_version": "4.1.126",
+      "simulated_host": true
+    },
+    "drc_result_pass": {
+      "ok": true,
+      "before_errors": 0,
+      "after_errors": 0,
+      "new_errors": 0,
+      "rolled_back": false
+    },
+    "silkscreen_placement_record": {
+      "id": "silk_demo_001",
+      "label": "CE + RoHS Strip",
+      "layer": "TopSilkscreenLayer",
+      "x_mm": 42.0,
+      "y_mm": 6.0,
+      "height_mm": 6.0,
+      "status": "placed_simulated"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+# Sanitized public 4-layer DAPLINK tutorial demo power-intent configuration
+schema_version: 1
+ambient_temp_c: 25.0
+analysis:
+  thermal_reference:
+    refdes: U1
+    net: "+3V3"
+    current_a: 0.25
+    regulator_refdes: U2
+    note: "Sanitized 4-layer DAPLINK tutorial reference load (250 mA)"
+ground_nets:
+  - GND
+rails:
+  - net: "+5V"
+    nominal_voltage_v: 5.0
+    max_current_a: 0.8
+    suggested_current_a: 0.26
+    source_refs: [J1]
+    load_refs: [U2, U3]
+    decoupling_cap_refs: [C1]
+    note: "USB Type-C input rail feeding 3.3V LDO (U2) and ESD protection array (U3)"
+  - net: "+3V3"
+    nominal_voltage_v: 3.3
+    max_current_a: 0.5
+    suggested_current_a: 0.25
+    source_refs: [U2]
+    load_refs: [U1, J2]
+    decoupling_cap_refs: [C2]
+    note: "Regulated 3.3V digital rail powering STM32F103CBT6 (U1) and SWD header (J2)"

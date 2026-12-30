@@ -44,6 +44,7 @@ class LineSpec:
     microstrip: bool = True
     roughness_model: str = "huray"
     rq_um: float | None = None
+    temp_c: float = 20.0
 
     def __post_init__(self):
         roughness_parameters(self.roughness, self.roughness_model, self.rq_um)
@@ -52,6 +53,8 @@ class LineSpec:
             or not 0 <= self.length_mm < math.inf
             or not (1 <= self.eps_eff < math.inf and 1 <= self.er < math.inf)
             or not 0 <= self.tan_delta <= 0.12
+            or not math.isfinite(self.temp_c)
+            or not (-55.0 <= self.temp_c <= 250.0)
         ):
             raise ValueError("Invalid RLGC parameters")
 
@@ -106,16 +109,22 @@ def series_shunt(f_hz, line):
         raise ValueError("Frequency must be finite and nonnegative")
     s = 2j * np.pi * f
     v = C0 / math.sqrt(line.eps_eff)
-    dc = RHO * 1e6 / (line.width_mm * line.t_mm)
+    if line.temp_c == 20.0:
+        rho_t = RHO
+    else:
+        from eprjphys.solvers.multiphysics_core import copper_resistivity
+
+        rho_t = copper_resistivity(line.temp_c)
+    dc = rho_t * 1e6 / (line.width_mm * line.t_mm)
     # Surface current path includes a distributed return. Join DC and skin asymptotes.
-    skin = np.sqrt(s * MU0 * RHO) * 1e3 / (line.width_mm + line.t_mm)
+    skin = np.sqrt(s * MU0 * rho_t) * 1e3 / (line.width_mm + line.t_mm)
     metal = np.sqrt(dc**2 + skin**2)
     radius, area = roughness_parameters(line.roughness, line.roughness_model, line.rq_um)
     if line.roughness_model == "huray":
-        u = radius * np.sqrt(s * MU0 / RHO)
+        u = radius * np.sqrt(s * MU0 / rho_t)
         metal += skin * 1.5 * area * u / (1 + u)
     elif radius:
-        ratio = radius * np.sqrt(np.pi * f * MU0 / RHO)
+        ratio = radius * np.sqrt(np.pi * f * MU0 / rho_t)
         metal += skin.real * _rms_correction(ratio, line.roughness_model)
     z = metal + s * line.z0_ohm / v
     bulk = djordjevic_sarkar(f, line.er, line.tan_delta)

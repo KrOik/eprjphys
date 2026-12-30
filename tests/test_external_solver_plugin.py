@@ -455,7 +455,7 @@ def test_external_bridge_export_case_net_filter_and_validation() -> None:
             "board": board,
             "intent": intent,
             "net": "VCC_3V3",
-            "target_solver": "siwave",
+            "target_solver": "fem_dc_3d",
         },
     )
     assert pkg["board"]["target_net"] == "VCC_3V3"
@@ -485,9 +485,9 @@ def test_external_bridge_import_reference_normalize_and_compare() -> None:
         "external_bridge",
         "import_reference",
         {
-            "case_id": "siwave_vcc_3v3_case",
+            "case_id": "fem_dc_vcc_3v3_case",
             "domain": "dc-ir",
-            "solver_source": "ANSYS SIwave 2024R2",
+            "solver_source": "External 3D DC FEM",
             "metrics": {
                 "max_ir_drop_mv": {"value": 18.0, "unit": "mV"},
                 "effective_resistance_mohm": 7.2,
@@ -510,9 +510,9 @@ def test_external_bridge_import_reference_normalize_and_compare() -> None:
         "external_bridge",
         "import_reference",
         {
-            "case_id": "siwave_vcc_3v3_case",
+            "case_id": "fem_dc_vcc_3v3_case",
             "domain": "dc_ir",
-            "solver_source": "ANSYS SIwave 2024R2",
+            "solver_source": "External 3D DC FEM",
             "metrics": {"max_ir_drop_mv": 20.0, "effective_resistance_mohm": 10.0},
             "actual_metrics": {"max_ir_drop_mv": 20.6, "effective_resistance_mohm": 9.8},
         },
@@ -526,9 +526,9 @@ def test_external_bridge_import_reference_normalize_and_compare() -> None:
         "external_bridge",
         "import_reference",
         {
-            "case_id": "siwave_vcc_3v3_case",
+            "case_id": "fem_dc_vcc_3v3_case",
             "domain": "dc_ir",
-            "solver_source": "ANSYS SIwave 2024R2",
+            "solver_source": "External 3D DC FEM",
             "metrics": {"max_ir_drop_mv": 20.0},
             "actual_metrics": {"max_ir_drop_mv": 23.0},
         },
@@ -537,15 +537,15 @@ def test_external_bridge_import_reference_normalize_and_compare() -> None:
     assert fail_res["comparison"]["passed"] is False
     assert fail_res["comparison"]["metrics"][0]["status"] == "fail"
 
-    # 4. List-format ReferenceMetric input with explicit tolerance band (Icepak thermal_steady)
-    icepak_res = registry.execute(
+    # 4. List-format ReferenceMetric input with explicit tolerance band (3D thermal_steady)
+    thermal_ref_res = registry.execute(
         "external_bridge",
         "import_reference",
         {
             "reference": {
-                "case_id": "icepak_qfn32_steady",
+                "case_id": "fem_thermal_qfn32_steady",
                 "domain": "thermal_steady",
-                "solver_source": "ANSYS Icepak 2024R2",
+                "solver_source": "External 3D Thermal FEM",
                 "metrics": [
                     {
                         "name": "u1_tj_c",
@@ -558,35 +558,35 @@ def test_external_bridge_import_reference_normalize_and_compare() -> None:
             "actual_metrics": {"u1_tj_c": 88.5, "extra_metric": 1.0},
         },
     )
-    assert icepak_res["passed"] is True
-    assert icepak_res["comparison"]["extra_actual_metrics"] == ["extra_metric"]
+    assert thermal_ref_res["passed"] is True
+    assert thermal_ref_res["comparison"]["extra_actual_metrics"] == ["extra_metric"]
 
 
 @pytest.mark.parametrize(
     "bad_payload",
     [
-        {"domain": "dc_ir", "solver_source": "SIwave", "metrics": {"v": 1.0}},
+        {"domain": "dc_ir", "solver_source": "External3DFEM", "metrics": {"v": 1.0}},
         {
             "case_id": "c1",
             "domain": "invalid_domain",
-            "solver_source": "SIwave",
+            "solver_source": "External3DFEM",
             "metrics": {"v": 1.0},
         },
         {"case_id": "c1", "domain": "dc_ir", "solver_source": "", "metrics": {"v": 1.0}},
-        {"case_id": "c1", "domain": "dc_ir", "solver_source": "SIwave", "metrics": {}},
-        {"case_id": "c1", "domain": "dc_ir", "solver_source": "SIwave", "metrics": {"v": True}},
-        {"case_id": "c1", "domain": "dc_ir", "solver_source": "SIwave", "metrics": {"v": math.nan}},
+        {"case_id": "c1", "domain": "dc_ir", "solver_source": "External3DFEM", "metrics": {}},
+        {"case_id": "c1", "domain": "dc_ir", "solver_source": "External3DFEM", "metrics": {"v": True}},
+        {"case_id": "c1", "domain": "dc_ir", "solver_source": "External3DFEM", "metrics": {"v": math.nan}},
         {
             "case_id": "c1",
             "domain": "dc_ir",
-            "solver_source": "SIwave",
+            "solver_source": "External3DFEM",
             "metrics": {"v": 1.0},
             "default_rel_tol": -0.1,
         },
         {
             "case_id": "c1",
             "domain": "dc_ir",
-            "solver_source": "SIwave",
+            "solver_source": "External3DFEM",
             "metrics": {"v": 1.0},
             "actual_metrics": {"v": math.inf},
         },

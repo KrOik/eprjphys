@@ -181,14 +181,21 @@ def _detect_return_gnd_net(
     if decouplers is None:
         decouplers = _rail_decouplers(board, power_net)
 
-    def _score(net_name: str) -> tuple[int, int, float, int, int, str]:
+    declared_gnds: set[str] = (
+        {g for g in intent.ground_nets if g}
+        if (intent is not None and not intent.auto_inferred)
+        else set()
+    )
+
+    def _score(net_name: str) -> tuple[int, int, int, float, int, int, str]:
         g_pads = [p for p in board.pads_on_net(net_name) if p.is_conductive and p.is_netlist_pin]
         g_refs = {p.refdes for p in g_pads if p.refdes}
         overlap = len(g_refs & target_refs)
         caps = decouplers.get(net_name, [])
         area = math.fsum(map(_pad_area, caps))
         exact_gnd = 1 if net_name.strip().upper() == "GND" else 0
-        return (-overlap, -len(caps), -area, -exact_gnd, -len(g_pads), net_name)
+        user_gnd = 1 if net_name in declared_gnds else 0
+        return (-user_gnd, -overlap, -len(caps), -area, -exact_gnd, -len(g_pads), net_name)
 
     copper_candidates.sort(key=_score)
     return copper_candidates[0]
