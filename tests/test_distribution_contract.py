@@ -213,9 +213,13 @@ def compliance_checkout(tmp_path: Path) -> Path:
         "pyproject.toml",
         "LICENSE",
         "THIRD_PARTY_NOTICES.md",
-        "LICENSES/GPL-3.0-only.txt",
         "server.json",
         "jlc-extension/extension.json",
+        "jlc-extension/build_iframe.py",
+        "jlc-extension/build_eext.py",
+        "src/eprjphys/demo/demo_snapshot.json",
+        "docs/guide/.vitepress/landing.mts",
+        "scene/offline.js",
         "src/eprjphys/vcs/ci/emitters.py",
         "netlify.toml",
     ):
@@ -316,6 +320,40 @@ def test_compliance_rejects_missing_license_files_and_legacy_pyproject_metadata(
     )
     with pytest.raises(ValueError, match="License ::"):
         check_compliance(compliance_checkout)
+
+
+def test_compliance_rejects_gpl_tokens_and_incomplete_web_notices(
+    compliance_checkout: Path,
+):
+    for rel, old, new in (
+        ("pyproject.toml", None, "\n# LICENSES/GPL-3.0-only.txt\n"),
+        ("jlc-extension/extension.json", '"Apache-2.0"', '"GPL-3.0-only"'),
+        (
+            "src/eprjphys/demo/demo_snapshot.json",
+            '"offline-demo-reference-2layer"',
+            '"offline-demo-stm32f103"',
+        ),
+        ("jlc-extension/build_iframe.py", None, "\n# GPL-3.0\n"),
+    ):
+        target = compliance_checkout / rel
+        original = target.read_text(encoding="utf-8")
+        mutated = original + new if old is None else original.replace(old, new, 1)
+        assert mutated != original, rel
+        target.write_text(mutated, encoding="utf-8")
+        issues = collect_compliance_issues(compliance_checkout)
+        assert any(rel in item and "forbidden GPL-3.0" in item for item in issues), issues
+        target.write_text(original, encoding="utf-8")
+
+    for rel, removed in (
+        ("docs/guide/.vitepress/landing.mts", "@tscircuit/circuit-to-canvas"),
+        ("scene/offline.js", "InteractiveHtmlBom"),
+    ):
+        target = compliance_checkout / rel
+        original = target.read_text(encoding="utf-8")
+        target.write_text(original.replace(removed, "REMOVED"), encoding="utf-8")
+        issues = collect_compliance_issues(compliance_checkout)
+        assert any(rel in item and removed in item for item in issues), issues
+        target.write_text(original, encoding="utf-8")
 
 
 def test_emit_sarif_210_uses_canonical_information_uri():

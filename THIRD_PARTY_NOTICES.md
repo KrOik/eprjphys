@@ -662,17 +662,19 @@ SOFTWARE.
 ```
 
 
-## 立创·地阔星 STM32F103C8T6 开发板（Built-in Example Board）
+## EprjPhys Built-in Reference Board（Original Apache-2.0 Dataset）
 
-The bundled example PCB archive `src/eprjphys/demo/eprjphys_demo.epro2` is the
-official LCSC / JLCPCB open-source hardware reference design **立创·地阔星 STM32F103C8T6 开发板**
-by `li-chuang-kai-fa-ban`:
+The bundled example PCB archive `src/eprjphys/demo/eprjphys_demo.epro2` (along with
+its power-intent sidecar `src/eprjphys/demo/power-intent.yaml` and precomputed offline
+snapshot `src/eprjphys/demo/demo_snapshot.json`) is an original synthetic two-layer
+embedded controller reference board authored specifically for EprjPhys:
 
-- Upstream project: https://oshwhub.com/li-chuang-kai-fa-ban/lichuang-gekuo-star-stm32f103c8t6-development-board
-- License: GNU General Public License v3.0 (GPL-3.0-only) — full verbatim license text
-  is bundled at [LICENSES/GPL-3.0-only.txt](LICENSES/GPL-3.0-only.txt)
-- Usage: Bundled unmodified as an example PCB dataset for onboarding demos, tutorials,
-  and integration tests. No EprjPhys source code is derived from this hardware design.
+- Generator source: `scripts/build_demo_board.py` (deterministic build)
+- License: Apache License, Version 2.0 (Apache-2.0) — same license as EprjPhys (`LICENSE`)
+- Provenance: Original first-party synthetic PCB geometry (`USB1` -> `LDO1` -> `U1`,
+  `+5V` and `3V3` rails, copper pours, vias, and generic footprints). It contains no
+  third-party copyleft or proprietary hardware design files, footprints, or silkscreen
+  artwork.
 
 
 ## Silkscreen Reference Vector Marks (Wikimedia Commons & Third-Party Trademarks)

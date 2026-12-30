@@ -1,10 +1,11 @@
-"""Built-in official example board for first-run onboarding and demos.
+"""Built-in original Apache-2.0 reference board for first-run onboarding and demos.
 
-The bundled board (``eprjphys_demo.epro2``) is the official LCSC / JLCPCB open-source
-development board **立创·地阔星 STM32F103C8T6 开发板** (``li-chuang-kai-fa-ban``,
-GPL-3.0; see ``THIRD_PARTY_NOTICES.md``), paired with its ``power-intent.yaml`` sidecar.
-Both files are shipped as package data so that the compiled Windows engine can serve
-them without any extra files on the user's disk.
+The bundled board (``eprjphys_demo.epro2``) is an original synthetic two-layer
+embedded controller reference PCB authored specifically for EprjPhys under the
+Apache-2.0 license (generated deterministically by ``scripts/build_demo_board.py``),
+paired with its ``power-intent.yaml`` sidecar. Both files are shipped as package
+data so that the compiled engine and offline demo snapshots can serve them
+without any extra files on the user's disk.
 """
 
 from __future__ import annotations
@@ -13,10 +14,10 @@ from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 
-DEMO_BOARD_FILENAME = "立创地阔星STM32F103示例板.epro2"
+DEMO_BOARD_FILENAME = "eprjphys_reference_2layer.epro2"
 """Display / export name shown to users (and used when copying the demo for EDA import)."""
 
-DEMO_PROJECT_NAME = "立创·地阔星 STM32F103C8T6 示例板"
+DEMO_PROJECT_NAME = "EprjPhys 2层参考示例板"
 DEMO_PROJECT_KEY_SEED = "eprjphys-builtin-demo"
 DEMO_PCB_UUID = "pcb_eprjphys_demo"
 _BOARD_RESOURCE = "eprjphys_demo.epro2"

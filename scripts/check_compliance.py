@@ -36,6 +36,28 @@ _STALE_OWNER_RE = re.compile(
     r"github\.com/eprjphys/eprjphys|io\.github\.eprjphys/eprjphys",
     re.IGNORECASE,
 )
+_FORBIDDEN_GPL_RE = re.compile(
+    r"GPL-3\.0|GPL_3|LICENSES/GPL|offline-demo-stm32f103|立创地阔星|地阔星|li-chuang-kai-fa-ban",
+    re.IGNORECASE,
+)
+_COPYLEFT_GUARDED_FILES: tuple[str, ...] = (
+    "pyproject.toml",
+    "jlc-extension/extension.json",
+    "src/eprjphys/demo/demo_snapshot.json",
+    "jlc-extension/build_iframe.py",
+    "jlc-extension/build_eext.py",
+    "THIRD_PARTY_NOTICES.md",
+)
+_WEB_NOTICE_BUILDERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "docs/guide/.vitepress/landing.mts",
+        ("LICENSE", "OFL.txt", "@tscircuit/circuit-to-canvas", "InteractiveHtmlBom"),
+    ),
+    (
+        "scene/offline.js",
+        ("three/LICENSE", "media/OFL.txt", "@tscircuit/circuit-to-canvas", "InteractiveHtmlBom"),
+    ),
+)
 
 
 def _check_pyproject(root: Path, problems: list[str]) -> None:
@@ -242,14 +264,48 @@ def _check_netlify_headers(root: Path, problems: list[str]) -> None:
         problems.append("netlify.toml: global X-Content-Type-Options must be 'nosniff'")
 
 
+def _check_copyleft_free_bundles(root: Path, problems: list[str]) -> None:
+    gpl_file = root / "LICENSES" / "GPL-3.0-only.txt"
+    if gpl_file.exists():
+        problems.append("LICENSES/GPL-3.0-only.txt: forbidden GPL-3.0 license file still present")
+
+    for rel in _COPYLEFT_GUARDED_FILES:
+        path = root / rel
+        if not path.is_file():
+            problems.append(f"{rel}: file not found")
+            continue
+        raw_text = path.read_text(encoding="utf-8")
+        match = _FORBIDDEN_GPL_RE.search(raw_text)
+        if match:
+            problems.append(
+                f"{rel}: contains forbidden GPL-3.0 or legacy demo board token {match.group(0)!r}"
+            )
+
+
+def _check_web_third_party_notices(root: Path, problems: list[str]) -> None:
+    for rel, required_tokens in _WEB_NOTICE_BUILDERS:
+        path = root / rel
+        if not path.is_file():
+            problems.append(f"{rel}: file not found")
+            continue
+        raw_text = path.read_text(encoding="utf-8")
+        for token in required_tokens:
+            if token not in raw_text:
+                problems.append(
+                    f"{rel}: missing required third-party notice reference {token!r}"
+                )
+
+
 def collect_compliance_issues(root: Path = ROOT) -> list[str]:
-    """Return all manifest ownership, PEP 639, and web security header violations."""
+    """Return all manifest ownership, PEP 639, licensing, and web security header violations."""
     problems: list[str] = []
     _check_pyproject(root, problems)
     _check_server_json(root, problems)
     _check_extension_json(root, problems)
     _check_sarif_emitter(root, problems)
     _check_netlify_headers(root, problems)
+    _check_copyleft_free_bundles(root, problems)
+    _check_web_third_party_notices(root, problems)
     return problems
 
 

@@ -80,6 +80,9 @@ def test_built_iframe_embeds_snapshot_without_external_urls() -> None:
     html = IFRAME_HTML.read_text(encoding="utf-8")
     assert "const BUILT_IN_DEMO_SNAPSHOT =" in html
     assert '"default_rail":"3V3"' in html
+    assert "offline-demo-stm32f103" not in html
+    assert "立创地阔星" not in html
+    assert "GPL-3.0" not in html
     assert not re.search(
         r"""<(?:script|link)\b[^>]*(?:src|href)=["']https?://""",
         html,
@@ -257,6 +260,12 @@ def test_extension_offline_demo_e2e_and_upgrade() -> None:
 
             # Verify locked parameter card is rendered in offline preview mode.
             page.wait_for_selector("#phyOfflineLockCard", timeout=5000)
+
+            # Dismiss first-run spotlight guide if it overlaps layer controls.
+            skip_btn = page.locator(".eds-spotlight-card button:has-text('跳过')")
+            if skip_btn.count() > 0 and skip_btn.first.is_visible():
+                skip_btn.first.click()
+                page.wait_for_timeout(100)
 
             if capture:
                 page.screenshot(path="/tmp/extension_offline_demo.png")

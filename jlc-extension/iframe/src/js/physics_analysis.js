@@ -1132,6 +1132,9 @@
       pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
       envelopeSummaryText, applyAnalysisResult: applyAnalysisResultImpl, handleAnalyze,
       analysisProgressLabel, cancelAnalysis,
+      getActiveStackupPresetLabel, captureDcBaseline, shouldClearDcBaselineForBoard,
+      getDcBaselineComparison, formatDcBaselineSummary, syncDcBaselineButton,
+      pinDcBaseline, clearDcBaseline, toggleDcBaseline,
     };
   })();
 
@@ -1141,4 +1144,7 @@
     pendingAnalysisTab, selectAnalysisMode, withInspectorScroll,
     envelopeSummaryText, applyAnalysisResult, handleAnalyze,
     analysisProgressLabel, cancelAnalysis,
+    getActiveStackupPresetLabel, captureDcBaseline, shouldClearDcBaselineForBoard,
+    getDcBaselineComparison, formatDcBaselineSummary, syncDcBaselineButton,
+    pinDcBaseline, clearDcBaseline, toggleDcBaseline,
   } = PhysicsAnalysis;

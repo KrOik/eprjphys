@@ -30,7 +30,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT = REPO_ROOT / "src" / "eprjphys" / "demo" / "demo_snapshot.json"
 SNAPSHOT_SCHEMA_VERSION = 1
-SYNTHETIC_BOARD_TOKEN = "offline-demo-stm32f103"
+SYNTHETIC_BOARD_TOKEN = "offline-demo-reference-2layer"
 DEFAULT_RAILS = ("3V3", "+5V")
 
 _STRIP_TOP_KEYS = frozenset(
