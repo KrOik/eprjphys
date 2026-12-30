@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import textwrap
 from datetime import date
 from pathlib import Path
@@ -9,11 +10,15 @@ from typing import Any
 
 import pytest
 
+from eprjphys.cli.main import main as cli_main
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.mcp.context import McpRuntimeContext
+from eprjphys.mcp.routers.gate import handle_gate_collision
+from eprjphys.mcp.schemas.gate import GateCollisionRequest
 from eprjphys.server.bridge.cache import CachedBoardEntry
 from eprjphys.server.http_bridge import create_bridge_server
-from eprjphys.services.gate_service import run_pcb_gate
+from eprjphys.services.gate_service import run_gate_collision, run_pcb_gate
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Collision3DFinding,
@@ -442,3 +447,414 @@ def test_run_pcb_gate_applies_manifest_waivers(
     assert out["summary"]["errors"] == 0
     assert out["summary"]["waived"] == 1
     assert out["summary"]["score"] == 100
+
+
+@pytest.mark.parametrize("code", ["UNMAPPED", "TOUCH", "HEIGHT", "OUT_OF_BOARD", "NO_3D_MODEL"])
+def test_apply_gate_waivers_collision_preserves_conditional_with_unrelated_waivers(
+    code: str,
+) -> None:
+    """Case 1A: unrelated waiver must never upgrade conditional collision verdict to pass."""
+    raw = {
+        "passed": True,
+        "verdict_status": "conditional",
+        "strict": False,
+        "error_count": 0,
+        "warning_count": 1,
+        "coverage_ratio": 1.0,
+        "category_counts": {
+            "overlap": 0,
+            "contact": 0,
+            "touch": 0,
+            "height": 0,
+            "out_of_board": 0,
+            "missing_model": 0,
+            "unmapped": 1 if code == "UNMAPPED" else 0,
+            "coverage_pct": 100,
+        },
+        "findings": [
+            {
+                "code": code,
+                "severity": "warning",
+                "message": f"Active {code} warning",
+                "fix": "Inspect 3D geometry",
+                "refs": ["U1"],
+            }
+        ],
+    }
+    unrelated = [
+        WaiverEntry(
+            rule_id="D002",
+            scope="U9",
+            reason="Unrelated DFM waiver",
+            approved_by="human:engineer",
+            expires_on="2099-01-30",
+        )
+    ]
+    out = apply_gate_waivers("collision", raw, unrelated, today=date(2026, 12, 29))
+    assert out["passed"] is True
+    assert out["verdict_status"] == "conditional"
+    assert out["error_count"] == 0
+    assert out["warning_count"] == 1
+    assert out["waived_count"] == 0
+    assert out["waived_findings"] == []
+    assert len(out["findings"]) == 1
+    assert out["findings"][0]["code"] == code
+
+    # Incomplete model coverage (< 1.0) with 0 warnings also stays conditional (even if strict=True)
+    for strict_flag in (False, True):
+        low_cov = {
+            "passed": True,
+            "verdict_status": "conditional",
+            "strict": strict_flag,
+            "error_count": 0,
+            "warning_count": 0,
+            "coverage_ratio": 0.5,
+            "findings": [],
+        }
+        out_cov = apply_gate_waivers("collision", low_cov, unrelated, today=date(2026, 12, 29))
+        assert out_cov["passed"] is True
+        assert out_cov["verdict_status"] == "conditional"
+        assert out_cov["waived_count"] == 0
+
+    # Clean report (0 errors, 0 warnings, coverage 1.0) with unrelated waiver stays pass
+    clean = {
+        "passed": True,
+        "verdict_status": "pass",
+        "strict": False,
+        "error_count": 0,
+        "warning_count": 0,
+        "coverage_ratio": 1.0,
+        "findings": [],
+    }
+    out_clean = apply_gate_waivers("collision", clean, unrelated, today=date(2026, 12, 29))
+    assert out_clean["passed"] is True
+    assert out_clean["verdict_status"] == "pass"
+    assert out_clean["waived_count"] == 0
+
+
+def _make_collision_result(
+    *,
+    strict: bool,
+    findings: list[Collision3DFinding],
+    coverage_ratio: float = 1.0,
+) -> Collision3DResult:
+    err_cnt = sum(1 for f in findings if f.severity == "error")
+    warn_cnt = sum(1 for f in findings if f.severity == "warning")
+    if err_cnt > 0:
+        verdict_status = "fail"
+    elif warn_cnt > 0 or coverage_ratio < 1.0:
+        verdict_status = "conditional"
+    else:
+        verdict_status = "pass"
+    return Collision3DResult(
+        findings=findings,
+        board=BoardSurface3D(
+            solid_id=0,
+            aabb_min=(0.0, 0.0, 0.0),
+            aabb_max=(40.0, 30.0, 1.6),
+            top_z_mm=1.6,
+            bottom_z_mm=0.0,
+            xy_area_mm2=1200.0,
+        ),
+        solids_count=4,
+        mapped_components={"U1": [1], "C4": [2], "J2": [3]},
+        unmapped_solid_ids=[],
+        missing_model_refs=[],
+        not_exported_refs=[],
+        total_components=3,
+        covered_components=3,
+        coverage_ratio=coverage_ratio,
+        strict=strict,
+        error_count=err_cnt,
+        warning_count=warn_cnt,
+        verdict_status=verdict_status,
+        passed=(err_cnt == 0),
+    )
+
+
+def _patch_collision_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    board: BoardGeometry,
+    solver_fn: Any,
+) -> None:
+    import eprjphys.orchestration.board_cache as board_cache_mod
+    import eprjphys.server.bridge.handlers_gates as hg
+    import eprjphys.services.gate_service as gs
+    import eprjphys.solvers.collision_3d as c3d_mod
+
+    monkeypatch.setattr(c3d_mod, "audit_collision_3d", solver_fn)
+    monkeypatch.setattr(hg, "audit_collision_3d", solver_fn)
+    monkeypatch.setattr(
+        hg.project_cache,
+        "read_project",
+        lambda *_a, **_kw: type(
+            "_Selected",
+            (),
+            {"board": board, "scope": {}, "require_single": lambda self: None},
+        )(),
+    )
+    monkeypatch.setattr(board_cache_mod, "load_board_cached", lambda *_a, **_kw: board)
+    monkeypatch.setattr(gs, "load_board", lambda *_a, **_kw: board)
+
+
+def test_collision_gate_cross_entrypoint_parity_strict_waivers_conditional_and_expired(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Case 1B + non-strict warnings + expired waivers: Bridge, MCP, and CLI stay identical."""
+    board_file = tmp_path / "board.kicad_pcb"
+    board_file.write_text("(kicad_pcb)", encoding="utf-8")
+    obj_file = tmp_path / "board.obj"
+    obj_file.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    board = _sample_board_with_dfm_and_padcheck_issues()
+
+    def _fake_solver(_mesh: Any, *, strict: bool = False, **_kwargs: Any) -> Collision3DResult:
+        sev = "error" if strict else "warning"
+        findings = [
+            Collision3DFinding(
+                code="TOUCH",
+                severity=sev,
+                message="J2 and C4 touch",
+                fix="Verify clearance",
+                refs=("J2", "C4"),
+                location_mm=(10.0, 10.0, 1.6),
+            ),
+            Collision3DFinding(
+                code="HEIGHT",
+                severity=sev,
+                message="U1 slight Z offset",
+                fix="Verify Z height",
+                refs=("U1",),
+                location_mm=(12.0, 12.0, 1.6),
+            ),
+            Collision3DFinding(
+                code="UNMAPPED",
+                severity=sev,
+                message="Unmapped solid near U2",
+                fix="Check solid mapping",
+                refs=("U2",),
+                location_mm=(14.0, 14.0, 1.6),
+            ),
+        ]
+        return _make_collision_result(strict=strict, findings=findings)
+
+    _patch_collision_runtime(monkeypatch, board, _fake_solver)
+
+    # 1) Case 1B: strict=True with 3 valid waivers -> all 3 entrypoints pass with verdict="waived"
+    _write_manifest(
+        tmp_path,
+        """
+        - rule_id: COLLISION3D_TOUCH
+          scope: "J2, C4"
+          reason: "Connector contact approved"
+          approved_by: "human:engineer"
+          expires_on: "2099-01-30"
+        - rule_id: COLLISION3D_HEIGHT
+          scope: "U1"
+          reason: "Standoff height approved"
+          approved_by: "human:engineer"
+          expires_on: "2099-01-30"
+        - rule_id: COLLISION3D_UNMAPPED
+          scope: "U2"
+          reason: "Mechanical shield approved"
+          approved_by: "human:engineer"
+          expires_on: "2099-01-30"
+        """,
+    )
+
+    server = create_bridge_server(host="127.0.0.1", port=0)
+    with serve_bridge(server) as (_, base_url):
+        status, bridge_res = _post_json(
+            f"{base_url}/api/v1/gate/collision",
+            {"board_path": str(board_file), "obj_path": str(obj_file), "strict": True},
+        )
+        assert status == 200
+
+        mcp_res = run_gate_collision(
+            board_path=board_file,
+            obj_path=str(obj_file),
+            strict=True,
+        )
+        mcp_router_res = handle_gate_collision(
+            GateCollisionRequest(
+                board_path=str(board_file),
+                obj_path=str(obj_file),
+                strict=True,
+            ),
+            McpRuntimeContext(),
+        )
+        cli_code = cli_main(["ci", "collision", str(board_file), "--obj", str(obj_file), "--strict"])
+        cli_res = json.loads(capsys.readouterr().out)
+
+        assert cli_code == 0
+        assert cli_res["ok"] is True
+        for res in (bridge_res, mcp_res, mcp_router_res, cli_res):
+            assert res["passed"] is True
+            assert res["verdict_status"] == "waived"
+            assert res["error_count"] == 0
+            assert res["warning_count"] == 0
+            assert res["waived_count"] == 3
+            assert res["findings"] == []
+            assert len(res["waived_findings"]) == 3
+
+        # 2) Non-strict with unwaived warnings + unrelated D002 waiver -> all 3 return conditional
+        _write_manifest(
+            tmp_path,
+            """
+            - rule_id: D002
+              scope: "R99"
+              reason: "Unrelated DFM waiver"
+              approved_by: "human:engineer"
+              expires_on: "2099-01-30"
+            """,
+        )
+        status, bridge_cond = _post_json(
+            f"{base_url}/api/v1/gate/collision",
+            {"board_path": str(board_file), "obj_path": str(obj_file), "strict": False},
+        )
+        assert status == 200
+        mcp_cond = run_gate_collision(
+            board_path=board_file,
+            obj_path=str(obj_file),
+            strict=False,
+        )
+        cli_cond_code = cli_main(["ci", "collision", str(board_file), "--obj", str(obj_file)])
+        cli_cond = json.loads(capsys.readouterr().out)
+
+        assert cli_cond_code == 0
+        assert cli_cond["ok"] is True
+        for res in (bridge_cond, mcp_cond, cli_cond):
+            assert res["passed"] is True
+            assert res["verdict_status"] == "conditional"
+            assert res["error_count"] == 0
+            assert res["warning_count"] == 3
+            assert res["waived_count"] == 0
+
+        # 3) Expired collision waiver with fail_on_expired_waivers=True -> all 3 fail
+        _write_manifest(
+            tmp_path,
+            """
+            - rule_id: COLLISION3D_TOUCH
+              scope: "J2, C4"
+              reason: "Expired approval"
+              approved_by: "human:engineer"
+              expires_on: "2020-01-01"
+            """,
+            fail_on_expired=True,
+        )
+        status, bridge_exp = _post_json(
+            f"{base_url}/api/v1/gate/collision",
+            {"board_path": str(board_file), "obj_path": str(obj_file), "strict": True},
+        )
+        assert status == 200
+        mcp_exp = run_gate_collision(
+            board_path=board_file,
+            obj_path=str(obj_file),
+            strict=True,
+        )
+        cli_exp_code = cli_main(
+            ["ci", "collision", str(board_file), "--obj", str(obj_file), "--strict"]
+        )
+        cli_exp = json.loads(capsys.readouterr().out)
+
+        assert cli_exp_code == 1
+        assert cli_exp["ok"] is False
+        for res in (bridge_exp, mcp_exp, cli_exp):
+            assert res["passed"] is False
+            assert res["verdict_status"] == "fail"
+            assert res["waived_count"] == 0
+            assert any(f.get("code") == "WAIVER_EXPIRED" for f in res["findings"])
+
+
+def test_collision_gate_explicit_manifest_and_repo_root_non_sibling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Explicit --manifest / --repo-root (CLI) and manifest_path / repo_root (MCP) work."""
+    repo_dir = tmp_path / "repo"
+    board_dir = repo_dir / "hardware" / "rev1"
+    board_dir.mkdir(parents=True)
+    board_file = board_dir / "board.kicad_pcb"
+    board_file.write_text("(kicad_pcb)", encoding="utf-8")
+    obj_file = board_dir / "board.obj"
+    obj_file.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+
+    manifest_file = _write_manifest(
+        repo_dir,
+        """
+        - rule_id: COLLISION3D_UNMAPPED
+          scope: "U2"
+          reason: "Mechanical shield approved in repo manifest"
+          approved_by: "human:engineer"
+          expires_on: "2099-01-30"
+        """,
+    )
+    board = _sample_board_with_dfm_and_padcheck_issues()
+
+    def _fake_solver(_mesh: Any, *, strict: bool = False, **_kwargs: Any) -> Collision3DResult:
+        return _make_collision_result(
+            strict=strict,
+            findings=[
+                Collision3DFinding(
+                    code="UNMAPPED",
+                    severity="error" if strict else "warning",
+                    message="Unmapped solid U2",
+                    fix="Check solid mapping",
+                    refs=("U2",),
+                    location_mm=(5.0, 5.0, 1.6),
+                )
+            ],
+        )
+
+    _patch_collision_runtime(monkeypatch, board, _fake_solver)
+
+    # Without manifest_path/repo_root, strict mode does not see repo_dir/eprjphys.yaml -> fails
+    assert cli_main(["ci", "collision", str(board_file), "--obj", str(obj_file), "--strict"]) == 1
+    unwaived_cli = json.loads(capsys.readouterr().out)
+    assert unwaived_cli["passed"] is False
+    assert unwaived_cli["verdict_status"] == "fail"
+
+    # CLI --manifest and --repo-root both discover and apply the waiver
+    for extra_args in (
+        ["--manifest", str(manifest_file)],
+        ["--repo-root", str(repo_dir)],
+    ):
+        rc = cli_main(
+            ["ci", "collision", str(board_file), "--obj", str(obj_file), "--strict", *extra_args]
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert rc == 0
+        assert out["ok"] is True
+        assert out["passed"] is True
+        assert out["verdict_status"] == "waived"
+        assert out["waived_count"] == 1
+
+    # MCP run_gate_collision and router handle_gate_collision with manifest_path / repo_root
+    runtime = McpRuntimeContext()
+    for kwargs in (
+        {"manifest_path": str(manifest_file)},
+        {"repo_root": str(repo_dir)},
+    ):
+        res_direct = run_gate_collision(
+            board_path=board_file,
+            obj_path=str(obj_file),
+            strict=True,
+            **kwargs,
+        )
+        res_router = handle_gate_collision(
+            GateCollisionRequest(
+                board_path=str(board_file),
+                obj_path=str(obj_file),
+                strict=True,
+                **kwargs,
+            ),
+            runtime,
+        )
+        for res in (res_direct, res_router):
+            assert res["passed"] is True
+            assert res["verdict_status"] == "waived"
+            assert res["error_count"] == 0
+            assert res["waived_count"] == 1
+

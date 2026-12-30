@@ -113,25 +113,45 @@ def compute_board_net_layer_profiles(board: BoardGeometry) -> dict[str, NetLayer
         row.trace_area_mm2 += length * max(0.0, trace.width_mm)
 
     for pad in board.pads:
-        if not pad.net:
+        if not pad.net or not pad.is_conductive:
             continue
-        # Match DC mesh placement: explicit copper names take precedence;
-        # Multi-Layer through-hole pads have lands on the two outer faces.
-        if pad.layer in order:
-            pad_layers = (pad.layer,)
-        elif pad.layer.strip().lower() in _MULTILAYER_NAMES or pad.drill_mm > 0:
-            pad_layers = outer
-        else:
-            continue
-        area = (
-            fsum(map(_polygon_area, pad.copper_polygons))
-            if pad.copper_polygons
-            else max(0.0, pad.width_mm) * max(0.0, pad.height_mm)
+        # Match DC mesh placement: Multi-Layer and plated through-hole pads
+        # span the outer faces unless explicit per-layer copper polygons specify
+        # their exact occupied copper layers.
+        is_multi = pad.layer.strip().lower() in _MULTILAYER_NAMES or (
+            pad.plated and pad.drill_mm > 0.0
         )
-        for layer in pad_layers:
-            row = stat(pad.net, layer)
-            row.pad_count += 1
-            row.pad_area_mm2 += area
+        if is_multi:
+            default_layers = outer
+        elif pad.layer in order:
+            default_layers = (pad.layer,)
+        else:
+            default_layers = ()
+
+        if pad.copper_polygons:
+            layer_areas: dict[str, list[float]] = {}
+            shared_areas: list[float] = []
+            for cp in pad.copper_polygons:
+                cp_area = _polygon_area(cp)
+                if cp.layer in order:
+                    layer_areas.setdefault(cp.layer, []).append(cp_area)
+                elif cp.layer.strip().lower() in _MULTILAYER_NAMES or is_multi or pad.layer in order:
+                    shared_areas.append(cp_area)
+            if shared_areas:
+                for layer in default_layers:
+                    layer_areas.setdefault(layer, []).extend(shared_areas)
+            for layer, areas in layer_areas.items():
+                row = stat(pad.net, layer)
+                row.pad_count += 1
+                row.pad_area_mm2 += fsum(areas)
+        else:
+            if not default_layers:
+                continue
+            area = max(0.0, pad.width_mm) * max(0.0, pad.height_mm)
+            for layer in default_layers:
+                row = stat(pad.net, layer)
+                row.pad_count += 1
+                row.pad_area_mm2 += area
 
     profiles = {}
     for net, rows in by_net.items():

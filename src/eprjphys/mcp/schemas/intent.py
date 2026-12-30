@@ -8,7 +8,13 @@ from typing import Any
 
 from pydantic import Field, model_validator
 
-from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, ResultDetailMixin
+from eprjphys.mcp.schemas.common import (
+    PATH_KIND_PATH_LIST,
+    BoardSourceMixin,
+    McpOutputModel,
+    ResultDetailMixin,
+    path_extra,
+)
 
 from .gate_inputs import FullIntent
 
@@ -22,11 +28,13 @@ class IntentDraftRequest(BoardSourceMixin):
         None,
         pattern=r"\.[jJ][sS][oO][nN]$",
         description="Netlist JSON file instead of a PCB source.",
+        json_schema_extra=path_extra(),
     )
     output_yaml: str | None = Field(
         default=None,
         min_length=1,
         description="Output .yaml/.yml path (omit for inline draft).",
+        json_schema_extra=path_extra(),
     )
 
     @model_validator(mode="after")
@@ -53,16 +61,19 @@ class IntentHydrateRequest(ResultDetailMixin):
         ...,
         min_length=1,
         description="Passive model, Touchstone, SPICE, BOM, or power-tree paths.",
+        json_schema_extra=path_extra(PATH_KIND_PATH_LIST),
     )
     output: str | None = Field(
         default=None,
         min_length=1,
         description="Output .yaml/.yml path.",
+        json_schema_extra=path_extra(),
     )
     intent_path: str | None = Field(
         default=None,
         min_length=1,
         description="Base power-intent.yaml to merge into.",
+        json_schema_extra=path_extra(),
     )
     trust_imported: bool = Field(
         default=False,
@@ -86,6 +97,7 @@ class IntentGlanceRequest(BoardSourceMixin):
         default=None,
         min_length=1,
         description="Optional path to `power-intent.yaml`.",
+        json_schema_extra=path_extra(),
     )
     net: str | None = Field(
         default=None,
@@ -115,6 +127,7 @@ class IntentAmendRequest(BoardSourceMixin):
         ...,
         min_length=1,
         description="Destination `.yaml`/`.yml` file path to validate and write.",
+        json_schema_extra=path_extra(),
     )
     intent: FullIntent = Field(
         ...,

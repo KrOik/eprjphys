@@ -33,13 +33,19 @@ from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.archive import read_board_bytes
 from eprjphys.vcs.ci_runner import (
-    compute_path_sha256 as _compute_path_sha256,
-)
-from eprjphys.vcs.ci_runner import (
+    _resolve_design_json,
+    compute_run_conditions,
     emit_junit_xml,
     emit_pr_comment_markdown,
     emit_sarif_210,
+    resolve_intent_override,
+    resolve_partial_plan_with_reason,
+    resolve_settings,
     run_ci_pipeline,
+    validate_partial_base_report,
+)
+from eprjphys.vcs.ci_runner import (
+    compute_path_sha256 as _compute_path_sha256,
 )
 from eprjphys.vcs.lifecycle import (
     editor_source,
@@ -59,6 +65,7 @@ from eprjphys.vcs.manifest import (
     save_manifest,
     validate_manifest,
 )
+from eprjphys.vcs.metric_catalog import conditions_hash as _conditions_hash
 from eprjphys.vcs.store import (
     HardwareRepo,
     IntegrityError,
@@ -93,9 +100,11 @@ from .common import (
 from .context import DomainController
 from .findings import _get_layout_limits_catalog
 from .vcs_helpers import (
+    _SUPPORTED_CHECKOUT_PCB_SUFFIXES,
     _vcs_compute_diff_bundle,
     _vcs_diff_provenance,
     _vcs_discover_manifest_path,
+    _vcs_validate_output_path,
 )
 from .workspace import (
     _canonical_upload_digest,
@@ -983,25 +992,40 @@ class VcsController(DomainController):
         output_path_raw = _vcs_require_str(data, "output_path")
         repo = HardwareRepo(repo_root)
 
-        raw_out = Path(output_path_raw)
-        if ".." in raw_out.parts:
+        record = repo.get_commit(ref)
+        raw_kind = (record.get("summary") or {}).get("raw_kind")
+        suffix = Path(str(record.get("board_relpath") or "")).suffix.lower()
+        if raw_kind != "file" or suffix not in _SUPPORTED_CHECKOUT_PCB_SUFFIXES:
+            raise BridgeValidationError("Only a supported PCB file can be extracted.")
+
+        out_p = _vcs_validate_output_path(
+            output_path_raw,
+            repo_root=repo.root_dir,
+            field_name="output_path",
+            context="Checkout",
+            allowed_suffixes=(suffix,),
+            reject_symlink=True,
+        )
+        board_target = (repo.root_dir / str(record.get("board_relpath") or "")).resolve()
+        if out_p == board_target or out_p.exists():
             raise BridgeValidationError(
-                f"Path traversal ('..') is forbidden in checkout 'output_path': {output_path_raw!r}"
-            )
-        if not raw_out.is_absolute():
-            out_p = (repo.root_dir / raw_out).resolve()
-            if not out_p.is_relative_to(repo.root_dir):
-                raise BridgeValidationError(
-                    "Relative checkout 'output_path' must stay inside 'repo_root'."
-                )
-        else:
-            out_p = raw_out.resolve()
-        if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
-            raise BridgeValidationError(
-                "Checkout 'output_path' cannot target .git or .eprjphys metadata directories."
+                "Use a new file for checkout. To replace the PCB use vcs revert."
             )
 
-        checkout = repo.checkout(ref, out_p)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with out_p.open("xb"):
+                pass
+        except FileExistsError as exc:
+            raise BridgeValidationError(
+                "Use a new file for checkout. To replace the PCB use vcs revert."
+            ) from exc
+
+        try:
+            checkout = repo.checkout(record["commit_id"], out_p)
+        except Exception:
+            out_p.unlink(missing_ok=True)
+            raise
         payload = {"ok": True, "checkout": checkout}
         self._send_json(HTTPStatus.OK, payload)
         return {"ok": True, "commit_id": checkout.get("commit_id")}
@@ -1157,6 +1181,19 @@ class VcsController(DomainController):
         head_ref = _vcs_opt_str(data, "head_ref")
         base_path = _vcs_opt_str(data, "base_path")
         head_path = _vcs_opt_str(data, "head_path")
+        out_path_raw = _vcs_opt_str(data, "out_path")
+        out_p: Path | None = (
+            _vcs_validate_output_path(
+                out_path_raw,
+                repo_root=repo_root,
+                field_name="out_path",
+                context="Visual-diff",
+                allowed_suffixes=(".html", ".htm"),
+                reject_symlink=True,
+            )
+            if out_path_raw is not None
+            else None
+        )
 
         vdiff_conditions: dict[str, Any] = {}
         diff_result, history_ledger = _vcs_compute_diff_bundle(
@@ -1210,36 +1247,8 @@ class VcsController(DomainController):
         )
         html_bytes = len(html_text.encode("utf-8"))
 
-        out_path_raw = _vcs_opt_str(data, "out_path")
         written_out_path: str | None = None
-        if out_path_raw is not None:
-            raw_out = Path(out_path_raw)
-            if ".." in raw_out.parts:
-                raise BridgeValidationError(
-                    "Path traversal ('..') is forbidden in visual-diff 'out_path': "
-                    f"{out_path_raw!r}"
-                )
-            if not raw_out.is_absolute():
-                if repo_root is None:
-                    raise BridgeValidationError(
-                        "Relative visual-diff 'out_path' requires 'repo_root'."
-                    )
-                base_dir = Path(repo_root).resolve()
-                out_p = (base_dir / raw_out).resolve()
-                if not out_p.is_relative_to(base_dir):
-                    raise BridgeValidationError(
-                        "Relative visual-diff 'out_path' must stay inside 'repo_root'."
-                    )
-            else:
-                out_p = raw_out.resolve()
-            if out_p.suffix.lower() not in {".html", ".htm"}:
-                raise BridgeValidationError(
-                    "Visual-diff 'out_path' must use a '.html' or '.htm' extension."
-                )
-            if any(part.casefold() in {".git", ".eprjphys"} for part in out_p.parts):
-                raise BridgeValidationError(
-                    "Visual-diff 'out_path' cannot target .git or .eprjphys metadata directories."
-                )
+        if out_p is not None:
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(html_text, encoding="utf-8", newline="\n")
             written_out_path = str(out_p)
@@ -1527,6 +1536,12 @@ class VcsController(DomainController):
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
+        raw_pcb_index = data.get("pcb_index")
+        pcb_index: int | None = None
+        if raw_pcb_index is not None:
+            if isinstance(raw_pcb_index, bool) or not isinstance(raw_pcb_index, int) or raw_pcb_index < 0:
+                raise BridgeValidationError("'pcb_index' must be a non-negative integer.")
+            pcb_index = int(raw_pcb_index)
         raw_stages = data.get("stages")
         requested_stages: list[str] | None = None
         if raw_stages is not None:
@@ -1594,7 +1609,15 @@ class VcsController(DomainController):
             _vcs_resolve_path(base_board_raw, base_root) if base_board_raw is not None else None
         )
         out_p: Path | None = (
-            _vcs_resolve_path(out_dir_raw, base_root) if out_dir_raw is not None else None
+            _vcs_validate_output_path(
+                out_dir_raw,
+                repo_root=base_root,
+                field_name="out_dir",
+                context="CI",
+                reject_symlink=True,
+            )
+            if out_dir_raw is not None
+            else None
         )
 
         ci_board_for_gate: BoardGeometry | None = None
@@ -1622,26 +1645,85 @@ class VcsController(DomainController):
                     if (
                         isinstance(base_entry, dict)
                         and base_entry.get("vault") == vault_key_fingerprint()
-                        and base_entry.get("status") == "done"
-                        and isinstance(base_entry.get("report"), Mapping)
                     ):
-                        base_report = copy.deepcopy(dict(base_entry["report"]))
+                        if base_entry.get("status") == "done" and isinstance(
+                            base_entry.get("report"), Mapping
+                        ):
+                            base_report = copy.deepcopy(dict(base_entry["report"]))
+                        elif base_entry.get("status") == "cancelled":
+                            raw_rep = base_entry.get("report")
+                            base_report = (
+                                {**copy.deepcopy(dict(raw_rep)), "status": "cancelled", "cancelled": True}
+                                if isinstance(raw_rep, Mapping)
+                                else {"status": "cancelled", "cancelled": True}
+                            )
             current_sha = ""
             if board_p.exists():
                 with contextlib.suppress(Exception):
                     current_sha = _compute_path_sha256(board_p)
-            base_matches = (
-                base_report is not None
-                and bool(base_report.get("source_integrity_verified", False))
-                and str(base_report.get("target") or "") == target
-                and bool(current_sha)
-                and str(base_report.get("source_sha256") or "") == current_sha
-            )
-            if not base_matches:
+            downgraded = True
+            reject_reason: str | None = None
+            try:
+                precheck_settings = resolve_settings(
+                    board_p,
+                    manifest=manifest_obj,
+                    manifest_path=manifest_p,
+                    target=target,
+                    repo_root=repo_root,
+                    now_date=None,
+                    host_schematic=None,
+                    schematic_fetch_diag=None,
+                    rule_overrides=rule_overrides,
+                    layout_limit_overrides=layout_limit_overrides,
+                )
+                precheck_design = _resolve_design_json(
+                    precheck_settings.manifest.constraints,
+                    manifest_path=precheck_settings.manifest_path,
+                    board_path=board_p,
+                )
+                with contextlib.ExitStack() as precheck_stack:
+                    _, precheck_intent_path = resolve_intent_override(
+                        intent_override, precheck_stack
+                    )
+                    precheck_conditions = compute_run_conditions(
+                        manifest=precheck_settings.manifest,
+                        manifest_path=precheck_settings.manifest_path,
+                        board_path=board_p,
+                        target_cfg=precheck_settings.target_cfg,
+                        rules=precheck_settings.rules,
+                        layout_limits=precheck_settings.layout_limits,
+                        layout_stage=precheck_settings.layout_stage,
+                        design=precheck_design,
+                        intent_override_path=precheck_intent_path,
+                        host_drc=host_drc,
+                        host_schematic=precheck_settings.host_schematic,
+                        review=None,
+                        settings_blob=None,
+                    )
+                _, _, _, downgraded, reject_reason = resolve_partial_plan_with_reason(
+                    requested_stages=requested_stages,
+                    target_stages=precheck_settings.target_cfg.stages,
+                    base_report=base_report,
+                    source_sha256=current_sha,
+                    target=target,
+                    pcb_index=pcb_index,
+                    current_conditions=precheck_conditions,
+                    current_conditions_hash=_conditions_hash(precheck_conditions),
+                )
+            except Exception:
+                base_ok, reject_reason = validate_partial_base_report(
+                    base_report,
+                    source_sha256=current_sha,
+                    target=target,
+                    pcb_index=pcb_index,
+                )
+                downgraded = not base_ok
+            if downgraded:
                 if require_full_signoff:
+                    detail = f" ({reject_reason})" if reject_reason else ""
                     raise BridgeValidationError(
                         "Partial stage rerun with require_full_signoff=True requires a completed "
-                        "base_job_id matching the current board SHA-256 and target.",
+                        f"base_job_id matching the current board, pcb_index, target, and conditions{detail}.",
                         error_code="PARTIAL_RERUN_BASE_REQUIRED",
                     )
                 requested_stages = None
@@ -1712,6 +1794,7 @@ class VcsController(DomainController):
                             return
                         report_async = run_ci_pipeline(
                             board_p,
+                            pcb_index=pcb_index,
                             _inspected_board=inspected_board,
                             manifest_path=manifest_p,
                             manifest=manifest_obj,
@@ -1867,6 +1950,7 @@ class VcsController(DomainController):
         ):
             report = run_ci_pipeline(
                 board_p,
+                pcb_index=pcb_index,
                 _inspected_board=inspected_board,
                 manifest_path=manifest_p,
                 manifest=manifest_obj,

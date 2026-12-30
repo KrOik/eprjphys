@@ -15,6 +15,7 @@ from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
 from mcp.types import ToolAnnotations
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
+from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.mcp.artifacts import ArtifactResourceStore
 from eprjphys.mcp.handle_store import HandleRecord, HandleStore
 from eprjphys.naming import PCB_PROFILE as PCB_PROBES_PROFILE
@@ -337,9 +338,12 @@ class McpRuntimeContext:
         handles: list[str] = []
         for idx, patch in enumerate(patches):
             patch_dict = dict(patch)
+            fp = canonical_json_fingerprint(patch_dict)
             payload: dict[str, Any] = {"board_ref": board_ref, "patch": patch_dict}
             if resolved_path_str is not None:
                 payload["board_path"] = resolved_path_str
+            if base_meta.get("pcb_index") is not None:
+                payload["pcb_index"] = base_meta["pcb_index"]
             item_meta: dict[str, Any] = {
                 "net": patch_dict.get("net"),
                 "kind": patch_dict.get("kind"),
@@ -355,6 +359,7 @@ class McpRuntimeContext:
                 },
                 prefix="p",
                 payload=payload,
+                fingerprint=fp,
                 metadata=item_meta,
             )
             handles.append(handle)

@@ -238,6 +238,9 @@ HTML_REPORT_CSS: str = (
       font-size: 0.78rem;
       color: var(--pcb-text);
     }
+    .canvas-footer .meta {
+      color: var(--pcb-text);
+    }
     .side-box {
       background: var(--bg-dialog);
       border: 1px solid var(--border-seam);
@@ -1194,11 +1197,29 @@ HTML_REPORT_APP_JS: str = r"""
       const btnZoomIn = document.getElementById("btn-zoom-in");
       const btnZoomOut = document.getElementById("btn-zoom-out");
       const btnZoomReset = document.getElementById("btn-zoom-reset");
-      if (btnZoomIn) btnZoomIn.addEventListener("click", () => zoomBy(1.35));
-      if (btnZoomOut) btnZoomOut.addEventListener("click", () => zoomBy(1 / 1.35));
-      if (btnZoomReset) btnZoomReset.addEventListener("click", () => {
-        zoom = 1.0; panX = 0.0; panY = 0.0; pinnedTarget = null; clampView(); scheduleDraw();
-      });
+      if (btnZoomIn) {
+        btnZoomIn.addEventListener("click", () => {
+          zoomBy(1.35);
+          setLiveStatus("已放大至 " + zoom.toFixed(1) + "x");
+        });
+      }
+      if (btnZoomOut) {
+        btnZoomOut.addEventListener("click", () => {
+          zoomBy(1 / 1.35);
+          setLiveStatus("已缩小至 " + zoom.toFixed(1) + "x");
+        });
+      }
+      if (btnZoomReset) {
+        btnZoomReset.addEventListener("click", () => {
+          zoom = 1.0;
+          panX = 0.0;
+          panY = 0.0;
+          pinnedTarget = null;
+          clampView();
+          scheduleDraw();
+          setLiveStatus("已重置视图至 " + zoom.toFixed(1) + "x");
+        });
+      }
 
       const bindToggle = (id, setter) => {
         const el = document.getElementById(id);
@@ -1215,7 +1236,9 @@ HTML_REPORT_APP_JS: str = r"""
           const root = document.documentElement;
           const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
           root.setAttribute("data-theme", next);
+          btnTheme.setAttribute("aria-pressed", next === "light" ? "true" : "false");
           btnTheme.textContent = next === "light" ? "深色主题" : "浅色主题";
+          setLiveStatus(next === "light" ? "已切换至浅色主题" : "已切换至深色主题");
         });
       }
       const btnPrint = document.getElementById("btn-print-report");

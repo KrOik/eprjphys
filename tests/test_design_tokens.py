@@ -109,7 +109,8 @@ def test_plan_verdict_hues_and_jlc_accent() -> None:
     assert inv["--verdict-waived"] == "#722ED1"
     for theme in THEMES.values():
         assert theme["--accent"] == "#0958D9"
-        assert theme["--int-selected"] == "#1890FF"
+    assert dt.EDS_TOKENS_LIGHT["--int-selected"] == "#096DD9"
+    assert dt.EDS_TOKENS_DARK["--int-selected"] == "#69B1FF"
 
 
 def test_type_scale_spacing_radius_rows() -> None:
@@ -179,6 +180,25 @@ def test_accent_fill_and_focus_contrast(theme_name: str) -> None:
         ratio = _contrast(t["--int-focus"], t[bg])
         if ratio < 3.0:
             failures.append(f"--int-focus on {bg}: {ratio:.2f}")
+    assert not failures, failures
+
+
+@pytest.mark.parametrize("theme_name", sorted(THEMES))
+def test_control_border_and_selection_contrast(theme_name: str) -> None:
+    t = THEMES[theme_name]
+    adjacent_surfaces = (
+        *SURFACES,
+        "--bg-control",
+        "--bg-control-hover",
+        "--bg-control-active",
+        "--int-selected-bg",
+    )
+    failures = []
+    for token in ("--border-control", "--border-control-hi", "--int-selected"):
+        for bg in adjacent_surfaces:
+            ratio = _contrast(t[token], t[bg])
+            if ratio < 3.0:
+                failures.append(f"{token} on {bg}: {ratio:.2f}")
     assert not failures, failures
 
 
