@@ -1563,6 +1563,11 @@
     const btn = $('btnRailTools');
     if (!popover || !btn) return false;
     const next = Boolean(open);
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      if (next) return EDS.MenuButton.open(popover, btn, opts);
+      EDS.MenuButton.close(popover, opts);
+      return false;
+    }
     const wasOpen = !popover.hidden;
     if (wasOpen === next) return wasOpen;
     popover.hidden = !next;
@@ -1575,6 +1580,9 @@
 
   function isToolsPopoverOpen() {
     const popover = $('edsToolsPopover');
+    if (popover && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      return EDS.MenuButton.isOpen(popover);
+    }
     return Boolean(popover && !popover.hidden);
   }
 
@@ -1582,6 +1590,20 @@
     const btn = $('btnRailTools');
     const popover = $('edsToolsPopover');
     if (!btn || !popover) return;
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      EDS.MenuButton.configure(popover, { trigger: btn, visibility: 'hidden' });
+      if (!popover.dataset.toolsBound) {
+        popover.dataset.toolsBound = '1';
+        popover.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-tool-view]') : null;
+          if (!target) return;
+          const viewId = target.getAttribute('data-tool-view');
+          setToolsPopoverOpen(false);
+          if (viewId) Router.navigate(viewId, { trigger: 'tools' });
+        });
+      }
+      return;
+    }
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       setToolsPopoverOpen(!isToolsPopoverOpen());
