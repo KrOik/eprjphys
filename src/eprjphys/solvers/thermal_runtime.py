@@ -118,6 +118,36 @@ def initial_board_rise(model: CachedThermalModel, power_w: float) -> np.ndarray 
     """Estimate only the first boundary iterate. The solver evaluates both
     board faces and every package at their own local temperatures as usual.
     """
+    mats = model.materials
+    zero_conv = (
+        not mats.use_temp_dependent_convection
+        and mats.airflow_m_per_s is None
+        and mats.forced_h_conv_top_override_w_per_m2k is None
+        and mats.forced_h_conv_bottom_override_w_per_m2k is None
+        and float(mats.h_conv_top_w_per_m2k) == 0.0
+        and float(mats.h_conv_bottom_w_per_m2k) == 0.0
+    )
+    if zero_conv:
+        if not (mats.include_radiation and mats.emissivity > 0.0):
+            return None
+        from eprjphys.solvers.thermal_25d import CELSIUS_TO_KELVIN, STEFAN_BOLTZMANN
+
+        area_cells = (
+            float(model.board_area_fraction.sum())
+            if model.board_area_fraction is not None
+            else float(model.ny * model.nx)
+        )
+        area = max(model.cell_area_m2 * area_cells, 1.0e-12)
+        t_amb_k = float(model.ambient_temp_c) + CELSIUS_TO_KELVIN
+        t_rad_c = (
+            float(mats.radiation_sink_temp_c)
+            if mats.radiation_sink_temp_c is not None
+            else float(model.ambient_temp_c)
+        )
+        t_rad_k = t_rad_c + CELSIUS_TO_KELVIN
+        denom = max(2.0 * float(mats.emissivity) * STEFAN_BOLTZMANN * area, 1.0e-18)
+        t_est_k = (max(float(power_w), 0.0) / denom + t_rad_k**4) ** 0.25
+        return np.full(model.n_total, t_est_k - t_amb_k, dtype=np.float64)
     if model.n_grid < 30_000:
         return None
     area = model.cell_area_m2 * model.board_area_fraction.sum()

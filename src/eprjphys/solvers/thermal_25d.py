@@ -16,10 +16,11 @@ from typing import Any, Literal
 import numpy as np
 import shapely
 from scipy.sparse import coo_matrix, csr_matrix, diags
+from scipy.sparse.csgraph import connected_components as _connected_components
 from scipy.sparse.linalg import LinearOperator as _LinearOperator
 from scipy.sparse.linalg import cg as _scipy_cg
 from scipy.sparse.linalg import splu as _scipy_splu
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from eprjphys.core.component_catalog import match_component_spec
@@ -157,6 +158,7 @@ class ThermalMaterialProps:
     h_conv_bottom_w_per_m2k: float = _DefaultFilm(8.0)
     emissivity: float = 0.85
     include_radiation: bool = True
+    radiation_sink_temp_c: float | None = None
     # Opt-in physically grounded free-air natural convection h(dT, L) evaluated per surface cell
     # from the local temperature rise (see `ipc2152_natural_convection_h`). When disabled the
     # constant `h_conv_*` coefficients above are used unchanged.
@@ -186,8 +188,18 @@ class ThermalMaterialProps:
             )
         for attr in ("forced_h_conv_top_override_w_per_m2k", "forced_h_conv_bottom_override_w_per_m2k"):
             val = getattr(self, attr)
-            if val is not None and (not math.isfinite(val) or val <= 0.0):
-                raise ValueError(f"{attr} must be a positive finite number.")
+            if val is not None and (not math.isfinite(val) or val < 0.0):
+                raise ValueError(f"{attr} must be a nonnegative finite number.")
+        for attr in ("h_conv_top_w_per_m2k", "h_conv_bottom_w_per_m2k"):
+            val = getattr(self, attr)
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{attr} must be a nonnegative finite number.")
+        if self.radiation_sink_temp_c is not None:
+            t_rad = float(self.radiation_sink_temp_c)
+            if not math.isfinite(t_rad) or t_rad <= -CELSIUS_TO_KELVIN:
+                raise ValueError(
+                    "radiation_sink_temp_c must be finite and above absolute zero."
+                )
         if self.airflow_m_per_s is not None and (
             not math.isfinite(self.airflow_m_per_s)
             or self.airflow_m_per_s < 0
@@ -271,6 +283,8 @@ def build_thermal_material_props(
     h_conv_bottom_w_per_m2k: float | None = None,
     radiation: bool = True,
     emissivity: float = 0.85,
+    radiation_sink_temp_c: float | None = None,
+    edge_clamps: Sequence[ThermalEdgeClamp] = (),
     small_board_convection: bool = True,
     edge_cooling: bool = True,
     board_dims_mm: tuple[float, float] | None = None,
@@ -285,19 +299,25 @@ def build_thermal_material_props(
     eps = float(emissivity)
     if not math.isfinite(eps) or not (0.0 <= eps <= 1.0):
         raise ValueError("emissivity must be within [0.0, 1.0].")
+    rad_sink: float | None = None
+    if radiation_sink_temp_c is not None:
+        rad_sink = float(radiation_sink_temp_c)
+        if not math.isfinite(rad_sink) or rad_sink < -270.0:
+            raise ValueError("radiation_sink_temp_c must be finite and >= -270.0 C.")
     if airflow_side not in {"both", "top", "bottom"}:
         raise ValueError(
             f"Unsupported airflow_side {airflow_side!r}; expected 'both', 'top', or 'bottom'."
         )
 
     mode = str(convection or "horizontal").strip().lower()
-    if mode not in {"horizontal", "vertical", "forced", "constant"}:
+    if mode not in {"horizontal", "vertical", "forced", "constant", "vacuum"}:
         raise ValueError(
             f"Unsupported convection mode {convection!r}; expected "
-            "'horizontal', 'vertical', 'forced', or 'constant'."
+            "'horizontal', 'vertical', 'forced', 'constant', or 'vacuum'."
         )
 
     props = base if base is not None else default_thermal_material_props()
+    clamps = tuple(edge_clamps) if edge_clamps else props.edge_clamps
     char_len_m: float | None = None
     if airflow_char_length_mm is not None:
         char_mm = float(airflow_char_length_mm)
@@ -305,7 +325,25 @@ def build_thermal_material_props(
             raise ValueError("airflow_char_length_mm must be positive and finite.")
         char_len_m = char_mm * 1.0e-3
 
-    if mode == "constant":
+    if mode == "vacuum":
+        built = replace(
+            props,
+            h_conv_top_w_per_m2k=0.0,
+            h_conv_bottom_w_per_m2k=0.0,
+            use_temp_dependent_convection=False,
+            small_board_convection=False,
+            convection_orientation="horizontal",
+            convection_char_length_m=char_len_m,
+            airflow_m_per_s=None,
+            airflow_side="both",
+            forced_h_conv_top_override_w_per_m2k=None,
+            forced_h_conv_bottom_override_w_per_m2k=None,
+            include_radiation=bool(radiation),
+            emissivity=eps,
+            radiation_sink_temp_c=rad_sink,
+            edge_clamps=clamps,
+        )
+    elif mode == "constant":
         h_top = (
             float(h_conv_top_w_per_m2k)
             if h_conv_top_w_per_m2k is not None
@@ -316,8 +354,8 @@ def build_thermal_material_props(
             if h_conv_bottom_w_per_m2k is not None
             else props.h_conv_bottom_w_per_m2k
         )
-        if not (math.isfinite(h_top) and h_top > 0.0 and math.isfinite(h_bot) and h_bot > 0.0):
-            raise ValueError("Constant h_conv_top/bottom_w_per_m2k must be positive finite.")
+        if not (math.isfinite(h_top) and h_top >= 0.0 and math.isfinite(h_bot) and h_bot >= 0.0):
+            raise ValueError("Constant h_conv_top/bottom_w_per_m2k must be nonnegative finite.")
         built = replace(
             props,
             h_conv_top_w_per_m2k=h_top,
@@ -332,6 +370,8 @@ def build_thermal_material_props(
             forced_h_conv_bottom_override_w_per_m2k=None,
             include_radiation=bool(radiation),
             emissivity=eps,
+            radiation_sink_temp_c=rad_sink,
+            edge_clamps=clamps,
         )
     elif mode in {"horizontal", "vertical"}:
         if char_len_m is None and not edge_cooling and mode == "horizontal":
@@ -362,6 +402,8 @@ def build_thermal_material_props(
             forced_h_conv_bottom_override_w_per_m2k=None,
             include_radiation=bool(radiation),
             emissivity=eps,
+            radiation_sink_temp_c=rad_sink,
+            edge_clamps=clamps,
         )
     else:
         speed = float(airflow_m_per_s) if airflow_m_per_s is not None else None
@@ -389,6 +431,8 @@ def build_thermal_material_props(
             forced_h_conv_bottom_override_w_per_m2k=h_bot_ov,
             include_radiation=bool(radiation),
             emissivity=eps,
+            radiation_sink_temp_c=rad_sink,
+            edge_clamps=clamps,
         )
 
     return built.with_coatings(board) if board is not None else built
@@ -430,6 +474,147 @@ class BoardHeatSinkSpec:
     region: Any
     conductance_w_per_k: float
     layer: str | None = None
+    sink_temp_c: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ChassisContactSpec:
+    """Single-face or multi-layer Robin thermal contact to a chassis or cold plate.
+
+    Region may be a rectangle ``(cx, cy, w, h)`` in mm, a circle ``(cx, cy, r)`` in mm,
+    a polygon sequence of ``(x, y)`` mm coordinates, or a Shapely geometry.
+    Specify exactly one of ``r_tim_m2k_per_w`` (area thermal resistance, giving
+    ``h_contact = 1 / r_tim_m2k_per_w``) or lumped ``conductance_w_per_k``.
+    """
+
+    name: str
+    region: Any
+    sink_temp_c: float
+    layer: str | None = None
+    layers: tuple[str, ...] | None = None
+    r_tim_m2k_per_w: float | None = None
+    conductance_w_per_k: float | None = None
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(float(self.sink_temp_c)) or float(self.sink_temp_c) <= -CELSIUS_TO_KELVIN:
+            raise ValueError(f"Chassis contact {self.name!r} sink_temp_c must be finite and above absolute zero.")
+        if self.layers is not None and not isinstance(self.layers, tuple):
+            object.__setattr__(self, "layers", tuple(str(layer) for layer in self.layers))
+        has_r = self.r_tim_m2k_per_w is not None
+        has_g = self.conductance_w_per_k is not None
+        if has_r == has_g:
+            raise ValueError(
+                f"Chassis contact {self.name!r} must specify exactly one of "
+                "r_tim_m2k_per_w or conductance_w_per_k."
+            )
+        if has_r:
+            rv = float(self.r_tim_m2k_per_w)  # type: ignore[arg-type]
+            if not math.isfinite(rv) or rv <= 0.0:
+                raise ValueError(f"Chassis contact {self.name!r} r_tim_m2k_per_w must be positive finite.")
+        if has_g:
+            gv = float(self.conductance_w_per_k)  # type: ignore[arg-type]
+            if not math.isfinite(gv) or gv <= 0.0:
+                raise ValueError(f"Chassis contact {self.name!r} conductance_w_per_k must be positive finite.")
+
+
+def parse_edge_clamp_specs(
+    raw_clamps: Sequence[ThermalEdgeClamp | Mapping[str, Any]] | None,
+) -> tuple[ThermalEdgeClamp, ...]:
+    """Normalize dict or dataclass edge-clamp definitions to `ThermalEdgeClamp` tuples."""
+    if not raw_clamps:
+        return ()
+    out: list[ThermalEdgeClamp] = []
+    for item in raw_clamps:
+        if isinstance(item, ThermalEdgeClamp):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise TypeError(f"Expected ThermalEdgeClamp or mapping, got {type(item).__name__}")
+        start = item.get("start_mm")
+        end = item.get("end_mm")
+        if not isinstance(start, (list, tuple)) or len(start) != 2:
+            raise ValueError("edge_clamps[].start_mm must be a 2-element [x, y] coordinate.")
+        if not isinstance(end, (list, tuple)) or len(end) != 2:
+            raise ValueError("edge_clamps[].end_mm must be a 2-element [x, y] coordinate.")
+        width = float(item["strip_width_mm"])
+        temp = float(item["temperature_c"])
+        if not math.isfinite(width) or width <= 0.0:
+            raise ValueError("edge_clamps[].strip_width_mm must be positive finite.")
+        if not math.isfinite(temp) or temp < -270.0:
+            raise ValueError("edge_clamps[].temperature_c must be finite and >= -270.0 C.")
+        raw_layers = item.get("layers")
+        layers = tuple(str(x) for x in raw_layers) if raw_layers is not None else None
+        out.append(
+            ThermalEdgeClamp(
+                start_mm=(float(start[0]), float(start[1])),
+                end_mm=(float(end[0]), float(end[1])),
+                strip_width_mm=width,
+                temperature_c=temp,
+                layers=layers,
+            )
+        )
+    return tuple(out)
+
+
+def parse_chassis_contact_specs(
+    raw_contacts: Sequence[ChassisContactSpec | Mapping[str, Any]] | None,
+) -> tuple[ChassisContactSpec, ...]:
+    """Normalize dict or dataclass chassis-contact definitions to `ChassisContactSpec` tuples."""
+    if not raw_contacts:
+        return ()
+    out: list[ChassisContactSpec] = []
+    for item in raw_contacts:
+        if isinstance(item, ChassisContactSpec):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise TypeError(f"Expected ChassisContactSpec or mapping, got {type(item).__name__}")
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise ValueError("chassis_contacts[].name must be a non-empty string.")
+        sink_temp_c = float(item["sink_temp_c"])
+        if not math.isfinite(sink_temp_c) or sink_temp_c < -270.0:
+            raise ValueError(f"Chassis contact {name!r} sink_temp_c must be finite and >= -270.0 C.")
+        region: Any = item.get("region")
+        if region is None:
+            rect = item.get("rect_mm")
+            circ = item.get("circle_mm")
+            poly = item.get("polygon_mm")
+            n_geom = int(rect is not None) + int(circ is not None) + int(poly is not None)
+            if n_geom != 1:
+                raise ValueError(
+                    f"Chassis contact {name!r} must specify exactly one of "
+                    "rect_mm, circle_mm, polygon_mm, or region."
+                )
+            if rect is not None:
+                if len(rect) != 4:
+                    raise ValueError(f"Chassis contact {name!r} rect_mm must have 4 elements [cx, cy, w, h].")
+                region = tuple(float(v) for v in rect)
+            elif circ is not None:
+                if len(circ) != 3:
+                    raise ValueError(f"Chassis contact {name!r} circle_mm must have 3 elements [cx, cy, r].")
+                region = tuple(float(v) for v in circ)
+            else:
+                if len(poly) < 3:
+                    raise ValueError(f"Chassis contact {name!r} polygon_mm must have at least 3 vertices.")
+                region = tuple((float(pt[0]), float(pt[1])) for pt in poly)
+        raw_layers = item.get("layers")
+        layers = tuple(str(x) for x in raw_layers) if raw_layers is not None else None
+        layer = str(item["layer"]) if item.get("layer") is not None else None
+        r_tim = float(item["r_tim_m2k_per_w"]) if item.get("r_tim_m2k_per_w") is not None else None
+        g_val = float(item["conductance_w_per_k"]) if item.get("conductance_w_per_k") is not None else None
+        out.append(
+            ChassisContactSpec(
+                name=name,
+                region=region,
+                sink_temp_c=sink_temp_c,
+                layer=layer,
+                layers=layers,
+                r_tim_m2k_per_w=r_tim,
+                conductance_w_per_k=g_val,
+            )
+        )
+    return tuple(out)
 
 
 SOLDER_K_SAC305_W_PER_MK: float = 58.0
@@ -708,6 +893,7 @@ class Thermal25DResult:
     ambient_heat_w: float = 0.0
     edge_heat_w: float = 0.0
     board_sink_heat_w: float = 0.0
+    chassis_heat_w: float = 0.0
     top_package_heat_w: float = 0.0
     heat_balance_error_w: float = 0.0
     boundary_converged: bool = False
@@ -2284,6 +2470,91 @@ def _region_overlap_weights(
     return _normalize_overlap_area(mask.astype(np.float64), board_area_fraction)
 
 
+def _coerce_contact_region(region: Any) -> Any:
+    """Convert circle (cx, cy, r) or polygon point sequence to Shapely geometry when needed."""
+    if isinstance(region, BaseGeometry):
+        return region
+    if (
+        isinstance(region, (tuple, list))
+        and len(region) == 4
+        and all(isinstance(v, (int, float)) for v in region)
+    ):
+        return tuple(float(v) for v in region)
+    if (
+        isinstance(region, (tuple, list))
+        and len(region) == 3
+        and all(isinstance(v, (int, float)) for v in region)
+    ):
+        cx, cy, r = (float(v) for v in region)
+        if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r) and r > 0.0):
+            raise ValueError("Circular chassis contact requires finite (cx, cy, r) with r > 0.")
+        return Point(cx, cy).buffer(r, quad_segs=32)
+    if (
+        isinstance(region, (tuple, list))
+        and len(region) >= 3
+        and all(
+            isinstance(pt, (tuple, list))
+            and len(pt) == 2
+            and isinstance(pt[0], (int, float))
+            and isinstance(pt[1], (int, float))
+            for pt in region
+        )
+    ):
+        poly = Polygon([(float(pt[0]), float(pt[1])) for pt in region])
+        if not poly.is_valid:
+            poly = poly.buffer(0.0)
+        return poly
+    return region
+
+
+def _region_overlap_areas_mm2(
+    region: Any,
+    x_coords_mm: np.ndarray,
+    y_coords_mm: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    board_area_fraction: np.ndarray | None = None,
+) -> np.ndarray:
+    """Exact 2D cell-overlap areas (mm^2) for area-based Robin contacts (e.g. TIM pads)."""
+    geom = _coerce_contact_region(region)
+    ny, nx = len(y_coords_mm), len(x_coords_mm)
+    area = np.zeros((ny, nx), dtype=np.float64)
+    if (
+        isinstance(geom, tuple)
+        and len(geom) == 4
+        and all(isinstance(v, (int, float)) for v in geom)
+    ):
+        cx, cy, w, h = (float(v) for v in geom)
+        if w > 0.0 and h > 0.0:
+            area = _box_overlap_area_mm2(cx, cy, w, h, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+    elif isinstance(geom, BaseGeometry) and not geom.is_empty and float(geom.area) > 0.0:
+        minx, miny, maxx, maxy = (float(v) for v in geom.bounds)
+        x_lo = x_coords_mm - 0.5 * dx_mm
+        x_hi = x_coords_mm + 0.5 * dx_mm
+        y_lo = y_coords_mm - 0.5 * dy_mm
+        y_hi = y_coords_mm + 0.5 * dy_mm
+        cols = np.flatnonzero((x_hi > minx) & (x_lo < maxx))
+        rows = np.flatnonzero((y_hi > miny) & (y_lo < maxy))
+        if len(rows) > 0 and len(cols) > 0:
+            rr, cc = np.meshgrid(rows, cols, indexing="ij")
+            boxes = shapely.box(
+                x_lo[cc].ravel(),
+                y_lo[rr].ravel(),
+                x_hi[cc].ravel(),
+                y_hi[rr].ravel(),
+            )
+            area[rr.ravel(), cc.ravel()] = shapely.area(shapely.intersection(boxes, geom))
+    else:
+        mask = terminal_to_mask(geom, x_coords_mm, y_coords_mm, dx_mm, dy_mm)
+        area = mask.astype(np.float64) * (dx_mm * dy_mm)
+
+    if board_area_fraction is not None:
+        max_cell_mm2 = board_area_fraction * (dx_mm * dy_mm)
+        area = np.minimum(area, max_cell_mm2)
+    area[area < 1.0e-12] = 0.0
+    return area
+
+
 class _RailFoilCoupling:
     """Gather temperatures and scatter losses using the SAME geometric incidence."""
 
@@ -2411,6 +2682,9 @@ class CachedThermalModel:
         board_area_fraction: np.ndarray | None = None,
         edge_perimeter_m: np.ndarray | None = None,
         board_sink_diag: np.ndarray | None = None,
+        board_sink_rhs: np.ndarray | None = None,
+        chassis_diag: np.ndarray | None = None,
+        chassis_rhs: np.ndarray | None = None,
         char_length_override_m: float | None = None,
         top_prim_area_m2: np.ndarray | None = None,
         bot_prim_area_m2: np.ndarray | None = None,
@@ -2480,6 +2754,9 @@ class CachedThermalModel:
         self.board_area_fraction = board_area_fraction
         self.edge_perimeter_m = edge_perimeter_m
         self.board_sink_diag = board_sink_diag
+        self.board_sink_rhs = board_sink_rhs
+        self.chassis_diag = chassis_diag
+        self.chassis_rhs = chassis_rhs
         self.char_length_override_m = char_length_override_m
         self.top_prim_area_m2 = top_prim_area_m2
         self.bot_prim_area_m2 = bot_prim_area_m2
@@ -2894,6 +3171,7 @@ class CachedThermalModel:
         contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
         max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
         max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
+        chassis_contacts: Sequence[ChassisContactSpec] = (),
     ) -> CachedThermalModel:
         if not layers:
             raise ValueError("At least one thermal layer is required.")
@@ -4277,8 +4555,11 @@ class CachedThermalModel:
                     edge_g_parts.append(gg_ag)
 
         board_sink_diag: np.ndarray | None = None
+        board_sink_rhs: np.ndarray | None = None
         if board_sinks:
             board_sink_diag = np.zeros(n_total, dtype=np.float64)
+            has_sink_offset = False
+            sink_rhs_buf = np.zeros(n_total, dtype=np.float64)
             for sink in board_sinks:
                 g_sink = float(sink.conductance_w_per_k)
                 if g_sink <= 0.0 or not math.isfinite(g_sink):
@@ -4290,12 +4571,27 @@ class CachedThermalModel:
                 if len(sr) == 0:
                     continue
                 sw = w_sink[sr, sc]
+                d_sink = (
+                    float(sink.sink_temp_c) - float(ambient_temp_c)
+                    if sink.sink_temp_c is not None
+                    else 0.0
+                )
+                if d_sink != 0.0:
+                    has_sink_offset = True
                 if sink.layer is None:
                     share = g_sink / float(n_layers)
                     for l_s in range(n_layers):
-                        np.add.at(board_sink_diag, node_id[l_s, sr, sc], share * sw)
+                        g_add = share * sw
+                        np.add.at(board_sink_diag, node_id[l_s, sr, sc], g_add)
+                        if d_sink != 0.0:
+                            np.add.at(sink_rhs_buf, node_id[l_s, sr, sc], g_add * d_sink)
                 else:
-                    np.add.at(board_sink_diag, node_id[layer_idx[sink.layer], sr, sc], g_sink * sw)
+                    g_add = g_sink * sw
+                    np.add.at(board_sink_diag, node_id[layer_idx[sink.layer], sr, sc], g_add)
+                    if d_sink != 0.0:
+                        np.add.at(sink_rhs_buf, node_id[layer_idx[sink.layer], sr, sc], g_add * d_sink)
+            if has_sink_offset:
+                board_sink_rhs = sink_rhs_buf
 
         base_surf_m2 = (
             a_board * cell_area_m2
@@ -4341,6 +4637,84 @@ class CachedThermalModel:
         if solid_meshes_list:
             top_prim_area_m2 = np.maximum(0.0, top_prim_area_m2 - solid_top_covered_m2)
             bot_prim_area_m2 = np.maximum(0.0, bot_prim_area_m2 - solid_bot_covered_m2)
+
+        chassis_diag: np.ndarray | None = None
+        chassis_rhs: np.ndarray | None = None
+        if chassis_contacts:
+            chassis_diag = np.zeros(n_total, dtype=np.float64)
+            chassis_rhs_buf = np.zeros(n_total, dtype=np.float64)
+            has_chassis_offset = False
+            for contact in chassis_contacts:
+                if contact.layers is not None:
+                    unknown = [ln for ln in contact.layers if ln not in layer_idx]
+                    if unknown:
+                        raise ValueError(
+                            f"Chassis contact {contact.name!r} references unknown layers: {unknown!r}."
+                        )
+                    if not contact.layers:
+                        raise ValueError(f"Chassis contact {contact.name!r} layers cannot be empty.")
+                    target_layers = tuple(layer_idx[ln] for ln in contact.layers)
+                elif contact.layer is not None:
+                    if contact.layer not in layer_idx:
+                        raise ValueError(
+                            f"Chassis contact {contact.name!r} references unknown layer {contact.layer!r}."
+                        )
+                    target_layers = (layer_idx[contact.layer],)
+                else:
+                    target_layers = tuple(range(n_layers))
+
+                geom = _coerce_contact_region(contact.region)
+                if contact.r_tim_m2k_per_w is not None:
+                    h_contact = 1.0 / float(contact.r_tim_m2k_per_w)
+                    area_mm2 = _region_overlap_areas_mm2(
+                        geom, x_arr, y_arr, dx_mm, dy_mm, a_board
+                    )
+                    g_cell_grid = h_contact * (area_mm2 * 1.0e-6)
+                else:
+                    g_lumped = float(contact.conductance_w_per_k)  # type: ignore[arg-type]
+                    w_c = _region_overlap_weights(geom, x_arr, y_arr, dx_mm, dy_mm, a_board)
+                    g_cell_grid = g_lumped * w_c
+
+                cr, cc = np.nonzero(g_cell_grid > 0.0)
+                if len(cr) == 0:
+                    continue
+                g_cells_total = g_cell_grid[cr, cc] / float(len(target_layers))
+                d_chassis = float(contact.sink_temp_c) - float(ambient_temp_c)
+                if d_chassis != 0.0:
+                    has_chassis_offset = True
+
+                for li in target_layers:
+                    if li in sec_frac_by_layer and li in foil:
+                        g_foil = foil[li]
+                        s_cells = g_foil.secondary_cells.astype(np.int64)
+                        s_nodes = np.arange(
+                            fragment_start[li], fragment_start[li] + len(s_cells), dtype=np.int64
+                        )
+                        cell_flat = cr * nx + cc
+                        g_flat = np.zeros(ny * nx, dtype=np.float64)
+                        g_flat[cell_flat] = g_cells_total
+                        base_a = base_surf_m2.ravel()
+                        s_frac = np.divide(
+                            sec_frac_by_layer[li] * cell_area_m2,
+                            np.maximum(base_a[s_cells], 1.0e-30),
+                        )
+                        s_frac = np.clip(s_frac, 0.0, 1.0)
+                        g_sec = g_flat[s_cells] * s_frac
+                        sec_sum = np.bincount(s_cells, weights=g_sec, minlength=ny * nx)
+                        g_prim = np.maximum(0.0, g_flat - sec_sum)[cell_flat]
+                        np.add.at(chassis_diag, node_id[li, cr, cc], g_prim)
+                        np.add.at(chassis_diag, s_nodes, g_sec)
+                        if d_chassis != 0.0:
+                            np.add.at(chassis_rhs_buf, node_id[li, cr, cc], g_prim * d_chassis)
+                            np.add.at(chassis_rhs_buf, s_nodes, g_sec * d_chassis)
+                    else:
+                        np.add.at(chassis_diag, node_id[li, cr, cc], g_cells_total)
+                        if d_chassis != 0.0:
+                            np.add.at(
+                                chassis_rhs_buf, node_id[li, cr, cc], g_cells_total * d_chassis
+                            )
+            if has_chassis_offset:
+                chassis_rhs = chassis_rhs_buf
 
         # Precompute node-wise Cu and FR4 volumes (m^3) for transient heat capacity C_th.
         a_cap_m2 = (
@@ -4464,6 +4838,9 @@ class CachedThermalModel:
             board_area_fraction=a_board,
             edge_perimeter_m=edge_perim,
             board_sink_diag=board_sink_diag,
+            board_sink_rhs=board_sink_rhs,
+            chassis_diag=chassis_diag,
+            chassis_rhs=chassis_rhs,
             char_length_override_m=char_len_override,
             top_prim_area_m2=top_prim_area_m2,
             bot_prim_area_m2=bot_prim_area_m2,
@@ -4573,7 +4950,7 @@ class CachedThermalModel:
         *,
         initial_temp_c: np.ndarray | None = None,
         rad_tol_c: float = 1.0e-3,
-        rad_max_iter: int = 8,
+        rad_max_iter: int = 24,
         top_n_hotspots: int | None = None,
         _cap_over_dt: np.ndarray | None = None,
         _prev_delta_t: np.ndarray | None = None,
@@ -4667,16 +5044,38 @@ class CachedThermalModel:
         target = np.zeros(self.n_total)
         if mats.edge_clamps:
             xx, yy = np.meshgrid(self.x_coords_mm, self.y_coords_mm)
+            layer_name_to_idx = {name: i for i, name in enumerate(self.layer_names)}
+            n_cells = self.ny * self.nx
             for clamp in mats.edge_clamps:
                 x, y = clamp.start_mm
                 u, v = np.subtract(clamp.end_mm, clamp.start_mm)
                 if not (u or v) or clamp.strip_width_mm <= 0:
                     raise ValueError("Invalid clamp dimensions")
+                if clamp.layers is not None:
+                    if not clamp.layers:
+                        raise ValueError("ThermalEdgeClamp.layers cannot be empty")
+                    unknown = [ln for ln in clamp.layers if ln not in layer_name_to_idx]
+                    if unknown:
+                        raise ValueError(f"ThermalEdgeClamp references unknown layers: {unknown!r}")
+                    target_layers = tuple(layer_name_to_idx[ln] for ln in clamp.layers)
+                else:
+                    target_layers = tuple(range(self.n_layers))
                 t = np.clip(((xx - x) * u + (yy - y) * v) / (u * u + v * v), 0, 1)
                 mask = np.hypot(xx - x - t * u, yy - y - t * v) <= clamp.strip_width_mm + 1e-10
                 if self.board_area_fraction is not None:
                     mask &= self.board_area_fraction > 0
-                ids = np.flatnonzero(np.tile(mask.ravel(), self.n_layers))
+                mask_flat = mask.ravel()
+                cell_ids = np.flatnonzero(mask_flat)
+                prim_parts = [li * n_cells + cell_ids for li in target_layers]
+                if len(self.sec_all_nodes):
+                    sec_mask = (
+                        np.isin(self.sec_all_layers, target_layers)
+                        & mask_flat[self.sec_all_cells]
+                    )
+                    sec_ids = self.sec_all_nodes[sec_mask]
+                    if len(sec_ids):
+                        prim_parts.append(sec_ids)
+                ids = np.concatenate(prim_parts) if prim_parts else np.zeros(0, dtype=np.int64)
                 if not len(ids) or fixed[ids].any():
                     raise ValueError("Empty or overlapping clamp strips")
                 fixed[ids] = True
@@ -4845,12 +5244,80 @@ class CachedThermalModel:
         large_steady = self.n_total >= 200_000 and _cap_over_dt is None
         amb = self.ambient_temp_c
         ta = amb + CELSIUS_TO_KELVIN
+        t_rad_c = (
+            float(mats.radiation_sink_temp_c)
+            if mats.radiation_sink_temp_c is not None
+            else amb
+        )
+        t_rad_k = t_rad_c + CELSIUS_TO_KELVIN
+        d_rad = t_rad_c - amb
+
+        # Pre-solve singularity guard for steady-state solves: every active board
+        # island must have at least one active heat-removal path.
+        if _cap_over_dt is None:
+            has_rad_path = bool(mats.include_radiation and mats.emissivity > 0.0)
+            has_conv_path = bool(
+                temp_dep_conv
+                or (
+                    has_forced_mode
+                    and (
+                        (mats.forced_h_conv_top_override_w_per_m2k or 0.0) > 0.0
+                        or (mats.forced_h_conv_bottom_override_w_per_m2k or 0.0) > 0.0
+                        or (mats.airflow_m_per_s or 0.0) > 0.0
+                        or not top_is_forced
+                        or not bot_is_forced
+                    )
+                )
+                or (not has_forced_mode and (mats.h_conv_top_w_per_m2k > 0.0 or mats.h_conv_bottom_w_per_m2k > 0.0))
+            )
+            if not has_rad_path and not has_conv_path:
+                has_sink = fixed.copy()
+                if self.board_sink_diag is not None:
+                    has_sink |= self.board_sink_diag > 0.0
+                if self.chassis_diag is not None:
+                    has_sink |= self.chassis_diag > 0.0
+                if self.solid_fixed_nodes.size:
+                    has_sink[self.solid_fixed_nodes] = True
+                for junc in self.junction_specs:
+                    if (
+                        junc.heatsink_rth_c_per_w is not None
+                        and ((junc.theta_jc_c_per_w or 0.0) + junc.heatsink_rth_c_per_w) > 0.0
+                    ):
+                        has_sink[junc.node_idx] = True
+                if not np.any(has_sink):
+                    raise ValueError(
+                        "Singular thermal problem: zero convection and radiation is disabled "
+                        "(or emissivity=0), with no edge clamps, chassis contacts, or conductive sinks."
+                    )
+                nz = np.abs(self.off_vals) > 0.0
+                adj = csr_matrix(
+                    (
+                        np.ones(int(np.count_nonzero(nz)), dtype=np.int8),
+                        (self.off_rows[nz], self.off_cols[nz]),
+                    ),
+                    shape=(self.n_total, self.n_total),
+                )
+                n_comp, labels = _connected_components(adj, directed=False)
+                active_nodes = np.ones(self.n_total, dtype=bool)
+                if self.board_area_fraction is not None:
+                    pad_mask = np.tile((self.board_area_fraction <= 0.0).ravel(), self.n_layers)
+                    active_nodes[: self.n_grid] = ~pad_mask
+                active_labels = np.unique(labels[active_nodes])
+                sink_labels = set(np.unique(labels[has_sink]).tolist())
+                for comp_id in active_labels:
+                    if int(comp_id) not in sink_labels:
+                        raise ValueError(
+                            "Singular thermal problem: thermally isolated board island has no "
+                            "active heat-removal path (zero convection, radiation disabled, and "
+                            "no edge clamp or conductive sink on that island)."
+                        )
+
 
         def film(rise, area, r_area, hc_fn, emissivity: float | None = None):
             """Return physical flux and tangent at the outer surface of a series resistance.
 
             Solve u = s + R q(s) locally (copper rise u, exposed surface rise s).
-            q_r is the exact fourth-power difference; its derivative is 4 eps sigma T^3.
+            q_r is the exact fourth-power difference to T_rad; its derivative is 4 eps sigma T^3.
             Natural-convection h is frozen only in the global Jacobian, not in q.
             """
             eff_eps_sig = (
@@ -4860,16 +5327,17 @@ class CachedThermalModel:
             )
             surf = np.asarray(rise, dtype=float)
             if r_area:
-                lo, hi = np.minimum(0.0, surf), np.maximum(0.0, surf)
+                lo = np.minimum(np.minimum(0.0, d_rad), surf)
+                hi = np.maximum(np.maximum(0.0, d_rad), surf)
             for _ in range(60):
                 hc = hc_fn(surf + amb)
                 ts = ta + surf
-                hr = eff_eps_sig * (ts + ta) * (ts * ts + ta * ta)
+                hr = eff_eps_sig * (ts + t_rad_k) * (ts * ts + t_rad_k * t_rad_k)
                 slope = hc + 4 * eff_eps_sig * ts**3
                 if not r_area:
                     break
-                err = surf + r_area * (hc + hr) * surf - rise
-                ok = abs(err) <= 2e-12 * (1 + abs(rise))
+                err = surf + r_area * (hc * surf + hr * (surf - d_rad)) - rise
+                ok = abs(err) <= 2e-12 * (1 + abs(rise) + abs(d_rad))
                 if np.all(ok):
                     break
                 lo = np.where(err < 0, surf, lo)
@@ -4880,14 +5348,18 @@ class CachedThermalModel:
                 raise RuntimeError("Surface film balance did not converge")
             sec = (hc + hr) / (1 + r_area * (hc + hr))
             tan = slope / (1 + r_area * slope)
-            return sec, tan, hr * surf * area, hc
+            q_conv = hc * surf * area
+            q_rad = hr * (surf - d_rad) * area
+            q_out = q_conv + q_rad
+            return sec, tan, q_out, q_rad, q_conv, hc
 
         def boundary(rises):
-            # K_sec @ u equals the physical outgoing watts at u, including coatings.
+            # q_b equals the physical outgoing watts at u, including coatings and affine T_rad.
             sec = np.zeros_like(rises)
             jac = np.zeros_like(rises)
+            q_b = np.zeros_like(rises)
             grid = rises[:self.n_grid].reshape(temp_c.shape)
-            face_w = rad_w = edge_w = 0.
+            face_conv_w = rad_w = edge_w = 0.
             h_face = []
             foot = []
             for i, (ids, area, res, ext, ea) in enumerate((
@@ -4902,10 +5374,11 @@ class CachedThermalModel:
                     if not len(group):
                         continue
                     u = grid[0 if i == 0 else -1] if is_main else rises[group]
-                    ks, kt, qr, h = film(u, aa, res, hc)
+                    ks, kt, q_out, qr, qc, h = film(u, aa, res, hc)
                     sec[group] += np.broadcast_to(ks*aa, u.shape).ravel()
                     jac[group] += np.broadcast_to(kt*aa, u.shape).ravel()
-                    face_w += float(np.sum(ks * aa * u))
+                    q_b[group] += np.broadcast_to(q_out, u.shape).ravel()
+                    face_conv_w += float(np.sum(qc))
                     rad_w += float(np.sum(qr))
                     if is_main:
                         h_face.append(h)
@@ -4923,12 +5396,14 @@ class CachedThermalModel:
                 for layer, ids in ((0, self.top_ids), (-1, self.bot_ids)):
                     u = grid[layer]
                     area = .5 * edge_area_m2
-                    ks, kt, _, _ = film(u, area, 0., edge_h)
+                    ks, kt, q_out, _, _, _ = film(u, area, 0., edge_h)
                     sec[ids] += (ks * area).ravel()
                     jac[ids] += (kt * area).ravel()
-                    edge_w += float(np.sum(ks * area * u))
+                    q_b[ids] += q_out.ravel()
+                    edge_w += float(np.sum(q_out))
 
             packages = np.zeros(n_junc)
+            pkg_heat = np.zeros(n_junc)
             for k, junc in enumerate(self.junction_specs):
                 has_ctop = junc.top_node_idx is not None
                 idx = junc.top_node_idx if has_ctop else junc.node_idx
@@ -4943,6 +5418,7 @@ class CachedThermalModel:
                         else ((theta or 0.) + junc.heatsink_rth_c_per_w)
                     )
                     gs = gt = 1. / res if res > 0 else 0.
+                    q_pkg = gs * rises[idx]
                 elif theta is not None and junc.body_area_m2 > 0.:
                     bot = self.n_layers > 1 and junc.layer_idx == self.n_layers - 1
                     orient = bot_orient if bot else top_orient
@@ -4974,20 +5450,23 @@ class CachedThermalModel:
                         return mats.h_conv_bottom_w_per_m2k if bot else mats.h_conv_top_w_per_m2k
 
                     r_film_area = 0.0 if has_ctop else (theta * junc.body_area_m2)
-                    gs, gt, _, _ = film(
+                    ks, kt, q_out, _, _, _ = film(
                         rises[idx],
                         junc.body_area_m2,
                         r_film_area,
                         case_h,
                         emissivity=junc.case_emissivity,
                     )
-                    gs *= junc.body_area_m2
-                    gt *= junc.body_area_m2
+                    gs = float(ks) * junc.body_area_m2
+                    gt = float(kt) * junc.body_area_m2
+                    q_pkg = float(q_out)
                 else:
-                    gs = gt = 0.
+                    gs = gt = q_pkg = 0.
                 packages[k] = gs
+                pkg_heat[k] = q_pkg
                 sec[idx] += gs
                 jac[idx] += gt
+                q_b[idx] += q_pkg
 
             solid_conv_w = 0.0
             solid_rad_w = 0.0
@@ -5061,6 +5540,7 @@ class CachedThermalModel:
                 np.add.at(jac, self.solid_ext_nodes, tan_s * area_s)
                 q_rad_f = hr_s * surf_s * area_s
                 q_tot_f = sec_s * area_s * u_s
+                np.add.at(q_b, self.solid_ext_nodes, q_tot_f)
                 q_conv_f = q_tot_f - q_rad_f
                 solid_conv_w = float(np.sum(q_conv_f))
                 solid_rad_w = float(np.sum(q_rad_f))
@@ -5114,6 +5594,7 @@ class CachedThermalModel:
 
                     np.add.at(sec, enodes, ks_v * eareas)
                     np.add.at(jac, enodes, kt_v * eareas)
+                    np.add.at(q_b, enodes, q_tot_v)
                     solid_ext_w += float(np.sum(q_tot_v))
                     solid_ext_rad_w += float(np.sum(q_rad_v))
                     for sid in np.unique(especs):
@@ -5123,21 +5604,9 @@ class CachedThermalModel:
                         )
 
             return (
-                sec,
-                jac,
-                face_w,
-                rad_w,
-                edge_w,
-                packages,
-                h_face,
-                foot,
-                solid_conv_w,
-                solid_rad_w,
-                per_solid_conv,
-                per_solid_rad,
-                solid_ext_w,
-                solid_ext_rad_w,
-                solid_ext_by_spec,
+                sec, jac, q_b, face_conv_w, rad_w, edge_w, packages, pkg_heat, h_face, foot,
+                solid_conv_w, solid_rad_w, per_solid_conv, per_solid_rad,
+                solid_ext_w, solid_ext_rad_w, solid_ext_by_spec,
             )
 
         static_diag = self.base_diag.copy()
@@ -5145,17 +5614,24 @@ class CachedThermalModel:
             static_diag += self.board_sink_diag
         if self.solid_fixed_nodes.size:
             np.add.at(static_diag, self.solid_fixed_nodes, self.solid_fixed_g)
+        if self.chassis_diag is not None:
+            static_diag += self.chassis_diag
         if _cap_over_dt is not None:
             static_diag += _cap_over_dt
+        rhs_eff = rhs.copy()
+        if self.board_sink_rhs is not None:
+            rhs_eff += self.board_sink_rhs
+        if self.chassis_rhs is not None:
+            rhs_eff += self.chassis_rhs
         # Evaluate the new physical boundary only once per accepted step.
         data = boundary(delta_t_flat)
         boundary_ok = False
         for rad_step in range(1, n_rad_loops + 1):
             check_solver_cancelled()
             rad_iters = rad_step
-            sec, jac = data[:2]
+            sec, jac, q_b = data[:3]
             diag = static_diag + jac
-            tangent_rhs = rhs + (jac - sec) * delta_t_flat
+            tangent_rhs = rhs_eff + jac * delta_t_flat - q_b
 
             if len(self._csr_diag_slots) == self.n_total:
                 csr_data = self._base_csr_data.copy()
@@ -5227,9 +5703,9 @@ class CachedThermalModel:
                     candidate[fixed] = target[fixed]
                 if np.all(candidate > -ta):
                     data = boundary(candidate)
-                    phys_res = rhs - mat_csr @ candidate + (jac-data[0])*candidate
+                    phys_res = rhs_eff - mat_csr @ candidate + jac * candidate - data[2]
                     if (not nonlinear_bc or np.linalg.norm(phys_res[free]) <=
-                            previous*(1-1e-4*relax) + max(1e-12, 1e-9*np.linalg.norm(rhs))):
+                            previous*(1-1e-4*relax) + max(1e-12, 1e-9*np.linalg.norm(rhs_eff))):
                         break
                 relax *= .5
             else:
@@ -5243,7 +5719,7 @@ class CachedThermalModel:
             max_diff = float(np.max(np.abs(candidate-x0_vec)))
             # Nonlinear balance cannot be resolved below the tolerance of the
             # final linear solve (large meshes may use iterative PCG).
-            flux_tol = max(5e-11, 1e-10 * np.linalg.norm(rhs),
+            flux_tol = max(5e-11, 1e-10 * np.linalg.norm(rhs_eff),
                            self._spd_solver.rtol * np.linalg.norm(reduced_rhs))
             if not nonlinear_bc or (
                 max_diff <= rad_tol_c
@@ -5256,10 +5732,12 @@ class CachedThermalModel:
         (
             sec_final,
             _,
-            face_heat_w,
+            q_b_final,
+            face_convection_heat_w,
             face_radiation_heat_w,
             edge_heat_w,
             g_top_solved,
+            pkg_heat_solved,
             hs,
             films,
             solid_conv_heat_w,
@@ -5270,6 +5748,7 @@ class CachedThermalModel:
             solid_ext_rad_w,
             solid_ext_by_spec,
         ) = data
+        face_heat_w = face_convection_heat_w + face_radiation_heat_w
         h_conv_top_last, h_conv_bot_last = hs
         h_eff_top_last, h_tot_bot_last = films
         # Keep the public multi-port thermal resistance a frozen SECANT response,
@@ -5333,7 +5812,7 @@ class CachedThermalModel:
                 t_solid_c = self.ambient_temp_c + delta_t_flat[s_nodes]
                 heat_to_top_w = float(np.sum(s_conds * (t_top - t_solid_c)))
             else:
-                heat_to_top_w = float(g_top_solved[k] * (t_top - self.ambient_temp_c))
+                heat_to_top_w = float(pkg_heat_solved[k])
             case_top_temp_c = float(t_top) if junc.top_node_idx is not None else None
             ratio = heat_to_board_w / eff_j_p if eff_j_p > 0.0 else 1.0
             margin_c = (junc.tj_max_c - t_j) if junc.tj_max_c is not None else None
@@ -5472,7 +5951,14 @@ class CachedThermalModel:
             self._last_converged_clamped = bool(clamp_ids)
             self._single_port_w = (
                 p_scale * self.port_power_w[0]
-                if len(self.port_refs) == 1 and not clamp_ids and joule_power_map_w is None
+                if (
+                    len(self.port_refs) == 1
+                    and not clamp_ids
+                    and joule_power_map_w is None
+                    and self.chassis_rhs is None
+                    and self.board_sink_rhs is None
+                    and d_rad == 0.0
+                )
                 else 0.0
             )
         self._last_delta_t_flat = delta_t_flat
@@ -5561,16 +6047,27 @@ class CachedThermalModel:
                 surface_area_scale=mesh_s.surface_area_scale,
             )
 
-        rise = temp_c - self.ambient_temp_c
         board_sink_heat_w = (
-            float(np.sum(self.board_sink_diag[: self.n_grid] * rise.ravel()))
+            float(
+                np.sum(
+                    self.board_sink_diag * delta_t_flat
+                    - (self.board_sink_rhs if self.board_sink_rhs is not None else 0.0)
+                )
+            )
             if self.board_sink_diag is not None
             else 0.0
         )
-        top_package_heat_w = (
-            float(np.sum(g_top_solved * (top_node_temp_c - self.ambient_temp_c)))
-            + solid_ext_heat_w
+        chassis_heat_w = (
+            float(
+                np.sum(
+                    self.chassis_diag * delta_t_flat
+                    - (self.chassis_rhs if self.chassis_rhs is not None else 0.0)
+                )
+            )
+            if self.chassis_diag is not None
+            else 0.0
         )
+        top_package_heat_w = float(np.sum(pkg_heat_solved)) + solid_ext_heat_w
         ambient_heat_w = (
             face_heat_w
             + edge_heat_w
@@ -5596,23 +6093,24 @@ class CachedThermalModel:
         else:
             mean_h_top = float(np.mean(h_conv_top_last))
             mean_h_bot = float(np.mean(h_conv_bot_last))
+        q_rad_offset_final = sec_final * delta_t_flat - q_b_final
+        clamp_residual = rhs_eff + q_rad_offset_final - mat_csr_solved @ delta_t_flat
+        removed = [float(clamp_residual[ids].sum()) for ids in clamp_ids]
         return Thermal25DResult(
             ambient_heat_w=ambient_heat_w,
             peak_map_c=peak_map if peak_map is not temp_c else None,
-            face_convection_heat_w=face_heat_w - face_radiation_heat_w,
+            face_convection_heat_w=face_convection_heat_w,
             face_radiation_heat_w=face_radiation_heat_w,
             edge_heat_w=edge_heat_w,
             board_sink_heat_w=board_sink_heat_w,
+            chassis_heat_w=chassis_heat_w,
             top_package_heat_w=top_package_heat_w,
             mean_h_conv_top_w_per_m2k=mean_h_top,
             mean_h_conv_bottom_w_per_m2k=mean_h_bot,
-            clamp_heat_w=(
-                removed := [
-                    float((rhs - mat_csr_solved @ delta_t_flat)[ids].sum()) for ids in clamp_ids
-                ]
-            ),
+            clamp_heat_w=removed,
             heat_balance_error_w=abs(
                 ambient_heat_w
+                + chassis_heat_w
                 + solid_fixed_bc_heat_w
                 + sum(removed)
                 + storage_heat_w
@@ -6078,7 +6576,7 @@ def solve_thermal_25d(
     solver: str = "auto",
     amg_threshold: int = 4_000,
     rad_tol_c: float = 1.0e-3,
-    rad_max_iter: int = 8,
+    rad_max_iter: int = 24,
     initial_temp_c: np.ndarray | None = None,
     edge_clamps: Sequence[ThermalEdgeClamp] = (),
     board_area_fraction: np.ndarray | None = None,
@@ -6092,6 +6590,7 @@ def solve_thermal_25d(
     contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
     max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
     max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
+    chassis_contacts: Sequence[ChassisContactSpec] = (),
 ) -> Thermal25DResult:
     """Solve steady-state 2.5D anisotropic PCB thermal conduction + convection/radiation."""
     if edge_clamps:
@@ -6123,6 +6622,7 @@ def solve_thermal_25d(
         contact_tol_mm=contact_tol_mm,
         max_voxels_per_solid=max_voxels_per_solid,
         max_total_voxels=max_total_voxels,
+        chassis_contacts=chassis_contacts,
     )
     return model.solve_with_joule(
         joule_power_map_w=joule_power_map_w,
@@ -6174,6 +6674,7 @@ def solve_transient_thermal_25d(
     contact_tol_mm: float = DEFAULT_CONTACT_TOL_MM,
     max_voxels_per_solid: int = DEFAULT_MAX_VOXELS_PER_SOLID,
     max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
+    chassis_contacts: Sequence[ChassisContactSpec] = (),
     record_snapshots: bool = False,
 ) -> TransientThermal25DResult:
     """Solve transient / pulsed 2.5D anisotropic PCB thermal FVM using Backward Euler."""
@@ -6206,6 +6707,7 @@ def solve_transient_thermal_25d(
         contact_tol_mm=contact_tol_mm,
         max_voxels_per_solid=max_voxels_per_solid,
         max_total_voxels=max_total_voxels,
+        chassis_contacts=chassis_contacts,
     )
     return model.solve_transient(
         duration_s=duration_s,
@@ -7261,6 +7763,8 @@ def solve_coupled_electro_thermal_from_board(
             h_conv_bottom_w_per_m2k=getattr(th_env, "h_conv_bottom_w_per_m2k", None),
             radiation=bool(getattr(th_env, "radiation", True)),
             emissivity=float(getattr(th_env, "emissivity", 0.85)),
+            radiation_sink_temp_c=getattr(th_env, "radiation_sink_temp_c", None),
+            edge_clamps=parse_edge_clamp_specs(getattr(th_env, "edge_clamps", None)),
             small_board_convection=bool(getattr(th_env, "small_board_convection", True)),
             edge_cooling=eff_edge_cooling,
             board_area_m2=b_area_m2,
@@ -7268,6 +7772,11 @@ def solve_coupled_electro_thermal_from_board(
         )
     else:
         eff_mats = materials = default_thermal_material_props().with_coatings(board)
+    chassis_contacts = (
+        parse_chassis_contact_specs(getattr(th_env, "chassis_contacts", None))
+        if th_env is not None
+        else ()
+    )
 
     if (
         include_board_outline
@@ -7388,6 +7897,7 @@ def solve_coupled_electro_thermal_from_board(
             board_area_fraction=board_area_frac,
             edge_perimeter_m=edge_perim_m,
             board_sinks=board_sinks,
+            chassis_contacts=chassis_contacts,
         )
 
     th_solve_lock: threading.Lock | None = None

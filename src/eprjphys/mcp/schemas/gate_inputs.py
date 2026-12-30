@@ -14,6 +14,11 @@ from pydantic import (
     StrictBool,
 )
 
+from eprjphys.orchestration.thermal_schemas import (
+    ChassisContactInput,
+    ThermalEdgeClampInput,
+)
+
 from .common import McpRequestModel
 from .power_inputs import MarginOptions
 from .study_inputs import ExposureOptions, HazardOptions
@@ -366,7 +371,7 @@ class IntentAnalysis(MarginOptions):
 
 
 class ThermalEnvironment(McpRequestModel):
-    convection: Literal["horizontal", "vertical", "forced", "constant"] | None = Field(
+    convection: Literal["horizontal", "vertical", "forced", "constant", "vacuum"] | None = Field(
         None, description="Convection mode."
     )
     airflow_m_per_s: NonNegativeFloat | None = Field(None, description="Airflow (m/s).")
@@ -374,16 +379,25 @@ class ThermalEnvironment(McpRequestModel):
         None, description="Airflow side."
     )
     airflow_char_length_mm: PositiveFloat | None = Field(None, description="Char length (mm).")
-    h_conv_top_w_per_m2k: PositiveFloat | None = Field(None, description="Top h (W/m^2K).")
-    h_conv_bottom_w_per_m2k: PositiveFloat | None = Field(None, description="Bottom h (W/m^2K).")
+    h_conv_top_w_per_m2k: NonNegativeFloat | None = Field(None, description="Top h (W/m^2K).")
+    h_conv_bottom_w_per_m2k: NonNegativeFloat | None = Field(None, description="Bottom h (W/m^2K).")
     radiation: StrictBool | None = Field(None, description="Radiation.")
     emissivity: float | None = Field(None, ge=0.0, le=1.0, description="Emissivity.")
+    radiation_sink_temp_c: float | None = Field(
+        None, ge=-270.0, le=500.0, description="Radiation sink temp (C)."
+    )
     edge_cooling: StrictBool | None = Field(None, description="Edge cooling.")
     connector_cooling: StrictBool | None = Field(None, description="Connector cooling.")
     connector_conductance_w_per_k: dict[str, NonNegativeFloat] | None = Field(
         None, description="Connector G (W/K)."
     )
     small_board_convection: StrictBool | None = Field(None, description="Plate correlation.")
+    edge_clamps: list[ThermalEdgeClampInput] | None = Field(
+        None, description="Dirichlet edge clamps."
+    )
+    chassis_contacts: list[ChassisContactInput] | None = Field(
+        None, description="Chassis contacts."
+    )
 
 
 class GateIntent(McpRequestModel):
