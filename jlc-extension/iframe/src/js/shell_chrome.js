@@ -54,47 +54,63 @@
   }
 
   function dispatchEscapeToHost(hostWin, hostDoc, targetEl) {
+    if (typeof EXT_IS_STORE_BUILD !== 'undefined' && EXT_IS_STORE_BUILD) return false;
+    let dispatched = false;
+    /* @@BEGIN_DEV_HOST_DOM */
     const dispatchTarget = targetEl || (hostDoc && (hostDoc.activeElement || hostDoc.body)) || hostWin;
-    if (!dispatchTarget || typeof dispatchTarget.dispatchEvent !== 'function') return false;
-    const KeyEvt = (hostWin && hostWin.KeyboardEvent) || KeyboardEvent;
-    const init = {
-      key: 'Escape',
-      code: 'Escape',
-      keyCode: 27,
-      which: 27,
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-    };
-    for (const type of ['keydown', 'keyup']) {
-      const synthetic = new KeyEvt(type, init);
-      try { synthetic.__eprjphysForwarded = true; } catch (_) {}
-      try {
-        Object.defineProperty(synthetic, 'keyCode', { value: 27 });
-        Object.defineProperty(synthetic, 'which', { value: 27 });
-      } catch (_eDef) {
-        // Ignore non-configurable keyCode/which
+    if (dispatchTarget && typeof dispatchTarget.dispatchEvent === 'function') {
+      const KeyEvt = (hostWin && hostWin.KeyboardEvent) || KeyboardEvent;
+      const init = {
+        key: 'Escape',
+        code: 'Escape',
+        keyCode: 27,
+        which: 27,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      };
+      for (const type of ['keydown', 'keyup']) {
+        const synthetic = new KeyEvt(type, init);
+        try { synthetic.__eprjphysForwarded = true; } catch (_) {}
+        try {
+          Object.defineProperty(synthetic, 'keyCode', { value: 27 });
+          Object.defineProperty(synthetic, 'which', { value: 27 });
+        } catch (_eDef) {
+          // Ignore non-configurable keyCode/which
+        }
+        dispatchTarget.dispatchEvent(synthetic);
       }
-      dispatchTarget.dispatchEvent(synthetic);
+      dispatched = true;
     }
-    return true;
+    /* @@END_DEV_HOST_DOM */
+    return dispatched;
   }
 
   function releaseFocusToHostCanvas(opts) {
-    const frame = typeof localPanelFrame === 'function' && localPanelFrame();
-    if (!frame) return false;
-    const { parent: parentWin } = window;
-    if (!parentWin || parentWin === window) return false;
-    try {
-      const root = frame?.closest?.('[id$="eprjphys_main_panel_dialog_box"], [role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
-        frame?.parentElement;
-      return returnPanelFocus(parentWin, frame, root, document, opts?.forwardEscape ? dispatchEscapeToHost : null);
-    } catch (_) {
-      // A cross-origin frame can only give up its own focus.
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      try { parentWin.focus(); } catch (_) {}
+    if (typeof EXT_IS_STORE_BUILD !== 'undefined' && EXT_IS_STORE_BUILD) {
+      try {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      } catch (_) {}
       return false;
     }
+    let released = false;
+    /* @@BEGIN_DEV_HOST_DOM */
+    const frame = typeof localPanelFrame === 'function' && localPanelFrame();
+    const { parent: parentWin } = window;
+    if (frame && parentWin && parentWin !== window) {
+      try {
+        const root = frame?.closest?.('[id$="eprjphys_main_panel_dialog_box"], [role="dialog"], .dialog, .modal, .window, .iframe-window, .eda-dialog') ||
+          frame?.parentElement;
+        released = returnPanelFocus(parentWin, frame, root, document, opts?.forwardEscape ? dispatchEscapeToHost : null);
+      } catch (_) {
+        // A cross-origin frame can only give up its own focus.
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        try { parentWin.focus(); } catch (_) {}
+        released = false;
+      }
+    }
+    /* @@END_DEV_HOST_DOM */
+    return released;
   }
 
   function syncPanelCollapsedFocusState(event) {
@@ -1563,6 +1579,11 @@
     const btn = $('btnRailTools');
     if (!popover || !btn) return false;
     const next = Boolean(open);
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      if (next) return EDS.MenuButton.open(popover, btn, opts);
+      EDS.MenuButton.close(popover, opts);
+      return false;
+    }
     const wasOpen = !popover.hidden;
     if (wasOpen === next) return wasOpen;
     popover.hidden = !next;
@@ -1575,6 +1596,9 @@
 
   function isToolsPopoverOpen() {
     const popover = $('edsToolsPopover');
+    if (popover && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      return EDS.MenuButton.isOpen(popover);
+    }
     return Boolean(popover && !popover.hidden);
   }
 
@@ -1582,6 +1606,20 @@
     const btn = $('btnRailTools');
     const popover = $('edsToolsPopover');
     if (!btn || !popover) return;
+    if (typeof EDS !== 'undefined' && EDS?.MenuButton) {
+      EDS.MenuButton.configure(popover, { trigger: btn, visibility: 'hidden' });
+      if (!popover.dataset.toolsBound) {
+        popover.dataset.toolsBound = '1';
+        popover.addEventListener('click', (ev) => {
+          const target = ev.target instanceof Element ? ev.target.closest('[data-tool-view]') : null;
+          if (!target) return;
+          const viewId = target.getAttribute('data-tool-view');
+          setToolsPopoverOpen(false);
+          if (viewId) Router.navigate(viewId, { trigger: 'tools' });
+        });
+      }
+      return;
+    }
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       setToolsPopoverOpen(!isToolsPopoverOpen());

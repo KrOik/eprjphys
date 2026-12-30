@@ -96,6 +96,7 @@ def _resolve_directory_payload(
             recovery_hints=[
                 "Run `eprjphys_workbench_sync` again to refresh the workspace snapshot.",
             ],
+            retry_safe=False,
         )
     status = run_vcs_status(repo_root=entry.managed_workspace_root, board_path=path)
     board_ref = mint_runtime_board_ref(
@@ -645,12 +646,43 @@ def _routing_flag(args: Mapping[str, Any], key: str) -> bool:
 
 def _check_snapshot(metadata: Mapping[str, Any], token: str) -> None:
     expected = metadata.get("workspace_token")
-    if expected and expected != token:
+    if (
+        not isinstance(token, str)
+        or not token.strip()
+        or not isinstance(expected, str)
+        or not expected.strip()
+        or expected != token
+    ):
         raise McpToolError(
             "The preview belongs to another PCB snapshot. Synchronize and replan.",
             error_code="STALE_BOARD",
+            recovery_hints=[
+                "Run `eprjphys_workbench_sync` on the active PCB and replan before applying.",
+            ],
             retry_safe=False,
         )
+
+
+def _resolve_live_managed_board(
+    runtime: McpRuntimeContext | None,
+    *,
+    bridge: Any,
+    target_client_id: str | None,
+    target_document_uuid: str | None,
+) -> tuple[str, Any, Path | None]:
+    live_client, entry = bound_live_snapshot(
+        runtime,
+        target_client_id=target_client_id,
+        target_document_uuid=target_document_uuid,
+        bridge=bridge,
+    )
+    raw_managed = getattr(entry, "managed_board_path", None)
+    if not isinstance(raw_managed, (str, Path)) or not str(raw_managed).strip():
+        return live_client, entry, None
+    managed = Path(raw_managed).resolve()
+    if not managed.exists():
+        return live_client, entry, None
+    return live_client, entry, managed
 
 
 def _resolve_patch_handles(
@@ -1167,7 +1199,7 @@ def run_workbench_equalize(
     from eprjphys.services.route_dispatch import panel_batch_error, route_source, snapshot_digest
 
     def blocked(reason: str) -> dict[str, Any]:
-        return {"ok": False, "status": "blocked", "error": reason}
+        return {"ok": False, "status": "blocked", "error": reason, "retry_safe": False}
 
     refs = args.get("patch_refs")
     if args.get("writer", "panel") != "panel" or (
@@ -1225,25 +1257,53 @@ def run_workbench_equalize(
         waive_esd_unrouted &= _routing_flag(request, "waive_esd_unrouted")
         diff_pairs = first["diff_pairs"]
         equal_groups = first["equal_groups"]
-    else:
-        if not path:
-            path = Path(
-                resolve_bound_live_board(
-                    runtime, target_client_id=client, target_document_uuid=document
-                )
-            )
-        digest = snapshot_digest(path)
-
     if args.get("board_ref"):
         record = resolve_runtime_board_record(runtime, args["board_ref"])
         _check_snapshot(record.metadata, token)
         if not refs:
             request["pcb_index"] = record.payload.get("pcb_index")
+
+    _, live_entry, managed_path = _resolve_live_managed_board(
+        runtime,
+        bridge=bridge,
+        target_client_id=client,
+        target_document_uuid=document,
+    )
+    if managed_path is None:
+        return blocked(
+            "No synchronized workspace PCB is available for the active panel. "
+            "Synchronize and replan."
+        )
+    live_token = getattr(live_entry, "board_token", None)
+    if live_token is not None:
+        _check_snapshot({"workspace_token": live_token}, token)
+    live_doc = getattr(live_entry, "document_uuid", None)
+    if document and live_doc and document != live_doc:
+        return blocked(
+            "Active panel document does not match the synchronized snapshot. "
+            "Synchronize and replan."
+        )
+    if not document and live_doc:
+        document = live_doc
+    if path is not None:
+        if path.resolve() != managed_path:
+            return blocked(
+                "Selected PCB path does not match the active synchronized panel snapshot. "
+                "Synchronize and replan."
+            )
+    else:
+        path = managed_path
+    if not refs:
+        digest = snapshot_digest(path)
+
     if not digest:
-        return blocked("Missing PCB snapshot. Refresh the preview.")
+        return blocked("Missing PCB snapshot. Synchronize and replan.")
     board, source_document = route_source(path, request.get("pcb_index"))
-    if document and source_document and document != source_document:
-        return blocked("Wrong target PCB.")
+    if document and (not source_document or document != source_document):
+        return blocked(
+            "Source PCB document UUID is missing or does not match the active panel. "
+            "Synchronize and replan."
+        )
     _, esd_pin_pairs_mil = _extract_esd_pin_pairs_payload(board) if waive_esd_unrouted else ([], [])
     extra_keepouts: list[tuple[float, float, float]] = []
     reply: dict[str, Any] = {}
@@ -1325,12 +1385,15 @@ def run_workbench_orchestrate(
     from eprjphys.services.remedy_service import _plan_anchor_routes_with_optional_dsn
     from eprjphys.services.route_dispatch import panel_batch_error, route_source, snapshot_digest
 
+    def blocked(reason: str) -> dict[str, Any]:
+        return {"ok": False, "status": "blocked", "error": reason, "retry_safe": False}
+
     raw_patch_refs = args.get("patch_refs")
     if args.get("writer", "panel") != "panel" or (
         raw_patch_refs is not None
         and (not isinstance(raw_patch_refs, (list, tuple)) or not raw_patch_refs)
     ):
-        return {"ok": False, "status": "blocked", "error": "Missing a panel routing plan."}
+        return blocked("Missing a panel routing plan.")
     preview_request = None
     preview_digest = None
     bridge = _require_bridge(runtime, action="orchestrate")
@@ -1346,7 +1409,7 @@ def run_workbench_orchestrate(
     sync_rules = _routing_flag(args, "sync_rules")
     max_retries = int(args["max_retries"]) if args.get("max_retries") is not None else 1
     if not 0 <= max_retries <= 3:
-        return {"ok": False, "status": "blocked", "error": "Expected zero to three retries."}
+        return blocked("Expected zero to three retries.")
     waive_esd_unrouted = _routing_flag(args, "waive_esd_unrouted")
 
     resolved_board_obj = resolve_board_path_from_selectors(
@@ -1368,14 +1431,14 @@ def run_workbench_orchestrate(
         if any("_length_batch" in p for p in patch_dicts) or not any(
             p.get("kind") == "route_anchor_span" for p in patch_dicts
         ):
-            return {"ok": False, "status": "blocked", "error": "Supply a route preview."}
+            return blocked("Supply a route preview.")
         if board_path and inferred_bp and Path(board_path).resolve() != Path(inferred_bp).resolve():
-            return {"ok": False, "status": "blocked", "error": "Route belongs to another PCB."}
+            return blocked("Route belongs to another PCB. Synchronize and replan.")
         board_path = board_path or inferred_bp
         selected = dict(args, target_document_uuid=document, target_client_id=client)
         error = panel_batch_error(patch_dicts, selected, board_path)
         if error:
-            return {"ok": False, "status": "blocked", "error": error}
+            return blocked(error)
 
     pcb_index = None
     if args.get("board_ref"):
@@ -1383,7 +1446,35 @@ def run_workbench_orchestrate(
         _check_snapshot(record.metadata, token)
         pcb_index = record.payload.get("pcb_index")
 
+    _, live_entry, managed_path = _resolve_live_managed_board(
+        runtime,
+        bridge=bridge,
+        target_client_id=client,
+        target_document_uuid=document,
+    )
+    if managed_path is None:
+        return blocked(
+            "No synchronized workspace PCB is available for the active panel. "
+            "Synchronize and replan."
+        )
+    live_token = getattr(live_entry, "board_token", None)
+    if live_token is not None:
+        _check_snapshot({"workspace_token": live_token}, token)
+    live_doc = getattr(live_entry, "document_uuid", None)
+    if document and live_doc and document != live_doc:
+        return blocked(
+            "Active panel document does not match the synchronized snapshot. "
+            "Synchronize and replan."
+        )
+    if not document and live_doc:
+        document = live_doc
+
     if raw_patch_refs:
+        if not board_path or Path(board_path).resolve() != managed_path:
+            return blocked(
+                "Selected PCB path does not match the active synchronized panel snapshot. "
+                "Synchronize and replan."
+            )
         tag = patch_dicts[0].get("_route_batch") or {}
         preview_request = tag.get("request")
         preview_digest = tag.get("digest")
@@ -1394,15 +1485,17 @@ def run_workbench_orchestrate(
                 args.get(k) and args[k] != preview_request.get(k)
                 for k in ("pair", "nets", "project_uuid")
             ):
-                return {"ok": False, "status": "blocked", "error": "Route targets changed."}
+                return blocked("Route targets changed. Synchronize and replan.")
         for patch in patch_dicts:
             patch.pop("_route_batch", None)
-        if board_path and Path(board_path).exists():
-            board, source_document = route_source(
-                Path(board_path), (preview_request or {}).get("pcb_index")
+        board, source_document = route_source(
+            Path(board_path), (preview_request or {}).get("pcb_index")
+        )
+        if document and (not source_document or source_document != document):
+            return blocked(
+                "Source PCB document UUID is missing or does not match the active panel. "
+                "Synchronize and replan."
             )
-            if document and source_document and source_document != document:
-                return {"ok": False, "status": "blocked", "error": "Wrong target PCB."}
         nets_in_patches = _infer_nets_from_patches(patch_dicts)
         # Sorted net names put USB_N before USB_P. Preserve the planner's polarity.
         by_pair = {}
@@ -1437,16 +1530,23 @@ def run_workbench_orchestrate(
                 }
             ]
     else:
-        if not board_path:
-            board_path = resolve_bound_live_board(
-                runtime,
-                target_client_id=client,
-                target_document_uuid=document,
-            )
+        if board_path:
+            if Path(board_path).resolve() != managed_path:
+                return blocked(
+                    "Selected PCB path does not match the active synchronized panel snapshot. "
+                    "Synchronize and replan."
+                )
+        else:
+            board_path = str(managed_path)
         preview_digest = snapshot_digest(Path(board_path))
+        if not preview_digest:
+            return blocked("Missing PCB snapshot. Synchronize and replan.")
         board, source_document = route_source(Path(board_path), pcb_index)
-        if document and source_document and source_document != document:
-            return {"ok": False, "status": "blocked", "error": "Wrong target PCB."}
+        if document and (not source_document or source_document != document):
+            return blocked(
+                "Source PCB document UUID is missing or does not match the active panel. "
+                "Synchronize and replan."
+            )
         plan, plan_dict = _plan_anchor_routes_with_optional_dsn(board, args)
         diff_pairs = list(getattr(plan, "diff_pairs", ()) or ())
         equal_groups = list(getattr(plan, "equal_groups", ()) or ())
@@ -1460,6 +1560,7 @@ def run_workbench_orchestrate(
                 "ok": False,
                 "status": "blocked",
                 "error": getattr(plan, "blocked_reason", None) or "Anchor-span routing blocked.",
+                "retry_safe": False,
                 "plan": plan_dict,
             }
 

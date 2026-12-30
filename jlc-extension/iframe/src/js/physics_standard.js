@@ -40,41 +40,92 @@
       Boolean(state.activeTarget && state.activeTarget.kind === 'split');
     const showPatches = () => !active() || patchOverlay || state.activeRightTab === 'patches' ||
       Boolean(state.activeTarget && state.activeTarget.kind === 'patch');
-    function closeMenu() {
-      if (!menuButton) return;
-      menuButton.setAttribute('aria-expanded','false');
-      menuButton = null;
-      $('stdMenu').hidden = true;
-    }
-    function menu(btn) {
-      const old = menuButton;
-      closeMenu();
-      if (old === btn) return;
-      const name = btn.dataset.stdMenu;
+    function closeMenu(opts) {
       const el = $('stdMenu');
+      if (el && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+        EDS.MenuButton.close(el, opts);
+        menuButton = null;
+        return;
+      }
+      if (!menuButton) return;
+      menuButton.setAttribute('aria-expanded', 'false');
+      menuButton = null;
+      if (el) {
+        el.hidden = true;
+        el.classList.remove('open');
+      }
+    }
+    function populateMenu(btn, el) {
+      if (!btn || !el) return;
+      const name = btn.dataset.stdMenu;
+      if (!name || !menuItems[name]) return;
       menuButton = btn;
-      btn.setAttribute('aria-expanded','true');
-      el.innerHTML = menuItems[name].map(([group,...items]) =>
-        `<div class="so-menu-heading">${group}</div>` + items.map(([title,id]) => {
+      const label = (btn.getAttribute('aria-label') || btn.textContent || '').replace(/[▾▴]/g, '').trim() || '物理分析菜单';
+      el.setAttribute('aria-label', label);
+      el.innerHTML = menuItems[name].map(([group, ...items], gi) =>
+        `<div class="so-menu-group" role="group" aria-labelledby="stdMenuGrp${gi}">` +
+        `<div class="so-menu-heading" id="stdMenuGrp${gi}">${esc(group)}</div>` +
+        items.map(([title, id]) => {
           if (name === 'display') {
-            const on = id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : $(id).checked;
-            return `<label class="so-menu-item"><span class="check-wrap"><input type="checkbox" data-filter="${id}" ${on?'checked':''}>${title}</span></label>`;
+            const on = id === 'splitsOverlay' ? splitsOverlay : id === 'patchOverlay' ? patchOverlay : Boolean(/** @type {HTMLInputElement|null} */ ($(id))?.checked);
+            return `<button type="button" class="btn btn-xs so-menu-item" role="menuitemcheckbox" aria-checked="${on ? 'true' : 'false'}" data-filter="${id}" tabindex="-1"><span class="so-menu-check" aria-hidden="true">${on ? '✓' : ''}</span><span>${esc(title)}</span></button>`;
           }
           const integrityAttr = (id === 'zprofile' || id === 'crosstalk') ? ` data-integrity-open="${id}"` : '';
-          return button(title, `data-choice="${id}"${integrityAttr} ${$(id)?.disabled?'disabled':''}`, 'so-menu-item');
-        }).join('')).join('<div class="so-menu-sep"></div>');
+          return button(title, `role="menuitem" tabindex="-1" data-choice="${id}"${integrityAttr} ${/** @type {HTMLButtonElement|null} */ ($(id))?.disabled ? 'disabled' : ''}`, 'so-menu-item');
+        }).join('') +
+        '</div>'
+      ).join('<div class="so-menu-sep" role="separator"></div>');
       if (name === 'signalReturn' || name === 'studies') {
         const signal = document.querySelector('[data-rtab="impedance"] svg');
         const impBtn = el.querySelector('[data-choice="impedance"]');
         if (signal && impBtn) impBtn.prepend(signal.cloneNode(true));
       }
-      el.hidden = false;
-      el.classList.add('open');
       const rect = btn.getBoundingClientRect();
       const zoom = el.getBoundingClientRect().width / el.offsetWidth;
-      el.style.left = Math.max(0,rect.right / zoom - el.offsetWidth) + 'px';
-      el.style.top = Math.max(0,Math.min((rect.bottom + 3) / zoom,innerHeight / zoom - el.offsetHeight)) + 'px';
-      /** @type {HTMLElement} */ (el.querySelector('button:not(:disabled),input'))?.focus({preventScroll:true});
+      el.style.left = Math.max(0, rect.right / zoom - el.offsetWidth) + 'px';
+      el.style.top = Math.max(0, Math.min((rect.bottom + 3) / zoom, innerHeight / zoom - el.offsetHeight)) + 'px';
+    }
+    function toggleDisplayFilter(btn) {
+      const id = btn.dataset.filter;
+      if (!id) return;
+      let next = btn.getAttribute('aria-checked') !== 'true';
+      if (id === 'splitsOverlay') {
+        splitsOverlay = next;
+      } else if (id === 'patchOverlay') {
+        patchOverlay = next;
+        const patchChk = /** @type {HTMLInputElement|null} */ ($('chkShowPatchOverlay'));
+        if (patchOverlay && patchChk && !patchChk.checked) patchChk.click();
+      } else {
+        const input = /** @type {HTMLInputElement|null} */ ($(id));
+        if (input) {
+          input.click();
+          next = Boolean(input.checked);
+        }
+      }
+      btn.setAttribute('aria-checked', next ? 'true' : 'false');
+      const chk = btn.querySelector('.so-menu-check');
+      if (chk) chk.textContent = next ? '✓' : '';
+      scheduleHeatmapRender();
+    }
+    function menu(btn) {
+      const el = $('stdMenu');
+      if (el && typeof EDS !== 'undefined' && EDS?.MenuButton) {
+        if (EDS.MenuButton.isOpen(el) && EDS.MenuButton.getActiveTrigger(el) === btn) {
+          EDS.MenuButton.close(el, { restoreFocus: false });
+        } else {
+          EDS.MenuButton.open(el, btn, { focus: 'first' });
+        }
+        return;
+      }
+      const old = menuButton;
+      closeMenu();
+      if (old === btn) return;
+      if (!el) return;
+      btn.setAttribute('aria-expanded', 'true');
+      el.hidden = false;
+      el.classList.add('open');
+      populateMenu(btn, el);
+      /** @type {HTMLElement} */ (el.querySelector('button:not(:disabled),input'))?.focus({ preventScroll: true });
     }
     function choose(id) {
       closeMenu();
@@ -781,32 +832,40 @@
         renderRightPane();
         focusFirstOverviewRow();
       };
-      $('stdMenu').onchange = ev=>{
-        if (!(ev.target instanceof HTMLInputElement)) return;
-        const id = ev.target.dataset.filter;
-        if (id === 'splitsOverlay') splitsOverlay = ev.target.checked;
-        else if (id === 'patchOverlay') {
-          patchOverlay = ev.target.checked;
-          if (patchOverlay && !$('chkShowPatchOverlay').checked) $('chkShowPatchOverlay').click();
-        } else if (id && $(id)) $(id).click();
-        scheduleHeatmapRender();
-      };
+      const stdMenuEl = $('stdMenu');
+      const hasMenuHelper = Boolean(stdMenuEl && typeof EDS !== 'undefined' && EDS?.MenuButton);
+      if (hasMenuHelper) {
+        EDS.MenuButton.configure(stdMenuEl, {
+          triggers: [...document.querySelectorAll('[data-std-menu]')],
+          visibility: 'both',
+          onOpen: (trig, el) => populateMenu(trig, el),
+          onClose: () => { menuButton = null; },
+        });
+      }
+      if (stdMenuEl) {
+        stdMenuEl.addEventListener('click', (ev) => {
+          const filterBtn = ev.target instanceof Element ? ev.target.closest('[role="menuitemcheckbox"][data-filter]') : null;
+          if (filterBtn instanceof HTMLElement) toggleDisplayFilter(filterBtn);
+        });
+      }
       document.addEventListener('click',ev=>{
         if (!active()) return;
         if (!(ev.target instanceof Element)) return;
         const target = ev.target.closest('[data-std-click],[data-std-menu],[data-choice]');
-        if (target instanceof HTMLElement && target.dataset.stdMenu) return menu(target);
+        if (!hasMenuHelper && target instanceof HTMLElement && target.dataset.stdMenu) return menu(target);
         if (target instanceof HTMLElement && target.dataset.stdClick) return $(target.dataset.stdClick)?.click();
         if (target instanceof HTMLElement && target.dataset.choice) return choose(target.dataset.choice);
-        if (menuButton && !$('stdMenu')?.contains(ev.target) && !ev.target.closest('#pcbCanvasToolbar')) closeMenu();
+        if (!hasMenuHelper && menuButton && !$('stdMenu')?.contains(ev.target) && !ev.target.closest('#pcbCanvasToolbar')) closeMenu();
       });
-      document.addEventListener('keydown',ev=>{
-        if (!menuButton || ev.key !== 'Escape') return;
-        ev.preventDefault();
-        menuButton.focus();
-        closeMenu();
-      });
-      window.addEventListener('resize',closeMenu);
+      if (!hasMenuHelper) {
+        document.addEventListener('keydown',ev=>{
+          if (!menuButton || ev.key !== 'Escape') return;
+          ev.preventDefault();
+          menuButton.focus();
+          closeMenu();
+        });
+      }
+      window.addEventListener('resize', () => closeMenu());
       Bus.on('context',sync);
       Bus.on('select',select);
       Bus.on('navigate',sync);

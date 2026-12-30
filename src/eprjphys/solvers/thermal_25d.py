@@ -51,6 +51,7 @@ from eprjphys.solvers.dc_ir_25d import (
     solve_roi_refined_ir,
 )
 from eprjphys.solvers.dc_types import ContactCalibration, CoupledRoiConfig, RoiBcMode
+from eprjphys.solvers.electro_thermal import is_electro_thermal_diverging
 from eprjphys.solvers.field_operator import branch_terms
 from eprjphys.solvers.mesh_25d import BoardDiscretization
 from eprjphys.solvers.mesh_geometry import (
@@ -417,6 +418,7 @@ class HeatSourceSpec:
     contact_clipped_to_board: bool = False
     uniform_component_area: bool = False
     package_family: str | None = None
+    case_emissivity: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -693,19 +695,42 @@ def pcb_natural_convection_h(
     return np.asarray(nusselt * k_air / char_length_m, dtype=np.float64)
 
 
+def _blend_mixed_convection_h(
+    h_forced: float | np.ndarray,
+    h_natural: float | np.ndarray,
+) -> float | np.ndarray:
+    """Churchill-Usagi cubic blend for assisting/transverse mixed convection."""
+    blended = (
+        np.asarray(h_forced, dtype=np.float64) ** 3 + np.asarray(h_natural, dtype=np.float64) ** 3
+    ) ** (1.0 / 3.0)
+    if np.ndim(h_forced) == 0 and np.ndim(h_natural) == 0:
+        return float(blended)
+    return np.asarray(blended, dtype=np.float64)
+
+
+def _heat_balance_ok(th_res: Thermal25DResult) -> bool:
+    """Check whether thermal global heat balance error is within tolerance."""
+    err = float(th_res.heat_balance_error_w)
+    if not math.isfinite(err):
+        return False
+    tol_w = max(1.0e-7, 1.0e-4 * abs(float(th_res.total_power_w)))
+    return abs(err) <= tol_w
+
+
 def pcb_forced_convection_h(
     airflow_m_per_s: float,
     char_length_m: float,
     *,
     ambient_temp_c: float = 25.0,
-) -> float:
+    temp_rise_c: float | np.ndarray = 0.0,
+) -> float | np.ndarray:
     """Mean forced-only h (W/m²/K) over a smooth isothermal flat plate.
 
     Çengel, Introduction to Thermodynamics and Heat Transfer, 2nd ed.,
     p. 567, external parallel flow. L is the actual streamwise distance.
     Laminar Pr >= 0.6, transition at Re_L = 5e5, combined laminar/turbulent
-    correlation through Re_L = 1e7 for 0.6 <= Pr <= 60. Air properties use
-    ambient as a small-temperature-rise approximation to film temperature.
+    correlation through Re_L = 1e7 for 0.6 <= Pr <= 60. Air properties are
+    evaluated at film temperature T_f = ambient_temp_c + 0.5 * temp_rise_c.
     Assumes forced flow dominates buoyancy (Gr/Re² << 1), no impinging jets.
     """
     u = float(airflow_m_per_s)
@@ -714,19 +739,25 @@ def pcb_forced_convection_h(
     flow_len_m = float(char_length_m)
     if not math.isfinite(flow_len_m) or flow_len_m <= 0.0:
         raise ValueError("char_length_m must be a positive finite streamwise length.")
-    t_ratio = (float(ambient_temp_c) + CELSIUS_TO_KELVIN) / 300.0
-    if not math.isfinite(t_ratio) or t_ratio <= 0.0:
-        raise ValueError("Ambient temperature must be positive and finite in kelvin.")
+    is_scalar = np.ndim(temp_rise_c) == 0
+    rise = np.asarray(temp_rise_c, dtype=np.float64)
+    film_k = float(ambient_temp_c) + CELSIUS_TO_KELVIN + 0.5 * rise
+    if not np.all(np.isfinite(film_k) & (film_k > 0.0)):
+        raise ValueError("Film temperature must be positive and finite in kelvin.")
+    t_ratio = film_k / 300.0
     nu = _AIR_NU_300K * t_ratio**_AIR_NU_EXP
     k_air = _AIR_K_300K * t_ratio**_AIR_K_EXP
     re_l = u * flow_len_m / nu
-    if re_l <= 5.0e5:
-        nu_forced = 0.664 * math.sqrt(re_l) * (_AIR_PR ** (1.0 / 3.0))
-    elif re_l <= 1.0e7:
-        nu_forced = (0.037 * (re_l**0.8) - 871.0) * (_AIR_PR ** (1.0 / 3.0))
-    else:
+    if np.any(re_l > 1.0e7):
         raise ValueError("Flat-plate forced convection requires Re_L <= 1e7.")
-    return float(nu_forced * k_air / flow_len_m)
+    pr_13 = _AIR_PR ** (1.0 / 3.0)
+    nu_lam = 0.664 * np.sqrt(re_l) * pr_13
+    nu_turb = (0.037 * (re_l**0.8) - 871.0) * pr_13
+    nu_forced = np.where(re_l <= 5.0e5, nu_lam, nu_turb)
+    h_forced = nu_forced * k_air / flow_len_m
+    if is_scalar:
+        return float(h_forced)
+    return np.asarray(h_forced, dtype=np.float64)
 
 
 # IPC-2152 calibration preset: single external 1 oz trace on a 1.78 mm (0.070 in) bare
@@ -982,6 +1013,7 @@ class _JunctionNodeSpec:
     case_char_length_m: float = 4.0e-3
     contact_nodes: np.ndarray | None = None
     package_family: str | None = None
+    case_emissivity: float | None = None
 
 
 _PACKAGE_JUNCTION_CAPACITANCE_PRIORS_J_PER_K: tuple[tuple[str, float], ...] = (
@@ -2884,6 +2916,14 @@ class CachedThermalModel:
                     cell_weights = np.r_[cell_weights, shares]
                     cell_weights /= cell_weights.sum()
 
+            case_emissivity: float | None = None
+            if src.case_emissivity is not None:
+                case_emissivity = float(src.case_emissivity)
+                if not math.isfinite(case_emissivity) or not (0.0 <= case_emissivity <= 1.0):
+                    raise ValueError(
+                        f"HeatSourceSpec {src.name!r} case_emissivity must be finite and in [0, 1]."
+                    )
+
             if src.theta_jb_c_per_w is not None:
                 theta_jb = float(src.theta_jb_c_per_w)
                 if theta_jb <= 0.0 or not math.isfinite(theta_jb):
@@ -2947,6 +2987,7 @@ class CachedThermalModel:
                         contact_nodes=contact_nodes,
                         case_char_length_m=case_len_m,
                         package_family=src.package_family,
+                        case_emissivity=case_emissivity,
                     )
                 )
             else:
@@ -3529,7 +3570,7 @@ class CachedThermalModel:
                         height_mm = float(box.max(axis=1).sum()) * self.dy_mm
             board_conv_options["half_short_side_m"] = 0.5 * mm_to_m(min(width_mm, height_mm))
         self.half_short_side_m = board_conv_options.get("half_short_side_m")
-        forced_pcb_h: float | None = None
+        forced_flow_len_m: float | None = None
         if small_pcb_conv and mats.airflow_m_per_s is not None and mats.airflow_m_per_s > 0.0:
             # With no prescribed flow direction assume parallel flow along x
             # on horizontal boards, along the height on vertical boards.
@@ -3538,15 +3579,16 @@ class CachedThermalModel:
                 flow_len_m = mm_to_m(
                     self.ny * self.dy_mm if top_orient == "vertical" else self.nx * self.dx_mm
                 )
-            forced_pcb_h = pcb_forced_convection_h(
+            pcb_forced_convection_h(
                 mats.airflow_m_per_s, flow_len_m, ambient_temp_c=self.ambient_temp_c
             )
+            forced_flow_len_m = flow_len_m
         has_forced_mode = (not temp_dep_conv) and (
             mats.airflow_m_per_s is not None
             or mats.forced_h_conv_top_override_w_per_m2k is not None
             or mats.forced_h_conv_bottom_override_w_per_m2k is not None
         )
-        has_airflow = forced_pcb_h is not None or not small_pcb_conv
+        has_airflow = forced_flow_len_m is not None or not small_pcb_conv
         top_is_forced = has_forced_mode and (
             mats.forced_h_conv_top_override_w_per_m2k is not None
             or (has_airflow and mats.airflow_side in {"both", "top"})
@@ -3556,7 +3598,7 @@ class CachedThermalModel:
             or (has_airflow and mats.airflow_side in {"both", "bottom"})
         )
         single_sided_forced = has_forced_mode and (not top_is_forced or not bot_is_forced)
-        if temp_dep_conv or single_sided_forced or forced_pcb_h is not None:
+        if temp_dep_conv or single_sided_forced or forced_flow_len_m is not None:
             n_rad_loops = max(rad_max_iter, 30)
         elif n_junc > 0:
             n_rad_loops = max(n_rad_loops, 3)
@@ -3603,14 +3645,21 @@ class CachedThermalModel:
                 if ov is not None:
                     return float(ov)
                 if is_f:
-                    if forced_pcb_h is not None:
+                    if forced_flow_len_m is not None:
+                        rise = t_face_c - self.ambient_temp_c
                         h_nat = conv_fn(
-                            t_face_c - self.ambient_temp_c,
+                            rise,
                             conv_len_m,
                             orient,
                             **board_conv_options,
                         )
-                        return np.maximum(forced_pcb_h, h_nat)
+                        h_forced = pcb_forced_convection_h(
+                            mats.airflow_m_per_s or 0.0,
+                            forced_flow_len_m,
+                            ambient_temp_c=self.ambient_temp_c,
+                            temp_rise_c=rise,
+                        )
+                        return _blend_mixed_convection_h(h_forced, h_nat)
                     return base_h
                 return conv_fn(
                     t_face_c - self.ambient_temp_c,
@@ -3627,30 +3676,34 @@ class CachedThermalModel:
             mats.include_radiation
             or temp_dep_conv
             or single_sided_forced
-            or forced_pcb_h is not None
+            or forced_flow_len_m is not None
         )
         warm_started = bool(np.any(delta_t_flat))
         projected = _refinement and warm_started and self.n_total > 125_000
         large_steady = self.n_total >= 200_000 and _cap_over_dt is None
         amb = self.ambient_temp_c
         ta = amb + CELSIUS_TO_KELVIN
-        eps_sig = mats.emissivity * STEFAN_BOLTZMANN if mats.include_radiation else 0.0
 
-        def film(rise, area, r_area, hc_fn):
+        def film(rise, area, r_area, hc_fn, emissivity: float | None = None):
             """Return physical flux and tangent at the outer surface of a series resistance.
 
             Solve u = s + R q(s) locally (copper rise u, exposed surface rise s).
             q_r is the exact fourth-power difference; its derivative is 4 eps sigma T^3.
             Natural-convection h is frozen only in the global Jacobian, not in q.
             """
+            eff_eps_sig = (
+                (mats.emissivity if emissivity is None else emissivity) * STEFAN_BOLTZMANN
+                if mats.include_radiation
+                else 0.0
+            )
             surf = np.asarray(rise, dtype=float)
             if r_area:
                 lo, hi = np.minimum(0.0, surf), np.maximum(0.0, surf)
             for _ in range(60):
                 hc = hc_fn(surf + amb)
                 ts = ta + surf
-                hr = eps_sig * (ts + ta) * (ts * ts + ta * ta)
-                slope = hc + 4 * eps_sig * ts**3
+                hr = eff_eps_sig * (ts + ta) * (ts * ts + ta * ta)
+                slope = hc + 4 * eff_eps_sig * ts**3
                 if not r_area:
                     break
                 err = surf + r_area * (hc + hr) * surf - rise
@@ -3732,17 +3785,31 @@ class CachedThermalModel:
                                orient=orient, bot=bot, area=junc.body_area_m2):
                         if override is not None:
                             return override
-                        if temp_dep_conv or (has_forced_mode and not forced) or forced_pcb_h is not None:
-                            natural = conv_fn(t-amb, length, orient, ambient_temp_c=amb)
-                            if forced and forced_pcb_h is not None:
-                                return np.maximum(natural, pcb_forced_convection_h(
-                                    mats.airflow_m_per_s or 0., math.sqrt(area),
-                                    ambient_temp_c=amb))
+                        if (
+                            temp_dep_conv
+                            or (has_forced_mode and not forced)
+                            or forced_flow_len_m is not None
+                        ):
+                            rise = t - amb
+                            natural = conv_fn(rise, length, orient, ambient_temp_c=amb)
+                            if forced and forced_flow_len_m is not None:
+                                h_forced = pcb_forced_convection_h(
+                                    mats.airflow_m_per_s or 0.0,
+                                    math.sqrt(area),
+                                    ambient_temp_c=amb,
+                                    temp_rise_c=rise,
+                                )
+                                return _blend_mixed_convection_h(h_forced, natural)
                             return natural
                         return mats.h_conv_bottom_w_per_m2k if bot else mats.h_conv_top_w_per_m2k
 
-                    gs, gt, _, _ = film(rises[idx], junc.body_area_m2,
-                                        theta*junc.body_area_m2, case_h)
+                    gs, gt, _, _ = film(
+                        rises[idx],
+                        junc.body_area_m2,
+                        theta * junc.body_area_m2,
+                        case_h,
+                        emissivity=junc.case_emissivity,
+                    )
                     gs *= junc.body_area_m2
                     gt *= junc.body_area_m2
                 else:
@@ -4822,6 +4889,7 @@ def solve_coupled_electro_thermal_25d(
     actual_dx_mm = dx_mm
     actual_dy_mm = dy_mm
     actual_bounds = bounds_mm
+    prev_peak_map: np.ndarray | None = None
 
     for step in range(1, max_iter + 1):
         check_solver_cancelled()
@@ -4906,7 +4974,13 @@ def solve_coupled_electro_thermal_25d(
         last_th = th_res
 
         assert isinstance(temp_field, np.ndarray)
-        raw_diff = float(np.max(np.abs(th_res.temperature_c - temp_field)))
+        if prev_peak_map is None:
+            prev_peak_map = temp_field.copy()
+        curr_peak_map = th_res.peak_map_c if th_res.peak_map_c is not None else th_res.temperature_c
+        raw_diff = max(
+            float(np.max(np.abs(th_res.temperature_c - temp_field))),
+            float(np.max(np.abs(curr_peak_map - prev_peak_map))),
+        )
         raw_diffs.append(raw_diff)
         peak_temps.append(th_res.peak_temp_c)
         _report_iteration(step, max_iter, raw_diff, tol_c)
@@ -4922,12 +4996,7 @@ def solve_coupled_electro_thermal_25d(
             )
         )
 
-        diverging = (
-            len(raw_diffs) >= 4
-            and raw_diffs[-1] > raw_diffs[-2] * 1.02
-            and raw_diffs[-2] > raw_diffs[-3] * 1.02
-            and peak_temps[-1] > peak_temps[-2] > peak_temps[-3]
-        )
+        diverging = is_electro_thermal_diverging(raw_diffs, peak_temps)
         if not np.isfinite(th_res.peak_temp_c) or th_res.peak_temp_c > max_safe_temp_c or diverging:
             via_report = check_via_currents(ir_res.via_currents, ambient_temp_c=ambient_temp_c)
             return CoupledElectroThermal25DResult(
@@ -4946,7 +5015,7 @@ def solve_coupled_electro_thermal_25d(
                 trace=trace,
             )
 
-        if raw_diff <= tol_c and th_res.boundary_converged:
+        if raw_diff <= tol_c and th_res.boundary_converged and _heat_balance_ok(th_res):
             via_report = check_via_currents(ir_res.via_currents, ambient_temp_c=ambient_temp_c)
             return CoupledElectroThermal25DResult(
                 converged=True,
@@ -4966,8 +5035,10 @@ def solve_coupled_electro_thermal_25d(
 
         if step == 1:
             temp_field = th_res.temperature_c.copy()
+            prev_peak_map = curr_peak_map.copy()
         else:
             temp_field = damping * th_res.temperature_c + (1.0 - damping) * temp_field
+            prev_peak_map = damping * curr_peak_map + (1.0 - damping) * prev_peak_map
 
     assert last_ir is not None and last_th is not None
     via_report = check_via_currents(last_ir.via_currents, ambient_temp_c=ambient_temp_c)

@@ -2615,7 +2615,10 @@
     function updateSelectedTableRow() {
       if (!revUi.panel) return;
       revUi.panel.querySelectorAll('tr[data-ecn-id]').forEach((tr) => {
-        tr.classList.toggle('selected', tr.getAttribute('data-ecn-id') === revUi.selectedEcnId);
+        const isSelected = tr.getAttribute('data-ecn-id') === revUi.selectedEcnId;
+        tr.classList.toggle('selected', isSelected);
+        const trigger = tr.querySelector('button[data-ecn-trigger]');
+        if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
       });
     }
 
@@ -2850,9 +2853,9 @@
             }) +
             '<button type="button" class="btn btn-xs' + (iso.active && iso.source === 'search' ? ' active' : '') + '" id="wsRevIsolateSearch" title="按当前搜索词隔离画布中的匹配网络或位号">画布隔离</button>' +
           '</div>' +
-          '<div class="ws-rev-chip-row">' +
+          '<div class="ws-rev-chip-row" role="group" aria-label="风险级别筛选">' +
             sevs.map((s) =>
-              '<button type="button" class="ws-rev-chip' + (sevFilter === s.k ? ' active' : '') + '" data-ecn-sev="' + s.k + '">' + s.l + '</button>'
+              '<button type="button" class="ws-rev-chip' + (sevFilter === s.k ? ' active' : '') + '" data-ecn-sev="' + s.k + '" aria-pressed="' + String(sevFilter === s.k) + '">' + s.l + '</button>'
             ).join('') +
           '</div>' +
         '</div>';
@@ -2865,11 +2868,17 @@
       const rows = filtered.map((e) => {
         const kind = inferChangeKind(e);
         const obj = [e.refdes, e.net, e.layer].filter(Boolean).join(' · ') || categoryZh(e.category);
-        const selCls = revUi.selectedEcnId === e.id ? ' selected' : '';
+        const isSelected = revUi.selectedEcnId === e.id;
+        const selCls = isSelected ? ' selected' : '';
         const st = ecnReviewStatus(e.id);
         const pinCnt = countPinsForEcn(e);
+        const ariaLabel = '查看 ECN ' + e.id + (e.title ? ('：' + e.title) : (obj ? ('：' + obj) : ''));
         return '<tr class="clickable' + selCls + '" data-ecn-id="' + escapeHtml(e.id) + '">' +
-          '<td class="ws-rev-mono">' + escapeHtml(e.id) + '</td>' +
+          '<td class="ws-rev-mono">' +
+            '<button type="button" class="ws-rev-row-trigger" data-ecn-trigger="' + escapeHtml(e.id) + '" aria-label="' + escapeHtml(ariaLabel) + '" aria-pressed="' + String(isSelected) + '">' +
+              escapeHtml(e.id) +
+            '</button>' +
+          '</td>' +
           '<td>' + EDS.ChangeChip(kind) + '</td>' +
           '<td class="ws-rev-mono">' + escapeHtml(obj) + '</td>' +
           '<td>' + escapeHtml(e.title) + '</td>' +
@@ -2995,7 +3004,7 @@
             '</div>' +
           '</div>' +
           '<div class="ws-rev-bom-actions">' +
-            '<span class="ws-rev-bom-count" id="wsRevBomCount">显示 <strong>' + filtered.length + ' / ' + allRows.length + '</strong> 项</span>' +
+            '<span class="ws-rev-bom-count" id="wsRevBomCount" role="status" aria-live="polite">显示 <strong>' + filtered.length + ' / ' + allRows.length + '</strong> 项</span>' +
             '<button type="button" class="btn btn-xs" id="wsRevExportBomCsv" title="导出当前筛选后的 BOM 与网表变更 CSV"' + (allRows.length === 0 ? ' disabled' : '') + '>导出 BOM CSV</button>' +
             (isFiltered ? '<button type="button" class="btn btn-xs" id="wsRevExportBomCsvAll" title="忽略当前筛选条件，导出全部 BOM 与网表变更 CSV">导出全部</button>' : '') +
           '</div>' +
@@ -3014,34 +3023,44 @@
         });
       }
 
-      const sortHeaders = [
-        { col: 'ref', label: '对象' },
-        { col: 'kind', label: '变更' },
-        { col: 'desc', label: '明细' },
-        { col: 'delta', label: '偏移/类别' },
+      const bomSortColumns = [
+        { key: 'ref', label: '对象', defaultDir: 'asc' },
+        { key: 'kind', label: '变更', defaultDir: 'asc' },
+        { key: 'desc', label: '明细', defaultDir: 'asc' },
+        { key: 'delta', label: '偏移/类别', defaultDir: 'asc' },
       ];
-      const theadCells = sortHeaders.map((h) => {
-        const isAct = revUi.bomSortCol === h.col;
-        const ariaSort = isAct ? (revUi.bomSortDir === 'desc' ? 'descending' : 'ascending') : 'none';
-        const arrow = isAct ? (revUi.bomSortDir === 'desc' ? '↓' : '↑') : '↕';
-        return '<th aria-sort="' + ariaSort + '">' +
-          '<button type="button" class="ws-rev-sort-btn' + (isAct ? ' active' : '') + '" data-bom-sort="' + h.col + '">' +
-            '<span>' + h.label + '</span><span class="ws-rev-sort-icon" aria-hidden="true">' + arrow + '</span>' +
-          '</button></th>';
-      }).join('');
+      const bomSortState = { key: revUi.bomSortCol, dir: revUi.bomSortDir };
+      const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
+      const theadRowHtml = tblCtrl
+        ? tblCtrl.renderHeaderRow(bomSortColumns, bomSortState)
+        : ('<tr>' + bomSortColumns.map((h) => {
+            const isAct = revUi.bomSortCol === h.key;
+            const ariaSort = isAct ? (revUi.bomSortDir === 'desc' ? 'descending' : 'ascending') : 'none';
+            const arrow = isAct ? (revUi.bomSortDir === 'desc' ? '▼' : '▲') : '↕';
+            return '<th class="sortable' + (isAct ? ' is-sorted' : '') + '" data-sort-key="' + h.key + '" aria-sort="' + ariaSort + '">' +
+              '<button type="button" class="th-sort-btn" data-sort-key="' + h.key + '" data-default-dir="asc">' +
+                '<span class="th-sort-label">' + h.label + '</span>' +
+                '<span class="sort-arrow ' + (isAct ? 'is-active' : 'is-idle') + '" aria-hidden="true">' + arrow + '</span>' +
+              '</button></th>';
+          }).join('') + '</tr>');
 
       return filterBar +
-        '<table class="ws-rev-table">' +
-          '<thead><tr>' + theadCells + '</tr></thead>' +
+        '<table class="ws-rev-table" data-ws-rev-bom-table>' +
+          '<thead>' + theadRowHtml + '</thead>' +
           '<tbody>' +
-          filtered.map((r) =>
-            '<tr class="clickable" data-bom-ref="' + escapeHtml(r.ref) + '">' +
-              '<td class="ws-rev-mono"><strong>' + escapeHtml(r.ref) + '</strong></td>' +
+          filtered.map((r) => {
+            const ariaLabel = '定位变更对象 ' + r.ref + (r.desc ? ('：' + r.desc) : '');
+            return '<tr class="clickable" data-bom-ref="' + escapeHtml(r.ref) + '">' +
+              '<td class="ws-rev-mono">' +
+                '<button type="button" class="ws-rev-row-trigger" data-bom-trigger="' + escapeHtml(r.ref) + '" aria-label="' + escapeHtml(ariaLabel) + '">' +
+                  '<strong>' + escapeHtml(r.ref) + '</strong>' +
+                '</button>' +
+              '</td>' +
               '<td>' + EDS.ChangeChip(r.kind) + '</td>' +
               '<td>' + escapeHtml(r.desc) + '</td>' +
               '<td class="ws-rev-mono">' + escapeHtml(r.delta) + '</td>' +
-            '</tr>'
-          ).join('') +
+            '</tr>';
+          }).join('') +
           '</tbody></table>';
     }
 
@@ -4056,6 +4075,7 @@
             : ctx;
           drawerBodyEl.innerHTML = renderDrawerBodyHtml(vcsCurrentDiff(), curCtx);
           bindDiffErrorActions(drawerBodyEl);
+          bindBomSortHeaders(drawerBodyEl);
         }
       };
       panel.querySelectorAll('[data-rev-tab]').forEach((btn) => {
@@ -4093,13 +4113,31 @@
       bindCanvasInteraction(panel);
     }
 
+    function bindBomSortHeaders(body) {
+      if (!body || typeof PhysicsTableController === 'undefined' || !PhysicsTableController) return;
+      const bomTable = body.querySelector('table[data-ws-rev-bom-table]');
+      if (!bomTable) return;
+      const tabState = { sort: { key: revUi.bomSortCol, dir: revUi.bomSortDir } };
+      PhysicsTableController.bindSortHeaders(bomTable, tabState, (nextSort) => {
+        clearTimeout(revUi.bomSearchTimer);
+        revUi.bomSortCol = nextSort.key;
+        revUi.bomSortDir = nextSort.dir;
+        const diff = vcsCurrentDiff();
+        if (diff) {
+          body.innerHTML = renderBomDrawerHtml(diff);
+          bindBomSortHeaders(body);
+        }
+      }, { focusRoot: body });
+    }
+
     const boundDrawers = new WeakSet();
     function bindDrawerBodyEvents(panel) {
       const body = panel.querySelector('#wsRevDrawerBody');
-      if (!body || boundDrawers.has(body)) return;
+      if (!body) return;
+      bindBomSortHeaders(body);
+      if (boundDrawers.has(body)) return;
       boundDrawers.add(body);
       let timer;
-      let bomTimer;
       body.addEventListener('input', ev => {
         const input = ev.target;
         if (input.id === 'wsRevEcnSearch') {
@@ -4124,13 +4162,14 @@
         }
         if (input.id === 'wsRevBomSearch') {
           revUi.bomQuery = input.value;
-          clearTimeout(bomTimer);
+          clearTimeout(revUi.bomSearchTimer);
           const diff = vcsCurrentDiff();
-          bomTimer = setTimeout(() => {
+          revUi.bomSearchTimer = setTimeout(() => {
             if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
             const focus = document.activeElement === input;
             const start = input.selectionStart, end = input.selectionEnd;
             body.innerHTML = renderBomDrawerHtml(diff);
+            bindBomSortHeaders(body);
             const next = body.querySelector('#wsRevBomSearch');
             if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
           }, 100);
@@ -4184,9 +4223,10 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],[data-bom-sort],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
+        const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
         if (el.id === 'wsRevIsolateSearch') {
           const iso = ensureIsolationState();
           if (iso.active && iso.source === 'search') {
@@ -4201,27 +4241,47 @@
           scheduleDraw();
         } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
-          resolveDeps().AppStore.patchVcs({ ecnSevFilter: el.getAttribute('data-ecn-sev') });
-          if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
-          updateEcnStepperUi();
-        } else if (el.hasAttribute('data-bom-domain')) {
-          clearTimeout(bomTimer);
-          revUi.bomDomain = el.getAttribute('data-bom-domain') || 'all';
-          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
-        } else if (el.hasAttribute('data-bom-kind')) {
-          clearTimeout(bomTimer);
-          revUi.bomKind = el.getAttribute('data-bom-kind') || 'all';
-          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
-        } else if (el.hasAttribute('data-bom-sort')) {
-          clearTimeout(bomTimer);
-          const col = el.getAttribute('data-bom-sort') || '';
-          if (revUi.bomSortCol === col) {
-            revUi.bomSortDir = revUi.bomSortDir === 'asc' ? 'desc' : 'asc';
+          const sev = el.getAttribute('data-ecn-sev') || 'all';
+          resolveDeps().AppStore.patchVcs({ ecnSevFilter: sev });
+          const rerender = () => {
+            if (diff) body.innerHTML = renderEcnDrawerHtml(diff);
+            updateEcnStepperUi();
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-ecn-sev="' + sev + '"]', rerender);
           } else {
-            revUi.bomSortCol = col;
-            revUi.bomSortDir = 'asc';
+            rerender();
           }
-          if (diff) body.innerHTML = renderBomDrawerHtml(diff);
+        } else if (el.hasAttribute('data-bom-domain')) {
+          clearTimeout(revUi.bomSearchTimer);
+          const domain = el.getAttribute('data-bom-domain') || 'all';
+          revUi.bomDomain = domain;
+          const rerender = () => {
+            if (diff) {
+              body.innerHTML = renderBomDrawerHtml(diff);
+              bindBomSortHeaders(body);
+            }
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-bom-domain="' + domain + '"]', rerender);
+          } else {
+            rerender();
+          }
+        } else if (el.hasAttribute('data-bom-kind')) {
+          clearTimeout(revUi.bomSearchTimer);
+          const kind = el.getAttribute('data-bom-kind') || 'all';
+          revUi.bomKind = kind;
+          const rerender = () => {
+            if (diff) {
+              body.innerHTML = renderBomDrawerHtml(diff);
+              bindBomSortHeaders(body);
+            }
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-bom-kind="' + kind + '"]', rerender);
+          } else {
+            rerender();
+          }
         } else if (el.id === 'wsRevExportBomCsv') {
           exportBomNetlistCsv({ all: false });
         } else if (el.id === 'wsRevExportBomCsvAll') {

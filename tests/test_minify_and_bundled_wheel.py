@@ -170,10 +170,10 @@ def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
         if node:
             scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", packaged_html, flags=re.S | re.I)
             assert len(scripts) >= 1
+            assert "hot_update.js" not in names
             payload = {
                 "dist": zf.read("dist/index.js").decode("utf-8"),
                 "task": zf.read("task_module.js").decode("utf-8"),
-                "hot": zf.read("hot_update.js").decode("utf-8"),
                 "inlineScripts": scripts,
             }
             payload_file = tmp_path / "scripts.json"
@@ -183,7 +183,6 @@ def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
                 "const p = JSON.parse(fs.readFileSync(process.argv[1], 'utf8'));"
                 "new vm.Script(p.dist, {filename:'dist/index.js'});"
                 "new vm.Script(p.task, {filename:'task_module.js'});"
-                "new vm.Script(p.hot, {filename:'hot_update.js'});"
                 "p.inlineScripts.forEach((s, i) => new vm.Script(s, {filename:'iframe#'+i}));"
             )
             subprocess.run([node, "-e", verify_node, str(payload_file)], check=True, timeout=15)

@@ -286,11 +286,14 @@ def panel_batch_error(patches: list[dict], args: Mapping[str, Any], path: str | 
         for index, tag in enumerate(tags)
     ):
         return "Supply the complete ordered patch_refs from one panel preview."
-    if args.get("board_ref") and first["board_ref"] != args["board_ref"]:
+    if args.get("board_ref") and first.get("board_ref") != args["board_ref"]:
         return "Route preview belongs to another board."
     for key, selector in (("document", "target_document_uuid"), ("client", "target_client_id")):
-        if first[key] and first[key] != args.get(selector):
-            return "Use the panel and document selected when planning."
-    if first["digest"] and (not path or first["digest"] != snapshot_digest(Path(path))):
-        return "Board snapshot changed. Refresh and replan."
+        expected = first.get(key)
+        actual = args.get(selector)
+        if (expected or actual) and expected != actual:
+            return "Use the panel and document selected when planning. Synchronize and replan."
+    digest = first.get("digest")
+    if not digest or not path or digest != snapshot_digest(Path(path)):
+        return "Board snapshot is missing or changed. Synchronize and replan."
     return None

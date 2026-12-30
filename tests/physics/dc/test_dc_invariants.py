@@ -159,8 +159,229 @@ def test_coupled_electro_thermal_temperature_drift() -> None:
 
     assert coupled.converged is True
     assert coupled.thermal_runaway_risk is False
+    assert coupled.exceeded_safe_temp is False
+    assert 0.0 < coupled.feedback_gain < 1.0
     assert coupled.steady_temp_c > 40.0
     assert coupled.final_ir_result.sink_avg_ir_drop_v > cold.sink_avg_ir_drop_v
+
+
+def test_straight_trace_grid_refinement_and_temperature_sweep() -> None:
+    """Canonical straight-trace refinement (dx = w/4..w/32) and rho(T) sweep (20..120 C)."""
+    length_mm = 10.0
+    width_mm = 2.0
+    thickness_m = oz_to_m(1.0)
+    current_a = 3.0
+
+    for divisor in (4, 8, 16, 32):
+        dx_m = mm_to_m(width_mm / divisor)
+        ny = divisor
+        nx = int(round(length_mm / (width_mm / divisor))) + 1
+        copper = np.ones((ny, nx), dtype=bool)
+        src = np.zeros_like(copper)
+        snk = np.zeros_like(copper)
+        src[:, 0] = True
+        snk[:, -1] = True
+
+        for temp_c in (20.0, 25.0, 85.0, 120.0):
+            exact = trace_ir_drop_and_power(
+                mm_to_m(length_mm), mm_to_m(width_mm), thickness_m, current_a, temp_c=temp_c
+            )
+            fvm = solve_dc_ir_grid(copper, dx_m, dx_m, thickness_m, src, snk, current_a, temp_c=temp_c)
+
+            assert math.isclose(fvm.effective_resistance_ohm, exact.resistance_ohm, rel_tol=1e-6)
+            assert math.isclose(fvm.sink_avg_ir_drop_v, exact.voltage_drop_v, rel_tol=1e-6)
+            assert math.isclose(fvm.joule_power_w, exact.joule_power_w, rel_tol=1e-6)
+            assert math.isclose(
+                fvm.peak_current_density_a_per_mm2, exact.current_density_a_per_mm2, rel_tol=1e-4
+            )
+
+
+def test_lcorner_90deg_squares_peaking_and_symmetry() -> None:
+    """Canonical 90-degree L-corner (W=4 mm, 3W legs) refinement, |J| crowding, and symmetry."""
+    width_mm = 4.0
+    thickness_m = oz_to_m(1.0)
+    current_a = 1.0
+    temp_c = 25.0
+    r_sheet = copper_resistivity(temp_c) / thickness_m
+
+    corner_squares: list[float] = []
+    for n in (4, 8, 16, 32):
+        dx_m = mm_to_m(width_mm / n)
+        size = 4 * n
+        copper = np.zeros((size, size), dtype=bool)
+        copper[:n, :] = True
+        copper[:, size - n :] = True
+        src = np.zeros_like(copper)
+        snk = np.zeros_like(copper)
+        src[:n, 0] = True
+        snk[-1, size - n :] = True
+
+        res = solve_dc_ir_grid(copper, dx_m, dx_m, thickness_m, src, snk, current_a, temp_c=temp_c)
+        total_sq = res.effective_resistance_ohm / r_sheet
+        leg_sq = (3.0 * n - 0.5) / n
+        corner_squares.append(total_sq - 2.0 * leg_sq)
+
+        j_inner = float(res.current_density_a_per_mm2[n - 1, size - n])
+        j_outer = float(res.current_density_a_per_mm2[0, size - 1])
+        assert j_inner / j_outer > 5.0
+        assert math.isclose(j_inner, res.peak_current_density_a_per_mm2, rel_tol=1e-9)
+
+        if n == 8:
+            res_rot = solve_dc_ir_grid(
+                np.rot90(copper, k=1),
+                dx_m,
+                dx_m,
+                thickness_m,
+                np.rot90(src, k=1),
+                np.rot90(snk, k=1),
+                current_a,
+                temp_c=temp_c,
+            )
+            assert float(np.nanmax(np.abs(res_rot.voltage_v - np.rot90(res.voltage_v, k=1)))) < 1e-10
+
+            res_mirror = solve_dc_ir_grid(
+                np.fliplr(copper),
+                dx_m,
+                dx_m,
+                thickness_m,
+                np.fliplr(src),
+                np.fliplr(snk),
+                current_a,
+                temp_c=temp_c,
+            )
+            assert float(np.nanmax(np.abs(res_mirror.voltage_v - np.fliplr(res.voltage_v)))) < 1e-10
+
+    assert all(corner_squares[i] > corner_squares[i + 1] for i in range(len(corner_squares) - 1))
+    assert 0.55 <= corner_squares[-1] <= 0.565
+
+
+def test_coupled_electro_thermal_fixed_point_and_stability_boundary() -> None:
+    """Verify exact feedback gain, closed-form T*, safe-temp cap separation, and step-1 runaway."""
+    nx, ny = 51, 5
+    length_m = mm_to_m(50.0)
+    width_m = mm_to_m(2.0)
+    thickness_m = oz_to_m(1.0)
+    dx_m = length_m / (nx - 1)
+    dy_m = width_m / ny
+    ambient_c = 25.0
+
+    copper = np.ones((ny, nx), dtype=bool)
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:, 0] = True
+    snk[:, -1] = True
+
+    r_0_ohm = trace_ir_drop_and_power(length_m, width_m, thickness_m, 1.0, temp_c=20.0).resistance_ohm
+
+    # 1. Stable verification straight trace (g = 0.35, I = 10 A -> T* = 164.7054 C)
+    g_stable = 0.35
+    i_stable = 10.0
+    r_th_stable = g_stable / ((i_stable**2) * r_0_ohm * CU_ALPHA_20C)
+    t_star_stable = (
+        ambient_c + r_th_stable * (i_stable**2) * r_0_ohm * (1.0 - 20.0 * CU_ALPHA_20C)
+    ) / (1.0 - g_stable)
+    assert math.isclose(t_star_stable, 164.7054, abs_tol=1e-3)
+
+    res_stable = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_stable,
+        r_theta_c_per_w=r_th_stable,
+        ambient_temp_c=ambient_c,
+    )
+    assert res_stable.converged is True
+    assert res_stable.thermal_runaway_risk is False
+    assert res_stable.exceeded_safe_temp is False
+    assert math.isclose(res_stable.feedback_gain, g_stable, rel_tol=1e-6)
+    assert math.isclose(res_stable.steady_temp_c, t_star_stable, abs_tol=0.01)
+
+    # 2. Stable high-device-power above default 250 C cap (g = 0.000440, P_dev = 10 W, R_th = 23 C/W)
+    g_high_pdev = 0.000440
+    r_th_high_pdev = 23.0
+    p_dev_high = 10.0
+    i_high_pdev = math.sqrt(g_high_pdev / (r_th_high_pdev * r_0_ohm * CU_ALPHA_20C))
+    t_star_high_pdev = (
+        ambient_c
+        + r_th_high_pdev * (p_dev_high + (i_high_pdev**2) * r_0_ohm * (1.0 - 20.0 * CU_ALPHA_20C))
+    ) / (1.0 - g_high_pdev)
+    assert math.isclose(t_star_high_pdev, 255.22, abs_tol=0.01)
+
+    res_high_pdev = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_high_pdev,
+        r_theta_c_per_w=r_th_high_pdev,
+        device_power_w=p_dev_high,
+        ambient_temp_c=ambient_c,
+    )
+    assert res_high_pdev.converged is False
+    assert res_high_pdev.thermal_runaway_risk is False
+    assert res_high_pdev.exceeded_safe_temp is True
+    assert math.isclose(res_high_pdev.feedback_gain, g_high_pdev, rel_tol=1e-6)
+
+    # 3. Unstable positive-feedback regime with raised cap (g = 1.02, max_safe_temp_c = 5000 C)
+    g_unstable = 1.02
+    i_unstable = 10.0
+    r_th_unstable = g_unstable / ((i_unstable**2) * r_0_ohm * CU_ALPHA_20C)
+    res_unstable = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_unstable,
+        r_theta_c_per_w=r_th_unstable,
+        ambient_temp_c=ambient_c,
+        max_safe_temp_c=5000.0,
+        max_iter=15,
+    )
+    assert res_unstable.iterations == 1
+    assert res_unstable.converged is False
+    assert res_unstable.thermal_runaway_risk is True
+    assert math.isclose(res_unstable.feedback_gain, g_unstable, rel_tol=1e-6)
+
+    # 4. Exact unity-gain boundary (g = 1.0) and non-finite temperature both trigger step-1 runaway
+    r_th_unity = 1.0 / ((i_unstable**2) * r_0_ohm * CU_ALPHA_20C)
+    res_unity = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_unstable,
+        r_theta_c_per_w=r_th_unity,
+        ambient_temp_c=ambient_c,
+        max_safe_temp_c=5000.0,
+    )
+    assert res_unity.iterations == 1
+    assert res_unity.converged is False
+    assert res_unity.thermal_runaway_risk is True
+    assert math.isclose(res_unity.feedback_gain, 1.0, rel_tol=1e-6)
+
+    res_nonfinite = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=1.0,
+        r_theta_c_per_w=10.0,
+        ambient_temp_c=float("nan"),
+    )
+    assert res_nonfinite.iterations == 1
+    assert res_nonfinite.converged is False
+    assert res_nonfinite.thermal_runaway_risk is True
 
 
 def test_analytical_helpers_sanity() -> None:

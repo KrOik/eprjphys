@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel
+from eprjphys.mcp.schemas.common import BoardSourceMixin, McpOutputModel, path_extra
 
 from .field_inputs import Aggressor, LoopOptions, Victim
 from .study_inputs import (
@@ -90,6 +90,7 @@ class SignalStudyRequest(BoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     nets: list[str] | None = Field(
         default=None,
@@ -259,6 +260,7 @@ class SignalLoopstudyRequest(BoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Optional path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     config: LoopOptions | None = Field(
         None,
@@ -279,6 +281,7 @@ class SignalGndnoiseRequest(BoardSourceMixin):
     intent_path: str | None = Field(
         default=None,
         description="Path to power-intent.yaml.",
+        json_schema_extra=path_extra(),
     )
     gnd_net: str | None = Field(
         default=None,

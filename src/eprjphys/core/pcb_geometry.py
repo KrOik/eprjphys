@@ -7,6 +7,7 @@ assertions, return-path/stitch analysis, placement, and patching.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 
 import shapely as shp
@@ -19,27 +20,88 @@ _EPS = 1e-6
 _QUAD_SEGS = 12
 
 _TOP_TOKENS = frozenset({"top", "toplayer", "f.cu", "l1", "1"})
-_BOTTOM_TOKENS = frozenset({"bottom", "bottomlayer", "b.cu", "l2", "2"})
+_BOTTOM_TOKENS = frozenset({"bottom", "bottomlayer", "b.cu"})
 _MULTI_TOKENS = frozenset({"multi", "multilayer", "all", "12", "through"})
+_NATURAL_SPLIT_RE = re.compile(r"(\d+)")
 
 
-def canonical_layer(name: str) -> str:
+def _layer_token(name: str) -> str:
+    return (name or "").strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def _stackup_layer_map(board: BoardGeometry | None) -> dict[str, str]:
+    """Map normalized copper layer tokens to canonical names using ``board`` stackup."""
+    if board is None or not board.stackup:
+        return {}
+    copper = board.copper_layers()
+    if not copper:
+        return {}
+    mapping: dict[str, str] = {}
+    last = len(copper) - 1
+    for pos, layer in enumerate(copper):
+        raw = (layer.name or "").strip()
+        if not raw:
+            continue
+        token = _layer_token(raw)
+        if not token:
+            continue
+        if pos == 0:
+            canon = "Top Layer"
+        elif pos == last and len(copper) >= 2:
+            canon = "Bottom Layer"
+        else:
+            canon = raw
+        mapping[token] = canon
+    return mapping
+
+
+def _natural_layer_key(name: str) -> tuple[int, tuple[tuple[int, int, str], ...], str]:
+    if name == "Top Layer":
+        return (-1, (), name)
+    if name == "Bottom Layer":
+        return (1, (), name)
+    parts: list[tuple[int, int, str]] = []
+    for part in _NATURAL_SPLIT_RE.split(name.casefold()):
+        if not part:
+            continue
+        if part.isdigit():
+            parts.append((0, int(part), ""))
+        else:
+            parts.append((1, 0, part))
+    return (0, tuple(parts), name.casefold())
+
+
+def canonical_layer(name: str, *, board: BoardGeometry | None = None) -> str:
     """Normalize common EDA copper layer aliases into canonical layer names."""
     raw = (name or "").strip()
-    token = raw.lower().replace(" ", "").replace("_", "").replace("-", "")
+    token = _layer_token(raw)
+    if token in _MULTI_TOKENS:
+        return "Multi-Layer"
+    if board is not None:
+        stackup_map = _stackup_layer_map(board)
+        if token in stackup_map:
+            return stackup_map[token]
     if token in _TOP_TOKENS:
         return "Top Layer"
     if token in _BOTTOM_TOKENS:
         return "Bottom Layer"
-    if token in _MULTI_TOKENS:
-        return "Multi-Layer"
     return raw
 
 
-def layer_side(name: str) -> str | None:
+def layer_side(name: str, *, board: BoardGeometry | None = None) -> str | None:
     """Return ``'top'``, ``'bottom'``, ``'both'``, or ``None`` for an IR layer name."""
     raw = (name or "").strip().lower()
-    canon = canonical_layer(name)
+    token = _layer_token(name)
+    if board is not None:
+        stackup_map = _stackup_layer_map(board)
+        if token in stackup_map:
+            canon = stackup_map[token]
+            if canon == "Top Layer":
+                return "top"
+            if canon == "Bottom Layer":
+                return "bottom"
+            return None
+    canon = canonical_layer(name, board=board)
     if canon == "Top Layer" or "top" in raw or raw.startswith("f."):
         return "top"
     if canon == "Bottom Layer" or "bottom" in raw or raw.startswith("b."):
@@ -49,9 +111,9 @@ def layer_side(name: str) -> str | None:
     return None
 
 
-def placement_faces(layer: str) -> str:
+def placement_faces(layer: str, *, board: BoardGeometry | None = None) -> str:
     """Use the F/B keys of assembly contours for lands and placement keepouts."""
-    canonical = canonical_layer(layer)
+    canonical = canonical_layer(layer, board=board)
     if canonical in ("*.Cu", "F&B.Cu", "Multi-Layer", "*"):
         return "FB"
     return {"Top Layer": "F", "Bottom Layer": "B"}.get(canonical, "")
@@ -59,43 +121,36 @@ def placement_faces(layer: str) -> str:
 
 def ordered_copper_layers(board: BoardGeometry) -> list[str]:
     """Return ordered canonical copper layer names present on the board."""
-    copper = [canonical_layer(layer.name) for layer in board.copper_layers()]
+    copper = [canonical_layer(layer.name, board=board) for layer in board.copper_layers()]
     if copper:
         seen: list[str] = []
         for name in copper:
-            if name not in seen:
+            if name and name not in seen:
                 seen.append(name)
         return seen
 
     found: set[str] = set()
     for trace in board.traces:
         if trace.layer:
-            found.add(canonical_layer(trace.layer))
+            found.add(canonical_layer(trace.layer, board=board))
     for poly in board.polygons:
         if poly.layer:
-            found.add(canonical_layer(poly.layer))
+            found.add(canonical_layer(poly.layer, board=board))
     for pad in board.pads:
         if pad.layer:
-            c = canonical_layer(pad.layer)
+            c = canonical_layer(pad.layer, board=board)
             if c != "Multi-Layer":
                 found.add(c)
     for via in board.vias:
         for lname in (via.start_layer, via.end_layer):
             if lname:
-                c = canonical_layer(lname)
+                c = canonical_layer(lname, board=board)
                 if c != "Multi-Layer":
                     found.add(c)
     if not found:
         return ["Top Layer", "Bottom Layer"]
 
-    def _rank(name: str) -> tuple[int, str]:
-        if name == "Top Layer":
-            return (-1, name)
-        if name == "Bottom Layer":
-            return (1, name)
-        return (0, name)
-
-    return sorted(found, key=_rank)
+    return sorted(found, key=_natural_layer_key)
 
 
 def pad_layers(
@@ -103,16 +158,19 @@ def pad_layers(
     all_layers: Sequence[str],
     *,
     include_multilayer: bool = False,
+    board: BoardGeometry | None = None,
 ) -> frozenset[str]:
     """Return the set of canonical copper layers occupied by ``pad``."""
     full = (
         frozenset(all_layers) | {"Multi-Layer"} if include_multilayer else frozenset(all_layers)
     )
-    canon = canonical_layer(pad.layer)
+    canon = canonical_layer(pad.layer, board=board)
     if pad.drill_mm > 0 or canon == "Multi-Layer":
         return full
     if pad.copper_polygons:
-        cp_layers = {canonical_layer(cp.layer) for cp in pad.copper_polygons if cp.layer}
+        cp_layers = {
+            canonical_layer(cp.layer, board=board) for cp in pad.copper_polygons if cp.layer
+        }
         if "Multi-Layer" in cp_layers:
             return full
         if cp_layers:
@@ -125,13 +183,14 @@ def via_layers(
     all_layers: Sequence[str],
     *,
     include_multilayer: bool = False,
+    board: BoardGeometry | None = None,
 ) -> frozenset[str]:
     """Return the set of canonical copper layers spanned by ``via``."""
     full = (
         frozenset(all_layers) | {"Multi-Layer"} if include_multilayer else frozenset(all_layers)
     )
-    start = canonical_layer(via.start_layer)
-    end = canonical_layer(via.end_layer)
+    start = canonical_layer(via.start_layer, board=board)
+    end = canonical_layer(via.end_layer, board=board)
     if "Multi-Layer" in (start, end):
         return full
     if start in all_layers and end in all_layers:
@@ -152,14 +211,16 @@ def via_layers(
 def via_layer_range(
     via: Via,
     layer_idx: Mapping[str, int],
+    *,
+    board: BoardGeometry | None = None,
 ) -> tuple[int, int] | None:
     """Return the ordered ``(lo, hi)`` copper-layer index span for ``via``, or ``None``."""
     i0 = layer_idx.get(via.start_layer)
     if i0 is None:
-        i0 = layer_idx.get(canonical_layer(via.start_layer))
+        i0 = layer_idx.get(canonical_layer(via.start_layer, board=board))
     i1 = layer_idx.get(via.end_layer)
     if i1 is None:
-        i1 = layer_idx.get(canonical_layer(via.end_layer))
+        i1 = layer_idx.get(canonical_layer(via.end_layer, board=board))
     if i0 is None or i1 is None:
         return None
     return (i0, i1) if i0 <= i1 else (i1, i0)

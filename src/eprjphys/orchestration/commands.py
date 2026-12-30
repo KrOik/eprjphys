@@ -61,7 +61,7 @@ from eprjphys.orchestration.summaries import (
     bundle_to_compact_dict,
 )
 from eprjphys.patching.line_edits import is_line_plan
-from eprjphys.patching.models import PatchKind, widening_disabled
+from eprjphys.patching.models import AdditivePatch, PatchKind, widening_disabled
 from eprjphys.report.browser_runtime import inspect_browser_runtime
 from eprjphys.report.html_report import write_interactive_html_report
 from eprjphys.solvers.analytical import trace_ir_drop_and_power
@@ -69,8 +69,11 @@ from eprjphys.solvers.benchmark_reference import (
     evaluate_calibration_suite,
     load_reference_bundle_json,
     run_2r_junction_calibration,
+    run_electro_thermal_fixed_point_calibration,
     run_jlc_impedance_calibration,
+    run_lcorner_conduction_calibration,
     run_skfem_busbar_calibration,
+    run_straight_trace_refinement_calibration,
     run_thermal_1d_conduction_calibration,
     run_via_barrel_analytical_calibration,
 )
@@ -150,6 +153,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
     t2r_cal = run_2r_junction_calibration()
     via_cal = run_via_barrel_analytical_calibration()
     t1d_cal = run_thermal_1d_conduction_calibration()
+    straight_cal = run_straight_trace_refinement_calibration()
+    lcorner_cal = run_lcorner_conduction_calibration()
+    et_cal = run_electro_thermal_fixed_point_calibration()
     overall_passed = bool(
         rel_err_pct <= 5.0
         and et.converged
@@ -157,6 +163,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         and t2r_cal.passed
         and via_cal.passed
         and t1d_cal.passed
+        and straight_cal.passed
+        and lcorner_cal.passed
+        and et_cal.passed
     )
 
     out: dict[str, Any] = {
@@ -171,6 +180,9 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         "thermal_2r_calibration": t2r_cal.to_dict(),
         "via_barrel_analytical_calibration": via_cal.to_dict(),
         "thermal_1d_conduction_calibration": t1d_cal.to_dict(),
+        "straight_trace_refinement_calibration": straight_cal.to_dict(),
+        "lcorner_conduction_calibration": lcorner_cal.to_dict(),
+        "electro_thermal_fixed_point_calibration": et_cal.to_dict(),
     }
 
     try:
@@ -713,29 +725,55 @@ def run_patch(
     client: LcedaCliClient | None = None,
     patch_writer: Any | None = None,
     surface: str = "cli",
+    selected_patches: Sequence[AdditivePatch] | None = None,
+    pcb_index: int | None = None,
 ) -> dict[str, Any]:
     effective_apply = (not dry_run) if dry_run is not None else bool(apply)
     bundle = run_board_analysis(
-        board_path, **forward_arguments(locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS)
+        board_path,
+        pcb_index=pcb_index,
+        **forward_arguments(locals(), *RAIL_ARGUMENTS, *SOLVE_ARGUMENTS),
     )
-    patch_res = generate_patches_for_bundle(bundle)
-    kept_patches, patches_omitted = truncate_top_n(
-        patch_res.patches,
-        top_n,
-        sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
-    )
-    kept_downgrades, downgrades_omitted = truncate_top_n(
-        patch_res.downgrade_advice,
-        top_n,
-        sort_key=lambda d: (
-            d.kind.value,
-            d.net,
-            d.layer,
-            quantize_float(d.x_mm, PREC_MM) or 0.0,
-            quantize_float(d.y_mm, PREC_MM) or 0.0,
-            d.candidate_id,
-        ),
-    )
+
+    using_selected = selected_patches is not None and (effective_apply or len(selected_patches) > 0)
+    if using_selected:
+        assert selected_patches is not None
+        validated_selected: list[AdditivePatch] = []
+        for item in selected_patches:
+            if not isinstance(item, AdditivePatch):
+                raise TypeError(
+                    f"selected_patches entries must be AdditivePatch, got {type(item)!r}"
+                )
+            if widening_disabled(item.kind):
+                raise ValueError(f"Unsupported patch kind: {item.kind!r}")
+            validated_selected.append(item)
+        all_patches: list[AdditivePatch] = validated_selected
+        kept_patches = list(validated_selected)
+        patches_omitted = 0
+        kept_downgrades: list[Any] = []
+        downgrades_omitted = 0
+        downgrade_count = 0
+    else:
+        patch_res = generate_patches_for_bundle(bundle)
+        all_patches = list(patch_res.patches)
+        kept_patches, patches_omitted = truncate_top_n(
+            patch_res.patches,
+            top_n,
+            sort_key=lambda p: (p.kind.value, p.net, p.layer, p.patch_id),
+        )
+        kept_downgrades, downgrades_omitted = truncate_top_n(
+            patch_res.downgrade_advice,
+            top_n,
+            sort_key=lambda d: (
+                d.kind.value,
+                d.net,
+                d.layer,
+                quantize_float(d.x_mm, PREC_MM) or 0.0,
+                quantize_float(d.y_mm, PREC_MM) or 0.0,
+                d.candidate_id,
+            ),
+        )
+        downgrade_count = len(patch_res.downgrade_advice)
 
     tx_summary = apply_patches_transactionally(
         board_path,
@@ -745,6 +783,7 @@ def run_patch(
         adapter=adapter,
         client=client,
         patch_writer=patch_writer,
+        pcb_index=pcb_index,
     )
 
     result: dict[str, Any] = {
@@ -753,8 +792,8 @@ def run_patch(
         "dry_run": tx_summary["dry_run"],
         "applied": tx_summary["applied"],
         "apply_status": tx_summary["apply_status"],
-        "proposed_count": len(patch_res.patches),
-        "downgrade_count": len(patch_res.downgrade_advice),
+        "proposed_count": len(all_patches),
+        "downgrade_count": downgrade_count,
         "patches": [p.to_compact_dict() for p in kept_patches],
         "downgrade_advice": [d.to_compact_dict() for d in kept_downgrades],
         "recommended_rules": build_recommended_rules(
@@ -762,9 +801,12 @@ def run_patch(
             target_net=bundle.target_net,
             current_a=bundle.current_a,
             max_drop_mv=bundle.ir_result.max_ir_drop_v * 1000.0,
-            patches=patch_res.patches,
+            patches=all_patches,
         ),
     }
+    if using_selected:
+        result["patch_source"] = "selected_patches"
+        result["selected_patch_ids"] = [p.patch_id for p in kept_patches]
     adaptive = _adaptive_summary(bundle)
     result.update(adaptive)
     if effective_apply:

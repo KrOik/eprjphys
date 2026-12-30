@@ -1047,6 +1047,7 @@ def _track_board_study(
 def run_board_analysis(
     board_or_path: BoardGeometry | Path | str,
     *,
+    pcb_index: int | None = None,
     discretization: BoardDiscretization | None = None,
     dc_grid_origin_mm: tuple[float, float] | None = None,
     net: str | None = None,
@@ -1093,7 +1094,7 @@ def run_board_analysis(
     budget = current_performance_budget()
     if budget is not None and max_grid_cells == DEFAULT_POWER_GRID_CELLS:
         max_grid_cells = max(max_grid_cells, budget.max_grid_cells)
-    board = _ensure_board(board_or_path, force_refresh=force_refresh)
+    board = _ensure_board(board_or_path, force_refresh=force_refresh, pcb_index=pcb_index)
     if (
         budget is not None
         and envelope_max_grid_cells == DEFAULT_POWER_GRID_CELLS

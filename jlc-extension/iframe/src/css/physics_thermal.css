@@ -307,6 +307,8 @@
 #thTable :is(td,th) { padding:6px 10px; border-bottom:1px solid var(--border-subtle); }
 #thTable th { position:sticky; top:0; background:var(--bg-header); color:var(--text-secondary); font-weight:500; font-size:var(--fs-meta); }
 #thTable th.sortable:hover { background:var(--int-hover-bg); color:var(--text-primary); }
+#thTable th.sortable .th-sort-btn { justify-content:flex-end; }
+#thTable th.sortable:first-child .th-sort-btn { justify-content:flex-start; }
 #thTable :is(td,th):first-child { text-align:left; border-left:3px solid transparent; }
 #thTable .active td:first-child { border-color:var(--accent); }
 #thTable tr[data-ref] { cursor:pointer; }

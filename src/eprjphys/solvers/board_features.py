@@ -39,7 +39,7 @@ class BoardFeatures:
                 kind,
                 i,
                 "",
-                frozenset([canonical_layer(part.layer)]),
+                frozenset([canonical_layer(part.layer, board=self.board)]),
                 self.scene.hulls[ref],
                 {"xy_mm": [part.x_mm, part.y_mm]},
                 owner=ref,
@@ -164,7 +164,7 @@ class BoardFeatures:
         ]
 
     def _groups(self, bounds, kinds, refs, nets, layer, needle):
-        face = canonical_layer(layer).casefold() if layer else None
+        face = canonical_layer(layer, board=self.board).casefold() if layer else None
         if face and not any(name.casefold() == face for name in self.scene.layers):
             # An unknown layer cannot establish that a physical window is empty.
             raise ValueError("Unknown physical layer. Omit layer to inspect all feature layers.")

@@ -82,7 +82,7 @@ class BoardSpace:
         )
 
     def measure(self, bounds, layer, **paging):
-        face = canonical_layer(layer) if layer else None
+        face = canonical_layer(layer, board=self.index.board) if layer else None
         if face and face not in _FACES:
             raise ValueError("For space, select Top Layer or Bottom Layer.")
         area = self.polygon
@@ -96,7 +96,7 @@ class BoardSpace:
         parts = {side: [] for side in faces}
         for i in sorted(scene.part_tree.query(area)):
             ref = scene.refs[i]
-            side = canonical_layer(self.index.parts[ref].layer)
+            side = canonical_layer(self.index.parts[ref].layer, board=self.index.board)
             if side in parts:
                 parts[side].append(scene.hulls[ref])
 
@@ -125,7 +125,8 @@ class BoardSpace:
             ),
             unresolved_hulls=len(scene.unresolved),
             unknown_face_count=sum(
-                canonical_layer(p.layer) not in _FACES for p in self.index.board.components
+                canonical_layer(p.layer, board=self.index.board) not in _FACES
+                for p in self.index.board.components
             ),
             omitted_keepouts=scene.omitted["keepout"],
             guidance="Same-face convex hulls including DNP. Keepouts can overlap hulls. "
