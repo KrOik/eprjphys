@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import json
-import threading
-import urllib.error
-import urllib.request
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from bridge_helpers import (
+    http_json as _http_json,
+)
+from bridge_helpers import (
+    http_json_with_headers as _http_json_with_headers,
+)
+from bridge_helpers import (
+    running_bridge as _running_bridge,
+)
 from eprjphys.adapters.jlc_eprj3 import LcedaCliStatus
 from eprjphys.cli.main import build_parser
 from eprjphys.cli.main import main as cli_main
-from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.vcs import ci_runner
 from eprjphys.vcs.ci_runner import run_ci_pipeline
 from eprjphys.vcs.manifest import (
@@ -41,60 +43,6 @@ MINI_2LAYER = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_2layer.epro2"
 MINI_4LAYER = REPO_ROOT / "tests" / "fixtures" / "public" / "mini_4layer.eprj3"
 
 
-@contextmanager
-def _running_bridge(*, cache_dir: Path | None = None) -> Iterator[str]:
-    server = create_bridge_server(
-        host="127.0.0.1",
-        port=0,
-        cache_dir=cache_dir,
-        quiet=True,
-    )
-    host, port = server.server_address[:2]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=3.0)
-
-
-def _http_json_with_headers(
-    url: str,
-    *,
-    method: str = "GET",
-    payload: dict[str, Any] | None = None,
-    raw_bytes: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, str], dict[str, Any]]:
-    req_headers = dict(headers or {})
-    body: bytes | None = raw_bytes
-    if payload is not None:
-        body = json.dumps(payload).encode("utf-8")
-        req_headers.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=body, method=method, headers=req_headers)
-    try:
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            resp_hdrs = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, resp_hdrs, json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as err:
-        resp_hdrs = {k.lower(): v for k, v in err.headers.items()}
-        return err.code, resp_hdrs, json.loads(err.read().decode("utf-8"))
-
-
-def _http_json(
-    url: str,
-    *,
-    method: str = "GET",
-    payload: dict[str, Any] | None = None,
-    raw_bytes: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    st, _, body = _http_json_with_headers(
-        url, method=method, payload=payload, raw_bytes=raw_bytes, headers=headers
-    )
-    return st, body
 
 
 def _make_connected_kicad_pcb_bytes() -> bytes:
@@ -575,7 +523,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
         st_i, insp = _http_json(
             f"{base_url}/api/v1/inspect",
             method="POST",
-            raw_bytes=pcb_bytes,
+            data=pcb_bytes,
             headers={
                 "Content-Type": "application/octet-stream",
                 "X-Filename": "connected.kicad_pcb",
@@ -652,7 +600,7 @@ def test_bridge_metrics_catalog_and_analyze_provenance_cache_lifecycle(tmp_path:
         st_i2, insp2 = _http_json(
             f"{base_url_2}/api/v1/inspect",
             method="POST",
-            raw_bytes=pcb_bytes,
+            data=pcb_bytes,
             headers={
                 "Content-Type": "application/octet-stream",
                 "X-Filename": "connected.kicad_pcb",

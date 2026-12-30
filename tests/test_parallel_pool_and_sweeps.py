@@ -60,12 +60,8 @@ def test_performance_sweeps_restore_blas_after_last_exit(budget):
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+def _use_isolated_home(isolated_home, monkeypatch):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
 
 
 @pytest.fixture(scope="module", autouse=True)

@@ -7,9 +7,7 @@ import json
 import shutil
 import subprocess
 import threading
-import urllib.request
 from collections import namedtuple
-from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +19,8 @@ from scipy.sparse import bmat, csc_matrix, diags
 from scipy.sparse.linalg import spsolve
 from shapely.geometry import box
 
+from bridge_helpers import http_json as _http_json
+from bridge_helpers import running_bridge as _running_bridge
 from conftest import McpSyncTestClient
 from eprjphys.cli.main import main as cli_main
 from eprjphys.core.ir import TraceSegment
@@ -48,7 +48,6 @@ from helpers.board_builders import board_case
 from helpers.solver_fixtures import dc_model, scan_config
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
 
     import pytest
 
@@ -68,30 +67,6 @@ DEMO_BOARD = REPO_ROOT / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
 IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
 
 
-@contextmanager
-def _running_bridge() -> Iterator[str]:
-    server = create_bridge_server(host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
-
-
-def _http_json(
-    url: str,
-    *,
-    method: str = "GET",
-    body: bytes | None = None,
-    headers: dict[str, str] | None = None,
-) -> tuple[int, dict[str, Any]]:
-    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=30.0) as resp:
-        return resp.status, json.loads(resp.read().decode("utf-8"))
 
 
 def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
@@ -100,7 +75,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=raw,
+            data=raw,
             headers={"Content-Type": "application/octet-stream"},
         )
         assert st == 200 and inspected["ok"] is True
@@ -110,7 +85,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         st_id, ident = _http_json(
             f"{base_url}/api/v1/gnd-return/identify",
             method="POST",
-            body=json.dumps({"board_token": token}).encode("utf-8"),
+            data=json.dumps({"board_token": token}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_id == 200 and ident["ok"] is True
@@ -132,7 +107,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         st_sc, scan_1 = _http_json(
             f"{base_url}/api/v1/gnd-return/scan",
             method="POST",
-            body=json.dumps(scan_req).encode("utf-8"),
+            data=json.dumps(scan_req).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_sc == 200 and scan_1["ok"] is True
@@ -150,7 +125,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
         st_sc2, scan_2 = _http_json(
             f"{base_url}/api/v1/gnd-return/scan",
             method="POST",
-            body=json.dumps(scan_req).encode("utf-8"),
+            data=json.dumps(scan_req).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_sc2 == 200 and scan_2["cache_hit"] is True
@@ -172,7 +147,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=raw,
+            data=raw,
             headers={"Content-Type": "application/octet-stream"},
         )
         assert st == 200 and inspected["ok"] is True
@@ -195,7 +170,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         st1, dc1 = _http_json(
             f"{base_url}/api/v1/study/dc-via/preview",
             method="POST",
-            body=json.dumps(dc_req).encode("utf-8"),
+            data=json.dumps(dc_req).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st1 == 200
@@ -207,7 +182,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
             st2, dc2 = _http_json(
                 f"{base_url}/api/v1/study/dc-via/preview",
                 method="POST",
-                body=json.dumps(dc_req).encode("utf-8"),
+                data=json.dumps(dc_req).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
             assert st2 == 200 and dc2["ok"] is True
@@ -217,7 +192,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         st_id, ident = _http_json(
             f"{base_url}/api/v1/gnd-return/identify",
             method="POST",
-            body=json.dumps({"board_token": token}).encode("utf-8"),
+            data=json.dumps({"board_token": token}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_id == 200 and ident["ok"] is True
@@ -259,7 +234,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         sr1, r1 = _http_json(
             f"{base_url}/api/v1/study/return/preview",
             method="POST",
-            body=json.dumps(ret_req).encode("utf-8"),
+            data=json.dumps(ret_req).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert sr1 == 200 and r1["ok"] is True, r1
@@ -276,7 +251,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         sr2, r2 = _http_json(
             f"{base_url}/api/v1/study/return/preview",
             method="POST",
-            body=json.dumps(ret_req2).encode("utf-8"),
+            data=json.dumps(ret_req2).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert sr2 == 200 and r2["ok"] is True, r2
@@ -288,7 +263,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         _, changed = _http_json(
             f"{base_url}/api/v1/study/return/preview",
             method="POST",
-            body=json.dumps({**ret_req, "ambient_temp_c": 45}).encode(),
+            data=json.dumps({**ret_req, "ambient_temp_c": 45}).encode(),
             headers={"Content-Type": "application/json"},
         )
         assert changed["ok"] and not changed["study_cache_hit"]
@@ -426,7 +401,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
         _, inspect = _http_json(
             base + "/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=demo_board_bytes(),
+            data=demo_board_bytes(),
             headers={"Content-Type": "application/octet-stream"},
         )
         for cmd in BOARD_STUDIES:
@@ -454,7 +429,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
             _, res = _http_json(
                 f"{base}/api/v1/{cmd.domain}/{cmd.study}",
                 method="POST",
-                body=json.dumps(body).encode(),
+                data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"},
             )
             assert res["ok"] and res["study"] == cmd.study
@@ -483,7 +458,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
         _, channel = _http_json(
             base + "/api/v1/signal/channel",
             method="POST",
-            body=json.dumps({"board_token": inspect["board_token"], "config": wave_cfg}).encode(),
+            data=json.dumps({"board_token": inspect["board_token"], "config": wave_cfg}).encode(),
             headers={"Content-Type": "application/json"},
         )
         assert channel["study"] == "channel"
@@ -500,7 +475,7 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
         _, inspect = _http_json(
             base + "/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=demo_board_bytes(),
+            data=demo_board_bytes(),
             headers={"Content-Type": "application/octet-stream"},
         )
         for route in ("coverage", "plan"):
@@ -508,7 +483,7 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
             _, res = _http_json(
                 f"{base}/api/v1/stitch/{route}",
                 method="POST",
-                body=json.dumps(body).encode(),
+                data=json.dumps(body).encode(),
                 headers={"Content-Type": "application/json"},
             )
             assert res["ok"] and verify_structured_dict(res).surface == "ext_ui"
@@ -536,7 +511,7 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            body=demo_board_bytes(),
+            data=demo_board_bytes(),
             headers={"Content-Type": "application/octet-stream"},
         )
         assert st == 200 and inspected["ok"] is True
@@ -548,7 +523,7 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
         st_an, analyzed = _http_json(
             f"{base_url}/api/v1/analyze",
             method="POST",
-            body=json.dumps({"board_token": token, "dx_mm": 2.0}).encode("utf-8"),
+            data=json.dumps({"board_token": token, "dx_mm": 2.0}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_an == 200 and analyzed["ok"] is True
@@ -575,7 +550,7 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
         st_s1, scan_1 = _http_json(
             f"{base_url}/api/v1/gnd-return/scan",
             method="POST",
-            body=json.dumps(scan_req).encode("utf-8"),
+            data=json.dumps(scan_req).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_s1 == 200 and scan_1["ok"] is True
@@ -586,7 +561,7 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
         st_s2, scan_2 = _http_json(
             f"{base_url}/api/v1/gnd-return/scan",
             method="POST",
-            body=json.dumps({**scan_req, "force_refresh": True}).encode("utf-8"),
+            data=json.dumps({**scan_req, "force_refresh": True}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_s2 == 200 and scan_2["ok"] is True
@@ -598,7 +573,7 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
         st_s3, scan_3 = _http_json(
             f"{base_url}/api/v1/gnd-return/scan",
             method="POST",
-            body=json.dumps({**scan_req, "n_points": 19, "force_refresh": False}).encode("utf-8"),
+            data=json.dumps({**scan_req, "n_points": 19, "force_refresh": False}).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
         assert st_s3 == 200 and scan_3["ok"] is True

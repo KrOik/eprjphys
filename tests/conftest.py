@@ -540,6 +540,20 @@ def connected_mini(tmp_path: Path) -> Path:
     return target
 
 
+@pytest.fixture
+def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Isolate ``EPRJPHYS_HOME`` and disable telemetry with tracker teardown."""
+    from eprjphys.core.telemetry import reset_default_tracker
+
+    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
+    reset_default_tracker()
+    try:
+        yield tmp_path
+    finally:
+        reset_default_tracker()
+
+
 @pytest.fixture(scope="module")
 def shared_bridge_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Module-scoped local HTTP bridge server shared across isolated per-test workspaces."""

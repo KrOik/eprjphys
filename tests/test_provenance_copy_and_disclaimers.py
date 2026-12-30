@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -21,18 +19,9 @@ from eprjphys.report.provenance_copy import (
 )
 from eprjphys.report.topology_report import render_topology_markdown
 from eprjphys.vcs.ci.emitters import emit_junit_xml, emit_pr_comment_markdown, emit_sarif_210
+from script_loader import load_script_module
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_lint_module():
-    path = REPO_ROOT / "scripts" / "check_ui_spec.py"
-    spec = importlib.util.spec_from_file_location("check_ui_spec_prov", path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -175,32 +164,34 @@ def test_static_surfaces_include_standardized_disclaimer() -> None:
 def test_extended_lint_rejects_unqualified_terms_and_allows_escaped_disclaimers(
     tmp_path: Path,
 ) -> None:
-    lint = _load_lint_module()
     _minimal_clean_repo(tmp_path)
 
-    # Clean fixture exits 0
-    assert lint.main(["--root", str(tmp_path)]) == 0
+    with load_script_module(
+        REPO_ROOT / "scripts" / "check_ui_spec.py", module_name="check_ui_spec_prov"
+    ) as lint:
+        # Clean fixture exits 0
+        assert lint.main(["--root", str(tmp_path)]) == 0
 
-    # Unqualified 实测 and 投板签核 in UI JS, Python, and Markdown fail with exit code 1
-    _write(
-        tmp_path,
-        "jlc-extension/iframe/src/js/bad_copy.js",
-        "const label = '实测线宽 0.2 mm';\n"
-        "const ok = '不代替实测或投板签核。'; // eds-allow: copy\n",
-    )
-    _write(
-        tmp_path,
-        "src/eprjphys/report/bad_report.py",
-        "TITLE = '投板签核报告'\n"
-        "SAFE = '注：分析结果为确定性模型预检估算，不代替实测或投板签核。'\n",
-    )
-    _write(
-        tmp_path,
-        "README.md",
-        "# Demo\n\n完成硬件签核。\n\n> 注：分析结果为确定性模型预检估算，不代替实测或投板签核。\n",
-    )
+        # Unqualified 实测 and 投板签核 in UI JS, Python, and Markdown fail with exit code 1
+        _write(
+            tmp_path,
+            "jlc-extension/iframe/src/js/bad_copy.js",
+            "const label = '实测线宽 0.2 mm';\n"
+            "const ok = '不代替实测或投板签核。'; // eds-allow: copy\n",
+        )
+        _write(
+            tmp_path,
+            "src/eprjphys/report/bad_report.py",
+            "TITLE = '投板签核报告'\n"
+            "SAFE = '注：分析结果为确定性模型预检估算，不代替实测或投板签核。'\n",
+        )
+        _write(
+            tmp_path,
+            "README.md",
+            "# Demo\n\n完成硬件签核。\n\n> 注：分析结果为确定性模型预检估算，不代替实测或投板签核。\n",
+        )
 
-    report = lint.check_ui_spec(tmp_path)
+        report = lint.check_ui_spec(tmp_path)
     assert not report["ok"]
     violations = report["violations"]
     assert len(violations) == 3

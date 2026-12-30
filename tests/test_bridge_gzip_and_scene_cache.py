@@ -5,38 +5,25 @@ from __future__ import annotations
 import gzip
 import io
 import json
-import threading
 import urllib.request
-from contextlib import contextmanager
 from email.message import Message
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from bridge_helpers import _NO_PROXY_OPENER
+from bridge_helpers import running_bridge_server as _running_bridge
 from eprjphys.core.envelope import pack_envelope, unpack_envelope
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server.bridge import cache as bridge_cache
 from eprjphys.server.bridge import handler as bridge_handler
 from eprjphys.server.bridge.common import _accepts_gzip, _fast_dumps_canonical
-from eprjphys.server.http_bridge import create_bridge_server
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    pass
 
 
-@contextmanager
-def _running_bridge() -> Iterator[tuple[Any, str]]:
-    server = create_bridge_server(host="127.0.0.1", port=0)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield server, f"http://127.0.0.1:{port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5.0)
 
 
 def _http_raw(
@@ -47,7 +34,7 @@ def _http_raw(
     headers: dict[str, str] | None = None,
 ) -> tuple[int, Any, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=30.0) as resp:
+    with _NO_PROXY_OPENER.open(req, timeout=30.0) as resp:
         return resp.status, resp.headers, resp.read()
 
 

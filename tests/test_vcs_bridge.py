@@ -17,7 +17,7 @@ from bridge_helpers import running_bridge as _running_bridge
 from eprjphys.core.envelope import unpack_envelope
 from eprjphys.vcs.store import HardwareRepo
 
-pytestmark = pytest.mark.e2e
+pytestmark = [pytest.mark.e2e, pytest.mark.integration]
 
 KICAD_BASE_BOARD = """(kicad_pcb (version 20240108) (generator "eprjphys_vcs_bridge_test")
   (general (thickness 1.6))

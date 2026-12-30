@@ -26,7 +26,6 @@ from eprjphys.core.progressive import (
     estimate_rail_scan_stages,
     progressive_tracker_scope,
 )
-from eprjphys.core.telemetry import reset_default_tracker
 from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.solvers import gnd_return as gnd
 from eprjphys.solvers import thermal_25d as thermal
@@ -38,12 +37,8 @@ from test_pipeline import _make_two_rail_board
 
 
 @pytest.fixture(autouse=True)
-def isolated_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
+def _use_isolated_home(isolated_home, monkeypatch):
     monkeypatch.setenv("DO_NOT_TRACK", "1")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
 
 
 @pytest.fixture

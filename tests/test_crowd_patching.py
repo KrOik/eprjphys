@@ -86,13 +86,7 @@ def propose(board, width=0.6, xy=(6, 3)):
     )
 
 
-@pytest.fixture(autouse=True)
-def isolated(monkeypatch, tmp_path):
-    monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
-    monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
-    reset_default_tracker()
-    yield
-    reset_default_tracker()
+pytestmark = pytest.mark.usefixtures("isolated_home")
 
 
 def metal(lines):
