@@ -560,7 +560,7 @@
         const targetCap = ov.hm.scrubbing
           ? 320
           : (isStreaming ? Math.min(lodCap, 512) : Math.min(lodCap, 768));
-        const needTex = !ov.offscreen || this._overlayTexCap !== targetCap;
+        const needTex = !ov.offscreen || this._overlayTexCap < targetCap;
         const wantContours = Boolean(ov.contours && ov.vmax > ov.vmin);
         const cachedContours = wantContours
           ? getCachedContourSegmentsIfPresent(ov.hm, ov.fieldArr, ov.vmin, ov.vmax)
@@ -839,19 +839,60 @@
         let entry = cache.get(staticKey) || null;
 
         // Fast-path during active wheel-zoom / pan: GPU-reproject cached board bitmap in <1ms
-        if (this._interacting && entry && entry.canvas && entry.meta && entry.meta.staticKey === staticKey) {
-          const rect = this._computeReprojectRect(entry.meta);
-          if (rect) {
-            cache.delete(staticKey);
-            cache.set(staticKey, entry);
-            this._boardBase = entry.canvas;
-            this._boardBaseKey = entry.key;
-            this._boardBaseMeta = entry.meta;
-            ctx.save();
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(entry.canvas, rect[0], rect[1], rect[2], rect[3]);
-            ctx.restore();
-            return;
+        if (entry && entry.canvas && entry.meta && entry.meta.staticKey === staticKey) {
+          if (this._interacting) {
+            const rect = this._computeReprojectRect(entry.meta);
+            if (rect) {
+              cache.delete(staticKey);
+              cache.set(staticKey, entry);
+              this._boardBase = entry.canvas;
+              this._boardBaseKey = entry.key;
+              this._boardBaseMeta = entry.meta;
+              ctx.save();
+              ctx.imageSmoothingEnabled = true;
+              ctx.drawImage(entry.canvas, rect[0], rect[1], rect[2], rect[3]);
+              ctx.restore();
+              return;
+            }
+          } else if (this._canReuseSettledMeta(entry.meta, staticKey, lodTier, baseDpr)) {
+            const rect = this._computeReprojectRect(entry.meta, 0.01);
+            if (rect) {
+              cache.delete(staticKey);
+              cache.set(staticKey, entry);
+              this._boardBase = entry.canvas;
+              this._boardBaseKey = entry.key;
+              this._boardBaseMeta = entry.meta;
+              ctx.save();
+              ctx.imageSmoothingEnabled = baseDpr < dpr;
+              ctx.drawImage(
+                entry.canvas,
+                this.cam.offsetX - entry.meta.offsetX,
+                this.cam.offsetY - entry.meta.offsetY,
+                entry.meta.width,
+                entry.meta.height,
+              );
+              ctx.restore();
+              return;
+            }
+          } else if (this._stageAllowed) {
+            const rect = this._computeReprojectRect(entry.meta);
+            if (rect) {
+              if (this._refineBudget > 0) {
+                this._refineBudget -= 1;
+              } else {
+                this._refineNeeded = true;
+                cache.delete(staticKey);
+                cache.set(staticKey, entry);
+                this._boardBase = entry.canvas;
+                this._boardBaseKey = entry.key;
+                this._boardBaseMeta = entry.meta;
+                ctx.save();
+                ctx.imageSmoothingEnabled = true;
+                ctx.drawImage(entry.canvas, rect[0], rect[1], rect[2], rect[3]);
+                ctx.restore();
+                return;
+              }
+            }
           }
         }
 
@@ -875,7 +916,7 @@
           let meta = null;
           this._withPaddedView(pad, () => {
             draw(bg);
-            meta = this._viewMeta(staticKey);
+            meta = this._viewMeta(staticKey, { dpr: baseDpr });
           });
           bg.restore();
           entry = { canvas: base, key, meta };
@@ -1174,15 +1215,46 @@
           hiKeys,
         ]);
 
-        // Fast-path during active wheel-zoom / pan: GPU-reproject cached detail bitmap in O(1)
-        if (this._interacting && this._boardDetail && this._boardDetailMeta && this._boardDetailMeta.staticKey === staticKey) {
-          const rect = this._computeReprojectRect(this._boardDetailMeta);
-          if (rect) {
-            ctx.save();
-            ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(this._boardDetail, rect[0], rect[1], rect[2], rect[3]);
-            ctx.restore();
-            return;
+        // Fast-path during active wheel-zoom / pan, exact-scale settled reuse, or staged refinement
+        if (this._boardDetail && this._boardDetailMeta && this._boardDetailMeta.staticKey === staticKey) {
+          if (this._interacting) {
+            const rect = this._computeReprojectRect(this._boardDetailMeta);
+            if (rect) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = true;
+              ctx.drawImage(this._boardDetail, rect[0], rect[1], rect[2], rect[3]);
+              ctx.restore();
+              return;
+            }
+          } else if (this._canReuseSettledMeta(this._boardDetailMeta, staticKey, lodTier, dpr)) {
+            const rect = this._computeReprojectRect(this._boardDetailMeta, 0.01);
+            if (rect) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(
+                this._boardDetail,
+                this.cam.offsetX - this._boardDetailMeta.offsetX,
+                this.cam.offsetY - this._boardDetailMeta.offsetY,
+                this._boardDetailMeta.width,
+                this._boardDetailMeta.height,
+              );
+              ctx.restore();
+              return;
+            }
+          } else if (this._stageAllowed) {
+            const rect = this._computeReprojectRect(this._boardDetailMeta);
+            if (rect) {
+              if (this._refineBudget > 0) {
+                this._refineBudget -= 1;
+              } else {
+                this._refineNeeded = true;
+                ctx.save();
+                ctx.imageSmoothingEnabled = true;
+                ctx.drawImage(this._boardDetail, rect[0], rect[1], rect[2], rect[3]);
+                ctx.restore();
+                return;
+              }
+            }
           }
         }
 
@@ -1226,21 +1298,46 @@
         const isOutlineMask = ov.maskMode === 'outline';
         const staticKey = isOutlineMask
           ? JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer, 'outline', finiteOr(ov.opacity, 0.78)])
-          : JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer]);
-        const blit = (x, y, w, h) => {
+          : JSON.stringify([ov.cacheKey, ov.net, Boolean(ov.contours), effLayer, this._maskClearance()]);
+        const blit = (x, y, w, h, smooth = true) => {
           ctx.save();
           ctx.globalAlpha = isOutlineMask ? 1 : Math.max(0.92, finiteOr(ov.opacity, 0.92));
-          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingEnabled = smooth;
           ctx.drawImage(this._fieldSurface, x, y, w, h);
           ctx.restore();
         };
         if (this._interacting && ov.offscreen && this._fieldSurface && this._fieldSurfaceMeta && this._fieldSurfaceMeta.staticKey === staticKey) {
           const rect = this._computeReprojectRect(this._fieldSurfaceMeta);
-          if (rect) return blit(rect[0], rect[1], rect[2], rect[3]);
+          if (rect) return blit(rect[0], rect[1], rect[2], rect[3], true);
         }
         const off = this._buildOverlayOffscreen();
         if (!off) return;
         const { width, height, dpr } = this.viewport;
+        const lodTier = this._activeLod ? this._activeLod.tier : 'detail';
+        if (!this._interacting && this._fieldSurface && this._fieldSurfaceMeta && this._fieldSurfaceMeta.staticKey === staticKey) {
+          if (this._canReuseSettledMeta(this._fieldSurfaceMeta, staticKey, lodTier, dpr, this._overlayTexVersion)) {
+            const rect = this._computeReprojectRect(this._fieldSurfaceMeta, 0.01);
+            if (rect) {
+              return blit(
+                this.cam.offsetX - this._fieldSurfaceMeta.offsetX,
+                this.cam.offsetY - this._fieldSurfaceMeta.offsetY,
+                this._fieldSurfaceMeta.width,
+                this._fieldSurfaceMeta.height,
+                false,
+              );
+            }
+          } else if (this._stageAllowed) {
+            const rect = this._computeReprojectRect(this._fieldSurfaceMeta);
+            if (rect) {
+              if (this._refineBudget > 0) {
+                this._refineBudget -= 1;
+              } else {
+                this._refineNeeded = true;
+                return blit(rect[0], rect[1], rect[2], rect[3], true);
+              }
+            }
+          }
+        }
         const pad = this._gesturePadding();
         const fullW = width + pad.left + pad.right;
         const fullH = height + pad.top + pad.bottom;
@@ -1265,11 +1362,11 @@
         blit(-pad.left, -pad.top, fullW, fullH);
       },
 
-      // The copper the field may show on. A gesture mask also needs its place on the padded surface.
+      // The copper the field may show on. A wide mask also needs its place on the padded surface.
       _overlayMask(pad) {
         if (!this.scene || this.scene.gridOnly) return null;
-        if (!this._interacting) return { canvas: this.getCopperMask(), rect: null };
-        const { canvas, rect } = this._gestureMask();
+        if (this._syncOverlayOnly) return { canvas: this.getCopperMask(), rect: null };
+        const { canvas, rect } = this._ensureWideMask(pad);
         return { canvas, rect: [rect[0] + pad.left, rect[1] + pad.top, rect[2], rect[3]] };
       },
 
@@ -1365,6 +1462,7 @@
         if (mask) {
           field.globalCompositeOperation = 'destination-in';
           if (mask.rect) {
+            field.imageSmoothingEnabled = Boolean(this._interacting);
             field.drawImage(mask.canvas, mask.rect[0], mask.rect[1], mask.rect[2], mask.rect[3]);
           } else {
             field.setTransform(1, 0, 0, 1, 0, 0);
