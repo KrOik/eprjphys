@@ -383,10 +383,24 @@
     rightClick: 'clear_selection',
     sideBackClick: 'view_back',
     sideForwardClick: 'view_forward',
+    singleCharShortcutsEnabled: true,
     fitKey: 'k',
     clearKey: 'Escape',
     probeKey: 'm',
+    helpToggleKey: '?',
+    reviewPrevEcnKey: '[',
+    reviewNextEcnKey: ']',
+    reviewRulerKey: 'm',
   };
+  const SETTINGS_SHORTCUT_KEYS = new Set([
+    'fitKey',
+    'clearKey',
+    'probeKey',
+    'helpToggleKey',
+    'reviewPrevEcnKey',
+    'reviewNextEcnKey',
+    'reviewRulerKey',
+  ]);
   const WATERMARK_FIELD_MAP = [
     ['cfgWmBuild', 'build'],
     ['cfgWmChannel', 'channel'],
@@ -394,12 +408,18 @@
     ['cfgWmProject', 'project'],
     ['cfgWmCustom', 'custom'],
   ];
-  /** @type {{ canvasControls: Record<string, string>, watermark: { enabled: boolean, fields: Record<string, string> } } | null} */
+  /** @type {{ canvasControls: Record<string, string | boolean>, watermark: { enabled: boolean, fields: Record<string, string> } } | null} */
   let settingsDrawerDraft = null;
   /** @type {Record<string, string | boolean> | null} */
   let settingsDrawerInitialValues = null;
   let settingsDiscardPromptOpen = false;
   let settingsDrawerPrevFocus = null;
+
+  function getShortcutsHelper() {
+    return (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+      || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+      || null;
+  }
 
   function normalizeSettingsCanvasControls(raw) {
     if (typeof normalizeCanvasControls === 'function') {
@@ -407,8 +427,24 @@
     }
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = Object.assign({}, SETTINGS_DEFAULT_CANVAS_CONTROLS);
+    const sc = getShortcutsHelper();
+    if (typeof src.singleCharShortcutsEnabled === 'boolean') {
+      out.singleCharShortcutsEnabled = src.singleCharShortcutsEnabled;
+    }
     for (const k of Object.keys(SETTINGS_DEFAULT_CANVAS_CONTROLS)) {
-      if (typeof src[k] === 'string' && src[k].trim()) {
+      if (k === 'singleCharShortcutsEnabled') continue;
+      if (SETTINGS_SHORTCUT_KEYS.has(k)) {
+        if (Object.prototype.hasOwnProperty.call(src, k) && typeof src[k] === 'string') {
+          const trimmed = src[k].trim();
+          if (trimmed === '') {
+            out[k] = '';
+          } else {
+            out[k] = sc && typeof sc.normalizeChord === 'function'
+              ? (sc.normalizeChord(trimmed) || trimmed)
+              : trimmed;
+          }
+        }
+      } else if (typeof src[k] === 'string' && src[k].trim()) {
         out[k] = src[k].trim();
       }
     }
@@ -544,9 +580,13 @@
     return dlg.classList.contains('open') || dlg.hasAttribute('open') || Boolean(dlg.open);
   }
 
-  function formatShortcutKeyLabel(raw, fallback) {
-    const val = String(raw || fallback || '').trim();
-    if (!val) return String(fallback || '');
+  function formatShortcutKeyLabel(raw) {
+    const sc = getShortcutsHelper();
+    if (sc && typeof sc.formatLabel === 'function') {
+      return sc.formatLabel(raw);
+    }
+    const val = String(raw || '').trim();
+    if (!val) return '';
     if (val.toLowerCase() === 'escape') return 'Esc';
     return val;
   }
@@ -554,18 +594,36 @@
   function syncShortcutsDialogKeys() {
     const dlg = $('edsShortcutsDialog');
     if (!dlg) return;
-    const cc = typeof getCanvasControls === 'function'
-      ? getCanvasControls()
-      : { fitKey: 'k', probeKey: 'm', clearKey: 'Escape' };
-    const map = {
-      fitKey: formatShortcutKeyLabel(cc.fitKey, 'k'),
-      probeKey: formatShortcutKeyLabel(cc.probeKey, 'm'),
-      clearKey: formatShortcutKeyLabel(cc.clearKey, 'Escape'),
-    };
+    const cc = readPersistedCanvasControls();
+    const sc = getShortcutsHelper();
+    const singleCharEnabled = cc.singleCharShortcutsEnabled !== false;
+    const toggleEl = /** @type {HTMLInputElement | null} */ ($('edsShortcutsSingleCharToggle'));
+    if (toggleEl) {
+      toggleEl.checked = singleCharEnabled;
+    }
+    const keys = ['fitKey', 'probeKey', 'clearKey', 'helpToggleKey', 'reviewPrevEcnKey', 'reviewNextEcnKey', 'reviewRulerKey'];
     dlg.querySelectorAll('[data-shortcut-key]').forEach((el) => {
       const k = el.getAttribute('data-shortcut-key');
-      if (k && Object.prototype.hasOwnProperty.call(map, k)) {
-        el.textContent = map[k];
+      if (!k || !keys.includes(k)) return;
+      const rawVal = typeof cc[k] === 'string' ? cc[k] : '';
+      const label = formatShortcutKeyLabel(rawVal);
+      const suppressedByGlobal = Boolean(
+        label && !singleCharEnabled && sc && typeof sc.isSingleCharBinding === 'function' && sc.isSingleCharBinding(rawVal)
+      );
+      if (!label || suppressedByGlobal) {
+        el.textContent = '已禁用';
+        el.classList.add('is-disabled');
+        el.setAttribute('data-shortcut-disabled', 'true');
+        if (suppressedByGlobal) {
+          el.setAttribute('title', `单字符快捷键已关闭（原绑定：${label}）`);
+        } else {
+          el.setAttribute('title', '快捷键已禁用');
+        }
+      } else {
+        el.textContent = label;
+        el.classList.remove('is-disabled');
+        el.removeAttribute('data-shortcut-disabled');
+        el.removeAttribute('title');
       }
     });
   }
@@ -602,6 +660,10 @@
   }
 
   function isEditableShortcutTarget(target) {
+    const sc = getShortcutsHelper();
+    if (sc && typeof sc.isEditableTarget === 'function') {
+      return sc.isEditableTarget(target);
+    }
     const check = (node) => {
       if (!node) return false;
       if (node instanceof HTMLElement && node.isContentEditable) return true;
@@ -617,9 +679,17 @@
 
   function isShortcutsToggleKey(ev) {
     if (ev.isComposing || ev.defaultPrevented) return false;
+    const sc = getShortcutsHelper();
+    const cc = readPersistedCanvasControls();
+    const singleCharEnabled = cc.singleCharShortcutsEnabled !== false;
+    if (sc && typeof sc.matchesEvent === 'function') {
+      if (sc.matchesEvent(ev, 'Ctrl+/', { singleCharEnabled: true })) return true;
+      if (sc.matchesEvent(ev, cc.helpToggleKey, { singleCharEnabled })) return true;
+      return false;
+    }
     if (isEditableShortcutTarget(ev.target)) return false;
-    if (ev.key === '?' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return true;
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === '/' || ev.code === 'Slash')) return true;
+    if (singleCharEnabled && cc.helpToggleKey && ev.key === cc.helpToggleKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) return true;
     return false;
   }
 
@@ -905,19 +975,24 @@
       }
       return '<select class="jlc-rules-unit-select" data-ckey="' + escapeHtml(key) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '">' + optHtml(choices, current) + '</select>';
     };
-    const makeInput = (rowLabel, key, value, placeholder) => {
-      if (typeof EDS !== 'undefined' && EDS?.TableControl) {
-        return EDS.TableControl({
-          type: 'text',
-          className: 'jlc-rules-cell-input mono',
-          rowLabel,
-          colLabel: '绑定功能',
-          placeholder,
-          value,
-          attrs: { 'data-ckey': key },
-        });
-      }
-      return '<input type="text" class="jlc-rules-cell-input mono" data-ckey="' + escapeHtml(key) + '" value="' + escapeHtml(value) + '" placeholder="' + escapeHtml(placeholder) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '" />';
+    const makeShortcutInput = (rowLabel, key, value, placeholder, allowDisable) => {
+      const valStr = typeof value === 'string' ? value : '';
+      const inputHtml = (typeof EDS !== 'undefined' && EDS?.TableControl)
+        ? EDS.TableControl({
+            type: 'text',
+            className: 'jlc-rules-cell-input mono eds-shortcut-input',
+            rowLabel,
+            colLabel: '绑定功能',
+            placeholder: allowDisable ? '已禁用（可输入或按组合键）' : placeholder,
+            value: valStr,
+            attrs: { 'data-ckey': key, 'data-shortcut-bind': key, autocomplete: 'off', spellcheck: 'false' },
+          })
+        : '<input type="text" class="jlc-rules-cell-input mono eds-shortcut-input" data-ckey="' + escapeHtml(key) + '" data-shortcut-bind="' + escapeHtml(key) + '" value="' + escapeHtml(valStr) + '" placeholder="' + escapeHtml(allowDisable ? '已禁用（可输入或按组合键）' : placeholder) + '" aria-label="' + escapeHtml(rowLabel + ' - 绑定功能') + '" autocomplete="off" spellcheck="false" />';
+      if (!allowDisable) return inputHtml;
+      return '<div class="eds-shortcut-cell">' +
+        inputHtml +
+        '<button type="button" class="btn btn-xs btn-ghost eds-shortcut-clear-btn" data-clear-ckey="' + escapeHtml(key) + '" aria-label="' + escapeHtml('禁用 ' + rowLabel) + '">禁用</button>' +
+        '</div>';
     };
     const rows = [
       ['鼠标中键按住拖动', makeSelect('鼠标中键按住拖动', 'middleDrag', dragChoices, cc.middleDrag)],
@@ -929,28 +1004,138 @@
       ['鼠标中键单击', makeSelect('鼠标中键单击', 'middleClick', auxClickChoices, cc.middleClick)],
       ['鼠标侧键后 (Back / X1)', makeSelect('鼠标侧键后 (Back / X1)', 'sideBackClick', auxClickChoices, cc.sideBackClick)],
       ['鼠标侧键前 (Forward / X2)', makeSelect('鼠标侧键前 (Forward / X2)', 'sideForwardClick', auxClickChoices, cc.sideForwardClick)],
-      ['适应画布快捷键', makeInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k')],
-      ['切换探针模式快捷键', makeInput('切换探针模式快捷键', 'probeKey', cc.probeKey, 'm')],
-      ['取消选中快捷键', makeInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape')],
+      ['适应画布快捷键', makeShortcutInput('适应画布快捷键', 'fitKey', cc.fitKey, 'k', true)],
+      ['切换探针模式快捷键', makeShortcutInput('切换探针模式快捷键', 'probeKey', cc.probeKey, 'm', true)],
+      ['打开快捷键速查', makeShortcutInput('打开快捷键速查', 'helpToggleKey', cc.helpToggleKey, '?', true)],
+      ['审查：上一条 ECN', makeShortcutInput('审查：上一条 ECN', 'reviewPrevEcnKey', cc.reviewPrevEcnKey, '[', true)],
+      ['审查：下一条 ECN', makeShortcutInput('审查：下一条 ECN', 'reviewNextEcnKey', cc.reviewNextEcnKey, ']', true)],
+      ['审查：切换测距尺', makeShortcutInput('审查：切换测距尺', 'reviewRulerKey', cc.reviewRulerKey, 'm', true)],
+      ['取消选中快捷键', makeShortcutInput('取消选中快捷键', 'clearKey', cc.clearKey, 'Escape', false)],
     ];
+    const singleCharChecked = cc.singleCharShortcutsEnabled !== false ? ' checked' : '';
     body.innerHTML =
+      '<div class="eds-shortcut-toggle-row">' +
+      '<label for="cfgSingleCharShortcuts"><input type="checkbox" id="cfgSingleCharShortcuts" data-ckey="singleCharShortcutsEnabled"' + singleCharChecked + ' /><span>启用单字符快捷键</span></label>' +
+      '<span class="eds-form-hint" style="margin:0;">关闭后将禁用所有未带修饰键的单字符快捷键（如 ?、[、]、k、m），支持留空禁用或改为修饰键组合（如 Alt+K、Ctrl+Shift+M）。</span>' +
+      '</div>' +
       '<table class="jlc-rules-table" style="width:100%;"><thead><tr><th>交互方式</th><th>绑定功能</th></tr></thead><tbody>' +
       rows.map(([label, ctrl]) => '<tr><td>' + escapeHtml(label) + '</td><td>' + ctrl + '</td></tr>').join('') +
-      '</tbody></table>';
+      '</tbody></table>' +
+      '<div id="cfgShortcutWarning" class="eds-shortcut-warning" role="status" aria-live="polite" hidden></div>';
+
+    const sc = getShortcutsHelper();
+    const renderShortcutWarnings = (transientMsg) => {
+      const warnEl = /** @type {HTMLElement | null} */ (body.querySelector('#cfgShortcutWarning'));
+      if (!warnEl) return;
+      const currentCc = settingsDrawerDraft
+        ? normalizeSettingsCanvasControls(settingsDrawerDraft.canvasControls)
+        : readPersistedCanvasControls();
+      const msgs = [];
+      if (transientMsg) msgs.push(transientMsg);
+      if (sc && typeof sc.findConflicts === 'function') {
+        for (const item of sc.findConflicts(currentCc)) {
+          if (item && item.message && !msgs.includes(item.message)) {
+            msgs.push(item.message);
+          }
+        }
+      }
+      if (msgs.length > 0) {
+        warnEl.textContent = msgs.join(' ');
+        warnEl.hidden = false;
+      } else {
+        warnEl.textContent = '';
+        warnEl.hidden = true;
+      }
+    };
+    renderShortcutWarnings('');
+
     /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement>} */ (body.querySelectorAll('[data-ckey]')).forEach((el) => {
+      const key = el.getAttribute('data-ckey');
+      if (!key) return;
+      if (el.tagName === 'INPUT' && /** @type {HTMLInputElement} */ (el).type === 'checkbox') {
+        el.addEventListener('change', () => {
+          const draft = ensureSettingsDrawerDraft();
+          draft.canvasControls = normalizeSettingsCanvasControls(
+            Object.assign({}, draft.canvasControls, { [key]: Boolean(/** @type {HTMLInputElement} */ (el).checked) })
+          );
+          renderShortcutWarnings('');
+        });
+        return;
+      }
+      const isShortcutField = SETTINGS_SHORTCUT_KEYS.has(key);
       const updateDraft = () => {
-        const key = el.getAttribute('data-ckey');
-        const val = String(el.value || '').trim();
-        if (!key || !val) return;
+        const rawVal = String(el.value || '').trim();
+        if (!isShortcutField) {
+          if (!rawVal) return;
+          const draft = ensureSettingsDrawerDraft();
+          draft.canvasControls = normalizeSettingsCanvasControls(
+            Object.assign({}, draft.canvasControls, { [key]: rawVal })
+          );
+          return;
+        }
+        if (rawVal && sc && typeof sc.isReservedChord === 'function' && sc.isReservedChord(rawVal)) {
+          const norm = typeof sc.normalizeChord === 'function' ? sc.normalizeChord(rawVal) : rawVal;
+          renderShortcutWarnings(`快捷键 ${norm} 为浏览器保留组合键，已阻止绑定，请改用其他组合键。`);
+          return;
+        }
+        const normalized = rawVal && sc && typeof sc.normalizeChord === 'function'
+          ? (sc.normalizeChord(rawVal) || rawVal)
+          : rawVal;
         const draft = ensureSettingsDrawerDraft();
         draft.canvasControls = normalizeSettingsCanvasControls(
-          Object.assign({}, draft.canvasControls, { [key]: val })
+          Object.assign({}, draft.canvasControls, { [key]: normalized })
         );
+        renderShortcutWarnings('');
       };
-      el.addEventListener('change', updateDraft);
+      el.addEventListener('change', () => {
+        updateDraft();
+        if (isShortcutField && settingsDrawerDraft) {
+          const savedVal = settingsDrawerDraft.canvasControls[key];
+          if (typeof savedVal === 'string' && el.value !== savedVal) {
+            el.value = savedVal;
+          }
+        }
+      });
       if (el.tagName === 'INPUT') {
         el.addEventListener('input', updateDraft);
+        if (isShortcutField) {
+          el.addEventListener('keydown', (rawEv) => {
+            const ev = /** @type {KeyboardEvent} */ (rawEv);
+            if (!ev || ev.isComposing) return;
+            // Capture modifier chords (Ctrl/Meta/Alt + key) directly into the input.
+            if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+              const chord = sc && typeof sc.eventToChord === 'function' ? sc.eventToChord(ev) : '';
+              if (!chord) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (sc && typeof sc.isReservedChord === 'function' && sc.isReservedChord(chord)) {
+                renderShortcutWarnings(`快捷键 ${chord} 为浏览器保留组合键，已阻止绑定，请改用其他组合键。`);
+                return;
+              }
+              el.value = chord;
+              const draft = ensureSettingsDrawerDraft();
+              draft.canvasControls = normalizeSettingsCanvasControls(
+                Object.assign({}, draft.canvasControls, { [key]: chord })
+              );
+              renderShortcutWarnings('');
+            }
+          });
+        }
       }
+    });
+
+    /** @type {NodeListOf<HTMLButtonElement>} */ (body.querySelectorAll('[data-clear-ckey]')).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-clear-ckey');
+        if (!key) return;
+        const input = /** @type {HTMLInputElement | null} */ (body.querySelector('[data-ckey="' + key + '"]'));
+        if (input) input.value = '';
+        const draft = ensureSettingsDrawerDraft();
+        draft.canvasControls = normalizeSettingsCanvasControls(
+          Object.assign({}, draft.canvasControls, { [key]: '' })
+        );
+        renderShortcutWarnings('');
+      });
     });
   }
 
@@ -1384,6 +1569,7 @@
       if (JSON.stringify(nextCanvasControls) !== JSON.stringify(prevCanvasControls)) {
         updateCanvasControls(nextCanvasControls, { replace: true });
       }
+      syncShortcutsDialogKeys();
     }
     if (settingsDrawerDraft && settingsDrawerDraft.watermark && typeof EpWatermark !== 'undefined' && EpWatermark) {
       const persistedWm = readPersistedWatermarkState();
@@ -1683,8 +1869,7 @@
         return;
       }
       if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
-      if (ev.isComposing || ev.defaultPrevented || (ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
-          (ev.target instanceof Element && ev.target.closest('input, textarea, select, [role="textbox"]'))) return;
+      if (ev.isComposing || ev.defaultPrevented || isEditableShortcutTarget(ev.target)) return;
       const m = /^Digit([1-9])$/.exec(ev.code || '');
       if (!m) return;
       const idx = Number(m[1]) - 1;
@@ -1867,6 +2052,26 @@
           ev.preventDefault();
           closeShortcutsDialog();
         }
+      });
+    }
+    if ($('edsShortcutsSingleCharToggle')) {
+      $('edsShortcutsSingleCharToggle').addEventListener('change', (ev) => {
+        const chk = /** @type {HTMLInputElement} */ (ev.currentTarget);
+        const enabled = Boolean(chk && chk.checked);
+        if (typeof updateCanvasControls === 'function') {
+          updateCanvasControls({ singleCharShortcutsEnabled: enabled });
+        }
+        if (settingsDrawerDraft && settingsDrawerDraft.canvasControls) {
+          settingsDrawerDraft.canvasControls.singleCharShortcutsEnabled = enabled;
+          const settingsChk = /** @type {HTMLInputElement | null} */ ($('cfgSingleCharShortcuts'));
+          if (settingsChk) settingsChk.checked = enabled;
+        }
+        syncShortcutsDialogKeys();
+      });
+    }
+    if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+      Bus.on('canvas-controls-changed', () => {
+        syncShortcutsDialogKeys();
       });
     }
     if ($('btnOpenSettings')) $('btnOpenSettings').addEventListener('click', () => { void openSettingsDrawer(); });

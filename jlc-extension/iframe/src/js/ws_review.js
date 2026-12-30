@@ -4631,19 +4631,26 @@
       scheduleDraw();
     });
 
-    // Review-scoped keyboard shortcuts ([ / ] ECN step, M ruler, Escape clear ruler/isolation)
+    // Review-scoped keyboard shortcuts (ECN step, ruler, Escape clear ruler/isolation)
     document.addEventListener('keydown', (ev) => {
       if (Router.current() !== 'review') return;
-      if (ev.defaultPrevented || ev.isComposing || ev.altKey || ev.ctrlKey || ev.metaKey) return;
-      if ((ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
+      if (ev.defaultPrevented || ev.isComposing) return;
+      const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
+        || (typeof globalThis !== 'undefined' && globalThis.__EDS_SHORTCUTS__)
+        || null;
+      if (shortcutsApi && typeof shortcutsApi.isEditableTarget === 'function') {
+        if (shortcutsApi.isEditableTarget(ev.target)) return;
+      } else if ((ev.target instanceof HTMLElement && ev.target.isContentEditable) ||
           (ev.target instanceof Element && ev.target.closest('input, textarea, select, [role="textbox"]'))) {
         return;
       }
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
         const confirmBd = $('edsConfirmBackdrop');
         const connectBd = $('edsConnectBackdrop');
+        const settingsBd = $('edsSettingsBackdrop');
         if ((confirmBd && confirmBd.classList.contains('open')) ||
-            (connectBd && connectBd.classList.contains('open'))) {
+            (connectBd && connectBd.classList.contains('open')) ||
+            (settingsBd && settingsBd.classList.contains('open'))) {
           return;
         }
         try {
@@ -4668,13 +4675,36 @@
         }
         return;
       }
-      if (ev.key === '[') {
+      const cc = typeof getCanvasControls === 'function'
+        ? getCanvasControls()
+        : {
+            singleCharShortcutsEnabled: true,
+            reviewPrevEcnKey: '[',
+            reviewNextEcnKey: ']',
+            reviewRulerKey: 'm',
+          };
+      const matchOpts = { singleCharEnabled: cc.singleCharShortcutsEnabled !== false };
+      if (shortcutsApi && typeof shortcutsApi.matchesEvent === 'function') {
+        if (shortcutsApi.matchesEvent(ev, cc.reviewPrevEcnKey, matchOpts)) {
+          ev.preventDefault();
+          stepEcn(-1);
+        } else if (shortcutsApi.matchesEvent(ev, cc.reviewNextEcnKey, matchOpts)) {
+          ev.preventDefault();
+          stepEcn(1);
+        } else if (shortcutsApi.matchesEvent(ev, cc.reviewRulerKey, matchOpts)) {
+          ev.preventDefault();
+          toggleRulerMode();
+        }
+        return;
+      }
+      if (ev.altKey || ev.ctrlKey || ev.metaKey || cc.singleCharShortcutsEnabled === false) return;
+      if (cc.reviewPrevEcnKey && ev.key === cc.reviewPrevEcnKey) {
         ev.preventDefault();
         stepEcn(-1);
-      } else if (ev.key === ']') {
+      } else if (cc.reviewNextEcnKey && ev.key === cc.reviewNextEcnKey) {
         ev.preventDefault();
         stepEcn(1);
-      } else if (ev.key === 'm' || ev.key === 'M') {
+      } else if (cc.reviewRulerKey && String(ev.key || '').toLowerCase() === String(cc.reviewRulerKey).toLowerCase()) {
         ev.preventDefault();
         toggleRulerMode();
       }

@@ -478,6 +478,13 @@
       <button type="button" class="btn btn-xs btn-ghost" id="btnCloseShortcutsDialog" aria-label="关闭">✕</button>
     </div>
     <div class="eds-drawer-body eds-shortcuts-body">
+      <div class="eds-shortcuts-toggle-bar">
+        <label class="eds-shortcuts-toggle-label" for="edsShortcutsSingleCharToggle">
+          <input type="checkbox" id="edsShortcutsSingleCharToggle" checked />
+          <span>启用单字符快捷键</span>
+        </label>
+        <span class="eds-shortcuts-toggle-hint" id="edsShortcutsSingleCharHint">关闭后将禁用未带修饰键的单字符快捷键，Ctrl+/、Alt+1..9 与 Esc 仍可用</span>
+      </div>
       <div class="eds-shortcuts-grid">
         <div class="eds-shortcuts-col">
           <section class="eds-shortcuts-group" aria-labelledby="edsShortcutsNavHeading">
@@ -535,14 +542,14 @@
               <div class="eds-shortcuts-row">
                 <span>切换上一条或下一条 ECN</span>
                 <span class="eds-shortcuts-keys">
-                  <kbd class="eds-kbd">[</kbd>
+                  <kbd class="eds-kbd" data-shortcut-key="reviewPrevEcnKey">[</kbd>
                   <span class="eds-shortcuts-sep">/</span>
-                  <kbd class="eds-kbd">]</kbd>
+                  <kbd class="eds-kbd" data-shortcut-key="reviewNextEcnKey">]</kbd>
                 </span>
               </div>
               <div class="eds-shortcuts-row">
                 <span>切换测距尺</span>
-                <span class="eds-shortcuts-keys"><kbd class="eds-kbd">M</kbd></span>
+                <span class="eds-shortcuts-keys"><kbd class="eds-kbd" data-shortcut-key="reviewRulerKey">m</kbd></span>
               </div>
               <div class="eds-shortcuts-row">
                 <span>清除测距与隔离</span>
@@ -565,7 +572,7 @@
               <div class="eds-shortcuts-row">
                 <span>打开快捷键速查</span>
                 <span class="eds-shortcuts-keys">
-                  <kbd class="eds-kbd">?</kbd>
+                  <kbd class="eds-kbd" data-shortcut-key="helpToggleKey">?</kbd>
                   <span class="eds-shortcuts-sep">/</span>
                   <kbd class="eds-kbd">Ctrl+/</kbd>
                 </span>
