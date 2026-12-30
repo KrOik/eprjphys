@@ -208,3 +208,9 @@
   font-size: var(--fs-meta);
   color: var(--text-secondary);
 }
+.engineDiagLog {
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  user-select: text;
+  overflow-wrap: anywhere;
+}

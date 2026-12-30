@@ -25,7 +25,7 @@
       ],
       more: [
         ['工程',['打开文件…','btnLocalFile'],['导出引脚表','btnExportPinout']],
-        ['面板',['快速引导','btnPhysicsGuide'],['设置','btnOpenSettings']],
+        ['面板',['快速引导','btnPhysicsGuide'],['快捷键速查','btnOpenShortcuts'],['设置','btnOpenSettings']],
       ],
       display: [
         ['热力场',['热力场叠加','chkShowHeatmapOverlay'],['等值线','chkFieldContours'],['精算区标注','chkRefinementOverlay']],

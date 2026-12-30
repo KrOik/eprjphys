@@ -879,6 +879,7 @@
       const epInfo = typeof classifyEngineEndpoint === 'function' ? classifyEngineEndpoint(origin) : null;
       const endpointInput = $('engineBridgeUrl');
       if (endpointInput) endpointInput.value = origin;
+      if (typeof syncDaemonLogHint === 'function') syncDaemonLogHint(origin);
       if (typeof resetBridgeEndpointCheck === 'function') {
         resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
       } else {
@@ -2289,6 +2290,9 @@
             resetBridgeEndpointCheck('engine', { buttonId: 'engineBtnCheck', statusId: 'engineBridgeCheckStatus' });
           } else {
             setEngineEndpointStatus('', '');
+          }
+          if (typeof syncDaemonLogHint === 'function') {
+            syncDaemonLogHint($('engineBridgeUrl').value);
           }
         });
         $('engineBridgeUrl').addEventListener('keydown', (ev) => {

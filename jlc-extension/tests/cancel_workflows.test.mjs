@@ -310,3 +310,187 @@ test('WsSignoff3d renders ProgressiveRunner progress bar with Cancel button and 
   assert.ok(banners.some((b) => b.level === 'info' && b.msg.includes('取消')));
   host.remove();
 });
+
+test('vcsCancelCiPipeline during pending POST /api/v1/ci/run unlocks immediately and cancels late job_id', async () => {
+  const calls = [];
+  const banners = [];
+  const errorBanners = [];
+  const priorReport = { target: 'pr-fast', status: 'pass', stages: [], findings: [] };
+  let resolveInit = null;
+
+  const ctx = await loadSyncCtx({
+    showBanner: (msg, level) => banners.push({ msg, level }),
+    vcsShowErrorBanner: (err, msg) => errorBanners.push({ err, msg }),
+    bridgeRequest: (reqPath, method, body) => {
+      calls.push({ path: reqPath, method, body });
+      if (reqPath === '/api/v1/ci/run') {
+        return new Promise((resolve) => {
+          resolveInit = resolve;
+        });
+      }
+      if (reqPath === '/api/v1/jobs/cancel') {
+        return Promise.resolve({ ok: true, id: body.job_id });
+      }
+      return Promise.resolve({ ok: true });
+    },
+  });
+
+  ctx.state.boardToken = 'tok-startup';
+  ctx.state.boardDirty = false;
+  ctx.state.vcs.ciTarget = 'pr-fast';
+  ctx.state.vcs.boardPath = '/tmp/board.epro2';
+  ctx.state.vcs.ciReport = priorReport;
+
+  const runPromise = ctx.vcsRunCiPipeline({ target: 'pr-fast' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ctx.state.vcs.ciBusy, true);
+  assert.equal(ctx.state.vcs.ciJobId, null);
+  assert.equal(typeof resolveInit, 'function');
+
+  // Cancel before POST /api/v1/ci/run resolves
+  const didCancel = await ctx.vcsCancelCiPipeline();
+  assert.equal(didCancel, true);
+  assert.equal(ctx.state.vcs.ciBusy, false);
+  assert.equal(ctx.state.vcs.ciJobId, null);
+  assert.strictEqual(ctx.state.vcs.ciReport, priorReport);
+
+  // runPromise must settle immediately without waiting for POST /api/v1/ci/run
+  const result = await runPromise;
+  assert.equal(result, null);
+  assert.equal(errorBanners.length, 0);
+  assert.ok(banners.some((b) => b.level === 'info' && b.msg.includes('取消')));
+
+  // Now simulate the backend returning a job_id after the user already cancelled
+  resolveInit({
+    ok: true,
+    job_id: 'ci_late_start_99',
+    status: 'running',
+    progress: { state: 'running', percent: 5, stages: [] },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const cancelCall = calls.find((c) => c.path === '/api/v1/jobs/cancel');
+  assert.ok(cancelCall, 'expected late /api/v1/jobs/cancel call for orphaned job_id');
+  assert.equal(cancelCall.body?.job_id, 'ci_late_start_99');
+  assert.equal(ctx.state.vcs.ciBusy, false);
+  assert.equal(errorBanners.length, 0);
+});
+
+test('WsSignoffDfm keeps ProgressiveRunner cancel bar visible during expandAllGateRows and loadGatePage and aborts cleanly', async () => {
+  const progSrc = readFileSync(path.resolve(process.cwd(), 'iframe/src/js/progressive_runner.js'), 'utf8');
+  const dfmSrc = readFileSync(path.resolve(process.cwd(), 'iframe/src/js/ws_signoff_dfm.js'), 'utf8');
+  const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ProgressiveRunner = new Function('escapeHtml', `${progSrc}\nreturn ProgressiveRunner;`)(escapeHtml);
+  const WsSignoffDfm = new Function(`${dfmSrc}\nreturn WsSignoffDfm;`)();
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+
+  let capturedExpandSignal = null;
+  let capturedPageSignal = null;
+  const pageResult = {
+    ok: true,
+    passed: false,
+    page_id: 'pg-dfm-1',
+    page_size: 2,
+    summary: { errors: 1, warnings: 3 },
+    findings: [
+      { code: 'D002', severity: 'error', message: 'Trace width 0.1mm', net: 'VCC', x_mm: 1, y_mm: 2 },
+      { code: 'D003', severity: 'warn', message: 'Edge clearance 0.2mm', net: 'GND', x_mm: 3, y_mm: 4 },
+    ],
+    findings_slice: { total: 4, offset: 0, limit: 2, returned: 2, truncated: true },
+  };
+
+  const deps = {
+    state: { boardToken: 'tok-dfm', vcs: {} },
+    ui: { gateResultsCollapsed: false },
+    AppStore: { selection: null, select() {} },
+    EDS: {},
+    ProgressiveRunner: Object.assign({}, ProgressiveRunner, {
+      run: async () => pageResult,
+    }),
+    PerformanceGuard: {
+      confirmBeforeSolve: async () => ({ allowed: true, timeoutMs: 60000 }),
+      beginPerfTask: () => () => {},
+      applyPayload: (p) => p,
+    },
+    showBanner: () => {},
+    escapeHtml,
+    edsNum: (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null),
+    formatLayerDisplay: (l) => String(l || ''),
+    ensureFreshBoardSyncedForVcs: async () => true,
+    bridgeRequest: (reqPath, _method, _body, opts) => {
+      if (reqPath === '/api/v1/gate/dfm') {
+        capturedExpandSignal = opts?.signal || null;
+        return new Promise((_resolve, reject) => {
+          capturedExpandSignal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('已取消'), { name: 'AbortError', cancelled: true }));
+          }, { once: true });
+        });
+      }
+      if (reqPath === '/api/v1/results/page') {
+        capturedPageSignal = opts?.signal || null;
+        return new Promise((_resolve, reject) => {
+          capturedPageSignal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('已取消'), { name: 'AbortError', cancelled: true }));
+          }, { once: true });
+        });
+      }
+      return Promise.resolve({ ok: true });
+    },
+  };
+
+  host.innerHTML = WsSignoffDfm.renderGeometryGates(deps);
+  WsSignoffDfm.bindGeometryGates(host, deps);
+
+  // Run initial paged DFM gate
+  await WsSignoffDfm.runGeometryGate('dfm', deps);
+  const runButtons = () => Array.from(host.querySelectorAll('[data-gate-run]'));
+  assert.ok(runButtons().length >= 2);
+  assert.ok(runButtons().every((b) => !b.disabled));
+
+  // 1. Trigger expandAllGateRows via button click and cancel via ProgressiveRunner bar
+  const expandBtn = host.querySelector('[data-gate-expand-all]');
+  assert.ok(expandBtn, 'expected expand-all button');
+  expandBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.ok(capturedExpandSignal, 'expected AbortSignal for expandAllGateRows');
+  assert.equal(capturedExpandSignal.aborted, false);
+  assert.ok(runButtons().every((b) => b.disabled), 'expected [data-gate-run] buttons disabled while expanding');
+
+  const bar = host.querySelector('[data-gate-bar]');
+  assert.equal(bar.style.display, '');
+  const cancelExpandBtn = bar.querySelector('[data-prog-cancel]');
+  assert.ok(cancelExpandBtn, 'expected visible ProgressiveRunner cancel button during expandAllGateRows');
+  assert.ok(bar.textContent.includes('正在加载全部检查项'));
+
+  cancelExpandBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(capturedExpandSignal.aborted, true);
+  assert.ok(runButtons().every((b) => !b.disabled), 'expected [data-gate-run] buttons re-enabled after cancel');
+  assert.equal(bar.style.display, 'none');
+
+  // 2. Trigger loadGatePage via pagination button click and cancel via ProgressiveRunner bar
+  const nextPageBtn = host.querySelector('[data-gate-next]');
+  assert.ok(nextPageBtn, 'expected next-page button');
+  nextPageBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.ok(capturedPageSignal, 'expected AbortSignal for loadGatePage');
+  assert.equal(capturedPageSignal.aborted, false);
+  assert.ok(runButtons().every((b) => b.disabled), 'expected [data-gate-run] buttons disabled while loading page');
+
+  const cancelPageBtn = bar.querySelector('[data-prog-cancel]');
+  assert.ok(cancelPageBtn, 'expected visible ProgressiveRunner cancel button during loadGatePage');
+  assert.ok(bar.textContent.includes('正在读取结果页'));
+
+  cancelPageBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(capturedPageSignal.aborted, true);
+  assert.ok(runButtons().every((b) => !b.disabled), 'expected [data-gate-run] buttons re-enabled after page cancel');
+  assert.equal(bar.style.display, 'none');
+  host.remove();
+});

@@ -41,12 +41,14 @@ from eprjphys.vcs.ci_runner import (
 )
 from eprjphys.vcs.lifecycle import (
     editor_source,
+    fence_path,
     read_fence,
     rebuilt_copper_summary,
     workspace_lock_for,
 )
 from eprjphys.vcs.manifest import (
     default_manifest,
+    dump_manifest_yaml,
     generate_ci_workflow_templates,
     generate_starter_manifest,
     load_manifest,
@@ -65,6 +67,7 @@ from eprjphys.vcs.store import (
     StaleBaseError,
     TagGateError,
     VcsError,
+    _atomic_write_json,
 )
 from eprjphys.vcs.visual_diff import render_visual_diff_html
 
@@ -617,6 +620,7 @@ class VcsController(DomainController):
         owner = _vcs_opt_str(data, "owner")
         lock_token = _vcs_opt_str(data, "lock_token")
         require_lock = bool(data.get("require_lock", False))
+        release_lock = bool(data.get("release_lock", False))
         metadata = _vcs_opt_dict(data, "metadata")
 
         repo = HardwareRepo(repo_root)
@@ -647,6 +651,7 @@ class VcsController(DomainController):
                 require_lock=require_lock,
                 metadata=metadata,
                 expected_source=expected,
+                release_lock=release_lock,
             )
         payload = {"ok": True, "commit": commit}
         self._send_json(HTTPStatus.OK, payload)
@@ -750,7 +755,7 @@ class VcsController(DomainController):
             return {"ok": True, "commit_id": cid}
 
         preview = action == "preview_copper"
-        if not preview and (action not in ("restore", "overwrite", "resume")
+        if not preview and (action not in ("restore", "overwrite", "resume", "checkout")
                             or data.get("confirmed") is not True):
             raise ValueError("请确认要恢复的版本。")
         force_editor_sync = action == "resume" and data.get("force_editor_sync") is True
@@ -783,6 +788,10 @@ class VcsController(DomainController):
             raise ValueError("待同步的版本已变化，请刷新。")
 
         response = {"ok": True, "commit_id": cid}
+        if action == "checkout" and status["source_sha256"] == target["source_sha256"]:
+            response["unchanged"] = True
+            self._send_json(HTTPStatus.OK, response)
+            return {"ok": True, "commit_id": cid}
         if preview:
             project = _vcs_require_str(data, "project_uuid")
             document = _vcs_require_str(data, "document_uuid")
@@ -888,7 +897,52 @@ class VcsController(DomainController):
 
         if pending and "editor" in response:
             response["editor"]["transaction_id"] = pending["transaction_id"]
-        if action != "resume":
+        if action == "checkout":
+            with workspace_lock_for(repo.root_dir):
+                cur_status = repo.status(board)
+                if cur_status["head_commit_id"] != head or cur_status["branch"] != status["branch"]:
+                    raise ValueError("分支或最新版本已变化，请刷新后重试。")
+                if cur_status["source_sha256"] != target["source_sha256"]:
+                    txid = uuid.uuid4().hex
+                    wrote_fence = False
+                    if managed and "editor" in response:
+                        from_blob = repo.editor_blob(cur_status["source_sha256"], working=True)
+                        to_blob = target.get("editor_source_blob") or repo.editor_blob(
+                            target["source_sha256"]
+                        )
+                        _atomic_write_json(
+                            fence_path(repo),
+                            {
+                                "board": board.name,
+                                "from_sha": cur_status["source_sha256"],
+                                "to_sha": target["source_sha256"],
+                                "from_editor_blob": from_blob,
+                                "to_editor_blob": to_blob,
+                                "transaction_id": txid,
+                            },
+                        )
+                        wrote_fence = True
+                        response["editor"]["transaction_id"] = txid
+                    try:
+                        repo.checkout(cid, board)
+                    except Exception:
+                        if wrote_fence:
+                            current_fence = read_fence(repo)
+                            if current_fence and current_fence.get("transaction_id") == txid:
+                                fence_path(repo).unlink(missing_ok=True)
+                        raise
+                else:
+                    response.pop("editor", None)
+                    response.pop("content_base64", None)
+                    response["unchanged"] = True
+            if not managed and not response.get("unchanged"):
+                response.update(
+                    filename=name,
+                    content_base64=base64.b64encode(
+                        repo.get_blob(target["raw_blob"])
+                    ).decode("ascii"),
+                )
+        elif action != "resume":
             if status["source_sha256"] != _vcs_require_str(data, "expected_source"):
                 raise ValueError("工作区内容已变化，请刷新后重试。")
 
@@ -2013,13 +2067,18 @@ class VcsController(DomainController):
 
     def _handle_ci_manifest_save(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
-        try:
-            target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
-        except BridgeValidationError as exc:
-            return self._send_manifest_invalid(str(exc))
+        dry_run = bool(data.get("dry_run"))
+        target_path: Path | None = None
+        if not dry_run:
+            try:
+                target_path, _, _ = self._resolve_manifest_io_path(data, for_save=True)
+            except BridgeValidationError as exc:
+                return self._send_manifest_invalid(str(exc))
 
-        if target_path is None:
-            return self._send_manifest_invalid("Unable to resolve target path for eprjphys.yaml.")
+            if target_path is None:
+                return self._send_manifest_invalid(
+                    "Unable to resolve target path for eprjphys.yaml."
+                )
 
         mode = str(
             data.get("mode") or ("yaml" if data.get("yaml_text") is not None else "structured")
@@ -2075,9 +2134,26 @@ class VcsController(DomainController):
             )
             return {"ok": False, "error_code": "MANIFEST_INVALID"}
 
+        if dry_run:
+            rendered_yaml = (
+                raw_yaml_to_save
+                if raw_yaml_to_save is not None
+                else dump_manifest_yaml(parsed_manifest)
+            )
+            payload: dict[str, Any] = {
+                "ok": True,
+                "dry_run": True,
+                "manifest": parsed_manifest.to_dict(),
+                "yaml_text": rendered_yaml,
+                "validation_errors": [],
+            }
+            self._send_json(HTTPStatus.OK, payload)
+            return {"ok": True, "dry_run": True, "mode": mode}
+
+        assert target_path is not None
         created = not target_path.exists()
         written_yaml = save_manifest(target_path, parsed_manifest, raw_yaml=raw_yaml_to_save)
-        payload: dict[str, Any] = {
+        payload = {
             "ok": True,
             "exists": True,
             "created": created,
