@@ -980,7 +980,7 @@
           disabledReason: '当前工程未识别到可分析电源网络',
           title: hasEda()
             ? '自动同步当前嘉立创 EDA 打开的 PCB 并运行电热预检'
-            : (ctx.board.loaded ? '使用当前参数运行电热预检' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 文件'),
+            : (ctx.board.loaded ? '使用当前参数运行电热预检' : '选择本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件'),
           onClick: runPhysicsPrimaryAction,
         };
       },
@@ -1011,7 +1011,7 @@
         btnFile.id = 'btnLocalFile';
         btnFile.className = 'btn btn-xs';
         btnFile.textContent = '打开文件…';
-        btnFile.title = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 工程文件';
+        btnFile.title = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
         btnFile.disabled = Boolean(state.txRunning);
         btnFile.addEventListener('click', () => {
           if ($('fileInput')) $('fileInput').click();

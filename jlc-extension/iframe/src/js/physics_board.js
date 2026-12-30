@@ -1167,7 +1167,7 @@
     const projPart = ctx.projectName ? '「' + truncateErrorText(ctx.projectName, 48) + '」' : '';
     const msg = (projPart ? '当前工程' + projPart + '。' : '') +
       '在嘉立创 EDA 中打开工程的 PCB 页面，返回面板后会自动同步。若未同步，点击「同步并检查」。';
-    const hints = ['也可通过「打开文件…」导入本地 .epro2 / .epcb2 工程文件。'];
+    const hints = ['也可通过「打开文件…」或拖放导入本地 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件。'];
     const bannerOpts = { title, hints };
     if (rawErr && !o.auto) {
       bannerOpts.detail = truncateErrorText(rawErr, MAX_ERROR_DETAIL_CHARS);
@@ -1220,7 +1220,7 @@
       if (!hasEda() || !eda.sys_FileManager || typeof eda.sys_FileManager.getDocumentFile !== 'function') {
         if (!o.auto && !o.silent) {
           showBanner(
-            '当前在独立浏览器预览模式，无法直接读取 EDA 打开的文档。请点击「打开本地文件...」选择 .epro2 / .epcb2 / .epru 文件。',
+            '当前在独立浏览器预览模式，无法直接读取 EDA 打开的文档。请点击「打开本地文件...」或拖放选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 文件。',
             'warn',
             { title: '未检测到嘉立创 EDA 宿主环境' }
           );
@@ -1502,23 +1502,147 @@
     }
   }
 
-  async function handleLocalFileChange(ev) {
-    const file = ev.target.files && ev.target.files[0];
-    ev.target.value = '';
-    if (!file || state.txRunning) return;
+  function isSupportedBoardFileName(name) {
+    const proto = _getBoardBridgeProtocol();
+    const re = (proto && proto.EXPORT_EXT_RE instanceof RegExp)
+      ? proto.EXPORT_EXT_RE
+      : /\.(?:epro2|epcb2|epru|eprj3|kicad_pcb)$/i;
+    return re.test(String(name || '').trim());
+  }
+
+  async function importLocalBoardFile(file) {
+    if (!file || state.txRunning || state.activeBusyTasks > 0) return null;
+    const fileName = String((file && file.name) || '').trim();
+    if (!fileName || !isSupportedBoardFileName(fileName)) {
+      if (typeof showBanner === 'function') {
+        showBanner(
+          '不支持的文件格式「' + (fileName || '未命名文件') + '」，请导入 .kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3 文件。',
+          'warn',
+          { title: '文件格式不支持' },
+        );
+      }
+      return null;
+    }
     const readVersion = ++state.boardReadVersion;
     try {
       const buffer = await exportedFileBytes(file);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return;
+      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
       const b64 = await fileOrBlobToBase64(buffer);
-      if (readVersion !== state.boardReadVersion || state.txRunning) return;
-      await inspectBoardBase64(file.name, b64, {
+      if (readVersion !== state.boardReadVersion || state.txRunning) return null;
+      return await inspectBoardBase64(fileName, b64, {
         readVersion,
         rawBytes: buffer,
         autoAnalyze: state.autoAnalyzeOnLoad !== false,
       });
     } catch (err) {
       if (readVersion === state.boardReadVersion) showErrorBanner(err, '打开本地工程失败');
+      return null;
     }
+  }
+
+  async function handleLocalFileChange(ev) {
+    const target = ev && ev.target ? /** @type {HTMLInputElement} */ (ev.target) : null;
+    const file = target && target.files && target.files[0];
+    if (target) target.value = '';
+    if (!file) return null;
+    return await importLocalBoardFile(file);
+  }
+
+  /**
+   * @param {HTMLElement | null} hostEl
+   */
+  function bindWorkspaceBoardDrop(hostEl) {
+    if (!hostEl || (hostEl.dataset && hostEl.dataset.boardDropBound === '1')) return;
+    if (hostEl.dataset) hostEl.dataset.boardDropBound = '1';
+
+    let overlay = hostEl.querySelector(':scope > .eds-board-drop-overlay');
+    if (!overlay && typeof document !== 'undefined') {
+      overlay = document.createElement('div');
+      overlay.className = 'eds-board-drop-overlay';
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.innerHTML =
+        '<div class="eds-board-drop-overlay-card">' +
+          '<div class="eds-board-drop-overlay-title">释放以导入 PCB 文件</div>' +
+          '<div class="eds-board-drop-formats">' +
+            '<span class="eds-board-format-chip">.kicad_pcb</span>' +
+            '<span class="eds-board-format-chip">.epro2</span>' +
+            '<span class="eds-board-format-chip">.epcb2</span>' +
+            '<span class="eds-board-format-chip">.epru</span>' +
+            '<span class="eds-board-format-chip">.eprj3</span>' +
+          '</div>' +
+        '</div>';
+      hostEl.appendChild(overlay);
+    }
+
+    let dragDepth = 0;
+
+    function isInsideSilkPreview(ev) {
+      const target = ev && ev.target;
+      return Boolean(target && typeof target.closest === 'function' && target.closest('#silkPreviewStage'));
+    }
+
+    function isBoardBusy() {
+      return Boolean(state.txRunning || state.activeBusyTasks > 0);
+    }
+
+    function hasFileTransfer(ev) {
+      const dt = ev && ev.dataTransfer;
+      if (!dt) return false;
+      if (dt.files && dt.files.length > 0) return true;
+      if (dt.types) {
+        const types = Array.from(dt.types);
+        return types.includes('Files') || types.includes('application/x-moz-file');
+      }
+      return false;
+    }
+
+    function setDragActive(active) {
+      hostEl.classList.toggle('is-board-drag-over', Boolean(active));
+    }
+
+    hostEl.addEventListener('dragenter', (ev) => {
+      if (isInsideSilkPreview(ev) || isBoardBusy() || !hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      dragDepth += 1;
+      setDragActive(true);
+    });
+
+    hostEl.addEventListener('dragover', (ev) => {
+      if (isInsideSilkPreview(ev) || isBoardBusy() || !hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      setDragActive(true);
+    });
+
+    hostEl.addEventListener('dragleave', (ev) => {
+      if (isInsideSilkPreview(ev)) return;
+      if (dragDepth > 0) dragDepth -= 1;
+      if (dragDepth <= 0) {
+        dragDepth = 0;
+        setDragActive(false);
+      }
+    });
+
+    hostEl.addEventListener('drop', (ev) => {
+      if (isInsideSilkPreview(ev)) return;
+      dragDepth = 0;
+      setDragActive(false);
+      if (!hasFileTransfer(ev)) return;
+      ev.preventDefault();
+      if (isBoardBusy()) return;
+      const files = ev.dataTransfer && ev.dataTransfer.files ? Array.from(ev.dataTransfer.files) : [];
+      if (files.length === 0) return;
+      if (files.length > 1) {
+        if (typeof showBanner === 'function') {
+          showBanner(
+            '一次仅支持拖放导入单个 PCB 文件（.kicad_pcb / .epro2 / .epcb2 / .epru / .eprj3）。',
+            'warn',
+            { title: '请拖放单个文件' },
+          );
+        }
+        return;
+      }
+      void importLocalBoardFile(files[0]);
+    });
   }
 
