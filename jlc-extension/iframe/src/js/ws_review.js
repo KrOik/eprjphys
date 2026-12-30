@@ -76,12 +76,20 @@
     }
 
     function buildStaticCacheKey(slot, diff, dpr) {
-      const isoTarget = getActiveIsolationTarget(diff);
-      const isoSig = isoTarget
-        ? (isoTarget.mode === 'query'
-          ? ('q:' + isoTarget.query)
-          : ('e:' + isoTarget.net + '|' + isoTarget.refdes))
-        : '';
+      const iso = ensureIsolationState();
+      const isoActive = iso.active ? 1 : 0;
+      const isoSource = iso.source || 'none';
+      let isoTargetKey = '';
+      if (iso.active) {
+        if (isoSource === 'search') {
+          isoTargetKey = revUi.ecnQuery.trim().toLowerCase();
+        } else if (isoSource === 'ecn') {
+          const target = getActiveIsolationTarget(diff || vcsCurrentDiff());
+          const resolvedKey = target ? ((target.net || '') + ':' + (target.refdes || '')) : '';
+          isoTargetKey = (revUi.selectedEcnId || '') + ':' + resolvedKey;
+        }
+      }
+      const isoSig = isoActive + ':' + isoSource + ':' + isoTargetKey;
       const f = ensureFiltersState();
       const layerKeys = Object.keys(f.layers).sort();
       let layerSig = '';
@@ -2636,6 +2644,7 @@
           iso.active = true;
           iso.source = 'ecn';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         });
       }
@@ -3497,6 +3506,7 @@
           updateEcnStepperUi();
           updateIsolationUi();
           if (ensureIsolationState().active && ensureIsolationState().source === 'search') {
+            invalidateOffscreenCaches(false);
             scheduleDraw();
           }
           const next = body.querySelector('#wsRevEcnSearch');
@@ -3564,6 +3574,7 @@
             iso.source = revUi.ecnQuery.trim() ? 'search' : 'ecn';
           }
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         } else if (el.hasAttribute('data-ecn-sev')) {
           clearTimeout(timer);
@@ -3810,8 +3821,11 @@
             const coordLbl = panel.querySelector('#wsRevPinCoord');
             const pinInp = panel.querySelector('#wsRevPinInput');
             if (comp) {
-              comp.style.left = Math.max(8, Math.min(rect.width - 264, sx + 10)) + 'px';
-              comp.style.top = Math.max(8, Math.min(rect.height - 148, sy + 10)) + 'px';
+              const stageRect = stage.getBoundingClientRect();
+              const stageX = ev.clientX - stageRect.left;
+              const stageY = ev.clientY - stageRect.top;
+              comp.style.left = Math.max(8, Math.min(stageRect.width - 264, stageX + 10)) + 'px';
+              comp.style.top = Math.max(8, Math.min(stageRect.height - 148, stageY + 10)) + 'px';
               if (coordLbl) coordLbl.textContent = 'X ' + wx.toFixed(2) + ', Y ' + wy.toFixed(2) + ' mm';
               if (pinInp) pinInp.value = '';
               comp.classList.add('show');
@@ -3917,6 +3931,7 @@
           iso.active = false;
           iso.source = 'none';
           updateIsolationUi();
+          invalidateOffscreenCaches(false);
           scheduleDraw();
         }
         return;

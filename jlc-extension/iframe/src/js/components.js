@@ -1130,20 +1130,47 @@
 
     // Delegate to the result region so appended pages and replaced tables
     // share the same readout without registering a listener on every row.
+    // Mount on document.body outside #edsApp's CSS transform so fixed viewport
+    // coordinates stay aligned with pointer clientX/clientY at any UI scale.
+    let activeResultHoverHide = null;
+
+    function hideResultHover() {
+      const fn = activeResultHoverHide;
+      activeResultHoverHide = null;
+      if (typeof fn === 'function') fn();
+    }
+
+    try {
+      if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        document.addEventListener('keydown', hideResultHover, true);
+      }
+      if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+        window.addEventListener('blur', hideResultHover);
+        window.addEventListener('resize', hideResultHover);
+      }
+      if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
+        Bus.on('ui:scale', hideResultHover);
+      }
+    } catch (_eHoverGlobal) {
+      // Ignore non-DOM harness environments where document/window/Bus are unavailable
+    }
+
     function bindResultHover(root) {
       if (!root?.addEventListener || root.closest('[data-result-hover]')) return;
       root.dataset.resultHover = '1';
       let active, tip;
       const hide = () => {
+        if (activeResultHoverHide === hide) activeResultHoverHide = null;
         active = null;
         tip?.remove();
         tip = null;
       };
       root.addEventListener('pointermove', event => {
         const target = event.target;
-        const item = target.closest('tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip');
+        const item = target?.closest?.('tbody tr, .si-mixed-item, .eds-metric-atom, .si-tap-chip');
         if (!item || target.closest('button, input, select, a, summary, [contenteditable], [data-term]')) return hide();
         if (item !== active || !tip?.isConnected) {
+          hideResultHover();
           hide();
           const lines = [];
           const lane = item.closest('.si-lane-card')?.querySelector('.si-lane-title');
@@ -1151,31 +1178,33 @@
           if (item.cells) {
             const heads = item.closest('table').tHead?.rows[0]?.cells;
             for (const cell of item.cells) {
-              const label = heads?.[cell.cellIndex]?.innerText.trim();
+              const label = (heads?.[cell.cellIndex]?.innerText ?? heads?.[cell.cellIndex]?.textContent ?? '').trim();
               if (label === '操作' || cell.querySelector('input,select')) continue;
-              const value = cell.innerText.trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
+              const value = (cell.innerText ?? cell.textContent ?? '').trim().split(/\n+/).filter(v => !['定位','修复…','为什么','先试算'].includes(v)).join(' · ');
               if (value) lines.push((label ? label + '  ' : '') + value);
             }
           } else {
-            lines.push(item.innerText.trim().replace(/\n+/g, ' '));
+            lines.push((item.innerText ?? item.textContent ?? '').trim().replace(/\n+/g, ' '));
           }
           if (item.dataset.params) lines.push(item.dataset.params);
           if (!lines.length) return;
           active = item;
           tip = document.createElement('div');
           tip.className = 'eds-mc-tooltip eds-result-hover';
-          tip.setAttribute('role','tooltip');
+          tip.setAttribute('role', 'tooltip');
           tip.textContent = lines.join('\n');
-          root.appendChild(tip);
+          (document.body || root).appendChild(tip);
+          activeResultHoverHide = hide;
         }
         const width = tip.offsetWidth, height = tip.offsetHeight;
         const left = event.clientX + width + 16 < window.innerWidth ? event.clientX + 12 : event.clientX - width - 12;
-        tip.style.left = Math.max(4, left) + 'px';
-        tip.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, event.clientY - height/2)) + 'px';
+        tip.style.left = Math.max(4, Math.min(window.innerWidth - width - 4, left)) + 'px';
+        tip.style.top = Math.max(4, Math.min(window.innerHeight - height - 4, event.clientY - height / 2)) + 'px';
       });
       root.addEventListener('pointerout', event => {
         if (active && !active.contains(event.relatedTarget)) hide();
       });
+      root.addEventListener('pointerleave', hide);
       root.addEventListener('pointerdown', hide);
       root.addEventListener('scroll', hide, true);
       root.addEventListener('keydown', hide);
@@ -1575,6 +1604,7 @@
     return {
       reading, currentScale, currents, frequency, scaleSeries, inductance,
       bindResultHover,
+      hideResultHover,
       FormField,
       TableControl,
       bindKeyboardRow,

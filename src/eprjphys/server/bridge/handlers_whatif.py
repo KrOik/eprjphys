@@ -186,7 +186,7 @@ class _WhatIfHandlersMixin:
                 for pid in raw_patch_ids
                 if str(pid).strip() and str(pid).strip() not in seen_patch_ids
             }
-            known_patches = entry.last_patches.get(target_net) or []
+            known_patches = entry.get_last_patches(target_net) or []
             for p_item in known_patches:
                 pid = str(p_item.get("patch_id") or "").strip()
                 if pid not in wanted_ids or pid in seen_patch_ids:
@@ -535,7 +535,7 @@ class _WhatIfHandlersMixin:
         with performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget:
             before_obj: BoardAnalysisBundle | Mapping[str, Any] | None = None
             if before_entry is not None:
-                before_obj = before_entry.last_bundles.get(target_net)
+                before_obj = before_entry.get_last_bundle(target_net)
                 if before_obj is None:
                     before_temp_c = (
                         ambient_temp_c
@@ -571,7 +571,7 @@ class _WhatIfHandlersMixin:
             elif isinstance(data.get("before_summary"), Mapping):
                 before_obj = data["before_summary"]
             else:
-                prev_bundle = after_entry.last_bundles.get(target_net)
+                prev_bundle = after_entry.get_last_bundle(target_net)
                 if prev_bundle is not None:
                     before_obj = prev_bundle
 
@@ -600,7 +600,7 @@ class _WhatIfHandlersMixin:
                     key_lock_getter=self.server.get_key_lock,
                 )
 
-            after_bundle = after_entry.last_bundles.get(target_net)
+            after_bundle = after_entry.get_last_bundle(target_net)
             if after_bundle is None:
                 raise BridgeValidationError("Failed to compute updated analysis bundle.")
             if before_obj is None:
@@ -678,7 +678,7 @@ class _WhatIfHandlersMixin:
         comparison_mode = str(data.get("comparison_mode") or "post_patch")
         fmt = str(data.get("format") or "html").strip().lower()
 
-        after_bundle = after_entry.last_bundles.get(target_net)
+        after_bundle = after_entry.get_last_bundle(target_net)
         if after_bundle is None or bool(data.get("force_refresh", False)):
             after_bundle = run_board_analysis(
                 after_entry.board,
@@ -705,13 +705,13 @@ class _WhatIfHandlersMixin:
                 thermal_env=p3["thermal_env"],
                 device_thermal_overrides=p3["device_thermal_overrides"],
             )
-            after_entry.last_bundles[target_net] = after_bundle
+            after_entry.set_last_bundle(target_net, after_bundle)
 
         before_obj: BoardAnalysisBundle | Mapping[str, Any]
         before_tok = data.get("before_board_token")
         if isinstance(before_tok, str) and before_tok.strip():
             before_entry = self._require_cached_entry(before_tok, field_name="before_board_token")
-            found_b = before_entry.last_bundles.get(target_net)
+            found_b = before_entry.get_last_bundle(target_net)
             if found_b is None:
                 before_cmp_temp = (
                     ambient_temp_c

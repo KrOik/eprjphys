@@ -829,18 +829,24 @@
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'impedance') {
       secTitle = '单端阻抗';
+      const z0Label = typeof EDS !== 'undefined' && EDS && typeof EDS.TermText === 'function'
+        ? EDS.TermText('z0', '单端特征阻抗 (Z0)')
+        : escapeHtml('单端特征阻抗 (Z0)');
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
-        '<tr><td>' + EDS.TermText('z0', '单端特征阻抗 (Z0)') + '</td>' +
+        '<tr><td>' + z0Label + '</td>' +
           '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '20', className: 'jlc-rules-cell-input', rowLabel: '单端特征阻抗 (Z0)', colLabel: '目标值', value: Number(d.seTargetZ0Ohm).toFixed(1), attrs: { 'data-rkey': 'seTargetZ0Ohm' } }) + '</td>' +
           '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '2', className: 'jlc-rules-cell-input', rowLabel: '单端特征阻抗 (Z0)', colLabel: '允许公差 (%)', value: Number(d.impedanceTolPct).toFixed(1), attrs: { 'data-rkey': 'impedanceTolPct' }, suffixHtml: ' %' }) + '</td>' +
           '<td class="mono">Ω</td></tr>' +
         '</tbody></table>';
     } else if (rulesModalSelectedNode === 'diff_z') {
       secTitle = '差分阻抗';
+      const zdiffLabel = typeof EDS !== 'undefined' && EDS && typeof EDS.TermText === 'function'
+        ? EDS.TermText('zdiff', '差分阻抗 (Zdiff)')
+        : escapeHtml('差分阻抗 (Zdiff)');
       tableHtml =
         '<table class="jlc-rules-table"><thead><tr><th>检查项</th><th>目标值</th><th>允许公差 / 上限</th><th>单位</th></tr></thead><tbody>' +
-        '<tr><td>' + EDS.TermText('zdiff', '差分阻抗 (Zdiff)') + '</td>' +
+        '<tr><td>' + zdiffLabel + '</td>' +
           '<td>' + EDS.TableControl({ type: 'number', step: '5', min: '50', className: 'jlc-rules-cell-input', rowLabel: '差分阻抗 (Zdiff)', colLabel: '目标值', value: Number(d.dpTargetZdiffOhm).toFixed(1), attrs: { 'data-rkey': 'dpTargetZdiffOhm' } }) + '</td>' +
           '<td>' + EDS.TableControl({ type: 'number', step: '1', min: '1', className: 'jlc-rules-cell-input', rowLabel: '差分阻抗 (Zdiff)', colLabel: '允许偏斜上限 (ps)', value: Number(d.maxSkewPs).toFixed(1), attrs: { 'data-rkey': 'maxSkewPs' }, suffixHtml: ' ps' }) + '</td>' +
           '<td class="mono">Ω / ps</td></tr>' +
@@ -1297,6 +1303,10 @@
     }
   }
 
+  const RULE_NODE_ALIASES = {
+    si_imp: 'impedance',
+  };
+
   function openDesignRulesModal(initialNode, opts) {
     const reqNode = typeof initialNode === 'string' ? initialNode.trim() : '';
     if (reqNode && reqNode.startsWith('pi_')) {
@@ -1320,7 +1330,10 @@
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     }
     if (typeof initialNode === 'string' && initialNode.trim()) {
-      const requested = initialNode.trim();
+      const rawRequested = initialNode.trim();
+      const requested = Object.prototype.hasOwnProperty.call(RULE_NODE_ALIASES, rawRequested)
+        ? RULE_NODE_ALIASES[rawRequested]
+        : rawRequested;
       rulesModalSelectedNode = hasRuleNode(requested) ? requested : 'dc_ir';
       rulesModalTopTab = findTabForRuleNode(rulesModalSelectedNode);
     } else if (!hasRuleNode(rulesModalSelectedNode)) {
