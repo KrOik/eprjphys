@@ -1983,23 +1983,31 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
             raise ValueError("请启用端子散热并按位号指定热导")
         totals = {}
         for sink in board_sinks:
-            ref = sink.name.split(".")[0]
+            ref = sink.name.split(".", 1)[0]
             totals[ref] = totals.get(ref, 0.0) + sink.conductance_w_per_k
         if set(conductances) - set(totals):
             raise ValueError("存在未知散热端子")
         for ref in conductances:
             if totals[ref] <= 0.0:
                 raise ValueError(f"散热端子 {ref} 基准热导无效")
-        board_sinks = [
-            replace(
-                sink,
-                conductance_w_per_k=sink.conductance_w_per_k
-                * _number(conductances[ref], "端子热导 W/K", 0, 10000)
-                / totals[ref],
-            )
-            for sink in board_sinks
-            if (ref := sink.name.split(".")[0]) in conductances
-        ]
+        scaled_sinks = []
+        for sink in board_sinks:
+            ref = sink.name.split(".", 1)[0]
+            if ref in conductances:
+                g_target = _number(conductances[ref], "端子热导 W/K", 0, 10000)
+                if g_target > 0.0:
+                    scaled_sinks.append(
+                        replace(
+                            sink,
+                            conductance_w_per_k=sink.conductance_w_per_k * g_target / totals[ref],
+                        )
+                    )
+            else:
+                scaled_sinks.append(sink)
+        board_sinks = scaled_sinks
+    from eprjphys.solvers.thermal_25d import parse_chassis_contact_specs
+
+    chassis_contacts = parse_chassis_contact_specs(data.get("chassis_contacts"))
     # Preserve the geometric characteristic length when side convection is disabled.
     if not edges and mode == "horizontal" and edge_perim_m.sum() > 0:
         materials = replace(
@@ -2023,6 +2031,7 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
         board_area_fraction=board_area_frac,
         edge_perimeter_m=edge_perim_m if edges else None,
         board_sinks=board_sinks,
+        chassis_contacts=chassis_contacts,
     )
 
 
@@ -2128,8 +2137,14 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     ambient = _number(data.get("ambient_temp_c", 25), "室温 (°C)", -40, 150)
     pitch = _number(data.get("dx_mm", 0.5), "网格 (mm)", 0.05, 5)
     emissivity = _number(data.get("emissivity", 0.85), "发射率", 0.0, 1.0)
+    rad_sink_raw = data.get("radiation_sink_temp_c")
+    radiation_sink_temp_c = (
+        _number(rad_sink_raw, "辐射冷壁温度 (°C)", -270.0, 500.0)
+        if rad_sink_raw is not None
+        else None
+    )
     mode = data.get("convection", "horizontal")
-    if mode not in ("horizontal", "vertical", "forced", "constant"):
+    if mode not in ("horizontal", "vertical", "forced", "constant", "vacuum"):
         raise ValueError("未知对流边界")
     airflow_raw = data.get("airflow") if data.get("airflow") is not None else data.get("airflow_m_per_s")
     airflow_side = data.get("airflow_side", "both")
@@ -2144,12 +2159,12 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     h_top_raw = data.get("h_conv_top_w_per_m2k")
     h_bot_raw = data.get("h_conv_bottom_w_per_m2k")
     h_top_override = (
-        _number(h_top_raw, "顶面换热系数 (W/m²·K)", 1.0, 2000.0)
+        _number(h_top_raw, "顶面换热系数 (W/m²·K)", 0.0, 2000.0)
         if mode in ("forced", "constant") and h_top_raw is not None
         else None
     )
     h_bot_override = (
-        _number(h_bot_raw, "底面换热系数 (W/m²·K)", 1.0, 2000.0)
+        _number(h_bot_raw, "底面换热系数 (W/m²·K)", 0.0, 2000.0)
         if mode in ("forced", "constant") and h_bot_raw is not None
         else None
     )
@@ -2165,6 +2180,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     else:
         speed = None
     from eprjphys.orchestration.analysis import build_shared_thermal_materials
+    from eprjphys.solvers.thermal_25d import parse_chassis_contact_specs, parse_edge_clamp_specs
+
+    raw_clamps = data.get("edge_clamps") or []
+    raw_chassis = data.get("chassis_contacts") or []
+    # Validate clamp and chassis payloads up front before caching or solving.
+    parse_edge_clamp_specs(raw_clamps)
+    parse_chassis_contact_specs(raw_chassis)
 
     trial_env = ThermalEnvironmentIntent(
         convection=mode,
@@ -2175,9 +2197,14 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=h_bot_override,
         radiation=bool(data.get("radiation", True)),
         emissivity=emissivity,
+        radiation_sink_temp_c=radiation_sink_temp_c,
         edge_cooling=bool(data.get("edge_cooling", data.get("board_end_cooling", True))),
         connector_cooling=bool(data.get("connector_cooling", data.get("board_end_cooling", False))),
-        small_board_convection=bool(data.get("small_board_convection", mode != "constant")),
+        small_board_convection=bool(
+            data.get("small_board_convection", mode not in ("constant", "vacuum"))
+        ),
+        edge_clamps=list(raw_clamps),
+        chassis_contacts=list(raw_chassis),
     )
     materials = build_shared_thermal_materials(board, trial_env, ambient_temp_c=ambient)
     devices = _devices(board, data.get("devices", []))
@@ -2199,8 +2226,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     if not comparison:
         key = _json_digest((
             signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
-            ambient, materials, connectors, edges, conductances, data.get("vias", True),
-            data.get("copper", True), [replace(s, power_w=1.) for s in sources], dc,
+            ambient, materials, connectors, edges, conductances, raw_chassis,
+            data.get("vias", True), data.get("copper", True),
+            [replace(s, power_w=1.) for s in sources], dc,
         ))
 
     def build():
@@ -2427,6 +2455,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         ambient_heat_w=result.ambient_heat_w,
         edge_heat_w=result.edge_heat_w,
         board_sink_heat_w=result.board_sink_heat_w,
+        chassis_heat_w=result.chassis_heat_w,
+        clamp_heat_w=list(result.clamp_heat_w),
+        clamp_total_heat_w=float(sum(result.clamp_heat_w)),
+        radiation_sink_temp_c=radiation_sink_temp_c,
         top_package_heat_w=result.top_package_heat_w,
         heat_balance_error_w=result.heat_balance_error_w,
         heat_balance_ok=heat_balance_ok,

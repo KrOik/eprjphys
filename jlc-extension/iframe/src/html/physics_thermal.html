@@ -6,10 +6,13 @@
       <option value="horizontal">自然对流 · 水平</option>
       <option value="vertical">自然对流 · 竖直</option>
       <option value="forced">强制风冷</option>
+      <option value="constant">恒定换热系数</option>
+      <option value="vacuum">真空 (无对流)</option>
     </select>
     <label id="thWindBox" hidden>风速 <input id="thWind" type="number" min="0" max="50" step="0.01" value="1.5" aria-label="风速"> m/s</label>
     <label title="开启或关闭表面热辐射散热"><input id="thRadiation" type="checkbox" checked> 辐射 ε</label>
     <input id="thEmissivity" type="number" min="0" max="1" step="0.05" value="0.85" aria-label="表面发射率" title="PCB 表面辐射发射率 ε (0 ~ 1)">
+    <label id="thRadSinkBox" title="独立辐射冷壁/腔体壁温（可低至 -270 °C，留空同环境温度）">冷壁 <input id="thRadSink" type="number" min="-270" max="500" step="any" placeholder="同环境" aria-label="辐射冷壁温度"> °C</label>
     <span class="spacer"></span>
     <label title="快速热检只解所选网格。勾选后点击求解逐档加密，复核板温与结温，最多额外求解 6 档。"><input id="thMeshCheck" type="checkbox"> 自适应网格复核</label>
     <label id="thAutoSolveWrap" title="合并连续修改后重新求解。耗时较长时自动暂停，可手动重新开启。"><input id="thAutoSolve" type="checkbox" checked> 自动重算</label>
@@ -21,17 +24,17 @@
     <button class="btn btn-xs" id="thCancel" type="button" hidden title="中止当前热检求解">取消</button>
   </div>
   <div id="thForcedBar" class="th-forced-bar" hidden>
-    <strong>风冷参数</strong>
-    <label>吹风面
+    <strong id="thForcedBarTitle">风冷参数</strong>
+    <label id="thAirSideWrap">吹风面
       <select id="thAirSide" aria-label="吹风面">
         <option value="both">双面吹风</option>
         <option value="top">仅顶面</option>
         <option value="bottom">仅底面</option>
       </select>
     </label>
-    <label title="气流方向特征长度，留空按板面尺寸自动计算">特征长 <input id="thAirLen" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="风道特征长度"> mm</label>
-    <label title="顶面强制对流换热系数，留空由风速与特征长度自动推算">顶 h <input id="thHTop" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="顶面强制换热系数"> W/m²·K</label>
-    <label title="底面强制对流换热系数，留空由风速与特征长度自动推算">底 h <input id="thHBot" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="底面强制换热系数"> W/m²·K</label>
+    <label id="thAirLenWrap" title="气流方向特征长度，留空按板面尺寸自动计算">特征长 <input id="thAirLen" type="number" min="1" max="2000" step="any" placeholder="自动" aria-label="风道特征长度"> mm</label>
+    <label title="顶面对流换热系数（允许为 0）">顶 h <input id="thHTop" type="number" min="0" max="2000" step="any" placeholder="自动" aria-label="顶面强制换热系数"> W/m²·K</label>
+    <label title="底面对流换热系数（允许为 0）">底 h <input id="thHBot" type="number" min="0" max="2000" step="any" placeholder="自动" aria-label="底面强制换热系数"> W/m²·K</label>
     <span class="spacer"></span>
     <span id="thForcedH" class="th-forced-h"></span>
   </div>
@@ -100,6 +103,21 @@
           </label>
           <small>可按位号填写实测值，留空按引脚估算。</small> <!-- eds-allow: copy -->
         </div>
+        <details id="thChassisDetails" class="th-chassis-editor">
+          <summary>机壳接触与板边夹持</summary>
+          <div id="thChassisBox">
+            <div class="th-subhead">
+              <span>机壳 / 冷板接触 (TIM / 导热垫)</span>
+              <button class="btn btn-xs" type="button" id="thAddChassis">+ 添加</button>
+            </div>
+            <div id="thChassisList"></div>
+            <div class="th-subhead">
+              <span>板边等温夹持 (楔形锁 / 导轨)</span>
+              <button class="btn btn-xs" type="button" id="thAddClamp">+ 添加</button>
+            </div>
+            <div id="thClampList"></div>
+          </div>
+        </details>
         <label><input id="thJoule" type="checkbox"> 计入当前网络焦耳热</label>
         <div id="thDC" hidden>
           <label title="与供电铜损共同求解温度场，自动匹配回流网络与地焊盘"><input id="thLoopGnd" type="checkbox" checked> 同时计入地回流铜损</label>

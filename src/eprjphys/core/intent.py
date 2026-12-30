@@ -632,7 +632,7 @@ class BoostSpec(BuckSpec):
 class ThermalEnvironmentIntent:
     """Shared thermal boundary condition specification for coupled rail & board thermal solves."""
 
-    convection: Literal["horizontal", "vertical", "forced", "constant"] = "horizontal"
+    convection: Literal["horizontal", "vertical", "forced", "constant", "vacuum"] = "horizontal"
     airflow_m_per_s: float | None = None
     airflow_side: Literal["both", "top", "bottom"] = "both"
     airflow_char_length_mm: float | None = None
@@ -640,14 +640,17 @@ class ThermalEnvironmentIntent:
     h_conv_bottom_w_per_m2k: float | None = None
     radiation: bool = True
     emissivity: float = 0.85
+    radiation_sink_temp_c: float | None = None
     edge_cooling: bool = True
     connector_cooling: bool = False
     connector_conductance_w_per_k: dict[str, float] = field(default_factory=dict)
     small_board_convection: bool = True
+    edge_clamps: list[dict[str, Any]] = field(default_factory=list)
+    chassis_contacts: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         mode = str(self.convection or "horizontal").strip().lower()
-        if mode not in {"horizontal", "vertical", "forced", "constant"}:
+        if mode not in {"horizontal", "vertical", "forced", "constant", "vacuum"}:
             raise ValueError(f"Unsupported thermal_env.convection {self.convection!r}")
         self.convection = mode  # type: ignore[assignment]
         side = str(self.airflow_side or "both").strip().lower()
@@ -659,21 +662,34 @@ class ThermalEnvironmentIntent:
             if isinstance(self.airflow_m_per_s, bool) or not math.isfinite(val) or val < 0.0:
                 raise ValueError("thermal_env.airflow_m_per_s must be nonnegative finite")
             self.airflow_m_per_s = val
-        for pos_attr in (
-            "airflow_char_length_mm",
+        if self.airflow_char_length_mm is not None:
+            fv = float(self.airflow_char_length_mm)
+            if isinstance(self.airflow_char_length_mm, bool) or not math.isfinite(fv) or fv <= 0.0:
+                raise ValueError("thermal_env.airflow_char_length_mm must be positive finite")
+            self.airflow_char_length_mm = fv
+        for nonneg_attr in (
             "h_conv_top_w_per_m2k",
             "h_conv_bottom_w_per_m2k",
         ):
-            raw_v = getattr(self, pos_attr)
+            raw_v = getattr(self, nonneg_attr)
             if raw_v is not None:
                 fv = float(raw_v)
-                if isinstance(raw_v, bool) or not math.isfinite(fv) or fv <= 0.0:
-                    raise ValueError(f"thermal_env.{pos_attr} must be positive finite")
-                setattr(self, pos_attr, fv)
+                if isinstance(raw_v, bool) or not math.isfinite(fv) or fv < 0.0:
+                    raise ValueError(f"thermal_env.{nonneg_attr} must be nonnegative finite")
+                setattr(self, nonneg_attr, fv)
         em = float(self.emissivity)
         if isinstance(self.emissivity, bool) or not math.isfinite(em) or not (0.0 <= em <= 1.0):
             raise ValueError("thermal_env.emissivity must be within [0, 1]")
         self.emissivity = em
+        if self.radiation_sink_temp_c is not None:
+            tr = float(self.radiation_sink_temp_c)
+            if (
+                isinstance(self.radiation_sink_temp_c, bool)
+                or not math.isfinite(tr)
+                or tr < -270.0
+            ):
+                raise ValueError("thermal_env.radiation_sink_temp_c must be finite and >= -270.0 C")
+            self.radiation_sink_temp_c = tr
         self.radiation = bool(self.radiation)
         self.edge_cooling = bool(self.edge_cooling)
         self.connector_cooling = bool(self.connector_cooling)
@@ -692,6 +708,20 @@ class ThermalEnvironmentIntent:
             self.connector_conductance_w_per_k = cleaned
         else:
             raise ValueError("connector_conductance_w_per_k must be a mapping")
+        if self.edge_clamps is None:
+            self.edge_clamps = []
+        elif isinstance(self.edge_clamps, (list, tuple)):
+            self.edge_clamps = [dict(c) if isinstance(c, Mapping) else c for c in self.edge_clamps]
+        else:
+            raise ValueError("thermal_env.edge_clamps must be a list")
+        if self.chassis_contacts is None:
+            self.chassis_contacts = []
+        elif isinstance(self.chassis_contacts, (list, tuple)):
+            self.chassis_contacts = [
+                dict(c) if isinstance(c, Mapping) else c for c in self.chassis_contacts
+            ]
+        else:
+            raise ValueError("thermal_env.chassis_contacts must be a list")
 
     @classmethod
     def from_dict(
@@ -722,10 +752,13 @@ class ThermalEnvironmentIntent:
             "h_conv_bottom_w_per_m2k",
             "radiation",
             "emissivity",
+            "radiation_sink_temp_c",
             "edge_cooling",
             "connector_cooling",
             "connector_conductance_w_per_k",
             "small_board_convection",
+            "edge_clamps",
+            "chassis_contacts",
         ):
             if key in raw and raw[key] is not None:
                 data[key] = raw[key]
@@ -743,6 +776,8 @@ class ThermalEnvironmentIntent:
             "connector_cooling": self.connector_cooling,
             "small_board_convection": self.small_board_convection,
         }
+        if self.radiation_sink_temp_c is not None:
+            out["radiation_sink_temp_c"] = round(float(self.radiation_sink_temp_c), 3)
         if self.airflow_m_per_s is not None:
             out["airflow_m_per_s"] = round(float(self.airflow_m_per_s), 4)
         if self.airflow_char_length_mm is not None:
@@ -756,6 +791,10 @@ class ThermalEnvironmentIntent:
                 k: round(float(v), 6)
                 for k, v in sorted(self.connector_conductance_w_per_k.items())
             }
+        if self.edge_clamps:
+            out["edge_clamps"] = list(self.edge_clamps)
+        if self.chassis_contacts:
+            out["chassis_contacts"] = list(self.chassis_contacts)
         return out
 
 

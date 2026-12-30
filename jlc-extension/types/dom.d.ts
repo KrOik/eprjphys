@@ -50,6 +50,9 @@ interface PanelTags {
   "btnConfirmOk": "button";
   "btnConfirmPanelExport": "button";
   "btnCtxResync": "button";
+  "btnDcBaseline": "button";
+  "btnDcBaselineClear": "button";
+  "btnDcBaselineRepin": "button";
   "btnDcViaStudy": "button";
   "btnDismissShortcutsDialog": "button";
   "btnDrawerInitRepo": "button";
@@ -142,6 +145,7 @@ interface PanelTags {
   "btnMfYamlCopy": "button";
   "btnMfYamlReload": "button";
   "btnMfYamlReset": "button";
+  "btnOfflineDemoConnect": "button";
   "btnOpenCal": "button";
   "btnOpenEngineDrawer": "button";
   "btnOpenPanelModal": "button";
@@ -446,11 +450,15 @@ interface PanelTags {
   "ctxBaselineChip": "span";
   "ctxConditionsChip": "span";
   "ctxLockChip": "span";
+  "ctxOfflineDemoBadge": "span";
   "ctxProjectBtn": "button";
   "ctxProjectName": "span";
   "ctxRevisionChip": "span";
   "ctxStaleChip": "span";
   "ctxStaleText": "span";
+  "dcBaselineBar": "div";
+  "dcBaselineSummary": "span";
+  "dcBaselineWarn": "span";
   "devicePowerBody": "div";
   "dropFoot": "div";
   "dropProbeMetrics": "span";
@@ -1055,8 +1063,12 @@ interface PanelTags {
   "tabCntSplits": "span";
   "tabCntVias": "span";
   "thAdd": "select";
+  "thAddChassis": "button";
+  "thAddClamp": "button";
   "thAirLen": "input";
+  "thAirLenWrap": "label";
   "thAirSide": "select";
+  "thAirSideWrap": "label";
   "thAmbient": "input";
   "thApply": "button";
   "thAutoSolve": "input";
@@ -1065,6 +1077,10 @@ interface PanelTags {
   "thBaseline": "button";
   "thCancel": "button";
   "thCanvas": "canvas";
+  "thChassisBox": "div";
+  "thChassisDetails": "details";
+  "thChassisList": "div";
+  "thClampList": "div";
   "thCompareAir": "button";
   "thConnBox": "div";
   "thConnK": "input";
@@ -1087,6 +1103,7 @@ interface PanelTags {
   "thFold": "button";
   "thFoot": "div";
   "thForcedBar": "div";
+  "thForcedBarTitle": "strong";
   "thForcedH": "span";
   "thHBot": "input";
   "thHTop": "input";
@@ -1107,6 +1124,8 @@ interface PanelTags {
   "thProbe": "button";
   "thProbeMetrics": "span";
   "thProbeReadout": "div";
+  "thRadSink": "input";
+  "thRadSinkBox": "label";
   "thRadiation": "input";
   "thRank": "section";
   "thReadout": "span";

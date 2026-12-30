@@ -478,6 +478,16 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
             )
             thermal.add_argument("--ambient-c", type=float, help="Ambient temperature (°C).")
             thermal.add_argument("--dx-mm", type=float, help="Thermal mesh pitch (mm).")
+            thermal.add_argument(
+                "--convection",
+                choices=("horizontal", "vertical", "forced", "constant", "vacuum"),
+                help="Thermal convection boundary mode.",
+            )
+            thermal.add_argument(
+                "--radiation-sink-c",
+                type=float,
+                help="Independent radiation sink temperature (°C, down to -270).",
+            )
             thermal.add_argument("--airflow", type=float, help="Apply forced cooling (m/s).")
             thermal.add_argument(
                 "--device-current", action="append", metavar="REF=A",
@@ -509,7 +519,7 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
         )
         analyze_p.add_argument(
             "--convection",
-            choices=("horizontal", "vertical", "forced", "constant"),
+            choices=("horizontal", "vertical", "forced", "constant", "vacuum"),
             default=None,
             help="Thermal convection boundary mode.",
         )
@@ -1213,7 +1223,12 @@ def _thermal_cli_options(args: argparse.Namespace) -> dict[str, Any]:
     for key in ("board_path", "board_ref", "board_token", "intent_path", "response_detail"):
         if key in config:
             raise ValueError(f"{key} is not a thermal option. Use BOARD_PATH and --intent.")
-    for key, value in (("ambient_temp_c", args.ambient_c), ("dx_mm", args.dx_mm)):
+    for key, value in (
+        ("ambient_temp_c", args.ambient_c),
+        ("dx_mm", args.dx_mm),
+        ("convection", getattr(args, "convection", None)),
+        ("radiation_sink_temp_c", getattr(args, "radiation_sink_c", None)),
+    ):
         if value is not None:
             config[key] = value
     if args.airflow is not None:

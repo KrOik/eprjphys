@@ -779,6 +779,8 @@ def build_shared_thermal_materials(
     h_bot = getattr(env, "h_conv_bottom_w_per_m2k", None)
     radiation = bool(getattr(env, "radiation", True))
     emissivity = float(getattr(env, "emissivity", 0.85))
+    radiation_sink_temp_c = getattr(env, "radiation_sink_temp_c", None)
+    edge_clamps = th25d.parse_edge_clamp_specs(getattr(env, "edge_clamps", None))
     small_board = bool(getattr(env, "small_board_convection", True))
 
     builder = getattr(th25d, "build_thermal_material_props", None)
@@ -803,6 +805,8 @@ def build_shared_thermal_materials(
             "radiation": radiation,
             "include_radiation": radiation,
             "emissivity": emissivity,
+            "radiation_sink_temp_c": radiation_sink_temp_c,
+            "edge_clamps": edge_clamps,
             "small_board_convection": small_board,
             "edge_cooling": bool(getattr(env, "edge_cooling", True)),
         }
@@ -816,7 +820,19 @@ def build_shared_thermal_materials(
         return mats
 
     base = th25d.default_thermal_material_props()
-    if mode == "constant":
+    if mode == "vacuum":
+        mats = replace(
+            base,
+            use_temp_dependent_convection=False,
+            small_board_convection=False,
+            h_conv_top_w_per_m2k=0.0,
+            h_conv_bottom_w_per_m2k=0.0,
+            include_radiation=radiation,
+            emissivity=emissivity,
+            radiation_sink_temp_c=radiation_sink_temp_c,
+            edge_clamps=edge_clamps,
+        )
+    elif mode == "constant":
         mats = replace(
             base,
             use_temp_dependent_convection=False,
@@ -827,6 +843,8 @@ def build_shared_thermal_materials(
             ),
             include_radiation=radiation,
             emissivity=emissivity,
+            radiation_sink_temp_c=radiation_sink_temp_c,
+            edge_clamps=edge_clamps,
         )
     else:
         char_len_m = (

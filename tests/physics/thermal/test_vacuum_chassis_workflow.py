@@ -1,0 +1,790 @@
+"""Analytical benchmarks, singularity guard, connector parity, and full-stack tests for
+the unified affine boundary solver and vacuum-chassis workflow."""
+
+from __future__ import annotations
+
+import argparse
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from eprjphys.cli.physics import _thermal_cli_options
+from eprjphys.core.intent import ThermalEnvironmentIntent
+from eprjphys.core.ir import (
+    BoardGeometry,
+    BoardOutline,
+    Component,
+    Pad,
+    StackupLayer,
+    ThermalEdgeClamp,
+)
+from eprjphys.demo import demo_board_path
+from eprjphys.mcp.schemas.gate_inputs import ThermalEnvironment
+from eprjphys.mcp.schemas.power import PowerSolveRequest, PowerThermalSolveRequest
+from eprjphys.orchestration.thermal_schemas import ThermalSolveOptions
+from eprjphys.orchestration.thermal_study import _build_trial_model
+from eprjphys.services.power_service import (
+    run_power_thermal_catalog,
+    run_power_thermal_solve,
+)
+from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.thermal_25d import (
+    CELSIUS_TO_KELVIN,
+    STEFAN_BOLTZMANN,
+    BoardHeatSinkSpec,
+    CachedThermalModel,
+    ChassisContactSpec,
+    ThermalLayerSpec,
+    build_thermal_material_props,
+    extract_board_end_heat_sinks,
+    solve_thermal_25d,
+)
+from eprjphys.solvers.thermal_runtime import initial_board_rise
+
+pytestmark = pytest.mark.analytical
+
+
+# ---------------------------------------------------------------------------
+# 1. Analytical vacuum radiation benchmark
+# ---------------------------------------------------------------------------
+
+
+def test_analytical_vacuum_radiation_plate_benchmark():
+    """Uniform square plate in vacuum with T_rad = -150 C matches exact Stefan-Boltzmann."""
+    l_mm = 40.0
+    dx = 2.0
+    nx = int(round(l_mm / dx))
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    area_m2 = (l_mm * 1e-3) ** 2
+
+    power_w = 5.0
+    eps = 0.85
+    t_rad_c = -150.0
+    t_amb_c = 25.0
+    t_rad_k = t_rad_c + CELSIUS_TO_KELVIN
+    t_exact_k = (power_w / (2.0 * eps * STEFAN_BOLTZMANN * area_m2) + t_rad_k**4) ** 0.25
+    t_exact_c = t_exact_k - CELSIUS_TO_KELVIN
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=eps,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    joule = np.full((2, nx, nx), power_w / (2 * nx * nx), dtype=np.float64)
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        rad_tol_c=1e-6,
+    )
+    assert res.boundary_converged
+    assert abs(res.mean_temp_c - t_exact_c) < 0.1
+    assert abs(res.peak_temp_c - t_exact_c) < 0.1
+    assert res.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res.face_radiation_heat_w == pytest.approx(power_w, rel=1e-6)
+    assert res.heat_balance_error_w < 1e-6 * power_w
+
+
+def test_vacuum_radiation_with_coating_series_resistance_and_cold_start():
+    """Verify coating series-resistance film() balance with T_rad != T_amb and initial_board_rise."""
+    l_mm = 40.0
+    dx = 4.0
+    nx = int(round(l_mm / dx))
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    area_m2 = (l_mm * 1e-3) ** 2
+    power_w = 4.0
+    eps = 0.85
+    t_rad_c = -150.0
+    t_amb_c = 25.0
+    r_coat = 0.002  # m^2*K/W
+
+    mats = replace(
+        build_thermal_material_props(
+            ambient_temp_c=t_amb_c,
+            convection="vacuum",
+            radiation=True,
+            emissivity=eps,
+            radiation_sink_temp_c=t_rad_c,
+        ),
+        coating_top_m2k_per_w=r_coat,
+        coating_bottom_m2k_per_w=r_coat,
+    )
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    model = CachedThermalModel.from_specs(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+    )
+    cold = initial_board_rise(model, power_w)
+    assert cold is not None
+    t_rad_k = t_rad_c + CELSIUS_TO_KELVIN
+    t_amb_k = t_amb_c + CELSIUS_TO_KELVIN
+    expected_rise = (power_w / (2.0 * eps * STEFAN_BOLTZMANN * area_m2) + t_rad_k**4) ** 0.25 - t_amb_k
+    assert float(cold[0]) == pytest.approx(expected_rise, rel=1e-6)
+
+    joule = np.full((2, nx, nx), power_w / (2 * nx * nx), dtype=np.float64)
+    res = model.solve_with_joule(joule_power_map_w=joule, rad_tol_c=1e-6)
+    t_surf_k = (power_w / (2.0 * eps * STEFAN_BOLTZMANN * area_m2) + t_rad_k**4) ** 0.25
+    q_flux = power_w / (2.0 * area_m2)
+    t_cu_exact_c = (t_surf_k - CELSIUS_TO_KELVIN) + r_coat * q_flux
+    assert res.boundary_converged
+    assert abs(res.mean_temp_c - t_cu_exact_c) < 0.05
+    assert res.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res.heat_balance_error_w < 1e-6 * power_w
+
+
+# ---------------------------------------------------------------------------
+# 2. Analytical 1D fin benchmarks (Dirichlet ThermalEdgeClamp + Robin ChassisContactSpec)
+# ---------------------------------------------------------------------------
+
+
+def test_analytical_1d_fin_dirichlet_single_layer_edge_clamp():
+    """1D copper strip with uniform heating and single-layer ThermalEdgeClamp matches theory < 0.5%."""
+    dx = 0.25  # mm
+    nx = 251  # cell 0 at x=0.125 mm is clamped, remaining 250 free cells (1/N = 0.4% < 0.5%)
+    ny = 4
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = np.arange(ny, dtype=np.float64) * dx + 0.5 * dx
+    t_cu = 70e-6
+    k_cu = 385.0
+    t_clamp_c = 10.0
+    t_amb_c = 25.0
+    width_m = ny * dx * 1e-3
+    k_eff_t = k_cu * t_cu  # W/K (in-plane conductance per square on pure copper)
+
+    # Single-layer strip in vacuum without radiation -> pure 1D conduction to clamp
+    layers = [
+        ThermalLayerSpec(
+            name="TopLayer",
+            copper_thickness_m=t_cu,
+            copper_fill=1.0,
+            k_cu_w_per_mk=k_cu,
+            k_diel_xy_w_per_mk=1e-6,
+        )
+    ]
+    clamp = ThermalEdgeClamp(
+        start_mm=(0.5 * dx, 0.0),
+        end_mm=(0.5 * dx, ny * dx),
+        strip_width_mm=0.25 * dx,
+        temperature_c=t_clamp_c,
+        layers=("TopLayer",),
+    )
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=False,
+        edge_clamps=(clamp,),
+    )
+    # Apply uniform power on free cells (x_idx >= 1)
+    p_total = 2.0
+    joule = np.zeros((1, ny, nx), dtype=np.float64)
+    joule[0, :, 1:] = p_total / (ny * (nx - 1))
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+    )
+    # Exact 1D discrete/continuum profile:
+    # From x_0 = 0.5 mm (clamped) to x_end = nx * dx = 51 mm (adiabatic tip), L_free = (nx - 1) * dx
+    l_m = (nx - 1) * dx * 1e-3
+    # Distance from clamp center x_0 = 0.5 mm to tip center x_{nx-1} = 50.5 mm is l_m.
+    # For uniform generation q' = P / l_m over [0, l_m]: dT_tip = P * l_m / (2 * k_eff_t * width_m)
+    dt_tip_exact = p_total * l_m / (2.0 * k_eff_t * width_m)
+    t_tip_exact = t_clamp_c + dt_tip_exact
+    t_profile = res.temperature_c[0, 0, :]
+
+    assert t_profile[0] == pytest.approx(t_clamp_c, abs=1e-9)
+    rel_err = abs((t_profile[-1] - t_clamp_c) - dt_tip_exact) / dt_tip_exact
+    assert rel_err < 0.005, f"1D Dirichlet fin tip error {rel_err:.4%} >= 0.5%"
+    assert abs(t_profile[-1] - t_tip_exact) / abs(dt_tip_exact) < 0.005
+    assert len(res.clamp_heat_w) == 1
+    assert res.clamp_heat_w[0] == pytest.approx(p_total, rel=1e-6)
+    assert res.heat_balance_error_w < 1e-6 * p_total
+
+
+def test_edge_clamp_targets_specific_layer_and_secondary_cut_cell_nodes():
+    """Verify ThermalEdgeClamp.layers restricts clamping and includes secondary cut-cell foil nodes."""
+    dx = 1.0
+    nx, ny = 10, 6
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = np.arange(ny, dtype=np.float64) * dx + 0.5 * dx
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    clamp = ThermalEdgeClamp(
+        start_mm=(0.5, 0.0),
+        end_mm=(0.5, ny * dx),
+        strip_width_mm=0.25,
+        temperature_c=40.0,
+        layers=("TopLayer",),
+    )
+    mats = build_thermal_material_props(
+        ambient_temp_c=25.0,
+        convection="vacuum",
+        radiation=False,
+        edge_clamps=(clamp,),
+    )
+    model = CachedThermalModel.from_specs(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=25.0,
+        materials=mats,
+    )
+    # Inject a synthetic secondary cut-cell node on TopLayer cell 0 (clamped) and BottomLayer cell 0 (unclamped)
+    # by testing both layer isolation on the 2-layer model directly.
+    joule = np.zeros((2, ny, nx), dtype=np.float64)
+    joule[1, :, -1] = 1.0 / ny  # Heat bottom layer far end
+    res = model.solve_with_joule(joule_power_map_w=joule)
+    # TopLayer column 0 must be clamped to 40.0 C, while BottomLayer column 0 must be hotter (unclamped)
+    assert np.allclose(res.temperature_c[0, :, 0], 40.0, atol=1e-9)
+    assert float(np.mean(res.temperature_c[1, :, 0])) > 40.5
+    assert res.clamp_heat_w[0] == pytest.approx(1.0, rel=1e-6)
+    assert res.heat_balance_error_w < 1e-6
+
+    # Also test split cut-cell foil secondary nodes via a minimal BoardGeometry with two parallel traces in one cell
+    from eprjphys.core.ir import TraceSegment
+
+    board = BoardGeometry(
+        name="split_foil_test",
+        outline=BoardOutline(exterior_mm=((0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0))),
+        stackup=[
+            StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35e-6),
+            StackupLayer(name="Core", index=2, kind="dielectric", thickness_m=1.5e-3),
+            StackupLayer(name="BottomLayer", index=3, kind="copper", thickness_m=35e-6),
+        ],
+        traces=[
+            TraceSegment(net="NET_A", layer="TopLayer", start_mm=(0.5, 2.2), end_mm=(9.5, 2.2), width_mm=0.25),
+            TraceSegment(net="NET_B", layer="TopLayer", start_mm=(0.5, 2.8), end_mm=(9.5, 2.8), width_mm=0.25),
+        ],
+    )
+    grid = BoardDiscretization(board, 1.0)
+    data = {
+        "convection": "vacuum",
+        "radiation": False,
+        "edge_cooling": False,
+        "connector_cooling": False,
+        "edge_clamps": [
+            {
+                "start_mm": [0.5, 0.0],
+                "end_mm": [0.5, 6.0],
+                "strip_width_mm": 0.4,
+                "temperature_c": 35.0,
+                "layers": ["TopLayer"],
+            }
+        ],
+    }
+    from eprjphys.orchestration.analysis import build_shared_thermal_materials
+
+    env = ThermalEnvironmentIntent(
+        convection="vacuum",
+        radiation=False,
+        edge_cooling=False,
+        edge_clamps=data["edge_clamps"],
+    )
+    m_board = build_shared_thermal_materials(board, env, ambient_temp_c=25.0)
+    model_split = _build_trial_model(board, data, grid, m_board, [], 25.0)
+    j_split = np.zeros((model_split.n_layers, model_split.ny, model_split.nx), dtype=np.float64)
+    # BoardDiscretization adds a 1-cell padding ring; heat interior column x=-2, rows 1:-1
+    j_split[0, 1:-1, -2] = 0.5 / (model_split.ny - 2)
+    res_split = model_split.solve_with_joule(joule_power_map_w=j_split)
+    assert res_split.clamp_heat_w[0] == pytest.approx(0.5, rel=1e-5)
+    assert res_split.heat_balance_error_w < 1e-6
+    assert res_split.clamp_heat_w[0] == pytest.approx(0.5, rel=1e-5)
+    # If secondary nodes exist on clamped cells of TopLayer, verify they are clamped to 35.0 C
+    if len(model_split.sec_all_nodes):
+        top_sec = (model_split.sec_all_layers == 0) & (
+            model_split.x_coords_mm[model_split.sec_all_cells % model_split.nx] <= 0.9
+        )
+        if np.any(top_sec):
+            sec_temps = model_split.ambient_temp_c + model_split._last_delta_t_flat[
+                model_split.sec_all_nodes[top_sec]
+            ]
+            assert np.allclose(sec_temps, 35.0, atol=1e-9)
+
+
+def test_analytical_1d_fin_robin_chassis_contact_benchmark():
+    """1D copper strip with finite-resistance Robin ChassisContactSpec (R_tim > 0, T_chassis != T_amb)."""
+    dx = 1.0  # mm
+    nx = 40  # 40 mm strip
+    ny = 4   # 4 mm wide
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = np.arange(ny, dtype=np.float64) * dx + 0.5 * dx
+    t_cu = 70e-6
+    k_cu = 385.0
+    width_m = ny * dx * 1e-3
+    k_eff_t = k_cu * t_cu
+
+    t_amb_c = 25.0
+    t_chassis_c = -10.0  # T_chassis != T_amb
+    r_tim = 1.0e-3  # m^2*K/W -> h_contact = 1000 W/(m^2*K)
+    p_total = 1.5
+
+    # Robin contact on the first 4 mm (x in [0, 4]), uniform heating on the remaining 36 mm
+    w_contact_mm = 4.0
+    contact = ChassisContactSpec(
+        name="cold_plate",
+        region=(0.5 * w_contact_mm, 0.5 * ny * dx, w_contact_mm, ny * dx),
+        sink_temp_c=t_chassis_c,
+        layer="TopLayer",
+        r_tim_m2k_per_w=r_tim,
+    )
+    layers = [
+        ThermalLayerSpec(
+            name="TopLayer",
+            copper_thickness_m=t_cu,
+            copper_fill=1.0,
+            k_cu_w_per_mk=k_cu,
+            k_diel_xy_w_per_mk=1e-6,
+        )
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=False,
+    )
+
+    # First check uniform full-strip Robin contact: T = T_chassis + P * R_tim / A_total
+    full_contact = ChassisContactSpec(
+        name="full_pad",
+        region=(0.5 * nx * dx, 0.5 * ny * dx, nx * dx, ny * dx),
+        sink_temp_c=t_chassis_c,
+        layer="TopLayer",
+        r_tim_m2k_per_w=r_tim,
+    )
+    full_area_m2 = (nx * dx * 1e-3) * width_m
+    joule_full = np.full((1, ny, nx), p_total / (ny * nx), dtype=np.float64)
+    res_full = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule_full,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        chassis_contacts=(full_contact,),
+    )
+    t_exact_full = t_chassis_c + p_total * r_tim / full_area_m2
+    assert res_full.mean_temp_c == pytest.approx(t_exact_full, rel=1e-5)
+    assert res_full.chassis_heat_w == pytest.approx(p_total, rel=1e-6)
+    assert res_full.heat_balance_error_w < 1e-6 * p_total
+
+    # Second check 1D fin with heat injected at tip x = L and Robin contact on x in [0, w_contact]
+    # Exact 1D fin with Robin base:
+    # Over contact zone [0, w_c]: d^2T/dx^2 - m^2 (T - T_chassis) = 0, m = sqrt(1 / (R_tim * k_cu * t_cu))
+    # Thermal resistance of contact zone at x = w_c is R_base = 1 / (k_eff_t * width_m * m * tanh(m * w_c))
+    # Over adiabatic heated/conducting zone [w_c, L]: heat P flows across L_cond = L - w_c - 0.5*dx
+    joule_tip = np.zeros((1, ny, nx), dtype=np.float64)
+    joule_tip[0, :, -1] = p_total / ny
+    res_fin = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule_tip,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        chassis_contacts=(contact,),
+    )
+    m_fin = math.sqrt(1.0 / (r_tim * k_eff_t))
+    w_c_m = w_contact_mm * 1e-3
+    r_base = 1.0 / (k_eff_t * width_m * m_fin * math.tanh(m_fin * w_c_m))
+    l_cond_m = (x[-1] - w_contact_mm) * 1e-3
+    r_cond = l_cond_m / (k_eff_t * width_m)
+    dt_tip_theory = p_total * (r_base + r_cond)
+    dt_tip_sim = float(res_fin.temperature_c[0, 0, -1]) - t_chassis_c
+    rel_err = abs(dt_tip_sim - dt_tip_theory) / dt_tip_theory
+    assert rel_err < 0.005, f"1D Robin fin error {rel_err:.4%} >= 0.5%"
+    assert res_fin.chassis_heat_w == pytest.approx(p_total, rel=1e-6)
+    assert res_fin.heat_balance_error_w < 1e-6 * p_total
+
+
+def test_chassis_contact_circle_polygon_lumped_and_board_sink_temp():
+    """Verify circular, polygonal, lumped ChassisContactSpec and BoardHeatSinkSpec.sink_temp_c."""
+    dx = 2.0
+    nx = 15
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=25.0,
+        convection="vacuum",
+        radiation=False,
+    )
+    contacts = (
+        ChassisContactSpec(
+            name="circle_boss",
+            region=(8.0, 8.0, 3.0),
+            sink_temp_c=15.0,
+            layer="BottomLayer",
+            r_tim_m2k_per_w=5e-4,
+        ),
+        ChassisContactSpec(
+            name="poly_pad",
+            region=((18.0, 18.0), (26.0, 18.0), (26.0, 26.0), (18.0, 26.0)),
+            sink_temp_c=10.0,
+            layers=("TopLayer", "BottomLayer"),
+            conductance_w_per_k=0.5,
+        ),
+    )
+    board_sinks = (
+        BoardHeatSinkSpec(
+            name="J1",
+            region=(15.0, 5.0, 4.0, 4.0),
+            conductance_w_per_k=0.2,
+            layer="TopLayer",
+            sink_temp_c=20.0,
+        ),
+    )
+    joule = np.full((2, nx, nx), 3.0 / (2 * nx * nx), dtype=np.float64)
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=25.0,
+        materials=mats,
+        board_sinks=board_sinks,
+        chassis_contacts=contacts,
+    )
+    assert res.chassis_heat_w > 0.0
+    assert res.board_sink_heat_w > 0.0
+    assert res.chassis_heat_w + res.board_sink_heat_w == pytest.approx(3.0, rel=1e-6)
+    assert res.heat_balance_error_w < 1e-6 * 3.0
+
+
+# ---------------------------------------------------------------------------
+# 3. Pre-solve singularity guard tests
+# ---------------------------------------------------------------------------
+
+
+def test_singularity_guard_rejects_pure_neumann_vacuum():
+    """Vacuum + radiation=False + no clamps/sinks raises deterministic ValueError before solve."""
+    x = np.arange(5, dtype=np.float64) * 2.0 + 1.0
+    y = x.copy()
+    layers = [ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0)]
+    mats = build_thermal_material_props(
+        ambient_temp_c=25.0,
+        convection="vacuum",
+        radiation=False,
+    )
+    joule = np.full((1, 5, 5), 0.04, dtype=np.float64)
+    with pytest.raises(ValueError, match="Singular thermal problem"):
+        solve_thermal_25d(
+            layers=layers,
+            x_coords_mm=x,
+            y_coords_mm=y,
+            dx_mm=2.0,
+            dy_mm=2.0,
+            joule_power_map_w=joule,
+            materials=mats,
+        )
+
+
+def test_singularity_guard_detects_isolated_ungrounded_board_island():
+    """Two disconnected islands where only one has a chassis contact raises ValueError."""
+    x = np.arange(9, dtype=np.float64) * 2.0 + 1.0
+    y = np.arange(4, dtype=np.float64) * 2.0 + 1.0
+    a_board = np.ones((4, 9), dtype=np.float64)
+    a_board[:, 4] = 0.0  # Split into left island (cols 0..3) and right island (cols 5..8)
+    layers = [ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0)]
+    mats = build_thermal_material_props(
+        ambient_temp_c=25.0,
+        convection="vacuum",
+        radiation=False,
+    )
+    contact_left_only = ChassisContactSpec(
+        name="left_only",
+        region=(3.0, 4.0, 4.0, 4.0),
+        sink_temp_c=25.0,
+        layer="TopLayer",
+        conductance_w_per_k=1.0,
+    )
+    joule = np.full((1, 4, 9), 0.01, dtype=np.float64)
+    with pytest.raises(ValueError, match="isolated board island"):
+        solve_thermal_25d(
+            layers=layers,
+            x_coords_mm=x,
+            y_coords_mm=y,
+            dx_mm=2.0,
+            dy_mm=2.0,
+            joule_power_map_w=joule,
+            materials=mats,
+            board_area_fraction=a_board,
+            chassis_contacts=(contact_left_only,),
+        )
+
+
+# ---------------------------------------------------------------------------
+# 4. Connector override parity test (thermal_study.py vs thermal_25d.py)
+# ---------------------------------------------------------------------------
+
+
+def test_connector_conductance_override_preserves_unmentioned_sinks():
+    """Overriding one connector in thermal_study.py retains unmentioned connectors & mounting holes."""
+    board = BoardGeometry(
+        name="connector_parity_test",
+        outline=BoardOutline(exterior_mm=((0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0))),
+        stackup=[
+            StackupLayer(name="TopLayer", index=1, kind="copper", thickness_m=35e-6),
+            StackupLayer(name="Core", index=2, kind="dielectric", thickness_m=1.5e-3),
+            StackupLayer(name="BottomLayer", index=3, kind="copper", thickness_m=35e-6),
+        ],
+        components=[
+            Component(
+                refdes="J1", component_id="c1", value="Header", footprint="HDR_2X2",
+                layer="TopLayer", x_mm=5.0, y_mm=15.0,
+            ),
+            Component(
+                refdes="J2", component_id="c2", value="Header", footprint="HDR_2X2",
+                layer="TopLayer", x_mm=35.0, y_mm=15.0,
+            ),
+            Component(
+                refdes="H1", component_id="c3", value="Mount", footprint="M3",
+                layer="TopLayer", x_mm=5.0, y_mm=5.0,
+            ),
+        ],
+        pads=[
+            Pad(
+                refdes="J1", pin="1", net="VCC", layer="TopLayer",
+                x_mm=4.5, y_mm=14.0, width_mm=1.6, height_mm=1.6, drill_mm=0.9,
+            ),
+            Pad(
+                refdes="J1", pin="2", net="GND", layer="TopLayer",
+                x_mm=4.5, y_mm=16.5, width_mm=1.6, height_mm=1.6, drill_mm=0.9,
+            ),
+            Pad(
+                refdes="J2", pin="1", net="VCC", layer="TopLayer",
+                x_mm=35.5, y_mm=14.0, width_mm=1.6, height_mm=1.6, drill_mm=0.9,
+            ),
+            Pad(
+                refdes="J2", pin="2", net="GND", layer="TopLayer",
+                x_mm=35.5, y_mm=16.5, width_mm=1.6, height_mm=1.6, drill_mm=0.9,
+            ),
+            Pad(
+                refdes="H1", pin="1", net="GND", layer="TopLayer",
+                x_mm=5.0, y_mm=5.0, width_mm=5.5, height_mm=5.5, drill_mm=3.2,
+            ),
+        ],
+    )
+    all_sinks = extract_board_end_heat_sinks(board)
+    refs = {sk.name.split(".", 1)[0] for sk in all_sinks}
+    assert {"J1", "J2"}.issubset(refs), f"Expected J1 and J2 in auto-detected sinks, got {refs}"
+
+    # Reference scaling from thermal_25d.py logic
+    override = {"J1": 0.25}
+    totals: dict[str, float] = {}
+    for sk in all_sinks:
+        rk = sk.name.split(".", 1)[0]
+        totals[rk] = totals.get(rk, 0.0) + sk.conductance_w_per_k
+    expected_sinks = [
+        replace(sk, conductance_w_per_k=sk.conductance_w_per_k * override["J1"] / totals["J1"])
+        if sk.name.split(".", 1)[0] == "J1"
+        else sk
+        for sk in all_sinks
+    ]
+    expected_total_g = sum(sk.conductance_w_per_k for sk in expected_sinks)
+
+    grid = BoardDiscretization(board, 2.0)
+    mats = build_thermal_material_props(ambient_temp_c=25.0, convection="horizontal")
+    model = _build_trial_model(
+        board,
+        {
+            "connector_cooling": True,
+            "connector_conductance_w_per_k": override,
+            "edge_cooling": True,
+        },
+        grid,
+        mats,
+        [],
+        25.0,
+    )
+    assert model.board_sink_diag is not None
+    # Total diagonal conductance must equal sum of J1 (overridden) + J2 + H1 (preserved)
+    assert float(model.board_sink_diag.sum()) == pytest.approx(expected_total_g, rel=1e-6)
+    # Specifically verify it is strictly greater than J1 alone (0.25)
+    assert float(model.board_sink_diag.sum()) > 0.25 + 1e-4
+
+
+# ---------------------------------------------------------------------------
+# 5. End-to-end surface tests (Intent, Schemas, MCP, CLI, PowerService)
+# ---------------------------------------------------------------------------
+
+
+def test_intent_schemas_mcp_and_cli_vacuum_chassis_contracts():
+    """Verify Intent YAML, ThermalSolveOptions, MCP schemas, and CLI options accept vacuum + chassis."""
+    raw_env = {
+        "convection": "vacuum",
+        "h_conv_top_w_per_m2k": 0.0,
+        "h_conv_bottom_w_per_m2k": 0.0,
+        "radiation": True,
+        "emissivity": 0.9,
+        "radiation_sink_temp_c": -150.0,
+        "edge_clamps": [
+            {
+                "start_mm": [0.0, 0.0],
+                "end_mm": [0.0, 20.0],
+                "strip_width_mm": 2.0,
+                "temperature_c": 15.0,
+                "layers": ["TopLayer"],
+            }
+        ],
+        "chassis_contacts": [
+            {
+                "name": "coldplate",
+                "layer": "BottomLayer",
+                "rect_mm": [10.0, 10.0, 12.0, 12.0],
+                "r_tim_m2k_per_w": 0.001,
+                "sink_temp_c": 5.0,
+            }
+        ],
+    }
+    intent_env = ThermalEnvironmentIntent.from_dict(raw_env)
+    assert intent_env is not None
+    assert intent_env.convection == "vacuum"
+    assert intent_env.radiation_sink_temp_c == -150.0
+    compact = intent_env.to_compact_dict()
+    assert compact["convection"] == "vacuum"
+    assert compact["radiation_sink_temp_c"] == -150.0
+    assert len(compact["edge_clamps"]) == 1
+    assert len(compact["chassis_contacts"]) == 1
+
+    # Pydantic ThermalSolveOptions & MCP schemas
+    opts = ThermalSolveOptions.model_validate(raw_env)
+    assert opts.convection == "vacuum"
+    assert opts.h_conv_top_w_per_m2k == 0.0
+    assert opts.radiation_sink_temp_c == -150.0
+    assert opts.edge_clamps is not None and len(opts.edge_clamps) == 1
+    assert opts.chassis_contacts is not None and len(opts.chassis_contacts) == 1
+
+    mcp_env = ThermalEnvironment.model_validate(raw_env)
+    assert mcp_env.convection == "vacuum"
+    assert mcp_env.h_conv_bottom_w_per_m2k == 0.0
+
+    mcp_req = PowerThermalSolveRequest.model_validate({**raw_env, "board_path": "demo.eprj3"})
+    assert mcp_req.convection == "vacuum"
+    assert mcp_req.radiation_sink_temp_c == -150.0
+
+    power_req = PowerSolveRequest.model_validate({"board_path": "demo.eprj3", "convection": "vacuum"})
+    assert power_req.convection == "vacuum"
+
+    # CLI _thermal_cli_options
+    ns = argparse.Namespace(
+        config=None,
+        ambient_c=25.0,
+        dx_mm=1.0,
+        convection="vacuum",
+        radiation_sink_c=-150.0,
+        airflow=None,
+        mesh_check=False,
+        include_fields=False,
+        device_current=None,
+        device_powers=["U1=1.0"],
+    )
+    cli_opts = _thermal_cli_options(ns)
+    assert cli_opts["convection"] == "vacuum"
+    assert cli_opts["radiation_sink_temp_c"] == -150.0
+
+
+@pytest.mark.integration
+def test_end_to_end_demo_board_vacuum_and_chassis_solve():
+    """Run run_power_thermal_solve on the demo board in vacuum + chassis contact + clamp."""
+    board_path = demo_board_path()
+    cat = run_power_thermal_catalog(board_path, surface="mcp")
+    comps = cat.get("components") or []
+    assert comps
+    first_ref = comps[0]["ref"]
+
+    # Pick coordinates inside the board outline
+    from eprjphys.adapters import load_board
+
+    board = load_board(board_path)
+    assert board.outline is not None
+    copper_layers = [lay.name for lay in board.stackup if lay.kind == "copper"]
+    top_layer_name = copper_layers[0]
+    bot_layer_name = copper_layers[-1]
+    xs = [pt[0] for pt in board.outline.exterior_mm]
+    ys = [pt[1] for pt in board.outline.exterior_mm]
+    x_min, x_max = min(xs), max(xs)
+    y_min, y_max = min(ys), max(ys)
+    cx, cy = 0.5 * (x_min + x_max), 0.5 * (y_min + y_max)
+
+    options = {
+        "dx_mm": 1.0,
+        "ambient_temp_c": 25.0,
+        "convection": "vacuum",
+        "radiation": True,
+        "emissivity": 0.85,
+        "radiation_sink_temp_c": -100.0,
+        "edge_cooling": False,
+        "devices": [{"refdes": first_ref, "dissipation_w": 1.0}],
+        "chassis_contacts": [
+            {
+                "name": "bottom_pad",
+                "layer": bot_layer_name,
+                "rect_mm": [cx, cy, 8.0, 8.0],
+                "r_tim_m2k_per_w": 0.002,
+                "sink_temp_c": 10.0,
+            }
+        ],
+        "edge_clamps": [
+            {
+                "start_mm": [x_min + 0.5, y_min + 2.0],
+                "end_mm": [x_min + 0.5, y_max - 2.0],
+                "strip_width_mm": 1.0,
+                "temperature_c": 15.0,
+                "layers": [top_layer_name],
+            }
+        ],
+    }
+    res = run_power_thermal_solve(board_path, options, surface="mcp")
+    assert res["boundary_converged"] is True
+    assert res["radiation_sink_temp_c"] == pytest.approx(-100.0)
+    assert res["face_convection_heat_w"] == pytest.approx(0.0, abs=1e-9)
+    assert res["face_radiation_heat_w"] > 0.0
+    assert res["chassis_heat_w"] != 0.0
+    assert len(res["clamp_heat_w"]) == 1
+    assert (
+        res["face_radiation_heat_w"] + res["chassis_heat_w"] + res["clamp_total_heat_w"]
+    ) == pytest.approx(res["total_thermal_power_w"], rel=1e-6)
+    assert res["heat_balance_ok"] is True
+    assert res["heat_balance_error_w"] < 1e-6

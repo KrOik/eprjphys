@@ -52,6 +52,11 @@ class ThermalEdgeClamp:
     end_mm: Point2D
     strip_width_mm: float
     temperature_c: float
+    layers: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.layers is not None and not isinstance(self.layers, tuple):
+            object.__setattr__(self, "layers", tuple(str(layer) for layer in self.layers))
 
 
 @dataclass(frozen=True, slots=True)
