@@ -550,6 +550,13 @@ COMMANDS = (
         ("结温", "散热仿真", "热分析", "风冷", "降额", "thermal study"),
     ),
     CommandName(
+        "power",
+        "ac-loss",
+        _BOTH,
+        "Solve 2D cross-section AC copper resistance, internal inductance and proximity factor F_R(f).",
+        ("ac loss", "skin effect", "proximity", "趋肤效应", "邻近效应", "交流损耗", "交流铜损"),
+    ),
+    CommandName(
         "signal",
         "return-study",
         _BOTH,

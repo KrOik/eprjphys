@@ -54,6 +54,7 @@ EXPECTED_POWER_TOOLS = {
     "eprjphys_power_resistance",
     "eprjphys_power_thermal_catalog",
     "eprjphys_power_thermal_solve",
+    "eprjphys_power_ac_loss",
 }
 
 EXPECTED_SIGNAL_TOOLS = {
