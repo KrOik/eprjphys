@@ -21,9 +21,8 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "open_result": ("eprjphys.core.result_archive", "open_result"),
     "save_result": ("eprjphys.core.result_archive", "save_result"),
     "write_one_port": ("eprjphys.core.touchstone", "write_one_port"),
-    "build_payload": ("eprjphys.core.watermark", "build_payload"),
-    "encode_payload_seal": ("eprjphys.core.watermark", "encode_payload_seal"),
-    "weave_csv_watermark": ("eprjphys.core.watermark", "weave_csv_watermark"),
+    "maybe_encode_payload_seal": ("eprjphys.core.watermark", "maybe_encode_payload_seal"),
+    "maybe_weave_csv_watermark": ("eprjphys.core.watermark", "maybe_weave_csv_watermark"),
     "run_hydrate": ("eprjphys.pipeline", "run_hydrate"),
     "run_integrity": ("eprjphys.pipeline", "run_integrity"),
 }
@@ -128,7 +127,7 @@ def _csv(result: dict[str, Any]) -> str:
                 row["margin_mv"] or ["", ""],
                 "mV",
             )
-    return _lazy("weave_csv_watermark")(buf.getvalue(), _lazy("build_payload")())
+    return _lazy("maybe_weave_csv_watermark")(buf.getvalue(), surface="cli")
 
 
 def dispatch(args: Any) -> int:
@@ -202,11 +201,10 @@ def dispatch(args: Any) -> int:
                 path.write_text(_csv(result), encoding="utf-8", newline="")
             elif key == "out_tolerance":
                 data = json.loads(json.dumps(result["budgets"]))
+                seal = _lazy("maybe_encode_payload_seal")(surface="cli")
+                prefix = f"# {seal}\n" if seal else ""
                 path.write_text(
-                    "# "
-                    + _lazy("encode_payload_seal")(_lazy("build_payload")())
-                    + "\n"
-                    + _lazy("yaml").safe_dump(data, allow_unicode=True),
+                    prefix + _lazy("yaml").safe_dump(data, allow_unicode=True),
                     encoding="utf-8",
                 )
             else:

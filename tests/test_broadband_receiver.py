@@ -217,7 +217,7 @@ def test_refining_frequency_grid_preserves_eye_and_dfe_depth(rx_pf, depth):
 
 
 @pytest.mark.parametrize("ref", [None, 50])
-def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits(ref):
+def test_mixed_touchstone_round_trip_reciprocity_and_signed_limits(ref, enable_auto_watermark):
     board = channels()
     cfg = dict(
         nets=["CH3_P", "CH3_N"],
@@ -330,7 +330,7 @@ def test_ci_metrics_keep_legacy_prbs_and_no_pair_is_not_a_pass():
 
 
 @pytest.mark.integration
-def test_demo_named_pair_legacy_mcp_and_cli_overrides(tmp_path, capsys):
+def test_demo_named_pair_legacy_mcp_and_cli_overrides(enable_auto_watermark, tmp_path, capsys):
     from conftest import McpSyncTestClient
     from eprjphys.cli.main import main
 
@@ -479,7 +479,9 @@ def test_demo_ci_reports_signed_band_gate_and_pda_violations_in_sarif():
 
 
 @pytest.mark.integration
-def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermark():
+def test_short_sbr_records_edge_guard_translated_barrels_and_mcp_export_watermark(
+    enable_auto_watermark,
+):
     from conftest import McpSyncTestClient
     from eprjphys.core.ir import Via
 

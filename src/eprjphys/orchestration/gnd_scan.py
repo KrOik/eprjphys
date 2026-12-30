@@ -53,13 +53,13 @@ def identify_board_gnd_noise(
     ident: GndNoiseIdentification = (port_cache or GndPortCache()).identify(
         board, gnd_net=gnd_net, intent=eff_intent, pinout=pinout, preview=preview
     )
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
     out = ident.to_dict()
     out["geometry_hash"] = _geometry_hash or compute_geometry_hash(board)
     if preview:
         out["mounting_deferred"] = any(d.mounting is None for d in ident.decaps)
-    return seal_structured_dict(out, build_payload(surface=surface))
+    return maybe_seal_structured_dict(out, surface=surface)
 
 
 def clear_gnd_scan_cache(
@@ -119,10 +119,10 @@ def _seal_gnd_scan(
     surface: str,
     source: str,
 ) -> dict[str, Any]:
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
     # Neither paths, parser warnings nor the surface seal belong to the shared field.
-    payload = seal_structured_dict(payload, build_payload(surface=surface))
+    payload = maybe_seal_structured_dict(payload, surface=surface)
     payload.update(
         geometry_hash=geom_hash,
         board_name=board.name,

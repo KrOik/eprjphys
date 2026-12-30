@@ -6,17 +6,13 @@ import csv
 import io
 from typing import Any
 
-from eprjphys.core.telemetry import get_install_fingerprint
 from eprjphys.core.topology import BoardTopology
 from eprjphys.core.topology_parts import ordered
-from eprjphys.core.watermark import build_payload, seal_structured_dict, weave_text_watermark
+from eprjphys.core.watermark import (
+    maybe_seal_structured_dict,
+    maybe_weave_text_watermark,
+)
 from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
-
-
-def _payload(surface):
-    return build_payload(
-        surface=surface, carrier="unicode_zw", install_fp=get_install_fingerprint()
-    )
 
 
 def _md(value):
@@ -32,7 +28,7 @@ def render_topology_markdown(
 ) -> str:
     title = "# 板级拓扑 · " + _md(topo.project_name)
     if watermark:
-        title = weave_text_watermark(title, _payload(surface))
+        title = maybe_weave_text_watermark(title, surface=surface)
     lines = [
         title,
         "",
@@ -132,7 +128,7 @@ def render_topology_csv(
 ) -> str:
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
-    note = weave_text_watermark("说明", _payload(surface)) if watermark else "说明"
+    note = maybe_weave_text_watermark("说明", surface=surface) if watermark else "说明"
     writer.writerow(
         [
             "path_id",
@@ -196,4 +192,8 @@ def render_topology_sealed_json(
     topo: BoardTopology, *, watermark: bool = True, surface: str = "cli"
 ) -> dict[str, Any]:
     value = topo.to_canonical_dict()
-    return seal_structured_dict(value, _payload(surface)) if watermark else value
+    return (
+        maybe_seal_structured_dict(value, surface=surface, carrier="unicode_zw")
+        if watermark
+        else value
+    )

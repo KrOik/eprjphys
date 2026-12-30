@@ -1769,17 +1769,21 @@ def _build_inline_html_watermark_script(
         "else{startObs();}"
         "}"
         "}"
-        "if(S.copyGuard&&typeof document!=='undefined'){"
-        "document.addEventListener('copy',function(ev){"
-        "try{"
-        "var sel=window.getSelection?String(window.getSelection()):'';"
-        "if(!sel||!ev.clipboardData)return;"
-        "ev.clipboardData.setData('text/plain',sel+S.zeroWidthToken);"
-        "ev.preventDefault();"
-        "}catch(_e){}"
-        "});"
-        "}"
-        "})();"
+        + (
+            "if(S.copyGuard&&typeof document!=='undefined'){"
+            "document.addEventListener('copy',function(ev){"
+            "try{"
+            "var sel=window.getSelection?String(window.getSelection()):'';"
+            "if(!sel||!ev.clipboardData)return;"
+            "ev.clipboardData.setData('text/plain',sel+S.zeroWidthToken);"
+            "ev.preventDefault();"
+            "}catch(_e){}"
+            "});"
+            "}"
+            if inject_copy_guard
+            else ""
+        )
+        + "})();"
         "</script>"
     )
 
@@ -2351,6 +2355,278 @@ def weave_file_watermark(
     }
 
 
+# ---------------------------------------------------------------------------
+# Automatic export opt-in guard helpers
+# ---------------------------------------------------------------------------
+
+
+def is_auto_watermark_enabled(*, env: Mapping[str, str] | None = None) -> bool:
+    """Return True only when automatic export watermarking is explicitly opted in."""
+    from .telemetry import get_watermark_config_snapshot
+
+    return bool(get_watermark_config_snapshot(env=env).get("enabled", False))
+
+
+def is_clipboard_watermark_enabled(*, env: Mapping[str, str] | None = None) -> bool:
+    """Return True only when clipboard copy-guard watermarking is explicitly opted in."""
+    from .telemetry import get_watermark_config_snapshot
+
+    return bool(get_watermark_config_snapshot(env=env).get("clipboard_enabled", False))
+
+
+def build_auto_watermark_payload(
+    *,
+    surface: str = "cli",
+    carrier: str = "struct_seal",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> WatermarkPayload | None:
+    """Build a `WatermarkPayload` only when automatic watermarking is opted in.
+
+    Returns ``None`` (without calling ``get_install_fingerprint()``) when disabled.
+    """
+    from .telemetry import get_install_fingerprint, get_watermark_config_snapshot
+
+    snap = get_watermark_config_snapshot(env=env)
+    if not snap.get("enabled", False):
+        return None
+
+    fields = snap.get("fields") or {}
+    eff_build = str(fields.get("build") or "").strip() or build_stamp
+    channel_parts = [
+        str(fields.get("channel") or "").strip() or channel,
+        str(fields.get("author") or "").strip(),
+        str(fields.get("project") or "").strip(),
+        str(fields.get("custom") or "").strip(),
+    ]
+    eff_channel = "|".join(p for p in channel_parts if p)
+
+    if install_fp is None:
+        try:
+            eff_install_fp = get_install_fingerprint()
+        except Exception:
+            eff_install_fp = "00000000"
+    else:
+        eff_install_fp = install_fp
+
+    return build_payload(
+        surface=surface,
+        carrier=carrier,
+        install_fp=eff_install_fp,
+        build_stamp=eff_build,
+        channel=eff_channel,
+    )
+
+
+def maybe_embed_html_watermark(
+    html_text: str,
+    *,
+    surface: str = "html_report",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+    inject_overlay: bool = True,
+    inject_copy_guard: bool | None = None,
+    inject_text_zw: bool = True,
+) -> str:
+    """Embed HTML watermark only when automatic watermarking is opted in.
+
+    Clipboard copy-guard injection is gated independently on
+    ``is_clipboard_watermark_enabled()``.
+    """
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="screen_tile",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return html_text
+    clip_allowed = is_clipboard_watermark_enabled()
+    eff_copy_guard = clip_allowed if inject_copy_guard is None else bool(inject_copy_guard and clip_allowed)
+    return embed_html_watermark(
+        html_text,
+        payload,
+        key=key,
+        inject_overlay=inject_overlay,
+        inject_copy_guard=eff_copy_guard,
+        inject_text_zw=inject_text_zw,
+    )
+
+
+def maybe_seal_structured_dict(
+    data: Mapping[str, Any],
+    *,
+    surface: str = "cli",
+    carrier: str = "struct_seal",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+) -> dict[str, Any]:
+    """Seal a structured dictionary only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier=carrier,
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return dict(data)
+    return seal_structured_dict(data, payload, key=key)
+
+
+def maybe_weave_csv_watermark(
+    csv_text: str,
+    *,
+    surface: str = "cli",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+    max_anchors: int = 4,
+) -> str:
+    """Weave a CSV watermark only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="unicode_zw",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return csv_text
+    return weave_csv_watermark(csv_text, payload, key=key, max_anchors=max_anchors)
+
+
+def maybe_weave_text_watermark(
+    text: str,
+    *,
+    surface: str = "cli",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+    max_anchors: int = 4,
+) -> str:
+    """Weave a text/Markdown watermark only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="unicode_zw",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return text
+    return weave_text_watermark(text, payload, key=key, max_anchors=max_anchors)
+
+
+def maybe_embed_xml_watermark(
+    xml_text: str,
+    *,
+    surface: str = "cli",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+) -> str:
+    """Embed an XML watermark only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="struct_seal",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return xml_text
+    return embed_xml_watermark(xml_text, payload, key=key)
+
+
+def maybe_embed_zip_watermark(
+    src_zip: bytes | Path | str,
+    dst_path: Path | str | None = None,
+    *,
+    surface: str = "cli",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+    replace_seal_token: str | None = EPWM_DIST_SEAL_PLACEHOLDER,
+) -> bytes:
+    """Embed a ZIP archive watermark only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="dist_archive",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        raw = src_zip if isinstance(src_zip, bytes) else Path(src_zip).read_bytes()
+        if dst_path is not None:
+            dst = Path(dst_path)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(raw)
+        return raw
+    return embed_zip_watermark(
+        src_zip,
+        dst_path,
+        payload,
+        key=key,
+        replace_seal_token=replace_seal_token,
+    )
+
+
+def maybe_encode_payload_seal(
+    *,
+    surface: str = "cli",
+    carrier: str = "struct_seal",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+) -> str | None:
+    """Encode an `epwm1.` seal only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier=carrier,
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return None
+    return encode_payload_seal(payload, key=key)
+
+
+def maybe_encode_zero_width_token(
+    *,
+    surface: str = "cli",
+    build_stamp: str = "",
+    channel: str = "",
+    install_fp: str | None = None,
+    key: str | bytes | None = None,
+) -> str:
+    """Encode a zero-width token only when automatic watermarking is opted in."""
+    payload = build_auto_watermark_payload(
+        surface=surface,
+        carrier="unicode_zw",
+        build_stamp=build_stamp,
+        channel=channel,
+        install_fp=install_fp,
+    )
+    if payload is None:
+        return ""
+    return encode_zero_width_token(payload, key=key)
+
+
 __all__ = [
     "CARRIER_CODES",
     "CARRIER_NAMES",
@@ -2370,6 +2646,7 @@ __all__ = [
     "SURFACE_CODES",
     "SURFACE_NAMES",
     "WatermarkPayload",
+    "build_auto_watermark_payload",
     "build_frontend_watermark_spec",
     "build_payload",
     "compute_build_fp",
@@ -2400,6 +2677,16 @@ __all__ = [
     "generate_screen_tile_delta",
     "hamming12_8_decode_bits",
     "hamming12_8_encode_bytes",
+    "is_auto_watermark_enabled",
+    "is_clipboard_watermark_enabled",
+    "maybe_embed_html_watermark",
+    "maybe_embed_xml_watermark",
+    "maybe_embed_zip_watermark",
+    "maybe_encode_payload_seal",
+    "maybe_encode_zero_width_token",
+    "maybe_seal_structured_dict",
+    "maybe_weave_csv_watermark",
+    "maybe_weave_text_watermark",
     "read_png_rgba",
     "resolve_watermark_key",
     "seal_structured_dict",

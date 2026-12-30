@@ -20,7 +20,7 @@ from eprjphys.orchestration.intent_io import (
 
 def run_integrity(board_or_path, action, *, config=None, intent=None, intent_path=None):
     """Shared entry for CLI, bridge, MCP and hardware CI."""
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
     from eprjphys.solvers.integrity import analyze
 
     if action not in ("zprofile", "margins", "crosstalk"):
@@ -37,7 +37,7 @@ def run_integrity(board_or_path, action, *, config=None, intent=None, intent_pat
     if config and "intent" in config:
         intent = intent_from_dict(config["intent"], base_intent=intent)[0]
     result = analyze(board, action, intent, config)
-    return seal_structured_dict(dict(ok=True, **result), build_payload())
+    return maybe_seal_structured_dict(dict(ok=True, **result), surface="cli")
 
 
 def _merge_missing_autofill(base: PowerIntent, fresh: PowerIntent) -> PowerIntent:
@@ -103,7 +103,7 @@ def preview_autofill(
     draft_intent: PowerIntent | None = None,
 ):
     """Return calibrated PI auto-fill preview without running full EM solves."""
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
     from eprjphys.solvers.integrity import autofill_preview
 
     board = _ensure_board(board_or_path)
@@ -125,9 +125,9 @@ def preview_autofill(
 
     preview = autofill_preview(board, intent=effective, config=config)
     intent_dict = intent_to_dict(effective, include_notes=True)
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         dict(ok=True, **preview, intent=intent_dict, draft_intent=intent_dict),
-        build_payload(),
+        surface="cli",
     )
 
 
@@ -144,7 +144,7 @@ def preview_hydrate(
     """Return an unconfirmed study draft without persisting edits to the board."""
     from eprjphys.adapters.pdn_importers import hydrate_texts
     from eprjphys.core.telemetry import get_telemetry_tracker
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
     if (files is None or files == []) and board is not None:
         return preview_autofill(
@@ -164,19 +164,19 @@ def preview_hydrate(
     get_telemetry_tracker().track("intent.hydrate", surface="solver")
     base = intent_from_dict(edits, base_intent=intent)[0] if edits else intent
     draft = hydrate_texts(((item.get("name"), item.get("text")) for item in files), base)
-    return seal_structured_dict(
-        dict(ok=True, intent=intent_to_dict(draft, include_notes=True)), build_payload()
+    return maybe_seal_structured_dict(
+        dict(ok=True, intent=intent_to_dict(draft, include_notes=True)), surface="cli"
     )
 
 
 def run_hydrate(inputs, output=None, *, intent_path=None, trust_imported=False):
     from eprjphys.adapters.pdn_importers import hydrate
     from eprjphys.core.telemetry import get_telemetry_tracker
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
     get_telemetry_tracker().track("intent.hydrate", surface="solver")
     base = load_power_intent(Path(intent_path)) if intent_path else None
     intent = hydrate(inputs, base, trust_imported)
     if output:
         save_intent(intent, Path(output))
-    return seal_structured_dict(dict(ok=True, intent=intent.to_compact_dict()), build_payload())
+    return maybe_seal_structured_dict(dict(ok=True, intent=intent.to_compact_dict()), surface="cli")

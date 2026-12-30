@@ -19,8 +19,7 @@ from eprjphys.core.intent import PowerIntent
 from eprjphys.core.payload import PREC_MM, dumps_canonical
 from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.comparison import comparison_origin as _comparison_origin
 from eprjphys.patching.line_edits import LINE_KINDS
 from eprjphys.patching.models import PatchKind
@@ -111,13 +110,10 @@ class WhatIfController(DomainController):
             result = _preview_dc_via(entry, data) if dc else _preview_return(entry, data)
         if isinstance(result, dict):
             _stamp_performance_metadata(result, perf_budget)
-        payload = seal_structured_dict(
+        payload = maybe_seal_structured_dict(
             result,
-            build_watermark_payload(
-                surface="ext_ui",
-                install_fp=self.server.telemetry_tracker.config.install_fp,
-                build_stamp=self.server.build_info.get("build_stamp", ""),
-            ),
+            surface="ext_ui",
+            build_stamp=self.server.build_info.get("build_stamp", ""),
         )
         self._send_json(HTTPStatus.OK, payload)
         return payload

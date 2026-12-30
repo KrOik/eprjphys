@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from .watermark import (
-    build_payload,
+    build_auto_watermark_payload,
     embed_zip_watermark,
     extract_zip_watermark,
     seal_structured_dict,
@@ -38,8 +38,10 @@ def save_result(path: Path, result):
             return [pack(v) for v in item]
         return item
 
-    payload = build_payload()
-    root = seal_structured_dict(dict(version=1, result=pack(result)), payload)
+    payload = build_auto_watermark_payload(surface="cli", carrier="struct_seal")
+    root = dict(version=1, result=pack(result))
+    if payload is not None:
+        root = seal_structured_dict(root, payload)
     files["manifest.json"] = json.dumps(root, sort_keys=True, allow_nan=False).encode()
     if sum(map(len, files.values())) > LIMIT or len(files) > 4096:
         raise ValueError("Result exceeds archive limit")
@@ -47,7 +49,11 @@ def save_result(path: Path, result):
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, blob in files.items():
             archive.writestr(name, blob)
-    embed_zip_watermark(buf.getvalue(), path, payload)
+    if payload is not None:
+        embed_zip_watermark(buf.getvalue(), path, payload)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(buf.getvalue())
 
 
 def open_result(path: Path):
@@ -62,11 +68,17 @@ def open_result(path: Path):
             or sum(m.file_size for m in z.infolist()) > LIMIT
         ):
             raise ValueError("Invalid archive size or duplicate member")
-        if not extract_zip_watermark(data, require_valid_mac=True):
+        if extract_zip_watermark(data, require_valid_mac=False) is not None and not extract_zip_watermark(
+            data, require_valid_mac=True
+        ):
             raise ValueError("Invalid archive seal")
         root = json.loads(z.read("manifest.json"))
         names.remove("manifest.json")
-        if not verify_structured_dict(root, require_valid_mac=True) or root["version"] != 1:
+        if root.get("version") != 1:
+            raise ValueError("Invalid manifest")
+        if verify_structured_dict(root, require_valid_mac=False) is not None and not verify_structured_dict(
+            root, require_valid_mac=True
+        ):
             raise ValueError("Invalid manifest")
 
         def unpack(value):

@@ -10,7 +10,10 @@ import numpy as np
 from scipy.optimize import nnls
 
 from eprjphys.core.touchstone import MIXED_ORDER
-from eprjphys.core.watermark import build_payload, embed_zip_watermark, encode_payload_seal
+from eprjphys.core.watermark import (
+    maybe_embed_zip_watermark,
+    maybe_encode_payload_seal,
+)
 
 from .frequency_stage import frequency_stage
 from .progressive_hooks import check_solver_cancelled, study_progress
@@ -46,8 +49,9 @@ def touchstone(f, s, names, ref=50.0, version="2.0", metadata="", *, mixed=False
         if n != 4 or version != "2.0":
             raise ValueError("Mixed mode requires a four-port Touchstone 2.0 network")
         s = MIX @ s @ MIX.T
+    seal = maybe_encode_payload_seal(surface=surface)
     lines = [
-        "! EprjPhys " + encode_payload_seal(build_payload(surface=surface)),
+        f"! EprjPhys {seal}" if seal else "! EprjPhys",
         "! " + " ".join(metadata.splitlines()),
     ]
     for i, name in enumerate(names, 1):
@@ -483,8 +487,8 @@ def export_bus(
         reference_impedance_ohm=float(ref),
         fidelity=metrics,
         zip_base64=base64.b64encode(
-            embed_zip_watermark(
-                archive.getvalue(), None, build_payload(surface=surface), replace_seal_token=None
+            maybe_embed_zip_watermark(
+                archive.getvalue(), None, surface=surface, replace_seal_token=None
             )
         ).decode(),
         source="estimate",

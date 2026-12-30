@@ -6,7 +6,7 @@ from eprjphys.adapters import load_board
 from eprjphys.core.intent import draft_power_intent_from_board, load_power_intent
 from eprjphys.core.payload import canonical_digest
 from eprjphys.core.performance_mode import current_performance_budget
-from eprjphys.core.watermark import build_payload, seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.patching.generator import signal_patches
 from eprjphys.pipeline import (
     compute_geometry_hash,
@@ -124,7 +124,7 @@ def study_payload(
             result, source = schedule(resolve, None if force_refresh else cache_key)
     if project is not None:
         result = project(result)
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         {
             "ok": True,
             "board": board.name,
@@ -132,7 +132,7 @@ def study_payload(
             **result,
             "cache": {"hit": source != "computed", "source": source},
         },
-        build_payload(surface=surface),
+        surface=surface,
     )
 
 

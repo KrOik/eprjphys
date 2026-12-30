@@ -23,8 +23,7 @@ from eprjphys.core.payload import sanitize_error_text
 from eprjphys.core.schematic_ir import BBox, Component3DAnchor
 from eprjphys.core.telemetry import bucket_count
 from eprjphys.core.vault_crypto import vault_key_fingerprint
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.vcs.ci.signoff import apply_gate_waivers, load_gate_manifest_waivers
 
@@ -68,13 +67,10 @@ class GateController(DomainController):
         server: BridgeServer
 
     def _seal_gate_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return seal_structured_dict(
+        return maybe_seal_structured_dict(
             payload,
-            build_watermark_payload(
-                surface="ext_ui",
-                install_fp=self.server.telemetry_tracker.config.install_fp,
-                build_stamp=self.server.build_info.get("build_stamp", ""),
-            ),
+            surface="ext_ui",
+            build_stamp=self.server.build_info.get("build_stamp", ""),
         )
 
     @staticmethod

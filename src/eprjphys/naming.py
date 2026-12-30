@@ -793,6 +793,13 @@ COMMANDS = (
         ("水印", "提取水印", "验证水印"),
     ),
     CommandName(
+        "watermark",
+        "config",
+        _CLI,
+        "Inspect or update automatic export watermarking opt-in settings.",
+        ("水印", "水印配置", "自动水印"),
+    ),
+    CommandName(
         "telemetry",
         "summary",
         _BOTH,

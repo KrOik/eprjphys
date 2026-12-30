@@ -72,21 +72,35 @@ class SystemController(DomainController):
     ) -> dict[str, Any]:
         tracker = self.server.telemetry_tracker
         privacy_state = dict(privacy) if privacy is not None else tracker.get_privacy_state()
+        watermark_state = tracker.get_watermark_state()
         build = self.server.build_info
         dist_seal_fn = getattr(_build_info_mod, "get_distribution_seal", None)
         dist_seal = dist_seal_fn() if callable(dist_seal_fn) else None
-        wm_payload = build_watermark_payload(
-            surface="ext_ui",
-            carrier="screen_tile",
-            install_fp=tracker.config.install_fp,
-            build_stamp=str(build.get("build_stamp") or ""),
-        )
-        wm_spec = build_frontend_watermark_spec(wm_payload)
         payload: dict[str, Any] = {
             "ok": True,
             "privacy": privacy_state,
-            "watermark_spec": wm_spec,
+            "watermark": watermark_state,
         }
+        if watermark_state.get("enabled"):
+            wm_fields = watermark_state.get("fields") or {}
+            eff_build = str(wm_fields.get("build") or "").strip() or str(
+                build.get("build_stamp") or ""
+            )
+            channel_parts = [
+                str(wm_fields.get("channel") or "").strip(),
+                str(wm_fields.get("author") or "").strip(),
+                str(wm_fields.get("project") or "").strip(),
+                str(wm_fields.get("custom") or "").strip(),
+            ]
+            eff_channel = "|".join(p for p in channel_parts if p)
+            wm_payload = build_watermark_payload(
+                surface="ext_ui",
+                carrier="screen_tile",
+                install_fp=tracker.config.install_fp,
+                build_stamp=eff_build,
+                channel=eff_channel,
+            )
+            payload["watermark_spec"] = build_frontend_watermark_spec(wm_payload)
         if isinstance(dist_seal, str) and dist_seal.strip():
             payload["distribution_seal"] = dist_seal.strip()
         return payload
@@ -134,6 +148,50 @@ class SystemController(DomainController):
                 min_val=1,
                 max_val=200,
             )
+
+        wm_obj = data.get("watermark")
+        if wm_obj is not None and not isinstance(wm_obj, Mapping):
+            raise BridgeValidationError("Parameter 'watermark' must be an object.")
+        wm_enabled: bool | None = None
+        raw_wm_enabled = (
+            data.get("watermark_enabled")
+            if "watermark_enabled" in data
+            else (wm_obj.get("enabled") if isinstance(wm_obj, Mapping) else None)
+        )
+        if raw_wm_enabled is not None:
+            if not isinstance(raw_wm_enabled, bool):
+                raise BridgeValidationError("Parameter 'watermark_enabled' must be a boolean.")
+            wm_enabled = raw_wm_enabled
+
+        clip_wm_enabled: bool | None = None
+        raw_clip_enabled = (
+            data.get("clipboard_watermark_enabled")
+            if "clipboard_watermark_enabled" in data
+            else (wm_obj.get("clipboard_enabled") if isinstance(wm_obj, Mapping) else None)
+        )
+        if raw_clip_enabled is not None:
+            if not isinstance(raw_clip_enabled, bool):
+                raise BridgeValidationError(
+                    "Parameter 'clipboard_watermark_enabled' must be a boolean."
+                )
+            clip_wm_enabled = raw_clip_enabled
+
+        wm_fields: Mapping[str, Any] | None = None
+        raw_wm_fields = (
+            data.get("watermark_fields")
+            if "watermark_fields" in data
+            else (wm_obj.get("fields") if isinstance(wm_obj, Mapping) else None)
+        )
+        if raw_wm_fields is not None:
+            if not isinstance(raw_wm_fields, Mapping):
+                raise BridgeValidationError("Parameter 'watermark_fields' must be an object.")
+            for fk, fv in raw_wm_fields.items():
+                if fv is not None and not isinstance(fv, str):
+                    raise BridgeValidationError(
+                        f"Watermark field {fk!r} must be a string."
+                    )
+            wm_fields = raw_wm_fields
+
         if (
             provider is not None
             or endpoint is not None
@@ -154,12 +212,19 @@ class SystemController(DomainController):
             batch_size=batch_size,
             require_https_non_loopback=True,
         )
+        if wm_enabled is not None or clip_wm_enabled is not None or wm_fields is not None:
+            self.server.telemetry_tracker.set_watermark(
+                enabled=wm_enabled,
+                clipboard_enabled=clip_wm_enabled,
+                fields=wm_fields,
+            )
         payload = self._build_telemetry_config_payload(privacy=privacy)
         self._send_json(HTTPStatus.OK, payload)
         return {
             "ok": True,
             "enabled": privacy.get("enabled"),
             "provider": privacy.get("provider"),
+            "watermark_enabled": payload["watermark"].get("enabled"),
         }
 
     def _handle_telemetry_summary_get(self) -> dict[str, Any]:

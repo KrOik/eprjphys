@@ -16,8 +16,7 @@ from typing import Any
 from eprjphys import pipeline
 from eprjphys.core.payload import normalize_path_str
 from eprjphys.core.units import MM_TO_MIL
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.handle_store import HandleStoreError
 from eprjphys.report.html_report import PatchStatusEntry
 from eprjphys.services.intent_service import (
@@ -482,9 +481,9 @@ def run_remedy_whatif(
         board_name=str(out.get("board_name") or explicit_board.name),
         metadata={"target_net": out.get("target_net") or out.get("net")},
     )
-    sealed = seal_structured_dict(
+    sealed = maybe_seal_structured_dict(
         {"ok": True, **out, "board_ref": minted_board_ref, "mode": "virtual_preview"},
-        build_watermark_payload(surface="mcp"),
+        surface="mcp",
     )
 
     if runtime is not None:

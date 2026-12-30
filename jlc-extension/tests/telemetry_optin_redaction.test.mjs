@@ -92,4 +92,70 @@ describe('EpTelemetry opt-in defaults, PRC redaction, and opt-in clipboard water
 
     EpTelemetry.destroy();
   });
+
+  test('EpTelemetry syncs and pushes watermark opt-in state with /api/v1/telemetry/config', async () => {
+    const calls = [];
+    const fetchSpy = vi.fn(async (url, init) => {
+      calls.push({ url: String(url), method: (init && init.method) || 'GET', body: init && init.body });
+      if (init && init.method === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            privacy: { enabled: false },
+            watermark: {
+              enabled: !!parsed.watermark_enabled,
+              clipboard_enabled: !!parsed.clipboard_watermark_enabled,
+              fields: parsed.watermark_fields || {},
+            },
+            watermark_spec: parsed.watermark_enabled
+              ? { seal: 'epwm1.synced', zero_width_token: '\u200b', surface: 'ext_ui' }
+              : undefined,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          privacy: { enabled: false },
+          watermark: { enabled: false, clipboard_enabled: false, fields: {} },
+        }),
+      };
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    vi.stubGlobal('getValidatedBridgeBase', () => 'http://127.0.0.1:49620');
+    vi.stubGlobal('isLoopbackEndpointUrl', () => true);
+
+    const { EpTelemetry, EpWatermark } = await import('panel:telemetry');
+    expect(EpWatermark.getSettingsLockMode()).toBe('unlocked');
+    expect(EpWatermark.isEnabled()).toBe(false);
+
+    // Syncing with default-off bridge keeps watermarking disabled and spec cleared.
+    await EpTelemetry.syncWithBridge();
+    expect(EpWatermark.isEnabled()).toBe(false);
+    expect(EpWatermark.isClipboardWatermarkEnabled()).toBe(false);
+    expect(EpWatermark.getSpec()?.seal || '').toBe('');
+    expect(EpWatermark.getSpec()?.zero_width_token || '').toBe('');
+
+    // Pushing opt-in state POSTs to /api/v1/telemetry/config and applies returned spec.
+    EpWatermark.setEnabled(true);
+    EpWatermark.setClipboardWatermarkEnabled(false);
+    EpWatermark.setEncodeFields({ author: 'alice', project: 'demo' });
+    const res = await EpTelemetry.pushWatermarkConfig();
+    expect(res.ok).toBe(true);
+    expect(res.synced).toBe(true);
+    const postCall = calls.filter((c) => c.method === 'POST').at(-1);
+    expect(postCall).toBeTruthy();
+    const sent = JSON.parse(postCall.body);
+    expect(sent.watermark_enabled).toBe(true);
+    expect(sent.clipboard_watermark_enabled).toBe(false);
+    expect(sent.watermark_fields.author).toBe('alice');
+    expect(EpWatermark.getSpec()?.seal).toBe('epwm1.synced');
+
+    EpTelemetry.destroy();
+  });
 });

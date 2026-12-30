@@ -649,16 +649,14 @@ def register_ci(ci_sub: Any) -> None:
 
 
 def seal_cli_gate_json(payload: dict[str, Any]) -> dict[str, Any]:
-    """Attach an implicit EPWM v1 blind watermark to CLI gate JSON output."""
-    from eprjphys.core.telemetry import get_install_fingerprint
-    from eprjphys.core.watermark import build_payload, seal_structured_dict
+    """Attach an implicit EPWM v1 blind watermark to CLI gate JSON output when opted in."""
+    from eprjphys.core.watermark import maybe_seal_structured_dict
 
-    wm_payload = build_payload(
+    return maybe_seal_structured_dict(
+        payload,
         surface="cli",
         carrier="unicode_zw",
-        install_fp=get_install_fingerprint(),
     )
-    return seal_structured_dict(payload, wm_payload)
 
 
 def cmd_vcs(args: argparse.Namespace, *, pretty: bool, resolve: Resolver) -> int:

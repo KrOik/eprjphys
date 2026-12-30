@@ -43,8 +43,7 @@ from eprjphys.core.payload import (
 )
 from eprjphys.core.performance_mode import PERFORMANCE_MODE_RATIO, current_performance_budget
 from eprjphys.core.stackup_presets import apply_stackup_preset
-from eprjphys.core.watermark import build_payload as build_watermark_payload
-from eprjphys.core.watermark import seal_structured_dict
+from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.patching.generator import PatchConstraints
 from eprjphys.patching.models import PatchKind, widening_disabled
 from eprjphys.pipeline import (
@@ -666,7 +665,7 @@ def _cached_gnd_scan(entry, cfg, budget, *, cache_options=None):
     payload["cache_hit"] = True
     if board.parse_warnings:
         payload["parse_warnings"] = list(board.parse_warnings)
-    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui"))
+    return maybe_seal_structured_dict(payload, surface="ext_ui")
 
 
 class _AnalysisStream:
@@ -1984,7 +1983,7 @@ def _materialize_analysis_response(
         del entry.analysis_history[:-50]
     if not seal:
         return payload, timing_headers
-    return seal_structured_dict(payload, build_watermark_payload(surface="ext_ui")), timing_headers
+    return maybe_seal_structured_dict(payload, surface="ext_ui"), timing_headers
 
 
 def _analysis_cache_record(entry, cache_key, payload, elapsed_ms):
