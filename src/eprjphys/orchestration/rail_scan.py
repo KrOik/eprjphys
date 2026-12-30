@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import math
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
@@ -29,13 +30,21 @@ from eprjphys.core.payload import (
     PREC_RATIO,
     PREC_TEMP_C,
     PREC_V,
+    PREC_W,
     normalize_path_str,
     quantize_float,
 )
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.progressive import current_progressive_tracker
 from eprjphys.core.stackup_presets import apply_stackup_preset
-from eprjphys.orchestration.analysis import _extract_loop_drop_mv, run_board_analysis
+from eprjphys.orchestration.analysis import (
+    _build_device_heat_sources,
+    _detect_ground_net,
+    _extract_loop_drop_mv,
+    build_shared_thermal_materials,
+    resolve_effective_thermal_env,
+    run_board_analysis,
+)
 from eprjphys.orchestration.board_cache import (
     _ensure_board,
     _revision_comparison,
@@ -47,6 +56,10 @@ from eprjphys.orchestration.intent_io import load_or_draft_intent
 from eprjphys.report.board_diff import compute_board_diff, render_board_diff_markdown
 from eprjphys.solvers.impedance import scan_board_impedance
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.mesh_geometry import board_extent_mm
+from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.pdn_multirail import device_intents_to_heat_sources, solve_multirail_pdn
+from eprjphys.solvers.pdn_network import RailSolveSpec
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled, record_progress_hook
 from eprjphys.solvers.return_path import scan_board_return_paths
 from eprjphys.solvers.safe_current_envelope import envelope_health, solve_safe_current_envelope
@@ -72,6 +85,12 @@ class RailScanItem:
     source_refs: list[str]
     sink_refs: list[str]
     loop_drop_mv: float | None = None
+    gnd_net: str | None = None
+    gnd_bounce_mv: float | None = None
+    component_ground_contributions_mv: dict[str, dict[str, float]] = field(default_factory=dict)
+    component_ground_bias_mv: dict[str, float] = field(default_factory=dict)
+    gnd_via_max_utilization: float | None = None
+    gnd_overloaded_vias_count: int | None = None
     error: str | None = None
     precheck: dict[str, Any] = field(default_factory=dict)
     safe_current_envelope: dict[str, Any] = field(default_factory=dict)
@@ -110,8 +129,59 @@ class RailScanItem:
         }
         if self.loop_drop_mv is not None:
             out["loop_drop_mv"] = _q0(self.loop_drop_mv, PREC_MV)
+        if self.gnd_net is not None:
+            out["gnd_net"] = self.gnd_net
+        if self.gnd_bounce_mv is not None:
+            out["gnd_bounce_mv"] = _q0(self.gnd_bounce_mv, PREC_MV)
+        if self.component_ground_contributions_mv:
+            out["component_ground_contributions_mv"] = {
+                ref: {net: _q0(val, PREC_MV) for net, val in sorted(contribs.items())}
+                for ref, contribs in sorted(self.component_ground_contributions_mv.items())
+            }
+        if self.component_ground_bias_mv:
+            out["component_ground_bias_mv"] = {
+                ref: _q0(val, PREC_MV)
+                for ref, val in sorted(self.component_ground_bias_mv.items())
+            }
+        if self.gnd_via_max_utilization is not None:
+            out["gnd_via_max_utilization"] = _q0(self.gnd_via_max_utilization, PREC_RATIO)
+        if self.gnd_overloaded_vias_count is not None:
+            out["gnd_overloaded_vias_count"] = int(self.gnd_overloaded_vias_count)
         if self.error:
             out["error"] = self.error
+        return out
+
+
+@dataclass(slots=True)
+class SharedGroundSummary:
+    """Simultaneous multi-rail shared-ground return summary for one ground domain."""
+
+    ground_net: str
+    rails: list[str]
+    peak_gnd_bounce_mv: float
+    gnd_joule_power_w: float
+    gnd_via_max_utilization: float
+    gnd_overloaded_vias_count: int
+    peak_loop_drop_mv: float
+    worst_rail_net: str | None = None
+    peak_temp_c: float | None = None
+    peak_temp_rise_c: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "ground_net": self.ground_net,
+            "rails": list(self.rails),
+            "peak_gnd_bounce_mv": _q0(self.peak_gnd_bounce_mv, PREC_MV),
+            "gnd_joule_power_w": _q0(self.gnd_joule_power_w, PREC_W),
+            "gnd_via_max_utilization": _q0(self.gnd_via_max_utilization, PREC_RATIO),
+            "gnd_overloaded_vias_count": int(self.gnd_overloaded_vias_count),
+            "peak_loop_drop_mv": _q0(self.peak_loop_drop_mv, PREC_MV),
+            "worst_rail_net": self.worst_rail_net,
+        }
+        if self.peak_temp_c is not None:
+            out["peak_temp_c"] = quantize_float(self.peak_temp_c, PREC_TEMP_C)
+        if self.peak_temp_rise_c is not None:
+            out["peak_temp_rise_c"] = quantize_float(self.peak_temp_rise_c, PREC_TEMP_C)
         return out
 
 
@@ -121,6 +191,11 @@ class RailScanReport:
     rails: list[RailScanItem] = field(default_factory=list)
     skipped_rails: list[str] = field(default_factory=list)
     skipped_envelopes: list[dict[str, Any]] = field(default_factory=list)
+    shared_grounds: list[SharedGroundSummary] = field(default_factory=list)
+
+    @property
+    def shared_ground(self) -> SharedGroundSummary | None:
+        return self.shared_grounds[0] if self.shared_grounds else None
 
     @property
     def safe_current_envelope(self) -> dict[str, Any]:
@@ -151,13 +226,16 @@ class RailScanReport:
             row["safe_current_envelope"] = {
                 k: v for k, v in row["safe_current_envelope"].items() if k != "question"
             }
-        result = {
+        result: dict[str, Any] = {
             "board_name": self.board_name,
             "scanned_count": len(self.rails),
             "skipped_rails": list(self.skipped_rails),
             "rails": rows,
             "safe_current_envelope": self.safe_current_envelope,
         }
+        if self.shared_grounds:
+            result["shared_ground"] = self.shared_grounds[0].to_dict()
+            result["shared_grounds"] = [g.to_dict() for g in self.shared_grounds]
         return _seal_pipeline_dict(result, surface) if surface else result
 
 
@@ -374,28 +452,31 @@ def scan_all_rails(
 
         return (
             "ok",
-            RailScanItem(
-                rank=0,
-                net=net_name,
-                health_level=envelope_health(health, bundle.safe_current_envelope),
-                severity_score=severity,
-                nominal_voltage_v=bundle.voltage_v,
-                current_a=bundle.current_a,
-                max_drop_mv=max_drop_mv,
-                max_drop_limit_mv=limit_mv,
-                ir_drop_ratio=ir_ratio,
-                voltage_drop_pct=v_drop_pct,
-                peak_temp_c=peak_t,
-                peak_temp_rise_c=peak_tr,
-                via_max_utilization=via_util,
-                overloaded_vias_count=ov_count,
-                source_refs=sorted(bundle.source_refs),
-                sink_refs=sorted(bundle.sink_refs),
-                loop_drop_mv=loop_mv,
-                precheck=bundle.precheck,
-                safe_current_envelope=bundle.safe_current_envelope,
-                trial_conditions=_trial_values(bundle),
-                input_sources=bundle.input_sources,
+            (
+                RailScanItem(
+                    rank=0,
+                    net=net_name,
+                    health_level=envelope_health(health, bundle.safe_current_envelope),
+                    severity_score=severity,
+                    nominal_voltage_v=bundle.voltage_v,
+                    current_a=bundle.current_a,
+                    max_drop_mv=max_drop_mv,
+                    max_drop_limit_mv=limit_mv,
+                    ir_drop_ratio=ir_ratio,
+                    voltage_drop_pct=v_drop_pct,
+                    peak_temp_c=peak_t,
+                    peak_temp_rise_c=peak_tr,
+                    via_max_utilization=via_util,
+                    overloaded_vias_count=ov_count,
+                    source_refs=sorted(bundle.source_refs),
+                    sink_refs=sorted(bundle.sink_refs),
+                    loop_drop_mv=loop_mv,
+                    precheck=bundle.precheck,
+                    safe_current_envelope=bundle.safe_current_envelope,
+                    trial_conditions=_trial_values(bundle),
+                    input_sources=bundle.input_sources,
+                ),
+                bundle,
             ),
         )
 
@@ -421,7 +502,7 @@ def scan_all_rails(
             return
         done = len(rail_results)
         kind, payload = result
-        row = payload.to_dict() if kind == "ok" else payload[1]
+        row = payload[0].to_dict() if kind == "ok" else payload[1]
         if tracker is not None:
             tracker.update_subprogress(
                 "rail_scan", done / total, f"已完成 {done}/{total} 路电源", done, total
@@ -447,20 +528,38 @@ def scan_all_rails(
         for net_name in target_nets:
             _publish(net_name, _scan_one_rail(net_name))
 
+    ok_entries: list[tuple[RailScanItem, Any]] = []
     for target in target_nets:
         kind, payload = rail_results[target]
         if kind == "ok":
-            items.append(payload)
+            item, bundle = payload
+            items.append(item)
+            ok_entries.append((item, bundle))
         else:
             net_name, env_entry = payload
             skipped.append(net_name)
             skipped_envelopes.append(env_entry)
+
+    shared_grounds: list[SharedGroundSummary] = []
+    if include_loop_gnd and len(ok_entries) >= 2:
+        shared_grounds = _run_multirail_shared_ground_pass(
+            ok_entries,
+            intent=intent,
+            discretization=discretization,
+            dx_mm=dx_mm,
+            coupled=coupled,
+            ambient_temp_c=ambient_temp_c,
+            max_grid_cells=max_grid_cells,
+            tracker=tracker,
+            on_rail_done=on_rail_done,
+        )
 
     health_rank = {"error": 0, "warn": 1, "ok": 2}
     items.sort(
         key=lambda r: (
             health_rank.get(r.health_level, 2),
             -round(r.severity_score, 4),
+            -round(r.loop_drop_mv if r.loop_drop_mv is not None else r.max_drop_mv, 4),
             -round(r.max_drop_mv, 4),
             r.net,
         )
@@ -477,7 +576,320 @@ def scan_all_rails(
         rails=items,
         skipped_rails=skipped,
         skipped_envelopes=skipped_envelopes,
+        shared_grounds=shared_grounds,
     )
+
+
+def _resolve_bundle_ground_net(bundle: Any, intent: PowerIntent) -> str | None:
+    """Resolve the return ground net for a solved rail bundle."""
+    loop_res = getattr(bundle, "loop_ir_result", None)
+    if loop_res is not None:
+        gnd = (
+            loop_res.get("gnd_net")
+            if isinstance(loop_res, Mapping)
+            else getattr(loop_res, "gnd_net", None)
+        )
+        if isinstance(gnd, str) and gnd.strip():
+            return gnd.strip()
+    resolved_intent = getattr(bundle, "layout_intent", None) or intent
+    matching = resolved_intent.get_rail(bundle.target_net) if resolved_intent is not None else None
+    if matching is not None and matching.return_gnd_net:
+        return matching.return_gnd_net.strip()
+    return _detect_ground_net(bundle.board, resolved_intent)
+
+
+def _resolve_rail_sink_amps(
+    bundle: Any, active_sinks: list[str]
+) -> tuple[tuple[str, float], ...]:
+    """Build explicit per-sink currents for RailSolveSpec from resolved bundle loads."""
+    sink_currents = getattr(bundle, "sink_currents", None) or {}
+    sink_weights = getattr(bundle, "sink_weights", None) or {}
+    if not sink_currents and not sink_weights:
+        return ()
+    total_a = float(bundle.current_a)
+    ref_amps: dict[str, float] = {}
+    if sink_currents:
+        assigned = 0.0
+        unassigned: list[str] = []
+        for ref in active_sinks:
+            raw = sink_currents.get(ref)
+            if raw is not None and float(raw) > 0.0:
+                val = float(raw)
+                ref_amps[ref] = val
+                assigned += val
+            else:
+                unassigned.append(ref)
+        if unassigned:
+            rem = max(0.0, total_a - assigned)
+            if rem > 0.0:
+                weights = {r: max(float(sink_weights.get(r, 1.0)), 0.0) for r in unassigned}
+                w_tot = sum(weights.values())
+                for r in unassigned:
+                    w = weights[r] if w_tot > 0.0 else 1.0
+                    denom = w_tot if w_tot > 0.0 else float(len(unassigned))
+                    ref_amps[r] = rem * (w / denom)
+    else:
+        weights = {r: max(float(sink_weights.get(r, 1.0)), 0.0) for r in active_sinks}
+        w_tot = sum(weights.values())
+        if w_tot > 0.0:
+            for r in active_sinks:
+                val = total_a * (weights[r] / w_tot)
+                if val > 0.0:
+                    ref_amps[r] = val
+    return tuple((ref, ref_amps[ref]) for ref in active_sinks if ref_amps.get(ref, 0.0) > 0.0)
+
+
+def _shared_multirail_grid(
+    physical_board: BoardGeometry,
+    discretization: BoardDiscretization | None,
+    dx_mm: float,
+    max_grid_cells: int,
+) -> BoardDiscretization:
+    """Reuse caller discretization when compatible, else build one shared grid."""
+    if discretization is not None:
+        can_reuse = True
+        if isinstance(discretization, CachedDiscretization):
+            can_reuse = discretization.dx_mm == discretization.requested_dx_mm
+        if can_reuse:
+            try:
+                discretization.check_board(physical_board)
+                return discretization
+            except ValueError:
+                pass
+    eff_dx = float(dx_mm)
+    x0, y0, x1, y1 = board_extent_mm(physical_board)
+    layers = len(physical_board.copper_layers())
+    if layers > 0 and max_grid_cells >= layers * 9:
+        while True:
+            nx = math.ceil((x1 - x0) / eff_dx + 2 - 1e-9)
+            ny = math.ceil((y1 - y0) / eff_dx + 2 - 1e-9)
+            cells = nx * ny * layers
+            if cells <= max_grid_cells:
+                break
+            eff_dx *= 1.02 * math.sqrt(cells / max_grid_cells)
+    return BoardDiscretization(physical_board, eff_dx, max_grid_cells)
+
+
+def _resolve_multirail_heat_sources(
+    physical_board: BoardGeometry,
+    intent: PowerIntent,
+    group: list[tuple[RailScanItem, Any]],
+) -> list[Any]:
+    """Collect device heat sources for coupled multi-rail thermal feedback."""
+    sources = (
+        device_intents_to_heat_sources(physical_board, intent.devices)
+        if intent.devices
+        else []
+    )
+    seen_refs = {s.name for s in sources}
+    extra_powers: dict[str, float] = {}
+    for _, bundle in group:
+        for ref, pw in (getattr(bundle, "device_powers_w", None) or {}).items():
+            if ref not in seen_refs and float(pw) > 0.0:
+                extra_powers[ref] = float(pw)
+    if extra_powers:
+        sources.extend(_build_device_heat_sources(physical_board, extra_powers))
+    return sources
+
+
+def _run_multirail_shared_ground_pass(
+    ok_entries: list[tuple[RailScanItem, Any]],
+    *,
+    intent: PowerIntent,
+    discretization: BoardDiscretization | None,
+    dx_mm: float,
+    coupled: bool,
+    ambient_temp_c: float | None,
+    max_grid_cells: int,
+    tracker: Any,
+    on_rail_done: Callable[[dict[str, Any]], None] | None,
+) -> list[SharedGroundSummary]:
+    """Run simultaneous solve_multirail_pdn per shared ground net group."""
+    groups_by_gnd: dict[str, list[tuple[RailScanItem, Any]]] = {}
+    for item, bundle in ok_entries:
+        gnd_net = _resolve_bundle_ground_net(bundle, intent)
+        if not gnd_net:
+            continue
+        if not bundle.source_refs or not bundle.sink_refs:
+            continue
+        groups_by_gnd.setdefault(gnd_net, []).append((item, bundle))
+
+    shared_groups = [
+        (gnd_net, group) for gnd_net, group in sorted(groups_by_gnd.items()) if len(group) >= 2
+    ]
+    if not shared_groups:
+        return []
+
+    check_solver_cancelled()
+    eff_ambient = float(ambient_temp_c if ambient_temp_c is not None else intent.ambient_temp_c)
+    shared_grid_cache: dict[int, BoardDiscretization] = {}
+    summaries: list[SharedGroundSummary] = []
+
+    for gnd_net, group in shared_groups:
+        check_solver_cancelled()
+        physical_board = group[0][1].board
+        board_key = id(physical_board)
+        if board_key not in shared_grid_cache:
+            shared_grid_cache[board_key] = _shared_multirail_grid(
+                physical_board, discretization, dx_mm, max_grid_cells
+            )
+        grid = shared_grid_cache[board_key]
+
+        specs: list[RailSolveSpec] = []
+        items_by_net: dict[str, RailScanItem] = {}
+        for item, bundle in group:
+            comp_drops = getattr(bundle.ir_result, "component_ir_drops_mv", None) or {}
+            active_sinks = [r for r in bundle.sink_refs if r in comp_drops] or list(
+                bundle.sink_refs
+            )
+            sink_amps = _resolve_rail_sink_amps(bundle, active_sinks)
+            specs.append(
+                RailSolveSpec(
+                    net=item.net,
+                    voltage_v=float(bundle.voltage_v),
+                    current_a=float(bundle.current_a),
+                    source_refs=tuple(bundle.source_refs),
+                    sink_refs=tuple(active_sinks),
+                    max_ir_drop_mv=float(item.max_drop_limit_mv),
+                    return_net=gnd_net,
+                    sink_amps=sink_amps,
+                )
+            )
+            items_by_net[item.net] = item
+
+        heat_sources = (
+            _resolve_multirail_heat_sources(physical_board, intent, group) if coupled else ()
+        )
+        thermal_props = (
+            build_shared_thermal_materials(
+                physical_board,
+                resolve_effective_thermal_env(intent),
+                ambient_temp_c=eff_ambient,
+            )
+            if coupled
+            else None
+        )
+
+        mr_result = solve_multirail_pdn(
+            physical_board,
+            specs,
+            ground_net=gnd_net,
+            include_gnd=True,
+            coupled_thermal=bool(coupled),
+            bidirectional=bool(coupled),
+            device_heat_sources=heat_sources,
+            dx_mm=grid.dx_mm,
+            ambient_temp_c=eff_ambient,
+            thermal_props=thermal_props,
+            top_n=5,
+            max_grid_cells=max_grid_cells,
+            discretization=grid,
+        )
+        check_solver_cancelled()
+
+        gnd_res = mr_result.net_results.get(gnd_net)
+        gnd_vias = mr_result.net_via_reports.get(gnd_net)
+        gnd_bounce_mv = float(gnd_res.max_ir_drop_v) * 1.0e3 if gnd_res is not None else 0.0
+        gnd_joule_w = float(gnd_res.joule_power_w) if gnd_res is not None else 0.0
+        gnd_via_util = float(gnd_vias.max_utilization) if gnd_vias is not None else 0.0
+        gnd_ov_count = int(gnd_vias.overloaded_count) if gnd_vias is not None else 0
+
+        updated_items: list[RailScanItem] = []
+        for rloop in mr_result.rail_results:
+            item = items_by_net.get(rloop.net)
+            if item is None or rloop.gnd_result is None:
+                continue
+            loop_mv = float(rloop.loop_ir_drop_v) * 1.0e3
+            item.loop_drop_mv = loop_mv
+            item.gnd_net = gnd_net
+            item.gnd_bounce_mv = gnd_bounce_mv
+            item.component_ground_contributions_mv = {
+                ref: dict(contribs)
+                for ref, contribs in rloop.component_ground_contributions_mv.items()
+            }
+            item.component_ground_bias_mv = dict(rloop.component_ground_bias_mv)
+            rail_gnd_vias = rloop.gnd_via_report or gnd_vias
+            rail_gnd_via_util = (
+                float(rail_gnd_vias.max_utilization) if rail_gnd_vias is not None else 0.0
+            )
+            rail_gnd_ov_count = (
+                int(rail_gnd_vias.overloaded_count) if rail_gnd_vias is not None else 0
+            )
+            item.gnd_via_max_utilization = rail_gnd_via_util
+            item.gnd_overloaded_vias_count = rail_gnd_ov_count
+            if coupled and mr_result.peak_temp_c is not None:
+                item.peak_temp_c = float(mr_result.peak_temp_c)
+                item.peak_temp_rise_c = (
+                    float(mr_result.peak_temp_rise_c)
+                    if mr_result.peak_temp_rise_c is not None
+                    else item.peak_temp_rise_c
+                )
+
+            effective_drop_mv = max(item.max_drop_mv, loop_mv)
+            effective_ir_ratio = effective_drop_mv / max(item.max_drop_limit_mv, 1e-6)
+            item.ir_drop_ratio = effective_ir_ratio
+            effective_via_util = max(item.via_max_utilization, rail_gnd_via_util)
+            effective_ov_count = item.overloaded_vias_count + rail_gnd_ov_count
+            temp_term = max(0.0, (item.peak_temp_rise_c or 0.0) / 30.0)
+            via_term = effective_via_util + 0.5 * effective_ov_count
+            item.severity_score = effective_ir_ratio * 2.0 + temp_term * 1.5 + via_term
+
+            if (
+                effective_ir_ratio >= 1.0
+                or effective_ov_count > 0
+                or (item.peak_temp_rise_c is not None and item.peak_temp_rise_c >= 40.0)
+            ):
+                health = "error"
+            elif (
+                effective_ir_ratio >= 0.6
+                or effective_via_util >= 0.8
+                or (item.peak_temp_rise_c is not None and item.peak_temp_rise_c >= 20.0)
+            ):
+                health = "warn"
+            else:
+                health = "ok"
+            item.health_level = envelope_health(health, item.safe_current_envelope)
+            updated_items.append(item)
+
+        if gnd_res is not None:
+            summary = SharedGroundSummary(
+                ground_net=gnd_net,
+                rails=sorted(items_by_net),
+                peak_gnd_bounce_mv=gnd_bounce_mv,
+                gnd_joule_power_w=gnd_joule_w,
+                gnd_via_max_utilization=gnd_via_util,
+                gnd_overloaded_vias_count=gnd_ov_count,
+                peak_loop_drop_mv=float(mr_result.peak_loop_ir_drop_v) * 1.0e3,
+                worst_rail_net=mr_result.worst_rail_net,
+                peak_temp_c=float(mr_result.peak_temp_c)
+                if mr_result.peak_temp_c is not None
+                else None,
+                peak_temp_rise_c=float(mr_result.peak_temp_rise_c)
+                if mr_result.peak_temp_rise_c is not None
+                else None,
+            )
+            summaries.append(summary)
+            if tracker is not None:
+                tracker.emit_delta(
+                    "shared_ground",
+                    {
+                        "shared_ground": summary.to_dict(),
+                        "rails": [it.to_dict() for it in updated_items],
+                    },
+                )
+            if on_rail_done is not None:
+                for it in updated_items:
+                    on_rail_done(deepcopy(it.to_dict()))
+            check_solver_cancelled()
+
+    summaries.sort(
+        key=lambda s: (
+            -s.gnd_overloaded_vias_count,
+            -round(s.peak_gnd_bounce_mv, 4),
+            s.ground_net,
+        )
+    )
+    return summaries
 
 
 def run_board_diff(
