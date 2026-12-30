@@ -23,18 +23,6 @@ from eprjphys.core.vault_crypto import MAGIC_EPV1, vault_key_fingerprint
 from eprjphys.core.watermark import build_payload as build_watermark_payload
 from eprjphys.core.watermark import seal_structured_dict
 from eprjphys.orchestration.board_cache import load_board_cached as load_board
-from eprjphys.services.runtime_contracts import (
-    RuntimeContextProtocol as McpRuntimeContext,
-)
-from eprjphys.services.runtime_contracts import (
-    ServiceError as McpToolError,
-)
-from eprjphys.services.runtime_contracts import (
-    ToolCallContextProtocol as ToolCallContext,
-)
-from eprjphys.services.runtime_contracts import (
-    current_bridge,
-)
 from eprjphys.services.intent_service import (
     mint_runtime_board_ref,
     resolve_board_selector,
@@ -76,10 +64,7 @@ def _load_design_spec_dict(
         if not path.is_file():
             raise FileNotFoundError(f"Design spec file not found: {path}")
         raw_text = path.read_text(encoding="utf-8")
-        if path.suffix.lower() in {".yaml", ".yml"}:
-            parsed = yaml.safe_load(raw_text)
-        else:
-            parsed = json.loads(raw_text)
+        parsed = yaml.safe_load(raw_text) if path.suffix.lower() in {".yaml", ".yml"} else json.loads(raw_text)
         if not isinstance(parsed, dict):
             raise ValueError(f"Design spec must be a JSON/YAML object: {path}")
         merged.update(parsed)

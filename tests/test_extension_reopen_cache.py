@@ -84,7 +84,10 @@ function page(localStorage, desktop = true, sessionStorage = storage()) {
   vm.runInContext("'use strict';\n" + source, ctx);
   // Run the real intent reset on board changes, without rendering the drawer or
   // sending unrelated intent requests through the analysis-only mock bridge.
-  Object.assign(ctx, {renderRoleEditor: noop, renderIntentDrawer: noop, loadIntentFromBridge: noop, prefetchIntentFromBridge: () => null});
+  Object.assign(ctx, {
+    renderRoleEditor: noop, renderIntentDrawer: noop,
+    loadIntentFromBridge: noop, prefetchIntentFromBridge: () => null,
+  });
   ctx.s = vm.runInContext('state', ctx);
   ctx.s.connected = true;
   ctx.guard = vm.runInContext('PerformanceGuard', ctx);

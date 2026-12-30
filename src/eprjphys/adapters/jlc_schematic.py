@@ -110,10 +110,7 @@ def _extract_pcb_fallback_pins(
                 tf.write(source)
                 tmp_path = Path(tf.name)
         path = tmp_path if tmp_path else Path(source)
-        if path.suffix.lower() in {".kicad_pro", ".kicad_pcb"}:
-            board = load_kicad_board(path)
-        else:
-            board = load_jlc_board(path)
+        board = load_kicad_board(path) if path.suffix.lower() in {".kicad_pro", ".kicad_pcb"} else load_jlc_board(path)
     except Exception:
         return []
     finally:

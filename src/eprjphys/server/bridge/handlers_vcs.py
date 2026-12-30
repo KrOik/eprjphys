@@ -1277,10 +1277,7 @@ class VcsController(DomainController):
                 "response_format": "html",
             }
 
-        if data.get("return_html") is not None:
-            return_html = bool(data["return_html"])
-        else:
-            return_html = out_path_raw is None
+        return_html = bool(data["return_html"]) if data.get("return_html") is not None else out_path_raw is None
 
         payload: dict[str, Any] = {
             "ok": True,

@@ -97,7 +97,10 @@ def solve_feedback(
             result.return_notes = tuple(path.notes)
         if not np.isfinite(result.temperature_c).all():
             raise ValueError("温度场无效，请核对边界和功耗")
-        if not np.isfinite(result.peak_temp_c) or max(result.peak_temp_c, float(np.max(result.temperature_c))) > _MAX_SAFE_TEMP_C:
+        if (
+            not np.isfinite(result.peak_temp_c)
+            or max(result.peak_temp_c, float(np.max(result.temperature_c))) > _MAX_SAFE_TEMP_C
+        ):
             return ir, result, iteration, False
         residual = float(np.max(np.abs(result.temperature_c - temperature)))
         if len(coupling.src) or (ground_coupling is not None and len(ground_coupling.src)):

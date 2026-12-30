@@ -40,7 +40,10 @@ const harness = `
   sel.innerHTML = '<option value="+3V3">+3V3 3.3 V</option><option value="+5V0">+5V0 5.0 V</option>';
   sel.value = '+3V3';
   const stk = $('readinessStackupPreset');
-  stk.innerHTML = '<option value="">自动识别</option><option value="jlc_4l_1oz">1 oz 叠层</option><option value="jlc_4l_2oz">2 oz 叠层</option>';
+  stk.innerHTML =
+    '<option value="">自动识别</option>' +
+    '<option value="jlc_4l_1oz">1 oz 叠层</option>' +
+    '<option value="jlc_4l_2oz">2 oz 叠层</option>';
   stk.value = 'jlc_4l_1oz';
   $('inputVoltage').value = '3.3';
   $('inputCurrent').value = '5.0';
@@ -98,7 +101,13 @@ const harness = `
     assert.equal(await page.locator('#dcBaselineWarn').isVisible(), false);
     assert.equal(await page.locator('#btnDcBaselineRepin').isVisible(), false);
     const barText = await page.locator('#dcBaselineSummary').textContent();
-    assert.ok(barText.includes('+3V3') && barText.includes('1 oz 叠层') && barText.includes('5.00 A') && barText.includes('25 °C') && barText.includes('不含地回路'));
+    assert.ok(
+      barText.includes('+3V3') &&
+        barText.includes('1 oz 叠层') &&
+        barText.includes('5.00 A') &&
+        barText.includes('25 °C') &&
+        barText.includes('不含地回路'),
+    );
 
     // Ensure baseline snapshot does not retain heatmap grids
     const hasHeavy = await page.evaluate(() => Boolean(window.__dcTest.state.dcBaseline?.heatmaps));

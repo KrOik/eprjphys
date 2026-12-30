@@ -671,7 +671,10 @@ const sandbox = {{
   URL: {{ createObjectURL: () => '', revokeObjectURL() {{}} }},
   Blob: function() {{}},
   window: {{ localStorage: {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }} }},
-  document: {{ createElement: () => ({{ click() {{}}, remove() {{}} }}), body: {{ appendChild() {{}}, removeChild() {{}} }} }},
+  document: {{
+    createElement: () => ({{ click() {{}}, remove() {{}} }}),
+    body: {{ appendChild() {{}}, removeChild() {{}} }},
+  }},
   hasEda: () => false,
   VCS_OVERRIDE_STORAGE_PREFIX: 'vcs_ovr_',
   VCS_REPO_STORAGE_KEY: 'vcs_repo',
@@ -707,7 +710,12 @@ const sandbox = {{
   showErrorBanner(err, ctx) {{ banners.push({{ err: String(err && err.message || err), ctx }}); }},
   bridgeRequest: async (path, method, body) => {{
     requests.push({{ path, method, body }});
-    if (path.endsWith('/status')) return {{ initialized: true, branch: 'main', head_commit: {{ commit_id: 'head9999' }}, locks: [], branches: [], tags: [] }};
+    if (path.endsWith('/status')) {{
+      return {{
+        initialized: true, branch: 'main', head_commit: {{ commit_id: 'head9999' }},
+        locks: [], branches: [], tags: [],
+      }};
+    }}
     if (path.endsWith('/log')) return {{ commits: [] }};
     if (path.endsWith('/ledger')) return {{ ledger: [] }};
     return {{ ok: true }};
@@ -717,7 +725,9 @@ vm.createContext(sandbox);
 vm.runInContext(fs.readFileSync({vcs_client_path}, 'utf8'), sandbox);
 
 (async () => {{
-  const invalidNames = ['-leading-dash', '--exec=evil', 'HEAD', '@', '.hidden', 'feat/.dot', 'release.lock', 'feat/x.lock'];
+  const invalidNames = [
+    '-leading-dash', '--exec=evil', 'HEAD', '@', '.hidden', 'feat/.dot', 'release.lock', 'feat/x.lock',
+  ];
   const invalidResults = {{}};
   for (const nm of invalidNames) {{
     invalidResults[nm] = {{
@@ -880,7 +890,11 @@ const sandbox = {{
       return await diffGates.shift().promise;
     }}
     if (path === '/api/v1/vcs/status') {{
-      return {{ initialized: true, branch: sandbox.state.vcs.branch, head_commit: sandbox.state.vcs.headCommit, locks: [], branches: sandbox.state.vcs.branches, tags: [] }};
+      return {{
+        initialized: true, branch: sandbox.state.vcs.branch,
+        head_commit: sandbox.state.vcs.headCommit, locks: [],
+        branches: sandbox.state.vcs.branches, tags: [],
+      }};
     }}
     if (path === '/api/v1/vcs/log') return {{ commits: sandbox.state.vcs.commits }};
     if (path === '/api/v1/vcs/ledger') return {{ ledger: [] }};
@@ -914,11 +928,17 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   statusGates.push(sg1, sg2);
   const pRef1 = sandbox.vcsRefreshAll({{ silent: true }});
   const pRef2 = sandbox.vcsRefreshAll({{ silent: true }});
-  sg2.resolve({{ initialized: true, branch: 'feat/new', head_commit: {{ commit_id: 'new99999' }}, locks: [], branches: [], tags: [] }});
+  sg2.resolve({{
+    initialized: true, branch: 'feat/new', head_commit: {{ commit_id: 'new99999' }},
+    locks: [], branches: [], tags: [],
+  }});
   await pRef2;
   const branchAfterNew = sandbox.state.vcs.branch;
   const diffInvalidated = sandbox.state.vcs.diffData === null;
-  sg1.resolve({{ initialized: true, branch: 'stale-old', head_commit: {{ commit_id: 'old00000' }}, locks: [], branches: [], tags: [] }});
+  sg1.resolve({{
+    initialized: true, branch: 'stale-old', head_commit: {{ commit_id: 'old00000' }},
+    locks: [], branches: [], tags: [],
+  }});
   await pRef1;
   const branchAfterStale = sandbox.state.vcs.branch;
   const headAfterStale = sandbox.state.vcs.headCommit && sandbox.state.vcs.headCommit.commit_id;
@@ -1043,7 +1063,10 @@ const sandbox = {{
       editorPending: true,
       boardStatus: {{ state: 'clean' }},
       headCommit: {{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert' }},
-      commits: [{{ commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert', parent_ids: [], timestamp_utc: '2026-12-22T09:00:00Z' }}],
+      commits: [{{
+        commit_id: 'ea7f230b1234', branch: 'main', message: 'Revert',
+        parent_ids: [], timestamp_utc: '2026-12-22T09:00:00Z',
+      }}],
       branches: [{{ name: 'main', commit_id: 'ea7f230b1234', is_current: true }}],
       tags: [],
       locks: [],
@@ -1117,7 +1140,8 @@ vm.runInContext(fs.readFileSync({ws_versions_path}, 'utf8'), sandbox);
   registered.versions.render(panel, ctx);
   const insHtml = registered.versions.renderInspector(sandbox.AppStore.selection, ctx);
 
-  // Top bar with editorPending=true -> dirty asterisk; with editorPending=false (even though outer gitRevision.dirty=true) -> clean!
+  // Top bar with editorPending=true -> dirty asterisk;
+  // with editorPending=false (even though outer gitRevision.dirty=true) -> clean!
   sandbox.renderContextBar(ctx);
   const chipPending = revEl.innerHTML;
   sandbox.state.vcs.editorPending = false;

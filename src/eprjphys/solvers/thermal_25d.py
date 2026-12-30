@@ -151,13 +151,12 @@ class ThermalMaterialProps:
             val = getattr(self, attr)
             if val is not None and (not math.isfinite(val) or val <= 0.0):
                 raise ValueError(f"{attr} must be a positive finite number.")
-        if self.airflow_m_per_s is not None:
-            if (
-                not math.isfinite(self.airflow_m_per_s)
-                or self.airflow_m_per_s < 0
-                or self.use_temp_dependent_convection
-            ):
-                raise ValueError("Use either nonnegative forced air or natural convection")
+        if self.airflow_m_per_s is not None and (
+            not math.isfinite(self.airflow_m_per_s)
+            or self.airflow_m_per_s < 0
+            or self.use_temp_dependent_convection
+        ):
+            raise ValueError("Use either nonnegative forced air or natural convection")
 
         for side, still in (("top", 10.), ("bottom", 8.)):
             attr = f"h_conv_{side}_w_per_m2k"
@@ -939,10 +938,7 @@ def _extract_thermal_hotspots(
         part = np.argpartition(t_key, k_cand - 1)[:k_cand]
         cutoff = float(np.max(t_key[part]))
         strict_ids = np.flatnonzero(t_key < cutoff)
-        if len(strict_ids):
-            strict_sorted = strict_ids[np.argsort(t_key[strict_ids], kind="stable")]
-        else:
-            strict_sorted = strict_ids
+        strict_sorted = strict_ids[np.argsort(t_key[strict_ids], kind="stable")] if len(strict_ids) else strict_ids
         need_ties = max(0, k_cand - len(strict_sorted))
         tie_ids = np.flatnonzero(t_key == cutoff)[: max(need_ties, top_n * max_suppressed)]
         hotspots = _scan_order(np.concatenate([strict_sorted, tie_ids]))
@@ -1033,9 +1029,7 @@ def _is_mechanical_only_pad(pad: Any) -> bool:
         return True
     pin_str = str(getattr(pad, "pin", "") or "").strip()
     net_str = str(getattr(pad, "net", "") or "").strip()
-    if pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str:
-        return True
-    return False
+    return bool(pin_str and _MECHANICAL_PIN_RE.match(pin_str) and not net_str)
 
 
 def _pad_contact_wkb_hex(pads: Sequence[Pad], epad: Pad | None) -> str | None:
@@ -2409,12 +2403,16 @@ class CachedThermalModel:
                 raise ValueError(f"edge_perimeter_m shape {edge_perim.shape} != {(ny, nx)}.")
 
         char_len_override: float | None = None
-        if a_board is not None and edge_perim is not None and mats.convection_char_length_m is None:
-            if mats.convection_orientation != "vertical":
-                perim_tot = float(edge_perim.sum())
-                area_tot = float(a_board.sum()) * cell_area_m2
-                if perim_tot > 1.0e-6 and area_tot > 1.0e-8:
-                    char_len_override = max(area_tot / perim_tot, 1.0e-4)
+        if (
+            a_board is not None
+            and edge_perim is not None
+            and mats.convection_char_length_m is None
+            and mats.convection_orientation != "vertical"
+        ):
+            perim_tot = float(edge_perim.sum())
+            area_tot = float(a_board.sum()) * cell_area_m2
+            if perim_tot > 1.0e-6 and area_tot > 1.0e-8:
+                char_len_override = max(area_tot / perim_tot, 1.0e-4)
 
         if a_board is not None:
             # No dielectric bridge across a slot or outside the outline.
@@ -4521,7 +4519,7 @@ def extract_board_thermal_vias(board: BoardGeometry) -> list[ThermalViaSpec]:
         return []
     top_name = cu_layers[0].name
     bot_name = cu_layers[-1].name
-    layer_set = {l.name for l in cu_layers}
+    layer_set = {layer.name for layer in cu_layers}
 
     out: list[ThermalViaSpec] = []
     tol = 0.05
@@ -4594,7 +4592,7 @@ def extract_board_end_heat_sinks(board: BoardGeometry) -> list[BoardHeatSinkSpec
     cu_layers = board.copper_layers()
     if not cu_layers:
         return []
-    layer_set = {l.name for l in cu_layers}
+    layer_set = {layer.name for layer in cu_layers}
     multilayer_tokens = frozenset({"multi-layer", "multilayer", "multi", "all", "through", "tht"})
     comp_map = {c.refdes: c for c in board.components if c.refdes}
     pads_by_ref: dict[str, list[Any]] = {}
@@ -5520,20 +5518,25 @@ def solve_coupled_electro_thermal_from_board(
             if watts is not None:
                 fragment_w = watts if fragment_w is None else fragment_w + watts
 
-        def _run_th_solve() -> Thermal25DResult:
+        def _run_th_solve(
+            _th_model=th_model,
+            _combined_joule_map_w=combined_joule_map_w,
+            _temp_field=temp_field,
+            _fragment_w=fragment_w,
+        ) -> Thermal25DResult:
             nonlocal last_h_min, next_fragment_c
-            assert th_model is not None
-            solved = th_model.solve_with_joule(
-                joule_power_map_w=combined_joule_map_w,
-                initial_temp_c=temp_field,
-                _fragment_w=fragment_w,
+            assert _th_model is not None
+            solved = _th_model.solve_with_joule(
+                joule_power_map_w=_combined_joule_map_w,
+                initial_temp_c=_temp_field,
+                _fragment_w=_fragment_w,
                 rad_max_iter=8,
                 top_n_hotspots=top_n_hotspots,
             )
             # Read under the same lock. Another rail may use this model
             # before the next iteration of the current electro-thermal solve.
-            last_h_min = th_model._last_min_h_eff_w_per_m2k
-            next_fragment_c = ambient_temp_c + th_model._last_delta_t_flat[th_model.sec_all_nodes]
+            last_h_min = _th_model._last_min_h_eff_w_per_m2k
+            next_fragment_c = ambient_temp_c + _th_model._last_delta_t_flat[_th_model.sec_all_nodes]
             return solved
 
         skip_th_solve = False

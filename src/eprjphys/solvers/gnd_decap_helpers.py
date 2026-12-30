@@ -200,9 +200,7 @@ def _is_passive_by_footprint(ref: str, comp: Component | None) -> bool:
         return True
     if desc and (_PASSIVE_SHIELD_MECH_FP_RE.search(desc) or _MAGNETICS_HINT_RE.search(desc)):
         return True
-    if val and _IND_VAL_RE.match(val) and not _MOSFET_REF_RE.match(ref):
-        return True
-    return False
+    return bool(val and _IND_VAL_RE.match(val) and not _MOSFET_REF_RE.match(ref))
 
 
 def is_connector_component(ref: str, comp: Component | None = None) -> bool:

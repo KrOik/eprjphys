@@ -46,6 +46,7 @@ from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -538,7 +539,48 @@ from eprjphys.server.progressive_jobs import (
 )
 from eprjphys.server.release_trust import BuildTrustResult, get_runtime_build_trust
 from eprjphys.server.result_pages import ResultPages
-from importlib import import_module
+from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
+from eprjphys.vcs.ci_runner import (
+    emit_junit_xml,
+    emit_pr_comment_markdown,
+    emit_sarif_210,
+    run_ci_pipeline,
+)
+from eprjphys.vcs.lifecycle import (
+    acknowledge_restore,
+    capture_source,
+    editor_source,
+    guard_upload,
+    read_fence,
+    rebuilt_copper_summary,
+    same_pcb_source,
+    stable_pcb_headers,
+    verified_reexport,
+    workspace_lock,
+)
+from eprjphys.vcs.manifest import (
+    default_manifest,
+    generate_ci_workflow_templates,
+    generate_starter_manifest,
+    load_manifest,
+    parse_manifest_dict,
+    save_manifest,
+    validate_manifest,
+)
+from eprjphys.vcs.metric_catalog import catalog_as_dict, conditions_hash
+from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
+from eprjphys.vcs.store import (
+    HardwareRepo,
+    IntegrityError,
+    LockConflictError,
+    ProtectedBranchError,
+    RefNotFoundError,
+    RepoNotInitializedError,
+    StaleBaseError,
+    TagGateError,
+    VcsError,
+)
+from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 _LAZY_EXPORTS = {
     "ChannelCache": "eprjphys.solvers.board_studies",
@@ -594,48 +636,6 @@ def __getattr__(name: str):
         return value
     raise AttributeError(name)
 
-from eprjphys.vcs.archive import extract_board_snapshot, materialized_board_path, read_board_bytes
-from eprjphys.vcs.ci_runner import (
-    emit_junit_xml,
-    emit_pr_comment_markdown,
-    emit_sarif_210,
-    run_ci_pipeline,
-)
-from eprjphys.vcs.lifecycle import (
-    acknowledge_restore,
-    capture_source,
-    editor_source,
-    guard_upload,
-    read_fence,
-    rebuilt_copper_summary,
-    same_pcb_source,
-    stable_pcb_headers,
-    verified_reexport,
-    workspace_lock,
-)
-from eprjphys.vcs.manifest import (
-    default_manifest,
-    generate_ci_workflow_templates,
-    generate_starter_manifest,
-    load_manifest,
-    parse_manifest_dict,
-    save_manifest,
-    validate_manifest,
-)
-from eprjphys.vcs.metric_catalog import catalog_as_dict, conditions_hash
-from eprjphys.vcs.semantic_diff import attach_physics_diff, compute_semantic_diff
-from eprjphys.vcs.store import (
-    HardwareRepo,
-    IntegrityError,
-    LockConflictError,
-    ProtectedBranchError,
-    RefNotFoundError,
-    RepoNotInitializedError,
-    StaleBaseError,
-    TagGateError,
-    VcsError,
-)
-from eprjphys.vcs.visual_diff import render_visual_diff_html
 
 # Canonical telemetry & watermark contract routes/events exposed by the bridge.
 TELEMETRY_INGEST_ROUTE: str = "/api/v1/telemetry/ingest"

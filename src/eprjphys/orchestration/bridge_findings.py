@@ -479,7 +479,21 @@ class _LayerTraceLookup:
             buckets.setdefault(t.layer, []).append(
                 (idx, float(x0), float(y0), float(x1), float(y1), tol)
             )
-        by_layer: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        by_layer: dict[
+            str,
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+            ],
+        ] = {}
         for layer, rows in buckets.items():
             arr = np.asarray(rows, dtype=np.float64)
             idxs = arr[:, 0].astype(np.int64)

@@ -194,16 +194,15 @@ def _cap_cavity_entry(cap, z_map: dict[str, float]) -> tuple[list[tuple[tuple, f
     # by decap_mounting when plane_short is None; subtract only the free-space excess beyond
     # the local barrel entry so total loop L = L_upper + L_cavity_spreading is non-double-counted.
     redundant_h = 0.0
-    if gap_mm > 0.05 and min(dp, dg) > 1.0e-6 and max(dp, dg) >= gap_mm - 1.0e-6:
-        # Check that z_near actually lies between z0 and z_far (same-direction piercing).
-        if (zp - z0) * (zg - z0) > 0:
-            l_lower = sum(
-                (w * w) * via_partial_inductance_h(d, gap_mm * 1.0e-3)
-                for d, w in zip(drills, weights, strict=False)
-            )
-            # Keep physical entry self-inductance up to 1 cavity thickness so close spacing stays passive.
-            l_cav_local = 2.0e-7 * (gap_mm * 1.0e-3) * math.log1p(gap_mm / max(r_eff_mm, 0.08))
-            redundant_h = max(0.0, min(l_lower, 0.65 * l_cav_local))
+    # Check that z_near actually lies between z0 and z_far (same-direction piercing).
+    if gap_mm > 0.05 and min(dp, dg) > 1.0e-6 and max(dp, dg) >= gap_mm - 1.0e-6 and (zp - z0) * (zg - z0) > 0:
+        l_lower = sum(
+            (w * w) * via_partial_inductance_h(d, gap_mm * 1.0e-3)
+            for d, w in zip(drills, weights, strict=False)
+        )
+        # Keep physical entry self-inductance up to 1 cavity thickness so close spacing stays passive.
+        l_cav_local = 2.0e-7 * (gap_mm * 1.0e-3) * math.log1p(gap_mm / max(r_eff_mm, 0.08))
+        redundant_h = max(0.0, min(l_lower, 0.65 * l_cav_local))
     return chosen, r_eff_mm, redundant_h
 
 
@@ -285,29 +284,33 @@ def _find_antiresonances(f: np.ndarray, complex_z: np.ndarray) -> list[dict[str,
         return []
     peaks: list[dict[str, float]] = []
     for i in range(1, len(mag) - 1):
-        if mag[i] > mag[i - 1] and mag[i] >= mag[i + 1]:
-            # True parallel anti-resonance transitions from inductive (+Im) to capacitive (-Im)
-            # or exhibits an interior local peak above adjacent valleys.
-            if complex_z[i - 1].imag > 0.0 and complex_z[i + 1].imag < complex_z[i - 1].imag:
-                f0 = float(f[i])
-                z_pk = float(mag[i])
-                # Estimate -3 dB bandwidth Q around the peak when bracketed, else loss-angle Q.
-                target_3db = z_pk / math.sqrt(2.0)
-                left = np.flatnonzero(mag[:i] <= target_3db)
-                right = np.flatnonzero(mag[i + 1 :] <= target_3db)
-                if len(left) and len(right):
-                    fl = float(f[left[-1]])
-                    fr = float(f[i + 1 + right[0]])
-                    q_est = f0 / max(fr - fl, 1.0e-9 * f0)
-                else:
-                    q_est = z_pk / max(float(complex_z[i].real), 1.0e-9)
-                peaks.append(
-                    dict(
-                        freq_hz=f0,
-                        z_ohm=z_pk,
-                        q_factor=float(max(0.5, min(q_est, 1.0e4))),
-                    )
+        # True parallel anti-resonance transitions from inductive (+Im) to capacitive (-Im)
+        # or exhibits an interior local peak above adjacent valleys.
+        if (
+            mag[i] > mag[i - 1]
+            and mag[i] >= mag[i + 1]
+            and complex_z[i - 1].imag > 0.0
+            and complex_z[i + 1].imag < complex_z[i - 1].imag
+        ):
+            f0 = float(f[i])
+            z_pk = float(mag[i])
+            # Estimate -3 dB bandwidth Q around the peak when bracketed, else loss-angle Q.
+            target_3db = z_pk / math.sqrt(2.0)
+            left = np.flatnonzero(mag[:i] <= target_3db)
+            right = np.flatnonzero(mag[i + 1 :] <= target_3db)
+            if len(left) and len(right):
+                fl = float(f[left[-1]])
+                fr = float(f[i + 1 + right[0]])
+                q_est = f0 / max(fr - fl, 1.0e-9 * f0)
+            else:
+                q_est = z_pk / max(float(complex_z[i].real), 1.0e-9)
+            peaks.append(
+                dict(
+                    freq_hz=f0,
+                    z_ohm=z_pk,
+                    q_factor=float(max(0.5, min(q_est, 1.0e4))),
                 )
+            )
     return peaks
 
 
@@ -625,7 +628,15 @@ def evaluate_pdn_targets(
                                 )
                                 ic_mount_esl_h = max(0.0, ic_mount_esl_h - l_ic_lower)
 
-            def spread(x, y, pads=pads, height=height):
+            def spread(
+                x,
+                y,
+                pads=pads,
+                height=height,
+                ic_pad_r_mm=ic_pad_r_mm,
+                two_terminal_ic=two_terminal_ic,
+                ic_cavity_pts=ic_cavity_pts,
+            ):
                 r_ref = ic_pad_r_mm if two_terminal_ic else 0.2
                 pts = ic_cavity_pts if two_terminal_ic else [(p.x_mm, p.y_mm) for p in pads]
                 dist = min(math.hypot(x - px, y - py) for px, py in pts)

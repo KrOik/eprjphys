@@ -324,10 +324,7 @@ def render_qor_sparklines_svg(
         unit_suffix = f" {html.escape(unit)}" if unit else ""
 
         y_mid = 0.5 * (y_min + y_max)
-        if digits <= 0:
-            tick_digits = 0
-        else:
-            tick_digits = max(1, min(digits, 2)) if (y_max - y_min) < 4.0 else min(digits, 2)
+        tick_digits = 0 if digits <= 0 else max(1, min(digits, 2)) if y_max - y_min < 4.0 else min(digits, 2)
         y_ticks = (
             (y_max, pad_t),
             (y_mid, pad_t + plot_h * 0.5),

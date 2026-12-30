@@ -296,10 +296,7 @@ def _locate_package_dir(root: Path, package_name: str = "eprjphys") -> tuple[Pat
 
 def _file_to_module_name(file_path: Path, pkg_dir: Path, package_name: str) -> str:
     rel_parts = file_path.relative_to(pkg_dir).parts
-    if rel_parts[-1] == "__init__.py":
-        parts = rel_parts[:-1]
-    else:
-        parts = (*rel_parts[:-1], rel_parts[-1][:-3])
+    parts = rel_parts[:-1] if rel_parts[-1] == "__init__.py" else (*rel_parts[:-1], rel_parts[-1][:-3])
     if not parts:
         return package_name
     return ".".join((package_name, *parts))

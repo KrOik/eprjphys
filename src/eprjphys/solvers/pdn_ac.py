@@ -238,7 +238,9 @@ def _is_intact_2d_sheet(mesh, layer_idx: int, rc: np.ndarray) -> bool:
     return True
 
 
-def _expand_small_stencil_on_plane(mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float):
+def _expand_small_stencil_on_plane(
+    mesh, layer_idx: int, region, cells: np.ndarray, weights: np.ndarray, r_target: float
+):
     """Distribute a point/sub-cell contact over an intact disk of radius >= r_target so r_eff >= r_target."""
     geom = None if isinstance(region, np.ndarray) else terminal_geometry(region)
     if geom is not None and not geom.is_empty:

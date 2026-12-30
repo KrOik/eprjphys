@@ -142,10 +142,7 @@ class BridgeServer(ThreadingHTTPServer):
         enable_unsafe: bool = False,
         dynamic_toolsets: bool = True,
     ) -> None:
-        if isinstance(host, tuple):
-            server_address = (str(host[0]), int(host[1]))
-        else:
-            server_address = (str(host), int(port))
+        server_address = (str(host[0]), int(host[1])) if isinstance(host, tuple) else (str(host), int(port))
 
         # Pick the policy from the actual bind address, never the request Host.
         # Resolve once: a name must not resolve to loopback here and bind remotely later.
