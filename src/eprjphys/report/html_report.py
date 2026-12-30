@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,7 +41,13 @@ from eprjphys.core.watermark import (
 )
 from eprjphys.patching.generator import DowngradedRecommendation
 from eprjphys.report.html_assets import HTML_REPORT_APP_JS, HTML_REPORT_CSS
-from eprjphys.report.summary import build_executive_summary
+from eprjphys.report.provenance_copy import NON_CERTIFICATION_DISCLAIMER_ZH
+from eprjphys.report.summary import (
+    PATCH_KIND_LABELS,
+    RETURN_PATH_KIND_LABELS,
+    build_executive_summary,
+    translate_blocking_reason,
+)
 from eprjphys.version import __version__
 
 _INLINE_WM_SCRIPT_RE = re.compile(
@@ -68,12 +74,99 @@ def _build_html_watermark_payload() -> WatermarkPayload:
 
 
 DEFAULT_MODELING_DISCLAIMER: str = (
-    "Modeling Scope & Boundary Disclaimer: EprjPhys provides deterministic 2.5D DC IR-Drop, "
-    "steady-state anisotropic board electro-thermal screening, and geometric high-speed "
-    "return-path split pre-checks. Results represent pre-layout / pre-sign-off screening "
-    "trends (assuming uniform ambient convection/radiation and simplified barrel models) "
-    "and do NOT replace 3D full-wave EM, transient SI/PI, or CFD sign-off simulation."
+    f"{NON_CERTIFICATION_DISCLAIMER_ZH}"
+    "本报告基于确定性 2.5D 直流压降、稳态各向异性板级电热耦合与高速回流路径几何预检模型"
+    "（假设均匀环境对流/辐射及简化过孔筒壁模型），仅用于布线与投板前趋势筛查，"
+    "不替代三维全波电磁、瞬态 SI/PI 或 CFD 仿真。"
 )
+
+_EXTRA_PATCH_KIND_LABELS: dict[str, str] = {
+    "add_pad_via": "焊盘扇出过孔",
+    "fit_mlcc": "补配去耦电容",
+    "meander_trace": "蛇形绕线等长",
+    "move_stitching_via": "调整回流缝合孔",
+    "add_keepout_region": "添加禁布区",
+    "split_esd_bypass": "分离 ESD 旁路",
+    "add_teardrop_pour": "添加泪滴铺铜",
+    "route_anchor_span": "重布锚点线段",
+    "stitch_via": "地回流缝合孔",
+}
+
+_PATCH_STATUS_LABELS: dict[str, str] = {
+    "applied": "已应用",
+    "rolled_back": "已回滚",
+    "validation_failed": "校验失败",
+    "dry_run": "预演模式",
+    "cli_error": "执行出错",
+    "candidate": "待应用候选",
+    "skipped": "已跳过",
+}
+
+_HOTSPOT_CATEGORY_LABELS: dict[str, str] = {
+    "ir-drop": "直流压降",
+    "ir_drop": "直流压降",
+    "current density": "电流密度",
+    "current_density": "电流密度",
+    "thermal": "温升热点",
+    "temperature": "温升热点",
+    "return-path": "回流路径",
+    "return_path": "回流路径",
+}
+
+_DEVICE_MODEL_KIND_LABELS: dict[str, str] = {
+    "2r": "双热阻（2R）",
+    "2r_jedec": "双热阻（JEDEC 2R）",
+    "surface": "板面近似",
+}
+
+_VIA_STATUS_LABELS: dict[str, str] = {
+    "ok": "正常",
+    "warning": "警告",
+    "warn": "警告",
+    "overloaded": "过载",
+    "overload": "过载",
+}
+
+
+def _label_from_map(value: str, mapping: Mapping[str, str], fallback: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return fallback
+    return mapping.get(raw) or mapping.get(raw.lower()) or fallback
+
+
+def _patch_kind_label(kind: str) -> str:
+    raw = (kind or "").strip()
+    if not raw:
+        return "版图优化补丁"
+    low = raw.lower()
+    return (
+        PATCH_KIND_LABELS.get(raw)
+        or PATCH_KIND_LABELS.get(low)
+        or _EXTRA_PATCH_KIND_LABELS.get(raw)
+        or _EXTRA_PATCH_KIND_LABELS.get(low)
+        or "版图优化补丁"
+    )
+
+
+def _patch_status_label(status: str) -> str:
+    return _label_from_map(status, _PATCH_STATUS_LABELS, "未知状态")
+
+
+def _hotspot_category_label(category: str) -> str:
+    return _label_from_map(category, _HOTSPOT_CATEGORY_LABELS, "其他热点")
+
+
+def _device_model_label(model_kind: str) -> str:
+    return _label_from_map(model_kind, _DEVICE_MODEL_KIND_LABELS, "其他热模型")
+
+
+def _via_status_label(status: str) -> str:
+    return _label_from_map(status, _VIA_STATUS_LABELS, "未知状态")
+
+
+def _return_path_kind_label(kind: str) -> str:
+    return _label_from_map(kind, RETURN_PATH_KIND_LABELS, "回流路径不连续")
 
 
 @dataclass(slots=True)
@@ -320,6 +413,7 @@ def _build_embedded_payload(data: HtmlReportData) -> dict[str, Any]:
             "layer": c.layer,
             "ref_layer": c.ref_layer,
             "kind": c.kind,
+            "kind_label": _return_path_kind_label(c.kind),
             "start_mm": [_q0(c.start_mm[0], PREC_MM), _q0(c.start_mm[1], PREC_MM)],
             "end_mm": [_q0(c.end_mm[0], PREC_MM), _q0(c.end_mm[1], PREC_MM)],
             "length_mm": _q0(c.length_mm, PREC_MM),
@@ -504,9 +598,10 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
     nav_links: list[str] = [
         '<a href="#executive-summary-panel">执行摘要</a>',
         '<a href="#heatmap-panel">热力图</a>',
-        '<a href="#before-after-panel">优化对比</a>',
-        f'<a href="#hotspots-panel">热点 ({len(data.hotspots)})</a>',
     ]
+    if data.comparison is not None:
+        nav_links.append('<a href="#before-after-panel">优化对比</a>')
+    nav_links.append(f'<a href="#hotspots-panel">热点 ({len(data.hotspots)})</a>')
     if data.device_junctions:
         j_cnt = len(data.device_junctions)
         nav_links.append(f'<a href="#device-junction-panel">器件结温 ({j_cnt})</a>')
@@ -543,12 +638,7 @@ def _render_executive_summary(data: HtmlReportData) -> tuple[str, str]:
 
 def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     if comp is None:
-        return (
-            '<section class="panel" id="before-after-panel">'
-            '<h2><span class="tier-tag">明细</span> 优化前后对比</h2>'
-            '<p class="muted">本报告未附带优化对比数据。</p>'
-            "</section>"
-        )
+        return ""
 
     before_t = (
         f"{comp.before_peak_temp_c:.2f} &deg;C" if comp.before_peak_temp_c is not None else "N/A"
@@ -568,9 +658,9 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     )
 
     ir_badge = _render_delta_badge(comp.before_max_ir_drop_mv, comp.after_max_ir_drop_mv, "mV")
-    temp_badge = _render_delta_badge(comp.before_peak_temp_c, comp.after_peak_temp_c, "C")
+    temp_badge = _render_delta_badge(comp.before_peak_temp_c, comp.after_peak_temp_c, "°C")
     j_badge = _render_delta_badge(
-        comp.before_peak_j_a_per_mm2, comp.after_peak_j_a_per_mm2, "A/mm2"
+        comp.before_peak_j_a_per_mm2, comp.after_peak_j_a_per_mm2, "A/mm²"
     )
     rp_badge = _render_int_delta_badge(
         comp.before_return_crossings, comp.after_return_crossings, "处"
@@ -642,10 +732,11 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
         patch_rows.append(
             "<tr>"
             f"<td><code>{html.escape(p.patch_id)}</code></td>"
-            f"<td>{html.escape(p.kind)}</td>"
+            f"<td>{html.escape(_patch_kind_label(p.kind))}</td>"
             f"<td>{html.escape(p.net)}</td>"
             f"<td>{html.escape(p.layer)}</td>"
-            f'<td><span class="badge {st_cls}">{html.escape(p.status)}</span></td>'
+            f'<td><span class="badge {st_cls}">'
+            f"{html.escape(_patch_status_label(p.status))}</span></td>"
             f"<td>{html.escape(str(p.new_drc_errors))}</td>"
             f"<td>{html.escape(p.summary)}</td>"
             "</tr>"
@@ -669,14 +760,15 @@ def _render_comparison_section(comp: BeforeAfterComparison | None) -> str:
     )
     for adv in sorted_advice:
         hdr = (
-            f"[{html.escape(adv.kind.value)}] {html.escape(adv.net)} "
+            f"[{html.escape(_patch_kind_label(adv.kind.value))}] {html.escape(adv.net)} "
             f"({html.escape(adv.layer)})"
         )
+        reason_label = translate_blocking_reason(adv.blocking_reason)
         advice_items.append(
             "<li>"
             f"<strong>{hdr}</strong> "
             f"@ ({adv.x_mm:.2f}, {adv.y_mm:.2f}) mm &mdash; "
-            f"<code>{html.escape(adv.blocking_reason)}</code>: {html.escape(adv.advice)}"
+            f"{html.escape(reason_label)}：{html.escape(adv.advice)}"
             "</li>"
         )
     advice_html = (
@@ -748,7 +840,7 @@ def _render_hotspot_table(hotspots: Sequence[HotspotEntry]) -> str:
             f'data-locate-x="{_q0(hs.x_mm, PREC_MM)}" data-locate-y="{_q0(hs.y_mm, PREC_MM)}" '
             f'data-locate-label="{label}">'
             f"<td>#{html.escape(str(hs.rank))}</td>"
-            f"<td>{html.escape(hs.category)}</td>"
+            f"<td>{html.escape(_hotspot_category_label(hs.category))}</td>"
             f"<td><code>{html.escape(hs.net)}</code></td>"
             f"<td>{html.escape(hs.layer)}</td>"
             f"<td>({hs.x_mm:.2f}, {hs.y_mm:.2f})</td>"
@@ -838,7 +930,7 @@ def _render_device_junction_table(rows_in: Sequence[DeviceJunctionTableRow]) -> 
             f"<td>{tj_max_str}</td>"
             f"<td>{margin_str}</td>"
             f"<td>{split_str}</td>"
-            f"<td><code>{html.escape(r.model_kind)}</code></td>"
+            f"<td>{html.escape(_device_model_label(r.model_kind))}</td>"
             f"<td>{badge}</td>"
             "</tr>"
         )
@@ -901,7 +993,8 @@ def _render_via_table(vias: Sequence[ViaTableRow]) -> str:
             f"<td>{v.current_a:.3f} A</td>"
             f"<td>{v.utilization_ratio * 100.0:.1f}%</td>"
             f"<td>{dt_str}</td>"
-            f'<td><span class="badge {st_cls}">{html.escape(v.status)}</span></td>'
+            f'<td><span class="badge {st_cls}">'
+            f"{html.escape(_via_status_label(v.status))}</span></td>"
             f"<td>{html.escape(v.recommendation)}</td>"
             "</tr>"
         )

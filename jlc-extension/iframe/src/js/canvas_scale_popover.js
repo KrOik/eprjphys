@@ -26,6 +26,23 @@
       return [getPaletteEntry(DEFAULT_PALETTE_ID)];
     }
 
+    /** @type {WeakMap<object, { length: number, percentiles: Map<string, { min: number, max: number } | null>, minPos: number | undefined }>} */
+    const fieldStatsCache = new WeakMap();
+
+    /**
+     * Get or initialize per-array cache entry, invalidated if array length changes.
+     * @param {ArrayLike<number> | null | undefined} values
+     */
+    function getFieldStatsEntry(values) {
+      if (!values || typeof values !== 'object') return null;
+      let entry = fieldStatsCache.get(values);
+      if (!entry || entry.length !== values.length) {
+        entry = { length: values.length, percentiles: new Map(), minPos: undefined };
+        fieldStatsCache.set(values, entry);
+      }
+      return entry;
+    }
+
     /**
      * Compute percentile bounds [low, high] from finite values in an array / TypedArray.
      * @param {ArrayLike<number> | null | undefined} values
@@ -35,11 +52,20 @@
      */
     function computePercentileBounds(values, lowP = 0.02, highP = 0.98) {
       if (!values || !values.length) return null;
+      const entry = getFieldStatsEntry(values);
+      const cacheKey = lowP + ':' + highP;
+      if (entry && entry.percentiles.has(cacheKey)) {
+        const cached = entry.percentiles.get(cacheKey);
+        return cached ? { min: cached.min, max: cached.max } : null;
+      }
       let count = 0;
       for (let i = 0; i < values.length; i += 1) {
         if (Number.isFinite(values[i])) count += 1;
       }
-      if (count === 0) return null;
+      if (count === 0) {
+        if (entry) entry.percentiles.set(cacheKey, null);
+        return null;
+      }
       const sorted = new Float64Array(count);
       let cursor = 0;
       for (let i = 0; i < values.length; i += 1) {
@@ -47,18 +73,23 @@
         if (Number.isFinite(v)) sorted[cursor++] = v;
       }
       sorted.sort();
-      if (count === 1) return { min: sorted[0], max: sorted[0] };
-      const pick = (p) => {
-        const pos = Math.max(0, Math.min(1, p)) * (count - 1);
-        const lo = Math.floor(pos);
-        const hi = Math.min(count - 1, Math.ceil(pos));
-        if (lo === hi) return sorted[lo];
-        return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
-      };
-      const min = pick(lowP);
-      const max = pick(highP);
-      if (!(max > min)) return { min: sorted[0], max: sorted[count - 1] };
-      return { min, max };
+      let result;
+      if (count === 1) {
+        result = { min: sorted[0], max: sorted[0] };
+      } else {
+        const pick = (p) => {
+          const pos = Math.max(0, Math.min(1, p)) * (count - 1);
+          const lo = Math.floor(pos);
+          const hi = Math.min(count - 1, Math.ceil(pos));
+          if (lo === hi) return sorted[lo];
+          return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+        };
+        const min = pick(lowP);
+        const max = pick(highP);
+        result = !(max > min) ? { min: sorted[0], max: sorted[count - 1] } : { min, max };
+      }
+      if (entry) entry.percentiles.set(cacheKey, result);
+      return { min: result.min, max: result.max };
     }
 
     /**
@@ -72,11 +103,17 @@
       if (!(vmax > 0)) return 0;
       let minPos = Infinity;
       if (values && values.length) {
-        for (let i = 0; i < values.length; i += 1) {
-          const v = values[i];
-          if (Number.isFinite(v) && v > 0 && v < minPos) {
-            minPos = v;
+        const entry = getFieldStatsEntry(values);
+        if (entry && entry.minPos !== undefined) {
+          minPos = entry.minPos;
+        } else {
+          for (let i = 0; i < values.length; i += 1) {
+            const v = values[i];
+            if (Number.isFinite(v) && v > 0 && v < minPos) {
+              minPos = v;
+            }
           }
+          if (entry) entry.minPos = minPos;
         }
       }
       const fallback = vmax * 1e-3;
@@ -268,23 +305,51 @@
         if (typeof opts.onChange === 'function') opts.onChange();
       }
 
+      /** @type {HTMLElement | null} */
+      let lastGradEl = null;
+      let lastGradCss = '';
+      let lastGradApplied = '';
+
       function syncTriggerBadge(resolved) {
         const btn = typeof opts.getTrigger === 'function' ? opts.getTrigger() : null;
         if (!btn) return;
+        const nextActive = Boolean(resolved && resolved.isCustom);
+        if (btn.classList.contains('is-active') !== nextActive) {
+          btn.classList.toggle('is-active', nextActive);
+        }
+        const nextExpanded = isOpen ? 'true' : 'false';
+        if (btn.getAttribute('aria-expanded') !== nextExpanded) {
+          btn.setAttribute('aria-expanded', nextExpanded);
+        }
         const badge = btn.querySelector('.scale-pop-badge');
-        btn.classList.toggle('is-active', Boolean(resolved && resolved.isCustom));
-        btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
         if (badge instanceof HTMLElement) {
-          badge.textContent = resolved ? resolved.badgeText : '';
-          badge.hidden = !(resolved && resolved.badgeText);
+          const nextText = resolved ? resolved.badgeText : '';
+          const nextHidden = !(resolved && resolved.badgeText);
+          if (badge.textContent !== nextText) {
+            badge.textContent = nextText;
+          }
+          if (badge.hidden !== nextHidden) {
+            badge.hidden = nextHidden;
+          }
         }
       }
 
-      function syncLegendGradient(paletteId) {
+      function syncLegendGradient(paletteId, cssOverride) {
         const grad = typeof opts.getLegendGrad === 'function' ? opts.getLegendGrad() : null;
         if (!grad || !grad.style) return;
-        const css = getPaletteEntry(paletteId).cssGradient('var(--legend-angle, 90deg)');
-        if (css) grad.style.background = css;
+        const css = cssOverride != null
+          ? cssOverride
+          : getPaletteEntry(paletteId).cssGradient('var(--legend-angle, 90deg)');
+        if (!css) return;
+        if (grad === lastGradEl && css === lastGradCss && grad.style.background === lastGradApplied) {
+          return;
+        }
+        if (grad.style.background !== css) {
+          grad.style.background = css;
+        }
+        lastGradEl = grad;
+        lastGradCss = css;
+        lastGradApplied = grad.style.background;
       }
 
       function close() {
@@ -616,7 +681,7 @@
           defaultOpacity: defOp,
         };
 
-        syncLegendGradient(resolved.paletteId);
+        syncLegendGradient(resolved.paletteId, resolved.cssGradient);
         syncTriggerBadge(resolved);
         if (isOpen) {
           syncPopoverUi(!modeChanged && Boolean(validationError));

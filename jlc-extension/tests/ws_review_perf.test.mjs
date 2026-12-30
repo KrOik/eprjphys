@@ -1344,4 +1344,152 @@ describe('ws_review offscreen snapshot caching, demand-driven RAF, culling, and 
       expect(mod.helpers.findSnapPoint(diff, wx, wy)).toEqual(unindexedFindSnapPoint(diff, wx, wy));
     }
   });
+
+  test('diff isolation toggles, target switches, and clears regenerate offscreen caches without releasing backing buffers', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    // Remove bbox_mm on ECN items so selecting an ECN does not alter camera coordinates
+    diff.ecn_items = [
+      { id: 'ECN-1', severity: 'high', category: 'routing', refdes: 'C1', net: 'VCC', layer: 'Top', title: 'VCC trace added', detail: 'VCC change' },
+      { id: 'ECN-2', severity: 'medium', category: 'placement', refdes: 'C2', net: 'GND', layer: 'Top', title: 'C2 moved', detail: 'GND change' },
+    ];
+    const { panel } = mountReviewWithDiff(diff, 'overlay', { scale: 4, ox: 0, oy: 0 });
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    expect(createdOffscreenCanvases.length).toBeGreaterThan(0);
+    const initialOffCount = createdOffscreenCanvases.length;
+
+    // 1. Select ECN-1 and click Inspector isolate button (#btnInsRevIsolate)
+    const row1 = panel.querySelector('tr[data-ecn-id="ECN-1"]');
+    expect(row1).toBeTruthy();
+    row1.click();
+    mod.Router.renderInspector();
+    flushAllRafs();
+
+    const insIsoBtn = document.getElementById('edsInspectorBody').querySelector('#btnInsRevIsolate');
+    expect(insIsoBtn).toBeTruthy();
+    resetAllCanvasStats();
+    insIsoBtn.click();
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: true, source: 'ecn' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 2. Switch to ECN-2 while ECN isolation is active -> cache key changes and regenerates without camera change
+    resetAllCanvasStats();
+    const row2 = panel.querySelector('tr[data-ecn-id="ECN-2"]');
+    expect(row2).toBeTruthy();
+    row2.click();
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 3. Clear isolation via filter pill clear button (#wsRevIsolateClear)
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevIsolateClear').click();
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: false, source: 'none' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 4. Toggle isolation ON and OFF via toolbar button (#wsRevIsolateBtn)
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevIsolateBtn').click();
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: true, source: 'ecn' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevIsolateBtn').click();
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: false, source: 'none' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 5. Enter ECN search query and toggle search isolation (#wsRevIsolateSearch)
+    const searchInput = panel.querySelector('#wsRevEcnSearch');
+    expect(searchInput).toBeTruthy();
+    searchInput.value = 'VCC';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    flushAllRafs();
+
+    resetAllCanvasStats();
+    panel.querySelector('#wsRevIsolateSearch').click();
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: true, source: 'search' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 6. Edit ECN search query while search isolation is active -> regenerates offscreen cache
+    resetAllCanvasStats();
+    const searchInput2 = panel.querySelector('#wsRevEcnSearch');
+    searchInput2.value = 'GND';
+    searchInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    vi.advanceTimersByTime(150);
+    flushAllRafs();
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // 7. Press Escape to clear active isolation -> regenerates offscreen cache
+    resetAllCanvasStats();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushAllRafs();
+    expect(mod.state.vcs.diffIsolation).toEqual({ active: false, source: 'none' });
+    expect(getOffscreenStatsTotal().clearRect).toBe(1);
+
+    // Backing buffers were preserved (releaseBacking = false) and no extra offscreen canvases allocated
+    expect(createdOffscreenCanvases.length).toBe(initialOffCount);
+    for (const off of createdOffscreenCanvases) {
+      expect(off.width).toBeGreaterThan(0);
+      expect(off.height).toBeGreaterThan(0);
+    }
+  });
+
+  test('pin composer positions relative to #wsRevStage in side-by-side mode while preserving pane world coordinates', () => {
+    vi.useFakeTimers(FAKE_TIMERS_OPTS);
+    const diff = makeSmallDiff();
+    const { panel, stage } = mountReviewWithDiff(diff, 'side-by-side', { scale: 4, ox: 0, oy: 0 });
+    const cvA = panel.querySelector('#wsRevCanvasA');
+    const cvB = panel.querySelector('#wsRevCanvasB');
+    const comp = panel.querySelector('#wsRevPinComposer');
+    const coordLbl = panel.querySelector('#wsRevPinCoord');
+    expect(cvA).toBeTruthy();
+    expect(cvB).toBeTruthy();
+    expect(comp).toBeTruthy();
+
+    const makeRect = (left, top, width, height) => ({
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON() { return this; },
+    });
+    stage.getBoundingClientRect = () => makeRect(40, 20, 960, 400);
+    cvA.getBoundingClientRect = () => makeRect(40, 20, 478, 400);
+    cvB.getBoundingClientRect = () => makeRect(522, 20, 478, 400);
+
+    vi.advanceTimersByTime(10);
+    flushAllRafs();
+
+    // Enable pin mode
+    panel.querySelector('#wsRevPinMode').click();
+
+    // Click right pane (#wsRevCanvasB) at sx=120, sy=200 -> stageX=602, stageY=200
+    cvB.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 642, clientY: 220 }));
+    expect(comp.classList.contains('show')).toBe(true);
+    expect(comp.style.left).toBe('612px');
+    expect(comp.style.top).toBe('210px');
+    expect(coordLbl.textContent).toBe('X 30.00, Y 50.00 mm');
+
+    // Click near bottom-right edge of #wsRevCanvasB -> clamped within #wsRevStage bounds
+    cvB.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 990, clientY: 410 }));
+    expect(comp.style.left).toBe('696px');
+    expect(comp.style.top).toBe('252px');
+
+    // Click left pane (#wsRevCanvasA) at sx=120, sy=200 -> stageX=120, stageY=200
+    cvA.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 160, clientY: 220 }));
+    expect(comp.style.left).toBe('130px');
+    expect(comp.style.top).toBe('210px');
+    expect(coordLbl.textContent).toBe('X 30.00, Y 50.00 mm');
+  });
 });

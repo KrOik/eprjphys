@@ -1137,24 +1137,22 @@
         ctx.restore();
       },
 
-      // Cache static post-heatmap passes (pad drills, vias, and unhighlighted
-      // component silkscreen/courtyards/refdes) into a gesture-padded offscreen
-      // canvas so interactive pan/zoom reprojects in O(1) while preserving
-      // Z-order above _drawHeatmapOverlay.
-      _drawBoardDetail(ctx, copper, hiCompMap) {
+      // Cache static post-heatmap passes (pad drills, vias, and static
+      // component silkscreen/courtyards/refdes) per layer in a bounded LRU map
+      // independently of active highlight sets so layer toggles and highlight
+      // updates reuse warm bitmaps while interactive pan/zoom reprojects in O(1).
+      _drawBoardDetail(ctx, copper, _hiCompMap) {
         const effLayer = this._effectiveLayer();
         const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
         const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
-        const hasHiComps = Boolean(hiCompMap && hiCompMap.size > 0);
-        if (hideCopper && (!isGndProfile || !hasHiComps)) return;
+        if (hideCopper && !isGndProfile) return;
+        const hasCopperDim = Boolean(!isGndProfile && copper && copper.size > 0);
         const draw = (target) => {
           if (!hideCopper) {
             this._drawPadDrills(target);
-            this._drawVias(target, copper, copper.size > 0);
+            this._drawVias(target, EMPTY_SET, hasCopperDim);
           }
-          if (!hideCopper || hasHiComps) {
-            this._drawComponentsStatic(target, hiCompMap);
-          }
+          this._drawComponentsStatic(target);
         };
         if (typeof document === 'undefined') {
           draw(ctx);
@@ -1164,23 +1162,28 @@
         const lod = this._activeLod;
         const lodTier = lod ? lod.tier : 'detail';
         const voKey = this.viewOptions ? this.viewOptions._key : 'standard';
-        const hiKeys = hasHiComps ? [...hiCompMap.keys()] : [];
         const staticKey = JSON.stringify([
           effLayer,
           hideCopper,
           Boolean(this._isLightTheme),
           voKey,
-          [...copper],
-          hiKeys,
+          hasCopperDim,
         ]);
+        const cache = this._boardDetailCache;
+        let entry = cache.get(staticKey) || null;
 
         // Fast-path during active wheel-zoom / pan: GPU-reproject cached detail bitmap in O(1)
-        if (this._interacting && this._boardDetail && this._boardDetailMeta && this._boardDetailMeta.staticKey === staticKey) {
-          const rect = this._computeReprojectRect(this._boardDetailMeta);
+        if (this._interacting && entry && entry.canvas && entry.meta && entry.meta.staticKey === staticKey) {
+          const rect = this._computeReprojectRect(entry.meta);
           if (rect) {
+            cache.delete(staticKey);
+            cache.set(staticKey, entry);
+            this._boardDetail = entry.canvas;
+            this._boardDetailKey = entry.key;
+            this._boardDetailMeta = entry.meta;
             ctx.save();
             ctx.imageSmoothingEnabled = true;
-            ctx.drawImage(this._boardDetail, rect[0], rect[1], rect[2], rect[3]);
+            ctx.drawImage(entry.canvas, rect[0], rect[1], rect[2], rect[3]);
             ctx.restore();
             return;
           }
@@ -1193,8 +1196,8 @@
           fullW, fullH, pad.left, pad.top, dpr, lodTier,
           this.cam.scale, this.cam.offsetX, this.cam.offsetY, staticKey,
         ]);
-        const detail = this._boardDetail || (this._boardDetail = document.createElement('canvas'));
-        if (this._boardDetailKey !== key) {
+        if (!entry || entry.key !== key) {
+          const detail = (entry && entry.canvas) || document.createElement('canvas');
           const sw = Math.max(1, Math.floor(fullW * dpr));
           const sh = Math.max(1, Math.floor(fullH * dpr));
           if (detail.width !== sw) detail.width = sw;
@@ -1207,15 +1210,109 @@
           dctx.setTransform(1, 0, 0, 1, 0, 0);
           dctx.clearRect(0, 0, sw, sh);
           dctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          dctx.save();
+          let meta = null;
           this._withPaddedView(pad, () => {
             draw(dctx);
-            this._boardDetailMeta = this._viewMeta(staticKey);
+            meta = this._viewMeta(staticKey);
           });
-          this._boardDetailKey = key;
+          dctx.restore();
+          entry = { canvas: detail, key, meta };
         }
+        cache.delete(staticKey);
+        cache.set(staticKey, entry);
+        const limit = this._boardBaseCacheLimit();
+        while (cache.size > limit) {
+          const oldestKey = cache.keys().next().value;
+          const evicted = cache.get(oldestKey);
+          cache.delete(oldestKey);
+          if (evicted && evicted.canvas) {
+            evicted.canvas.width = 0;
+            evicted.canvas.height = 0;
+          }
+        }
+        this._boardDetail = entry.canvas;
+        this._boardDetailKey = entry.key;
+        this._boardDetailMeta = entry.meta;
         ctx.save();
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(detail, -pad.left, -pad.top, fullW, fullH);
+        ctx.drawImage(entry.canvas, -pad.left, -pad.top, fullW, fullH);
+        ctx.restore();
+      },
+
+      _drawBoardDetailHighlights(ctx, copper) {
+        if (!copper || copper.size === 0) return;
+        const isGndProfile = this.viewOptions && this.viewOptions.profile === 'gnd_field';
+        const hideCopper = Boolean(this.viewOptions && this.viewOptions.hideCopper);
+        if (isGndProfile || hideCopper) return;
+
+        const effLayer = this._effectiveLayer();
+        const bucket = this._getLayerBucket(effLayer);
+        const bbox = this.getBoardBbox();
+        const minX = bbox[0];
+        const maxY = bbox[3];
+        const ox = this.cam.offsetX;
+        const oy = this.cam.offsetY;
+        const scale = this.cam.scale;
+        const cw = this.viewport.width || 640;
+        const ch = this.viewport.height || 420;
+        const lod = this._activeLod;
+        const minDrillR = lod ? lod.minViaDrillR : 0.3;
+        const rectThreshR = lod ? lod.viaRectThresholdR : 0;
+
+        const hiRings = [];
+        const drills = [];
+        const pushVia = (v) => {
+          const outerR = v.pad * scale * 0.5;
+          if (!(outerR > 0)) return;
+          const cx = ox + (v.x - minX) * scale;
+          const cy = oy + (maxY - v.y) * scale;
+          if (cx + outerR < -2 || cx - outerR > cw + 2 || cy + outerR < -2 || cy - outerR > ch + 2) return;
+          hiRings.push(cx, cy, outerR);
+          const innerR = v.drill * scale * 0.5;
+          if (innerR >= minDrillR) {
+            drills.push(cx, cy, innerR);
+          }
+        };
+
+        if (bucket && bucket.viasByNet) {
+          for (const net of copper) {
+            const list = bucket.viasByNet.get(net);
+            if (!list) continue;
+            for (let i = 0; i < list.length; i += 1) pushVia(list[i]);
+          }
+        } else {
+          const vias = this.scene && Array.isArray(this.scene.vias) ? this.scene.vias : [];
+          for (let i = 0; i < vias.length; i += 1) {
+            const v = vias[i];
+            if (!v || !copper.has(v.net) || !this._viaOnLayer(v, effLayer)) continue;
+            pushVia(v);
+          }
+        }
+
+        if (hiRings.length === 0 && drills.length === 0) return;
+
+        const paintDisks = (coords, style) => {
+          if (coords.length === 0) return;
+          ctx.fillStyle = style;
+          ctx.beginPath();
+          for (let j = 0; j < coords.length; j += 3) {
+            const cx = coords[j];
+            const cy = coords[j + 1];
+            const r = coords[j + 2];
+            if (r <= rectThreshR) {
+              ctx.rect(cx - r, cy - r, r * 2, r * 2);
+            } else {
+              ctx.moveTo(cx + r, cy);
+              ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            }
+          }
+          ctx.fill();
+        };
+
+        ctx.save();
+        paintDisks(hiRings, SUBSTRATE_STYLE.copperHi);
+        paintDisks(drills, SUBSTRATE_STYLE.viaDrill);
         ctx.restore();
       },
 
@@ -2192,7 +2289,7 @@
         }
       },
 
-      _drawComponentsStatic(ctx, hiCompMap) {
+      _drawComponentsStatic(ctx) {
         const effLayer = this._effectiveLayer();
         const bucket = this._getLayerBucket(effLayer);
         const bbox = this.getBoardBbox();
@@ -2222,7 +2319,6 @@
           for (let i = 0; i < activeComps.length; i += 1) {
             const c = activeComps[i];
             if (!bucket && !this._matchLayer(c.layer, effLayer)) continue;
-            if (hiCompMap && hiCompMap.has(c.ref)) continue;
             const isFocus = this._isFocusComponentRef(c.ref);
             if (!isFocus && !wantOutlines) continue;
             if (!this._compInFrustum(c, frustum)) continue;
@@ -2297,7 +2393,6 @@
         ctx.save();
         for (let i = 0; i < comps.length; i += 1) {
           const c = comps[i];
-          if (hiCompMap && hiCompMap.has(c.ref)) continue;
           if (!this._compInFrustum(c, frustum)) continue;
           const isActive = this._matchLayer(c.layer, effLayer);
           const rawBw = finiteOr(c.w, 0) * scale;
@@ -2526,7 +2621,7 @@
       },
 
       _drawComponents(ctx, hiCompMap) {
-        this._drawComponentsStatic(ctx, hiCompMap);
+        this._drawComponentsStatic(ctx);
         this._drawComponentHighlights(ctx, hiCompMap);
       },
 

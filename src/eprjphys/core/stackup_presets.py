@@ -42,6 +42,31 @@ ALUMINUM_BASE_K_W_PER_MK: float = 130.0  # 5052 / 1060 aluminum core
 POLYIMIDE_THERMAL_K_XY_W_PER_MK: float = 0.20
 POLYIMIDE_THERMAL_K_Z_W_PER_MK: float = 0.12
 
+
+def infer_substrate_thermal_k(material: str) -> tuple[float | None, float | None]:
+    """Infer anisotropic thermal conductivity ``(k_xy, k_z)`` [W/(m*K)] from a substrate name.
+
+    Recognises explicit ``<value> W/(m*K)`` annotations as well as aluminum MCPCB
+    (dielectric vs metal base) and polyimide/Kapton FPC substrates. Returns
+    ``(None, None)`` when no explicit conductivity or special substrate matches so
+    callers can fall back to their default FR-4 thermal model.
+    """
+    low = material.strip().lower()
+    if not low:
+        return None, None
+    explicit = re.search(r"(\d+(?:\.\d+)?)\s*w\s*/\s*\(?\s*m[·*.\s-]*k\s*\)?", low)
+    if explicit:
+        k_val = float(explicit.group(1))
+        if k_val > 0.0:
+            return k_val, k_val
+    if any(tok in low for tok in ("aluminum", "aluminium", "mcpcb", "alu")):
+        if any(tok in low for tok in ("dielectric", "insulat", "prepreg", "resin", "thermal pad")):
+            return ALUMINUM_DIELECTRIC_K_W_PER_MK, ALUMINUM_DIELECTRIC_K_W_PER_MK
+        return ALUMINUM_BASE_K_W_PER_MK, ALUMINUM_BASE_K_W_PER_MK
+    if any(tok in low for tok in ("polyimide", "kapton")):
+        return POLYIMIDE_THERMAL_K_XY_W_PER_MK, POLYIMIDE_THERMAL_K_Z_W_PER_MK
+    return None, None
+
 # Dielectric loss tangent (Df @ 1 GHz)
 FR4_CORE_ER: float = 4.6
 FR4_CORE_DF: float = 0.015  # NP-155F typical @ 1 GHz (0.014-0.016)

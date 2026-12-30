@@ -17,6 +17,7 @@ from scipy.sparse import coo_matrix, csr_matrix
 from eprjphys.core.dc_precheck import EnvelopeSpec
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.performance_mode import current_performance_budget
+from eprjphys.core.units import MIL_TO_MM, NOMINAL_1OZ_COPPER_MM
 from eprjphys.solvers.dc_ir_core import CachedDCIRModel, resolve_board_terminals
 from eprjphys.solvers.mesh_25d import CopperMesh, build_board_layer_specs
 from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, rhs_block_size, solve_multi_rhs
@@ -148,9 +149,9 @@ def _thermal_limits(
             (300.0, 1.9, 1.15, 1.52),
         ]
     )
-    weights = 1 + np.searchsorted([0.75, 1.5, 2.5], thickness / 0.035)
+    weights = 1 + np.searchsorted([0.75, 1.5, 2.5], thickness / NOMINAL_1OZ_COPPER_MM)
     k, a, b, c = coeff[np.where(outer, 0, weights)].T
-    limit = (rise_c * (widths / 0.0254) ** b * (thickness / 0.0254) ** c / k) ** (1 / a)
+    limit = (rise_c * (widths / MIL_TO_MM) ** b * (thickness / MIL_TO_MM) ** c / k) ** (1 / a)
     return limit, a, b
 
 

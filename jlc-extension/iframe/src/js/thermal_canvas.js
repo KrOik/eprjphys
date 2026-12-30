@@ -613,6 +613,7 @@
     // Bind the exact same PcbCanvasEngine viewport interactions as the voltage-drop panel
     // (K = fit_view, Escape = clear_selection, mouse pan/zoom/history, ResizeObserver, Bus).
     const disposeViewport = bindPcbViewport(canvas, redraw, handleThermalDblClick, handleThermalAction);
+    let offTheme = null;
     let disposed = false;
     function dispose() {
       if (disposed) return;
@@ -621,8 +622,19 @@
         cancelAnimationFrame(frame);
         frame = 0;
       }
+      if (moveFrame) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      pendingMove = null;
+      if (typeof offTheme === 'function') {
+        offTheme();
+        offTheme = null;
+      }
       if (typeof disposeViewport === 'function') disposeViewport();
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', invalidateCanvasRect);
+        window.removeEventListener('scroll', invalidateCanvasRect, { capture: true });
         window.removeEventListener('pagehide', dispose);
       }
     }
@@ -844,7 +856,7 @@
       redraw();
     };
     if (typeof Bus !== 'undefined' && Bus && typeof Bus.on === 'function') {
-      Bus.on('theme', redraw);
+      offTheme = Bus.on('theme', redraw);
     }
 
     return {
@@ -857,8 +869,9 @@
         paintPointer(externalHoverTemp !== null ? externalHoverTemp : NaN);
       },
       update(board, data, side, items, ref) {
-        const boardChanged = scene !== board;
-        scene = board || null;
+        const nextBoard = board || null;
+        const boardChanged = scene !== nextBoard;
+        scene = nextBoard;
         result = data || null;
         const layers = Array.isArray(scene?.layers) ? scene.layers : [];
         const layerCount = layers.length;
@@ -895,6 +908,12 @@
           externalHoverTemp = null;
           cachedHm = null;
           cachedHmField = null;
+        }
+        if (boardChanged || !field) {
+          if (engine && typeof engine.clearProbe === 'function') {
+            engine.clearProbe();
+          }
+          syncThermalProbeReadout();
         }
         const scaleEl = $('thScale');
         if (scaleEl) {

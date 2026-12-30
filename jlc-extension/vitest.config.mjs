@@ -144,7 +144,8 @@ const groups = {
   'panel:physics': {
     files: ['core_state', 'components', 'physics_pinout', 'physics_heatmap',
       'physics_patching', 'feature_flags', 'physics_widen'],
-    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip'],
+    exports: ['state', 'formatLinePatchSpec', 'resolvePinoutMeta', 'showCanvasPatchTooltip',
+      'hideCanvasTooltip', 'invalidateCanvasTooltipLayout', 'canvasEventToCoords'],
   },
   'panel:telemetry': {
     files: ['core_state', 'telemetry_watermark'],
@@ -196,13 +197,17 @@ const groups = {
     host: ['task_module.js', 'hot_update.js'],
     exports: ['Bus', 'state', 'SilkscreenWorkbench'],
   },
+  'panel:teardown-filter': {
+    files: ['core_state', 'store', 'filter_esd_calc', 'filter_workbench'],
+    exports: ['Bus', 'state', 'FilterWorkbench'],
+  },
   'panel:signoff': {
     files: ['core_state', 'store', 'core_theme', 'components', 'router', 'vcs_client', 'ws_signoff'],
     exports: ['state', 'Router', 'AppStore', 'Bus'],
   },
   'panel:canvas-probe': {
     files: ['core_state', 'pcb_canvas_palette', 'pcb_canvas_field', 'pcb_canvas_render', 'pcb_canvas_engine', 'pcb_viewport'],
-    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
+    exports: ['PcbCanvasEngine', 'getPcbCanvasEngine', 'setViewportScene', 'renderProbeFooter', 'formatProbeCopyText', 'syncProbeUiState', 'MIL_PER_MM', 'state'],
   },
   'panel:scale-popover': {
     files: [

@@ -1125,10 +1125,75 @@
     return phyScaleCtrl;
   }
 
+  /** @type {WeakMap<object, { length: number, vmin: number, vmax: number, hasData: boolean }>} */
+  const fieldBoundsCache = new WeakMap();
+
+  /** @type {WeakMap<object, { length: number, arrays: Array<ArrayLike<number> | null>, lengths: number[], vmin: number, vmax: number, hasData: boolean }>} */
+  const lockedTempBoundsCache = new WeakMap();
+
+  /**
+   * Compute and cache finite min/max bounds for a scalar array reference.
+   * @param {ArrayLike<number>} arr
+   */
+  function getFieldBounds(arr) {
+    const cached = fieldBoundsCache.get(arr);
+    if (cached && cached.length === arr.length) return cached;
+    let vmin = Infinity, vmax = -Infinity;
+    for (let i = 0; i < arr.length; i += 1) {
+      const v = arr[i];
+      if (!Number.isFinite(v)) continue;
+      if (v < vmin) vmin = v;
+      if (v > vmax) vmax = v;
+    }
+    const stats = { length: arr.length, vmin, vmax, hasData: Number.isFinite(vmin) };
+    fieldBoundsCache.set(arr, stats);
+    return stats;
+  }
+
+  /**
+   * Compute and cache locked cross-layer temp_c bounds per heatmaps array reference.
+   * @param {Array<{ temp_c?: unknown } | null | undefined>} heatmaps
+   */
+  function getLockedTempBounds(heatmaps) {
+    const n = heatmaps.length;
+    const cached = lockedTempBoundsCache.get(heatmaps);
+    if (cached && cached.length === n) {
+      let valid = true;
+      for (let i = 0; i < n; i += 1) {
+        const otherHm = heatmaps[i];
+        const arr = otherHm && Array.isArray(otherHm.temp_c) ? otherHm.temp_c : null;
+        if (cached.arrays[i] !== arr || (arr ? arr.length : -1) !== cached.lengths[i]) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return cached;
+    }
+    const arrays = new Array(n);
+    const lengths = new Array(n);
+    let vmin = Infinity, vmax = -Infinity;
+    for (let i = 0; i < n; i += 1) {
+      const otherHm = heatmaps[i];
+      const arr = otherHm && Array.isArray(otherHm.temp_c) ? otherHm.temp_c : null;
+      arrays[i] = arr;
+      lengths[i] = arr ? arr.length : -1;
+      if (!arr) continue;
+      const stats = getFieldBounds(arr);
+      if (stats.hasData) {
+        if (stats.vmin < vmin) vmin = stats.vmin;
+        if (stats.vmax > vmax) vmax = stats.vmax;
+      }
+    }
+    const entry = { length: n, arrays, lengths, vmin, vmax, hasData: Number.isFinite(vmin) };
+    lockedTempBoundsCache.set(heatmaps, entry);
+    return entry;
+  }
+
   function scalarPlot(hm) {
     const mode = state.activeMode;
     const lockLbl = typeof $ === 'function' ? $('lblLockTempScale') : null;
-    if (lockLbl) lockLbl.hidden = mode !== 'temp_c';
+    const hideLock = mode !== 'temp_c';
+    if (lockLbl && lockLbl.hidden !== hideLock) lockLbl.hidden = hideLock;
     const lockEl = /** @type {(HTMLInputElement & {_tempScaleBound?: boolean}) | null} */ (
       typeof $ === 'function' ? $('chkLockTempScale') : null
     );
@@ -1142,30 +1207,27 @@
     const scaleCtrl = getPhysicsScaleController();
     const modeState = scaleCtrl ? scaleCtrl.getState(mode) : null;
     const isManualRange = Boolean(modeState && modeState.rangeMode === 'manual');
-    if (lockEl) lockEl.disabled = isManualRange;
+    if (lockEl && lockEl.disabled !== isManualRange) lockEl.disabled = isManualRange;
     const fieldArr = hm && hm[mode];
+    const minEl = $('legendMin');
+    const maxEl = $('legendMax');
     if (!Array.isArray(fieldArr)) {
-      $('legendMin').textContent = $('legendMax').textContent = hm ? '--' : '0';
+      const emptyText = hm ? '--' : '0';
+      if (minEl && minEl.textContent !== emptyText) minEl.textContent = emptyText;
+      if (maxEl && maxEl.textContent !== emptyText) maxEl.textContent = emptyText;
       return null;
     }
-    let vmin = Infinity, vmax = -Infinity;
-    for (const v of fieldArr) {
-      if (!Number.isFinite(v)) continue;
-      if (v < vmin) vmin = v;
-      if (v > vmax) vmax = v;
-    }
-    const hasData = Number.isFinite(vmin);
+    const fieldBounds = getFieldBounds(fieldArr);
+    let vmin = fieldBounds.vmin;
+    let vmax = fieldBounds.vmax;
+    const hasData = fieldBounds.hasData;
     if (hasData && mode === 'temp_c' && (!modeState || modeState.rangeMode === 'auto') &&
         (!lockEl || lockEl.checked) &&
         state.analysis && Array.isArray(state.analysis.heatmaps)) {
-      for (const otherHm of state.analysis.heatmaps) {
-        const arr = otherHm && otherHm.temp_c;
-        if (!Array.isArray(arr) || arr === fieldArr) continue;
-        for (const v of arr) {
-          if (!Number.isFinite(v)) continue;
-          if (v < vmin) vmin = v;
-          if (v > vmax) vmax = v;
-        }
+      const locked = getLockedTempBounds(state.analysis.heatmaps);
+      if (locked.hasData) {
+        if (locked.vmin < vmin) vmin = locked.vmin;
+        if (locked.vmax > vmax) vmax = locked.vmax;
       }
     }
     if (!hasData) { vmin = 0; vmax = 1; }
@@ -1180,8 +1242,10 @@
       || (typeof PcbCanvasEngine !== 'undefined' && PcbCanvasEngine && PcbCanvasEngine.samplePhysicsHeatRamp)
       || colorRamp;
     if (hm) hm.logScale = Boolean(resolved && resolved.logScale);
-    $('legendMin').textContent = hasData ? EDS.reading(effMin, 2) + ' ' + unit : '—';
-    $('legendMax').textContent = hasData ? EDS.reading(effMax, 2) + ' ' + unit : '—';
+    const minText = hasData ? EDS.reading(effMin, 2) + ' ' + unit : '—';
+    const maxText = hasData ? EDS.reading(effMax, 2) + ' ' + unit : '—';
+    if (minEl && minEl.textContent !== minText) minEl.textContent = minText;
+    if (maxEl && maxEl.textContent !== maxText) maxEl.textContent = maxText;
     return { hm, net: state.analysis.summary && state.analysis.summary.net,
       mode, fieldArr, vmin: effMin, vmax: effMax, unit, hasData, opacity: effOpacity, colorRamp: effRamp };
   }
@@ -1387,9 +1451,13 @@
     if (!state.plotRect || previousField !== state.plotRect.fieldArr) updateLegendPointer(null);
     if (m && state.plotRect) {
       const gradEl = $('dropScale')?.querySelector('.legend-grad');
-      if (gradEl instanceof HTMLElement) gradEl.style.background = '';
-      $('legendMin').textContent = '0 mm';
-      $('legendMax').textContent = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';
+      if (gradEl instanceof HTMLElement && gradEl.style.background !== '') gradEl.style.background = '';
+      const stitchMinText = '0 mm';
+      const stitchMaxText = '阈值 ' + fmtNum(m.target_mm,2) + ' mm';
+      const minEl = $('legendMin');
+      const maxEl = $('legendMax');
+      if (minEl && minEl.textContent !== stitchMinText) minEl.textContent = stitchMinText;
+      if (maxEl && maxEl.textContent !== stitchMaxText) maxEl.textContent = stitchMaxText;
       StitchCanvas.draw(canvas, report, m, (x,y)=>engine.worldToScreen(x,y),
         plan, state.showHeatmapOverlay ? 0.72 : 0, engine.viewport.dpr);
       EpWatermark.applyToCanvas(canvas);
@@ -1427,8 +1495,9 @@
 
   const renderHeatmapCanvas = renderHeatmap;
 
-  function canvasEventToCoords(ev) {
-    return samplePcbViewport(state.plotRect, ev);
+  function canvasEventToCoords(ev, opts = undefined) {
+    const sampleOpts = opts ? Object.assign({ hitTest: false }, opts) : { hitTest: false };
+    return samplePcbViewport(state.plotRect, ev, sampleOpts);
   }
 
   function hitTestCanvasPatch(px, py) {
@@ -1451,22 +1520,45 @@
     return best;
   }
 
+  const canvasTooltipCache = {
+    tip: /** @type {HTMLElement | null} */ (null),
+    wrap: /** @type {HTMLElement | null} */ (null),
+    sig: '',
+    wrapW: 0,
+    wrapH: 0,
+    tipW: 0,
+    tipH: 0,
+    visible: false,
+    left: /** @type {number | null} */ (null),
+    top: /** @type {number | null} */ (null),
+  };
+
+  function invalidateCanvasTooltipLayout() {
+    canvasTooltipCache.wrap = null;
+    canvasTooltipCache.wrapW = 0;
+    canvasTooltipCache.wrapH = 0;
+    canvasTooltipCache.tipW = 0;
+    canvasTooltipCache.tipH = 0;
+  }
+
   function hideCanvasTooltip() {
     const tip = $('canvasTooltip');
-    if (tip) tip.classList.remove('show');
+    if (tip && (canvasTooltipCache.visible || tip.classList.contains('show'))) {
+      tip.classList.remove('show');
+    }
+    canvasTooltipCache.visible = false;
+    canvasTooltipCache.left = null;
+    canvasTooltipCache.top = null;
   }
 
   function showCanvasPatchTooltip(hb, px, py) {
     const tip = $('canvasTooltip');
     const wrap = $('heatmapCanvas') && $('heatmapCanvas').parentElement;
     if (!tip || !wrap || !hb) return;
-    const rows = [];
+    /** @type {Array<{text: string, className: string, spaced: boolean}>} */
+    const rowSpecs = [];
     function row(text, className = '', spaced = false) {
-      const el = document.createElement('div');
-      el.className = className;
-      if (spaced) el.style.marginTop = '3px';
-      el.textContent = text;
-      rows.push(el);
+      rowSpecs.push({ text: String(text), className, spaced });
     }
     if (hb.kind === 'split' && hb.item) {
       const sp = hb.item;
@@ -1510,16 +1602,57 @@
         row('此为建议新增修改点（非板上已有过孔），可在右侧「改板建议」勾选后一键应用', 'canvas-tooltip-meta', true);
       }
     }
-    tip.replaceChildren(...rows);
-    tip.classList.add('show');
-    const wrapRect = wrap.getBoundingClientRect();
-    const tipW = tip.offsetWidth || 220;
-    const tipH = tip.offsetHeight || 68;
+    let sig = '';
+    for (let i = 0; i < rowSpecs.length; i++) {
+      const r = rowSpecs[i];
+      sig += (i ? '\n' : '') + r.className + '\x1f' + (r.spaced ? '1' : '0') + '\x1f' + r.text;
+    }
+    const contentChanged = canvasTooltipCache.tip !== tip || canvasTooltipCache.sig !== sig || tip.childElementCount === 0;
+    if (contentChanged) {
+      const rows = [];
+      for (let i = 0; i < rowSpecs.length; i++) {
+        const r = rowSpecs[i];
+        const el = document.createElement('div');
+        el.className = r.className;
+        if (r.spaced) el.style.marginTop = '3px';
+        el.textContent = r.text;
+        rows.push(el);
+      }
+      tip.replaceChildren(...rows);
+      canvasTooltipCache.tip = tip;
+      canvasTooltipCache.sig = sig;
+      canvasTooltipCache.tipW = 0;
+      canvasTooltipCache.tipH = 0;
+    }
+    if (!canvasTooltipCache.visible || !tip.classList.contains('show')) {
+      tip.classList.add('show');
+      canvasTooltipCache.visible = true;
+    }
+    if (canvasTooltipCache.wrap !== wrap || !(canvasTooltipCache.wrapW > 0 && canvasTooltipCache.wrapH > 0)) {
+      const wrapRect = wrap.getBoundingClientRect();
+      canvasTooltipCache.wrap = wrap;
+      canvasTooltipCache.wrapW = wrapRect.width;
+      canvasTooltipCache.wrapH = wrapRect.height;
+    }
+    if (!(canvasTooltipCache.tipW > 0 && canvasTooltipCache.tipH > 0)) {
+      canvasTooltipCache.tipW = tip.offsetWidth || 220;
+      canvasTooltipCache.tipH = tip.offsetHeight || 68;
+    }
+    const tipW = canvasTooltipCache.tipW;
+    const tipH = canvasTooltipCache.tipH;
     let left = px + 14;
     let top = py - tipH - 10;
-    if (left + tipW > wrapRect.width - 8) left = Math.max(8, px - tipW - 14);
-    if (top < 8) top = Math.min(wrapRect.height - tipH - 8, py + 14);
-    tip.style.left = Math.round(left) + 'px';
-    tip.style.top = Math.round(top) + 'px';
+    if (left + tipW > canvasTooltipCache.wrapW - 8) left = Math.max(8, px - tipW - 14);
+    if (top < 8) top = Math.min(canvasTooltipCache.wrapH - tipH - 8, py + 14);
+    const nextLeft = Math.round(left);
+    const nextTop = Math.round(top);
+    if (canvasTooltipCache.left !== nextLeft) {
+      tip.style.left = nextLeft + 'px';
+      canvasTooltipCache.left = nextLeft;
+    }
+    if (canvasTooltipCache.top !== nextTop) {
+      tip.style.top = nextTop + 'px';
+      canvasTooltipCache.top = nextTop;
+    }
   }
 

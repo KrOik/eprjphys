@@ -9,6 +9,7 @@ from typing import Any
 from eprjphys.adapters.copper_contours import _parse_keyed_id
 from eprjphys.adapters.format_errors import BoardFormatError
 from eprjphys.core.ir import BoardDesignRules, StackupLayer
+from eprjphys.core.stackup_presets import infer_substrate_thermal_k
 from eprjphys.core.units import MIL_TO_MM, mil_to_m, oz_to_m
 
 # JLC EDA Pro default solder-mask expansion (2 mil) and tented-via expansion (-25.4 mil).
@@ -27,24 +28,6 @@ _DEFAULT_LAYER_NAMES: dict[int, str] = {
 }
 _NON_DIELECTRIC_PHYS_IDS: frozenset[int] = frozenset(range(1, 57))
 _COATING_MAT_RE = re.compile(r"solder\s*mask|soldermask|paste\s*mask|silk\s*screen", re.I)
-
-
-def _infer_jlc_substrate_thermal_k(material: str) -> tuple[float | None, float | None]:
-    low = material.strip().lower()
-    if not low:
-        return None, None
-    explicit = re.search(r"(\d+(?:\.\d+)?)\s*w\s*/\s*\(?\s*m[·*.\s-]*k\s*\)?", low)
-    if explicit:
-        k_val = float(explicit.group(1))
-        if k_val > 0.0:
-            return k_val, k_val
-    if any(tok in low for tok in ("aluminum", "aluminium", "mcpcb", "alu")):
-        if any(tok in low for tok in ("dielectric", "insulat", "prepreg", "resin", "thermal pad")):
-            return 1.0, 1.0
-        return 130.0, 130.0
-    if any(tok in low for tok in ("polyimide", "kapton")):
-        return 0.20, 0.12
-    return None, None
 
 
 def _positive_material_number(value: Any) -> float:
@@ -161,7 +144,7 @@ def _build_layers_and_stackup(
             ):
                 diel_count += 1
                 mat = str(pl.get("material") or "").strip() or "FR4"
-                k_xy, k_z = _infer_jlc_substrate_thermal_k(mat)
+                k_xy, k_z = infer_substrate_thermal_k(mat)
                 thick_m = mil_to_m(thick_mil) if thick_mil > 0.0 else 0.15e-3
                 stackup.append(
                     StackupLayer(

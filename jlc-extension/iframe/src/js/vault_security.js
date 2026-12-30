@@ -180,7 +180,12 @@
       try {
         if (record !== upload || record.meta.origin !== getValidatedBridgeBase()) return null;
         if (record.pad) for (let i = 0; i < bytes.length; i++) bytes[i] ^= record.pad[i];
-        return { ...record.meta, base64: arrayBufferToBase64(buffer) };
+        const base64 = (typeof BoardLoadWorker !== 'undefined' && BoardLoadWorker &&
+          typeof BoardLoadWorker.encodeBase64 === 'function')
+          ? await BoardLoadWorker.encodeBase64(bytes)
+          : arrayBufferToBase64(bytes);
+        if (record !== upload || record.meta.origin !== getValidatedBridgeBase()) return null;
+        return { ...record.meta, base64 };
       } finally {
         bytes.fill(0);
       }
