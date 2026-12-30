@@ -578,3 +578,149 @@ def test_stamp_performance_metadata_does_not_mutate_shared_summary():
     assert "performance_mode" not in shared_summary
     assert payload["summary"]["performance_mode"] is True
     assert payload["performance_mode"] is True
+
+
+def test_clear_operators_clears_scene_bytes_bundles_patches_and_releases_grid():
+    import gc
+    import weakref
+
+    from eprjphys.core.ir import BoardGeometry, StackupLayer, TraceSegment
+
+    class _DummyGrid:
+        pass
+
+    class _DummyBundle:
+        def __init__(self, grid: _DummyGrid) -> None:
+            self._grid = grid
+
+    traces = [
+        TraceSegment(
+            net=f"NET_{i}",
+            layer="F.Cu",
+            start_mm=(float(i), 0.0),
+            end_mm=(float(i), 10.0),
+            width_mm=0.25,
+        )
+        for i in range(25)
+    ]
+    board = BoardGeometry(
+        name="b",
+        stackup=[StackupLayer(name="F.Cu", index=0, kind="copper", thickness_m=35e-6)],
+        traces=traces,
+    )
+    entry = bridge.CachedBoardEntry(
+        board_token="tok-clear",
+        filename="b.epro2",
+        board=board,
+        intent=bridge.PowerIntent(),
+        _sealed_raw=b"sealed-bytes",
+        last_inspect_payload={"ok": True, "board_token": "tok-clear"},
+    )
+
+    raw_bytes, is_gz = entry.pcb_scene_bytes(enveloped=False, gzip_encoded=False)
+    gz_bytes, is_gz_true = entry.pcb_scene_bytes(enveloped=False, gzip_encoded=True)
+    assert not is_gz and len(raw_bytes) > 1024
+    assert is_gz_true and len(gz_bytes) > 0
+    assert entry._scene is not None
+    assert len(entry._scene_raw_bytes) == 1
+    assert len(entry._scene_gzip_bytes) == 1
+
+    grid = _DummyGrid()
+    grid_ref = weakref.ref(grid)
+    bundle = _DummyBundle(grid)
+    entry.discretizations[(0.5, 500_000)] = grid  # type: ignore[assignment]
+    entry.set_last_bundle("VCC_3V3", bundle)  # type: ignore[arg-type]
+    entry.set_last_patches("VCC_3V3", [{"patch_id": "p1"}])
+    del grid, bundle
+
+    cleared_count = entry.clear_operators()
+    gc.collect()
+
+    assert cleared_count == 1
+    assert entry._scene is None
+    assert entry._scene_raw_bytes == {}
+    assert entry._scene_gzip_bytes == {}
+    assert entry.last_bundles == {}
+    assert entry.last_patches == {}
+    assert entry.discretizations == {}
+    assert grid_ref() is None
+    # Parsed board snapshot fields remain intact for clear_boards=False.
+    assert entry.board is board
+    assert entry._sealed_raw == b"sealed-bytes"
+    assert entry.last_inspect_payload == {"ok": True, "board_token": "tok-clear"}
+
+
+def test_expire_rail_results_clears_last_bundles_and_last_patches():
+    import gc
+    import weakref
+
+    from eprjphys.core.ir import BoardGeometry
+
+    class _DummyGrid:
+        pass
+
+    class _DummyBundle:
+        def __init__(self, grid: _DummyGrid) -> None:
+            self._grid = grid
+
+    entry = bridge.CachedBoardEntry(
+        board_token="tok-ttl",
+        filename="b.epro2",
+        board=BoardGeometry(name="b"),
+        intent=bridge.PowerIntent(),
+    )
+    grid = _DummyGrid()
+    grid_ref = weakref.ref(grid)
+    bundle = _DummyBundle(grid)
+    entry.set_last_bundle("VCC_5V", bundle)  # type: ignore[arg-type]
+    entry.set_last_patches("VCC_5V", [{"patch_id": "p1"}])
+    del grid, bundle
+
+    # Before TTL expiry, entries remain cached.
+    entry.expire_rail_results(ttl=3600.0)
+    assert entry.get_last_bundle("VCC_5V") is not None
+    assert entry.get_last_patches("VCC_5V") == [{"patch_id": "p1"}]
+
+    # After TTL expiry, bundles and patches are cleared and pinned grids released.
+    entry._rail_epoch -= 10.0
+    entry.expire_rail_results(ttl=5.0)
+    gc.collect()
+
+    assert entry.last_bundles == {}
+    assert entry.last_patches == {}
+    assert grid_ref() is None
+
+
+def test_last_bundles_and_last_patches_are_lru_bounded_to_8_nets():
+    from eprjphys.core.ir import BoardGeometry
+
+    entry = bridge.CachedBoardEntry(
+        board_token="tok-lru",
+        filename="b.epro2",
+        board=BoardGeometry(name="b"),
+        intent=bridge.PowerIntent(),
+    )
+    for i in range(8):
+        net = f"RAIL_{i}"
+        entry.set_last_bundle(net, f"bundle-{i}")  # type: ignore[arg-type]
+        entry.set_last_patches(net, [{"patch_id": f"p-{i}"}])
+
+    # Refresh RAIL_0 as MRU so RAIL_1 and RAIL_2 are evicted next.
+    assert entry.get_last_bundle("RAIL_0") == "bundle-0"
+    assert entry.get_last_patches("RAIL_0") == [{"patch_id": "p-0"}]
+
+    for i in (8, 9):
+        net = f"RAIL_{i}"
+        entry.set_last_bundle(net, f"bundle-{i}")  # type: ignore[arg-type]
+        entry.set_last_patches(net, [{"patch_id": f"p-{i}"}])
+
+    assert len(entry.last_bundles) == 8
+    assert len(entry.last_patches) == 8
+    assert "RAIL_1" not in entry.last_bundles
+    assert "RAIL_2" not in entry.last_bundles
+    assert "RAIL_1" not in entry.last_patches
+    assert "RAIL_2" not in entry.last_patches
+    for kept in ("RAIL_0", "RAIL_3", "RAIL_4", "RAIL_5", "RAIL_6", "RAIL_7", "RAIL_8", "RAIL_9"):
+        assert kept in entry.last_bundles
+        assert kept in entry.last_patches
+

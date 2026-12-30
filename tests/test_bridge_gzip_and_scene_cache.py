@@ -358,3 +358,62 @@ def test_send_html_gzip_negotiation() -> None:
     assert "Content-Encoding" not in hdr_map_small
     assert hdr_map_small["Vary"] == "Origin, Accept-Encoding"
     assert h_small.wfile.getvalue().decode("utf-8") == small_html
+
+
+@pytest.mark.integration
+def test_cache_clear_evicts_scene_bytes_and_rebuilds_identically() -> None:
+    with _running_bridge() as (server, base_url):
+        board_token = _inspect_demo(base_url)
+        entry = server.board_cache.get(board_token)
+        assert entry is not None
+
+        url = f"{base_url}/api/v1/board/scene?board_token={board_token}"
+        s1, _, raw_before = _http_raw(url)
+        s2, h_gz_before, gz_before = _http_raw(url, headers={"Accept-Encoding": "gzip"})
+        s3, h_env_before, env_gz_before = _http_raw(
+            url,
+            headers={"X-EprjPhys-Envelope": "1", "Accept-Encoding": "gzip"},
+        )
+        assert s1 == s2 == s3 == 200
+        assert h_gz_before.get("Content-Encoding") == "gzip"
+        assert h_env_before.get("Content-Encoding") == "gzip"
+        assert entry._scene is not None
+        assert len(entry._scene_raw_bytes) == 2
+        assert len(entry._scene_gzip_bytes) == 2
+
+        # Default /api/v1/cache/clear keeps the parsed board (clear_boards=False)
+        # while clearing derived scene byte caches, bundles, and patches.
+        s_clr, _, clr_body = _http_raw(
+            f"{base_url}/api/v1/cache/clear",
+            method="POST",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+        )
+        assert s_clr == 200
+        clr_payload = json.loads(clr_body.decode("utf-8"))
+        assert clr_payload["ok"] is True
+        assert clr_payload["cleared_boards"] == 0
+        assert server.board_cache.get(board_token) is entry
+        assert entry._scene is None
+        assert entry._scene_raw_bytes == {}
+        assert entry._scene_gzip_bytes == {}
+        assert entry.last_bundles == {}
+        assert entry.last_patches == {}
+
+        # Subsequent scene requests lazily rebuild identical payloads from entry.board.
+        s4, _, raw_after = _http_raw(url)
+        s5, h_gz_after, gz_after = _http_raw(url, headers={"Accept-Encoding": "gzip"})
+        s6, h_env_after, env_gz_after = _http_raw(
+            url,
+            headers={"X-EprjPhys-Envelope": "1", "Accept-Encoding": "gzip"},
+        )
+        assert s4 == s5 == s6 == 200
+        assert h_gz_after.get("Content-Encoding") == "gzip"
+        assert h_env_after.get("Content-Encoding") == "gzip"
+        assert entry._scene is not None
+        assert len(entry._scene_raw_bytes) == 2
+        assert len(entry._scene_gzip_bytes) == 2
+        assert raw_after == raw_before
+        assert gzip.decompress(gz_after) == gzip.decompress(gz_before)
+        assert gzip.decompress(env_gz_after) == gzip.decompress(env_gz_before)
+

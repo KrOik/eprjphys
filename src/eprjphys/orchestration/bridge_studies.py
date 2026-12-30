@@ -494,7 +494,7 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
         if not isinstance(data.get("patch_ids"), list):
             raise BridgeValidationError("Parameter 'patch_ids' must be a list of strings.")
         wanted = {str(pid).strip() for pid in data["patch_ids"] if str(pid).strip()}
-        for p_item in entry.last_patches.get(target_net) or []:
+        for p_item in entry.get_last_patches(target_net) or []:
             pid = str(p_item.get("patch_id") or "").strip()
             if pid in wanted and _is_widen_patch_dict(p_item):
                 widen_patches.append(p_item)
