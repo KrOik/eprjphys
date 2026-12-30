@@ -849,29 +849,47 @@
 
       // "与…对比" action deep-linking to Review workspace with base/head set
       const commits = Array.isArray(state.vcs.commits) ? state.vcs.commits : [];
-      const optList = [];
+      const branches = Array.isArray(state.vcs.branches) ? state.vcs.branches : [];
+      const commitOpts = [];
       for (let i = 0; i < commits.length; i += 1) {
         const oc = commits[i];
         if (oc.commit_id === cid) continue;
         const oTags = tagsByCommit[oc.commit_id] || [];
         const tagPrefix = oTags.length > 0 ? (oTags[0].name + ' · ') : '';
-        optList.push({
+        commitOpts.push({
           val: oc.commit_id,
           label: tagPrefix + shortSha(oc.commit_id) + ' ' + String(oc.message || '').slice(0, 20),
         });
       }
-      optList.push({
+      const branchOpts = [];
+      for (let i = 0; i < branches.length; i += 1) {
+        const br = branches[i];
+        if (!br || !br.name || br.commit_id === null) continue;
+        const badges = [br.is_current ? '当前' : '', br.is_protected ? '保护' : ''].filter(Boolean).join('/');
+        const shaTxt = br.commit_id ? (' · ' + shortSha(br.commit_id)) : '';
+        branchOpts.push({
+          val: 'refs/heads/' + br.name,
+          label: br.name + (badges ? (' (' + badges + ')') : '') + shaTxt,
+        });
+      }
+      const workdirOpt = {
         val: '__WORKDIR__',
         label: formatWorkdirRevLabel(ctx, Boolean(ctx && ctx.revision && ctx.revision.dirty)) + ' (' + (ctx.board.displayName || 'board') + ')',
-      });
-      if (!compareTargetRef || compareTargetRef === cid || !optList.some((o) => o.val === compareTargetRef)) {
-        compareTargetRef = optList.length > 0 ? optList[0].val : '__WORKDIR__';
+      };
+      const allOpts = commitOpts.concat(branchOpts, [workdirOpt]);
+      if (!compareTargetRef || compareTargetRef === cid || !allOpts.some((o) => o.val === compareTargetRef)) {
+        compareTargetRef = allOpts.length > 0 ? allOpts[0].val : '__WORKDIR__';
       }
+      const renderOpt = (o) => '<option value="' + escapeHtml(o.val) + '"' + (o.val === compareTargetRef ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>';
+      const selectInnerHtml =
+        (branchOpts.length > 0 ? '<optgroup label="分支">' + branchOpts.map(renderOpt).join('') + '</optgroup>' : '') +
+        (commitOpts.length > 0 ? '<optgroup label="提交快照">' + commitOpts.map(renderOpt).join('') + '</optgroup>' : '') +
+        '<optgroup label="当前工作">' + renderOpt(workdirOpt) + '</optgroup>';
 
       const compareHtml =
         '<div class="wsv-ins-compare-row">' +
           '<select id="wsvCompareSelect" aria-label="选择对比基线版本">' +
-            optList.map((o) => '<option value="' + escapeHtml(o.val) + '"' + (o.val === compareTargetRef ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>').join('') +
+            selectInnerHtml +
           '</select>' +
           '<button type="button" class="btn btn-xs" id="btnWsvCompareReview">与所选对比</button>' +
         '</div>' +
