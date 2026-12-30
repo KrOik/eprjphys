@@ -47,7 +47,15 @@ def _contrast(a: str, b: str) -> float:
 
 
 THEMES = {"light": dt.EDS_TOKENS_LIGHT, "dark": dt.EDS_TOKENS_DARK}
-SURFACES = ("--bg-dialog", "--bg-recessed", "--bg-toolbar", "--bg-header")
+SURFACES = (
+    "--bg-dialog",
+    "--bg-recessed",
+    "--bg-toolbar",
+    "--bg-header",
+    "--bg-control",
+    "--bg-control-hover",
+    "--bg-control-active",
+)
 VERDICTS = ("pass", "warn", "fail", "skipped", "waived")
 
 
@@ -144,6 +152,7 @@ def test_text_contrast_at_least_4_5(theme_name: str) -> None:
         "--text-secondary",
         "--text-muted",
         "--accent-fg",
+        "--info-fg",
         "--quality-improved",
         "--quality-degraded",
         "--quality-neutral",
@@ -160,6 +169,9 @@ def test_text_contrast_at_least_4_5(theme_name: str) -> None:
         ratio = _contrast(t[f"--verdict-{v}-fg"], t[f"--verdict-{v}-bg"])
         if ratio < 4.5:
             failures.append(f"verdict {v} fg on bg: {ratio:.2f}")
+    info_ratio = _contrast(t["--info-fg"], t["--info-bg"])
+    if info_ratio < 4.5:
+        failures.append(f"--info-fg on --info-bg: {info_ratio:.2f}")
     for role in ("a", "b"):
         ratio = _contrast(t[f"--role-{role}-fg"], t[f"--role-{role}-bg"])
         if ratio < 4.5:
@@ -437,4 +449,27 @@ def test_check_ui_spec_runs_stdlib_only_without_yaml(tmp_path: Path) -> None:
     )
     assert mismatch.returncode == 1
     assert "TOKEN_BLOCK_MISMATCH" in mismatch.stdout
+
+
+def test_lint_flags_css_opacity_below_one_on_non_disabled_selectors(
+    tmp_path: Path, lint: ModuleType
+) -> None:
+    _clean_repo(tmp_path)
+    _write(
+        tmp_path,
+        "jlc-extension/iframe/src/opacity_test.css",
+        ".pending { opacity: 0.74; }\n"
+        ".hover:not(:disabled) { opacity: .8; }\n"
+        ".ok-full { opacity: 1; }\n"
+        "button:disabled, select:disabled { opacity: 0.5; }\n"
+        ".form :is(input, select):disabled { opacity: .55; }\n"
+        "@keyframes pulse { 50% { opacity: 0.35; } }\n"
+        ".allowed { opacity: 0.6; } /* eds-allow: opacity */\n"
+        ".svg-box { fill-opacity: 0.18; }\n",
+    )
+    report = lint.check_ui_spec(tmp_path)
+    assert _rules(report) == ["OPACITY_BELOW_ONE", "OPACITY_BELOW_ONE"]
+    lines = [v["line"] for v in report["violations"]]
+    assert lines == [1, 2]
+
 

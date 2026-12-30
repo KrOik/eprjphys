@@ -81,7 +81,7 @@ dialog.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
   cursor: nwse-resize;
   z-index: 10;
   background: linear-gradient(135deg, transparent 50%, var(--border-control-hi) 50%, var(--border-control-hi) 62%, transparent 62%, transparent 74%, var(--border-control-hi) 74%, var(--border-control-hi) 86%, transparent 86%);
-  opacity: 0.7;
+  opacity: 0.7; /* eds-allow: opacity */
 }
 .jlc-rules-resize-handle:hover {
   opacity: 1;
@@ -471,7 +471,7 @@ dialog.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
   border: 1px solid var(--accent);
   font-weight: var(--fw-strong);
 }
-.jlc-rules-btn-primary:hover { opacity: 0.92; }
+.jlc-rules-btn-primary:hover { opacity: 0.92; } /* eds-allow: opacity */
 
 /* Manifest & Power-Intent Editor Extensions */
 .jlc-mf-head {
@@ -646,7 +646,7 @@ dialog.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
   vertical-align: middle;
 }
 .jlc-mf-row-disabled {
-  opacity: 0.56;
+  opacity: 0.56; /* eds-allow: opacity */
 }
 .jlc-mf-sub-id {
   font-size: var(--fs-meta);
@@ -894,7 +894,7 @@ dialog.jlc-rules-backdrop:has(.jlc-rules-dialog.maximized) {
   background: var(--bg-recessed);
 }
 .jlc-rules-scope-item.is-disabled {
-  opacity: 0.55;
+  opacity: 0.55; /* eds-allow: opacity */
   cursor: not-allowed;
 }
 .jlc-rules-scope-item input[type="checkbox"] {

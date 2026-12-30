@@ -177,7 +177,7 @@ select optgroup {
 }
 
 .eds-rail-item.is-dragging {
-  opacity: 0.72;
+  opacity: 0.72; /* eds-allow: opacity */
   background: var(--int-selected-bg);
   border-color: var(--accent);
   box-shadow: var(--shadow-pop);
@@ -408,7 +408,7 @@ select optgroup {
 
 .eds-tools-item.active .eds-tools-item-kbd {
   color: currentColor;
-  opacity: 0.85;
+  opacity: 0.85; /* eds-allow: opacity */
 }
 
 /* ===== Zone 2: Top ContextBar (36px) ===== */
@@ -1229,7 +1229,7 @@ select:disabled {
 .banner.ok { background: var(--verdict-pass-bg); border-left-color: var(--verdict-pass); color: var(--verdict-pass-fg); }
 .banner.warn { background: var(--verdict-warn-bg); border-left-color: var(--verdict-warn); color: var(--verdict-warn-fg); }
 .banner.err { background: var(--verdict-fail-bg); border-left-color: var(--verdict-fail); color: var(--verdict-fail-fg); }
-.banner.info { background: var(--accent-subtle); border-left-color: var(--accent); color: var(--text-primary); }
+.banner.info { background: var(--info-bg); border-left-color: var(--accent); color: var(--text-primary); }
 
 .banner-body { flex: 1 1 auto; min-width: 0; }
 .banner-line { overflow-wrap: anywhere; word-break: break-word; }
