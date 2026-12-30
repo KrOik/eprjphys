@@ -269,6 +269,12 @@
   }
 
   async function handleScanAllRails() {
+    if (state.offlineDemo && !state.connected) {
+      if (typeof promptConnectEngineForLiveAction === 'function') {
+        promptConnectEngineForLiveAction('扫描全板电源轨');
+      }
+      return;
+    }
     if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.txRunning || state.railScanRunning) return;
     if (!state.boardToken) {
@@ -660,6 +666,12 @@
   }
 
   async function applyPhysicalPatches(single) {
+    if (state.offlineDemo && !state.connected) {
+      if (typeof promptConnectEngineForLiveAction === 'function') {
+        promptConnectEngineForLiveAction('应用改板建议到 PCB');
+      }
+      return;
+    }
     if (state.boardDirty) return showBanner('画布已变更，请重新同步。', 'warn');
     if (state.analysisProgress || state.txRunning || !canLocateBoardInEda()) return;
     const identity = state.loadedBoardIdentity;

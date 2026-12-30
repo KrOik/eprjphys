@@ -334,6 +334,7 @@
     geometryHash: null,
     filename: '',
     sample: null,
+    offlineDemo: false,
     lastUpload: null, // Sealed upload metadata for transparent recovery on BOARD_TOKEN_NOT_FOUND
     documentUuid: null,
     loadedDocumentUuid: null,

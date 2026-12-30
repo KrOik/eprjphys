@@ -579,7 +579,7 @@
       const fileTitle = '从电脑选择 .epro2 / .epcb2 / .epru / .eprj3 / .kicad_pcb 工程文件';
       const demoTitle = connected
         ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '引擎未连接，点击打开引擎状态并连接求解器';
+        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
       const disabledAttr = busy ? ' disabled' : '';
       const syncIdAttr = o.syncId ? ' id="' + escapeHtml(o.syncId) + '"' : '';
       const fileIdAttr = o.fileId ? ' id="' + escapeHtml(o.fileId) + '"' : '';
@@ -641,7 +641,7 @@
         : '当前为独立浏览器预览模式，无法直接读取 EDA 画布，点击查看本地导入指引或直接使用「打开本地文件…」';
       const demoTitle = connected
         ? '一键加载内置 STM32F103 示例板，保留在当前工作空间'
-        : '引擎未连接，点击打开引擎状态并连接求解器';
+        : '离线瞬时预览内置 STM32F103 示例板，无需连接引擎';
       const blocks = host.matches && host.matches('[data-eds-board-actions]')
         ? [host]
         : Array.from(host.querySelectorAll('[data-eds-board-actions]'));
@@ -707,23 +707,6 @@
               if (input && typeof input.click === 'function') input.click();
             }
           } else if (action === 'demo') {
-            if (!isEngineConnected()) {
-              if (typeof showBanner === 'function') {
-                showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
-                  recovery: 'engine',
-                  actionLabel: '打开引擎状态',
-                  onAction: () => {
-                    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                      EngineController.open();
-                    }
-                  },
-                });
-              }
-              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                EngineController.open();
-              }
-              return;
-            }
             if (typeof o.onDemo === 'function') {
               o.onDemo();
             } else if (typeof handleOpenBuiltinDemo === 'function') {
