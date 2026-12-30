@@ -238,9 +238,17 @@ test('offscreen canvases in _drawBoardBase, getCopperMask, and _gestureMask reus
   assert.equal(baseCanvas._widthSets, 1, 'initial _boardBase width set once');
   assert.equal(baseCanvas._heightSets, 1, 'initial _boardBase height set once');
 
-  // Pan camera so _boardBaseKey changes while viewport dimensions stay identical
+  // Small pan within cached bounds hits exact-scale settled reuse without redrawing or reallocating
   engine.cam.isFitted = false;
   engine.cam.offsetX += 12;
+  baseCtx.ops.length = 0;
+  engine.render(mainCanvas, { width: 800, height: 600 });
+  assert.equal(baseCanvas._widthSets, 1, '_boardBase width must not be reassigned on settled pan reuse');
+  assert.equal(baseCanvas._heightSets, 1, '_boardBase height must not be reassigned on settled pan reuse');
+  assert.equal(baseCtx.ops.length, 0, '_boardBase must reuse cached bitmap on exact-scale settled pan');
+
+  // Slight scale change forces a genuine _boardBase repaint at identical viewport dimensions
+  engine.cam.scale *= 0.98;
   baseCtx.ops.length = 0;
   engine.render(mainCanvas, { width: 800, height: 600 });
   assert.equal(baseCanvas._widthSets, 1, '_boardBase width must not be reassigned when unchanged');
