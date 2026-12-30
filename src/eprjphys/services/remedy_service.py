@@ -6,6 +6,7 @@ predictions persist in `runtime.artifacts` so `remedy_outcome` resolves `expecte
 without any module-level global stores.
 """
 
+import contextlib
 import copy
 import inspect
 import tempfile
@@ -958,6 +959,52 @@ def checked_length_plan(board: Any, args: Mapping[str, Any], **kwargs: Any) -> d
     return out
 
 
+def _live_preview_binding(
+    runtime: McpRuntimeContext | None,
+    args: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None]:
+    """Propagate live workspace_token and matching panel identity for live-bound previews."""
+    updated = dict(args)
+    raw_token = updated.get("board_token")
+    workspace_token = (
+        raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+    )
+    if workspace_token is None and runtime is not None and updated.get("board_ref"):
+        with contextlib.suppress(Exception):
+            rec_tok = resolve_runtime_board_ref(runtime, str(updated["board_ref"])).metadata.get(
+                "workspace_token"
+            )
+            if isinstance(rec_tok, str) and rec_tok.strip():
+                workspace_token = rec_tok.strip()
+                updated["board_token"] = workspace_token
+    if workspace_token and not updated.get("target_client_id"):
+        from eprjphys.services.board_snapshot import _resolve_active_bridge
+
+        bridge = _resolve_active_bridge(runtime)
+        if bridge is not None:
+            mailbox = getattr(bridge, "panel_mailbox", None)
+            lease_mgr = getattr(bridge, "lease_manager", None)
+            if mailbox is not None and hasattr(mailbox, "peers"):
+                with contextlib.suppress(Exception):
+                    panels = mailbox.peers(lease_mgr)
+                    target_doc = updated.get("target_document_uuid")
+                    matches = [
+                        panel
+                        for panel in panels
+                        if isinstance(panel, Mapping)
+                        and panel.get("board_token") == workspace_token
+                        and (not target_doc or panel.get("document_uuid") == target_doc)
+                    ]
+                    if len(matches) == 1:
+                        client_id = matches[0].get("client_id")
+                        if isinstance(client_id, str) and client_id.strip():
+                            updated["target_client_id"] = client_id.strip()
+                        doc_uuid = matches[0].get("document_uuid")
+                        if not target_doc and isinstance(doc_uuid, str) and doc_uuid.strip():
+                            updated["target_document_uuid"] = doc_uuid.strip()
+    return updated, workspace_token
+
+
 def run_remedy_meander(
     args: Mapping[str, Any],
     *,
@@ -987,6 +1034,7 @@ def run_remedy_meander(
             board_token=entry.board_token,
             target_document_uuid=entry.document_uuid,
         )
+    args, workspace_token = _live_preview_binding(runtime, args)
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),
@@ -1029,6 +1077,7 @@ def run_remedy_meander(
         resolved_board,
         pcb_index=eff_pcb_index,
         board_name=board.name or resolved_board.name,
+        metadata={"workspace_token": workspace_token} if workspace_token else None,
         board=board,
     )
     target_net_str = str(out["target_net"]) if out.get("target_net") else None
@@ -1388,6 +1437,7 @@ def run_remedy_anchors(
             board_token=entry.board_token,
             target_document_uuid=entry.document_uuid,
         )
+    args, workspace_token = _live_preview_binding(runtime, args)
     resolved_board, eff_pcb_index = resolve_board_selector(
         runtime,
         board_path=args.get("board_path"),
@@ -1431,6 +1481,7 @@ def run_remedy_anchors(
         resolved_board,
         pcb_index=eff_pcb_index,
         board_name=board.name or resolved_board.name,
+        metadata={"workspace_token": workspace_token} if workspace_token else None,
         board=board,
     )
     patches_list = prepare_execution(out, args, minted_board_ref, digest)
