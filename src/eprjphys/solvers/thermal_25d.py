@@ -821,6 +821,7 @@ class HeatSourceSpec:
     psi_jb_c_per_w: float | None = None
     pad_groups: PadContactGroups | None = None
     interconnect: InterconnectConfig | None = None
+    package_family: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -895,6 +896,7 @@ class Thermal25DResult:
     board_sink_heat_w: float = 0.0
     chassis_heat_w: float = 0.0
     top_package_heat_w: float = 0.0
+    storage_heat_w: float = 0.0
     heat_balance_error_w: float = 0.0
     boundary_converged: bool = False
     mean_h_conv_top_w_per_m2k: float = 0.0
@@ -946,6 +948,16 @@ class TransientThermal25DResult:
     snapshots: list[Thermal25DResult] = field(default_factory=list)
     device_board_temps_c: dict[str, np.ndarray] = field(default_factory=dict)
     solid_peak_temps_c: dict[str, np.ndarray] = field(default_factory=dict)
+    storage_heat_w: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    heat_balance_error_w: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    boundary_converged: np.ndarray = field(default_factory=lambda: np.ones(0, dtype=bool))
+    device_powers_w: dict[str, np.ndarray] = field(default_factory=dict)
+    snapshot_times_s: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float64))
+    preconditioner_builds: int = 0
+    device_peak_junction_temp_c: dict[str, float] = field(default_factory=dict)
+    device_peak_board_temp_c: dict[str, float] = field(default_factory=dict)
+    device_worst_margin_c: dict[str, float | None] = field(default_factory=dict)
+    device_t_reach_tj_max_s: dict[str, float | None] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1444,6 +1456,384 @@ class _JunctionNodeSpec:
     board_branches: tuple[_BoardBranchCoupling, ...] = ()
     psi_jt_spec_c_per_w: float | None = None
     psi_jb_spec_c_per_w: float | None = None
+    package_family: str | None = None
+
+
+_PACKAGE_JUNCTION_CAPACITANCE_PRIORS_J_PER_K: tuple[tuple[str, float], ...] = (
+    ("TO-247", 1.20),
+    ("TO-220", 0.60),
+    ("D2PAK", 0.45),
+    ("TO-263", 0.45),
+    ("DPAK", 0.25),
+    ("TO-252", 0.25),
+    ("SOT-223", 0.15),
+    ("SOT-89", 0.08),
+    ("POWERFLAT", 0.08),
+    ("LFPAK", 0.12),
+    ("DFN", 0.03),
+    ("QFN", 0.05),
+    ("BGA", 0.12),
+    ("LQFP", 0.09),
+    ("TQFP", 0.08),
+    ("QFP", 0.09),
+    ("SOIC", 0.06),
+    ("SOP", 0.06),
+    ("TSSOP", 0.04),
+    ("MSOP", 0.025),
+    ("SOT-23", 0.015),
+    ("SC-70", 0.008),
+    ("WLCSP", 0.008),
+)
+
+
+def estimate_junction_capacitance_j_per_k(
+    package_family: str | None,
+    body_area_m2: float,
+) -> float:
+    """Estimate lumped junction/package thermal capacitance (J/K) from family and footprint area.
+
+    Uses physically grounded package-family priors blended with footprint area scaling
+    (molded epoxy + silicon die + copper leadframe effective areal heat capacity ~630 J/(m^2*K)).
+    """
+    area_m2 = max(float(body_area_m2) if math.isfinite(body_area_m2) else 0.0, 1.0e-6)
+    # Effective areal heat capacity for ~1 mm molded package with die + leadframe.
+    area_est = 630.0 * area_m2
+    fam_norm = (package_family or "").strip().upper().replace("_", "-")
+    family_prior: float | None = None
+    if fam_norm:
+        for prefix, cap_val in _PACKAGE_JUNCTION_CAPACITANCE_PRIORS_J_PER_K:
+            if prefix in fam_norm:
+                family_prior = cap_val
+                break
+    if family_prior is not None:
+        # Blend family baseline with footprint area so large QFN/BGA scale upward naturally.
+        est = max(0.5 * family_prior, min(4.0 * family_prior, 0.5 * family_prior + 0.5 * area_est))
+    else:
+        est = area_est
+    return float(min(5.0, max(0.005, est)))
+
+
+def evaluate_power_waveform(
+    waveform: Mapping[str, Any] | None,
+    t_s: float,
+) -> float:
+    """Evaluate a non-negative dimensionless power scale factor at time ``t_s`` (seconds).
+
+    Piecewise-constant waveforms follow Backward-Euler interval semantics on ``(t_{k-1}, t_k]``:
+    a pulse spanning ``[t_start, t_end]`` is ON for ``t_start < t <= t_end`` (and at ``t == 0``
+    if ``t_start == 0``), while a step at ``t_on > 0`` turns ON for ``t > t_on``.
+    """
+    if waveform is None:
+        return 1.0
+    wf_type = str(waveform.get("type", "constant")).strip().lower()
+    t = float(t_s)
+    if not math.isfinite(t) or t < 0.0:
+        raise ValueError(f"Waveform evaluation time must be non-negative finite, got {t_s!r}.")
+
+    def _nonneg(val: Any, default: float) -> float:
+        out = default if val is None else float(val)
+        if not math.isfinite(out) or out < 0.0:
+            raise ValueError(f"Waveform scale must be non-negative finite, got {val!r}.")
+        return out
+
+    if wf_type == "constant":
+        return _nonneg(waveform.get("scale"), 1.0)
+
+    if wf_type == "step":
+        t_on = _nonneg(waveform.get("t_on_s"), 0.0)
+        on_s = _nonneg(waveform.get("on_scale", waveform.get("scale")), 1.0)
+        off_s = _nonneg(waveform.get("off_scale"), 0.0)
+        if t_on == 0.0:
+            return on_s
+        return on_s if t > t_on + 1.0e-15 else off_s
+
+    if wf_type == "pulse":
+        t_start = _nonneg(waveform.get("t_start_s"), 0.0)
+        if waveform.get("t_end_s") is not None:
+            t_end = _nonneg(waveform.get("t_end_s"), t_start)
+        elif waveform.get("pulse_width_s") is not None:
+            t_end = t_start + _nonneg(waveform.get("pulse_width_s"), 0.0)
+        else:
+            t_end = t_start
+        on_s = _nonneg(waveform.get("on_scale", waveform.get("scale")), 1.0)
+        off_s = _nonneg(waveform.get("off_scale"), 0.0)
+        if t_end <= t_start:
+            return off_s
+        if t == 0.0:
+            return on_s if t_start == 0.0 else off_s
+        return on_s if (t > t_start + 1.0e-15 and t <= t_end + 1.0e-15) else off_s
+
+    if wf_type == "duty_cycle":
+        period = float(waveform.get("period_s") or 0.0)
+        if not math.isfinite(period) or period <= 0.0:
+            raise ValueError("duty_cycle waveform requires positive period_s.")
+        duty = float(waveform.get("duty") if waveform.get("duty") is not None else 0.5)
+        if not math.isfinite(duty) or duty < 0.0 or duty > 1.0:
+            raise ValueError("duty_cycle waveform requires duty in [0, 1].")
+        phase = _nonneg(waveform.get("phase_s"), 0.0)
+        on_s = _nonneg(waveform.get("on_scale", waveform.get("scale")), 1.0)
+        off_s = _nonneg(waveform.get("off_scale"), 0.0)
+        if duty <= 0.0:
+            return off_s
+        if duty >= 1.0:
+            return on_s
+        on_dur = duty * period
+        if t == 0.0:
+            tau0 = (-phase) % period
+            return on_s if tau0 < on_dur - 1.0e-15 else off_s
+        rel = t - phase
+        tau = rel % period
+        if tau <= 1.0e-15:
+            tau = period
+        return on_s if tau <= on_dur + 1.0e-15 else off_s
+
+    if wf_type == "cooldown":
+        t_off = _nonneg(waveform.get("t_off_s"), 0.0)
+        on_s = _nonneg(waveform.get("on_scale", waveform.get("scale")), 1.0)
+        off_s = _nonneg(waveform.get("off_scale"), 0.0)
+        if t == 0.0:
+            return on_s if t_off >= 0.0 else off_s
+        return off_s if t > t_off + 1.0e-15 else on_s
+
+    if wf_type == "piecewise_linear":
+        pts = waveform.get("points")
+        if not isinstance(pts, Sequence) or len(pts) < 2:
+            raise ValueError("piecewise_linear waveform requires at least 2 [time_s, scale] points.")
+        ts = np.array([float(p[0]) for p in pts], dtype=np.float64)
+        ys = np.array([float(p[1]) for p in pts], dtype=np.float64)
+        if not (np.all(np.isfinite(ts)) and np.all(np.isfinite(ys))):
+            raise ValueError("piecewise_linear points must be finite.")
+        if np.any(ts < 0.0) or np.any(ys < 0.0) or np.any(np.diff(ts) <= 0.0):
+            raise ValueError(
+                "piecewise_linear points must have strictly increasing non-negative times "
+                "and non-negative scales."
+            )
+        return float(np.interp(t, ts, ys))
+
+    raise ValueError(f"Unknown waveform type: {wf_type!r}.")
+
+
+def extract_waveform_breakpoints(
+    waveform: Mapping[str, Any] | None,
+    duration_s: float,
+    *,
+    max_breakpoints: int = 64,
+) -> list[float]:
+    """Return transition times strictly inside ``(0, duration_s)`` for a waveform."""
+    if waveform is None or duration_s <= 0.0:
+        return []
+    wf_type = str(waveform.get("type", "constant")).strip().lower()
+    pts: list[float] = []
+    if wf_type == "step":
+        t_on = float(waveform.get("t_on_s") or 0.0)
+        if 0.0 < t_on < duration_s:
+            pts.append(t_on)
+    elif wf_type == "pulse":
+        t_start = float(waveform.get("t_start_s") or 0.0)
+        if waveform.get("t_end_s") is not None:
+            t_end = float(waveform["t_end_s"])
+        elif waveform.get("pulse_width_s") is not None:
+            t_end = t_start + float(waveform["pulse_width_s"])
+        else:
+            t_end = t_start
+        for val in (t_start, t_end):
+            if 0.0 < val < duration_s:
+                pts.append(val)
+    elif wf_type == "cooldown":
+        t_off = float(waveform.get("t_off_s") or 0.0)
+        if 0.0 < t_off < duration_s:
+            pts.append(t_off)
+    elif wf_type == "duty_cycle":
+        period = float(waveform.get("period_s") or 0.0)
+        duty = float(waveform.get("duty") if waveform.get("duty") is not None else 0.5)
+        phase = float(waveform.get("phase_s") or 0.0)
+        if period > 0.0 and 0.0 < duty < 1.0:
+            k_start = max(0, int(math.floor(-phase / period)))
+            for k in range(k_start, k_start + max_breakpoints):
+                t_rise = phase + k * period
+                t_fall = t_rise + duty * period
+                if t_rise >= duration_s:
+                    break
+                if 0.0 < t_rise < duration_s:
+                    pts.append(t_rise)
+                if 0.0 < t_fall < duration_s:
+                    pts.append(t_fall)
+                if len(pts) >= max_breakpoints:
+                    break
+    elif wf_type == "piecewise_linear":
+        raw_pts = waveform.get("points") or ()
+        for p in raw_pts:
+            t_val = float(p[0])
+            if 0.0 < t_val < duration_s:
+                pts.append(t_val)
+    return pts[:max_breakpoints]
+
+
+def build_piecewise_uniform_time_grid(
+    duration_s: float,
+    *,
+    dt_s: float | None = None,
+    n_steps: int | None = None,
+    time_grid_mode: str = "piecewise_uniform",
+    breakpoints_s: Sequence[float] = (),
+    steps_per_decade: int = 10,
+    max_steps: int = 500,
+) -> np.ndarray:
+    """Build a strictly increasing time grid on ``[0, duration_s]``.
+
+    In ``piecewise_uniform`` mode, multi-decade durations are partitioned into segments
+    (at decade boundaries and exact waveform transition breakpoints), each subdivided with a
+    uniform ``dt`` so Backward-Euler LU/AMG preconditioners are reused across every step in a
+    segment.
+    """
+    dur = float(duration_s)
+    if not math.isfinite(dur) or dur <= 0.0:
+        raise ValueError("duration_s must be positive and finite.")
+    cap_steps = max(1, int(max_steps))
+    tol = 1.0e-12 * max(1.0, dur)
+
+    clean_bps = sorted(
+        {
+            float(b)
+            for b in breakpoints_s
+            if math.isfinite(float(b)) and tol < float(b) < dur - tol
+        }
+    )
+
+    if dt_s is not None:
+        dt = float(dt_s)
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError("dt_s must be positive and finite.")
+        steps = max(1, int(math.ceil(dur / dt - 1.0e-12)))
+        if steps > cap_steps:
+            steps = cap_steps
+            grid = np.linspace(0.0, dur, steps + 1, dtype=np.float64)
+        else:
+            grid_t = np.arange(1, steps, dtype=np.float64) * dt
+            grid = np.r_[0.0, grid_t[grid_t < dur - tol], dur]
+        if clean_bps:
+            merged = np.sort(np.r_[grid, np.asarray(clean_bps, dtype=np.float64)])
+            keep = [float(merged[0])]
+            for v in merged[1:]:
+                if float(v) - keep[-1] > tol:
+                    keep.append(float(v))
+            if dur - keep[-1] > tol:
+                keep.append(dur)
+            else:
+                keep[-1] = dur
+            grid = np.asarray(keep, dtype=np.float64)
+        return grid
+
+    if time_grid_mode == "uniform":
+        steps = 20 if n_steps is None else int(n_steps)
+        if steps < 1:
+            raise ValueError("n_steps must be at least 1.")
+        steps = min(steps, cap_steps)
+        if not clean_bps:
+            return np.linspace(0.0, dur, steps + 1, dtype=np.float64)
+        # Partition [0, dur] at breakpoints, allocating steps proportionally while keeping
+        # uniform dt inside every segment.
+        edges = [0.0, *clean_bps, dur]
+        n_segs = len(edges) - 1
+        eff_steps = max(steps, n_segs)
+        seg_steps = [1] * n_segs
+        rem = max(0, min(eff_steps, cap_steps) - n_segs)
+        if rem > 0:
+            lengths = [edges[i + 1] - edges[i] for i in range(n_segs)]
+            alloc = [int(math.floor(rem * (L / dur))) for L in lengths]
+            for i in range(n_segs):
+                seg_steps[i] += alloc[i]
+            leftover = rem - sum(alloc)
+            order = sorted(range(n_segs), key=lambda i: lengths[i], reverse=True)
+            for idx in range(leftover):
+                seg_steps[order[idx % n_segs]] += 1
+        pts_out = [0.0]
+        for i, cnt in enumerate(seg_steps):
+            seg = np.linspace(edges[i], edges[i + 1], cnt + 1, dtype=np.float64)
+            pts_out.extend(seg[1:].tolist())
+        return np.asarray(pts_out, dtype=np.float64)
+
+    # Piecewise-uniform multi-decade partitioning with exact waveform breakpoints.
+    target_steps = (
+        min(int(n_steps), cap_steps) if n_steps is not None else min(60, cap_steps)
+    )
+    if target_steps < 1:
+        raise ValueError("n_steps must be at least 1.")
+
+    # Choose initial segment edge: smallest non-zero breakpoint or multi-decade anchor.
+    decade_edges: list[float] = []
+    t_anchor = (
+        min(clean_bps[0], dur)
+        if clean_bps
+        else (dur / 1000.0 if dur >= 1.0 else dur / 100.0)
+    )
+    t_cur = t_anchor
+    while t_cur < dur * (1.0 - 1.0e-9):
+        if t_cur > tol:
+            decade_edges.append(t_cur)
+        t_cur *= 10.0
+
+    # Merge decade edges and waveform breakpoints, collapsing nearly-duplicate edges.
+    raw_edges = sorted({*decade_edges, *clean_bps})
+    edges = [0.0]
+    for e in raw_edges:
+        if e - edges[-1] > tol and dur - e > tol:
+            edges.append(e)
+    edges.append(dur)
+
+    n_segs = len(edges) - 1
+    # If too many segments for target_steps, keep breakpoints first and drop decade edges.
+    if n_segs > target_steps:
+        edges = [0.0]
+        for e in clean_bps[: max(0, target_steps - 1)]:
+            if e - edges[-1] > tol and dur - e > tol:
+                edges.append(e)
+        edges.append(dur)
+        n_segs = len(edges) - 1
+
+    # Distribute steps uniformly per segment (aiming for steps_per_decade when n_steps is None).
+    if n_steps is None:
+        per_seg = max(2, min(int(steps_per_decade), max(2, cap_steps // max(n_segs, 1))))
+        seg_counts = [per_seg] * n_segs
+        while sum(seg_counts) > cap_steps:
+            idx = int(np.argmax(seg_counts))
+            if seg_counts[idx] <= 1:
+                break
+            seg_counts[idx] -= 1
+    else:
+        base = max(1, target_steps // n_segs)
+        seg_counts = [base] * n_segs
+        rem = target_steps - sum(seg_counts)
+        for i in range(max(0, rem)):
+            seg_counts[i % n_segs] += 1
+
+    pts_out = [0.0]
+    for i, cnt in enumerate(seg_counts):
+        seg = np.linspace(edges[i], edges[i + 1], cnt + 1, dtype=np.float64)
+        pts_out.extend(seg[1:].tolist())
+    return np.asarray(pts_out, dtype=np.float64)
+
+
+def _first_crossing_time_s(
+    times_s: np.ndarray,
+    temps_c: np.ndarray,
+    limit_c: float | None,
+) -> float | None:
+    """Return linearly interpolated first time ``temps_c`` reaches ``limit_c``, or None."""
+    if limit_c is None or not math.isfinite(limit_c) or len(times_s) == 0:
+        return None
+    if float(temps_c[0]) >= limit_c:
+        return float(times_s[0])
+    for i in range(1, len(times_s)):
+        t_hi = float(temps_c[i])
+        if t_hi >= limit_c:
+            t_lo = float(temps_c[i - 1])
+            dt = float(times_s[i] - times_s[i - 1])
+            if t_hi > t_lo and dt > 0.0:
+                frac = (limit_c - t_lo) / (t_hi - t_lo)
+                return float(times_s[i - 1] + frac * dt)
+            return float(times_s[i])
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -4144,6 +4534,7 @@ class CachedThermalModel:
                         solid_attached=src.name in explicitly_attached_juncs,
                         psi_jt_spec_c_per_w=src.psi_jt_c_per_w,
                         psi_jb_spec_c_per_w=src.psi_jb_c_per_w,
+                        package_family=src.package_family,
                     )
                 )
             else:
@@ -4955,14 +5346,30 @@ class CachedThermalModel:
         _cap_over_dt: np.ndarray | None = None,
         _prev_delta_t: np.ndarray | None = None,
         _power_scale: float = 1.0,
+        _port_power_w: np.ndarray | None = None,
         _initial_delta_t_full: np.ndarray | None = None,
         _refinement: bool = False,
         _feedback_update: bool = False,
         _fragment_w: np.ndarray | None = None,
     ) -> Thermal25DResult:
         """Solve steady-state (or single Backward-Euler step) temperature field."""
-        p_scale = float(_power_scale)
-        power_map_w = self.device_power_map_w * p_scale
+        n_junc = len(self.junction_specs)
+        if _port_power_w is not None:
+            port_p = np.asarray(_port_power_w, dtype=np.float64).ravel()
+            if port_p.shape != (len(self.port_refs),):
+                raise ValueError(
+                    f"_port_power_w shape {port_p.shape} != {(len(self.port_refs),)}."
+                )
+            if not np.all(np.isfinite(port_p)) or np.any(port_p < 0.0):
+                raise ValueError("_port_power_w must contain non-negative finite values.")
+            power_map_w = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
+            power_map_flat = power_map_w.ravel()
+            for s_idx, surf in enumerate(self.surface_specs):
+                np.add.at(power_map_flat, surf.cell_ids, float(port_p[n_junc + s_idx]) * surf.cell_weights)
+        else:
+            p_scale = float(_power_scale)
+            port_p = p_scale * self.port_power_w
+            power_map_w = self.device_power_map_w * p_scale
         if joule_power_map_w is not None:
             j_map = np.asarray(joule_power_map_w, dtype=np.float64)
             if j_map.shape != (self.n_layers, self.ny, self.nx):
@@ -4972,8 +5379,7 @@ class CachedThermalModel:
                 )
             power_map_w = power_map_w + j_map
 
-        n_junc = len(self.junction_specs)
-        rhs = self.heat_injection @ (p_scale * self.port_power_w)
+        rhs = self.heat_injection @ port_p
         if joule_power_map_w is not None:
             rhs[:self.n_grid] += j_map.ravel()
             if _fragment_w is not None:
@@ -5775,7 +6181,7 @@ class CachedThermalModel:
         for k, junc in enumerate(self.junction_specs):
             t_j = float(junc_temp_c[k])
             t_top = float(top_node_temp_c[k])
-            eff_j_p = junc.power_w * p_scale
+            eff_j_p = float(port_p[k])
             q_epad: float | None = None
             q_leads: float | None = None
             q_balls_in: float | None = None
@@ -5856,8 +6262,8 @@ class CachedThermalModel:
                 )
             )
 
-        for surf in self.surface_specs:
-            eff_s_p = surf.power_w * p_scale
+        for s_idx, surf in enumerate(self.surface_specs):
+            eff_s_p = float(port_p[n_junc + s_idx])
             contact_t = self.ambient_temp_c + delta_t_flat[surf.contact_nodes]
             t_board_eff = float(np.sum(surf.cell_weights * contact_t))
             # No junction node exists. Neither a case limit nor theta_JA from
@@ -5950,7 +6356,7 @@ class CachedThermalModel:
             self._last_converged_free = free
             self._last_converged_clamped = bool(clamp_ids)
             self._single_port_w = (
-                p_scale * self.port_power_w[0]
+                float(port_p[0])
                 if (
                     len(self.port_refs) == 1
                     and not clamp_ids
@@ -6105,6 +6511,7 @@ class CachedThermalModel:
             board_sink_heat_w=board_sink_heat_w,
             chassis_heat_w=chassis_heat_w,
             top_package_heat_w=top_package_heat_w,
+            storage_heat_w=storage_heat_w,
             mean_h_conv_top_w_per_m2k=mean_h_top,
             mean_h_conv_bottom_w_per_m2k=mean_h_bot,
             clamp_heat_w=removed,
@@ -6233,7 +6640,8 @@ class CachedThermalModel:
         *,
         rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
         rho_cp_fr4_j_per_m3k: float = RHO_CP_FR4_J_PER_M3K,
-        junction_capacitance_j_per_k: float | Mapping[str, float] = 0.0,
+        junction_capacitance_j_per_k: float | Mapping[str, float] | None = None,
+        use_default_junction_capacitance: bool = True,
     ) -> np.ndarray:
         if not math.isfinite(rho_cp_cu_j_per_m3k) or rho_cp_cu_j_per_m3k <= 0.0:
             raise ValueError("rho_cp_cu_j_per_m3k must be positive and finite.")
@@ -6254,13 +6662,16 @@ class CachedThermalModel:
 
         if isinstance(junction_capacitance_j_per_k, Mapping):
             for junc in self.junction_specs:
-                if junc.refdes in junction_capacitance_j_per_k:
-                    c_j = float(junction_capacitance_j_per_k[junc.refdes])
+                raw_cj = junction_capacitance_j_per_k.get(junc.refdes)
+                if raw_cj is not None:
+                    c_j = float(raw_cj)
                 elif junc.package_capacitance_j_per_k is not None:
                     c_j = float(junc.package_capacitance_j_per_k)
                 elif junc.solid_attached and junc.body_area_m2 > 0.0:
                     pkg_h_m = min(1.5e-3, 0.35 * math.sqrt(max(junc.body_area_m2, 1.0e-6)))
                     c_j = RHO_CP_PACKAGE_J_PER_M3K * junc.body_area_m2 * pkg_h_m
+                elif use_default_junction_capacitance:
+                    c_j = estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
                 else:
                     c_j = 0.0
                 if not math.isfinite(c_j) or c_j < 0.0:
@@ -6268,6 +6679,13 @@ class CachedThermalModel:
                         f"Junction capacitance for {junc.refdes!r} must be non-negative finite."
                     )
                 cap[junc.node_idx] = c_j
+        elif junction_capacitance_j_per_k is None:
+            for junc in self.junction_specs:
+                cap[junc.node_idx] = (
+                    estimate_junction_capacitance_j_per_k(junc.package_family, junc.body_area_m2)
+                    if use_default_junction_capacitance
+                    else 0.0
+                )
         else:
             c_j_default = float(junction_capacitance_j_per_k)
             if not math.isfinite(c_j_default) or c_j_default < 0.0:
@@ -6297,17 +6715,27 @@ class CachedThermalModel:
         dt_s: float | None = None,
         n_steps: int | None = None,
         time_points_s: Sequence[float] | np.ndarray | None = None,
+        time_grid_mode: str = "uniform",
         joule_power_map_w: np.ndarray | Callable[[float], np.ndarray | None] | None = None,
         power_scale: float | Callable[[float], float] = 1.0,
+        device_power_scale: (
+            Mapping[str, float | Callable[[float], float]]
+            | Callable[[float], Mapping[str, float]]
+            | None
+        ) = None,
+        device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
+        joule_power_scale: float | Callable[[float], float] | None = None,
         initial_temp_c: np.ndarray | float | None = None,
         initial_junction_temp_c: Mapping[str, float] | float | None = None,
         rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
         rho_cp_fr4_j_per_m3k: float = RHO_CP_FR4_J_PER_M3K,
-        junction_capacitance_j_per_k: float | Mapping[str, float] = 0.0,
+        junction_capacitance_j_per_k: float | Mapping[str, float] | None = None,
+        use_default_junction_capacitance: bool = True,
         rad_tol_c: float = 1.0e-3,
         rad_max_iter: int = 6,
         top_n_hotspots: int | None = None,
         record_snapshots: bool = False,
+        max_snapshots: int | None = None,
     ) -> TransientThermal25DResult:
         """Backward-Euler transient / pulsed 2.5D thermal FVM: (C/dt + G(T)) dT^{n+1} = (C/dt) dT^n + P(t^{n+1})."""
         if time_points_s is not None:
@@ -6322,22 +6750,23 @@ class CachedThermalModel:
         else:
             if duration_s is None or not math.isfinite(duration_s) or duration_s <= 0.0:
                 raise ValueError("duration_s must be positive and finite when time_points_s is omitted.")
-            if dt_s is not None:
-                if not math.isfinite(dt_s) or dt_s <= 0.0:
-                    raise ValueError("dt_s must be positive and finite.")
-                steps = max(1, int(math.ceil(float(duration_s) / float(dt_s) - 1.0e-12)))
-                grid_t = np.arange(1, steps, dtype=np.float64) * float(dt_s)
-                times_s = np.r_[0.0, grid_t[grid_t < float(duration_s)], float(duration_s)]
-            else:
-                steps = 20 if n_steps is None else int(n_steps)
-                if steps < 1:
-                    raise ValueError("n_steps must be at least 1.")
-                times_s = np.linspace(0.0, float(duration_s), steps + 1, dtype=np.float64)
+            breakpoints: list[float] = []
+            if device_waveforms:
+                for wf in device_waveforms.values():
+                    breakpoints.extend(extract_waveform_breakpoints(wf, float(duration_s)))
+            times_s = build_piecewise_uniform_time_grid(
+                float(duration_s),
+                dt_s=dt_s,
+                n_steps=n_steps,
+                time_grid_mode=time_grid_mode,
+                breakpoints_s=breakpoints,
+            )
 
         cap_vec = self._build_node_heat_capacity_j_per_k(
             rho_cp_cu_j_per_m3k=rho_cp_cu_j_per_m3k,
             rho_cp_fr4_j_per_m3k=rho_cp_fr4_j_per_m3k,
             junction_capacitance_j_per_k=junction_capacitance_j_per_k,
+            use_default_junction_capacitance=use_default_junction_capacitance,
         )
         total_cap = float(np.sum(cap_vec))
 
@@ -6399,6 +6828,9 @@ class CachedThermalModel:
         peak_traj = np.empty(n_pts, dtype=np.float64)
         mean_traj = np.empty(n_pts, dtype=np.float64)
         power_traj = np.zeros(n_pts, dtype=np.float64)
+        storage_traj = np.zeros(n_pts, dtype=np.float64)
+        balance_err_traj = np.zeros(n_pts, dtype=np.float64)
+        converged_traj = np.ones(n_pts, dtype=bool)
         dev_traj: dict[str, np.ndarray] = {
             j.refdes: np.empty(n_pts, dtype=np.float64) for j in self.junction_specs
         }
@@ -6414,6 +6846,9 @@ class CachedThermalModel:
         for m_s, s_off in zip(self.solid_meshes, self.solid_node_offsets, strict=True):
             s_t0 = self.ambient_temp_c + delta_t[s_off : s_off + m_s.n_cells]
             solid_peak_traj[m_s.name][0] = float(np.max(s_t0))
+        dev_power_traj = {
+            name: np.zeros(n_pts, dtype=np.float64) for name in self.port_refs
+        }
 
         if self.board_area_fraction is not None and np.any(self.board_area_fraction > 0.0):
             on_b = self.board_area_fraction > 0.0
@@ -6446,30 +6881,85 @@ class CachedThermalModel:
                         np.mean(delta_t[vdev.voxel_nodes])
                     )
 
-        def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None]:
+        has_per_device_power = device_power_scale is not None or bool(device_waveforms)
+
+        def _eval_power_at(t_val: float) -> tuple[float, np.ndarray | None, np.ndarray | None]:
             sc = float(power_scale(t_val)) if callable(power_scale) else float(power_scale)
             if not math.isfinite(sc) or sc < 0.0:
                 raise ValueError("power_scale must evaluate to a non-negative finite number.")
+            if has_per_device_power:
+                dyn_scales = (
+                    device_power_scale(t_val) if callable(device_power_scale) else None
+                )
+                port_p = np.empty(len(self.port_refs), dtype=np.float64)
+                for idx, ref in enumerate(self.port_refs):
+                    dev_sc = sc
+                    if device_waveforms and ref in device_waveforms:
+                        dev_sc *= evaluate_power_waveform(device_waveforms[ref], t_val)
+                    if dyn_scales is not None and ref in dyn_scales:
+                        dev_sc *= float(dyn_scales[ref])
+                    elif isinstance(device_power_scale, Mapping) and ref in device_power_scale:
+                        entry = device_power_scale[ref]
+                        dev_sc *= float(entry(t_val)) if callable(entry) else float(entry)
+                    if not math.isfinite(dev_sc) or dev_sc < 0.0:
+                        raise ValueError(
+                            f"Device power scale for {ref!r} must be non-negative finite."
+                        )
+                    port_p[idx] = float(self.port_power_w[idx]) * dev_sc
+            else:
+                port_p = None
+
+            if joule_power_scale is not None:
+                j_sc = (
+                    float(joule_power_scale(t_val))
+                    if callable(joule_power_scale)
+                    else float(joule_power_scale)
+                )
+                if not math.isfinite(j_sc) or j_sc < 0.0:
+                    raise ValueError("joule_power_scale must be non-negative finite.")
+            else:
+                j_sc = sc
+
             if callable(joule_power_map_w):
                 jm = joule_power_map_w(t_val)
-                j_eff = None if jm is None else np.asarray(jm, dtype=np.float64) * sc
+                j_eff = None if jm is None else np.asarray(jm, dtype=np.float64) * j_sc
             elif joule_power_map_w is not None:
-                j_eff = np.asarray(joule_power_map_w, dtype=np.float64) * sc
+                j_eff = np.asarray(joule_power_map_w, dtype=np.float64) * j_sc
             else:
                 j_eff = None
-            return sc, j_eff
+            return sc, port_p, j_eff
 
-        sc0, j0 = _eval_power_at(float(times_s[0]))
-        power_traj[0] = (
-            float(np.sum(self.device_power_map_w)) * sc0
-            + sum(j.power_w for j in self.junction_specs) * sc0
-            + (
-                sum(d.power_w for d in self.voxel_network.devices) * sc0
-                if self.voxel_network is not None
-                else 0.0
+        sc0, port_p0, j0 = _eval_power_at(float(times_s[0]))
+        if port_p0 is not None:
+            for idx, ref in enumerate(self.port_refs):
+                dev_power_traj[ref][0] = float(port_p0[idx])
+            power_traj[0] = float(np.sum(port_p0)) + (float(np.sum(j0)) if j0 is not None else 0.0)
+        else:
+            for idx, ref in enumerate(self.port_refs):
+                dev_power_traj[ref][0] = float(self.port_power_w[idx]) * sc0
+            power_traj[0] = (
+                float(np.sum(self.device_power_map_w)) * sc0
+                + sum(j.power_w for j in self.junction_specs) * sc0
+                + (sum(d.power_w for d in self.voxel_network.devices) * sc0 if self.voxel_network is not None else 0.0)
+                + (float(np.sum(j0)) if j0 is not None else 0.0)
             )
-            + (float(np.sum(j0)) if j0 is not None else 0.0)
-        )
+
+        # Determine which step indices to record as snapshots when bounded by max_snapshots.
+        snap_step_set: set[int] | None = None
+        if record_snapshots:
+            if max_snapshots is not None:
+                cap_snaps = max(0, int(max_snapshots))
+                if cap_snaps == 0:
+                    snap_step_set = set()
+                elif n_pts - 1 <= cap_snaps:
+                    snap_step_set = set(range(1, n_pts))
+                else:
+                    idxs = np.unique(
+                        np.round(np.linspace(1, n_pts - 1, cap_snaps)).astype(int)
+                    )
+                    snap_step_set = {int(i) for i in idxs}
+            else:
+                snap_step_set = set(range(1, n_pts))
 
         # Isolate transient C/dt preconditioner from steady-state factorizations.
         saved_lu = (self._lu_factor, self._lu_precond, self._lu_shape)
@@ -6487,8 +6977,10 @@ class CachedThermalModel:
         self._schur_shape = None
 
         snapshots: list[Thermal25DResult] = []
+        snapshot_times: list[float] = []
         last_res: Thermal25DResult | None = None
         last_dt: float | None = None
+        precond_builds = 0
         try:
             for k in range(1, n_pts):
                 check_solver_cancelled()
@@ -6504,35 +6996,46 @@ class CachedThermalModel:
                     self._schur_hierarchy = None
                     self._schur_shape = None
                 last_dt = dt_step
+                prev_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
                 c_over_dt = cap_vec / dt_step
-                sc_k, j_k = _eval_power_at(t_next)
+                sc_k, port_p_k, j_k = _eval_power_at(t_next)
                 is_final = k == n_pts - 1
+                keep_snap = snap_step_set is not None and k in snap_step_set
                 step_res = self.solve_with_joule(
                     joule_power_map_w=j_k,
                     rad_tol_c=rad_tol_c,
                     rad_max_iter=rad_max_iter,
                     top_n_hotspots=(
                         top_n_hotspots
-                        if (is_final or record_snapshots)
+                        if (is_final or keep_snap)
                         else 0
                     ),
                     _cap_over_dt=c_over_dt,
                     _prev_delta_t=delta_t,
                     _power_scale=sc_k,
+                    _port_power_w=port_p_k,
                     _initial_delta_t_full=delta_t,
                 )
+                cur_precond = (self._lu_factor, self._amg_hierarchy, self._schur_hierarchy)
+                if cur_precond != prev_precond and any(p is not None for p in cur_precond):
+                    precond_builds += 1
                 delta_t = self._last_delta_t_flat.copy()
                 peak_traj[k] = step_res.peak_temp_c
                 mean_traj[k] = step_res.mean_temp_c
                 power_traj[k] = step_res.total_power_w
+                storage_traj[k] = step_res.storage_heat_w
+                balance_err_traj[k] = step_res.heat_balance_error_w
+                converged_traj[k] = bool(step_res.boundary_converged)
                 for dr in step_res.device_results:
                     board_traj[dr.refdes][k] = dr.board_temp_c
+                    dev_power_traj[dr.refdes][k] = dr.power_w
                     if dr.junction_temp_c is not None:
                         dev_traj[dr.refdes][k] = dr.junction_temp_c
                 for s_name, s_res in step_res.solid_results.items():
                     solid_peak_traj[s_name][k] = s_res.peak_temp_c
-                if record_snapshots:
+                if keep_snap:
                     snapshots.append(step_res)
+                    snapshot_times.append(t_next)
                 last_res = step_res
         finally:
             self._lu_factor, self._lu_precond, self._lu_shape = saved_lu
@@ -6542,6 +7045,33 @@ class CachedThermalModel:
             self._last_min_h_eff_w_per_m2k = saved_h
 
         assert last_res is not None
+        peak_junc_map: dict[str, float] = {
+            ref: float(np.max(arr)) for ref, arr in dev_traj.items()
+        }
+        peak_board_map: dict[str, float] = {
+            ref: float(np.max(arr)) for ref, arr in board_traj.items()
+        }
+        worst_margin_map: dict[str, float | None] = {}
+        t_reach_map: dict[str, float | None] = {}
+        for junc in self.junction_specs:
+            if junc.tj_max_c is not None:
+                worst_margin_map[junc.refdes] = float(junc.tj_max_c - peak_junc_map[junc.refdes])
+                t_reach_map[junc.refdes] = _first_crossing_time_s(
+                    times_s, dev_traj[junc.refdes], junc.tj_max_c
+                )
+            else:
+                worst_margin_map[junc.refdes] = None
+                t_reach_map[junc.refdes] = None
+        for surf in self.surface_specs:
+            if surf.tj_max_c is not None:
+                worst_margin_map[surf.refdes] = float(surf.tj_max_c - peak_board_map[surf.refdes])
+                t_reach_map[surf.refdes] = _first_crossing_time_s(
+                    times_s, board_traj[surf.refdes], surf.tj_max_c
+                )
+            else:
+                worst_margin_map[surf.refdes] = None
+                t_reach_map[surf.refdes] = None
+
         return TransientThermal25DResult(
             times_s=times_s,
             peak_temp_c=peak_traj,
@@ -6554,6 +7084,16 @@ class CachedThermalModel:
             total_heat_capacity_j_per_k=total_cap,
             final_result=last_res,
             snapshots=snapshots,
+            storage_heat_w=storage_traj,
+            heat_balance_error_w=balance_err_traj,
+            boundary_converged=converged_traj,
+            device_powers_w=dev_power_traj,
+            snapshot_times_s=np.asarray(snapshot_times, dtype=np.float64),
+            preconditioner_builds=precond_builds,
+            device_peak_junction_temp_c=peak_junc_map,
+            device_peak_board_temp_c=peak_board_map,
+            device_worst_margin_c=worst_margin_map,
+            device_t_reach_tj_max_s=t_reach_map,
         )
 
 
@@ -6643,8 +7183,16 @@ def solve_transient_thermal_25d(
     dt_s: float | None = None,
     n_steps: int | None = None,
     time_points_s: Sequence[float] | np.ndarray | None = None,
+    time_grid_mode: str = "uniform",
     joule_power_map_w: np.ndarray | Callable[[float], np.ndarray | None] | None = None,
     power_scale: float | Callable[[float], float] = 1.0,
+    device_power_scale: (
+        Mapping[str, float | Callable[[float], float]]
+        | Callable[[float], Mapping[str, float]]
+        | None
+    ) = None,
+    device_waveforms: Mapping[str, Mapping[str, Any]] | None = None,
+    joule_power_scale: float | Callable[[float], float] | None = None,
     heat_sources: Sequence[HeatSourceSpec] = (),
     thermal_vias: Sequence[ThermalViaSpec | ViaSpec | Via] = (),
     ambient_temp_c: float = 25.0,
@@ -6654,7 +7202,8 @@ def solve_transient_thermal_25d(
     initial_junction_temp_c: Mapping[str, float] | float | None = None,
     rho_cp_cu_j_per_m3k: float = RHO_CP_CU_J_PER_M3K,
     rho_cp_fr4_j_per_m3k: float = RHO_CP_FR4_J_PER_M3K,
-    junction_capacitance_j_per_k: float | Mapping[str, float] = 0.0,
+    junction_capacitance_j_per_k: float | Mapping[str, float] | None = None,
+    use_default_junction_capacitance: bool = True,
     top_n_hotspots: int = 10,
     min_hotspot_separation_mm: float | None = None,
     max_grid_cells: int = 500_000,
@@ -6676,6 +7225,7 @@ def solve_transient_thermal_25d(
     max_total_voxels: int = DEFAULT_MAX_TOTAL_VOXELS,
     chassis_contacts: Sequence[ChassisContactSpec] = (),
     record_snapshots: bool = False,
+    max_snapshots: int | None = None,
 ) -> TransientThermal25DResult:
     """Solve transient / pulsed 2.5D anisotropic PCB thermal FVM using Backward Euler."""
     if edge_clamps:
@@ -6714,17 +7264,23 @@ def solve_transient_thermal_25d(
         dt_s=dt_s,
         n_steps=n_steps,
         time_points_s=time_points_s,
+        time_grid_mode=time_grid_mode,
         joule_power_map_w=joule_power_map_w,
         power_scale=power_scale,
+        device_power_scale=device_power_scale,
+        device_waveforms=device_waveforms,
+        joule_power_scale=joule_power_scale,
         initial_temp_c=initial_temp_c,
         initial_junction_temp_c=initial_junction_temp_c,
         rho_cp_cu_j_per_m3k=rho_cp_cu_j_per_m3k,
         rho_cp_fr4_j_per_m3k=rho_cp_fr4_j_per_m3k,
         junction_capacitance_j_per_k=junction_capacitance_j_per_k,
+        use_default_junction_capacitance=use_default_junction_capacitance,
         rad_tol_c=rad_tol_c,
         rad_max_iter=rad_max_iter,
         top_n_hotspots=top_n_hotspots,
         record_snapshots=record_snapshots,
+        max_snapshots=max_snapshots,
     )
 
 

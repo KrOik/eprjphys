@@ -668,7 +668,7 @@ def test_backward_compatibility_pure_25d_and_scalar_heatsink_unchanged() -> None
     )
     assert model.n_solid_voxels == 0
     assert model.solid_meshes == ()
-    cap = model._build_node_heat_capacity_j_per_k()
+    cap = model._build_node_heat_capacity_j_per_k(use_default_junction_capacitance=False)
     assert cap[model.junction_specs[0].node_idx] == 0.0
     res = model.solve_with_joule()
     assert res.solid_results == {}
