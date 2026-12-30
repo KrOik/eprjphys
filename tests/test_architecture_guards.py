@@ -8,6 +8,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -350,6 +352,7 @@ def test_runtime_dep_guard_enforces_top_level_module_layers(
     assert all(item["from"] != "src/eprjphys/__main__.py" for item in report["reverseLayerImports"])
 
 
+@pytest.mark.integration
 def test_bridge_server_accepts_injected_mcp_host_factory_and_core_build_info_isolation(
     monkeypatch: Any,
 ) -> None:

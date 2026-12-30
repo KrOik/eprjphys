@@ -534,7 +534,7 @@ def test_unified_native_dialogs_rules_footer_engine_css_and_stale_control() -> N
     assert '<dialog id="rulesModalBackdrop"' in rules_html
     assert "jlc-rules-btn" not in rules_html
     foot_match = re.search(
-        r'<div class="jlc-rules-foot">.*?</div>\s*<div id="rulesResizeHandle"',
+        r'<div class="jlc-rules-foot">.*?</div>\s*<div id="rulesScopeOverlay"',
         rules_html,
         re.S,
     )

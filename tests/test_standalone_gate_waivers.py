@@ -188,6 +188,7 @@ def test_apply_gate_waivers_collision_and_expired_policy() -> None:
     assert any(f.get("rule_id") == "WAIVER_EXPIRED" for f in out_exp["findings"])
 
 
+@pytest.mark.integration
 def test_bridge_gate_endpoints_apply_manifest_waivers_and_pagination(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -41,7 +41,8 @@ def _wire_default_bridge_mcp_host_factory() -> None:
         register_default_mcp_host_factory(_lazy_bridge_mcp_host_factory)
 
 
-_wire_default_bridge_mcp_host_factory()
+def pytest_configure(config: pytest.Config) -> None:
+    _wire_default_bridge_mcp_host_factory()
 
 
 def __getattr__(name: str) -> Any:

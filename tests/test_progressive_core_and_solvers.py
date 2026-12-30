@@ -558,7 +558,7 @@ def test_cancel_between_points_inside_a_worker_band(monkeypatch):
     assert visited == [1.0]
 
 
-def test_gnd_cache_only_complete_results_resealed_on_hit(monkeypatch):
+def test_gnd_cache_only_complete_results_resealed_on_hit(monkeypatch, enable_auto_watermark):
     board = board_case()
     cfg = replace(scan_config(), n_points=11)
     pipeline.clear_gnd_scan_cache()

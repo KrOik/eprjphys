@@ -586,6 +586,7 @@ def test_telemetry_bucketed_once_and_opt_out(monkeypatch, tmp_path, three_worker
         monkeypatch.delenv(key, raising=False)
     reset_default_tracker()
     tracker = get_telemetry_tracker()
+    tracker.set_privacy(enabled=True)
     board = _return_coupon()
 
     def exercise():

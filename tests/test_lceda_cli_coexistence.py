@@ -366,6 +366,9 @@ def test_zero_pii_telemetry_and_do_not_track(
     monkeypatch.delenv(ENV_DO_NOT_TRACK, raising=False)
     reset_default_tracker()
     try:
+        from eprjphys.core.telemetry import get_telemetry_tracker
+
+        get_telemetry_tracker().set_privacy(enabled=True)
         LcedaCliClient(runner=fake_runner).export_3d_component_obj(secret_project, "Main", out_obj)
         spool = enabled_home / "spool.jsonl"
         assert spool.is_file()

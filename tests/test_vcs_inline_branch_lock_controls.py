@@ -110,6 +110,7 @@ def test_store_commit_release_lock_removes_matched_lock_atomically(tmp_path: Pat
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.integration
 def test_bridge_commit_release_lock_and_revision_checkout(
     tmp_path: Path, shared_bridge_url: str
 ) -> None:

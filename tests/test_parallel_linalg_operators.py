@@ -385,6 +385,7 @@ def test_zero_pii_bucketed_stages_and_opt_out(tmp_path, monkeypatch):
 
     for key in ("DO_NOT_TRACK", "EPRJPHYS_TELEMETRY", "EPRJPHYS_TELEMETRY_ENDPOINT"):
         monkeypatch.delenv(key, raising=False)
+    get_telemetry_tracker().set_privacy(enabled=True)
 
     def exercise():
         cache = ParallelSpdSolver("spsolve")

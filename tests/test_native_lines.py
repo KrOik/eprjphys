@@ -22,10 +22,9 @@ from eprjphys.patching.gate import PatchGate
 from eprjphys.patching.joint_synthesis import plan_joint_synthesis
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
 from test_crowd_patching import PORTS, coupon, propose
-from test_crowd_patching import isolated as isolated
 
 # Exercise the retained widening/undo path only against this in-memory editor.
-pytestmark = pytest.mark.usefixtures("isolated", "enable_trace_widening")
+pytestmark = pytest.mark.usefixtures("isolated_home", "enable_trace_widening")
 
 # A modify handle remains stale by design. Only a new get(id) sees the changes.
 _EDITOR = r"""

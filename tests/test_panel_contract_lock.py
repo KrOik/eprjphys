@@ -29,7 +29,10 @@ CASES = {
 
 def verify_panel_contract(*, staged: bool = False) -> None:
     def read(path: str) -> str:
-        data = subprocess.check_output(["git", "show", ":" + path], cwd=ROOT) if staged else (ROOT / path).read_bytes()
+        if staged:
+            data = subprocess.check_output(["git", "show", ":" + path], cwd=ROOT)
+        else:
+            data = (ROOT / path).read_bytes()
         return data.decode("utf-8").replace("\r\n", "\n")
 
     def check(label: str, source: str, expected: str) -> None:

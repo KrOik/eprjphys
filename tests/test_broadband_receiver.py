@@ -393,6 +393,7 @@ def test_broadband_solver_events_are_bucketed_private_and_optional(tmp_path, mon
         monkeypatch.delenv(k, raising=False)
     reset_default_tracker()
     tracker = get_telemetry_tracker()
+    tracker.set_privacy(enabled=True)
     board = channels()
     lane = build_lane(board, ("CH0_P", "CH0_N"))
     analyze_channel(lane, PROFILES["pcie3"], points=65)

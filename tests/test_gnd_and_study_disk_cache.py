@@ -37,7 +37,7 @@ def restart():
 
 
 @pytest.fixture(autouse=True)
-def _use_isolated_home(isolated_home, monkeypatch):
+def _use_isolated_home(isolated_home, enable_auto_watermark, monkeypatch):
     restart()
     for name in ("USERPROFILE", "HOME"):
         monkeypatch.setenv(name, str(isolated_home))
