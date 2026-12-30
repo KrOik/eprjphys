@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from eprjphys.services import workbench_service
-from eprjphys.services.route_dispatch import gateway_actions, prepare_execution, snapshot_digest
+from eprjphys.services.route_dispatch import (
+    gateway_actions,
+    panel_batch_error,
+    prepare_execution,
+    snapshot_digest,
+)
 
 
 def _patch():
@@ -86,7 +92,15 @@ def test_panel_rejects_partial_mixed_stale_or_misdirected_batches(tmp_path, monk
     path = tmp_path / "board.epro2"
     path.write_bytes(b"v1")
     bridge = Mock()
-    bridge.lease_manager.resolve_target.return_value = ("panel", None, None)
+    peer = SimpleNamespace(client_id="panel", document_uuid=None)
+    bridge.lease_manager.resolve_target.return_value = (peer, None, None)
+    bridge.board_cache.latest.return_value = SimpleNamespace(
+        board_token="tok", document_uuid="A", managed_board_path=str(path)
+    )
+    bridge.panel_mailbox.peers.return_value = [
+        dict(client_id="panel", document_uuid="A", board_token="tok")
+    ]
+    bridge.panel_mailbox.write_token.return_value = "tok"
     monkeypatch.setattr(workbench_service, "_require_bridge", lambda *a, **kw: bridge)
     monkeypatch.setattr(
         workbench_service, "resolve_board_path_from_selectors", lambda *a, **kw: path
@@ -95,7 +109,10 @@ def test_panel_rejects_partial_mixed_stale_or_misdirected_batches(tmp_path, monk
     def batch():
         plan = dict(status="planned", rule_check_passed=True, patches=[_patch(), _patch()])
         return prepare_execution(
-            plan, {"target_document_uuid": "A"}, "c_board", snapshot_digest(path)
+            plan,
+            {"target_document_uuid": "A", "target_client_id": "panel", "board_token": "tok"},
+            "c_board",
+            snapshot_digest(path),
         )
 
     first, second = batch(), batch()
@@ -105,10 +122,15 @@ def test_panel_rejects_partial_mixed_stale_or_misdirected_batches(tmp_path, monk
             workbench_service, "_resolve_patch_handles", lambda *a: (patches, str(path))
         )
         args = dict(
-            patch_refs=["p_ref"] * len(patches), board_ref="c_board", target_document_uuid="A"
+            patch_refs=["p_ref"] * len(patches),
+            board_ref="c_board",
+            target_document_uuid="A",
+            target_client_id="panel",
         )
         args.update(overrides)
-        assert not workbench_service.run_workbench_orchestrate(None, args)["ok"]
+        res = workbench_service.run_workbench_orchestrate(None, args)
+        assert not res["ok"]
+        assert res["retry_safe"] is False
         bridge.panel_mailbox.ask.assert_not_called()
 
     blocked([])
@@ -121,3 +143,52 @@ def test_panel_rejects_partial_mixed_stale_or_misdirected_batches(tmp_path, monk
     blocked(first, writer="gateway")
     path.write_bytes(b"v2")
     blocked(first)
+
+
+@pytest.mark.parametrize(
+    "omitted",
+    [
+        {"document": None},
+        {"client": None},
+        {"digest": None},
+    ],
+)
+def test_panel_batch_error_rejects_missing_document_client_or_digest(tmp_path, omitted):
+    path = tmp_path / "board.epro2"
+    path.write_bytes(b"v1")
+    digest = snapshot_digest(path)
+    plan = dict(status="planned", rule_check_passed=True, patches=[_patch()])
+    batch = prepare_execution(
+        plan,
+        {"target_document_uuid": "doc_live", "target_client_id": "client_live"},
+        "c_board",
+        digest,
+    )
+    batch[0]["_route_batch"].update(omitted)
+    err = panel_batch_error(
+        batch,
+        {"target_document_uuid": "doc_live", "target_client_id": "client_live"},
+        str(path),
+    )
+    assert err and "Synchronize and replan" in err
+
+
+def test_panel_batch_error_accepts_complete_matching_live_batch(tmp_path):
+    path = tmp_path / "board.epro2"
+    path.write_bytes(b"v1")
+    digest = snapshot_digest(path)
+    plan = dict(status="planned", rule_check_passed=True, patches=[_patch()])
+    batch = prepare_execution(
+        plan,
+        {"target_document_uuid": "doc_live", "target_client_id": "client_live"},
+        "c_board",
+        digest,
+    )
+    assert (
+        panel_batch_error(
+            batch,
+            {"target_document_uuid": "doc_live", "target_client_id": "client_live"},
+            str(path),
+        )
+        is None
+    )

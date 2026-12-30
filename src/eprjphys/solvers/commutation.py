@@ -67,7 +67,7 @@ def _trials(board, placement, a, b, peer, gaps):
         return dict(reason="no nominal placement or board outline", candidates=[])
     if target["locked"]:
         return dict(reason="locked", candidates=[])
-    face = placement_faces(b.layer)
+    face = placement_faces(b.layer, board=board)
     shapes = target["shapes"]
     if (face, "courtyard") not in shapes or (face, "fab") not in shapes:
         return dict(reason="incomplete moving contours", candidates=[])
@@ -93,7 +93,7 @@ def _trials(board, placement, a, b, peer, gaps):
         forbidden.extend(
             sh.Polygon(k.exterior_mm)
             for k in board.keepouts
-            if side in placement_faces(k.layer) and k.blocks_placement
+            if side in placement_faces(k.layer, board=board) and k.blocks_placement
         )
         forbidden.extend(
             sh.Point(*_xy(p)).buffer(p.drill_mm / 2)

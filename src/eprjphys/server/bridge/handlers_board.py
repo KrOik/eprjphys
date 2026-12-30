@@ -749,9 +749,8 @@ class BoardController(DomainController):
     def _analysis_stage_hits(self, entry, data, dx_mm, budget):
         hits = set()
         cap = max(500_000, budget.max_grid_cells) if budget else 500_000
-        with entry._grid_lock:
-            if (dx_mm, cap) in entry.discretizations:
-                hits.add("grid_roles")
+        if entry.has_discretization(dx_mm, cap, preset=entry.intent.stackup_preset):
+            hits.add("grid_roles")
         if data.get("force_refresh") or data.get("skip_board_audits"):
             return hits
         geometry = entry.geometry_hash
@@ -1980,8 +1979,7 @@ class BoardController(DomainController):
                 if progressive:
                     payload["status"] = "done"
             elif progressive:
-                with entry._grid_lock:
-                    warm = (cfg.dx_mm, cfg.max_ac_cells) in entry.discretizations
+                warm = entry.has_discretization(cfg.dx_mm, cfg.max_ac_cells, preset=None)
                 stages = job_stages(
                     "gnd-return/scan",
                     entry.board,

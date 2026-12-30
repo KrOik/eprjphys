@@ -375,9 +375,105 @@ def test_rotated_custom_land_and_unknown_primitive():
         (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1)) (width 0) (fill yes))))"""
     root, board = _parse(_fp("T", 0, other=pad))
     assert not check_loops(board, root)["unknown"]
+    assert board.parse_warnings == []
     land = pad_shape(board.pads[0])
     assert land.area == pytest.approx(3.75)
     assert land.bounds[3] - land.bounds[1] == pytest.approx(3.5)
     for invalid in (pad.replace("gr_poly", "gr_curve"), pad.replace("width 0", "width 1")):
         root, board = _parse(_fp("T", 0, other=invalid))
         assert check_loops(board, root)["status"] == "unchecked"
+        assert any("T.a" in w and "F.Cu" in w for w in board.parse_warnings)
+
+
+@pytest.mark.parametrize(
+    "prim_style",
+    [
+        "(stroke (width 0) (type solid)) (fill yes)",  # KiCad 7
+        "(stroke (width 0) (type solid)) (fill solid)",  # KiCad 8/9
+    ],
+)
+def test_kicad_7_8_9_custom_land_syntax_and_copper_mesh(prim_style):
+    from eprjphys.solvers.mesh_25d import BoardDiscretization
+
+    rotated_pad = f"""(pad "a" smd custom (at 0 0 90) (size 1 1) (layers "F.Cu")
+        (options (anchor rect)) (primitives
+            (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1)) {prim_style})))"""
+    root, board = _parse(_fp("T", 0, other=rotated_pad))
+    assert not check_loops(board, root)["unknown"]
+    assert board.parse_warnings == []
+    land = pad_shape(board.pads[0])
+    assert land.area == pytest.approx(3.75)
+    assert land.bounds[3] - land.bounds[1] == pytest.approx(3.5)
+
+    # 10.5 mm^2 L-shaped custom pad on U1.1 overlapping U1.2 on net RF_OUT
+    l_pad = f"""(pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") (net 1 "RF_OUT")
+        (options (anchor rect)) (primitives
+            (gr_poly
+                (pts (xy -0.5 -0.5) (xy 4.5 -0.5) (xy 4.5 1.0) (xy 1.0 1.0) (xy 1.0 3.0) (xy -0.5 3.0))
+                {prim_style})))
+        (pad "2" smd rect (at 4.0 0.25) (size 0.5 0.5) (layers "F.Cu") (net 1 "RF_OUT"))"""
+    root, board = _parse('(net 1 "RF_OUT")', _fp("U1", 10, 10, other=l_pad))
+    assert not check_loops(board, root)["unknown"]
+    assert board.parse_warnings == []
+    pad1 = next(p for p in board.pads if p.pin == "1")
+    assert len(pad1.copper_polygons) == 1
+    assert pad_shape(pad1).area == pytest.approx(10.5)
+    mesh = BoardDiscretization(board, dx_mm=0.25).copper("RF_OUT")
+    assert mesh.n_comp == 1
+
+
+@pytest.mark.parametrize(
+    "bad_pad",
+    [
+        """(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_curve (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1))
+                    (stroke (width 0) (type solid)) (fill solid))))""",
+        """(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_line (start 0 0) (end 2 0) (stroke (width 0) (type solid)))))""",
+        """(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+                    (stroke (width 1) (type solid)) (fill solid))))""",
+        """(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+                    (stroke (width 0) (type solid)) (fill none))))""",
+        """(pad "1" thru_hole custom (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu")
+            (options (anchor rect)) (primitives
+                (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+                    (stroke (width 0) (type solid)) (fill solid))))""",
+    ],
+)
+def test_custom_land_unsupported_primitives_emit_parse_warnings(bad_pad):
+    root, board = _parse(_fp("U1", 0, other=bad_pad))
+    assert check_loops(board, root)["status"] == "unchecked"
+    assert board.pads[0].copper_polygons == ()
+    assert len(board.parse_warnings) == 1
+    warning = board.parse_warnings[0]
+    assert "U1.1" in warning
+    expected_layer = "Multi-Layer" if "thru_hole" in bad_pad else "F.Cu"
+    assert expected_layer in warning
+
+
+def test_mixed_valid_and_invalid_custom_pads_warn_only_for_invalid():
+    pads = """
+        (pad "1" smd custom (at 0 0) (size 0.5 0.5) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+                    (stroke (width 0) (type solid)) (fill solid))))
+        (pad "2" smd custom (at 5 0) (size 0.5 0.5) (layers "F.Cu")
+            (options (anchor rect)) (primitives
+                (gr_poly (pts (xy 0 0) (xy 3 0) (xy 3 1) (xy 0 1))
+                    (stroke (width 0.5) (type solid)) (fill solid))))"""
+    root, board = _parse(_fp("U1", 0, other=pads))
+    pad1 = next(p for p in board.pads if p.pin == "1")
+    pad2 = next(p for p in board.pads if p.pin == "2")
+    assert len(pad1.copper_polygons) == 1
+    assert pad2.copper_polygons == ()
+    assert len(board.parse_warnings) == 1
+    assert "U1.2" in board.parse_warnings[0]
+    assert "F.Cu" in board.parse_warnings[0]
+    assert "U1.1" not in board.parse_warnings[0]
+    assert check_loops(board, root)["status"] == "unchecked"

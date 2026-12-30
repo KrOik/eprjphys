@@ -24,6 +24,7 @@ from eprjphys.core.stackup_presets import (
     FR4_THERMAL_K_Z_W_PER_MK,
 )
 from eprjphys.core.units import (
+    CU_ALPHA_20C,
     MIL_TO_MM,
     NOMINAL_1OZ_COPPER_M,
     NOMINAL_1OZ_COPPER_MM,
@@ -32,10 +33,12 @@ from eprjphys.core.units import (
 )
 from eprjphys.solvers.analytical import (
     copper_resistivity,
+    trace_ir_drop_and_power,
     two_resistor_junction_analytical,
     via_barrel_resistance_ohm,
 )
 from eprjphys.solvers.dc_ir import solve_dc_ir_grid
+from eprjphys.solvers.electro_thermal import solve_coupled_electro_thermal
 from eprjphys.solvers.impedance import (
     DEFAULT_ETCH_FACTOR,
     calculate_jlc_impedance,
@@ -912,5 +915,322 @@ def run_skfem_busbar_calibration() -> CaseComparisonResult:
     actuals = {
         "effective_resistance_mohm": r_fvm_mohm,
         "ir_drop_mv": dv_fvm_mv,
+    }
+    return evaluate_reference_case(case, actuals)
+
+
+def run_straight_trace_refinement_calibration() -> CaseComparisonResult:
+    """Validate 2D FVM straight-trace conduction across grid refinement and temperature sweeps.
+
+    Checks a 1 oz uniform straight copper trace (10 mm x 2 mm, 3 A) across
+    ``dx = w/4, w/8, w/16, w/32`` at 25 C and across ``T = 20, 25, 85, 120 C``
+    at ``dx = w/8`` against closed-form ``trace_ir_drop_and_power`` within 1e-6
+    relative error (1e-4 %).
+    """
+    length_mm = 10.0
+    width_mm = 2.0
+    thickness_m = oz_to_m(1.0)
+    current_a = 3.0
+    tol = ToleranceBand(max_rel_err_pct=1.0e-4)
+
+    metrics: list[ReferenceMetric] = []
+    actuals: dict[str, float] = {}
+
+    for divisor in (4, 8, 16, 32):
+        dx_m = mm_to_m(width_mm / divisor)
+        ny = divisor
+        nx = int(round(length_mm / (width_mm / divisor))) + 1
+        copper = np.ones((ny, nx), dtype=bool)
+        src = np.zeros_like(copper)
+        snk = np.zeros_like(copper)
+        src[:, 0] = True
+        snk[:, -1] = True
+
+        exact = trace_ir_drop_and_power(
+            mm_to_m(length_mm), mm_to_m(width_mm), thickness_m, current_a, temp_c=25.0
+        )
+        fvm = solve_dc_ir_grid(copper, dx_m, dx_m, thickness_m, src, snk, current_a, temp_c=25.0)
+
+        tag = f"dx_w{divisor}_25c"
+        metrics.extend(
+            (
+                ReferenceMetric(f"{tag}_resistance_mohm", exact.resistance_ohm * 1e3, "mOhm", tol),
+                ReferenceMetric(f"{tag}_ir_drop_mv", exact.voltage_drop_v * 1e3, "mV", tol),
+                ReferenceMetric(f"{tag}_joule_mw", exact.joule_power_w * 1e3, "mW", tol),
+            )
+        )
+        actuals[f"{tag}_resistance_mohm"] = fvm.effective_resistance_ohm * 1e3
+        actuals[f"{tag}_ir_drop_mv"] = fvm.sink_avg_ir_drop_v * 1e3
+        actuals[f"{tag}_joule_mw"] = fvm.joule_power_w * 1e3
+
+    # Temperature sweep at dx = w/8 across 20, 25, 85, 120 C
+    divisor_t = 8
+    dx_t = mm_to_m(width_mm / divisor_t)
+    ny_t = divisor_t
+    nx_t = int(round(length_mm / (width_mm / divisor_t))) + 1
+    copper_t = np.ones((ny_t, nx_t), dtype=bool)
+    src_t = np.zeros_like(copper_t)
+    snk_t = np.zeros_like(copper_t)
+    src_t[:, 0] = True
+    snk_t[:, -1] = True
+
+    for temp_c in (20.0, 25.0, 85.0, 120.0):
+        exact = trace_ir_drop_and_power(
+            mm_to_m(length_mm), mm_to_m(width_mm), thickness_m, current_a, temp_c=temp_c
+        )
+        fvm = solve_dc_ir_grid(
+            copper_t, dx_t, dx_t, thickness_m, src_t, snk_t, current_a, temp_c=temp_c
+        )
+        tag = f"temp_{int(temp_c)}c"
+        metrics.extend(
+            (
+                ReferenceMetric(f"{tag}_resistance_mohm", exact.resistance_ohm * 1e3, "mOhm", tol),
+                ReferenceMetric(f"{tag}_ir_drop_mv", exact.voltage_drop_v * 1e3, "mV", tol),
+            )
+        )
+        actuals[f"{tag}_resistance_mohm"] = fvm.effective_resistance_ohm * 1e3
+        actuals[f"{tag}_ir_drop_mv"] = fvm.sink_avg_ir_drop_v * 1e3
+
+    case = ReferenceCase(
+        case_id="straight_trace_refinement_calibration",
+        domain="dc_ir",
+        solver_source="Closed-Form Straight Trace Ohm's Law R = rho(T) * L / (W * t)",
+        description=(
+            "1 oz uniform straight copper trace (10x2 mm, 3 A) checked across "
+            "dx = w/4..w/32 at 25 C and T = 20, 25, 85, 120 C."
+        ),
+        metrics=tuple(metrics),
+    )
+    return evaluate_reference_case(case, actuals)
+
+
+def run_lcorner_conduction_calibration() -> CaseComparisonResult:
+    """Validate 90-degree L-corner square count convergence, inner-corner |J| peaking, and symmetry.
+
+    Geometry: 1 oz copper L-corner with width ``W = 4 mm`` and ``3W`` straight legs on each arm,
+    evaluated across ``dx = W/4, W/8, W/16, W/32``. Checks monotonic convergence of effective corner
+    squares into ``[0.55, 0.565]``, inner-to-outer ``|J|`` ratio exceeding 5x, and 90-degree
+    rotation plus mirror voltage symmetry below ``1e-10 V``.
+    """
+    width_mm = 4.0
+    thickness_m = oz_to_m(1.0)
+    current_a = 1.0
+    temp_c = 25.0
+    r_sheet = copper_resistivity(temp_c) / thickness_m
+
+    corner_squares: list[float] = []
+    j_ratios: list[float] = []
+    rot_max_diff_v = 0.0
+    mirror_max_diff_v = 0.0
+
+    for n in (4, 8, 16, 32):
+        dx_m = mm_to_m(width_mm / n)
+        size = 4 * n
+        copper = np.zeros((size, size), dtype=bool)
+        copper[:n, :] = True
+        copper[:, size - n :] = True
+        src = np.zeros_like(copper)
+        snk = np.zeros_like(copper)
+        src[:n, 0] = True
+        snk[-1, size - n :] = True
+
+        res = solve_dc_ir_grid(copper, dx_m, dx_m, thickness_m, src, snk, current_a, temp_c=temp_c)
+        total_sq = res.effective_resistance_ohm / r_sheet
+        # Each straight leg spans (3n - 0.5) cells from terminal center to the n x n corner face.
+        leg_sq = (3.0 * n - 0.5) / n
+        corner_squares.append(total_sq - 2.0 * leg_sq)
+
+        j_inner = float(res.current_density_a_per_mm2[n - 1, size - n])
+        j_outer = float(res.current_density_a_per_mm2[0, size - 1])
+        j_ratios.append(j_inner / j_outer)
+
+        if n == 8:
+            res_rot = solve_dc_ir_grid(
+                np.rot90(copper, k=1),
+                dx_m,
+                dx_m,
+                thickness_m,
+                np.rot90(src, k=1),
+                np.rot90(snk, k=1),
+                current_a,
+                temp_c=temp_c,
+            )
+            rot_max_diff_v = float(np.nanmax(np.abs(res_rot.voltage_v - np.rot90(res.voltage_v, k=1))))
+
+            res_mirror = solve_dc_ir_grid(
+                np.fliplr(copper),
+                dx_m,
+                dx_m,
+                thickness_m,
+                np.fliplr(src),
+                np.fliplr(snk),
+                current_a,
+                temp_c=temp_c,
+            )
+            mirror_max_diff_v = float(
+                np.nanmax(np.abs(res_mirror.voltage_v - np.fliplr(res.voltage_v)))
+            )
+
+    monotonic_decrease = all(
+        corner_squares[i] > corner_squares[i + 1] for i in range(len(corner_squares) - 1)
+    )
+    all_ratios_gt_5x = all(r > 5.0 for r in j_ratios)
+
+    exact_flag_tol = ToleranceBand(max_abs_err=0.0)
+    sym_tol = ToleranceBand(max_abs_err=1.0e-10)
+    # Target band [0.55, 0.565] centered at 0.5575 with half-width 0.0075.
+    corner_tol = ToleranceBand(max_abs_err=0.0075)
+
+    case = ReferenceCase(
+        case_id="lcorner_conduction_calibration",
+        domain="dc_ir",
+        solver_source="Conformal-Mapping 90-Degree Corner Limit (~0.559 squares)",
+        description=(
+            "90-degree L-corner (W=4 mm, 3W legs) across dx=W/4..W/32 verifying "
+            "monotonic corner-square convergence, inner-corner |J| peaking >5x, "
+            "and 90-degree rotation + mirror symmetry."
+        ),
+        metrics=(
+            ReferenceMetric("corner_squares_dx_w32", 0.5575, unit="squares", tolerance=corner_tol),
+            ReferenceMetric("corner_squares_monotonic", 1.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("inner_to_outer_j_gt_5x", 1.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("rot90_max_voltage_diff_v", 0.0, unit="V", tolerance=sym_tol),
+            ReferenceMetric("mirror_max_voltage_diff_v", 0.0, unit="V", tolerance=sym_tol),
+        ),
+    )
+    actuals = {
+        "corner_squares_dx_w32": corner_squares[-1],
+        "corner_squares_monotonic": 1.0 if monotonic_decrease else 0.0,
+        "inner_to_outer_j_gt_5x": 1.0 if all_ratios_gt_5x else 0.0,
+        "rot90_max_voltage_diff_v": rot_max_diff_v,
+        "mirror_max_voltage_diff_v": mirror_max_diff_v,
+    }
+    return evaluate_reference_case(case, actuals)
+
+
+def run_electro_thermal_fixed_point_calibration() -> CaseComparisonResult:
+    """Validate coupled electro-thermal closed-form fixed point and unity-gain runaway boundary.
+
+    Tests three canonical regimes on a 1 oz straight copper trace (50 mm x 2 mm, T_a = 25 C):
+    1. Stable verification regime (``g = 0.35``, ``I = 10 A``) against analytical ``T* = 164.7054 C``.
+    2. Stable high-device-power regime above default cap (``g = 0.000440``, ``P_dev = 10 W``,
+       ``R_th = 23 C/W``, ``T* = 255.22 C``) confirming ``exceeded_safe_temp=True`` and
+       ``thermal_runaway_risk=False``.
+    3. Unstable positive-feedback regime with raised cap (``g = 1.02``, ``I = 10 A``,
+       ``max_safe_temp_c = 5000 C``, ``max_iter = 15``) confirming immediate step-1 exit with
+       ``converged=False`` and ``thermal_runaway_risk=True``.
+    """
+    nx, ny = 51, 5
+    length_m = mm_to_m(50.0)
+    width_m = mm_to_m(2.0)
+    thickness_m = oz_to_m(1.0)
+    dx_m = length_m / (nx - 1)
+    dy_m = width_m / ny
+    ambient_c = 25.0
+
+    copper = np.ones((ny, nx), dtype=bool)
+    src = np.zeros_like(copper)
+    snk = np.zeros_like(copper)
+    src[:, 0] = True
+    snk[:, -1] = True
+
+    r_0_ohm = trace_ir_drop_and_power(length_m, width_m, thickness_m, 1.0, temp_c=20.0).resistance_ohm
+
+    # Case 1: Stable verification trace (g = 0.35, I = 10 A)
+    g_stable = 0.35
+    i_stable = 10.0
+    r_th_stable = g_stable / ((i_stable**2) * r_0_ohm * CU_ALPHA_20C)
+    t_star_stable = (
+        ambient_c + r_th_stable * (i_stable**2) * r_0_ohm * (1.0 - 20.0 * CU_ALPHA_20C)
+    ) / (1.0 - g_stable)
+    res_stable = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_stable,
+        r_theta_c_per_w=r_th_stable,
+        ambient_temp_c=ambient_c,
+    )
+
+    # Case 2: Stable high-device-power above 250 C cap (g = 0.000440, P_dev = 10 W, R_th = 23 C/W)
+    g_high_pdev = 0.000440
+    r_th_high_pdev = 23.0
+    p_dev_high = 10.0
+    i_high_pdev = math.sqrt(g_high_pdev / (r_th_high_pdev * r_0_ohm * CU_ALPHA_20C))
+    res_high_pdev = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_high_pdev,
+        r_theta_c_per_w=r_th_high_pdev,
+        device_power_w=p_dev_high,
+        ambient_temp_c=ambient_c,
+    )
+
+    # Case 3: Unstable positive-feedback regime (g = 1.02, I = 10 A, max_safe_temp_c = 5000 C)
+    g_unstable = 1.02
+    i_unstable = 10.0
+    r_th_unstable = g_unstable / ((i_unstable**2) * r_0_ohm * CU_ALPHA_20C)
+    res_unstable = solve_coupled_electro_thermal(
+        copper,
+        dx_m,
+        dy_m,
+        thickness_m,
+        src,
+        snk,
+        current_a=i_unstable,
+        r_theta_c_per_w=r_th_unstable,
+        ambient_temp_c=ambient_c,
+        max_safe_temp_c=5000.0,
+        max_iter=15,
+    )
+
+    temp_tol = ToleranceBand(max_abs_err=0.01)
+    gain_tol = ToleranceBand(max_rel_err_pct=1.0e-4)
+    exact_flag_tol = ToleranceBand(max_abs_err=0.0)
+
+    case = ReferenceCase(
+        case_id="electro_thermal_fixed_point_calibration",
+        domain="thermal_2r_analytical",
+        solver_source="Closed-Form Linear Resistivity Electro-Thermal Fixed Point",
+        description=(
+            "Coupled electro-thermal fixed-point accuracy (g=0.35), safe-temp exceedance "
+            "without runaway (g=0.000440, P_dev=10 W), and step-1 unity-gain runaway "
+            "detection (g=1.02, max_safe_temp_c=5000 C)."
+        ),
+        metrics=(
+            ReferenceMetric("stable_steady_temp_c", t_star_stable, unit="C", tolerance=temp_tol),
+            ReferenceMetric("stable_feedback_gain", g_stable, unit="", tolerance=gain_tol),
+            ReferenceMetric("stable_converged", 1.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("stable_runaway_risk", 0.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("stable_exceeded_safe_temp", 0.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("high_pdev_feedback_gain", g_high_pdev, unit="", tolerance=gain_tol),
+            ReferenceMetric("high_pdev_runaway_risk", 0.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("high_pdev_exceeded_safe_temp", 1.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("unstable_feedback_gain", g_unstable, unit="", tolerance=gain_tol),
+            ReferenceMetric("unstable_iterations", 1.0, unit="iter", tolerance=exact_flag_tol),
+            ReferenceMetric("unstable_converged", 0.0, unit="flag", tolerance=exact_flag_tol),
+            ReferenceMetric("unstable_runaway_risk", 1.0, unit="flag", tolerance=exact_flag_tol),
+        ),
+    )
+    actuals = {
+        "stable_steady_temp_c": res_stable.steady_temp_c,
+        "stable_feedback_gain": res_stable.feedback_gain,
+        "stable_converged": 1.0 if res_stable.converged else 0.0,
+        "stable_runaway_risk": 1.0 if res_stable.thermal_runaway_risk else 0.0,
+        "stable_exceeded_safe_temp": 1.0 if res_stable.exceeded_safe_temp else 0.0,
+        "high_pdev_feedback_gain": res_high_pdev.feedback_gain,
+        "high_pdev_runaway_risk": 1.0 if res_high_pdev.thermal_runaway_risk else 0.0,
+        "high_pdev_exceeded_safe_temp": 1.0 if res_high_pdev.exceeded_safe_temp else 0.0,
+        "unstable_feedback_gain": res_unstable.feedback_gain,
+        "unstable_iterations": float(res_unstable.iterations),
+        "unstable_converged": 1.0 if res_unstable.converged else 0.0,
+        "unstable_runaway_risk": 1.0 if res_unstable.thermal_runaway_risk else 0.0,
     }
     return evaluate_reference_case(case, actuals)

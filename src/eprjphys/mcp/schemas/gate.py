@@ -12,6 +12,7 @@ from eprjphys.mcp.schemas.common import (
     IndexedBoardSourceMixin,
     McpOutputModel,
     ResultDetailMixin,
+    path_extra,
 )
 
 from .design_inputs import (
@@ -32,6 +33,7 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     manifest_path: str | None = Field(
         default=None,
         description="Path to eprjphys.yaml manifest.",
+        json_schema_extra=path_extra(),
     )
     target: str = Field(
         default="pr-fast",
@@ -41,10 +43,12 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     base_board: str | None = Field(
         default=None,
         description="Baseline PCB path for ECN regression checks.",
+        json_schema_extra=path_extra(),
     )
     repo_root: str | None = Field(
         default=None,
         description="HardwareRepo root directory.",
+        json_schema_extra=path_extra(),
     )
     base_ref: str | None = Field(
         default=None,
@@ -57,6 +61,7 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
     out_dir: str | None = Field(
         default=None,
         description="Output directory for CI report files.",
+        json_schema_extra=path_extra(),
     )
     write_visual_diff: bool = Field(
         default=False,
@@ -79,7 +84,9 @@ class GateVerdictRequest(IndexedBoardSourceMixin):
         description="Native host DRC payload.",
     )
     intent_path: str | None = Field(
-        None, description="Power-intent YAML path (exclusive with intent)."
+        None,
+        description="Power-intent YAML path (exclusive with intent).",
+        json_schema_extra=path_extra(),
     )
     intent: GateIntent | None = Field(
         default=None,
@@ -150,6 +157,7 @@ class GateDfmRequest(IndexedBoardSourceMixin):
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
+        json_schema_extra=path_extra(),
     )
     rules: DfmRules | None = Field(
         default=None,
@@ -184,6 +192,7 @@ class GateCollisionRequest(IndexedBoardSourceMixin):
     obj_path: str | None = Field(
         default=None,
         description="Optional path to an exported 3D `.obj` or `.zip` mesh file.",
+        json_schema_extra=path_extra(),
     )
     obj_zip_base64: str | None = Field(
         default=None,
@@ -196,6 +205,14 @@ class GateCollisionRequest(IndexedBoardSourceMixin):
     refresh_3d: bool = Field(
         default=False,
         description="Force re-export of 3D component OBJ meshes when `lceda-pro` CLI is available.",
+    )
+    manifest_path: str | None = Field(
+        default=None,
+        description="Optional path to eprjphys.yaml manifest for collision waivers.",
+    )
+    repo_root: str | None = Field(
+        default=None,
+        description="Optional HardwareRepo root directory for eprjphys.yaml waiver discovery.",
     )
 
 
@@ -214,6 +231,7 @@ class GateAssertionsRequest(IndexedBoardSourceMixin):
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
+        json_schema_extra=path_extra(),
     )
     placement_review: PlacementReview | None = Field(
         default=None,
@@ -244,6 +262,7 @@ class GateElectricalRequest(IndexedBoardSourceMixin):
     design_path: str | None = Field(
         default=None,
         description="Optional path to a JSON or YAML design specification file.",
+        json_schema_extra=path_extra(),
     )
     design: ElectricalDesign | None = Field(
         default=None,
@@ -281,6 +300,7 @@ class GateScorecardRequest(ResultDetailMixin):
         default=None,
         min_length=1,
         description="Path to the HardwareRepo directory containing archived CI ledger entries.",
+        json_schema_extra=path_extra(),
     )
     commit_id: str | None = Field(
         default=None,
@@ -323,6 +343,7 @@ class GateFindingsRequest(ResultDetailMixin):
         default=None,
         min_length=1,
         description="HardwareRepo root directory.",
+        json_schema_extra=path_extra(),
     )
     commit_id: str | None = Field(
         default=None,
@@ -398,6 +419,7 @@ class GateRegressionRequest(ResultDetailMixin):
         ...,
         min_length=1,
         description="Head HardwareRepo root.",
+        json_schema_extra=path_extra(),
     )
     commit_id: str | None = Field(
         default=None,
@@ -428,6 +450,7 @@ class GateRegressionRequest(ResultDetailMixin):
         default=None,
         min_length=1,
         description="Separate baseline HardwareRepo root.",
+        json_schema_extra=path_extra(),
     )
     cursor: str | None = Field(
         default=None,

@@ -11,6 +11,7 @@ from typing import Any
 from eprjphys.adapters.base import BoardAdapter
 from eprjphys.adapters.jlc_eprj3 import inspect_lceda_cli
 from eprjphys.adapters.lceda_cli import LcedaCliAdapter, LcedaCliClient, TransactionalPatchResult
+from eprjphys.adapters.pcb_documents import pcb_documents
 from eprjphys.core.ir import BoardGeometry
 from eprjphys.core.performance_mode import current_performance_budget
 from eprjphys.core.units import MIL_TO_MM
@@ -107,6 +108,51 @@ def generate_patches_for_bundle(
     )
 
 
+def _check_multi_pcb_write_guard(
+    board_path: Path,
+    *,
+    pcb_index: int | None,
+) -> dict[str, Any] | None:
+    """Fail closed when applying native writes to a multi-PCB project without a standalone file."""
+    if not board_path.exists():
+        return None
+    try:
+        docs = pcb_documents(board_path)
+    except Exception:
+        docs = ()
+    if len(docs) > 1:
+        return {
+            "dry_run": False,
+            "applied": False,
+            "apply_status": "blocked_multi_pcb_write",
+            "applied_count": 0,
+            "rolled_back_count": 0,
+            "failed_count": 0,
+            "pcb_count": len(docs),
+            "pcb_index": pcb_index,
+            "apply_note": (
+                "Native writers cannot select a PCB by index in a multi-PCB project. "
+                "Export the selected PCB as a standalone .epcb2 file before applying patches."
+            ),
+        }
+    if pcb_index is not None and docs and (pcb_index < 1 or pcb_index > len(docs)):
+        return {
+            "dry_run": False,
+            "applied": False,
+            "apply_status": "blocked_invalid_pcb_index",
+            "applied_count": 0,
+            "rolled_back_count": 0,
+            "failed_count": 0,
+            "pcb_count": len(docs),
+            "pcb_index": pcb_index,
+            "apply_note": (
+                f"Requested pcb_index={pcb_index} is out of range for project with "
+                f"{len(docs)} PCB document(s)."
+            ),
+        }
+    return None
+
+
 def apply_patches_transactionally(
     board_path: Path,
     patches: Sequence[AdditivePatch],
@@ -117,6 +163,7 @@ def apply_patches_transactionally(
     client: LcedaCliClient | None = None,
     patch_writer: Any | None = None,
     target_id: str | None = None,
+    pcb_index: int | None = None,
 ) -> dict[str, Any]:
     """Execute additive patches through `LcedaCliAdapter` / `PatchGate` with verified rollback."""
     if any(widening_disabled(p.kind) for p in patches):
@@ -142,6 +189,11 @@ def apply_patches_transactionally(
             "apply_note": "No candidate patches generated for this rail.",
         }
 
+    if adapter is None or isinstance(adapter, LcedaCliAdapter) or pcb_index is not None:
+        multi_pcb_block = _check_multi_pcb_write_guard(board_path, pcb_index=pcb_index)
+        if multi_pcb_block is not None:
+            return multi_pcb_block
+
     # Case 1: Caller injected an explicit BoardAdapter (e.g. LcedaCliAdapter or test adapter).
     if adapter is not None:
         outcomes_dicts: list[dict[str, Any]] = []
@@ -166,10 +218,10 @@ def apply_patches_transactionally(
                         failed_n += 1
                         if (
                             tx_res.status == "uncertain"
-                            or (tx_res.status == "rolled_back" and not tx_res.rollback_verified)
+                            or not tx_res.rollback_verified
                             or is_line_plan(patch)
                         ):
-                            # Missing receipts or failed restoration are not safe to retry.
+                            # Missing receipts or unverified rollback are not safe to continue.
                             failed_n += len(patches) - len(outcomes_dicts)
                             break
             finally:
@@ -260,6 +312,7 @@ def apply_patches_transactionally(
         adapter=lceda_adapter,
         patch_writer=patch_writer,
         target_id=target_id,
+        pcb_index=pcb_index,
     )
 
 
