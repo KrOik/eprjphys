@@ -13,8 +13,10 @@ from typing import TYPE_CHECKING, Any
 from eprjphys.adapters import load_board
 from eprjphys.core.intent import PowerIntent
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.payload import sanitize_error_text
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.pipeline import compute_geometry_hash, run_board_diff, save_intent
+from eprjphys.services.output_paths import reject_protected_metadata_dirs
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
 from eprjphys.vcs.archive import (
     compute_file_sha256,
@@ -44,6 +46,76 @@ _VCS_PARSED_BOARD_CACHE_MAX: int = 16
 _VCS_CACHE_LOCK = threading.Lock()
 _VCS_SNAPSHOT_CACHE: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
 _VCS_PARSED_BOARD_CACHE: OrderedDict[tuple[str, str], tuple[str, BoardGeometry]] = OrderedDict()
+
+_SUPPORTED_CHECKOUT_PCB_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".epcb",
+        ".epcb2",
+        ".epro",
+        ".epro2",
+        ".epru",
+        ".kicad_pcb",
+        ".json",
+        ".eprj3",
+    }
+)
+
+
+def _vcs_validate_output_path(
+    raw_path: str,
+    *,
+    repo_root: str | Path | None,
+    field_name: str = "output_path",
+    context: str = "VCS",
+    allowed_suffixes: tuple[str, ...] | frozenset[str] | None = None,
+    reject_symlink: bool = False,
+) -> Path:
+    """Validate a caller-supplied bridge output path for repository containment and safety."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        raise BridgeValidationError(f"{context} '{field_name}' must be a non-empty string.")
+    if "\x00" in cleaned:
+        raise BridgeValidationError(f"Invalid null byte in {context} '{field_name}'.")
+
+    candidate = Path(cleaned)
+    safe_raw = sanitize_error_text(cleaned)
+    if ".." in candidate.parts or ".." in Path(cleaned.replace("\\", "/")).parts:
+        raise BridgeValidationError(
+            f"Path traversal ('..') is forbidden in {context} '{field_name}': {safe_raw!r}"
+        )
+
+    if repo_root is None:
+        raise BridgeValidationError(
+            f"{context} '{field_name}' requires 'repo_root' to write to disk."
+        )
+
+    base_root = Path(repo_root).resolve()
+    raw_target = candidate if candidate.is_absolute() else (base_root / candidate)
+    if reject_symlink and raw_target.is_symlink():
+        raise BridgeValidationError(
+            f"{context} '{field_name}' cannot target a symbolic link."
+        )
+
+    resolved = raw_target.resolve()
+    if not resolved.is_relative_to(base_root):
+        raise BridgeValidationError(
+            f"{context} '{field_name}' must stay inside 'repo_root'."
+        )
+
+    try:
+        reject_protected_metadata_dirs(resolved, safe_raw)
+    except ValueError as exc:
+        raise BridgeValidationError(str(exc)) from exc
+
+    if allowed_suffixes is not None:
+        normalized_suffixes = tuple(s.lower() for s in allowed_suffixes)
+        if resolved.suffix.lower() not in normalized_suffixes:
+            expected = ", ".join(repr(s) for s in normalized_suffixes)
+            raise BridgeValidationError(
+                f"{context} '{field_name}' must use an allowed extension ({expected})."
+            )
+
+    return resolved
 
 
 def _clear_vcs_diff_caches() -> None:
