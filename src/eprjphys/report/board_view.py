@@ -892,8 +892,8 @@ def build_pcb_scene(board: BoardGeometry) -> dict[str, Any]:
         for poly in sorted(board.polygons, key=lambda poly: poly.layer)
         if len(poly.exterior_mm) >= 3
     ]
-    from eprjphys.core.payload import round_array
     from eprjphys.core.board_memo import memoized_board_value
+    from eprjphys.core.payload import round_array
 
     coords = np.asarray([(*t.start_mm, *t.end_mm) for t in board.traces], dtype=float)
     coords = round_array(np.where(np.isfinite(coords), coords, 0.0), 3).tolist()

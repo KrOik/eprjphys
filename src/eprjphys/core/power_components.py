@@ -1506,7 +1506,11 @@ def identify_converters(part, attached, grounds) -> list[Converter]:
             sec_gnd = sec_gnds[0]
             for w_net in ordered(xfmr_nets - {sw, src} - grounds):
                 for rect in attached[w_net]:
-                    if rect.kind == "diode_esd" and rect.ref.upper().startswith("D") and not _EXCLUDE.search(text(rect)):
+                    if (
+                        rect.kind == "diode_esd"
+                        and rect.ref.upper().startswith("D")
+                        and not _EXCLUDE.search(text(rect))
+                    ):
                         sec_out = other(rect, w_net)
                         if sec_out and sec_out not in grounds and is_power_or_supply_net(sec_out):
                             return [

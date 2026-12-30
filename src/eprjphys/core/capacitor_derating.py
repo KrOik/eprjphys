@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -155,10 +155,7 @@ def derate_capacitor(
         else (bias_factor(kind, size, bias / rated) if rated > 0 else 1.0)
     )
     temp_frac, over_temp = temperature_factor(kind, temperature_c)
-    if c_at_bias is not None:
-        effective = float(c_at_bias) * temp_frac
-    else:
-        effective = float(nominal_f) * bias_frac * temp_frac
+    effective = float(c_at_bias) * temp_frac if c_at_bias is not None else float(nominal_f) * bias_frac * temp_frac
     if nominal_f <= 0 or effective <= 0 or not math.isfinite(effective):
         raise ValueError("Capacitance must be finite and positive")
     overvolt = bias > rated
@@ -238,15 +235,19 @@ def resolve_capacitor_derating(
         pkg = ""
         if comp is not None:
             _, explicit_rating, pkg = capacitor_properties(comp)
-            if abs(float(voltage_v)) > 0.0 and spec.rated_v is not None:
-                if explicit_rating is None and math.isclose(
+            if (
+                abs(float(voltage_v)) > 0.0
+                and spec.rated_v is not None
+                and explicit_rating is None
+                and math.isclose(
                     spec.rated_v,
                     assumed_mlcc_rating(0.0, float(spec.nominal_f), pkg),
                     rel_tol=1e-6,
-                ):
-                    upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
-                    if upgraded > spec.rated_v:
-                        spec = replace(spec, rated_v=upgraded)
+                )
+            ):
+                upgraded = assumed_mlcc_rating(abs(float(voltage_v)), float(spec.nominal_f), pkg)
+                if upgraded > spec.rated_v:
+                    spec = replace(spec, rated_v=upgraded)
         rating_src = (
             "board"
             if (explicit_rating is not None or (comp is None and spec.rated_v is not None))

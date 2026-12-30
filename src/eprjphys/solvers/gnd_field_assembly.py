@@ -2034,9 +2034,9 @@ def prepare_scan(
         agg_gnd_nodes_l.append(g_idx)
         # Never return a high-speed IO signal or non-supply net through an unrelated power rail.
         power = agg.associated_net
-        if agg.kind == "high_speed_io":
-            cav_idx = -1
-        elif power and (not _is_dc_supply_rail_net(board, power, intent) or power not in mesh.planes.rails):
+        if agg.kind == "high_speed_io" or (
+            power and (not _is_dc_supply_rail_net(board, power, intent) or power not in mesh.planes.rails)
+        ):
             cav_idx = -1
         else:
             cav_idx = mesh.planes.port(
@@ -2163,7 +2163,7 @@ def prepare_scan(
     # For each (victim j, aggressor m), store driver reference node g_m when victim j IS the
     # signal receiver of balanced loop m (else -1 => zero-mean island gauge).
     vic_ref_mat = np.full((len(active_vics), len(active_aggs)), -1, dtype=np.int32)
-    for m, agg in enumerate(active_aggs):
+    for m, _agg in enumerate(active_aggs):
         r_idx = agg_ret_nodes_l[m]
         if r_idx < 0:
             continue

@@ -24,7 +24,6 @@ from shapely.geometry import LineString, MultiPoint, Point, box
 from shapely.ops import nearest_points, unary_union
 
 from eprjphys.core.performance_mode import current_performance_budget
-from eprjphys.core.units import CU_ALPHA_20C, CU_RHO_20C
 
 from .copper_inputs import CopperInputs
 from .frequency_stage import frequency_stage

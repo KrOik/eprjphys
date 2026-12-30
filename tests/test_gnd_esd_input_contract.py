@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from bridge_helpers import _post_json, _serve
 from eprjphys.demo import demo_board_bytes
 from eprjphys.server.http_bridge import create_bridge_server
 from eprjphys.solvers.gnd_return import parse_gnd_scan_config
-from bridge_helpers import _post_json, _serve
 
 
 @pytest.mark.parametrize(

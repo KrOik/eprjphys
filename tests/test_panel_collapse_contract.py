@@ -1,3 +1,5 @@
+# ruff: noqa: E501
+# Functions in this file are SHA-256 hash-locked by tests/test_panel_contract_lock.py.
 """Locked EDA panel collapse, inert focus, and host Escape forwarding contract tests."""
 
 from __future__ import annotations

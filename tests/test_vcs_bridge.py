@@ -481,7 +481,9 @@ def test_vcs_lifecycle_branches_tags_locks_and_checkout(tmp_path: Path, shared_b
     assert restored_path.read_bytes() == v1_bytes
 
 
-def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(tmp_path: Path, shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]) -> None:
+def test_vcs_diff_visual_diff_ci_run_ledger_and_templates(
+    tmp_path: Path, shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]
+) -> None:
     repo_root, board_v1, c1_id, c2_id = seeded_kicad_repo
     base_url = shared_bridge_url
 
@@ -716,7 +718,9 @@ def test_vcs_ci_security_loopback_and_envelope_framing(shared_bridge_url: str) -
     assert ".woodpecker.yml" in unpacked["workflows"]
 
 
-def test_vcs_diff_and_ci_run_auto_discover_manifest_and_intent(tmp_path: Path, shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]) -> None:
+def test_vcs_diff_and_ci_run_auto_discover_manifest_and_intent(
+    tmp_path: Path, shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]
+) -> None:
     repo_root, _board_file, c1_id, c2_id = seeded_kicad_repo
 
     (repo_root / "power-intent.yaml").write_text(
@@ -962,7 +966,9 @@ def test_managed_workspace_auto_sync_and_board_token_fallback(
     assert status_resp["board_status"]["state"] == "clean"
 
 
-def test_inspect_workspace_failure_keeps_board_available(tmp_path: Path, monkeypatch: Any, shared_bridge_url: str) -> None:
+def test_inspect_workspace_failure_keeps_board_available(
+    tmp_path: Path, monkeypatch: Any, shared_bridge_url: str
+) -> None:
     import base64
 
     unusable = tmp_path / "workspaces"
@@ -1580,7 +1586,9 @@ def _post_raw(
         return err.code, hdrs, err.read()
 
 
-def test_vcs_visual_diff_raw_html_transport_modes(shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]) -> None:
+def test_vcs_visual_diff_raw_html_transport_modes(
+    shared_bridge_url: str, seeded_kicad_repo: tuple[Path, Path, str, str]
+) -> None:
     repo_root, _board_v1, c1_id, c2_id = seeded_kicad_repo
     base_url = shared_bridge_url
 

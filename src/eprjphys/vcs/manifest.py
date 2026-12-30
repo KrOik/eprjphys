@@ -711,10 +711,7 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
         expires = item.get("expires_on")
         expires_str: str | None = None
         if expires is not None:
-            if isinstance(expires, date):
-                expires_str = expires.isoformat()
-            else:
-                expires_str = str(expires).strip() or None
+            expires_str = expires.isoformat() if isinstance(expires, date) else str(expires).strip() or None
         waivers.append(
             WaiverEntry(
                 rule_id=str(item.get("rule_id", "")).strip(),

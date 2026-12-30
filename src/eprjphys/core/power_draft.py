@@ -2414,14 +2414,13 @@ def populate_rail_role_defaults(intent, board=None, parts: dict | None = None) -
                 )
                 if x
             )
-            if re.match(r"^(?:D|TVS|ESD|ZD)\d", r_ref, re.I) or (
-                p_obj is not None and p_obj.kind == "diode_esd"
+            if (
+                (re.match(r"^(?:D|TVS|ESD|ZD)\d", r_ref, re.I) or (p_obj is not None and p_obj.kind == "diode_esd"))
+                and not re.match(r"^LED\d", r_ref, re.I)
+                and "LED" not in meta.upper()
             ):
-                if not re.match(r"^LED\d", r_ref, re.I) and "LED" not in meta.upper():
-                    return True
-            if re.search(r"CAP[-_]TH|\d+\s*[uUnNpP][fF]\b|SMTSO|螺丝|定位孔|安装孔", meta):
                 return True
-            return False
+            return bool(re.search(r"CAP[-_]TH|\d+\s*[uUnNpP][fF]\b|SMTSO|螺丝|定位孔|安装孔", meta))
 
         active_sinks = [
             r

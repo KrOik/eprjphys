@@ -34,13 +34,16 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.mcp.constants import (
+    DEFAULT_DYNAMIC_MCP_PATH,
+    DEFAULT_MCP_PATH,
+    DEFAULT_PCB_PROBES_PATH,
+    DEFAULT_STATIC_MCP_PATH,
+    PCB_PROBES_PROFILE,
+    validate_client_info,
+)
 from eprjphys.mcp.toolsets import EprjPhysMcpServer
 from eprjphys.server.build_info import get_abi_fingerprint
-
-from eprjphys.mcp.constants import (
-    DEFAULT_MCP_PATH, DEFAULT_DYNAMIC_MCP_PATH, DEFAULT_STATIC_MCP_PATH,
-    DEFAULT_PCB_PROBES_PATH, PCB_PROBES_PROFILE, validate_client_info,
-)
 
 ALLOWED_LOOPBACK_HOSTNAMES: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 

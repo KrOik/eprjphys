@@ -443,10 +443,7 @@ class _FeatureIndex:
     def __init__(self, board):
         self.data = {}
         self.trees = {}
-        if board.traces:
-            lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in board.traces])
-        else:
-            lines = []
+        lines = shapely.linestrings([(t.start_mm, t.end_mm) for t in board.traces]) if board.traces else []
         self.data["trace"] = board.traces, lines, max(
             (t.width_mm / 2 for t in board.traces), default=0)
         self.data["via"] = board.vias, [Point(v.x_mm, v.y_mm) for v in board.vias], max(

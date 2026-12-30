@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.unit
-
 import copy
 from typing import Any
+
+import pytest
 
 from eprjphys.core.ir import (
     BoardGeometry,
@@ -25,6 +23,8 @@ from eprjphys.vcs.semantic_diff import (
 )
 from eprjphys.vcs.semantic_diff_geometry import _normalize_pad
 from eprjphys.vcs.semantic_diff_match import _pad_exact_key
+
+pytestmark = pytest.mark.unit
 
 
 def _make_board_with_pads(pads: list[Pad], *, name: str = "pad_board") -> BoardGeometry:

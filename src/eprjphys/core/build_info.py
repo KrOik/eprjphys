@@ -8,8 +8,8 @@ the HTTP bridge server and standalone packaging scripts.
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import importlib.metadata
+import importlib.util
 import os
 import re
 import subprocess

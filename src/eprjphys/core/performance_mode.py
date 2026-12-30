@@ -241,20 +241,14 @@ def assess_large_project(
         vias = max(0, int(board_or_counts.get("vias") or 0))
         polygons = max(0, int(board_or_counts.get("polygons") or 0))
         raw_total = board_or_counts.get("total_primitives")
-        if raw_total is not None:
-            total_primitives = max(0, int(raw_total))
-        else:
-            total_primitives = traces + pads + vias + polygons
+        total_primitives = max(0, int(raw_total)) if raw_total is not None else traces + pads + vias + polygons
         if resolved_bbox is None:
             raw_bbox = board_or_counts.get("bbox_mm")
             if isinstance(raw_bbox, Sequence) and len(raw_bbox) == 4:
                 resolved_bbox = raw_bbox
     else:
         copper_fn = getattr(board_or_counts, "copper_layers", None)
-        if callable(copper_fn):
-            copper_layers = max(0, len(copper_fn()))
-        else:
-            copper_layers = max(0, int(copper_fn or 0))
+        copper_layers = max(0, len(copper_fn())) if callable(copper_fn) else max(0, int(copper_fn or 0))
         nets = len(getattr(board_or_counts, "nets", ()) or ())
         traces = len(getattr(board_or_counts, "traces", ()) or ())
         pads = len(getattr(board_or_counts, "pads", ()) or ())

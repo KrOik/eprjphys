@@ -75,12 +75,10 @@ def _footprint_compatible(canonical_pkg: str | None, footprint: str) -> bool:
     fp_u = footprint.upper()
     # Guard dimension-form QFN/DFN (e.g. QFN-4x4-EP, DFN-3.3x3.3-EP) against cross-family mismatches
     # without misparsing body width (4 in 4x4) as a 4-pin count!
-    if re.match(r"^[VWUTMLF]*QFN", pkg_u):
-        if re.search(r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u):
-            return False
-    elif re.match(r"^[PWUT]*DFN", pkg_u):
-        if re.search(r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u):
-            return False
+    if (re.match(r"^[VWUTMLF]*QFN", pkg_u) or re.match(r"^[PWUT]*DFN", pkg_u)) and re.search(
+        r"(?<![A-Z])(?:SOT[-_ ]?(?:23|89|223)|[LT]QFP|SOIC|TSSOP|MSOP|TO[-_ ]?\d)", fp_u
+    ):
+        return False
     # Extract major package prefix if present in both (e.g. SOT-23 vs SOT-89, LQFP-48 vs LQFP-64)
     m_pkg = re.match(
         r"^(SOT-?23-\d|SOT-?89|SOT-?223|LQFP-?\d+|TQFP-?\d+|"
@@ -152,12 +150,12 @@ def evidence_for(component: Component | None) -> dict[str, Any] | None:
         return None
 
     # Special strict checks for legacy exact-order-code parts with mandatory footprint guardrails
-    if code == "ME6211C33M5G-N":
-        if not re.search(r"(?<![A-Z0-9])SOT[-_ ]?23[-_ ]?5L?(?![A-Z0-9])", footprint):
-            return None
-    if code in {"STM32F103C8T6", "STM32F103C8T6TR"}:
-        if not re.search(r"(?<![A-Z0-9])LQFP[-_ ]?48(?![A-Z0-9])", footprint):
-            return None
+    if code == "ME6211C33M5G-N" and not re.search(r"(?<![A-Z0-9])SOT[-_ ]?23[-_ ]?5L?(?![A-Z0-9])", footprint):
+        return None
+    if code in {"STM32F103C8T6", "STM32F103C8T6TR"} and not re.search(
+        r"(?<![A-Z0-9])LQFP[-_ ]?48(?![A-Z0-9])", footprint
+    ):
+        return None
 
     db = load_thermal_evidence_db()
     key = _norm_mpn_key(code)

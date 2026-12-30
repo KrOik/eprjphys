@@ -1398,10 +1398,7 @@ class CopperMesh:
                 cut_cells[(l_idx, r, c)] = tuple(bucket)
             local_maps.append(mapping)
 
-        if extra_coords:
-            copper_coords = np.vstack((primary, np.asarray(extra_coords, dtype=np.int64)))
-        else:
-            copper_coords = primary
+        copper_coords = np.vstack((primary, np.asarray(extra_coords, dtype=np.int64))) if extra_coords else primary
         n_nodes = len(copper_coords)
         node_area = np.empty(n_nodes, dtype=np.float64)
         node_area[:n_cells] = dx_mm * dy_mm

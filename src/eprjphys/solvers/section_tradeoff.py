@@ -197,5 +197,9 @@ def compare_sections(board, cfg):
         rejected=dict(rejected),
         evaluated=len(valid),
         omitted=max(0, len(valid) - top),
-        scope_note=("本板缺少参考铜，预览假设标称参考平面。" if assumed_reference else "") + "最长并行段中心截面预览。闭式仅算标称层叠，二维场采用冻结参考铜。邻线距离是保守下界，尚未验证完整布线、回流、通道及制造净距。",
+        scope_note=(
+            ("本板缺少参考铜，预览假设标称参考平面。" if assumed_reference else "")
+            + "最长并行段中心截面预览。闭式仅算标称层叠，二维场采用冻结参考铜。"
+            + "邻线距离是保守下界，尚未验证完整布线、回流、通道及制造净距。"
+        ),
     )
