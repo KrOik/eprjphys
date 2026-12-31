@@ -624,6 +624,7 @@
     if (!tree) return;
     const prevScrollTop = tree.scrollTop;
     const query = $('wbRuleSearch')?.value.trim().toLowerCase() || '';
+    let matchCount = 0;
     const html = RULES_TREE_GROUPS.map((grp) => {
       const grpCollapsed = !query && collapsedRuleGroups.has(grp.id);
       const subsHtml = grp.subs.map((sub) => {
@@ -631,6 +632,7 @@
           ? [grp.label,sub.label,it.label,it.id].join(' ').toLowerCase().includes(query)
           : rulesModalTopTab === 'manage' || it.tab === rulesModalTopTab);
         if (filteredItems.length === 0) return '';
+        matchCount += filteredItems.length;
         const subCollapsed = !query && collapsedRuleSubs.has(sub.id);
         const itemsHtml = filteredItems.map((it) => {
           const act = rulesModalSelectedNode === it.id ? ' active' : '';
@@ -655,7 +657,16 @@
         '<div class="jlc-tree-group-body">' + subsHtml + '</div>' +
       '</div>';
     }).join('');
-    tree.innerHTML = html || (query ? '<div class="wb-rule-empty">没有匹配的规则</div>' : '');
+    const count = $('rulesModalBackdrop')?.querySelector('[data-rule-count]');
+    if (count) count.textContent = query ? '匹配 ' + matchCount + ' 条' : '';
+    tree.innerHTML = html || (query ? '<div class="wb-rule-empty">没有匹配的规则，请缩短关键词。' +
+      '<button type="button" class="btn btn-xs" data-rule-clear>清空搜索</button></div>' : '');
+    tree.querySelector('[data-rule-clear]')?.addEventListener('click', () => {
+      const search = $('wbRuleSearch');
+      search.value = '';
+      renderRulesTree({ resetScroll: true });
+      search.focus();
+    });
     if (query) {
       tree.querySelectorAll('.jlc-tree-group-hdr,.jlc-tree-sub-hdr').forEach(btn=>{ /** @type {HTMLButtonElement} */ (btn).disabled = true; });
     }

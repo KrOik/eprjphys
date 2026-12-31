@@ -4,6 +4,7 @@
     <div class="jlc-rules-head">
       <span id="rulesModalTitle" class="jlc-rules-title">设计规则</span>
       <div class="jlc-rules-head-actions">
+        <span class="wb-only" data-rule-count role="status"></span>
         <button id="btnRulesMaximize" class="btn btn-xs btn-ghost" type="button" aria-label="最大化或还原" title="最大化窗口">□</button>
         <button id="btnRulesCloseX" class="btn btn-xs btn-ghost" type="button" aria-label="关闭">×</button>
       </div>
@@ -18,7 +19,7 @@
         <button class="jlc-rules-tab" data-ruletab="layout" type="button" role="tab" aria-selected="false" tabindex="-1">版图审查</button>
         <button class="jlc-rules-tab" data-ruletab="signoff" type="button" role="tab" aria-selected="false" tabindex="-1">项目签核</button>
       </div>
-      <input class="wb-only" type="search" id="wbRuleSearch" placeholder="搜索全部规则" aria-label="搜索全部规则" />
+      <input class="wb-only" type="search" id="wbRuleSearch" placeholder="名称、分类或标识符" aria-label="按名称、分类或标识符搜索全部规则" aria-controls="rulesTreePane" />
     </div>
 
     <div class="jlc-rules-handoffs" role="region" aria-label="关联工作区编辑器">
