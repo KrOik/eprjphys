@@ -15,6 +15,7 @@ from eprjphys.solvers.multiphysics_core.convergence import (
     evaluate_refinement_series,
 )
 from eprjphys.solvers.multiphysics_core.fvm_3d_stencil import (
+    assemble_structured_3d_fvm_conductance,
     assemble_structured_3d_fvm_diffusion,
 )
 from eprjphys.solvers.multiphysics_core.materials import (
@@ -80,6 +81,7 @@ __all__ = [
     "SOLDER_MASK_RHO_CP",
     "SparseSolveResult",
     "aluminum_6061_thermal_conductivity",
+    "assemble_structured_3d_fvm_conductance",
     "assemble_structured_3d_fvm_diffusion",
     "bicgstab_solve",
     "copper_conductivity",
