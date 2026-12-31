@@ -36,11 +36,11 @@ class PadSinkSpec(McpRequestModel):
 class PowerScreeningMixin(BoardSourceMixin):
     """Optional DC IR-drop and thermal screening budget limits."""
 
-    max_ir_drop_mv: float | None = Field(default=None, gt=0.0, description="Max drop (mV).")
-    drop_pct: float | None = Field(default=None, gt=0.0, description="Max drop (%).")
-    max_trace_rise_c: float | None = Field(default=None, gt=0.0, description="Max trace dT (C).")
-    max_via_rise_c: float | None = Field(default=None, gt=0.0, description="Max via dT (C).")
-    max_density_a_mm2: float | None = Field(default=None, gt=0.0, description="Max J (A/mm^2).")
+    max_ir_drop_mv: float | None = Field(default=None, gt=0.0, description="Max drop (mV)")
+    drop_pct: float | None = Field(default=None, gt=0.0, description="Max drop (%)")
+    max_trace_rise_c: float | None = Field(default=None, gt=0.0, description="Trace dT (C)")
+    max_via_rise_c: float | None = Field(default=None, gt=0.0, description="Via dT (C)")
+    max_density_a_mm2: float | None = Field(default=None, gt=0.0, description="Max J (A/mm^2)")
 
 
 class PowerAnalysisBaseRequest(BoardSourceMixin):
@@ -57,23 +57,23 @@ class PowerAnalysisBaseRequest(BoardSourceMixin):
     sink_currents: dict[str, float] | None = Field(default=None, description="Sink I (A).")
     sink_weights: dict[str, float] | None = Field(default=None, description="Sink weights.")
     device_powers_w: dict[str, NonNegativeFloat] | None = Field(
-        default=None, description="Device P (W)."
+        default=None, description="Dev P (W)"
     )
-    dx_mm: float = Field(default=0.5, gt=0.0, description="Pitch (mm).")
-    coupled: bool = Field(default=False, description="Coupled thermal.")
+    dx_mm: float = Field(default=0.5, gt=0.0, description="dx (mm)")
+    coupled: bool = Field(default=False, description="Coupled.")
     ambient_temp_c: float | None = Field(
-        default=None, ge=-40.0, le=150.0, description="Ambient (C)."
+        default=None, ge=-40.0, le=150.0, description="Amb (C)"
     )
-    skip_return_path: bool = Field(default=False, description="Skip return scan.")
-    include_loop_gnd: bool = Field(default=False, description="Loop GND drop.")
-    gnd_net: str | None = Field(default=None, description="GND net.")
-    roi_zoom: bool = Field(default=False, description="Refine ROI.")
-    roi_bc_mode: RoiBcModeLiteral = Field(default="flux_matched", description="ROI BC.")
-    calibrate_vias: bool = Field(default=False, description="Calibrate vias.")
-    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm).")
-    roi_dx_mm: float | None = Field(default=None, gt=0.0, description="ROI pitch (mm).")
-    stackup_preset: str | None = Field(default=None, description="Stackup ID.")
-    limit: int = Field(default=10, ge=1, le=200, description="Max rows.")
+    skip_return_path: bool = Field(default=False, description="Skip return.")
+    include_loop_gnd: bool = Field(default=False, description="Loop GND.")
+    gnd_net: str | None = Field(default=None, description="GND.")
+    roi_zoom: bool = Field(default=False, description="ROI zoom.")
+    roi_bc_mode: RoiBcModeLiteral = Field(default="flux_matched", description="ROI BC")
+    calibrate_vias: bool = Field(default=False, description="Cal vias.")
+    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm)")
+    roi_dx_mm: float | None = Field(default=None, gt=0.0, description="ROI dx (mm)")
+    stackup_preset: str | None = Field(default=None, description="Stackup.")
+    limit: int = Field(default=10, ge=1, le=200, description="Limit.")
 
 
 class PowerSolveRequest(PowerAnalysisBaseRequest, PowerScreeningMixin):
@@ -189,7 +189,7 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
 
     response_detail: ProbeResponseDetail = Field(
         default="compact",
-        description="Detail ('changes' needs 2nd PCB).",
+        description="Detail ('changes': 2nd PCB)",
     )
     after_board_path: str | None = Field(
         default=None, min_length=1, description="2nd PCB path.", json_schema_extra=path_extra()
@@ -197,22 +197,22 @@ class PowerResistanceRequest(IndexedBoardSourceMixin):
     after_board_ref: str | None = Field(default=None, min_length=1, description="2nd c_* ref.")
     after_pcb_index: int | None = Field(default=None, ge=1, description="2nd PCB index.")
     pairs: list[PadPairSpec] | None = Field(
-        default=None, max_length=MAX_PAIRS, description="REF.PIN pairs."
+        default=None, max_length=MAX_PAIRS, description="Pairs."
     )
-    current_a: float | None = Field(default=None, ge=1e-9, le=1e6, description="Pair I (A).")
+    current_a: float | None = Field(default=None, ge=1e-9, le=1e6, description="I (A)")
     sources: list[str] | None = Field(
-        default=None, max_length=MAX_PARTS, description="Source pads."
+        default=None, max_length=MAX_PARTS, description="Sources."
     )
     sinks: list[PadSinkSpec] | None = Field(
-        default=None, max_length=MAX_PARTS, description="Sink pads."
+        default=None, max_length=MAX_PARTS, description="Sinks."
     )
-    dx_mm: float = Field(default=0.15, ge=0.001, le=10.0, description="Pitch (mm).")
+    dx_mm: float = Field(default=0.15, ge=0.001, le=10.0, description="dx (mm)")
     grid_origin_mm: list[float] | None = Field(
-        default=None, min_length=2, max_length=2, description="Origin [x, y] (mm)."
+        default=None, min_length=2, max_length=2, description="Origin (mm)"
     )
-    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm).")
+    port_radius_mm: float | None = Field(default=None, gt=0.0, description="Port R (mm)")
     check_dx_mm: float | None = Field(
-        default=None, ge=0.001, le=10.0, description="Check pitch (mm)."
+        default=None, ge=0.001, le=10.0, description="Check dx (mm)"
     )
     max_grid_cells: int = Field(
         default=DEFAULT_GRID_CELLS, ge=1, le=MAX_GRID_CELLS, description="Max cells."
@@ -437,6 +437,38 @@ class PowerStepContactResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class PowerMultiphysicsRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_multiphysics`."""
+
+    workflow: str = Field(default="steady_thermal", description="Mode.")
+    component_powers_w: dict[str, float] | None = Field(default=None, description="P(W).")
+    heat_sources_json: str | None = Field(default=None, description="Heat.")
+    ports_json: str | None = Field(default=None, description="Ports.")
+    case_json: str | None = Field(default=None, description="Case.")
+    nx: int = Field(default=24, description="X.")
+    ny: int = Field(default=24, description="Y.")
+    current_a: float | None = Field(default=None, description="I.")
+    t_amb_c: float = Field(default=25.0, description="Amb.")
+    t_init_c: float | None = Field(default=None, description="Init.")
+    h_top_w_m2k: float = Field(default=18.0, description="h top.")
+    h_bot_w_m2k: float = Field(default=18.0, description="h bot.")
+    waveform: str = Field(default="step", description="Wave.")
+    t_end_s: float = Field(default=12.0, description="End.")
+    n_steps: int = Field(default=12, description="Steps.")
+    time_scheme: str = Field(default="backward_euler", description="Scheme.")
+    demo_synthetic: bool | None = Field(default=None, description="Demo.")
+    allow_auto_ports: bool = Field(default=False, description="Auto.")
+    memory_budget_mb: float = Field(default=2048.0, description="RAM.")
+    low_precision_opt_in: bool = Field(default=False, description="Low.")
+
+
+class PowerMultiphysicsResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_multiphysics`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
 __all__ = [
     "ConductorRectSpec",
     "PadSinkSpec",
@@ -459,6 +491,8 @@ __all__ = [
     "PowerScreeningMixin",
     "PowerSolveRequest",
     "PowerSolveResponse",
+    "PowerMultiphysicsRequest",
+    "PowerMultiphysicsResponse",
     "PowerThermalCatalogRequest",
     "PowerThermalCatalogResponse",
     "PowerThermalSolveRequest",

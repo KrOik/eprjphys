@@ -207,6 +207,7 @@ yaml_lifecycle: restore
 | `eprjphys power heatmap` | `eprjphys_power_heatmap` | Write an offline HTML heatmap report. 热力图、热图 | 写入，可能覆盖或删除 |
 | — | `eprjphys_power_line_profile` | Sample thermal profile along a board line segment. 剖线、温度曲线、线分布 | 只读 |
 | `eprjphys power margins` | `eprjphys_power_margins` | Check DC voltage and AC ripple against rail tolerance budgets. 电压裕量、纹波 | 只读 |
+| `eprjphys power multiphysics` | `eprjphys_power_multiphysics` | Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal PCB workflows. 多物理场、三维体素、稳态热、瞬态热、直流压降、电热耦合 | 只读 |
 | `eprjphys power pdn-impedance` | `eprjphys_power_pdn_impedance` | Sweep PDN impedance Z(f) and transient load-step droop. 电源阻抗、负载阶跃、瞬态 | 只读 |
 | `eprjphys power pdn-target` | `eprjphys_power_pdn_target` | Check PDN impedance against each load's frequency mask. 目标阻抗、掩模 | 只读 |
 | — | `eprjphys_power_probe_point` | Probe temperature and power density at a board coordinate. 探针、点温度、热流 | 只读 |

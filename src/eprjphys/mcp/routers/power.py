@@ -4,6 +4,7 @@ IMPORTANT CYTHON RULE: Do NOT use postponed annotations (__future__.annotations)
 so runtime type annotations stay concrete classes after Cython `.pyd` compilation.
 """
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,8 @@ from eprjphys.mcp.schemas.power import (
     PowerIntegrityResponse,
     PowerLineProfileRequest,
     PowerMarginsRequest,
+    PowerMultiphysicsRequest,
+    PowerMultiphysicsResponse,
     PowerPdntargetRequest,
     PowerProbePointRequest,
     PowerResistanceRequest,
@@ -48,6 +51,10 @@ from eprjphys.mcp.schemas.power import (
     PowerViastudyRequest,
     PowerZprofileRequest,
 )
+from eprjphys.services.board_voxel_3d_case import (
+    InputValidationError,
+    MemoryBudgetExceededError,
+)
 from eprjphys.services.power_service import (
     run_power_ac_loss,
     run_power_cross_section,
@@ -55,10 +62,12 @@ from eprjphys.services.power_service import (
     run_power_thermal_volume,
     run_power_step_contact,
     OcpNotInstalledError,
+    recompute_power_multiphysics_case,
     run_power_crosstalk,
     run_power_heatmap,
     run_power_line_profile,
     run_power_margins,
+    run_power_multiphysics,
     run_power_pdntarget,
     run_power_probe_point,
     run_power_resistance,
@@ -862,6 +871,117 @@ def handle_power_step_contact(
         board_name=str(out.get("board_name") or source.board_path.name),
     )
     return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "multiphysics",
+    request_model=PowerMultiphysicsRequest,
+    response_model=PowerMultiphysicsResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_multiphysics(
+    req: PowerMultiphysicsRequest,
+    runtime: McpRuntimeContext,
+    call_ctx: ToolCallContext,
+) -> dict[str, Any]:
+    call_ctx.report_progress_sync(0.1, 1.0, "Preparing 3D voxel multiphysics case")
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+
+    def _parse_json_field(raw: str | None, field_name: str) -> Any:
+        if raw is None or not raw.strip():
+            return None
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise McpToolError(
+                f"Invalid JSON in `{field_name}`: {exc}",
+                error_code="INVALID_ARGUMENT",
+            ) from exc
+
+    from eprjphys.solvers.worker_runner import current_cancel
+
+    cancel_token = (
+        current_cancel.set(call_ctx.cancel_event)
+        if getattr(call_ctx, "cancel_event", None) is not None
+        else None
+    )
+    try:
+        try:
+            if req.case_json and req.case_json.strip():
+                raw_case = req.case_json.strip()
+                case_src: Any = (
+                    _parse_json_field(raw_case, "case_json")
+                    if raw_case.startswith("{")
+                    else Path(raw_case)
+                )
+                out = recompute_power_multiphysics_case(
+                    source.board_path,
+                    case_src,
+                    surface="mcp",
+                )
+            else:
+                heat_sources = _parse_json_field(req.heat_sources_json, "heat_sources_json")
+                ports = _parse_json_field(req.ports_json, "ports_json")
+                call_ctx.report_progress_sync(0.4, 1.0, "Solving 3D voxel multiphysics FVM")
+                out = run_power_multiphysics(
+                    source.board_path,
+                    workflow=req.workflow,
+                    component_powers_w=req.component_powers_w,
+                    heat_sources=heat_sources,
+                    demo_synthetic=req.demo_synthetic,
+                    current_a=req.current_a,
+                    ports=ports,
+                    port_mode="auto_exploratory" if req.allow_auto_ports else "explicit",
+                    allow_auto_ports=req.allow_auto_ports,
+                    t_amb_c=req.t_amb_c,
+                    t_init_c=req.t_init_c,
+                    h_top_w_m2k=req.h_top_w_m2k,
+                    h_bot_w_m2k=req.h_bot_w_m2k,
+                    waveform=req.waveform,
+                    t_end_s=req.t_end_s,
+                    n_steps=req.n_steps,
+                    time_scheme=req.time_scheme,
+                    nx=req.nx,
+                    ny=req.ny,
+                    memory_budget_mb=req.memory_budget_mb,
+                    low_precision_opt_in=req.low_precision_opt_in,
+                    surface="mcp",
+                )
+        except InputValidationError as exc:
+            raise McpToolError(
+                str(exc),
+                error_code=exc.error_code,
+            ) from exc
+        except MemoryBudgetExceededError as exc:
+            raise McpToolError(
+                str(exc),
+                error_code="MEMORY_BUDGET_EXCEEDED",
+            ) from exc
+        except ValueError as exc:
+            raise McpToolError(
+                str(exc),
+                error_code="INVALID_ARGUMENT",
+            ) from exc
+    finally:
+        if cancel_token is not None:
+            current_cancel.reset(cancel_token)
+
+    if out.get("run_state") == "cancelled" or out.get("error_code") == "CANCELLED":
+        return {**out, "board_ref": None}
+
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board") or source.board_path.name),
+    )
+    call_ctx.report_progress_sync(1.0, 1.0, "3D voxel multiphysics complete")
+    return {**out, "board_ref": board_ref}
 
 
 __all__ = ["router"]
