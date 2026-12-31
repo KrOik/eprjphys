@@ -17,8 +17,12 @@ from eprjphys.mcp.schemas.signal import (
     SignalExposureRequest,
     SignalFabbandRequest,
     SignalFieldStudyResponse,
+    SignalFoilAcRequest,
+    SignalFoilAcResponse,
     SignalGndnoiseRequest,
     SignalGndnoiseResponse,
+    SignalIbisBoundaryRequest,
+    SignalIbisBoundaryResponse,
     SignalImpedanceRequest,
     SignalImpedanceResponse,
     SignalLoopstudyRequest,
@@ -32,7 +36,9 @@ from eprjphys.services.signal_service import (
     run_signal_coverage,
     run_signal_exposure,
     run_signal_fabband,
+    run_signal_foil_ac,
     run_signal_gndnoise,
+    run_signal_ibis_boundary,
     run_signal_impedance,
     run_signal_loopstudy,
     run_signal_netlist,
@@ -452,6 +458,93 @@ def handle_signal_gndnoise(
     )
     call_ctx.report_progress_sync(1.0, 1.0, "GND noise analysis complete")
     return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "foil_ac",
+    request_model=SignalFoilAcRequest,
+    response_model=SignalFoilAcResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_signal_foil_ac(
+    req: SignalFoilAcRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_signal_foil_ac(
+        source.board_path,
+        net=req.net,
+        frequency_hz=req.frequency_hz,
+        current_rms_a=req.current_rms_a,
+        temp_c=req.temp_c,
+        roughness_model=req.roughness_model,
+        roughness=req.roughness,
+        include_nearby_conductors=req.include_nearby_conductors,
+        include_fields=req.include_fields,
+        include_convergence=req.include_convergence,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "ibis_boundary",
+    request_model=SignalIbisBoundaryRequest,
+    response_model=SignalIbisBoundaryResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_signal_ibis_boundary(
+    req: SignalIbisBoundaryRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    board_path: Path | None = None
+    if any(
+        isinstance(v, str) and v.strip()
+        for v in (req.board_path, req.board_ref, req.board_token)
+    ):
+        source = resolve_request_board_source(
+            runtime,
+            board_path=req.board_path,
+            board_ref=req.board_ref,
+            board_token=req.board_token,
+        )
+        board_path = source.board_path
+    out = run_signal_ibis_boundary(
+        board_path,
+        net=req.net,
+        ibis_path=req.ibis_path,
+        ibis_text=req.ibis_text,
+        model_name=req.model_name,
+        corners=tuple(req.corners),
+        load_ohm=req.load_ohm,
+        load_v=req.load_v,
+        frequency_hz=req.frequency_hz,
+        include_package=req.include_package,
+        temp_c=req.temp_c,
+        surface="mcp",
+    )
+    board_ref = (
+        mint_and_cache_board_ref(
+            runtime,
+            board_path,
+            board_name=str(out.get("board_name") or board_path.name),
+        )
+        if board_path is not None
+        else None
+    )
+    return {"ok": True, **out, **({"board_ref": board_ref} if board_ref else {})}
 
 
 __all__ = ["router"]

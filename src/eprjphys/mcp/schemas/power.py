@@ -6,7 +6,7 @@ so runtime type annotations stay concrete classes after Cython `.pyd` compilatio
 
 from typing import Literal
 
-from pydantic import Field, NonNegativeFloat
+from pydantic import Field, StrictFloat, NonNegativeFloat
 
 from eprjphys.mcp.schemas.board import PadPairSpec, ProbeResponseDetail
 from eprjphys.mcp.schemas.common import (
@@ -242,6 +242,14 @@ class PowerThermalCatalogResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class ThermalPulse(McpRequestModel):
+    """All enabled device powers are applied together, then switched off."""
+
+    heat_s: StrictFloat = Field(ge=0.001, le=86400, description="Heat (s).")
+    cool_s: StrictFloat = Field(ge=0, le=86400, description="Cool (s).")
+    dt_s: StrictFloat = Field(ge=0.001, le=86400, description="Step (s).")
+
+
 class PowerThermalSolveRequest(ThermalSolveOptions, BoardSourceMixin):
     """Input schema for `eprjphys_power_thermal_solve`."""
 
@@ -350,6 +358,85 @@ class PowerThermalSpatialResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+
+class PowerVia3dRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_via_3d`."""
+
+    via_index: int | None = Field(default=None, ge=0, description="Via idx.")
+    net: str | None = Field(default=None, description="Via net.")
+    assumed_plating_um: float | None = Field(default=None, gt=0.0, description="Plating (um).")
+    assumed_barrel_s_m: float = Field(default=5.8e7, gt=0.0, description="Barrel S/m.")
+    assume_nominal_copper: bool = Field(default=False, description="Nominal Cu.")
+    current_a: float | None = Field(default=None, description="Current (A).")
+    levels: list[int] = Field(default=[1, 2, 4], min_length=1, max_length=4, description="Levels.")
+    unconnected_inner_pads: Literal["antipad", "nfp"] = Field(
+        default="antipad", description="Inner pads."
+    )
+    coupled_thermal: bool = Field(default=False, description="Self-heat.")
+    ambient_temp_c: float = Field(default=25.0, description="Ambient (C).")
+    h_conv_w_per_m2k: float = Field(default=10.0, gt=0.0, description="Conv h.")
+    fields: bool = Field(default=False, description="3D fields.")
+
+
+class PowerVia3dResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_via_3d`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
+class PowerThermalVolumeRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_thermal_volume`."""
+
+    refdes: str | None = Field(default=None, description="Refdes.")
+    pins: list[str] | None = Field(default=None, description="Pins.")
+    bounds_mm: list[float] | None = Field(
+        default=None, min_length=4, max_length=4, description="Box [x0,y0,x1,y1]."
+    )
+    side_mm: float = Field(default=6.0, gt=0.0, description="ROI side (mm).")
+    power_w: float = Field(default=0.5, gt=0.0, description="Power (W).")
+    ambient_c: float = Field(default=25.0, description="Ambient (C).")
+    lateral_bc: Literal["adiabatic", "robin_25d", "dirichlet_25d"] = Field(
+        default="robin_25d", description="Lateral BC."
+    )
+    emissivity: float = Field(default=0.85, ge=0.0, le=1.0, description="Emissivity.")
+    include_radiation: bool = Field(default=True, description="Radiation.")
+    include_vias: bool = Field(default=True, description="Vias.")
+    assume_nominal_materials: bool = Field(default=False, description="Nominal mats.")
+    levels: list[int] = Field(default=[1, 2, 3], min_length=1, max_length=4, description="Levels.")
+    fields: bool = Field(default=False, description="3D fields.")
+
+
+class PowerThermalVolumeResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_thermal_volume`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
+class PowerStepContactRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_power_step_contact`."""
+
+    refdes: str = Field(min_length=1, description="Refdes.")
+    step_path: str | None = Field(default=None, description="STEP path.")
+    pins: list[str] | None = Field(default=None, description="Pins.")
+    solid_pins: dict[str, str] | None = Field(default=None, description="Solid->pin map.")
+    bond_material: Literal["solder", "tim"] = Field(default="solder", description="Bond mat.")
+    bond_thickness_um: float = Field(default=50.0, gt=0.0, description="Bond um.")
+    bond_k_w_mk: float = Field(default=50.0, gt=0.0, description="Bond k.")
+    void_fraction: float = Field(default=0.0, ge=0.0, lt=0.5, description="Void frac.")
+    power_w: float = Field(default=1.0, gt=0.0, description="Power (W).")
+    allow_partial_pins: bool = Field(default=False, description="Partial pins.")
+    allow_curved_edges: bool = Field(default=True, description="Curved edges.")
+
+
+class PowerStepContactResponse(McpOutputModel):
+    """Structured output for `eprjphys_power_step_contact`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
 __all__ = [
     "ConductorRectSpec",
     "PadSinkSpec",
@@ -382,4 +469,10 @@ __all__ = [
     "PowerViastudyRequest",
     "RoiBcModeLiteral",
     "ThermalTrialDeviceSpec",
+    "PowerStepContactRequest",
+    "PowerStepContactResponse",
+    "PowerThermalVolumeRequest",
+    "PowerThermalVolumeResponse",
+    "PowerVia3dRequest",
+    "PowerVia3dResponse",
 ]

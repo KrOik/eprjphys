@@ -257,6 +257,22 @@ def create_mcp_asgi_app(
                 await stack.enter_async_context(mgr.run())
             yield
 
+    from eprjphys import __version__
+    from eprjphys.core.sentry_setup import init_sentry, register_environment_resolver
+
+    def _sentry_env() -> str:
+        from eprjphys.server.build_info import get_build_info
+        from eprjphys.server.release_trust import get_runtime_build_trust
+
+        info = get_build_info()
+        trust = get_runtime_build_trust(
+            version=str(info.get("version") or __version__),
+            build_stamp=str(info.get("build_stamp") or "source"),
+        )
+        return "development" if trust.is_dev else "production"
+
+    register_environment_resolver(_sentry_env)
+    init_sentry(surface="mcp")
     starlette_app = Starlette(routes=routes, lifespan=_lifespan)
     guarded_app: ASGIApp = LoopbackOriginGuardMiddleware(starlette_app)
     return guarded_app, managers

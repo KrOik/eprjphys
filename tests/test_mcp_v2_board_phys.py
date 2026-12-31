@@ -58,6 +58,9 @@ EXPECTED_POWER_TOOLS = {
     "eprjphys_power_probe_point",
     "eprjphys_power_line_profile",
     "eprjphys_power_cross_section",
+    "eprjphys_power_via_3d",
+    "eprjphys_power_thermal_volume",
+    "eprjphys_power_step_contact",
 }
 
 EXPECTED_SIGNAL_TOOLS = {
@@ -71,6 +74,8 @@ EXPECTED_SIGNAL_TOOLS = {
     "eprjphys_signal_impedance",
     "eprjphys_signal_return_study",
     "eprjphys_signal_ground_noise",
+    "eprjphys_signal_ibis_boundary",
+    "eprjphys_signal_foil_ac",
 }
 
 ALL_PHYS_TOOLS = EXPECTED_BOARD_TOOLS | EXPECTED_POWER_TOOLS | EXPECTED_SIGNAL_TOOLS

@@ -369,14 +369,69 @@ class SignalGndnoiseResponse(McpOutputModel):
     board_ref: str | None = None
 
 
+class SignalFoilAcRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_signal_foil_ac`."""
+
+    net: str = Field(min_length=1, description="Net.")
+    frequency_hz: float = Field(default=1e7, ge=0.0, description="Freq (Hz).")
+    current_rms_a: float = Field(default=1.0, gt=0.0, description="I RMS (A).")
+    temp_c: float = Field(default=25.0, ge=-55.0, le=250.0, description="Temp (C).")
+    roughness_model: Literal["huray", "groisse", "hammerstad", "smooth"] = Field(
+        default="huray", description="Rough model."
+    )
+    roughness: Literal["smooth", "hvlp", "standard_ed"] = Field(
+        default="hvlp", description="Foil preset."
+    )
+    include_nearby_conductors: bool = Field(default=True, description="Neighbors.")
+    include_fields: bool = Field(default=False, description="2D fields.")
+    include_convergence: bool = Field(default=False, description="Grid conv.")
+
+
+class SignalFoilAcResponse(McpOutputModel):
+    """Structured output for `eprjphys_signal_foil_ac`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
+class SignalIbisBoundaryRequest(BoardSourceMixin):
+    """Input schema for `eprjphys_signal_ibis_boundary`."""
+
+    board_source_alternatives = ("ibis_path", "ibis_text")
+
+    net: str | None = Field(default=None, description="Net.")
+    ibis_path: str | None = Field(default=None, description=".ibs path.")
+    ibis_text: str | None = Field(default=None, description="IBIS text.")
+    model_name: str | None = Field(default=None, description="Model name.")
+    corners: list[Literal["min", "typ", "max"]] = Field(
+        default=["min", "typ", "max"], min_length=1, description="Corners."
+    )
+    load_ohm: float = Field(default=50.0, gt=0.0, description="Load (ohm).")
+    load_v: float = Field(default=0.0, description="Load V (V).")
+    frequency_hz: float = Field(default=1e8, ge=0.0, description="Freq (Hz).")
+    include_package: bool = Field(default=True, description="Pkg RLC.")
+    temp_c: float = Field(default=20.0, description="Temp (C).")
+
+
+class SignalIbisBoundaryResponse(McpOutputModel):
+    """Structured output for `eprjphys_signal_ibis_boundary`."""
+
+    ok: bool = True
+    board_ref: str | None = None
+
+
 __all__ = [
     "CoverageScopeLiteral",
     "ImpedanceSolverLiteral",
     "SignalCoverageRequest",
     "SignalCoverageResponse",
     "SignalFieldStudyResponse",
+    "SignalFoilAcRequest",
+    "SignalFoilAcResponse",
     "SignalGndnoiseRequest",
     "SignalGndnoiseResponse",
+    "SignalIbisBoundaryRequest",
+    "SignalIbisBoundaryResponse",
     "SignalImpedanceRequest",
     "SignalImpedanceResponse",
     "SignalLoopstudyRequest",

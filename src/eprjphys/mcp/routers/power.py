@@ -37,6 +37,12 @@ from eprjphys.mcp.schemas.power import (
     PowerThermalSolveRequest,
     PowerThermalSolveResponse,
     PowerThermalSpatialResponse,
+    PowerVia3dResponse,
+    PowerVia3dRequest,
+    PowerStepContactResponse,
+    PowerStepContactRequest,
+    PowerThermalVolumeResponse,
+    PowerThermalVolumeRequest,
     PowerTriageRequest,
     PowerTriageResponse,
     PowerViastudyRequest,
@@ -45,6 +51,10 @@ from eprjphys.mcp.schemas.power import (
 from eprjphys.services.power_service import (
     run_power_ac_loss,
     run_power_cross_section,
+    run_power_via_3d,
+    run_power_thermal_volume,
+    run_power_step_contact,
+    OcpNotInstalledError,
     run_power_crosstalk,
     run_power_heatmap,
     run_power_line_profile,
@@ -708,6 +718,144 @@ def handle_power_cross_section(
         intent_path=Path(req.intent_path) if req.intent_path else None,
         surface="mcp",
     )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+__all__ = ["router"]
+
+
+@router.tool(
+    "via_3d",
+    request_model=PowerVia3dRequest,
+    response_model=PowerVia3dResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_via_3d(
+    req: PowerVia3dRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_via_3d(
+        source.board_path,
+        via_index=req.via_index,
+        net=req.net,
+        assumed_plating_um=req.assumed_plating_um,
+        assumed_barrel_s_m=req.assumed_barrel_s_m,
+        assume_nominal_copper=req.assume_nominal_copper,
+        current_a=req.current_a,
+        levels=tuple(req.levels),
+        unconnected_inner_pads=req.unconnected_inner_pads,
+        coupled_thermal=req.coupled_thermal,
+        ambient_temp_c=req.ambient_temp_c,
+        h_conv_w_per_m2k=req.h_conv_w_per_m2k,
+        fields=req.fields,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "thermal_volume",
+    request_model=PowerThermalVolumeRequest,
+    response_model=PowerThermalVolumeResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_thermal_volume(
+    req: PowerThermalVolumeRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    out = run_power_thermal_volume(
+        source.board_path,
+        refdes=req.refdes,
+        pins=req.pins,
+        bounds_mm=req.bounds_mm,
+        side_mm=req.side_mm,
+        power_w=req.power_w,
+        ambient_c=req.ambient_c,
+        lateral_bc=req.lateral_bc,
+        emissivity=req.emissivity,
+        include_radiation=req.include_radiation,
+        include_vias=req.include_vias,
+        assume_nominal_materials=req.assume_nominal_materials,
+        levels=tuple(req.levels),
+        fields=req.fields,
+        surface="mcp",
+    )
+    board_ref = mint_and_cache_board_ref(
+        runtime,
+        source.board_path,
+        board_name=str(out.get("board_name") or source.board_path.name),
+    )
+    return {"ok": True, **out, "board_ref": board_ref}
+
+
+@router.tool(
+    "step_contact",
+    request_model=PowerStepContactRequest,
+    response_model=PowerStepContactResponse,
+    lane="normal",
+    read_only=True,
+)
+def handle_power_step_contact(
+    req: PowerStepContactRequest,
+    runtime: McpRuntimeContext,
+) -> dict[str, Any]:
+    source = resolve_request_board_source(
+        runtime,
+        board_path=req.board_path,
+        board_ref=req.board_ref,
+        board_token=req.board_token,
+    )
+    solid_pins = (
+        [(int(k), str(v)) for k, v in req.solid_pins.items()]
+        if req.solid_pins is not None
+        else None
+    )
+    try:
+        out = run_power_step_contact(
+            source.board_path,
+            refdes=req.refdes,
+            step_path=req.step_path,
+            pins=req.pins,
+            solid_pins=solid_pins,
+            bond_material=req.bond_material,
+            bond_thickness_um=req.bond_thickness_um,
+            bond_k_w_mk=req.bond_k_w_mk,
+            void_fraction=req.void_fraction,
+            power_w=req.power_w,
+            allow_partial_pins=req.allow_partial_pins,
+            allow_curved_edges=req.allow_curved_edges,
+            surface="mcp",
+        )
+    except OcpNotInstalledError as exc:
+        raise McpToolError(
+            str(exc),
+            error_code="OCP_NOT_INSTALLED",
+            recovery_hints=["Install optional OCP: pip install cadquery-ocp-novtk"],
+        ) from exc
     board_ref = mint_and_cache_board_ref(
         runtime,
         source.board_path,

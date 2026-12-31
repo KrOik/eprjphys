@@ -213,13 +213,18 @@ yaml_lifecycle: restore
 | `eprjphys power resistance` | `eprjphys_power_resistance` | Measure DC resistance and voltage drop between explicit pads on saved copper. 电阻、焊盘压降、固定端点 | 只读 |
 | `eprjphys power scan` | `eprjphys_power_scan` | Scan all power rails and rank worst voltage drops and thermal risks. 全板压降、全部电源轨、扫描 | 只读 |
 | `eprjphys power solve` | `eprjphys_power_solve` | Solve DC IR drop, current density, via loading, return path and coupled temperature for one rail. ir drop、压降、直流压降、温升、电热、电流密度 | 只读 |
+| `eprjphys power step-contact` | `eprjphys_power_step_contact` | Analyze STEP package-to-pad thermal contact conductance and heat splitting. STEP、封装热接触、接触热阻 | 只读 |
 | `eprjphys power thermal-catalog` | `eprjphys_power_thermal_catalog` | List device heat inputs, their sources and missing power values. 热源清单、封装热阻、器件功耗、thermal catalog | 只读 |
 | `eprjphys power thermal-solve` | `eprjphys_power_thermal_solve` | Estimate board hotspots from device watts or operating currents and compare cooling. 结温、散热仿真、热分析、风冷、降额、thermal study | 只读 |
+| `eprjphys power thermal-volume` | `eprjphys_power_thermal_volume` | Solve multilayer 3D steady thermal conduction with thermal vias and 2.5D coupling. 三维热传导、散热过孔、局部子模型 | 只读 |
+| `eprjphys power via-3d` | `eprjphys_power_via_3d` | Solve multilayer 3D via conduction FEM with optional self-heating. 三维过孔、盲埋孔、孔壁自热 | 只读 |
 | `eprjphys power via-study` | `eprjphys_power_via_study` | Preview via current sharing and DC voltage drop after virtual edits. 过孔分流、过孔研究 | 只读 |
 | `eprjphys signal coverage` | `eprjphys_signal_coverage` | Measure return-path and ground-pour stitching coverage. 回流覆盖率、缝合覆盖 | 只读 |
 | `eprjphys signal crosstalk` | `eprjphys_signal_crosstalk` | Scan edge and broadside NEXT/FEXT crosstalk between traces. 串扰、近端、远端 | 只读 |
 | `eprjphys signal exposure` | `eprjphys_signal_exposure` | Rank EMI and switching interference near clocks and aggressor nets. 辐射、干扰、晶振 | 只读 |
+| `eprjphys signal foil-ac` | `eprjphys_signal_foil_ac` | Solve 2D MQS eddy-current AC copper loss and proximity effect on a routed net. 交流铜损、趋肤效应、邻近效应、涡流 | 只读 |
 | `eprjphys signal ground-noise` | `eprjphys_signal_ground_noise` | Analyze ground return current, plane resonance and coupled noise. 地噪声、地弹、回流电流、谐振 | 只读 |
+| `eprjphys signal ibis-boundary` | `eprjphys_signal_ibis_boundary` | Solve non-linear IBIS DC load-line operating points and AC channel boundaries. IBIS、驱动边界、负载线、端接 | 只读 |
 | `eprjphys signal impedance` | `eprjphys_signal_impedance` | Calculate single-ended and differential impedance, discontinuities and skew on a PCB or cross-section. 阻抗、差分阻抗、偏斜 | 只读 |
 | `eprjphys signal impedance-tolerance` | `eprjphys_signal_impedance_tolerance` | Check impedance tolerance and 2D cross-section fields across fabrication variations. 阻抗公差、截面 | 只读 |
 | `eprjphys signal netlist` | `eprjphys_signal_netlist` | Export a ZIP of Touchstone S-parameters and passive SPICE netlists. 网表导出、散射参数 | 只读 |
