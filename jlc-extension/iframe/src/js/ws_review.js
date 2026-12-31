@@ -595,17 +595,51 @@
       return revUi.tokens;
     }
 
+    function parseReviewInnerLayerIndex(layerName) {
+      const raw = String(layerName == null ? '' : layerName).trim();
+      if (!raw) return null;
+      const innerMatch = /inner(?:[\s_-]?layer)?[\s_-]?(\d+)/i.exec(raw);
+      if (innerMatch) return Number(innerMatch[1]);
+      const altMatch = /^(?:in|signal|plane|mid)[\s_-]?(\d+)$/i.exec(raw);
+      if (altMatch) return Number(altMatch[1]);
+      return null;
+    }
+
+    function classifyReviewLayerKind(layerName) {
+      const low = String(layerName == null ? '' : layerName).trim().toLowerCase();
+      const compact = low.replace(/[\s_-]+/g, '');
+      if (
+        !compact ||
+        compact === 'top' ||
+        compact === 'toplayer' ||
+        compact === 'f.cu' ||
+        compact === 'l1' ||
+        low === '顶层'
+      ) {
+        return 'top';
+      }
+      if (
+        compact === 'bottom' ||
+        compact === 'bottomlayer' ||
+        compact === 'b.cu' ||
+        low === '底层'
+      ) {
+        return 'bottom';
+      }
+      return 'inner';
+    }
+
     function layerColor(name) {
       const t = tok();
       const raw = String(name == null ? '' : name).trim();
       const low = raw.toLowerCase();
       if (low.includes('top') && low.includes('silk')) return t.layerSilkTop;
       if (low.includes('bot') && low.includes('silk')) return t.layerSilkBottom;
-      if (low.includes('top') || (raw && LayerUtils.classifyLayerKind(raw) === 'top')) return t.layerTop;
-      if (low.includes('bot') || LayerUtils.classifyLayerKind(raw) === 'bottom') return t.layerBottom;
+      if (low.includes('top') || (raw && classifyReviewLayerKind(raw) === 'top')) return t.layerTop;
+      if (low.includes('bot') || classifyReviewLayerKind(raw) === 'bottom') return t.layerBottom;
       if (low.includes('multi')) return t.layerMulti;
       if (low.includes('out')) return t.layerOutline;
-      const innerIdx = LayerUtils.parseInnerLayerIndex(raw);
+      const innerIdx = parseReviewInnerLayerIndex(raw);
       if (innerIdx === 2 || /l3/.test(low)) return 'rgb(192, 132, 252)';
       if (innerIdx === 3 || /l4/.test(low)) return 'rgb(56, 189, 248)';
       if (innerIdx === 4 || /l5/.test(low)) return 'rgb(251, 146, 60)';
