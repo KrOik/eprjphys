@@ -6,7 +6,9 @@
 
 在 2.5D 铜层地回流与噪声分析中，**「攻击源注入」** 标签页用于定义向目标地平面注入瞬态回流电流的激励端口。系统根据网表与封装拓扑自动识别板上的开关电源功率回路、高速接口/主控驱动芯片以及瞬态负载接地焊盘，支持按卡片逐一控制各攻击源的启用开关、激励波形类型、峰值电流 $I_{\text{pk}}$、开关或时钟基频 $f_{\text{sw}}$ 与脉冲上升时间 $t_r$，同时支持从板内任意 GND 焊盘手动增补自定义注入源。
 
-![攻击源注入端口卡片与手动添加栏](../assets/gnd-return/gnd-tab-aggressors.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:agg_overview" -->
+![噪声注入源端口卡片与手动添加栏](../assets/gnd-return/gnd-tab-aggressors.png)
+<!-- docs-media:end -->
 
 ## 20.2.2 功能入口 {#功能入口}
 
@@ -33,7 +35,9 @@
    - **`f_sw(MHz)`**：填入 **`12`**（对应 `12 MHz` 基频）；
    - **`t_r(ns)`**：填入 **`4.0`**（对应 `4.0 ns` 脉冲上升沿时间，高频谐波滚降拐点频率约为 $f_{\text{knee}} \approx 0.35 / t_r \approx 87.5\text{ MHz}$）。
 
-![攻击源 Q1 填写梯形开关脉冲 0.35 A / 12 MHz / 4.0 ns 实拍](../assets/gnd-return/v2-gnd-aggressor-q1.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:agg_q1" -->
+![噪声注入源波形与电流/边沿参数配置视图](../assets/gnd-return/v2-gnd-aggressor-q1.png)
+<!-- docs-media:end -->
 
 3. 如需从当前列表中移除某个冗余攻击源，可点击卡片右上角的 **「✕」** 按钮（列表中至少保留 1 个有效攻击源）。
 
@@ -42,7 +46,9 @@
 1. 在标签页最底部点击 **「选择 GND 焊盘手动添加…」** 下拉框，按 `位号.引脚 · 铜层 (X, Y mm)` 格式选取目标接地焊盘。
 2. 点击右侧 **「+ 添加」** 按钮，列表末尾新增一张角色标签为 `自定义` 的攻击源卡片（初始默认值为 `梯形开关脉冲`、`0.5 A`、`1.0 MHz`、`5.0 ns`），并自动处于勾选启用状态。
 
-![底部手动选择 GND 焊盘添加自定义攻击源特写](../assets/gnd-return/gnd-tab-aggressors-step-action.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:agg_action" -->
+![底部手动选择 GND 焊盘添加自定义注入源操作栏](../assets/gnd-return/gnd-tab-aggressors-step-action.png)
+<!-- docs-media:end -->
 
 3. 完成端口与激励参数配置后，点击工作台右上角 **「运行频域与噪声扫描」** 更新全板场图与噪声响应。
 
@@ -73,7 +79,9 @@
 
 - **二维回流场图端口标记**：所有处于勾选状态的攻击源在 [频域二维回流场图](field-map-and-virtual-via.md) 上以暖色圆点标出 `源 1`、`源 2`……；列表中排在首位的已启用攻击源同时作为二维场图的 `1 A` 归一化频域激励基准源，其端口名同步显示在场图顶部标题栏中。
 
-![二维回流场图中的攻击源标注与 1 A 激励基准特写](../assets/gnd-return/gnd-tab-aggressors-step-result.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:agg_result" -->
+![二维回流场图中的注入源标注与激励基准](../assets/gnd-return/gnd-tab-aggressors-step-result.png)
+<!-- docs-media:end -->
 
 - **时频响应与耦合矩阵同步**：调整 `I_pk(A)`、`f_sw(MHz)` 或 `t_r(ns)` 并重新运行扫描后，右侧 [时域地弹与边沿扫描视图](view-noise-tr-sweep.md) 中的时域地弹波形、感应频谱以及 [端口耦合矩阵视图](view-coupling-matrix.md) 中的 `感应地弹` 数值列均按更新后的激励谱重新计算。
 

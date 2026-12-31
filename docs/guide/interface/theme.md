@@ -8,8 +8,12 @@
    - **`浅色工作台`**：固定使用高对比白底浅色配色，适合打印文档截图与明亮环境阅读；
    - **`深色工作台`**：固定使用深灰低眩光配色，适合长时间画板对照。
 
+<!-- docs-media:begin id="interface_theme_light:light" -->
 ![界面主题切换效果：浅色工作台](../assets/interface/v2-theme-light.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="interface_theme_dark:dark" -->
 ![界面主题切换效果：深色工作台](../assets/interface/v2-theme-dark.png)
+<!-- docs-media:end -->
 
 相关教程 · [5.4 面板偏好设置](panel-preferences.md)

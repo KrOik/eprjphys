@@ -6,7 +6,9 @@
   "scripts": {
     "docs:dev": "vitepress dev .",
     "docs:build": "vitepress build .",
-    "docs:preview": "vite preview --outDir .vitepress/dist --host 127.0.0.1"
+    "docs:preview": "vite preview --outDir .vitepress/dist --host 127.0.0.1",
+    "docs:media": "node ../../scripts/docs_media_wrapper.mjs",
+    "docs:verify": "node ../../scripts/docs_media_wrapper.mjs verify"
   },
   "devDependencies": {
     "markdown-it-mathjax3": "^4.3.2",

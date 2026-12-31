@@ -14,6 +14,8 @@
 
 > **按载流热点加密说明**：勾选 **「② 电源缝合」** 时可用；启用后在排孔前先求解各路电源的直流压降与过孔负载，优先在高电流密度瓶颈区域加密电源缝合孔。
 
+<!-- docs-media:begin id="physics_four_step_stitching:step_action" -->
 ![四步缝合规划执行状态与 2.5D 画布预览过孔/短线叠加](../assets/physics/four-step-stitching-step-action.png)
+<!-- docs-media:end -->
 
 相关教程 · [15.2 四步缝合](four-step-stitching.md)

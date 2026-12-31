@@ -6,7 +6,9 @@
 
 板级拓扑工作台内置「器件目录」面板。按类目或关键字筛选核心器件后，可查看分类依据、附近去耦电容、三列引脚表（方向、引脚、网络），也可将任一器件设为框图中心或定位至 PCB 画布。
 
-![拓扑器件目录检索、三列引脚表与交叉定位界面](../assets/topology/filters-directory-export.png)
+<!-- docs-media:begin id="topology_filters_and_directory:directory_overview" -->
+![拓扑器件目录检索、图例筛选与交叉定位界面](../assets/topology/filters-directory-export.png)
+<!-- docs-media:end -->
 
 ## 25.2.2 功能入口 {#功能入口}
 
@@ -24,11 +26,15 @@
 2. 在顶栏搜索框输入型号、位号、厂商名、立创编号（如 `C8734`）、网络名或总线协议名，结果即时更新。
 3. **多位号批量检索**：进入「器件目录」后，用逗号（`,` / `，`）或顿号（`、`）分隔多个位号，例如 `U1、U3、R5`。仅当至少一个分隔项匹配当前板卡的真实位号时启用批量位号模式；普通厂商名或型号里的逗号保持字面匹配。
 
+<!-- docs-media:begin id="topology_filters_and_directory:directory_multi" -->
 ![在器件目录中用顿号同时检索多个位号](../assets/topology/device-directory-multi.png)
+<!-- docs-media:end -->
 
 4. 点击右侧检查器右上角的「器件目录」（激活后显示「返回通路」），按功能类目分组浏览当前匹配器件。
 
-![右侧器件目录列表与返回通路切换按钮特写](../assets/topology/filters-directory-export-step-action.png)
+<!-- docs-media:begin id="topology_filters_and_directory:directory_action" -->
+![右侧器件目录列表与返回通路切换按钮](../assets/topology/filters-directory-export-step-action.png)
+<!-- docs-media:end -->
 
 ### 25.2.3.2 核查属性与引脚 {#核查器件属性、附近去耦与三列引脚表}
 
@@ -39,7 +45,9 @@
 2. 点击「设为中心」以当前器件为中心重排拓扑框图，适合在多 MCU、PMIC 或 FPGA 板上检查局部架构。
 3. 点击「在 EDA 定位」或双击列表项，嘉立创 EDA 平移缩放至该器件并高亮非地网络。
 
-![选中器件属性、设为中心、EDA 定位与三列引脚表特写](../assets/topology/filters-directory-export-step-result.png)
+<!-- docs-media:begin id="topology_filters_and_directory:directory_result" -->
+![选中器件属性、设为中心、EDA 定位与三列引脚表](../assets/topology/filters-directory-export-step-result.png)
+<!-- docs-media:end -->
 
 ## 25.2.4 字段说明 {#参数与界面说明}
 

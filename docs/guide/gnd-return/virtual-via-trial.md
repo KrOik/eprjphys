@@ -8,7 +8,9 @@
 
 关于二维回流场图的图层叠加、固定色标量程与扫频/相位动画控制，可参阅 [频域二维回流场图](field-map-and-virtual-via.md)。
 
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:trial_bar" -->
 ![地回流过孔补偿试算模式工具条与二维回流场画布](../assets/gnd-return/field-map-and-virtual-via-step-action.png)
+<!-- docs-media:end -->
 
 ## 23.4.2 功能入口 {#功能入口}
 
@@ -27,7 +29,9 @@
 2. 在回流瓶颈附近单击绿色网格，候选孔会吸附到网格中心。若没有绿色网格，请检查顶层与底层地铜是否重叠，以及孔径和间距是否符合设计规则。
 3. 放孔过程中如需调整位置，可点击试算提示条中的 **「撤销」** 移除最近放置的一颗候选孔，或点击 **「清空」** 移除全部候选孔。
 
-![嵌入式回流场顶栏中的地回流过孔补偿试算与三态对比切换按钮特写](../assets/gnd-return/gnd-tab-vias-decoupling-step-result.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:decap_result" -->
+![嵌入式回流场对比条（改前 / 改后 / Δ|J|）与画布联动](../assets/gnd-return/gnd-tab-vias-decoupling-step-result.png)
+<!-- docs-media:end -->
 
 ### 23.4.3.2 审阅二维差分对比场图 {#第二步-审阅二维差分对比场图}
 
@@ -36,7 +40,9 @@
    - **青色色阶区域（负值）**：代表加孔后该处铜面的电流密度或地弹电位**下降**（热点得到缓解）；
    - **橙色色阶区域（正值）**：代表加孔后电流向新开辟的低阻抗过孔通道汇聚分流，新孔紧邻局部密度**上升**。
 
-![地回流过孔补偿试算 Δ|J| 差分场图实拍：局部回流密度变化 Δ|J| = 0.323 A/mm²](../assets/gnd-return/v2-gnd-delta-j-field.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:delta_j_field" -->
+![地回流过孔补偿试算 Δ|J| 差分场图实算结果](../assets/gnd-return/v2-gnd-delta-j-field.png)
+<!-- docs-media:end -->
 
 ### 23.4.3.3 核对全频段阻抗增量预览条 {#第三步-核对全频段阻抗增量预览条}
 

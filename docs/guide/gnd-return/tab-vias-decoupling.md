@@ -6,7 +6,9 @@
 
 **「地孔与去耦」** 标签页集中列出跨接在各电源网络与目标地网络之间的全部去耦电容，并集成**基于矩阵分解复用的全频段增量回流试算引擎**。工程师可在此核查每颗去耦电容的自谐振频率（SRF）、封装与安装回路寄生电感（ESL）、等效串联电阻（ESR）及扇出回路面积；通过点击四档容值快捷预设（`开路` / `22n` / `100n` / `1µ`）、微调 `ESR` / `ESL` 或输入精确 `(X, Y)` 坐标添加候选缝合地孔，在不修改原嘉立创 EDA 工程文件的前提下完成全频段改前/改后回路阻抗与二维场分布对比。
 
-![地孔与去耦电容列表、容值预设与寄生参数输入框](../assets/gnd-return/tab-vias-decoupling.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:decap_overview" -->
+![地孔与去耦电容列表、容值预设与虚拟地孔试算区](../assets/gnd-return/tab-vias-decoupling.png)
+<!-- docs-media:end -->
 
 ## 23.2.2 功能入口 {#功能入口}
 
@@ -28,7 +30,9 @@
 
 1. 在目标电容卡片的 **「试算容值(nF)」** 输入框中填入新容值（单位 `nF`），或点击右侧四档快捷预设按钮：**「开路」**（`0 nF`）、**「22n」**、**「100n」**、**「1µ」**（`1000 nF`）。如需评估更换低感封装（如由 `0805` 改为 `0402`）或调整阻尼电阻的效果，可同步编辑下方的 **`ESR(mΩ)`** 与 **`ESL(nH)`** 输入框。
 
-![去耦电容卡片寄生参数与四档容值预设特写](../assets/gnd-return/gnd-tab-vias-decoupling-step-controls.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:decap_controls" -->
+![去耦电容寄生参数与容值预设控件](../assets/gnd-return/gnd-tab-vias-decoupling-step-controls.png)
+<!-- docs-media:end -->
 
 2. 参数变更后，该卡片高亮标记为已修改状态并显示 **「恢复」** 按钮，系统同步触发全频段增量试算：
    - 右侧主视图上方展开 **「回流阻抗预览」** 定量对比条；
@@ -76,7 +80,9 @@
 - **并联反谐振峰抑制**：当不同容值的去耦电容在各自 SRF 之间产生高阻抗并联反谐振尖峰时，可通过轮流切换 **`22n` / `100n` / `1µ`** 预设或微调 **`ESR(mΩ)`**，观察右侧虚线 `预览 |Z_loop|` 与顶部 **`峰值 |Z|`** 读数，筛选全频段包络最平坦的阻容搭配。
 - **候选缝合孔选址评估**：当在某坐标添加候选地孔后预览条显示 `Δ 降` 幅度很小，表明该位置并非高频跨层回流的感抗瓶颈点；可结合左侧二维回流场图的高电流密度亮带或 [端口耦合矩阵视图](view-coupling-matrix.md) 中的候选孔推荐坐标重新选点。
 
-![嵌入式回流场对比条与画布补偿地回流过孔联动特写](../assets/gnd-return/gnd-tab-vias-decoupling-step-result.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:decap_result" -->
+![嵌入式回流场对比条（改前 / 改后 / Δ|J|）与画布联动](../assets/gnd-return/gnd-tab-vias-decoupling-step-result.png)
+<!-- docs-media:end -->
 
 - **试算对比 CSV 联动导出**：处于有效试算预览状态时，点击工作台顶栏 **「导出曲线」**，生成的 `eprjphys_gnd_return_curves.csv` 将自动追加 `试算前回路阻抗(mOhm)`、`试算后回路阻抗(mOhm)` 与 `试算后最大转移阻抗(mOhm)` 三列定量对比数据（详见 [地回流曲线数据导出](curve-csv-export.md)）。
 

@@ -8,7 +8,9 @@
 
 不同于将单项候选补丁按独立收益简单拼接，联合预算寻优同时耦合直流压降、可选回流地压降以及 `100 kHz ~ 30 MHz` 电源分配网络（PDN）频域阻抗目标，输出带认证等级徽标与逐步边际收益的优化步骤表。其中电容换料严格作为 **只读 BOM 选型建议** 呈现，与自动铜皮写板队列完全隔离。
 
-![联合预算寻优抽屉表单、协同对比横幅与优化步骤表](../assets/physics/joint-budget-and-whatif.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:joint_overview" -->
+![联合预算寻优抽屉表单、协同对比卡片与优化步骤表](../assets/physics/joint-budget-and-whatif.png)
+<!-- docs-media:end -->
 
 ## 16.1.2 功能入口 {#功能入口}
 
@@ -26,14 +28,18 @@
 2. 点击页签工具栏中的 **「联合预算寻优 ▾」** 展开预算参数表单。
 3. 填入三维预算上限（例如 **过孔 K = `2`**、**扩线 W = `2`**、**换料 M = `1`**），按需填入 **目标压降 (mV)**（如 `15`），并核对 **「计入回流地直流压降」** 与 **「计入 PDN 目标频段 (100 kHz ~ 30 MHz)」** 复选框。
 
-![联合预算寻优表单控件与预算输入区特写](../assets/physics/joint-budget-and-whatif-step-controls.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:joint_controls" -->
+![联合预算寻优表单控件与 K/W/M 预算输入区](../assets/physics/joint-budget-and-whatif-step-controls.png)
+<!-- docs-media:end -->
 
 ### 16.1.3.2 执行联合预算寻优 {#执行联合预算寻优}
 
 1. 点击 **「运行联合寻优」** 启动只读协同搜索（运行期间按钮显示 `寻优计算中…`）。
 2. 计算完成后，查看结果卡片顶部的 **方案认证徽标**（`已证最小修改集` / `已证预算最优` / `启发式协同方案`）、**已用预算徽标**、4 项核心指标对比卡以及 **协同对比** 横幅。
 
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:joint_v2" -->
 ![联合预算寻优仿真结果：已证最小修改集与 PDN 阻抗峰 39.9 mΩ](../assets/physics/v2-joint-budget-opt.png)
+<!-- docs-media:end -->
 
 ### 16.1.3.3 勾选几何修改步骤 {#勾选几何修改步骤}
 

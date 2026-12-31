@@ -2,7 +2,9 @@
 
 ## 9.2.1 下载完整连接表
 
+<!-- docs-media:begin id="interface_pinout_modal:export_actions" -->
 ![工程引脚连接表汇总统计与导出按钮特写](../assets/interface/pinout-modal-step-action.png)
+<!-- docs-media:end -->
 
 1. 在弹窗中央滚动表格中抽查前 `120` 条器件引脚与网络映射记录（包含未连接悬空引脚 `NC`）。
 2. 导出供表格软件使用的文件：

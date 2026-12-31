@@ -11,7 +11,9 @@
 3. 取消某个类别后想重新显示该类开口时，点击「恢复全部类别」。恢复过程保留各行已有的勾选状态以及手动改过的开孔形状。所有类别均已启用或未载入板卡时，该按钮不可用。
 4. 通过每行左侧复选框增删开口，按外形选择圆孔、矩形、腰圆槽或板边豁口。示例中的 `SW1` 为直径 `2.60 mm` 圆孔，`USB1` 为板边豁口。清单中的 X、Y 坐标分别按小数点对齐，便于纵向扫读误差。
 
+<!-- docs-media:begin id="interface_export_3d_and_panel_drawing:panel_top" -->
 ![地阔星顶板的 9 项开口、线框预览与 SVG 导出格式](../assets/interface/panel-drawing-top.png)
+<!-- docs-media:end -->
 
 ## 9.5.2 导出线框与坐标
 
@@ -31,7 +33,9 @@
 
 切换到「背板」，确认右上角显示「外视镜像」标记。预览与导出文件均按从外部观察背板的方向排列，X 坐标已做镜像处理。导入加工软件时保留该方向，避免重复镜像。
 
+<!-- docs-media:begin id="interface_export_3d_and_panel_drawing:panel_bottom" -->
 ![地阔星示例板的背板外视镜像与轮廓预览](../assets/interface/panel-drawing-bottom.png)
+<!-- docs-media:end -->
 
 本例背板保留完整外轮廓。选择「Gerber (.gko)」，点击「导出图纸」。在 Gerber 查看器中核对外形尺寸为 `53.34 × 22.86 mm`。界面预览保留一位小数，显示为 `53.3 × 22.9 mm`。
 

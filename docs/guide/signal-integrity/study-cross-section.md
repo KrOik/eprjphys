@@ -12,7 +12,9 @@
 
 关于同一面板上半区的制造公差统计合成与板厂兼容叠层选型，可参阅 [制程公差带分析](study-fabband-section.md)。
 
-![5 类二维横截面场下拉切换与场分布画布特写](../assets/signal-integrity/study-fabband-section-step-extra.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:cross_extra" -->
+![二维横截面场下拉切换与场分布画布特写](../assets/signal-integrity/study-fabband-section-step-extra.png)
+<!-- docs-media:end -->
 
 ## 18.4.2 功能入口 {#功能入口}
 
@@ -31,7 +33,9 @@
 2. 在顶部 **「网络」** 下拉框中选择需要观察横截面电磁场的具体受控网络或差分对（如 `USB_P / USB_N`）。
 3. 点击 **「公差带与截面场」** 按钮启动二维截面求解。
 
-![「公差带与截面场」参数设置与截面场默认电势渲染](../assets/signal-integrity/study-fabband-section-step-live-wc.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:live_wc" -->
+![「公差带与截面场」最坏情况公差带判定与默认电势分布](../assets/signal-integrity/study-fabband-section-step-live-wc.png)
+<!-- docs-media:end -->
 
 ### 18.4.3.2 配置截面场求解参数 {#第二步-配置截面场求解参数}
 
@@ -43,7 +47,9 @@
 1. 向下滚动至结果区底部的 **「截面场」** 区域，查看画布顶部状态条输出的 `网络名 · 求解后端 · 峰值` 读数。
 2. 点击 **「截面场」** 下拉框，依次切换 **电势 V**、**电场 V/m**、**磁场 A/m**、**表面电流 A/m** 与 **功率密度 W/m²**，对比走线边缘、介质层内部及参考平面正下方的场强集中区域。
 
-![切换截面场下拉框至「表面电流 A/m」的二维截面分布实拍图](../assets/signal-integrity/study-fabband-section-step-live-field.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:cross_field" -->
+![二维横截面电磁场分布实算图](../assets/signal-integrity/study-fabband-section-step-live-field.png)
+<!-- docs-media:end -->
 
 ## 18.4.4 参数说明 {#参数与界面说明}
 

@@ -10,7 +10,9 @@
 - **探针测算**：支持按区域包围盒、网络或铜层查询局部图元计数（`board inspect`）。支持对指定引脚对测算网格化直流电阻与压降（`power resistance`）。
 - **规划与写入分离**：受控布线、蛇形等长、补孔提案默认采用只读规划模式。经复核确认后再显式调用应用命令写入目标板卡。
 
-![本地引擎状态弹窗：面板、MCP 与 CLI 活跃计数及运行参数](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:begin id="automation_engine_mcp_and_status:step_action" -->
+![本地引擎状态弹窗：面板、MCP 与 CLI 活跃计数、MCP 配置命令与运行参数](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:end -->
 
 > 图中展示 **「本地计算引擎」** 状态窗口，汇总本机守护进程就绪状态以及来自扩展面板、MCP、CLI 的并发任务计数。
 

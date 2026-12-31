@@ -9,7 +9,9 @@
    - **内层反焊盘净空**：如 `0.20 mm`；
    - **板边安全间距**：针对需要铣边或 V-CUT 拼板的板卡，可设为 `0.30 mm` 及以上，留足机械分板公差带。
 
+<!-- docs-media:begin id="rules_impedance_and_via:v2_clearance" -->
 ![安全间距与反焊盘净空参数填写示例](../assets/rules/v2-rules-clearance.png)
+<!-- docs-media:end -->
 
 ## 11.6.2 安全间距与反焊盘净空表
 

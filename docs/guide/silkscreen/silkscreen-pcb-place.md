@@ -6,7 +6,9 @@
 
 在嘉立创 EDA 专业版在线编辑环境中，合规认证与丝印标识工作台支持将单枚标识、组合丝印条或矢量化自定义徽标直接写入当前打开的 PCB 文档。通过右侧 **「放置参数」** 面板，工程师可精确指定目标物理图层（顶/底层丝印或顶/底层铜箔）、物理高度与单位、旋转角度、镜像放置、图元锁定及板框锚点坐标，点击 **「放置到 PCB」** 即可完成写板并同步登记至本次放置记录。
 
-![实板预览画布选框交互与位置调整特写](../assets/silkscreen/library-and-single-mode-step-result.png)
+<!-- docs-media:begin id="silkscreen_single_and_parametric:step_result" -->
+![单标实板预览选框与底部标准代号摘要特写](../assets/silkscreen/library-and-single-mode-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 实板画布上的图元选框（拖拽调整坐标、四角缩放尺寸、顶部手柄旋转角度）、`②` 交互操作提示条、`③` 底部当前标识标准代号与建议最小高度读数。
 
@@ -32,7 +34,9 @@
    - 勾选或取消 **「镜像放置」**（目标图层为 `底层丝印` 或 `底层铜箔` 时建议开启）；
    - 勾选或取消 **「锁定图元」**（勾选后图元写入 PCB 即带有位置锁定属性，减少后续布线时的误拖动）。
 
-![放置参数表单全量字段特写](../assets/silkscreen/preview-export-and-extlink-step-result.png)
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_result" -->
+![右侧参数面板与来源参考外链入口特写](../assets/silkscreen/preview-export-and-extlink-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 右侧「放置参数」面板中的目标图层、高度与单位、自动宽度、旋转角度、镜像放置、锁定图元及放置锚点/坐标输入框、`②` 下方参考信息卡片。
 
@@ -45,7 +49,9 @@
 2. **复核线宽估算**：查看右侧 **「线宽估算」** 卡片中的 `估算最小线宽` 读数与建议最小高度提示，确认符合制板厂丝印或铜箔蚀刻线宽规范。
 3. **写入嘉立创 EDA 画布**：点击工作台顶栏右上角主按钮 **「放置到 PCB」**。写入完成后，顶栏状态条反馈放置成功提示，同时新图元记录追加至右侧底部 **「本次放置记录」**。
 
-![顶栏右上角放置到 PCB 主按钮位置特写](../assets/silkscreen/preview-export-and-extlink-step-controls.png)
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_controls" -->
+![7 种 PCB 阻焊色板切换按钮与网格开关特写](../assets/silkscreen/preview-export-and-extlink-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 预览区阻焊配色与网格控制条、`②` 顶栏最右侧蓝色主按钮「放置到 PCB」。
 

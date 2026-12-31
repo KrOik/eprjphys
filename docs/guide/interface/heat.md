@@ -2,7 +2,9 @@
 
 ## 8.4.1 录入器件发热功耗
 
-![在供电与负载抽屉中录入 U4 与 U1 的器件发热功耗](../assets/interface/v2-intent-power-devices.png)
+<!-- docs-media:begin id="interface_power_intent:heat" -->
+![在供电与负载抽屉中录入器件发热功耗列表](../assets/interface/v2-intent-power-devices.png)
+<!-- docs-media:end -->
 
 1. 在右下方 **「器件发热功耗列表 (W)」** 区域点击 **「+ 添加器件」**，按目标评估工况填入主要发热芯片的封装热耗散功率。以 **立创·DAPLINK仿真下载器**（`5.0 V` 转 `3.3 V` LDO 供电架构，压差功耗 $P_{\text{LDO}} = (V_{\text{in}} - V_{\text{out}}) \times I_{\text{load}}$）为例：
    - **常规轻载调试工况（负载 `50 mA`、室温 `25 °C`）**：LDO 稳压器 `U4` 填入 `0.085 W`（$(5.0 - 3.3)\text{ V} \times 0.05\text{ A}$），主控 MCU `U1` 填入 `0.099 W`（此工况下整板稳态最高温度约为 `35.80 °C`；`25 mA` 烧录工况下约为 `31.06 °C`）；

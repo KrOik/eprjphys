@@ -15,9 +15,13 @@
 
 2. 点击参数栏最右侧的 **「重算眼图」** 按钮，刷新信道指标卡片与眼图包络曲线。
 
+<!-- docs-media:begin id="si_tdr_and_eye:v2_badge" -->
 ![「TDR 与统计眼图」接口规范徽标与配置重算结果](../assets/signal-integrity/v2-si-tdr-zh-badge.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="si_tdr_and_eye:action" -->
 ![RJ / DJ 抖动输入框、目标误码率下拉与「重算眼图」按钮特写](../assets/signal-integrity/study-tdr-eye-step-action.png)
+<!-- docs-media:end -->
 
 ## 19.2.2 接收机均衡与抖动设置主栏
 

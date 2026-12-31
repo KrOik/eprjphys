@@ -6,7 +6,9 @@
 
 **右侧对象检查器** 位于工作台主面板最右侧（宽度 `320–360 px`），在物理预检、设计审查、硬件预检与版本管理工作区之间共享统一的详情视图。未选中具体条目时展示当前电源网络的核心指标与多尺度耦合摘要；选中表格行或画布对象后切换为该对象的定量判定凭据、针对性优化建议与嘉立创 EDA 画布定位操作。
 
-![右侧对象检查器选中跨分割对象时的完整详情面板](../assets/interface/layout-and-inspector-step-result.png)
+<!-- docs-media:begin id="interface_layout_and_inspector:inspector_selected" -->
+![右侧对象检查器选中问题条目时的完整详情面板](../assets/interface/layout-and-inspector-step-result.png)
+<!-- docs-media:end -->
 
 ## 5.3.2 功能入口 {#功能入口}
 
@@ -27,7 +29,9 @@
 
 在物理预检工作区完成求解且尚未点选单条问题时，检查器默认展示整条电源轨的全局求解概况：
 
+<!-- docs-media:begin id="interface_layout_and_inspector:inspector_summary" -->
 ![未选中单条问题时的当前网络摘要与耦合信息](../assets/interface/layout-and-inspector-step-action.png)
+<!-- docs-media:end -->
 
 1. **当前网络摘要**：以 4 张紧凑指标卡呈现 `最大压降`、`峰值电流密度 |J|`、`最高温度 Tmax` 与 `最大温升 ΔT`。
 2. **多尺度耦合与接触校验**：当高级求解参数开启了「热点区域精算」或「过孔接触校准」时，额外展示 `耦合后负载压降`、`精算子域数` 与 `已校准接触数`。

@@ -6,7 +6,9 @@
 
 **「敏感端探针」** 标签页用于配置目标地平面上对地弹电压波动（Ground Bounce）敏感的参考地观测节点。系统自动识别板卡上的模拟前端参考地、晶振与时钟接地端、USB 或排针对外接口共模参考地以及核心芯片参考地焊盘；工程师可为每个观测端独立设定 **「噪声预算 (mV)」** 上限，作为顶部核心指标告警、右侧频谱与边沿扫描参考阈值线以及耦合矩阵诊断分级的判定基准。
 
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:vic_overview" -->
 ![敏感端探针卡片与噪声预算设置](../assets/gnd-return/gnd-tab-victims.png)
+<!-- docs-media:end -->
 
 ## 20.3.2 功能入口 {#功能入口}
 
@@ -29,7 +31,9 @@
 1. 勾选需要纳入转移阻抗曲线、感应地弹频谱与耦合矩阵评估的敏感端；暂不关注的探针可取消左上角复选框（卡片置灰停用）。
 2. 在每张卡片的 **「噪声预算 (mV)」** 输入框中设定允许的峰值地弹上限。例如在 **「立创·DAPLINK仿真下载器」** 中，将无源晶振 `X1` 的参考地预算设为 **`25` mV**，对外接口 `P1` 共模参考地设为 **`20` mV**。
 
-![敏感端 X1 设置 25 mV 噪声预算与全板观测探针列表实拍](../assets/gnd-return/v2-gnd-victim-25mv.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:vic_25mv" -->
+![敏感端噪声预算与全板观测探针列表](../assets/gnd-return/v2-gnd-victim-25mv.png)
+<!-- docs-media:end -->
 
 3. 如需移除不需要的探针卡片，可点击卡片右上角的 **「✕」** 按钮（列表中至少保留 1 个敏感观测端）。
 
@@ -37,7 +41,9 @@
 
 1. 如需监测特定连接器屏蔽壳接地脚、ADC 模拟地引脚或测试点（如 `TP6`）的地电位抖动，可在列表底部点击 **「选择 GND 焊盘手动添加…」** 下拉框选中对应焊盘，点击 **「+ 添加」**。
 
-![接口共模敏感端卡片与底部手动添加探针栏特写](../assets/gnd-return/gnd-tab-victims-step-action.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:vic_action" -->
+![敏感端探针卡片与底部手动添加探针栏](../assets/gnd-return/gnd-tab-victims-step-action.png)
+<!-- docs-media:end -->
 
 2. 新增的 `自定义` 探针卡片默认赋予 `15.0 mV` 噪声预算，可按实际电路抗扰度修改。
 3. 点击工作台右上角 **「运行频域与噪声扫描」**，更新跨端转移阻抗 $|Z_{21}|$、感应地弹波形与耦合矩阵判定结果。
@@ -64,7 +70,9 @@
   - 右侧 [时域地弹与边沿扫描视图](view-noise-tr-sweep.md) 中的 `地弹频谱` 与 `t_r 扫描` 子图自动叠加水平虚线 **`敏感端预算 XX mV`**；
   - 右侧 [端口耦合矩阵视图](view-coupling-matrix.md) 将每一对 `攻击源 × 敏感端` 的仿真 `感应地弹` 与该探针设定的独立 `预算` 逐行对比并生成诊断建议卡片。
 
-![敏感端感应地弹曲线与最低预算水平参考线特写](../assets/gnd-return/gnd-tab-victims-step-result.png)
+<!-- docs-media:begin id="gnd_tab_aggressors_and_victims:vic_result" -->
+![敏感端感应地弹曲线与预算参考线](../assets/gnd-return/gnd-tab-victims-step-result.png)
+<!-- docs-media:end -->
 
 ### 20.3.5.2 配置建议 {#结果分析与配置建议}
 

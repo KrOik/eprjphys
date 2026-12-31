@@ -6,7 +6,9 @@
 
 EprjPhys 工作台提供统一的键盘快捷键映射与画布/表格鼠标交互方式，支持通过键盘在 5 个主工作区与 4 个全宽工作台之间切换、调整全局文字与控件缩放比例，并通过列表单击与双击与嘉立创 EDA 画布保持交叉定位联动。
 
+<!-- docs-media:begin id="getting_started_shortcuts_and_menus:cheatsheet" -->
 ![EprjPhys 左侧工作区快捷键、底栏缩放与画布交互总览](../assets/getting-started/shortcuts-cheatsheet.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 左侧导航栏 9 个工作区映射（`Alt+1` 至 `Alt+9`）与底部「规则」、`②` 二维画布缩放平移与上下分隔条、`③` 数据表单击查看详情与双击画布定位、`④` 底部状态栏界面缩放控件（`Ctrl+-` / `Ctrl+0` / `Ctrl++`）。
 
@@ -26,7 +28,9 @@ EprjPhys 工作台提供统一的键盘快捷键映射与画布/表格鼠标交�
 
 单击 EprjPhys 面板空白区域使其获得焦点后，可使用 `Alt+1` 至 `Alt+9` 切换对应工作区：
 
+<!-- docs-media:begin id="getting_started_shortcuts_and_menus:step_controls" -->
 ![左侧导航栏 Alt+1 至 Alt+9 工作区映射](../assets/getting-started/shortcuts-step-controls.png)
+<!-- docs-media:end -->
 
 | 快捷键 | 导航栏简称 | 工作区全称 | 主要用途 |
 | --- | --- | --- | --- |
@@ -44,7 +48,9 @@ EprjPhys 工作台提供统一的键盘快捷键映射与画布/表格鼠标交�
 
 使用全局控制快捷键调整界面比例或操作表单与浮层：
 
+<!-- docs-media:begin id="getting_started_shortcuts_and_menus:step_result" -->
 ![底栏界面缩放控件与设置按钮](../assets/getting-started/shortcuts-step-result.png)
+<!-- docs-media:end -->
 
 | 快捷键 | 对应界面按钮 | 功能说明 |
 | --- | --- | --- |

@@ -8,7 +8,9 @@
 
 全部数值计算由本机或指定求解器引擎以确定性算法离线执行，不依赖公网算力或生成式模型推理。本教程统一以立创开源工程 **立创·DAPLINK仿真下载器** 作为演示板卡。
 
+<!-- docs-media:begin id="getting_started_overview:overview" -->
 ![EprjPhys 工作台架构与立创·DAPLINK仿真下载器总览](../assets/getting-started/overview.png)
+<!-- docs-media:end -->
 
 > 图中展示左侧 9 个顶层工作区与全局「规则」入口、顶部设计上下文条、2.5D 物理求解主视口，以及底部引擎运行状态与本地缓存指示。
 
@@ -36,7 +38,9 @@
 
 ## 1.1.5 热图示例 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="getting_started_overview:overview_result" -->
 ![2.5D 物理场热图、核心指标卡与支路安全承载力列表](../assets/getting-started/overview-step-result.png)
+<!-- docs-media:end -->
 
 <span id="指标分析与优化建议"></span>
 

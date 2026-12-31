@@ -6,7 +6,9 @@
 
 为适应深浅主题展示、团队硬件设计评审投影以及技术文档配图需求，板级拓扑工作台支持从画布右上角工具栏直接调起 **拓扑样式编辑器与颜色选择器弹窗**。工程师可切换 **3 套内置预设** 或保存最多 **30 套自定义配色方案**，按 7 类器件卡片设置角标形状、角标色、填充色与边框线型，按 3 类通路设置颜色、线型与线宽，并在背景拓扑画布及底栏图例上同步查看渲染效果。
 
-![画布显示设置工具栏与拓扑配色入口](../assets/topology/overview-and-canvas-step-controls.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_controls" -->
+![板级拓扑顶部控制栏与画布工具栏特写](../assets/topology/overview-and-canvas-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶部拓扑视图栏、`②` 穿透与类目筛选栏、`③` 导出与重新解析按钮、`④` 画布右上角交互工具栏（点击其中眼睛图标「显示设置 → 显示颜色与线型…」即可打开配色编辑器）。
 
@@ -36,7 +38,9 @@
 2. **配置 3 类通路连线样式**：
    - 切换至 **「通路与线束」** 样式表，针对 `电源`、`数据`、`时钟` 三类通路逐行设置 **颜色**、**线型**（`实线` / `虚线` / `点线` / `点划线`）与 **线宽**（`1`–`4 px`）。
 
-![器件角标、边框高亮与多域连线画布渲染特写](../assets/topology/overview-and-canvas-step-action.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_action" -->
+![主控中心框图布局与多域连线画布渲染](../assets/topology/overview-and-canvas-step-action.png)
+<!-- docs-media:end -->
 
 > 图中展示器件卡片右下角分类彩色角标、中心器件边框跟随角标色高亮，以及电源实线（橙色）、数据虚线（蓝色）与合并线束自动加粗的画布渲染效果。
 
@@ -50,7 +54,9 @@
 
 ## 25.3.4 参数说明 {#参数与界面说明}
 
-![画布底栏图例随通路颜色与线型联动显示特写](../assets/topology/filters-directory-export-step-controls.png)
+<!-- docs-media:begin id="topology_filters_and_directory:legend_controls" -->
+![画布底栏按域图例筛选与恢复控件](../assets/topology/filters-directory-export-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出底栏「电源」「数据」「时钟」图例线段，其颜色与虚实线型与通路样式表设定保持联动更新。
 

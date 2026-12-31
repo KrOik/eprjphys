@@ -2,12 +2,16 @@
 
 ## 7.3.1 部署与重连
 
+<!-- docs-media:begin id="interface_engine_modal_and_daemon:update_action" -->
 ![部署与修复按钮组、计算任务列表与技术详情](../assets/interface/engine-modal-step-action.png)
+<!-- docs-media:end -->
 
 1. **首次部署或引擎未启动**：展开 **「部署与修复」** 分区，按弹窗引导复制 `uv` 安装命令、后端 Wheel 安装命令与 `eprjphys daemon start` 启动命令在 PowerShell 中运行（本机已有 Python 3.11 或更高版本 时也可点击 **「复制 pip 安装」**）；服务启动后点击弹窗顶部的 **「重新连接」** 刷新连接状态。详细终端部署步骤见 [本地求解器部署](../getting-started/engine-setup.md)。
 2. **接入 AI 助手（Skill 与 MCP）**：展开 **「接入 AI 助手 · Skill 与 MCP」** 分区，可点击 **「复制给 AI 的安装说明」** 获取带当前版本与端口信息的标准部署指令，或选择 JSON / Codex TOML 格式点击 **「复制生成命令」** 在终端导出 MCP 客户端配置。
 
+<!-- docs-media:begin id="interface_engine_modal_and_daemon:agent_setup" -->
 ![引擎弹窗中的 AI 助手安装说明与 MCP 配置生成命令](../assets/interface/engine-agent-setup.png)
+<!-- docs-media:end -->
 
 3. **引擎版本更新**：当检测到预下载的兼容更新包且顶部显示 **「空闲升级」** 时，可在在途任务归零后点击执行平滑切换；内网离线环境可展开 **「更新与离线管理」** 使用 **「使用离线包」**。
 

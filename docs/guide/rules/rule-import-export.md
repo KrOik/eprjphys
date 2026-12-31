@@ -6,7 +6,9 @@
 
 在多人协作硬件项目或跨设备评审场景中，不同工程师若使用不一致的压降、温升、阻抗公差或安全净空阈值，容易得出不一致的预检分级。通过「设计规则」弹窗左下角的 **「导出配置」** 与 **「导入配置」** 功能，可将当前全部物理规则与自定义板级拓扑样式打包为标准 JSON 文件进行版本化归档与共享。
 
+<!-- docs-media:begin id="rules_management_and_sync:step_result" -->
 ![设计规则底栏：规则优先级提示、预设下拉框、JSON 导入导出与应用确认按钮](../assets/rules/rule-management-step-result.png)
+<!-- docs-media:end -->
 
 ## 10.3.2 功能入口 {#功能入口}
 

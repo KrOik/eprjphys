@@ -10,7 +10,9 @@
 - 表格行支持双向联动：单击条目后上方二维画布平滑缩放并聚焦对应包围盒，右侧对象检查器同步刷新 **「变更概要」**；
 - 对比完成后，顶部工具条主按钮切换为 **「导出 ECN」**，支持导出标准 UTF-8 CSV 变更表用于工程评审与 PLM 归档。
 
+<!-- docs-media:begin id="review_diff_and_tables:ecn_overview" -->
 ![设计审查底部 ECN 变更表、严重度筛选芯片与右侧变更概要检查器](../assets/review/tab-ecn.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 顶部工具条主按钮「导出 ECN」、`②` 底部「ECN 变更」页签与抽屉「收起 / 展开」按钮、`③` 关键词搜索框与 5 档严重度筛选芯片、`④` ECN 变更表 5 列明细、`⑤` 右侧对象检查器「变更概要」与「定位画布」按钮。
 
@@ -31,7 +33,9 @@
 2. 在筛选行左侧搜索框（占位提示：`筛选编号、位号、网络、描述…`）输入关键字（例如 `3V3`），表格按匹配条件过滤对应电源轨或网络的变更项（如 `ECN-004`：`+3V3` 走线宽度 `0.279 mm → 0.406 mm`）。
 3. 点击搜索框右侧的严重度筛选芯片 **「全部」**、**「高风险」**、**「高」**、**「中」** 或 **「低」**，按风险等级查看对应子集。
 
-![在 ECN 变更页签检索 3V3 并结合严重度芯片过滤变更条目](../assets/review/v2-ecn-3v3-filter.png)
+<!-- docs-media:begin id="review_diff_and_tables:ecn_filter" -->
+![在 ECN 变更页签检索 3V3 并过滤变更条目](../assets/review/v2-ecn-3v3-filter.png)
+<!-- docs-media:end -->
 
 > 图中展示 `c40a9a9f → 5cb74a07` 版本对比下检索 `3V3` 后的 ECN 过滤列表与风险等级芯片状态。
 
@@ -43,7 +47,9 @@
    - 右侧对象检查器更新 **「变更概要」**（变更类型芯片、风险徽章、标题、详细说明、编号、类别、位号、网络、铜层、包围盒坐标）及 **「定位画布」** 按钮。
 2. 平移或缩放画布浏览其他区域后，点击右侧检查器中的 **「定位画布」** 可重新聚焦当前选中 ECN 的坐标范围。
 
+<!-- docs-media:begin id="review_diff_and_tables:ecn_inspector" -->
 ![右侧对象检查器变更详情与关联物理归因面板](../assets/review/tab-ecn-step-result.png)
+<!-- docs-media:end -->
 
 > 图中特写展示选中 ECN 后的右侧对象检查器联动区域：`①` 检查器标题、`②` 阻抗违例归因卡、`③` `+3V3` 压降归因卡、`④` `+5V0` 压降归因卡。
 
@@ -52,7 +58,9 @@
 1. 核对当前对比基线与变更列表后，点击顶部工作区工具条右上角主按钮 **「导出 ECN」**。
 2. 浏览器下载 `eprjphys_ecn_<基线A>_vs_<目标B>.csv` 文件，包含 8 列标准表头：`id,severity,category,refdes,net,layer,title,detail`。
 
+<!-- docs-media:begin id="review_diff_and_tables:ecn_toolbar" -->
 ![顶部工具条对比基线摘要与导出 ECN 按钮特写](../assets/review/tab-ecn-step-action.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 当前对比基线与变更计数、`②` 「重新对比」与「导出离线报告」次按钮、`③` 主按钮 **「导出 ECN」**。
 

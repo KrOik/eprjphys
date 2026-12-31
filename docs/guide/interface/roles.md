@@ -2,7 +2,9 @@
 
 ## 8.2.1 指定电流注入源
 
+<!-- docs-media:begin id="interface_power_intent:roles" -->
 ![当前网络供电端与用电端三态角色切换及独立负载电流录入](../assets/interface/power-intent-step-action.png)
+<!-- docs-media:end -->
 
 1. 在左下方 **「供电端与用电端（当前网络）」** 列表中查看挂载在该电源轨上的所有器件位号（多引脚并联焊盘标注 `×N`）以及顶部统计摘要 `源(X) | 载(Y) | 已设电流合计 Z A`。
 2. 点击每行器件右侧的三个角色按钮调整其在直流求解中的边界条件：

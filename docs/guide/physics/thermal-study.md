@@ -38,13 +38,17 @@
 2. 保留「走线与铜皮扩散」「过孔层间导热」「板边散热」。关闭「端子散热」、焦耳热、焊盘单独分配、高级封装模型。
 3. 本例不勾选「自适应网格复核」。点击「快速热检」或等待自动重算完成。点选 `U1` 查看右侧附近板温。
 
-![35 °C 环境下两个热源共 0.0202 W，最高板温 36.3 °C](../assets/physics/thermal-board-baseline.png)
+<!-- docs-media:begin id="physics_thermal_study:baseline" -->
+![35 °C 自然对流基准热检板温分布与指标栏](../assets/physics/thermal-board-baseline.png)
+<!-- docs-media:end -->
 
 ### 切换强制风冷 {#运行自适应网格热检基准对比与写回草稿}
 
 确认无旧基准后，点击「对比风冷」。面板锁定当前结果作为基准，选择「双面吹风」、风速 **1.5 m/s**，「特征长」「顶 h」「底 h」留空，其余条件保持不变。
 
-![同一功耗下加风，最高板温比自然对流低约 0.5 °C](../assets/physics/thermal-board-air.png)
+<!-- docs-media:begin id="physics_thermal_study:air_compare" -->
+![切换风冷后对比基准温差与板温分布变化](../assets/physics/thermal-board-air.png)
+<!-- docs-media:end -->
 
 | 结果 | 自然对流 | 双面风冷 |
 | --- | ---: | ---: |
@@ -77,6 +81,32 @@
 ## 13.6.7 复核热点 {#注意事项与常见问题}
 
 先确认热收支与边界迭代均通过，再加密网格复核。网格变化带来的温差接近散热收益时，以实测结果为准。触发资源上限或未完成复核时，保留网格说明与未验证状态。 <!-- eds-allow: copy -->
+
+### 瞬态板温与回放
+
+在「发热源分析」核对环境温度、对流、网格和每个已启用器件的耗散功率（W）。关闭焦耳热和自适应网格复核，展开「瞬态板温 · 加热与冷却」，填入加热时长、冷却时长和最大步长（s），选择「计算瞬态」。返回后定位到加热结束帧。选择全板峰值或器件附近板温，拖动游标或「播放」。每 0.3 秒切换一个求解帧，物理时刻以读数为准。全程色标固定。
+
+初温等于环境温度。器件同步恒功率加热，到达关断时刻后全部断电，环境保持不变。功率读数表示截至该帧的时间段，初帧显示接通功率。每段末步按实际剩余时间缩短。2.5D 后向欧拉求解计入铜和介质热容，忽略封装热容和走线焦耳热。器件读数是接触区板温，不能当作瞬态结温或签核依据。将最大步长减半，比较同一时刻温度，再独立复核空间网格。
+
+以下示例以 25 °C 环境、1 mm 网格对内置示例板 U1 施加 0.5 W 假定功耗。将配置保存为 `pulse.json`。
+
+```json
+{
+  "ambient_temp_c": 25, "dx_mm": 1,
+  "devices": [{"refdes": "U1", "dissipation_w": 0.5}],
+  "transient": {"heat_s": 10, "cool_s": 10, "dt_s": 2}
+}
+```
+
+```powershell
+eprjphys power thermal-solve src/eprjphys/demo/eprjphys_demo.epro2 --config pulse.json --include-fields --out-json frames.json
+```
+
+同一配置加上已同步板卡的 `board_token` 即可 POST 到 `/api/v1/board/thermal`。返回的 `times_s`、`peak_temp_c`、`total_power_w`、`devices[].board_temp_c` 和 `fields[时间序号][层序号].temp_c` 使用相同帧序。CLI 省略 `--include-fields` 时只保留时序及摘要。输入热量与逐步绝对热平衡残差积分分别见 `input_energy_j`、`integrated_abs_balance_error_j`（J）。
+
+时长和步长范围为 0.001–86400 s，冷却可为 0。最多 120 步，含初帧的网格、层数和帧数乘积最多 200 万。超出限制时先缩短观察窗口。热边界未收敛、能量残差积分超过 0.1% 输入热量与 10⁻⁷ J 中的较大值时不返回回放结果。
+
+接口的 `energy.input_j`、`energy.stored_j` 和 `energy.rejected_j` 是与帧一一对应的累计焦耳数：分别来自每一步的实际热源、所有热节点的热容与温度变化，以及模型向环境和定温边界排出的热。三者独立计算；冷却阶段储热应下降，排热仍可增加。关断帧的「上一步功率」表示刚结束的加热区间，不代表继续供电。
 
 ## 13.6.8 相关教程 {#相关教程}
 

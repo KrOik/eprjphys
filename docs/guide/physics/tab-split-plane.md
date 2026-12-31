@@ -8,7 +8,9 @@
 
 **「地平面跨分割」** 标签页在每次执行 **「同步并检查」** 时自动对整板信号拓扑执行回流连续性扫描，逐条列出严重度、信号网络、走线层/参考层、跨距数值及优化建议，并提供转入独立地回流工作台的联动入口。
 
-![「地平面跨分割」标签页、跨分割明细表与地回流扫描台联动按钮](../assets/physics/tab-split-plane.png)
+<!-- docs-media:begin id="physics_tab_split_plane:overview" -->
+![「地平面跨分割」标签页、跨分割明细表与独立地回流扫描台联动按钮](../assets/physics/tab-split-plane.png)
+<!-- docs-media:end -->
 
 ## 15.1.2 功能入口 {#功能入口}
 
@@ -28,21 +30,27 @@
 2. 查看底部 **「地平面跨分割」** 页签右侧的角标数字（大于 `0` 时呈琥珀色，等于 `0` 时呈绿色 `0`），点击进入该页签。
 3. 右上角 **「隐藏已通过」** 默认勾选，列表聚焦呈现 `严重` 与 `警告` 条目；取消勾选后可展开查看全部已核查记录。
 
-![「地平面跨分割」页签角标、计数条与「打开独立地回流扫描台…」按钮特写](../assets/physics/tab-split-plane-step-controls.png)
+<!-- docs-media:begin id="physics_tab_split_plane:step_controls" -->
+![「地平面跨分割」页签角标与独立地回流扫描台跳转入口](../assets/physics/tab-split-plane-step-controls.png)
+<!-- docs-media:end -->
 
 ### 15.1.3.2 定位跨分割坐标与核对参考层 {#定位跨分割坐标与核对参考层}
 
 1. **单击** 表格中的任意跨分割行，2.5D 热图高亮标出该处回流不连续标记，[右侧对象检查器](../interface/object-inspector.md) 同步显示 **跨分割长度（mm）**、走线层、参考层及修改建议。
 2. 点击右侧 **操作** 列的 **「定位」** 按钮（或 **双击** 该行），2.5D 热图自动切换至该信号的 **走线层**，嘉立创 EDA 专业版画布同步居中缩放聚焦到跨分割坐标。
 
-![2.5D 热图上高亮的跨分割与过孔挖空区位置及底栏读数](../assets/physics/tab-split-plane-step-action.png)
+<!-- docs-media:begin id="physics_tab_split_plane:step_action" -->
+![2.5D 热图上高亮的跨分割位置及底栏读数](../assets/physics/tab-split-plane-step-action.png)
+<!-- docs-media:end -->
 
 ### 15.1.3.3 联动频域地回流分析或规划回流缝合孔 {#联动频域地回流分析或规划回流缝合孔}
 
 1. 如需进一步定量评估某处跨分割在频域下的回流分流比、转移阻抗与平面谐振特征，点击表格上方计数条右侧的 **「打开独立地回流扫描台…」** 按钮，系统会携带当前列表首条信号网络打开地回流工作台（`Alt+6`，详见 [地回流扫频参数配置](../gnd-return/controls-and-sweep.md)）。
 2. 如需就近补充换层回流地孔或地铜缝合孔，可前往 [改板建议清单](tab-patches-and-confirm.md) 勾选对应的 **`地回流缝合孔`** 建议，或在 [四步缝合与扇出规划](four-step-stitching.md) 中勾选 **`③ 换层回流`** 与 **`④ 地缝合`**。
 
-![旧版跨分割明细示意，分类和数量以当前引擎重新扫描为准](../assets/physics/v2-split-plane-33.png)
+<!-- docs-media:begin id="physics_tab_split_plane:v2_splits" -->
+![地平面跨分割明细表与参考层/跨距信息](../assets/physics/v2-split-plane-33.png)
+<!-- docs-media:end -->
 
 ## 15.1.4 参数说明 {#参数与界面说明}
 

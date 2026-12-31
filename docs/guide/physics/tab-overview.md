@@ -8,7 +8,9 @@
 
 你可以在右下角 `更多 ▾ → 设置 → 工作台布局` 中选择 **标准版**（默认按检查项分组卡片展示，带电源网络快捷切换栏）或 **高级版**（完整平铺页签与三段式总览主表），切换布局时保留已计算的分析结果（详见 [工作台主界面布局](../interface/layout-and-inspector.md)）。
 
-![「问题总览」视图：健康状态头、分类筛选胶囊与问题总览表](../assets/physics/tab-overview.png)
+<!-- docs-media:begin id="physics_tab_overview:overview" -->
+![「问题总览」视图：供电能力卡片、健康状态筛选与问题总览表](../assets/physics/tab-overview.png)
+<!-- docs-media:end -->
 
 ## 13.4.2 功能入口 {#功能入口}
 
@@ -64,7 +66,9 @@
 
 ## 13.4.5 结果解读 {#结果解读与导出联动}
 
-![多条严重与警告问题明细列表及坐标定位区](../assets/physics/tab-overview-step-extra.png)
+<!-- docs-media:begin id="physics_tab_overview:step_extra" -->
+![展开问题明细列表与右侧对象检查器联动定位区](../assets/physics/tab-overview-step-extra.png)
+<!-- docs-media:end -->
 
 ### 13.4.5.1 优化建议 {#指标分析与优化建议}
 

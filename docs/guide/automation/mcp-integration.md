@@ -10,7 +10,9 @@
 - **动态发现**：默认会话首次列出 **8 个入口**（`6` 个基础工具加 `2` 个分发入口），完整目录可通过 `/mcp/static` 获取。另有离线三探针配置 `/mcp/pcb-probes` 与无守护进程独立模式 `standalone`。
 - **只读优先**：默认保持 `dry_run=true` 只读试算。通过 `board_ref`、`board_token` 追踪板卡快照一致性。超长结果支持 JSON Pointer 分片读取。
 
-![本地计算引擎状态窗口中的 MCP 活跃连接计数与服务地址](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:begin id="automation_engine_mcp_and_status:step_action" -->
+![本地引擎状态弹窗：面板、MCP 与 CLI 活跃计数、MCP 配置命令与运行参数](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:end -->
 
 > 图中展示本机守护进程并发承载扩展面板、MCP 会话、CLI 调用的运行状态指标。
 

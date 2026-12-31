@@ -6,7 +6,9 @@
 
 「丝印」工作台内置 37 个纯矢量标识：26 个标准参考矢量标志、9 个参数化工程印章/铭牌模板、2 个离线二维码与条形码生成器。在默认的「单标模式」下，可按分类或关键字查找标识，编辑动态参数，并在实板图上预览尺寸与线宽。
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:overview" -->
 ![合规认证与丝印标识工作台单标模式与内置标识库](../assets/silkscreen/library-and-single-mode.png)
+<!-- docs-media:end -->
 
 ## 26.1.2 功能入口 {#功能入口}
 
@@ -23,7 +25,9 @@
 3. 点击「全部」或 7 个分类页签（`区域认证`、`环保废弃`、`ESD 与安全`、`QC 与 ISO`、`工艺与铭牌`、`二维码/条形码`、`自定义图片`）筛选浏览。
 4. **跨分类检索跳转**：当前分类内无匹配项但其他分类存在结果时，列表区域会显示「查看全部分类的 N 项结果」按钮。点击后保留原关键词直接切到全部分类查看。
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:step_controls" -->
 ![单标模式、关键字搜索框与分类页签特写](../assets/silkscreen/library-and-single-mode-step-controls.png)
+<!-- docs-media:end -->
 
 ### 26.1.3.2 设定放置高度
 
@@ -33,18 +37,24 @@
 
 1. 单击左侧标识卡片载入中央预览区，底部状态行显示标识名称、标准代号、建议最小高度、用途说明。
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:step_action" -->
 ![内置标识库卡片网格与组合追加按钮特写](../assets/silkscreen/library-and-single-mode-step-action.png)
+<!-- docs-media:end -->
 
 2. 选中参数化模板（如 `QC PASS 质检圆章`、`QUALITY TEST PASS 检章`、`自定义 ISO 体系标`、`IPC-A-610 工艺等级`、`动态板卡铭牌`）时，中央下方展开「标识参数」表单。以 `QC PASS 质检圆章` 为例，将主标题设为 `DAPLINK QC`、日期设为 `2026-12`，画布生成 `6.00 × 6.00 mm` 矢量圆章（估算最小线宽 `0.180 mm`）。
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:qc_pass" -->
 ![单标模式 QC PASS 参数化圆章预览实拍](../assets/silkscreen/v2-silk-qc-pass.png)
+<!-- docs-media:end -->
 
 ### 26.1.3.4 配置二维码与条形码 {#配置自定义二维码与条形码参数}
 
 - **「自定义二维码」**：可选 7 类模板（文本、网址、设备/资产铭牌、名片、Wi-Fi 配网、电话/邮箱、批次/追溯码），支持 5 种图文排版（`仅码`、`码上文下`、`码下文上`、`左码右文 (铭牌)`、`右码左文`）、4 档容错等级（`L 7%` / `M 15%` / `Q 25%` / `H 30%`）、静区留白（`4` / `2` / `0` 模块）、外框样式、`正常丝印` 或 `反白底框 (深色板推荐扫码)`。
 - **「自定义条形码」**：支持 `Code 128`、`Code 39`、`EAN-13`（自动补校验位），可调排版、明文 HRI、条码高度、条宽倍率（`1×` / `1.5×` / `2×`）、静区、外框、极性。
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:qr_barcode" -->
 ![资产铭牌二维码与 Code 128 条形码参数编辑实拍](../assets/silkscreen/v2-silk-qr-barcode.png)
+<!-- docs-media:end -->
 
 ## 26.1.4 内置标识清单 {#参数与界面说明}
 
@@ -60,7 +70,9 @@
 
 ## 26.1.5 结果解读 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="silkscreen_single_and_parametric:step_result" -->
 ![单标实板预览选框与底部标准代号摘要特写](../assets/silkscreen/library-and-single-mode-step-result.png)
+<!-- docs-media:end -->
 
 - **编码矩阵摘要**：「标识参数」顶部展示二维码版本、尺寸、容错等级（如 `QR V3 · 29×29 · ECC M`），或条码制式、总模块数（如 `CODE128 · 112 模块`）与完整载荷。
 - **最小尺寸阈值**：合规认证标志（如 CE ≥ 5 mm、WEEE ≥ 7 mm、UKCA ≥ 5 mm）及条码（二维码 ≥ 10 mm、条形码 ≥ 8 mm）均有下限要求。线宽估算低于 `0.15 mm` 时调大高度或精简文本。

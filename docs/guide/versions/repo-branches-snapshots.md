@@ -10,7 +10,9 @@ PCB 设计文件采用二进制归档结构，**「版本」** 工作空间在�
 - **多分支创建与切换**：左侧 **「分支」** 边栏支持点击 **「+ 新建」** 从当前 `HEAD` 派生实验分支（如 `feat/pdn-via-opt`），支持点击 **「切换」** 在不同改板方案之间切换活动分支；
 - **当前与受保护分支标识**：分支列表以蓝色 **「当前」** 徽章标识活动分支，对 `eprjphys.yaml` 中配置的受保护主干分支展示琥珀色 **「保护」** 徽章，并在泳道时间线中按最多 4 种泳道色彩区分分支拓扑。
 
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:overview" -->
 ![版本管理工作空间：顶部工具条、左侧分支侧边栏与工程分支状态](../assets/versions/repo-branches-snapshots.png)
+<!-- docs-media:end -->
 
 > 图中依次展示：`①` 顶部工具条（「刷新」、「发布版本 (Git Tag)」、「工程设置」与「提交版本 (Commit)」）、`②` 左侧「分支」管理侧边栏（「+ 新建」入口、「当前」与「保护」徽章、「切换」按钮）、`③` 中间分支泳道图、`④` 右侧详情检查器。
 
@@ -33,7 +35,9 @@ PCB 设计文件采用二进制归档结构，**「版本」** 工作空间在�
 2. 尚未关联本地工程目录时，点击页面中央的 **「连接工程…」** 指定工程目录与板文件路径；完成工程关联且目录尚未建立版本库时，点击 **「初始化版本库」** 建立 `.eprjphys/` 仓库（或在顶部输入提交说明并点击 **「提交版本 (Commit)」** 自动初始化并写入首版快照）。
 3. 外部命令行刚完成建库或目录迁移后，可点击 **「重新检测」** 或顶部工具条 **「刷新」** 更新仓库状态；需修改工程目录、板文件路径或协作者署名时，点击顶部工具条 **「工程设置」**。
 
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:baseline_init" -->
 ![版本管理主分支初始化后的工作台与保护分支状态](../assets/versions/repo-branches-snapshots-step-action.png)
+<!-- docs-media:end -->
 
 > 图中展示主分支 `main` 初始化后的侧边栏状态，`main` 分支同时带有琥珀色 **「保护」** 徽章与蓝色 **「当前」** 徽章。
 
@@ -43,7 +47,9 @@ PCB 设计文件采用二进制归档结构，**「版本」** 工作空间在�
 2. 在输入框中填写新分支名称（例如 `feat/pdn-via-opt`，不含空格字符），按 `Enter` 键或点击 **「创建分支」**。
 3. 新分支基于当前 `HEAD` 快照建立并出现在左侧分支列表中。
 
-![创建并切换至设计分支 feat/pdn-via-opt 实拍](../assets/versions/v2-branch-opt.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:branch_opt" -->
+![创建并切换至设计分支 feat/pdn-via-opt](../assets/versions/v2-branch-opt.png)
+<!-- docs-media:end -->
 
 > 图中展示在「立创·DAPLINK仿真下载器」工程中创建并切换至 `feat/pdn-via-opt` 优化分支后的分支列表与顶部上下文条状态。
 

@@ -4,13 +4,17 @@
 
 进入「关于 → 导出 3D 模型」。在嘉立创 EDA 专业版中可读取已同步的活动 PCB。示例板、导入工程及浏览器预览使用「打开本地文件」检查已有的 STEP、STP、OBJ、ZIP。
 
+<!-- docs-media:begin id="interface_export_3d_and_panel_drawing:about_tools" -->
 ![关于页的板卡工具与 3D 导出入口](../assets/interface/board-export-tools.png)
+<!-- docs-media:end -->
 
 ## 9.4.2 复查真实 STEP 装配体
 
 从 [ESP32-S3 USB 开发板公开工程](https://github.com/11cookies11/esp32s3-usb-devboard) 下载 `3D_PCB2_2026-05-20.step`。点击「打开本地文件」选中该文件，面板随即开始读取。文件留在本机，检查结论仅针对所选文件。
 
-![ESP32-S3 原生 STEP 的装配关系与闭壳检查结果](../assets/interface/export-3d-step.png)
+<!-- docs-media:begin id="interface_export_3d_and_panel_drawing:export_3d_step" -->
+![本地 STEP 模型的闭壳检查与实体统计结果](../assets/interface/export-3d-step.png)
+<!-- docs-media:end -->
 
 本例读出 **175 个实体定义、175 个闭壳、89 条装配关系，展开后共 247 个实体**。同一零件可在多处复用，单个器件也可包含多个实体，展开数量不等同于物料数量。用 Open CASCADE 独立读取同一文件同样得到 247 个实体。
 
@@ -22,7 +26,9 @@
 
 导出前需要把缺模器件交回原理图或库管理补齐时，点击「复制未绑定或异常项」。该按钮会复制全部未绑定或模型标识异常的器件（含**位号、封装、状态**三列制表符文本），不受当前筛选条件影响。粘贴到表格软件即可分列。
 
-![筛选未绑定或异常 3D 模型并复制器件清单](../assets/interface/export-3d-unbound.png)
+<!-- docs-media:begin id="interface_export_3d_unbound_host_mock:export_3d_unbound" -->
+![筛选未绑定或异常 3D 模型并复制器件清单（模拟宿主清单元）](../assets/interface/export-3d-unbound.png)
+<!-- docs-media:end -->
 
 在本地文件模式或勾选「仅板体」时，该复制按钮处于禁用状态。
 

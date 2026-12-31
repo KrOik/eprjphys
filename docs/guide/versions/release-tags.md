@@ -10,7 +10,9 @@
 - **跳过检查审计留痕**：针对早期手工样板等需特批放行的场景，支持勾选 **「跳过检查直接发布」**，登记 **确认人** 与 **跳过检查原因** 并写入不可篡改的版本审计元数据；
 - **三级校验徽章区分**：左侧 **「发布版本」** 边栏与泳道时间线通过专属图标直观区分 `✓`（已通过物理与 DRC 检查）、`⚑`（跳过检查特批发布）与 `◆`（常规发布标签）。
 
-![版本管理工作空间展开的发布版本表单与左侧发布版本列表](../assets/versions/tags-and-binary-locks.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:tag_form" -->
+![版本管理工作空间展开的发布版本表单、协作锁卡片与左侧发布版本列表](../assets/versions/tags-and-binary-locks.png)
+<!-- docs-media:end -->
 
 > 图中顶部展开 **「发布版本 (Git Tag)」** 行内表单，包含发布版本号输入框、**「发布前运行物理与 DRC 检查」** 复选框、检查范围选择器与 **「跳过检查直接发布」** 开关。
 
@@ -43,7 +45,9 @@
 3. 在 **「跳过检查原因」** 输入框填写具体放行依据与适用范围（如 `EVT1 手工打样阶段豁免丝印距边告警`）。
 4. 点击 **「发布版本 (Git Tag)」** 完成创建（或点击 **「收起」** 关闭表单）。生成的版本标签标记为 `⚑`（跳过检查直接发布），并在版本库元数据中持久化保留确认人与豁免原因。
 
-![登记豁免签批审计记录并创建发布版本 v1.1.0-fab 实拍](../assets/versions/v2-tag-waiver-fab.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:tag_waiver_fab" -->
+![登记豁免签批审计记录并创建发布版本 v1.1.0-fab](../assets/versions/v2-tag-waiver-fab.png)
+<!-- docs-media:end -->
 
 ### 31.3.3.3 在侧边栏定位与命令行创建标签 {#在侧边栏定位与命令行创建标签}
 

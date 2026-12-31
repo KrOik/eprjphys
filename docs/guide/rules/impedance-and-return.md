@@ -6,7 +6,9 @@
 
 **「信号完整性」** 页签用于定义高速传输线的单端目标特征阻抗（`Z0`）、差分目标特征阻抗（`Zdiff`）、允许阻抗公差百分比、差分对内延时偏斜（Skew）上限，并管理跨分割严重度评分线、默认板材介电常数（`εr`）、差分最小耦合比例、共面波导（CPWG）识别、外层阻焊绿油修正及低速网络过滤正则。上述设置作用于物理工作区（`Alt+1`）的阻抗检查、跨分割检查与高速信道分析模块。
 
+<!-- docs-media:begin id="rules_impedance_and_via:imp_overview" -->
 ![设计规则：信号完整性页签中的单端与差分阻抗规则表](../assets/rules/impedance-and-return.png)
+<!-- docs-media:end -->
 
 > 截图展示旧版布局。当前版本按检查项分开设置，请按下方步骤选择。
 
@@ -20,7 +22,9 @@
 
 ### 11.3.3.1 设定单端与差分阻抗目标及偏斜上限 {#第一步-设定单端与差分阻抗目标及偏斜上限}
 
+<!-- docs-media:begin id="rules_impedance_and_via:imp_controls" -->
 ![信号完整性页签与左侧分类树节点特写](../assets/rules/impedance-and-return-step-controls.png)
+<!-- docs-media:end -->
 
 1. 打开「设计规则 → 信号完整性」，分别选择「单端阻抗」「差分阻抗」。
 2. 按板卡主高速接口电气标准设置目标阻抗与容差（以包含 USB 2.0 接口的 **立创·DAPLINK仿真下载器** 为例）：
@@ -28,7 +32,9 @@
    - **差分阻抗 (`Zdiff`)**：目标值 `90.0 Ω`（USB 2.0 差分阻抗标准为 `90 Ω ±10%`；若主接口为以太网、HDMI 或 PCIe 可设为 `100.0 Ω`）；
    - **允许偏斜上限**：可将差分对内正负线延时差上限从默认 `15.0 ps` 收紧至 `12.0 ps`（FR-4 外层微带线上约对应 `1.8–2.0 mm` 物理长度差）。
 
+<!-- docs-media:begin id="rules_impedance_and_via:v2_imp" -->
 ![信号完整性规则表配置 90 Ω 差分阻抗与 12 ps 偏斜上限](../assets/rules/v2-rules-impedance.png)
+<!-- docs-media:end -->
 
 3. 需要整体收紧高速板卡管控线时，也可在左下角预设下拉框选择 **`严苛高速信号板`**（公差自动设为 `7.0%`，偏斜上限设为 `8.0 ps`）。
 
@@ -40,7 +46,9 @@
 
 ### 11.3.4.1 单端与差分阻抗规则表 {#单端与差分阻抗规则表}
 
+<!-- docs-media:begin id="rules_impedance_and_via:imp_action" -->
 ![单端与差分阻抗规则表目标值与允许公差上限](../assets/rules/impedance-and-return-step-action.png)
+<!-- docs-media:end -->
 
 | 检查项 | 默认目标值 | 默认公差 / 上限 | 严苛高速板预设 | 单位 | 参数说明 |
 | --- | --- | --- | --- | --- | --- |
@@ -53,7 +61,9 @@
 
 ## 11.3.5 结果解读 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="rules_impedance_and_via:imp_result" -->
 ![常见接口标准阻抗参考卡片与预设方案入口](../assets/rules/impedance-and-return-step-result.png)
+<!-- docs-media:end -->
 
 ### 11.3.5.1 配置建议 {#结果分析与配置建议}
 

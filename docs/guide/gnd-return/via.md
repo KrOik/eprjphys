@@ -6,7 +6,9 @@
 2. 在 **「X(mm)」** 与 **「Y(mm)」** 中输入目标 PCB 坐标（如 `X = 15.0`、`Y = 10.0`），确认 **「孔径」**（默认 `0.30 mm`），点击 **「+ 加孔试算」** 将候选通孔 `V-1` 加入试算队列，或结合上方的电容参数调整点击 **「全频段试算」**。
 3. 查看顶部预览条输出的游标频点 `|Z_loop|` 改前/改后对比值与二维场图 `Δ|J|` 局部回流密度变化幅度。
 
-![去耦电容 C1 容值试算与虚拟地孔 V-1 全频段试算实拍](../assets/gnd-return/v2-gnd-decap-virtual-via.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:decap_study" -->
+![虚拟地孔全频段试算与曲线前后对比结果](../assets/gnd-return/v2-gnd-decap-virtual-via.png)
+<!-- docs-media:end -->
 
 4. 完成对比评估后，可点击右侧预览对比条末尾的 **「重置预览」** 清空全部容值修改与候选地孔。
 

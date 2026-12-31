@@ -13,7 +13,9 @@
 - **红正蓝负分段峰值归因**：在 2D 走线画布与 5 列明细表中逐段量化受扰信号线各几何折线段对噪声峰值的毫伏贡献，支持双击直接定位至嘉立创 EDA 对应线段；
 - **近场 E/H 二维空间切片**：在设定离板高度上渲染特征频点的 **电场 E（`V/m`）** 与 **磁场 H（`A/m`）** 空间强度分布。
 
+<!-- docs-media:begin id="pi_switching_crosstalk:overview" -->
 ![「开关电源噪声耦合」二维近场切片与受扰走线分段归因视图](../assets/power-integrity/tab-switching-crosstalk-overview.png)
+<!-- docs-media:end -->
 
 ## 17.6.2 功能入口 {#功能入口}
 
@@ -45,9 +47,13 @@
 | **接收网络 / 接收端** | `USB_P` / `CMOS` | 指定评估 `USB_P` 信号线在 `CMOS` 接收端模型下的耦合噪声响应 |
 | **高态容限 mV / 低态容限 mV** | `400` / `400` | 设定静态高电平与低电平各自允许的 `400 mV` 抗扰门限 |
 
-![「开关电源噪声耦合」完整参数填入及高电平 + 电场 E 求解界面](../assets/power-integrity/tab-switching-crosstalk-step-filled.png)
+<!-- docs-media:begin id="pi_switching_crosstalk:filled" -->
+![「开关电源噪声耦合」完整参数填入及求解界面](../assets/power-integrity/tab-switching-crosstalk-step-filled.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="pi_switching_crosstalk:controls" -->
 ![「开关电源噪声耦合」表单输入与下拉控件特写](../assets/power-integrity/tab-switching-crosstalk-step-controls.png)
+<!-- docs-media:end -->
 
 ### 17.6.3.2 切换结果观测维度 {#切换结果观测维度}
 
@@ -59,7 +65,9 @@
    - **「保持状态」**：在接收端维持静态 `高电平` 与静态 `低电平` 两种状态间切换，核对各自逻辑裕量；
    - **「近场」**：在 `电场 E`（`V/m`）与 `磁场 H`（`A/m`）之间切换右侧二维空间切片画布。
 
-![结果区五项切换下拉框与三项核心指标卡特写](../assets/power-integrity/tab-switching-crosstalk-step-action.png)
+<!-- docs-media:begin id="pi_switching_crosstalk:metrics" -->
+![结果区切换下拉框与三项核心指标卡特写](../assets/power-integrity/tab-switching-crosstalk-step-action.png)
+<!-- docs-media:end -->
 
 ### 17.6.3.3 定位高贡献受扰走线段 {#定位高贡献受扰走线段}
 
@@ -101,7 +109,9 @@
 
 ### 17.6.4.3 谐波/时域双游标图表与二维空间画布说明 {#谐波-时域双游标图表与二维空间画布说明}
 
+<!-- docs-media:begin id="pi_switching_crosstalk:curves" -->
 ![「接收端谐波」与「接收端噪声」四分量双同步游标曲线特写](../assets/power-integrity/tab-switching-crosstalk-step-result.png)
+<!-- docs-media:end -->
 
 | 可视化模块 | 坐标轴与视觉编码说明 |
 | --- | --- |
@@ -126,7 +136,9 @@
 
 ## 17.6.5 结果解读 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="pi_switching_crosstalk:low_h" -->
 ![切换至低电平保持状态与磁场 H 近场切片的仿真界面](../assets/power-integrity/tab-switching-crosstalk-step-low-h.png)
+<!-- docs-media:end -->
 
 <span id="daplink-实测读数对照"></span> <!-- eds-allow: copy -->
 ### 17.6.5.1 DAPLINK 仿真读数对照

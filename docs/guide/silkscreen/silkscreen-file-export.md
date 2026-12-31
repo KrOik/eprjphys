@@ -6,7 +6,9 @@
 
 除直接将丝印图元写入当前嘉立创 EDA 在线 PCB 外，合规认证与丝印标识工作台顶栏常驻提供 **「导出 SVG」** 与 **「导出 PNG」** 两项本地文件导出功能。无论处于嘉立创 EDA 扩展环境还是独立浏览器离线预览模式，工程师均可将配置完毕的单枚标志、多标组合丝印条或二值化自定义徽标导出为标准图形文件，用于跨 EDA 平台导入、外壳丝印/激光镭雕制版或产品说明书配图归档。
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:export_ready" -->
 ![丝印标识矢量化完成与顶栏导出 SVG 和导出 PNG 按钮实拍](../assets/silkscreen/v2-silk-custom-export-ready.png)
+<!-- docs-media:end -->
 
 > 图中展示完成自定义图形参数配置后，顶栏右侧亮起可用的「导出 SVG」与「导出 PNG」本地文件导出按钮。
 
@@ -28,7 +30,9 @@
    - **自定义图片**：确认已完成二值化/抖动转换，并在右侧 **「矢量转换参数」** 中核对去斑、平滑、白色背景剥离与 **「反相」** 状态。
 2. 在右侧 **「放置参数」** 中确认目标 **「高度」** 与单位（`mm` / `mil`）及 **「旋转角度」**，导出的 SVG 视口几何尺寸将按当前设定的物理宽高比例构建。
 
-![顶栏右侧对比预览与导出动作按钮条特写](../assets/silkscreen/preview-export-and-extlink-step-controls.png)
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_controls" -->
+![7 种 PCB 阻焊色板切换按钮与网格开关特写](../assets/silkscreen/preview-export-and-extlink-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 阻焊配色与网格预览条、`②` 顶栏右侧「对比预览」「导出 SVG」「导出 PNG」「放置到 PCB」操作按钮组。
 

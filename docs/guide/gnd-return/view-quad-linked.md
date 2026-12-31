@@ -6,7 +6,9 @@
 
 **「四组联动 (2×2)」** 是地回流与噪声工作台右侧主区的默认总览视图，同屏排布**组 1（铜层分流与阻感交越）**、**组 2（端口自阻抗与转移阻抗谐振）**、**组 3（敏感端噪声注入与边沿扫描）**和**组 4（路径空间电位与电流密度剖面）**四张交互式图表卡片。其中全部频域曲线与左侧 [频域二维回流场图](field-map-and-virtual-via.md) 共享同一同步频率游标 $f_0$，点选任意频点可跨图对齐核查该频率下的层间分流占比、公共转移阻抗幅值、地弹频谱分量与二维铜面电流分布。
 
-![四组联动曲线矩阵与游标快捷栏](../assets/gnd-return/gnd-view-quad-linked.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:quad_overview" -->
+![四组联动曲线矩阵与同步游标快捷栏](../assets/gnd-return/gnd-view-quad-linked.png)
+<!-- docs-media:end -->
 
 ## 21.1.2 功能入口 {#功能入口}
 
@@ -31,13 +33,17 @@
 3. 点击 **「谐振峰」** 按钮，游标定位至主平面反谐振峰频点，核查阻抗峰值是否同步抬高了敏感端地弹频谱。
 4. 在组 1、组 2 或组 3（切换至 `地弹频谱` 子图时）画布上鼠标左键单击任意频率位置，可将该频点设为当前同步 `游标 f0` 并联动刷新左侧二维场图。
 
-![主区 6 视图标签栏与同步频率游标快捷栏特写](../assets/gnd-return/gnd-view-quad-linked-step-controls.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:quad_controls" -->
+![主区 6 视图标签栏与同步频率游标快捷栏](../assets/gnd-return/gnd-view-quad-linked-step-controls.png)
+<!-- docs-media:end -->
 
 ### 21.1.3.3 框选局部频段与切换单卡放大模式 {#第三步-框选局部频段与切换单卡放大模式}
 
 1. 如需展开查看某一组图表的完整细节，点击该卡片右上角的 **「放大」** 按钮（或点击主区顶部的对应独立视图页签），卡片切换为全宽大图且按钮文字变为 **「还原」**；再次点击 **「还原」** 返回 2×2 网格。
 
-![四组联动上半区：组 1 与组 2 跨图游标对齐与单卡放大特写](../assets/gnd-return/gnd-view-quad-linked-step-action.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:quad_action" -->
+![四组联动跨图游标对齐与交越频率联动](../assets/gnd-return/gnd-view-quad-linked-step-action.png)
+<!-- docs-media:end -->
 
 2. 在任意一张曲线画布上按住鼠标左键横向拖拽，可框选放大局部频率区间或时间窗口；在画布上双击鼠标左键恢复完整坐标轴范围。
 3. 如需进一步扩展右侧 2×2 图表区的横向可视面积，可点击工作台顶栏 **「收起控制台」** 折叠左侧栏。
@@ -81,7 +87,9 @@
 - **三条全局物理特征垂线**：在所有对数频率横轴图表上，系统自动绘制 `f_RL 交越`、`去耦 SRF`（去耦阻抗谷）与 `谐振峰` 三条竖向参考标记线，辅助跨图核对同一频点处的物理机理变化。
 - **与二维回流场图双向联动**：在左侧 [频域二维回流场图](field-map-and-virtual-via.md) 中拖动底部 **「频率」** 滑块或在 **「求解频点」** 列表点选频点时，右侧 2×2 频域曲线中的游标竖线同步跟随移动。
 
-![四组联动下半区：组 3 地弹与组 4 空间剖面二级切换特写](../assets/gnd-return/gnd-view-quad-linked-step-result.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:quad_result" -->
+![四组联动曲线组3地弹与组4空间剖面卡片](../assets/gnd-return/gnd-view-quad-linked-step-result.png)
+<!-- docs-media:end -->
 
 ### 21.1.5.2 配置建议 {#结果分析与配置建议}
 

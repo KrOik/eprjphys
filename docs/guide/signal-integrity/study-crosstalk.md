@@ -8,7 +8,9 @@
 
 本页以 **「立创·DAPLINK仿真下载器」** 开发板为例，说明串扰参数配置、干扰源暴露扫描、耦合段数据表判读以及嘉立创 EDA 画布交叉定位操作。
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:xt_overview" -->
 ![「邻线串扰」扫描结果表与定位](../assets/signal-integrity/study-crosstalk.png)
+<!-- docs-media:end -->
 
 ## 19.5.2 功能入口 {#功能入口}
 
@@ -28,14 +30,18 @@
 2. 在 **「网络」** 下拉框中选择待核查的高速网络（如 `USB_P / USB_N`）或选择 `全部受控线`。
 3. 点击 **「邻线串扰」** 按钮执行扫描。当设定间距与并行长度范围内不存在有效耦合邻线时，结果区显示 `未找到相邻耦合段。`。
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:xt_controls" -->
 ![选择目标网络并点击「邻线串扰」执行扫描特写](../assets/signal-integrity/study-crosstalk-step-controls.png)
+<!-- docs-media:end -->
 
 ### 19.5.3.2 配置串扰几何筛选参数 {#第二步-配置串扰几何筛选参数}
 
 1. 如需按特定芯片驱动压摆率或更宽搜索半径评估宽边耦合，可在展开的串扰参数栏中设置 **「激励模型」**、**「上升沿(ps)」**、**「最大间距(mm)」**、**「最小并行长(mm)」**、**「干扰摆幅(V)」** 与 **「求解器」**。
 2. 点击右侧 **「重算串扰」** 按钮更新耦合段列表。
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:xt_action" -->
 ![邻线耦合段明细行特写](../assets/signal-integrity/study-crosstalk-step-action.png)
+<!-- docs-media:end -->
 
 ### 19.5.3.3 定位目标耦合段起点 {#第三步-定位目标耦合段起点}
 
@@ -59,7 +65,9 @@
 
 ### 19.5.4.2 邻线串扰耦合段表字段说明 {#邻线串扰耦合段表字段说明}
 
-![5 列邻线串扰耦合段明细表特写](../assets/signal-integrity/study-crosstalk-step-result.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:xt_result" -->
+![邻线串扰耦合段明细表特写](../assets/signal-integrity/study-crosstalk-step-result.png)
+<!-- docs-media:end -->
 
 | 列名 | 展示格式 | 物理含义与核查要点 |
 | --- | --- | --- |
@@ -89,7 +97,9 @@
 | `USB_P` | `LED_BLINK` | `0.03%` | `0.00%` | `1.78 mm` | 全板最长平行段（`1.78 mm`），线间间距充足且 `LED_BLINK` 为低频状态信号，耦合影响微小 |
 | `USB_N` | `SELF_SWDIO` | `0.01%` | `0.00%` | `1.05 mm` | 间距隔离充足，近端与远端耦合系数接近零 |
 
-![立创·DAPLINK 仿真下载器 B「邻线串扰」7 组耦合对实拍结果图](../assets/signal-integrity/study-crosstalk-step-live.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:xt_live" -->
+![立创·DAPLINK 仿真下载器「邻线串扰」实算结果图](../assets/signal-integrity/study-crosstalk-step-live.png)
+<!-- docs-media:end -->
 
 ### 19.5.5.2 优化建议 {#指标分析与优化建议}
 

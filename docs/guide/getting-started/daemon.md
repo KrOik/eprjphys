@@ -9,7 +9,9 @@ eprjphys daemon start --host 127.0.0.1 --port 49620
 eprjphys daemon status
 ```
 
+<!-- docs-media:begin id="interface_engine_modal_and_daemon:daemon_ready" -->
 ![本地计算引擎连接成功并显示求解器引擎就绪状态](../assets/getting-started/install-step-engine-ready.png)
+<!-- docs-media:end -->
 
 守护进程启动后，在扩展面板的「本地计算引擎」窗口点击 **「重新连接」**，状态栏切换为 **「求解器引擎就绪」** 并展示当前版本号、运行时长与客户端连接计数。
 

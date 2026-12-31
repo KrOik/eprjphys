@@ -49,6 +49,46 @@
 
 ## 4. 同步维护约定
 
+### 4.1 联动更新与站点校验
+
 - 新增或调整扩展界面控件、快捷键、CLI 参数、MCP 参数时，同步更新对应的 `docs/guide/` 专页与[教程总览](README.md)。
 - 侧边栏顺序与上下页顺序由总览中的三级章标题及编号链接生成。移动内容时为原锚点保留跳转入口。
-- 每次修改教程后执行 `npm run docs:build`，确认静态站点构建通过且无失效链接。
+- 每次修改界面或教程后，执行自动化校验与构建检查，确认静态站点构建通过且无失效链接或孤立资源：
+  - `npm --prefix docs/guide run docs:media -- run --changed`（增量重采受影响截图与动图）
+  - `npm --prefix docs/guide run docs:media -- sync`（更新受管媒体区块并生成语义复核清单）
+  - `npm --prefix docs/guide run docs:verify`（校验链接、锚点、UI 一致性、隐私脱敏及 VitePress 配置/构建）
+
+### 4.2 受管媒体区块与人工正文保护
+
+- 自动化流水线仅更新由成对 HTML 注释包裹的受管区块：
+
+  ```markdown
+  <!-- docs-media:begin id="physics_heatmap_layers:overview" -->
+  ![2.5D 热图视口、铜层页签、物理场切换与画布工具栏](../assets/physics/heatmap-and-layers.png)
+  <!-- docs-media:end -->
+  ```
+
+- **严禁将人工编写的正文放入受管标记内**。所有功能原理、操作步骤文字、数据阈值表以及 `> [!NOTE]` / `> [!TIP]` / `> [!WARNING]` 提示块必须留在标记之外，由人工维护。
+- 当控件文案、选项卡顺序、默认值、单位或操作步骤顺序发生变化时，流水线不会自动改写正文或编造产品行为，而是输出 `.local/docs_pipeline/reports/pending_review_diff.md` 供作者核对修订。
+- `docs/pipeline/manifest.json` 中标记为 `protected: true` 的资产（如真实嘉立创 EDA 宿主界面截图与参考对标图）受保护，不得由 Tier 1/2 自动化覆盖。
+
+### 4.3 `<DocDemoVideo>` 动态演示组件约定
+
+- 多步骤交互流程（切层、扫描、参数综合、版图对比等）优先使用 `<DocDemoVideo>` 嵌入由流水线生成的 WebM/MP4 短视频（默认 5–20 秒、12–24 FPS、单文件 `< 2 MiB`）：
+
+  ```markdown
+  <!-- docs-media:begin id="physics_quickstart_flow_video" -->
+  <DocDemoVideo src="../assets/physics/physics-quickstart-flow.webm" poster="../assets/physics/physics-flow-poster.png" caption="首次物理预检与热图切层/物理场切换演示（Tier 2 实算，计算阶段 3× 加速）" />
+  <!-- docs-media:end -->
+  ```
+
+- **必填属性**：`src`（主视频路径，推荐 `.webm`）、`poster`（静态封面图，须与视频同目录且为清晰已求解画面）及 `caption`（客观描述演示内容，不少于 4 个字符）；可选 `mp4Src` 与 `badge`。
+- **可访问性与弱网兼顾**：组件已内置 `prefers-reduced-motion: reduce` 减弱动态降级（默认显示封面与手动播放按钮）及 `Save-Data` / 弱网（`slow-2g`/`2g`/`3g`）点击加载拦截，同时在移动端提供 `>= 44×44 px` 的播放/暂停/重播触控按钮，撰写说明时无需额外补充冗余播放指南。
+
+### 4.4 标注避让与分级来源诚实性
+
+- **无遮挡标注**：需要标出控件或步骤序号时，在场景 YAML 的 `annotations` 中声明外侧避让方向（`top-outside` / `bottom-outside` / `left-outside` / `right-outside` / `auto`），确保序号框与箭头不遮挡关键数值、指标卡、结果表与风险提示。
+- **如实标注来源层级**：
+  - `tier2-backend`：基于公开脱敏示例工程与真实后端求解器运行生成；
+  - `tier1-fixture`：基于已验证接口夹具（或模拟宿主接口）生成，**严禁在图片 `alt`、`<DocDemoVideo>` `caption` 或正文说明中将 Tier 1 夹具结果描述为“实算”“真实求解”或“真实 EDA 操作”**；
+  - `tier3-host`：依赖真实嘉立创 EDA Pro 宿主采集，无头 Linux 环境不可覆盖已有受保护截图。

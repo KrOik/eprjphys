@@ -6,7 +6,9 @@
 
 打开内置的**立创·地阔星 STM32F103C8T6 示例板**，先追踪 USB-C 接口 `USB1` 到微控制器 `U1` 的两根数据线，再把终点改为排针 `H2`。两次查询可以分别核对接口引脚和经过主控的两跳路径。
 
-![地阔星示例板上 USB1 至 U1 的 USB 通路和四组引脚对](../assets/topology/dikouxing-one-hop.png)
+<!-- docs-media:begin id="topology_view_pathfinding_and_export:one_hop" -->
+![示例板上 USB1 至 U1 的单跳通路和引脚对详情](../assets/topology/dikouxing-one-hop.png)
+<!-- docs-media:end -->
 
 ## 24.5.2 功能入口 {#功能入口}
 
@@ -37,7 +39,9 @@
 2. 右侧出现两条同名的 `USB1 → U1 → H2`。看每条结果下方的协议标签，选择 **USB → GPIO**，再切到 **USB → NRST**，观察第二跳的网络与并联元件怎样变化。
 3. 展开各跳的「引脚对」。第一跳连接 USB 接口和主控，第二跳从主控引出到排针。两跳之间经过芯片内部功能逻辑，不能据此推断接口和排针之间有直连铜线。
 
-![地阔星示例板上两条经过 U1 到 H2 的候选通路](../assets/topology/dikouxing-two-hop.png)
+<!-- docs-media:begin id="topology_view_pathfinding_and_export:two_hop" -->
+![示例板上经过 U1 到 H2 的两跳候选通路](../assets/topology/dikouxing-two-hop.png)
+<!-- docs-media:end -->
 
 ## 24.5.4 参数说明 {#参数与界面说明}
 

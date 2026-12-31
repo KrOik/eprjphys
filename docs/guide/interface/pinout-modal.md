@@ -6,7 +6,9 @@
 
 「工程引脚连接表预览」弹窗读取当前工程的原理图网表，在缺少原理图数据时回退到 PCB 焊盘连接。弹窗每页最多展示 120 个引脚，横向滚动时左侧「器件」列保持固定（表格宽度低于 300 px 的窄窗口除外）。
 
+<!-- docs-media:begin id="interface_pinout_modal:modal_overview" -->
 ![工程引脚连接表预览与导出弹窗](../assets/interface/pinout-modal.png)
+<!-- docs-media:end -->
 
 ## 9.1.2 功能入口 {#功能入口}
 
@@ -18,7 +20,9 @@
 
 ### 9.1.3.1 打开预览弹窗 {#第一步-唤起工程引脚连接表预览弹窗}
 
+<!-- docs-media:begin id="interface_pinout_modal:toolbar_entry" -->
 ![物理工作区工具栏导出引脚表入口特写](../assets/interface/pinout-modal-step-controls.png)
+<!-- docs-media:end -->
 
 1. 在嘉立创 EDA 专业版打开目标工程，执行一次「全板体检」或「同步并检查」。分析离线板卡时，先点击「打开文件…」载入 `.epro2`、`.epcb2` 或 `.eprj3`。
 2. 在「物理」工作区右上角打开「更多 ▾ → 导出引脚表」。
@@ -47,7 +51,9 @@
 
 ### 9.1.4.2 表格 5 列字段 {#引脚连接预览表-5-列字段说明}
 
+<!-- docs-media:begin id="interface_pinout_modal:table_preview" -->
 ![5 列工程引脚连接明细预览表特写](../assets/interface/pinout-modal-step-result.png)
+<!-- docs-media:end -->
 
 - **器件**：元件位号（RefDes），等宽字体显示，宽于 300 px 的容器内横向滚动时固定在左侧。
 - **引脚号**：封装焊盘编号，对应原理图符号的物理管脚号，例如 `1`、`14`、`A4`。

@@ -10,7 +10,9 @@
 - 卡片底部列出疑似关联变更条目，超出 4 条时自动折叠其余条目，点击任意编号即可在画布聚焦定位。
 - 卡片附带「打开物理热图 →」按钮，直达「物理」工作空间对应子页签。
 
+<!-- docs-media:begin id="review_diff_and_tables:phys_overview" -->
 ![设计审查底部物理归因页签、疑似 ECN 定位芯片与打开物理热图入口](../assets/review/tab-physics-attribution.png)
+<!-- docs-media:end -->
 
 ## 29.3.2 功能入口 {#功能入口}
 
@@ -29,7 +31,9 @@
    - **对照行**：显示 `A <基线值> → B <目标值>`。
    - **溯源标签**：标明计算范围（整板或指定网络）、修订短号、网格步长。
 
+<!-- docs-media:begin id="review_diff_and_tables:phys_v2" -->
 ![物理归因双版本计算对照：+3V3 压降与峰值电流密度改善](../assets/review/v2-physics-attribution.png)
+<!-- docs-media:end -->
 
 本例 `+3V3` 走线从 `0.279 mm` 加宽至 `0.406 mm` 后，最大压降从 `0.958 mV` 降至 `0.934 mV`（`−2.4%`），峰值电流密度从 `6.4 A/mm²` 降至 `6.0 A/mm²`（`−6.2%`），原生 DRC 维持 `0 → 0`。
 
@@ -50,7 +54,9 @@
 
 归因范围不是整板时，同时自动选中对应电源网络。
 
+<!-- docs-media:begin id="review_diff_and_tables:phys_action" -->
 ![物理归因卡片溯源标签与打开物理热图按钮特写](../assets/review/tab-physics-attribution-step-action.png)
+<!-- docs-media:end -->
 
 ## 29.3.4 卡片构成 {#参数与界面说明}
 
@@ -70,7 +76,9 @@ eprjphys board diff daplink_revA.epro2 daplink_revB.epro2 --out-md physics_diff.
 
 - **评估改板收益**：目标轨转绿但相邻网络转红时（例如铜皮外扩挤压了回流通道），须合并两张卡片权衡走线宽度与地铜完整性。
 
-![右侧对象检查器四项物理归因指标详情特写](../assets/review/tab-physics-attribution-step-result.png)
+<!-- docs-media:begin id="review_diff_and_tables:phys_result" -->
+![右侧对象检查器物理归因指标详情特写](../assets/review/tab-physics-attribution-step-result.png)
+<!-- docs-media:end -->
 
 ## 29.3.6 常见问题 {#注意事项与常见问题}
 

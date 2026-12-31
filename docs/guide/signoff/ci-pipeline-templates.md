@@ -10,7 +10,9 @@
 - **多平台工作流适配**：支持一键下载 `eprjphys.yaml` 项目清单，以及适配 **GitHub Actions**、**Gitea Actions**、**Woodpecker CI**、**GitLab CI** 等平台的流水线 YAML 文件；
 - **CLI 脚手架初始化**：支持通过 `eprjphys ci init` 在硬件工程仓库根目录直接写入签核配置与 CI 工作流目录结构。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:ci_templates" -->
 ![更多菜单中的生成 CI 配置模板入口特写](../assets/signoff/reports-and-ci-templates-step-action.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 工具条「重新预检」次按钮、`②` 「更多 ▾ → 流水线模板 → 生成 CI 配置模板」入口。
 
@@ -30,7 +32,9 @@
 2. 点击顶部工具条右侧 **「更多 ▾」** 按钮，在下拉菜单底部的 **「流水线模板」** 分组中点击 **「生成 CI 配置模板」**（右侧标识为 `配置`）。
 3. 页面下方展开 **「CI 流水线配置模板」** 卡片抽屉，顶部横幅提示已生成 `eprjphys.yaml` 与流水线配置模板。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:more_menu" -->
 ![硬件预检界面与展开的 CI 配置模板操作入口](../assets/signoff/reports-and-ci-templates.png)
+<!-- docs-media:end -->
 
 ### 30.5.3.2 下载项目配置与平台工作流 {#下载项目配置与平台工作流}
 

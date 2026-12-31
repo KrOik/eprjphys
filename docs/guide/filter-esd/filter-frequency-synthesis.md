@@ -6,7 +6,9 @@
 
 在硬件原理图选型阶段，贴片陶瓷电容的常备容值档位通常比电阻稀疏，工程实践中常采用“先选定常备电容 `C1`，再按目标频率反算匹配电阻 `R` 或电感 `L`”的配料流程。滤波计算器顶部上下文条内置 **「按目标频率反算 R / L (E24)」** 工具，支持针对全部 9 种滤波拓扑（含多级耦合梯形精确系数）反推 E24 标准阻感值并回填至参数表单。
 
-![滤波计算器顶栏与按目标频率反算上下文条特写](../assets/filter-esd/filter-calculator-presets-step-controls.png)
+<!-- docs-media:begin id="filter_calculator_presets:step_controls" -->
+![滤波计算器顶栏模式切换与按目标频率反算上下文条](../assets/filter-esd/filter-calculator-presets-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶栏「滤波计算器」模式与快捷预设选择区、`②` 顶部上下文条「按目标频率反算 R / L (E24)」频率输入框、量纲下拉（`Hz / kHz / MHz`）与「反算并填入」按钮。
 
@@ -31,7 +33,9 @@
 2. 输入 **10**，选择 **kHz**，点击 **反算并填入**，再点击 **应用 E24 标准值**。左侧电感与下方 BOM 应同时显示 **24 µH**。
 3. 打开 **响应曲线**，对照顶部推荐值、幅频图和阶跃图。此例的目标对应 LC 固有频率，取标准值后为 **10.27 kHz**。计入源内阻和负载后，曲线的 **−3 dB** 截止频率为 **15.86 kHz**。读图时要区分这两个频率。
 
-![地阔星示例板上的 CLC 反算结果、响应曲线和 E24 器件清单](../assets/filter-esd/v2-filter-clc-10khz.png)
+<!-- docs-media:begin id="filter_calculator_presets:clc_10khz" -->
+![示例板上的 10 kHz π 型 CLC 反算结果、谐振尖峰提示与 E24 器件清单](../assets/filter-esd/v2-filter-clc-10khz.png)
+<!-- docs-media:end -->
 
 图中品质因数 **Q = 1.84**，谐振峰约为 **+5.8 dB**。切换到 **电路原理图** 核对元件位置，再回到 **响应曲线** 查看阶跃过冲。调整阻尼时保持源内阻和负载一致，便于比较。
 

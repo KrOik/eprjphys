@@ -31,7 +31,9 @@
 | **统计眼宽** | `0.899 UI` | 水平有效采样窗口占 `89.9%` 比特周期，时序建立与保持裕量充足 |
 | **时域阻抗** | `50.30 Ω` | TDR 阻抗剖面平缓，路径上无显著过孔残桩或分支反射突变 |
 
-![单端 `T_SWCLK` 通道在关闭均衡与自定义抖动配置下的实拍图](../assets/signal-integrity/study-tdr-eye-step-swclk.png)
+<!-- docs-media:begin id="si_tdr_and_eye:swclk" -->
+![关闭均衡与自定义抖动配置下的通道统计眼图实算](../assets/signal-integrity/study-tdr-eye-step-swclk.png)
+<!-- docs-media:end -->
 
 ## 19.4.4 串联匹配电阻属性缺失提示说明
 
@@ -40,6 +42,8 @@
 1. 在嘉立创 EDA 原理图或 PCB 中搜索对应位号（如 `R19` 及配对差分线上的串联电阻 `R20`）。
 2. 在器件属性面板的 **「值（Value）」** 栏填入实际标称阻值（例如 USB 2.0 常用串联匹配电阻 `22 Ω` 或 `27 Ω`，零欧跨接电阻填 `0 Ω`），更新至 PCB 后重新点击 **「同步并检查」**；也可在 **「高级规范覆写与粗糙度」** 中确认 **「缺省串联电阻(Ω)」** 用于快速预估。
 
-![通道跳过原因提示与线性信道统计眼图预检声明特写](../assets/signal-integrity/study-tdr-eye-step-result.png)
+<!-- docs-media:begin id="si_tdr_and_eye:result" -->
+![通道响应与线性信道统计眼图预检声明特写](../assets/signal-integrity/study-tdr-eye-step-result.png)
+<!-- docs-media:end -->
 
 相关教程 · [19.1 通道仿真](study-tdr-eye.md)

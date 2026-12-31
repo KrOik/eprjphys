@@ -10,7 +10,9 @@
 - **多泳道 SVG 时间线**：按时间倒序展示当前工作区节点与历史提交，集成 `HEAD`、分支名、发布标签、签核结论、`A/B` 徽章以及板级规模（元件数 · 网络数 · 过孔数）。
 - **检查器联动**：右侧展示完整提交详情、基线对比说明、质量指标、SHA-256 指纹，支持跳转审查、趋势视图以及导出还原。
 
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:timeline_result" -->
 ![版本快照泳道时间线与右侧当前工作区检查器特写](../assets/versions/repo-branches-snapshots-step-result.png)
+<!-- docs-media:end -->
 
 ## 31.2.2 功能入口 {#功能入口}
 
@@ -27,11 +29,15 @@
 1. 在顶部「提交当前改动 (Git Commit)」输入说明。单人直接提交；多人共享工程配合 [31.4 协作锁](tags-and-binary-locks.md) 使用。
 2. 改板前填入基线说明（如 `feat: DAPLINK v1.0 初始基线版图`），点击「提交版本 (Commit)」生成基线快照（如 `c40a9a9f`）。
 
-![提交初始基线快照 c40a9a9f 实拍](../assets/versions/v2-commit-baseline.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:commit_baseline" -->
+![提交初始基线快照时间线实算](../assets/versions/v2-commit-baseline.png)
+<!-- docs-media:end -->
 
 3. 改板保存 PCB 后再次提交（如 `fix: 3V3 供电补强过孔并优化 GND 回流缝合`），生成新快照（如 `5cb74a07`）。
 
-![改板后提交新快照 5cb74a07 形成连续泳道时间线实拍](../assets/versions/v2-commit-after-patch.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:commit_after_patch" -->
+![双版本提交形成连续泳道时间线](../assets/versions/v2-commit-after-patch.png)
+<!-- docs-media:end -->
 
 ### 31.2.3.2 浏览时间线与对比说明 {#浏览泳道时间线与右侧检查器详情}
 

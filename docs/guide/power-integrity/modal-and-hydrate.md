@@ -8,7 +8,9 @@
 
 打开窗口时，系统自动从当前已同步工程与供电意图配置中读取电源树拓扑、默认负载探针、上游折算电流及开关节点换流回路，在表单上方渲染 **自动识别快捷切换横幅**，并在每次求解完成后于结果区顶部生成 **「自动电源树初筛摘要」** 卡片。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:modal_overview" -->
 ![电源完整性独立窗口与自动电源树识别横幅](../assets/power-integrity/modal-and-hydrate-overview.png)
+<!-- docs-media:end -->
 
 ## 17.1.2 功能入口 {#功能入口}
 
@@ -28,11 +30,15 @@
 1. 在嘉立创 EDA 专业版中打开目标工程（例如「立创·DAPLINK仿真下载器」），按 `Alt+1` 进入 **「物理」** 工作空间并点击 **「同步并检查」** 完成板卡几何加载（尚未同步 PCB 时点击窗口入口会弹出提示：`请先在物理工作空间同步 PCB。`）。
 2. 点击顶部参数条中的 **「阻抗与阶跃」** 或 **「开关电源噪声耦合」**（或在 `Alt+3` 硬件预检工作空间点击 **「供电电压裕量分析」**），弹出 **「电源完整性」** 独立窗口。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:entry_controls" -->
 ![物理预检顶部参数条中的电源完整性窗口快捷入口](../assets/power-integrity/modal-and-hydrate-step-controls.png)
+<!-- docs-media:end -->
 
 3. 通过窗口顶栏的 **「阻抗与阶跃」**、**「开关电源噪声耦合」**、**「供电电压裕量分析」** 三个页签按钮可在不同分析维度间切换；点击顶栏右侧 **「关闭」** 可关闭窗口并中止尚未返回的计算请求。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:modal_tabs" -->
 ![电源完整性窗口顶栏三大页签与自动电源树识别横幅](../assets/power-integrity/modal-and-hydrate-step-action.png)
+<!-- docs-media:end -->
 
 ### 17.1.3.2 核对自动识别的器件与工况 {#使用自动识别横幅切换监测探针或开关节点}
 

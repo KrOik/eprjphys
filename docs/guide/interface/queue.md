@@ -2,7 +2,9 @@
 
 ## 7.4.1 管理计算任务队列
 
-![引擎正在计算阶段与底栏计算进度条联动](../assets/interface/engine-modal-step-result.png)
+<!-- docs-media:begin id="interface_engine_queue_busy:queue_result" -->
+![引擎正在计算阶段与底栏计算进度条联动（队列状态夹具）](../assets/interface/engine-modal-step-result.png)
+<!-- docs-media:end -->
 
 1. 展开 **「计算任务」** 折叠区，查看当前运行中任务、排队位次及最近 4 条历史任务记录（展示任务名、`执行中 / 完成 / 失败 / 已取消 / 超时` 状态与耗时秒数）；点击 **「刷新任务」** 可手动更新队列列表。
 2. 由当前扩展面板发起的**只读求解任务**在运行或排队期间，行末会显示 **「取消我的任务」** 按钮，点击后可中止该次长耗时计算并释放队列槽位，不影响其他已连接客户端。

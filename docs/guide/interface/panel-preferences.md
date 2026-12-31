@@ -6,7 +6,9 @@
 
 在「连接工程与求解器引擎」设置抽屉的偏好配置区，工程师可设置团队版本协作署名、切换工作台浅色或深色视觉主题，并按板卡复杂度调节打开面板时的自动预检行为、规则变更热重载策略、单次请求超时上限及大型板卡性能模式。
 
+<!-- docs-media:begin id="interface_preferences_and_local:prefs" -->
 ![协作者标识、求解器端口、界面主题与自动检查配置区](../assets/interface/connect-and-sync-step-action.png)
+<!-- docs-media:end -->
 
 ## 5.4.2 功能入口 {#功能入口}
 

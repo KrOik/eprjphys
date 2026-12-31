@@ -6,7 +6,9 @@
 
 外部连接器与暴露排针是静电放电（ESD）与热插拔瞬态浪涌耦合进入板卡的主要端口。滤波计算与端口 ESD 防护工作台的 **「端口与 ESD 防护」** 模式内置 **8 类常见硬件接口预设** 与 **19 种典型 TVS/ESD 器件规格模型**，根据工作电压 $V_{\text{RWM}}$、信号允许寄生结电容上限 $C_j$、防护路数、极性方向、IEC 61000-4-2 等级与首选封装综合评分，输出匹配度排名前 3 的主防护方案及串联限流电阻、共模电感、PTC 自恢复保险丝等辅助元件建议。
 
-![端口与 ESD 防护主界面：8 类端口预设与推荐防护方案](../assets/filter-esd/esd-port-presets.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:presets_overview" -->
+![端口与 ESD 防护主界面：端口预设与推荐防护方案](../assets/filter-esd/esd-port-presets.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 顶栏「端口与 ESD 防护」模式按钮与快捷预设下拉框、`②` 左侧 8 类内置硬件端口类型预设、`③` 左侧 6 项防护选型条件与串联电阻/共模电感附加开关、`④` 右侧 Top 3 推荐防护器件方案与配套辅助器件卡片。
 
@@ -26,7 +28,9 @@
 1. 打开工作台（`Alt+9`），点击顶栏 **「端口与 ESD 防护」** 按钮切入端口防护模式。
 2. 在左侧 **「端口类型预设」** 网格（或顶栏 **「快捷预设」** 下拉框）中点选目标接口类别（默认选中 `USB 2.0 (D+/D-/VBUS)`），下方选型条件自动载入该接口标准的典型工作电压、寄生电容上限、极性与封装参数。
 
-![8 类内置硬件端口类型预设卡片网格特写](../assets/filter-esd/esd-port-presets-step-controls.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:presets_controls" -->
+![内置硬件端口类型预设卡片网格](../assets/filter-esd/esd-port-presets-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 当前激活的 `USB 2.0 (D+/D-/VBUS)` 预设卡片（`5V · ≤3pF`）、`②` 其余 7 类内置接口预设（USB 3.x/Type-C、CAN/RS485、UART/I2C/SPI、GPIO、DC 电源、锂电池、以太网/HDMI）。
 
@@ -44,11 +48,15 @@
    - **「附加串联限流 / 阻尼电阻」**：在推荐结果中增加位于 TVS 后端与主控引脚之间的串联限流/匹配电阻（如 `33 Ω` 或 `100 Ω`）；
    - **「附加共模电感 (CMC)」**：在推荐结果中增加差分共模扼流圈（如 USB `90 Ω@100 MHz` 或 CAN `51 uH`）。
 
-![防护选型条件 6 项指标与附加开关特写](../assets/filter-esd/esd-port-presets-step-action.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:presets_action" -->
+![防护选型条件指标与限流电阻/共模电感开关](../assets/filter-esd/esd-port-presets-step-action.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 工作电压、寄生电容上限、防护路数、极性方向、ESD 等级与首选封装 6 项选型控件、`②` 附加串联限流电阻与附加共模电感复选框。
 
-![USB 2.0 收紧结电容至 1.0 pF 并附加串阻与共模电感选型实拍](../assets/filter-esd/v2-esd-usb2-1pf.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:usb2_1pf" -->
+![USB 2.0 收紧结电容至 1.0 pF 并附加串阻与共模电感选型](../assets/filter-esd/v2-esd-usb2-1pf.png)
+<!-- docs-media:end -->
 
 > 图中展示将 USB 2.0 选型条件设为 `5.0 V / 1.0 pF / 2 路 / 单向 / ±15 kV / SOT-23-6` 并同时勾选串联电阻与共模电感后的推荐方案清单。
 
@@ -86,7 +94,9 @@
 
 ## 28.2.5 结果解读 {#结果解读与导出联动}
 
-![右侧 Top 3 推荐防护器件方案与辅助器件卡片特写](../assets/filter-esd/esd-port-presets-step-result.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:presets_result" -->
+![推荐防护器件方案与辅助器件卡片](../assets/filter-esd/esd-port-presets-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` Top 1 匹配方案（含 `V_RWM`、`Cj`、路数极性、常用封装、ESD 等级与选型依据）、`②` Top 2 多路阵列备选方案、`③` 勾选 CMC 后追加的高速差分共模电感卡片。
 

@@ -8,7 +8,9 @@
 
 本页以 **「立创·DAPLINK仿真下载器」** 开发板（包含 USB 差分对 `USB_P / USB_N` 以及 `SWCLK`、`SWDIO` 等调试网络）为例，说明单端与差分阻抗表的参数含义、状态筛选方式与嘉立创 EDA 画布交叉定位操作。
 
+<!-- docs-media:begin id="si_impedance_and_readiness:imp_overview" -->
 ![「阻抗与差分」标签页总览](../assets/signal-integrity/impedance-tables.png)
+<!-- docs-media:end -->
 
 ## 18.1.2 功能入口 {#功能入口}
 
@@ -36,7 +38,9 @@
 2. 如需查看已通过的全部受控网络，可取消勾选 **「隐藏已通过」**。
 3. 查看表格顶部的汇总状态条：`单端 X 项（高速超标数 / 高速项正常） · 差分对 通过数/总数 · 已隐藏 N 项通过项`。
 
+<!-- docs-media:begin id="si_impedance_and_readiness:imp_controls" -->
 ![「阻抗与差分」页签角标、隐藏开关与汇总状态条](../assets/signal-integrity/impedance-tables-step-controls.png)
+<!-- docs-media:end -->
 
 ### 18.1.3.3 定位目标偏差走线段 {#第三步-定位目标偏差走线段}
 
@@ -44,7 +48,9 @@
 2. 系统高亮当前选中行，并将嘉立创 EDA 画布视角切换至对应铜层、聚焦该网络或差分对的阻抗偏差最大坐标位置。
 3. 如需取消画布高亮状态，可点击上方热图标题栏右侧的 **「清除高亮」** 按钮。
 
+<!-- docs-media:begin id="si_impedance_and_readiness:imp_action" -->
 ![单端阻抗表参考标记与行尾「定位」操作特写](../assets/signal-integrity/impedance-tables-step-action.png)
+<!-- docs-media:end -->
 
 ## 18.1.4 参数说明 {#参数与界面说明}
 
@@ -96,9 +102,13 @@
 | **单端（差分成员）** | `USB_P` / `USB_N` | `65.8 Ω` / `67.2 Ω` | 按差分对耦合判定 | `通过` | 差分对成员线以差分阻抗表结果作为核查基准 |
 | **差分对（高速接口）** | `USB`（`USB_P / USB_N`） | `122.4 / 90.0 Ω`（底层，线宽/线距 `0.157 / 0.347 mm`） | `+36.0%`；对内偏斜 `0.022 mm`（`0.2 ps ≤ 15.0 ps`） | 红色 `超标` | 对内长度匹配良好（差值 `0.022 mm`），计算差分阻抗高于 `90.0 Ω` 目标值；可保持线距 `0.35 mm` 并将线宽由 `0.16 mm` 调整至 `0.33 mm`，或在 [制程公差带分析](study-fabband-section.md) 中评估 `JLC04162H-3313` 兼容叠层 |
 
+<!-- docs-media:begin id="si_impedance_and_readiness:imp_live" -->
 ![立创·DAPLINK 仿真下载器 B「阻抗与差分」仿真图](../assets/signal-integrity/impedance-tables-step-live.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="si_impedance_and_readiness:imp_result" -->
 ![Z0 / 目标、偏差、长度/时延与说明列数据特写](../assets/signal-integrity/impedance-tables-step-result.png)
+<!-- docs-media:end -->
 
 ### 18.1.5.2 优化建议 {#指标分析与优化建议}
 

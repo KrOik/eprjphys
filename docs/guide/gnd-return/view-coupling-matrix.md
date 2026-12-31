@@ -12,7 +12,9 @@
 
 关于沿路径距离的空间电位与电流密度分布曲线，可参阅 [空间电位与电流剖面视图](view-spatial-and-matrix.md)。
 
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:matrix_overview" -->
 ![局部缝合孔试算表、公共阻抗耦合矩阵与自动诊断建议总览](../assets/gnd-return/gnd-view-spatial-and-matrix.png)
+<!-- docs-media:end -->
 
 ## 22.6.2 功能入口 {#功能入口}
 
@@ -29,20 +31,26 @@
 1. 完成目标 PCB 地回流扫描后，点击右侧主区顶部页签 **「耦合矩阵与建议」**。
 2. 当板卡检出局部跨分割或高感抗回流绕行信号段时，视图顶部展示 **「局部回流 · 单颗缝合孔试算（正值表示下降）」** 数据表。逐行查看推荐的候选缝合孔 `(X, Y)` 坐标，核对 **「等效 L (nH)」** 与 **「局部 |Z21| (mΩ)」** 列中的 `改前 → 改后 (Δ)` 改善幅度。
 
-![局部回流单颗缝合孔试算表 5 列数据特写](../assets/gnd-return/gnd-view-spatial-and-matrix-step-action.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:matrix_action" -->
+![耦合矩阵视图中的局部回流过孔试算区](../assets/gnd-return/gnd-view-spatial-and-matrix-step-action.png)
+<!-- docs-media:end -->
 
 ### 22.6.3.2 在公共阻抗耦合矩阵中排查超限端口对 {#第二步-在公共阻抗耦合矩阵中排查超限端口对}
 
 1. 浏览中部的 **「攻击源 × 敏感端公共阻抗与地弹耦合矩阵」** 8 列明细表。表格默认按严重度与超限比例将高风险端口对排在前列（例如 `Q1 → TP6` 感应地弹 `150.56 mV` 对比预算 `20.0 mV`）。
 2. 对照同一行的 **「直流 Z_DC」**、**「峰值 |Z21|」** 与 **「峰值频点」** 列，确认该端口对耦合主要来自低频共地窄铜阻还是特定高频反谐振峰。
 
-![攻击源 × 敏感端公共阻抗与地弹耦合矩阵 8 列特写](../assets/gnd-return/gnd-view-spatial-and-matrix-step-result.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:matrix_result" -->
+![注入源 × 敏感端公共阻抗与地弹耦合矩阵](../assets/gnd-return/gnd-view-spatial-and-matrix-step-result.png)
+<!-- docs-media:end -->
 
 ### 22.6.3.3 查阅自动诊断与降噪建议 {#第三步-查阅自动诊断与降噪建议}
 
 1. 查看页面底部的 **「自动诊断与降噪建议」** 卡片列表，读取每张卡片提供的建议缝合孔区域与去耦电容布局优化指引。
 
-![自动诊断与降噪建议卡片列表特写](../assets/gnd-return/gnd-view-spatial-and-matrix-step-extra.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:matrix_extra" -->
+![自动诊断与降噪建议卡片列表](../assets/gnd-return/gnd-view-spatial-and-matrix-step-extra.png)
+<!-- docs-media:end -->
 
 2. 可参考表 1 与建议卡片给出的坐标，先在左侧 [地孔与去耦电容试算](tab-vias-decoupling.md) 或 [地回流过孔补偿试算](virtual-via-trial.md) 中开展多孔与多电容组合试算；确认全板敏感端地弹回落至预算内后，点击工作台顶栏 **「四步缝合与扇出」** 进入 [四步缝合与扇出规划](../physics/four-step-stitching.md) 完成写板补孔。
 

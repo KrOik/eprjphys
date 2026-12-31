@@ -10,7 +10,9 @@
 
 ## 3.4.2 画布与数据表鼠标操作
 
+<!-- docs-media:begin id="getting_started_shortcuts_and_menus:step_action" -->
 ![二维画布工具栏与图层叠加高亮开关](../assets/getting-started/shortcuts-step-action.png)
+<!-- docs-media:end -->
 
 | 鼠标动作 | 适用区域 | 交互效果 |
 | --- | --- | --- |

@@ -10,7 +10,9 @@
 - **标准 UTF-8 CSV 导出**：点击 **「导出 CSV」** 生成 `eprjphys_qor_trends.csv`，包含 8 列固定版本与工况元数据列以及动态扩展的全量指标数值列；
 - **合并去重与原始批次双模式导出**：导出逻辑与页面顶部的 **「按版本合并」** 开关保持一致，支持按提交版本导出唯一最新值或导出历次原始运行批次。
 
+<!-- docs-media:begin id="analytics_qor_trends_and_compare:export_toolbar" -->
 ![质量趋势工作空间顶部工具条刷新与导出 CSV 按钮特写](../assets/analytics/ab-compare-and-export-step-action.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 当前已记录版本数副标题、`②` 同步最新台账的 **「刷新」** 按钮、`③` 下载 `eprjphys_qor_trends.csv` 的 **「导出 CSV」** 按钮。
 
@@ -32,7 +34,9 @@
    - 保持勾选 **「按版本合并」**（默认）：每个硬件提交版本仅输出最新一条签核记录，适合编制里程碑版本演进表；
    - 取消勾选 **「按版本合并」**：保留同一提交下的历次运行记录，适合对比不同签核目标或不同求解工况下的实验批次。
 
-![质量趋势筛选栏的按版本合并开关与顶部导出控件](../assets/analytics/trends-and-filters-step-controls.png)
+<!-- docs-media:begin id="analytics_qor_trends_and_compare:filter_controls" -->
+![质量趋势顶部筛选栏特写：五类指标分类标签、按版本合并开关与工具条](../assets/analytics/trends-and-filters-step-controls.png)
+<!-- docs-media:end -->
 
 ### 32.3.3.2 导出质量台账 {#下载-csv-文件或通过-cli-提取-json-台账}
 

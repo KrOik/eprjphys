@@ -11,7 +11,9 @@
 
 关于扫频频段、频点数与物理模型开关的配置方法，可参阅 [地回流扫频参数配置](controls-and-sweep.md)。
 
-![顶栏「导出曲线 CSV」按钮与运行扫描入口特写](../assets/gnd-return/gnd-controls-and-sweep-step-controls.png)
+<!-- docs-media:begin id="gnd_controls_and_sweep:step_controls" -->
+![顶栏操作按钮与扫频参数下拉特写](../assets/gnd-return/gnd-controls-and-sweep-step-controls.png)
+<!-- docs-media:end -->
 
 ## 20.4.2 功能入口 {#功能入口}
 
@@ -29,7 +31,9 @@
 1. 打开 **「地回流」** 独立工作台，确认目标地网络、扫频范围与端口参数配置无误，点击右上角 **「运行频域与噪声扫描」**。
 2. 求解结束后，顶栏的 **「导出曲线 CSV」** 按钮由置灰不可用状态切换为激活可点击状态。
 
-![完成 300 MHz 地回流扫描并激活顶栏导出按钮](../assets/gnd-return/v2-gnd-sweep-300mhz.png)
+<!-- docs-media:begin id="gnd_controls_and_sweep:sweep_300" -->
+![300 MHz 地回流扫描实算结果与曲线导出就绪态](../assets/gnd-return/v2-gnd-sweep-300mhz.png)
+<!-- docs-media:end -->
 
 ### 20.4.3.2 导出全频段频扫曲线 CSV {#第二步-导出全频段频扫曲线-csv}
 
@@ -43,7 +47,9 @@
 2. 在 **「地弹波形端口对」** 下拉框中选中需要导出波形的具体 `攻击源 → 敏感端` 组合（如 `Q1 开关电源地回路 → TP6 接口共模参考地`）。
 3. 点击顶栏 **「导出曲线 CSV」**，浏览器自动下载该端口对的 `eprjphys_ground_bounce.csv`。
 
-![时域波形独占视图与端口对下拉选择器特写](../assets/gnd-return/gnd-view-noise-tr-sweep-step-controls.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:g3_controls" -->
+![噪声注入子图切换按钮与地弹波形端口选择](../assets/gnd-return/gnd-view-noise-tr-sweep-step-controls.png)
+<!-- docs-media:end -->
 
 ## 20.4.4 参数说明 {#参数与界面说明}
 

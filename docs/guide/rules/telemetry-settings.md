@@ -6,7 +6,9 @@
 
 EprjPhys 采用源头零个人身份信息（Zero-PII）脱敏机制，采集范围仅限软件版本、功能动作枚举与粗粒度求解耗时分桶（数据规范详见 [遥测数据规范说明](../telemetry-policy.md)）。在断网或隔离内网等离线状态下，远端上报会自动静默失效，不阻塞任何求解流程。用户既可以在现有发行版中通过命令行或环境变量直接关闭遥测采集，也可以在从源码编译构建时注释或屏蔽对应的遥测端点与采集逻辑。
 
-![连接与设置抽屉中的安全状态、路径遮罩与隐私保护区](../assets/rules/v2-watermark-off-safe.png)
+<!-- docs-media:begin id="rules_watermark_and_cache:off_safe" -->
+![设置抽屉中隐式水印的默认关闭状态与隐私保护区](../assets/rules/v2-watermark-off-safe.png)
+<!-- docs-media:end -->
 
 ## 12.3.2 功能入口 {#功能入口}
 

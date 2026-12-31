@@ -11,7 +11,9 @@ PCB 制造环节存在蚀刻线宽偏差、电镀铜厚波动、半固化片（P
 
 关于同一面板下半区的 5 类二维横截面物理场可视化功能，可参阅 [传输线二维截面场分析](study-cross-section.md)。
 
+<!-- docs-media:begin id="si_fabband_and_cross_section:overview" -->
 ![「公差带与截面场」完整视图](../assets/signal-integrity/study-fabband-section.png)
+<!-- docs-media:end -->
 
 ## 18.3.2 功能入口 {#功能入口}
 
@@ -30,21 +32,27 @@ PCB 制造环节存在蚀刻线宽偏差、电镀铜厚波动、半固化片（P
 2. 在 **「网络」** 下拉框中选择目标受控线（如 `USB_P / USB_N`）或保留 `全部受控线`。
 3. 点击 **「公差带与截面场」** 按钮，下方展开制程公差参数配置栏并执行默认工艺公差计算。
 
+<!-- docs-media:begin id="si_fabband_and_cross_section:controls" -->
 ![「公差带与截面场」按钮与「制程合成」下拉控件特写](../assets/signal-integrity/study-fabband-section-step-controls.png)
+<!-- docs-media:end -->
 
 ### 18.3.3.2 配置制程公差参数 {#第二步-配置制程公差参数}
 
 1. 如需按特定板厂管控能力自定义公差幅度，可在参数栏填入 **「介质厚±%」**、**「εr±%」**、**「铜厚±%」**、**「线宽±%」**，或填入目标 **「叠层预设」** 代号并确认 **「计入阻焊」** 勾选状态。
 2. 点击参数栏右侧的 **「重算公差带」** 按钮刷新计算结果。
 
+<!-- docs-media:begin id="si_fabband_and_cross_section:action" -->
 ![制程公差带 4 列判定表特写](../assets/signal-integrity/study-fabband-section-step-action.png)
+<!-- docs-media:end -->
 
 ### 18.3.3.3 核查公差带与兼容叠层 {#第三步-核查公差带与兼容叠层}
 
 1. 在结果区顶部的 **「制程合成」** 下拉框中切换 **「最坏情况」** 与 **「均方根」**，前端本地更新下方判定表中的 **「范围 Ω」** 与 **「判定」** 列。
 2. 点击 **「兼容叠层对比」** 折叠栏，展开查看多组板厂标准叠层预设对应的各网络标称阻抗值。
 
-![展开「兼容叠层对比」后的板厂叠层标称阻抗对照表](../assets/signal-integrity/study-fabband-section-step-result.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:result_stackup" -->
+![叠层标称阻抗对照表与兼容叠层对比](../assets/signal-integrity/study-fabband-section-step-result.png)
+<!-- docs-media:end -->
 
 ## 18.3.4 参数说明 {#参数与界面说明}
 
@@ -94,13 +102,17 @@ PCB 制造环节存在蚀刻线宽偏差、电镀铜厚波动、半固化片（P
    - **`最坏情况`**：`USB` 标称阻抗为 **`130.46 Ω`**，公差波动区间为 **`117.80 – 143.12 Ω`**（单端分量 `USB_P` 为 `91.97 Ω` / `84.22 – 99.72 Ω`，`USB_N` 为 `84.56 Ω` / `76.81 – 92.30 Ω`），判定状态均为 `标称越界`。
    - **`均方根`**：`USB` 标称阻抗保持 **`130.46 Ω`**，统计波动区间收敛至 **`123.13 – 137.79 Ω`**，整体仍高于 `90.0 Ω ± 10%` 目标区间。
 
-![「公差带与截面场」最坏情况公差带判定实拍图](../assets/signal-integrity/study-fabband-section-step-live-wc.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:live_wc" -->
+![「公差带与截面场」最坏情况公差带判定与默认电势分布](../assets/signal-integrity/study-fabband-section-step-live-wc.png)
+<!-- docs-media:end -->
 
 2. **兼容叠层预设对比选型**：
    - 原板采用的 **`JLC04161H-7628`** 叠层（外层介质较厚）下，`USB` 差分标称阻抗为 **`126.86 Ω`**。
    - 展开 **「兼容叠层对比」** 表可见，在保持现有 `0.157 mm / 0.347 mm` 走线几何不变的条件下，改选外层半固化片更薄的 **`JLC04162H-3313`** 叠层，同一组差分走线的标称阻抗降至 **`93.66 Ω`**（`JLC04161H-3313` 为 `96.75 Ω`），接近 `90.0 Ω` 规范目标。
 
-![「公差带与截面场」均方根与嘉立创兼容叠层对比实拍图](../assets/signal-integrity/study-fabband-section-step-live-stackup.png)
+<!-- docs-media:begin id="si_fabband_and_cross_section:live_stackup" -->
+![「公差带与截面场」兼容叠层对比实算图](../assets/signal-integrity/study-fabband-section-step-live-stackup.png)
+<!-- docs-media:end -->
 
 ### 18.3.5.2 优化建议 {#指标分析与优化建议}
 

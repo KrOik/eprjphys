@@ -10,7 +10,9 @@
 - **三维模型覆盖率审计**：统计整板已绑定有效三维模型的器件占比（`3D 覆盖率`）及 `未绑定 / 未导出模型` 器件数量；
 - **严格模式与画布联动**：支持开启 **「严格模式（缺模型阻断）」** 将缺失三维模型的器件纳入阻断审计，并支持单击或双击干涉记录在嘉立创 EDA 画布定位涉事器件对。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:overview" -->
 ![硬件预检顶部工具条中的 3D 实体干涉核验入口与签核工作台](../assets/signoff/pipeline-and-stages.png)
+<!-- docs-media:end -->
 
 > 图中顶部工具条签核目标下拉框右侧提供 **「3D 实体干涉核验」** 独立触发按钮，可随时对当前同步板卡发起三维碰撞与覆盖率核查。
 
@@ -39,7 +41,9 @@
    - **未绑定 / 未导出模型计数**：列出尚未关联三维模型或未导出三维几何的器件项数。
 2. 在量产结构冻结阶段，如需核验整板所有元器件均已具备三维模型，可勾选分节右上角的 **「严格模式（缺模型阻断）」** 复选框并重新点击 **「3D 实体干涉核验」**。
 
-![签核工作空间工具条的 3D 实体干涉核验按钮与结果面板布局](../assets/signoff/pipeline-and-stages-step-action.png)
+<!-- docs-media:begin id="signoff_pipeline_and_reports:dfm_action" -->
+![硬件签核工作空间中的单项制板检查入口与阶段卡片视图](../assets/signoff/pipeline-and-stages-step-action.png)
+<!-- docs-media:end -->
 
 ### 30.3.3.3 在画布中定位干涉器件对 {#在画布中定位干涉器件对}
 

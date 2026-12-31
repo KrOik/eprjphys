@@ -10,7 +10,9 @@
 - **JSONL 预写执行日志**：执行全程将每个节点的启动参数、快照指纹、完成状态与耗时实时追加写入预写日志（Write-Ahead JSONL Log）；
 - **安全检查点中断续跑**：任务因机器休眠、手动中止或单步配置待修正而中断后，支持通过 `plan resume` 跳过已完成波次，且对状态未决的非幂等写板步骤启用检查点保护，不自动重放写板操作。
 
-![底部状态栏任务队列运行指示与结果缓存统计特写](../assets/automation/cli-mcp-and-faq-step-result.png)
+<!-- docs-media:begin id="automation_engine_mcp_and_status:step_result" -->
+![扩展面板底部状态栏：引擎状态徽章、缓存统计、界面缩放与设置入口](../assets/automation/cli-mcp-and-faq-step-result.png)
+<!-- docs-media:end -->
 
 > 图中底部状态栏实时显示本地引擎就绪徽章、工程与结果缓存计数以及后台计算任务执行状态。
 

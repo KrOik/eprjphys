@@ -6,7 +6,9 @@
 
 **「3. 噪声注入 & t_r扫描」** 视图（对应组 3 图表卡片）将 2.5D 地平面的复数转移阻抗 $Z_{21}(j\omega)$ 与左侧配置的攻击源瞬态电流波形进行频域乘积与逆变换合成，直接输出敏感观测端承受的地弹噪声电压（`mV`）。视图内置 **「时域波形」**、**「地弹频谱」** 与 **「t_r 扫描」** 三个二级子图，分别用于核查开关边沿激发的瞬态振铃峰值、定位超出噪声预算的主导干扰谐波频点，以及定量反推满足地弹预算所需的最小安全上升沿时间 $t_r$。
 
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:g3_overview" -->
 ![噪声注入、时域地弹波形与边沿扫描视图](../assets/gnd-return/view-noise-tr-sweep.png)
+<!-- docs-media:end -->
 
 ## 22.1.2 功能入口 {#功能入口}
 
@@ -25,9 +27,13 @@
 2. 当攻击源采用脉冲或正弦波形并生成时域结果时，视图默认激活 **「时域波形」** 子图，自动选中全板峰值地弹最高的端口对并在波形极值处标出峰值时刻游标。
 3. 点击图表上方的 **「地弹波形端口对」** 下拉框，可切换查看任意 `攻击源 → 敏感端` 组合的单周期瞬态地弹波形；图表底部摘要行同步展示 **`|峰值| (mV @ ns)`**、**`峰峰值 (mV)`**、求解有效带宽（`MHz`）以及 `含直流` / `仅交流` 合成标识。
 
-![噪声注入子图切换按钮与地弹波形端口对下拉特写](../assets/gnd-return/gnd-view-noise-tr-sweep-step-controls.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:g3_controls" -->
+![噪声注入子图切换按钮与地弹波形端口选择](../assets/gnd-return/gnd-view-noise-tr-sweep-step-controls.png)
+<!-- docs-media:end -->
 
-![单周期带限时域地弹振铃波形与底部峰值摘要特写](../assets/gnd-return/gnd-view-noise-tr-sweep-step-action.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:g3_action" -->
+![单周期带限时域地弹振铃波形与峰值摘要](../assets/gnd-return/gnd-view-noise-tr-sweep-step-action.png)
+<!-- docs-media:end -->
 
 <span id="第二步-切换至地弹频谱识别主导干扰谐波"></span>
 

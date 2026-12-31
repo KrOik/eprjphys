@@ -6,7 +6,9 @@
 
 EprjPhys 的板级物理计算由运行在本机用户态的求解器守护进程承载。通过部署与扩展同版本的后端 Wheel 包并启动 `127.0.0.1:49620` 单实例守护进程，可为嘉立创 EDA 专业版扩展面板、命令行工具与 MCP 客户端提供统一的本地确定性求解服务。
 
-![未连接引擎时的三步部署引导与命令复制面板](../assets/getting-started/install-step-engine-disconnected.png)
+<!-- docs-media:begin id="getting_started_engine_disconnected:disconnected" -->
+![未连接引擎时的三步部署引导与命令复制面板（离线状态夹具）](../assets/getting-started/install-step-engine-disconnected.png)
+<!-- docs-media:end -->
 
 ## 2.1.2 功能入口 {#功能入口}
 

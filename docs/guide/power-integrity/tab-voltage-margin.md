@@ -15,7 +15,9 @@
 
 当稳压精度、纹波峰值或容差预算字段尚未提供时，系统在结果区顶部展示 **「待补容差参数」** 缺失标签清单，并将状态标记为 `输入不完整`，确保签核结论严谨可追溯。
 
-![「供电电压裕量分析」页签与四张核心签核数据表总览](../assets/power-integrity/tab-voltage-margin-overview.png)
+<!-- docs-media:begin id="pi_voltage_margin:overview" -->
+![「供电电压裕量分析」页签与核心签核数据表总览](../assets/power-integrity/tab-voltage-margin-overview.png)
+<!-- docs-media:end -->
 
 ## 17.7.2 功能入口 {#功能入口}
 
@@ -43,9 +45,13 @@
 | **纹波峰值 mV** | `15, 25` | 逗号分隔填入轻载（`15 mV`）与满载（`25 mV`）或上下游多级纹波幅值，求解器按均方根（RSS）合成等效纹波 |
 | **负载线 Ω** | `0.02` | 等效输出内阻或主动电压定位（AVP）斜率阻抗 `20 mΩ`（无 AVP 功能的稳压器也可留空） |
 
-![「供电电压裕量分析」填入 165/100/65 mV、2% 与 15/25 mV 参数后的表单界面](../assets/power-integrity/tab-voltage-margin-step-filled.png)
+<!-- docs-media:begin id="pi_voltage_margin:filled" -->
+![「供电电压裕量分析」填入容差参数后的表单与求解界面](../assets/power-integrity/tab-voltage-margin-step-filled.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="pi_voltage_margin:controls" -->
 ![「供电电压裕量分析」参数表单与核心容差输入框特写](../assets/power-integrity/tab-voltage-margin-step-controls.png)
+<!-- docs-media:end -->
 
 ### 17.7.3.2 核对容差参数完整性提示 {#核对容差参数完整性提示}
 
@@ -53,7 +59,9 @@
 2. 检查结果区顶部是否存在 **「待补容差参数」** 提示条：若列出未提供的字段标签（`稳压精度`、`纹波峰值`、`总容差`、`直流容差` 或 `交流容差`），在上方表单补齐对应数值后重新点击 **「计算」**。
 3. 查看结果顶栏的 **「纹波合成」**（`mV`）与 **「最小容差裕量」**（`mV`）两项汇总指标，并可按需切换 **「负载」** 与 **「带宽」**（`全带宽` / `20 MHz`）观测口径。
 
-![判定状态徽章、待补容差参数提示条与汇总指标卡特写](../assets/power-integrity/tab-voltage-margin-step-action.png)
+<!-- docs-media:begin id="pi_voltage_margin:verdict_bar" -->
+![判定状态徽章、容差参数提示条与汇总指标卡特写](../assets/power-integrity/tab-voltage-margin-step-action.png)
+<!-- docs-media:end -->
 
 ### 17.7.3.3 审阅签核数据表 {#审阅签核数据表}
 
@@ -90,7 +98,9 @@
 
 ### 17.7.4.3 双侧电压容差表字段说明 {#双侧电压容差表字段说明}
 
-![「双侧电压容差 · mV」八列预算与双侧裕量表特写](../assets/power-integrity/tab-voltage-margin-step-result.png)
+<!-- docs-media:begin id="pi_voltage_margin:budget_table" -->
+![「双侧电压容差 · mV」预算与双侧裕量表特写](../assets/power-integrity/tab-voltage-margin-step-result.png)
+<!-- docs-media:end -->
 
 | 列名 | 展示格式 | 工程含义 |
 | --- | --- | --- |
@@ -103,7 +113,9 @@
 
 ### 17.7.4.4 负载引脚表字段说明 {#负载引脚表字段说明}
 
-![「负载引脚」七列逐引脚电压跌落与判定表特写](../assets/power-integrity/tab-voltage-margin-step-extra.png)
+<!-- docs-media:begin id="pi_voltage_margin:pins_table" -->
+![「负载引脚」逐引脚电压跌落与判定表特写](../assets/power-integrity/tab-voltage-margin-step-extra.png)
+<!-- docs-media:end -->
 
 | 列名 | 展示格式与单位 | 工程含义 |
 | --- | --- | --- |
@@ -140,7 +152,9 @@
 
 ## 17.7.5 结果解读 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="pi_voltage_margin:v2_pass" -->
 ![DAPLINK +3V3 双侧电压容差全项通过仿真结果](../assets/power-integrity/v2-pi-margins-pass.png)
+<!-- docs-media:end -->
 
 ### 17.7.5.1 双侧容差示例 {#daplink-3v3-双侧容差读数分析}
 

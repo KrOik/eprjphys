@@ -6,7 +6,9 @@
 
 在双面板与多层板设计（例如「立创·DAPLINK仿真下载器」顶底层电源换层处或多层电源平面切换区）中，小孔径换层过孔常成为供电通路上的限流与温升瓶颈。**「过孔载流」** 标签页基于 2.5D 切割单元网络求解结果，逐颗列出当前电源网络上全部过孔的实际分担电流、基于钻孔孔径与孔铜厚度的安全载流额定值、负载率百分比、孔壁估算温升以及推荐并联的同规格过孔数量。
 
+<!-- docs-media:begin id="physics_tab_via_ampacity:overview" -->
 ![「过孔载流」标签页与逐孔载流核查表](../assets/physics/tab-via-ampacity.png)
+<!-- docs-media:end -->
 
 ## 14.3.2 功能入口 {#功能入口}
 
@@ -26,13 +28,17 @@
 2. 查看底部 **「过孔载流」** 页签右侧的角标数字：角标大于 `0` 且呈红色代表存在过载过孔，点击切入该页签。
 3. 右上角 **「隐藏已通过」** 默认勾选（仅保留负载率 `≥ 80%` 的 `过载` 与 `偏高` 过孔）；取消勾选可展开审阅全部正常过孔的分流明细。
 
-![「过孔载流」页签角标、「隐藏已通过」开关与过孔统计条特写](../assets/physics/tab-via-ampacity-step-controls.png)
+<!-- docs-media:begin id="physics_tab_via_ampacity:step_controls" -->
+![「过孔载流」页签角标、「隐藏已通过」开关与过孔统计条](../assets/physics/tab-via-ampacity-step-controls.png)
+<!-- docs-media:end -->
 
 ### 14.3.3.2 核对单孔负载率与估算温升 {#核对单孔负载率与估算温升}
 
 1. 当网络内全部过孔负载率均低于 `80%` 且保持勾选 **「隐藏已通过」** 时，列表展示全部安全通过的空态说明；取消勾选即可查看每颗过孔的分流占比。
 
+<!-- docs-media:begin id="physics_tab_via_ampacity:step_action" -->
 ![勾选「隐藏已通过」且全部过孔安全通过时的空态界面](../assets/physics/tab-via-ampacity-step-action.png)
+<!-- docs-media:end -->
 
 2. 在表格中逐行核对每颗过孔的 **状态**（`过载` / `偏高` / `正常`）、**电流 / 额定** 与 **负载率**，并查看 **孔径与改板建议** 列展示的钻孔/焊盘尺寸、`估算温升 +X.X °C` 及 `建议并联 +N 个同规格过孔` 说明。
 
@@ -42,7 +48,9 @@
 2. 点击右侧 **操作** 列的 **「定位」** 按钮（或 **双击** 该行），嘉立创 EDA 专业版画布会缩放聚焦至该过孔中心。
 3. 需要增加并联过孔分流时，可切换至 [改板建议清单](tab-patches-and-confirm.md) 勾选对应的 **`并联载流过孔`** 建议，或展开 [四步缝合与扇出规划](four-step-stitching.md) 执行 **`② 电源缝合`**。
 
-![6 列过孔载流核查表与逐行「定位」按钮特写](../assets/physics/tab-via-ampacity-step-result.png)
+<!-- docs-media:begin id="physics_tab_via_ampacity:step_result" -->
+![过孔载流核查表与逐行定位操作按钮](../assets/physics/tab-via-ampacity-step-result.png)
+<!-- docs-media:end -->
 
 ## 14.3.4 参数说明 {#参数与界面说明}
 

@@ -8,7 +8,9 @@
 
 本页以 **「立创·DAPLINK仿真下载器」** 开发板为例，说明准备度状态徽章、类别筛选栏以及 10 类标准待补参数的含义与补充位置。
 
+<!-- docs-media:begin id="si_impedance_and_readiness:readiness_overview" -->
 ![「准备度」视图与待补参数表](../assets/signal-integrity/study-readiness.png)
+<!-- docs-media:end -->
 
 ## 18.2.2 功能入口 {#功能入口}
 
@@ -27,7 +29,9 @@
 2. 点击阻抗表上方的 **「信道与制板检查」** 折叠标题栏将其展开。
 3. 面板展开后自动执行首次 **「准备度」** 检查，标题栏右侧状态徽章由 `准备度待查` 更新为 `待补 N 项` 或 `输入齐备`。
 
-![展开「信道与制板检查」时的初始「准备度待查」与网络选择器](../assets/signal-integrity/study-readiness-step-controls.png)
+<!-- docs-media:begin id="si_impedance_and_readiness:readiness_controls" -->
+![展开「信道与制板检查」时的准备度与网络选择器](../assets/signal-integrity/study-readiness-step-controls.png)
+<!-- docs-media:end -->
 
 ### 18.2.3.2 按检查类别筛选缺失项 {#第二步-按检查类别筛选缺失项}
 
@@ -35,7 +39,9 @@
 2. 在 **「检查类别」** 下拉框中切换 **`全部类别`**、**`电源与负载`**、**`叠层介质`**、**`去耦电容`**、**`目标阻抗`** 或 **`高速接口`**，按专业维度查看对应待补清单。
 3. 准备度与目标阻抗均基于全板输入审计；顶部的 **「网络」** 下拉框仅用于限定信道眼图、串扰、制程公差与网表导出的分析对象范围。
 
-![执行准备度审计后状态徽章更新为「待补 23 项」](../assets/signal-integrity/study-readiness-step-action.png)
+<!-- docs-media:begin id="si_impedance_and_readiness:readiness_action" -->
+![执行准备度审计后状态徽章更新视图](../assets/signal-integrity/study-readiness-step-action.png)
+<!-- docs-media:end -->
 
 ### 18.2.3.3 补充缺失参数后复查验证 {#第三步-补充缺失参数后复查验证}
 
@@ -57,7 +63,9 @@
 
 ### 18.2.4.2 准备度待补参数表字段说明 {#准备度待补参数表字段说明}
 
+<!-- docs-media:begin id="si_impedance_and_readiness:readiness_result" -->
 ![「对象 / 待补参数」双列审计明细表特写](../assets/signal-integrity/study-readiness-step-result.png)
+<!-- docs-media:end -->
 
 存在缺失输入时，结果区渲染双列表格；全部参数齐备时显示 `未发现缺失项。`。
 
@@ -92,7 +100,9 @@
 2. **外设与电源轨意图（9 项）**：`+5V0` 待补最大电流，`OUT_+3V3` 与 `OUT_+5V0` 待补额定电压、最大电流、供电端与负载端。可在 [供电与负载意图配置](../interface/power-intent.md) 抽屉中按实际待检电源轨补充。
 3. **信号规范参数（11 项）**：如 `SELF_SWCLK` 待补目标阻抗与接口类型。低速调试信号可保持现状，优先补齐 `USB_P / USB_N` 等高速接口规范参数。
 
+<!-- docs-media:begin id="si_impedance_and_readiness:readiness_live" -->
 ![立创·DAPLINK 仿真下载器 B「准备度」检查清单](../assets/signal-integrity/study-readiness-step-live.png)
+<!-- docs-media:end -->
 
 ### 18.2.5.2 配置建议 {#结果分析与配置建议}
 

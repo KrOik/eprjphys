@@ -12,7 +12,9 @@
 - **频域与时域双同步游标图表**：提供频域（对数 `Hz`）与时域（线性 `µs`）两组交互式 **「同步游标」**，拖动滑块或单击图表曲线可同步对齐同组上/下或左/右两张曲线图的读数；
 - **逐颗电容降额表**：列出该电源轨上每颗去耦电容在工况直流偏压与板温下的降额有效容值（`µF`）、计入安装寄生电感后的自谐振频率（`MHz`）以及耐压/温区额定范围核验结论。
 
+<!-- docs-media:begin id="pi_impedance_and_step:overview" -->
 ![「阻抗与阶跃」表单、核心指标卡与同步游标曲线](../assets/power-integrity/tab-impedance-step.png)
+<!-- docs-media:end -->
 
 ## 17.3.2 功能入口 {#功能入口}
 
@@ -41,9 +43,13 @@
 | **频点数** | `201` | 对数频率采样点数，提高频点数有助于精细捕捉窄带反谐振尖峰 |
 | **网格 mm / 直流网格** | `0.5` / `笛卡尔` | 设定二维铜皮求解步长与规则笛卡尔有限体积网格后端 |
 
+<!-- docs-media:begin id="pi_impedance_and_step:form_filled" -->
 ![「阻抗与阶跃」填入 DAPLINK 工程参数后的表单状态](../assets/power-integrity/tab-impedance-step-step-filled.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="pi_impedance_and_step:form_controls" -->
 ![「阻抗与阶跃」参数表单控件与「计算」提交按钮特写](../assets/power-integrity/tab-impedance-step-step-controls.png)
+<!-- docs-media:end -->
 
 <span id="切换观测负载与测量带宽"></span>
 
@@ -91,7 +97,9 @@
 
 ## 17.3.5 结果解读 {#结果解读与导出联动}
 
+<!-- docs-media:begin id="pi_impedance_and_step:v2_zprofile" -->
 ![DAPLINK +3V3 轨全频段驱动点阻抗与 3.55 mV 阶跃瞬态曲线仿真](../assets/power-integrity/v2-pi-zprofile-355mv.png)
+<!-- docs-media:end -->
 
 ### 17.3.5.1 优化建议 {#指标分析与优化建议}
 

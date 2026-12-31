@@ -8,7 +8,13 @@
 
 在分析「立创·DAPLINK仿真下载器」等双面板或多层板时，你可以在顶层（`TopLayer`）、底层（`BottomLayer`）与各内层之间切换，按需开启等值线、多尺度精算子域框、候选补孔/加宽走线几何预览及定位准星，并通过鼠标悬停读数、单击检视详情、双击聚焦与嘉立创 EDA 主窗口协同工作。
 
+<!-- docs-media:begin id="physics_heatmap_layers:overview" -->
 ![2.5D 热图视口、铜层页签、物理场切换与画布工具栏](../assets/physics/heatmap-and-layers.png)
+<!-- docs-media:end -->
+
+<!-- docs-media:begin id="physics_quickstart_flow_video" -->
+<DocDemoVideo src="../assets/physics/physics-quickstart-flow.webm" poster="../assets/physics/physics-flow-poster.png" caption="首次物理预检与热图切层/物理场切换演示（Tier 2 实算，计算阶段 3× 加速）" />
+<!-- docs-media:end -->
 
 ## 13.3.2 功能入口 {#功能入口}
 
@@ -29,7 +35,9 @@
    - **「电流密度」**：展示铜皮截面电流密度幅值 `|J|` 与细颈集中区（`A/mm²`）；
    - **「温度」**：展示板面稳态温度分布（`°C`，需在 [高级求解参数配置](advanced-solver-params.md) 中勾选 **「同时评估温升」**；默认勾选 **「跨层统一温标」** 锁定全板统一温度色阶区间以便跨层对比，如需专项调整风冷、散热器片或查看器件结温与热降额曲线，可点击顶部参数条右侧 **「发热」** 切入 [发热源与结温分析](thermal-study.md)）。
 
+<!-- docs-media:begin id="physics_heatmap_layers:step_controls" -->
 ![铜层页签、补孔叠加、物理场切换与画布工具栏特写](../assets/physics/heatmap-and-layers-step-controls.png)
+<!-- docs-media:end -->
 
 ### 13.3.3.2 调整视图缩放与图层叠加显示 {#调整视图缩放与图层叠加显示}
 
@@ -38,7 +46,9 @@
 3. 在高级版布局中，上述图层开关平铺展示于画布工具栏第二行（含 **「热力场叠加」**、**「等值线」**、**「补孔叠加」** 及 **「高亮:」** 分类复选框）。
 4. 大板求解运行期间，画布上方显示渐进式求解进度条与预计剩余时间（ETA），支持流式预览刷新与中途取消。
 
+<!-- docs-media:begin id="physics_heatmap_layers:step_action" -->
 ![切换至底层铜层后的 2.5D 铜皮与过孔高亮视图](../assets/physics/heatmap-and-layers-step-action.png)
+<!-- docs-media:end -->
 
 ### 13.3.3.3 画布鼠标交互与跨窗定位 {#画布鼠标交互与跨窗定位}
 
@@ -80,7 +90,9 @@
 
 ## 13.3.5 结果解读 {#结果解读与导出联动}
 
-![「压降」物理场热图渲染、P1-P10 候选标记与底栏色阶图例](../assets/physics/heatmap-and-layers-step-result.png)
+<!-- docs-media:begin id="physics_heatmap_layers:step_result" -->
+![「压降」物理场热图渲染、过孔标记与底栏色阶图例](../assets/physics/heatmap-and-layers-step-result.png)
+<!-- docs-media:end -->
 
 ### 13.3.5.1 优化建议 {#指标分析与优化建议}
 

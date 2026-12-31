@@ -6,7 +6,9 @@
 
 在内置的**立创·地阔星 STM32F103C8T6 示例板**上完成 [USB1 到 U1 的定向寻路](view-pathfinding.md#操作步骤)，保留当前视图，点击右上角的 **「导出 ▾」**。同一条 USB 通路可以用 Markdown 评审、用 CSV 筛选，也可以用 JSON 核对逐跳引脚。
 
-![地阔星示例板 USB1 到 U1 查询完成后展开导出菜单](../assets/topology/dikouxing-one-export.png)
+<!-- docs-media:begin id="topology_view_pathfinding_and_export:export_open" -->
+![示例板 USB1 到 U1 查询完成后展开导出菜单](../assets/topology/dikouxing-one-export.png)
+<!-- docs-media:end -->
 
 ## 25.4.2 功能入口 {#功能入口}
 
@@ -25,7 +27,9 @@
 2. 点击「查找通路」，确认右侧出现 `USB1 → U1`，详情中列出并联元件 `R11`。
 3. 保持当前视图，点击右上角 **「导出 ▾」**。每选一次格式会下载一个文件，要保存三种格式就分别打开菜单选择三次。
 
-![导出菜单中的 Markdown、CSV 和 JSON](../assets/topology/dikouxing-menu-detail.png)
+<!-- docs-media:begin id="topology_view_pathfinding_and_export:export_menu" -->
+![导出菜单中的 Markdown、CSV 和 JSON 格式选项](../assets/topology/dikouxing-menu-detail.png)
+<!-- docs-media:end -->
 
 ### 25.4.3.2 选择目标格式导出本地文件 {#选择目标格式导出本地文件}
 

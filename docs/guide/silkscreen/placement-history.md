@@ -6,7 +6,9 @@
 
 在迭代调整丝印排版与实际向 PCB 写板试放的过程中，合规认证与丝印标识工作台提供两层相互独立的历史回退机制：第一层是针对工作台内部编辑状态的 **50 步撤销与重做栈**，用于回退槽位增删、参数改动与实板拖拽位置；第二层是针对已写入嘉立创 EDA 画布实体对象的 **「本次放置记录」** 面板，支持按单条放置记录定向调用 EDA 接口将对应丝印图元从 PCB 画布中撤回删除。
 
-![丝印工作台排版编辑状态栏与右侧检查器布局](../assets/silkscreen/strip-mode-and-presets.png)
+<!-- docs-media:begin id="silkscreen_strip_and_presets:overview" -->
+![组合丝印条编排、6 类行业预设与实板预览界面](../assets/silkscreen/strip-mode-and-presets.png)
+<!-- docs-media:end -->
 
 > 图中展示丝印工作台顶栏状态反馈条、中央实板拖拽/旋转预览画布以及右侧放置参数与记录管理区。
 
@@ -35,7 +37,9 @@
    - 插件通过嘉立创 EDA 扩展接口按图元编号检索并从当前 PCB 画布中删除该丝印对象；
    - 删除成功后，该条记录从「本次放置记录」列表中移除，左侧导航栏「丝印」徽标计数同步递减，随后可在修正参数后重新放置。
 
-![右侧放置参数面板与底部记录挂载区特写](../assets/silkscreen/preview-export-and-extlink-step-result.png)
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_result" -->
+![右侧参数面板与来源参考外链入口特写](../assets/silkscreen/preview-export-and-extlink-step-result.png)
+<!-- docs-media:end -->
 
 > 图中展示右侧检查器的放置参数配置面板与来源参考区；在嘉立创 EDA 中执行「放置到 PCB」后，「本次放置记录」卡片挂载于右侧面板底部。
 

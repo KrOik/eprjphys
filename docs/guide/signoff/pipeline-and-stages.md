@@ -11,11 +11,13 @@
 - **分级结论与阻断分层**：汇总输出 6 级签核结论（`完全通过` / `条件通过` / `豁免通过` / `警告通过` / `未通过` / `执行异常`），并将 **「阻断项」** 与 **「非阻断发现与豁免项」** 分层展示；
 - **多空间交叉定位**：支持按阶段胶囊过滤发现清单、使用主按钮 **「定位首个阻断项」** 聚焦阻断条目、执行嘉立创 EDA **「画布交叉定位」**，以及前往物理工作空间、审查工作空间或电源完整性电压容差面板复查。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:tapeout_overview" -->
 ![硬件预检投板终审六阶段总览视图](../assets/signoff/v2-tapeout-overview.png)
+<!-- docs-media:end -->
 
-> 图中展示对「立创·DAPLINK仿真下载器」快照 `5cb74a07` 执行 `tapeout-signoff`（投板终审）的结果总览：6/6 阶段执行完毕，全板最大压降 `18.647 mV`、72 颗元件、共 91 项发现（81 项 S4 阻断违例与 10 项 S3 非阻断警告）。
-
+<!-- docs-media:begin id="signoff_pipeline_and_reports:pr_fast" -->
 ![硬件预检快速检查模式视图](../assets/signoff/v2-pr-fast.png)
+<!-- docs-media:end -->
 
 ## 30.1.2 功能入口 {#功能入口}
 
@@ -39,7 +41,9 @@
    - **投板终审**（`tapeout-signoff`）运行 S0–S5，开启电热耦合、回流扫描、阻抗扫描。物料审核阶段包含网络核对。
 3. 需调整几何约束或门禁阈值时，可先点击工具条 **「编辑项目规则」**；确认配置后点击右上角主按钮 **「运行预检」**（尚未连接工程时点击空态按钮 **「连接工程…」**）。执行期间顶部展示实时进度卡片，显示当前阶段名称、阶段完成进度、已耗时与预计剩余时间，以及 本次各阶段状态图标（`○` 待执行 / `◉` 运行中 / `✓` 通过 / `!` 警告 / `✕` 失败 / `⊘` 跳过）。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:controls" -->
 ![硬件预检顶部目标选择器、主按钮、电压容差入口与分级结论横幅特写](../assets/signoff/pipeline-and-stages-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 签核目标下拉框、`②` 存在阻断项时切换的主按钮 **「定位首个阻断项」**、`③` 「供电电压裕量分析」快捷入口、`④` 分级签核结论横幅与只读完整性校验芯片。
 
@@ -50,9 +54,13 @@
 3. 单击 **「流水线阶段」** 网格中的任意阶段卡片，右侧对象检查器展示该阶段的 **「阶段概要」**（状态、阶段属性、执行耗时、发现条数、规则说明）、**「阶段指标」** 与 **「阶段操作」**（**「仅筛选此阶段发现」** / **「显示全部阶段发现」**、**「前往物理空间」** 或 **「前往审查空间」**）。
 4. 查看 **「签核关键指标」** 汇总卡片区，涵盖电源完整性裕量（阻抗最小裕量 `dB`、阶跃最大跌落 `mV`、串扰最小裕量 `%`、容差最小裕量 `mV`）以及最大压降 `mV`、最大温升 `ΔT (K)`、阻抗违例数、项目规则违例数、高风险变更数与元件总数。
 
-![S3 物理签核阶段检查器详情实拍](../assets/signoff/v2-s3-physics-inspector.png)
+<!-- docs-media:begin id="signoff_pipeline_and_reports:s3_inspector" -->
+![S3 物理签核阶段检查器详情实算](../assets/signoff/v2-s3-physics-inspector.png)
+<!-- docs-media:end -->
 
-![S5 原生 DRC 阶段检查器详情实拍](../assets/signoff/v2-s5-native-drc.png)
+<!-- docs-media:begin id="signoff_pipeline_and_reports:s5_drc" -->
+![S5 原生 DRC 阶段检查器详情实算](../assets/signoff/v2-s5-native-drc.png)
+<!-- docs-media:end -->
 
 ### 30.1.3.3 筛选与定位阻断违例 {#筛选与定位阻断违例}
 
@@ -69,7 +77,9 @@
    - **「在审查空间定位」**：针对非物理类违例，切换至 `Alt+2` 审查工作空间并按位号、网络与包围盒高亮；
    - **「修改此项规则…」** / **「豁免此项…」**：针对 S4 规则违例，打开项目规则阈值弹窗或登记带审批人与有效期的定向豁免记录。
 
-![定位首个阻断项高亮 S4 禁布区违例与右侧检查器详情](../assets/signoff/v2-s4-blocker-locate.png)
+<!-- docs-media:begin id="signoff_pipeline_and_reports:s4_blocker" -->
+![签核阻断项定位与右侧检查器详情](../assets/signoff/v2-s4-blocker-locate.png)
+<!-- docs-media:end -->
 
 ## 30.1.4 参数说明 {#参数与界面说明}
 

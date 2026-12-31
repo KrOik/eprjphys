@@ -11,7 +11,9 @@
 - **DFE 抽头、ISI 范数与差分混合模 S 参数**：输出各阶 DFE 抽头权重、前后游标 ISI 指标，以及差分通道的 `Sdd21 / Sdd11 / Scd21 / Sdc21` 规范限值比对。
 - **双交互式波形图**：左图绘制 **时域反射（TDR）阻抗剖面曲线**（`Ω` vs `ps`），右图叠绘 **均衡前后 PDA 与统计眼图包络轮廓**（`mV` vs `UI`）。
 
+<!-- docs-media:begin id="si_tdr_and_eye:overview" -->
 ![「TDR 与统计眼图」参数栏与信道卡片](../assets/signal-integrity/study-tdr-eye-overview.png)
+<!-- docs-media:end -->
 
 ## 19.1.2 功能入口 {#功能入口}
 
@@ -30,7 +32,9 @@
 2. 在 **「网络」** 下拉框选择目标高速网络或差分对（如 `USB_P / USB_N` 或 `T_SWCLK`）；若选择 `全部受控线`，求解完成后结果区顶部提供 **「查看信道」** 下拉框用于切换单条通道结果（优先定位首条未通过通道）。
 3. 点击 **「TDR 与统计眼图」** 按钮，下方展示 **接收机均衡与抖动设置** 参数栏，并按默认均衡配置（`自动 CTLE + DFE`、CTLE 上限 `6 dB`、DFE `3` 抽头、目标误码率 `1e-12`）生成信道卡片。
 
+<!-- docs-media:begin id="si_tdr_and_eye:controls" -->
 ![「TDR 与统计眼图」接收机均衡与抖动设置栏控件特写](../assets/signal-integrity/study-tdr-eye-step-controls.png)
+<!-- docs-media:end -->
 
 <span id="第二步-配置接收机均衡与抖动参数"></span>
 

@@ -8,7 +8,9 @@
 
 关于右侧主区第 6 个页签中的单孔试算表、全端口公共阻抗耦合矩阵与诊断建议卡片，可参阅 [端口耦合矩阵视图](view-coupling-matrix.md)。
 
-![空间剖面二级子图切换与三频点读数特写](../assets/gnd-return/gnd-view-spatial-and-matrix-step-controls.png)
+<!-- docs-media:begin id="gnd_views_noise_spatial_matrix:g4_controls" -->
+![空间剖面二级子图切换与比例尺控件](../assets/gnd-return/gnd-view-spatial-and-matrix-step-controls.png)
+<!-- docs-media:end -->
 
 ## 22.4.2 功能入口 {#功能入口}
 

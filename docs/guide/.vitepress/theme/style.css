@@ -441,3 +441,149 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* DocDemoVideo 操作演示播放器（含弱网封面门控、减弱动态偏好与移动端 >= 44px 触控目标） */
+.eprj-demo-video {
+  margin: 18px 0;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-soft);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.eprj-demo-video-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.eprj-demo-video-badge,
+.eprj-demo-video-gate-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg);
+  color: var(--vp-c-text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.eprj-demo-video-stage {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background-color: #0b1120;
+}
+
+.eprj-demo-video-el,
+.eprj-demo-video-poster-img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.vp-doc .eprj-demo-video-poster-img {
+  cursor: default;
+  border: 0;
+  box-shadow: none;
+}
+
+.eprj-demo-video-poster-gate {
+  position: relative;
+  width: 100%;
+}
+
+.eprj-demo-video-gate-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.56);
+  text-align: center;
+}
+
+.eprj-demo-video-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.eprj-demo-video-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+}
+
+.eprj-demo-video-btn:hover,
+.eprj-demo-video-btn:focus-visible {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+  outline: none;
+}
+
+.eprj-demo-video-btn-primary {
+  background-color: var(--vp-c-brand-1);
+  border-color: var(--vp-c-brand-1);
+  color: #ffffff;
+}
+
+.eprj-demo-video-btn-primary:hover,
+.eprj-demo-video-btn-primary:focus-visible {
+  background-color: var(--vp-c-brand-2);
+  border-color: var(--vp-c-brand-2);
+  color: #ffffff;
+}
+
+.eprj-demo-video-caption {
+  flex: 1 1 220px;
+  margin: 0;
+  color: var(--vp-c-text-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .eprj-demo-video {
+    padding: 10px;
+  }
+
+  .eprj-demo-video-controls {
+    gap: 8px;
+  }
+
+  .eprj-demo-video-caption {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eprj-demo-video-btn {
+    transition: none;
+  }
+}
+

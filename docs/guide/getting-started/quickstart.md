@@ -6,7 +6,9 @@
 
 本页演示在嘉立创 EDA 专业版中使用 EprjPhys 完成首次板级物理预检的标准步骤：确认本机引擎在线、加载 **立创·DAPLINK仿真下载器** PCB、同步电源网络几何、查看 2.5D 物理场热力图与核心指标卡，并通过问题列表在 PCB 画布中定位目标图元。
 
+<!-- docs-media:begin id="getting_started_quickstart:overview" -->
 ![在立创·DAPLINK仿真下载器上执行首次物理预检总览](../assets/getting-started/quickstart-overview.png)
+<!-- docs-media:end -->
 
 > 示例板卡：**立创·DAPLINK仿真下载器**。图中 `①` 至 `④` 标出了打开面板、选择电源网络、查看电热指标卡与双击定位的界面位置。
 
@@ -37,7 +39,9 @@
 
 1. 在默认的 **「物理」** 工作区，点击右上角 **「全板体检」**（若在设置中切换为「高级版」布局，对应按钮为 **「同步并检查」**）。
 
+<!-- docs-media:begin id="getting_started_quickstart:step3_initial" -->
 ![确认底栏引擎就绪并执行同步检查](../assets/getting-started/quickstart-step3-initial.png)
+<!-- docs-media:end -->
 
 2. 同步完成后，顶部上下文条更新为 `立创·DAPLINK仿真下载器 · 4层`，参数栏网络下拉框自动填入识别到的电源网络（如 `+3V3`、`+5V0`、`VBUS`），底部结果区展示 **「问题总览」** 与 **「支路承载力」** 页签。
 
@@ -45,7 +49,9 @@
 
 1. 在参数栏 **「网络」** 下拉框选择目标电源轨（如 `+3V3`），核对 **电压 (V)**（`3.3`）与 **电流 (A)**（留空代表运行安全承载力自动反推，也可填入已知负载电流如 `0.5` 或 `1.0`）。
 
-![核对上下文条并配置 +3V3 网络电压与电流参数](../assets/getting-started/quickstart-step4-params.png)
+<!-- docs-media:begin id="getting_started_quickstart:step4_params" -->
+![核对上下文条并配置 3V3 网络电压与电流参数](../assets/getting-started/quickstart-step4-params.png)
+<!-- docs-media:end -->
 
 2. 保持默认网格精度与温升评估选项，点击右上角 **「全板体检」**（或 **「同步并检查」**）更新当前工况求解结果。
 

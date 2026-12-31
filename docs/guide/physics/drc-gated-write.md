@@ -50,7 +50,9 @@
 2. 核对复检对比卡中 **最大压降 ΔV**、**过载过孔**、**峰值温度**、**峰值电流密度**、**含地回路压降** 与 **回流问题** 的改前/改后实际重算变化。
 3. 点击卡片右上角的 **「导出离线对比报告 (HTML)」**（或工具栏 **「导出离线报告」**），将包含前后物理指标与 2.5D 视图摘要的零外链单文件 HTML 报告保存到本地归档。
 
-![「改板建议」整体界面与事务确认工作区](../assets/physics/tab-patches-and-confirm.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:patches_overview" -->
+![「改板建议」标签页：工具栏、候选补丁主表与优化建议](../assets/physics/tab-patches-and-confirm.png)
+<!-- docs-media:end -->
 
 ## 16.4.4 参数说明 {#参数与界面说明}
 

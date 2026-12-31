@@ -4,13 +4,15 @@
 
 ## 19.7.1 功能概述 {#功能简介}
 
-在完成板内阻抗、串扰与线性统计眼图预检后，如需将 PCB 传输线与过孔链路接入外部电路仿真平台（如 LTspice、HSPICE、Ngspice、Keysight ADS、Spectre 等第三方电路仿真工具）与芯片原厂非线性 IBIS 或晶体管级收发模型做系统级联合仿真，可使用 **「下载 S 参数与 SPICE」** 研究功能。执行导出后系统自动完成三项处理：
+在完成板内阻抗、串扰与线性统计眼图预检后，如需将 PCB 传输线与过孔链路接入外部电路仿真平台（如 Ngspice 及各类第三方 SPICE / 频域电路仿真工具）与芯片原厂非线性 IBIS 或晶体管级收发模型做系统级联合仿真，可使用 **「下载 S 参数与 SPICE」** 研究功能。执行导出后系统自动完成三项处理：
 
 1. 提取所选高速单端或差分通道的宽带频域 **Touchstone S 参数文件**（`.s2p` / `.s4p` 等）。
 2. 通过矢量拟合与无源性约束综合生成因果、稳定的 **无源等效 SPICE 子电路网表**。
 3. 触发浏览器下载归档包 `channels.zip`，并在结果区输出 **S 参数回算偏差表**，量化等效 SPICE 网表回算 S 参数与原始频域 S 参数之间的全频带最大幅值误差（`dB`）。
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:nl_result" -->
 ![「下载 S 参数与 SPICE」回算偏差表与导出](../assets/signal-integrity/study-sparam-spice-step-result.png)
+<!-- docs-media:end -->
 
 ## 19.7.2 功能入口 {#功能入口}
 
@@ -28,14 +30,18 @@
 1. 在 **「物理预检」** 工作区底部切换至 **「阻抗与差分」** 标签页，展开 **「信道与制板检查」** 面板。
 2. 在 **「网络」** 下拉框中选择目标高速单端网络或差分对（如 `USB_P / USB_N` 或 `T_SWCLK`），也可保留 `全部受控线` 一次性打包全板高速受控通道。
 
-![「网络」选择器与「下载 S 参数与 SPICE」按钮特写](../assets/signal-integrity/study-sparam-spice-step-controls.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:nl_controls" -->
+![「下载 S 参数与 SPICE」参数配置与导出按钮特写](../assets/signal-integrity/study-sparam-spice-step-controls.png)
+<!-- docs-media:end -->
 
 ### 19.7.3.2 配置参数导出模型归档包 {#第二步-配置参数导出模型归档包}
 
 1. 点击工具栏最右侧的 **「下载 S 参数与 SPICE」** 按钮，下方展开网表导出参数栏并按默认参数生成 `channels.zip` 触发浏览器下载。
 2. 如需自定义端口参考阻抗、最高提取频率或矢量拟合极点阶数，可在参数栏填写对应数值后点击 **「导出网表包」** 重新生成并下载归档文件。
 
-![点击导出后的参数栏与回算状态反馈区特写](../assets/signal-integrity/study-sparam-spice-step-action.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:nl_action" -->
+![通道模型导出参数栏与回算状态反馈区特写](../assets/signal-integrity/study-sparam-spice-step-action.png)
+<!-- docs-media:end -->
 
 <span id="第三步-核对-s-参数回算拟合偏差表"></span>
 
@@ -62,7 +68,7 @@
 
 | 导出文件名 | 文件格式 | 包含内容与适用仿真工具 |
 | --- | --- | --- |
-| `channels.zip` | ZIP 压缩归档 | 包含所选各通道的行业标准 Touchstone 频域散射参数文件（单端 `.s2p`、差分四端口 `.s4p` 等）以及对应的无源等效 SPICE `.subckt` 子电路网表文件，适用于 LTspice、HSPICE、Ngspice、ADS、Simbeor、Spectre 等工具 |
+| `channels.zip` | ZIP 压缩归档 | 包含所选各通道的行业标准 Touchstone 频域散射参数文件（单端 `.s2p`、差分四端口 `.s4p` 等）以及对应的无源等效 SPICE `.subckt` 子电路网表文件，适用于 Ngspice 及主流第三方 SPICE / 信道仿真工具 |
 
 ## 19.7.5 结果解读 {#结果解读与导出联动}
 
@@ -76,18 +82,22 @@
 | `SELF_SWCLK` | `0.01 dB` | `通过` | 全频段回算最大幅值偏差为 `0.01 dB`，可直接通过 `.include` 导入通用 SPICE 仿真器 |
 | `T_SWCLK` | `0.08 dB` | `通过` | 全频段回算最大幅值偏差为 `0.08 dB`，符合无源等效时域瞬态联仿精度需求 |
 
-![立创·DAPLINK 仿真下载器 B「下载 S 参数与 SPICE」回算偏差实拍图](../assets/signal-integrity/study-sparam-spice-step-live.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:nl_live" -->
+![立创·DAPLINK 仿真下载器「下载 S 参数与 SPICE」回算偏差实算图](../assets/signal-integrity/study-sparam-spice-step-live.png)
+<!-- docs-media:end -->
 
 > [!NOTE]
 > 当单独选定串接了无阻值属性电阻的通道（如 `USB_P / USB_N` 上的串联匹配电阻 `R19` 未填写 `Value` 阻值且未启用缺省阻值）执行导出时，界面会透传后端校验提示 **`Missing series resistance R19`**。建议在嘉立创 EDA 中为 `R19` 及配对串联电阻补填标准阻值（如 `22 Ω`、`27 Ω` 或 `0 Ω`）并重新同步板卡后再次导出。
 
-![单独导出 USB 通道缺阻值时的后端校验提示实拍](../assets/signal-integrity/v2-si-sparam-err-detail.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:nl_err" -->
+![通道模型导出校验提示与偏差明细](../assets/signal-integrity/v2-si-sparam-err-detail.png)
+<!-- docs-media:end -->
 
 ### 19.7.5.2 配置建议 {#结果分析与配置建议}
 
 - **根据「预算」状态选择外部仿真模型格式**：
-  - 在 **频域与信道卷积仿真器**（如 Keysight ADS、Ansys Circuit、Simbeor）中，建议直接加载 `channels.zip` 内的原始 Touchstone `.s2p` / `.s4p` 文件，零矢量拟合折损。
-  - 在 **纯时域通用 SPICE 仿真器**（如 LTspice、Ngspice、PSpice，对宽带频域 S 参数卷积支持受限时）中，当 **「预算」** 显示 `通过` 时，可直接调用同包内的无源 SPICE 子电路网表连接收发端驱动与负载电路；当显示 `超出` 时，可在参数栏调高 **「拟合极点数」**（例如增至 `24 ~ 48`）点击 **「导出网表包」** 改善高频拟合度。
+  - 在 **频域与信道卷积仿真器**中，建议直接加载 `channels.zip` 内的原始 Touchstone `.s2p` / `.s4p` 文件，零矢量拟合折损。
+  - 在 **纯时域通用 SPICE 仿真器**（如 Ngspice 等支持标准 `.subckt` 网表的工具，当宽带频域 S 参数卷积受限时）中，当 **「预算」** 显示 `通过` 时，可直接调用同包内的无源 SPICE 子电路网表连接收发端驱动与负载电路；当显示 `超出` 时，可在参数栏调高 **「拟合极点数」**（例如增至 `24 ~ 48`）点击 **「导出网表包」** 改善高频拟合度。
 - **版本归档与自动化导出联动**：在硬件版本迭代或签核归档流程中，可通过 CLI 命令 `eprjphys signal netlist <板文件>` 自动生成每版 PCB 的 `channels.zip` 信道模型包，配合 [电源完整性结果导出](../power-integrity/export-and-writeback.md) 留存完整的板级 SI/PI 仿真模型资产。
 
 ## 19.7.6 常见问题 {#注意事项与常见问题}

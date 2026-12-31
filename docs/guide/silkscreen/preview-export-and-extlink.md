@@ -6,7 +6,9 @@
 
 在导出丝印或写入 PCB 前，确认油墨在目标板色上的视觉反差、笔画线宽工艺余量以及合规标志的标准出处是关键核验环节。合规认证与丝印标识工作台中央预览区提供 **7 种 PCB 阻焊色板仿真切换** 与同步工程后的 **正反面实板交互画布**，右侧检查器同步提供 **「线宽估算」** 工艺核查卡片与带 HTTPS 官方域名白名单校验的 **「来源与参考」** 标准核验入口。
 
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:overview" -->
 ![7 种阻焊色板仿真、实板画布与外部链接安全确认弹窗](../assets/silkscreen/preview-export-and-extlink.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 预览区顶栏 7 种 PCB 阻焊色板按钮与网格开关、`②` 经 HTTPS 与官方域名白名单校验弹出的「外部链接提示」确认弹窗、`③` 右侧「来源与参考」卡片中的「源文件 ↗」与「标准说明 ↗」按钮、`④` 顶栏输出操作区。
 
@@ -25,7 +27,9 @@
 1. 在中央预览区顶部工具条依次点击 **7 种阻焊配色按钮**：**「绿油」**（默认绿油白字）、**「黑油」**（哑光黑油白字）、**「白油」**（白油黑字）、**「蓝油」**（蓝油白字）、**「红油」**（红油白字）、**「紫油」**（紫油白字）与 **「沉金」**（沉金裸铜质感）。
 2. 勾选或取消工具条左侧的 **「网格」** 复选框，可开启或隐藏画布背景尺寸参考网格。
 
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_controls" -->
 ![7 种 PCB 阻焊色板切换按钮与网格开关特写](../assets/silkscreen/preview-export-and-extlink-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 绿油、黑油、白油、蓝油、红油、紫油、沉金 7 种阻焊色板切换与「网格」复选框、`②` 顶栏右侧预览与输出按钮组。
 
@@ -47,13 +51,17 @@
    - 系统先在本地执行链接安全核验：校验协议为 `HTTPS`、剔除含身份凭据的 URL，并核对目标域名位于内置官方标准参考白名单内（涵盖 `ec.europa.eu`、`www.gov.uk`、`www.fcc.gov`、`www.ul.com`、`www.cnca.gov.cn`、`www.iso.org`、`webstore.iec.ch`、`commons.wikimedia.org` 等）；
    - 校验通过后弹出 **「外部链接提示」** 对话框，明示目标域名、完整 HTTPS URL 与第三方访问提示，可选择点击 **「取消」**、**「复制链接」** 或 **「确认前往外部网站」**。
 
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_action" -->
 ![外部链接提示安全确认弹窗特写](../assets/silkscreen/preview-export-and-extlink-step-action.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 通过白名单校验的目标官方域名、`②` 完整 HTTPS 参考链接明示框、`③` 「取消」「复制链接」「确认前往外部网站」三项操作按钮。
 
 ## 26.4.4 参数说明 {#参数与界面说明}
 
+<!-- docs-media:begin id="silkscreen_preview_and_extlink:step_result" -->
 ![右侧参数面板与来源参考外链入口特写](../assets/silkscreen/preview-export-and-extlink-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 右侧放置参数区、`②` 「来源与参考」卡片及「源文件 ↗」「标准说明 ↗」按钮。
 

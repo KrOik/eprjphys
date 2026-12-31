@@ -6,7 +6,9 @@
 
 针对企业内部方案评审与外发资料溯源需求，EprjPhys 提供可选的 **隐式盲水印（`EPWM v1`）** 能力。隐式水印默认处于关闭状态；按需启用并填写溯源元数据后，系统通过不可见字符编码与低扰动画布平铺层，在复制文本、导出离线报告/表格以及工作台画布视图中嵌入可盲提取的版本与责任渠道指纹。
 
+<!-- docs-media:begin id="rules_watermark_and_cache:overview" -->
 ![连接与设置抽屉中的隐式水印配置区](../assets/rules/telemetry-and-watermark.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 「隐式水印」开关与状态提示、`②` 5 个可编码载荷字段（构建标识、分发渠道、作者署名、工程标识、自定义载荷）、`③` 下方缓存管理与底栏保存区域。
 
@@ -25,11 +27,15 @@
 1. 点击面板底部状态栏最右侧的 **「设置」**，打开「连接工程与求解器引擎」抽屉并滚动至 **「隐式水印」** 分区。
 2. 出厂默认状态下，**「嵌入隐式水印」** 复选框未勾选，状态显示 `已关闭`，下方 5 个字段处于只读锁定态。在截取公开技术博客配图、编写开源文档或对外交付无需内部溯源标签的通用报告时，建议保持此默认关闭状态。
 
-![设置抽屉中隐式水印的默认关闭状态](../assets/rules/v2-watermark-off-safe.png)
+<!-- docs-media:begin id="rules_watermark_and_cache:off_safe" -->
+![设置抽屉中隐式水印的默认关闭状态与隐私保护区](../assets/rules/v2-watermark-off-safe.png)
+<!-- docs-media:end -->
 
 ### 12.2.3.2 配置隐式水印载荷字段 {#第二步-配置隐式水印载荷字段}
 
+<!-- docs-media:begin id="rules_watermark_and_cache:wm_controls" -->
 ![隐式水印总开关与生效范围说明特写](../assets/rules/telemetry-and-watermark-step-controls.png)
+<!-- docs-media:end -->
 
 1. 勾选 **「嵌入隐式水印」** 复选框，解锁下方 5 个元数据输入框。
 2. 按团队内控规范选填所需字段（留空项自动按默认值填充或置空）：
@@ -51,7 +57,9 @@ eprjphys watermark extract .\review_report.html
 
 ## 12.2.4 参数说明 {#参数与界面说明}
 
+<!-- docs-media:begin id="rules_watermark_and_cache:wm_action" -->
 ![隐式盲水印 5 个可编码载荷输入框特写](../assets/rules/telemetry-and-watermark-step-action.png)
+<!-- docs-media:end -->
 
 | 控件 / 字段名称 | 默认状态 | 字符上限 | 生效范围与字段说明 |
 | --- | --- | --- | --- |

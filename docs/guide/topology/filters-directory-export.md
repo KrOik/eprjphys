@@ -6,7 +6,9 @@
 
 在「全板总览」等多域同屏视图中，大型板卡的供电干线、通信总线与时钟扇出会交织在同一画布上。板级拓扑工作台画布底栏提供按 **电源**、**数据**、**时钟** 三大功能域组织的交互图例控制条，支持整域复选框显隐、整域高亮，以及展开二级上拉菜单按具体电压轨或通信协议执行多选过滤、单条高亮与单独隔离查看。
 
-![板级拓扑底栏按域图例筛选与全图联动界面](../assets/topology/filters-directory-export.png)
+<!-- docs-media:begin id="topology_filters_and_directory:directory_overview" -->
+![拓扑器件目录检索、图例筛选与交叉定位界面](../assets/topology/filters-directory-export.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶栏多格式导出入口、`②` 右侧检查器视图切换、`③` 选中对象详情与 EDA 定位、`④` 画布底栏按电源、数据、时钟域图例筛选条与「全部」恢复按钮。
 
@@ -26,7 +28,9 @@
 1. **整域显隐切换**：勾选或取消画布底栏 **「电源」**、**「数据」**、**「时钟」** 左侧的复选框，画布按配置显示或隐藏对应功能域的全部通路连线。
 2. **整域高亮对比**：单击域文字标签按钮（**「电源」**、**「数据」** 或 **「时钟」**），画布将该功能域全部连线与关联节点置为高亮状态并淡化其余域背景；再次单击同一域标签可取消高亮。
 
-![画布底栏按域图例筛选与恢复按钮特写](../assets/topology/filters-directory-export-step-controls.png)
+<!-- docs-media:begin id="topology_filters_and_directory:legend_controls" -->
+![画布底栏按域图例筛选与恢复控件](../assets/topology/filters-directory-export-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 电源域显隐复选框、整域高亮按钮与电压轨上拉菜单（`▴`）、`②` 数据域显隐、整域高亮与协议上拉菜单（`▴`）、`③` 时钟域显隐与高亮、`④` 「全部」恢复按钮。
 
@@ -43,7 +47,9 @@
 
 ## 25.1.4 参数说明 {#参数与界面说明}
 
-![底栏统计读数与图例线型配色对照特写](../assets/topology/overview-and-canvas-step-result.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_result" -->
+![画布底栏统计指标与图例线型配色对照](../assets/topology/overview-and-canvas-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 底栏左侧核心器件、电源轨、数据通路与选中统计、`②` 底栏右侧与画布样式同步的电源实线、数据虚线、时钟点线图例及筛选控件、`③` 视口缩放比例读数。
 

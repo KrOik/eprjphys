@@ -6,7 +6,9 @@
 
 在配置完无源滤波器拓扑与器件参数后，仅核对单一截止频率往往不足以覆盖采样建立精度、脉冲边沿退化与回路欠阻尼振铃等工程约束。滤波计算器右侧分析面板同步输出 **5 项时频核心指标卡片**（附带 `16-bit` 建立时间读数）、**幅频与相频双轴波特图**、**单位阶跃响应时域波形图** 以及针对 LC / CLC / RL 回路的 **谐振峰增益提示条**，支持频域衰减与时域瞬态联合核验。
 
-![5 项核心时频指标与幅相频波特图和阶跃响应双图特写](../assets/filter-esd/filter-calculator-presets-step-result.png)
+<!-- docs-media:begin id="filter_calculator_presets:step_result" -->
+![5 项核心时频指标与幅相频波特图和阶跃响应双图](../assets/filter-esd/filter-calculator-presets-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶部 5 项时频核心指标卡片、`②` 左侧幅频与相频双轴波特图（含 `-3 dB` 参考线与特征频率竖直游标）、`③` 右侧单位阶跃时域响应图（含 `1.0 V` 稳态线与等效时间常数 `τ` 参考线）。
 
@@ -29,7 +31,9 @@
    - **12-bit 建立时间**（阶跃响应进入并保持在稳态终值 `12-bit` 半个 LSB 误差带内所需时间；卡片组右上角元信息同步列出 **16-bit 建立时间**）；
    - **滚降斜率 / 谐振峰**（低通/高通拓扑展示阻带渐近斜率如 `-20` / `-40` / `-60 dB/dec`；双 T 拓扑展示中心频点 **陷波深度**；LC / CLC 拓扑同步标注品质因数 $Q$ 与谐振峰增益）。
 
-![5 项核心时频 KPI 与右上角 16-bit 建立时间读数特写](../assets/filter-esd/filter-custom-e24-bom-step-result.png)
+<!-- docs-media:begin id="filter_custom_and_e24_bom:kpi_16bit" -->
+![5 项核心时频指标与 12-bit 建立时间读数卡片](../assets/filter-esd/filter-custom-e24-bom-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 截止/陷波特征频率与等效时间常数 `τ`、`②` 10–90% 上升时间与 12-bit 建立时间、`③` 滚降斜率与陷波深度/谐振峰读数、`④` 右上角 16-bit 建立时间附加读数。
 

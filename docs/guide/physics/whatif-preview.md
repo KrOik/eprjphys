@@ -9,7 +9,9 @@
 1. **「预览压降」**：基于固定晶格增量求解模型（直接复用主求解器的矩阵 LU 分解），快速核算当前勾选的过孔与走线补丁带来的直流压降降幅、焦耳损耗变化、新增过孔峰值电流以及原有过孔分流变化。
 2. **「先试算」（What-If 全量虚拟试算）**：将勾选的候选补丁注入内存中的虚拟板卡副本并执行完整多物理场重建，输出改前与改后多达 6 项核心指标（最大压降、过载过孔、峰值温度、峰值电流密度、含地回路压降、回流问题）的并排对比卡片，并支持导出离线对比报告。
 
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:whatif_action" -->
 ![「改板建议」工具栏中的「预览压降」与「先试算」入口](../assets/physics/joint-budget-and-whatif-step-action.png)
+<!-- docs-media:end -->
 
 ## 16.2.2 功能入口 {#功能入口}
 
@@ -36,7 +38,9 @@
 3. 核对各项指标改善达标后，若需落地到在线嘉立创 EDA 画布，可继续点击 **「应用所选修改（DRC 校验）…」**（详见 [DRC 门控写板事务](drc-gated-write.md)）；如需导出试算记录，点击 **「导出离线报告」**（标准版中为 **「导出对比报告」**）。
 4. 点击卡片右上角的 **「清除」** 或 **「关闭预览」** 可收起预览卡片。
 
-![「先试算」What-If 多指标前后对比卡片特写](../assets/physics/joint-budget-and-whatif-step-result.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:whatif_result" -->
+![试算前后多指标对比卡片与改板收益摘要](../assets/physics/joint-budget-and-whatif-step-result.png)
+<!-- docs-media:end -->
 
 ### 16.2.3.3 通过 MCP 预演自定义候选参数 {#通过-mcp-预演自定义候选参数}
 
@@ -61,7 +65,9 @@
 
 在标准版布局下，当从 [右侧对象检查器](../interface/object-inspector.md) 点击 **「试算所选建议」** 且原始走线段与试算加宽方案能够逐段对应时，面板支持并排对照原始走线几何与试算修改方案，并提供 **「导出对比报告」** 与 **「返回总览」** 操作入口。
 
-![虚拟试算与联合预算寻优在「改板建议」页签中的协同界面](../assets/physics/joint-budget-and-whatif.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:joint_overview" -->
+![联合预算寻优抽屉表单、协同对比卡片与优化步骤表](../assets/physics/joint-budget-and-whatif.png)
+<!-- docs-media:end -->
 
 ## 16.2.5 结果解读 {#结果解读与导出联动}
 

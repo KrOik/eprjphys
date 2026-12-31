@@ -22,7 +22,9 @@
 2. 点击 `USB1`，打开左侧 **选型条件**。本例载入的预设为 **USB 3.x / Type-C 高速口**，工作电压 **5 V**、寄生电容上限 **0.5 pF**、防护路数 **4**。预设用于初筛，实际接口速率和需要防护的信号线请以原理图为准。
 3. 打开右侧 **布局布线要点**，分别核对 **ESD 到端口走线距离** 与 **ESD 到 GND 过孔走线距离**。图中两项采用默认值 **2 mm** 和 **0.5 mm**。输入实际走线距离后，可直接对照右侧更新的寄生电感与路径残压增量。
 
-![地阔星示例板载入 USB1，左侧显示选型条件，右侧显示两段走线距离和布局建议](../assets/filter-esd/v2-esd-auto-detect-ports.png)
+<!-- docs-media:begin id="esd_auto_detect_and_presets:auto_detect_ports" -->
+![示例板识别 USB1 端口后的选型条件、走线估算与布局建议](../assets/filter-esd/v2-esd-auto-detect-ports.png)
+<!-- docs-media:end -->
 
 按图中的默认条件，两段走线合计估算为 **2.25 nH**。比较布局方案时，保留相同的放电条件，只调整走线距离。此估算用于方案比较，器件选型还需核对数据手册和实测结果。 <!-- eds-allow: copy -->
 

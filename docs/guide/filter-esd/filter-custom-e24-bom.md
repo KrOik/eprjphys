@@ -6,7 +6,9 @@
 
 理论截止频率或陷波公式求出的元件值（例如 50 Hz 双 T 陷波中的 `31.83 kΩ`）常不在现货标称序列内。滤波计算器右侧底部提供「E24 标准值推荐 BOM」与「电路原理图（实时参数标注）」，可就近对齐至 E24 序列、重算实际频响偏移、随时撤销还原，也可复制 BOM 配料摘要。
 
-![滤波计算器右侧 E24 标准值推荐 BOM 与电路原理图全貌](../assets/filter-esd/filter-calculator-presets.png)
+<!-- docs-media:begin id="filter_calculator_presets:overview" -->
+![滤波计算器主界面、预设网格与参数配置区](../assets/filter-esd/filter-calculator-presets.png)
+<!-- docs-media:end -->
 
 ## 27.7.2 功能入口 {#功能入口}
 
@@ -30,7 +32,9 @@
 2. 点击「应用 E24 标准值」：左侧参数替换成对应 E24 标称值，`-3 dB` 截止频率、建立时间、波特图、阶跃响应图同步重算。此时「撤销 E24」按钮变为可用。
 3. 若对比后需要退回原来的精确理论值，点击「撤销 E24」即可恢复上次应用前的参数值、原始输入文本、原激活预设。若手动修改了任一参数，「撤销 E24」自动禁用以防止误覆盖新输入。
 
-![E24 标准值推荐 BOM 卡片与实时电路原理图特写](../assets/filter-esd/filter-custom-e24-bom-step-action.png)
+<!-- docs-media:begin id="filter_custom_and_e24_bom:e24_bom_action" -->
+![E24 标准值推荐 BOM 卡片与实时参数标注电路原理图](../assets/filter-esd/filter-custom-e24-bom-step-action.png)
+<!-- docs-media:end -->
 
 ### 27.7.3.3 复制 BOM 参数 {#复制-bom-配料参数归档}
 

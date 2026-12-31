@@ -6,7 +6,9 @@
 
 在板级拓扑工作台顶部视图栏切换至 **「数据流级联」** 视图后，画布会自动隐去纯供电与独立时钟分支，仅保留主控、接口转换芯片、外部连接器与功能外设之间的数据通信链路，并将右侧检查器列表切换为 **「数据通路」** 清单。该视图支持同侧多连接 `×N` 线束自动折叠与逐条拆解，并支持双击单条总线在画布上展开两端精确引脚对连线。
 
-![数据流级联视图与右侧通路详情联动](../assets/topology/view-power-data-clock.png)
+<!-- docs-media:begin id="topology_view_power_data_clock:data_clock_overview" -->
+![数据流级联与时钟晶振专项视图及右侧通路详情联动](../assets/topology/view-power-data-clock.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶栏「数据流级联」专项视图入口、`②` 控制栏「穿透串联无源」复选框、`③` 画布合并线束（`×N`）与器件级联连线、`④` 右侧通路列表与逐跳串并联元件及引脚对详情。
 
@@ -27,7 +29,9 @@
 2. 在右侧列表中浏览提取出的级联链路条目（如 `USB1 → U1 → P1`），每条记录下方展示链路统计摘要：**核心器件数 · 串联无源数 · 并联无源数**。
 3. 单击任一数据通路条目，画布高亮整条级联路径，右侧下方 **「选择详情」** 按跳列出每一段的起点与终点位号、网络名称、串联元件位号与并联元件位号。
 
-![专项视图切换与穿透串联无源控制栏特写](../assets/topology/view-power-data-clock-step-controls.png)
+<!-- docs-media:begin id="topology_view_power_data_clock:step_controls" -->
+![顶部专项视图切换控件与穿透串联无源开关](../assets/topology/view-power-data-clock-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶部「数据流级联」视图切换按钮、`②` 控制串联匹配电阻与磁珠穿透行为的「穿透串联无源」复选框、`③` 按器件类目过滤下拉框。
 

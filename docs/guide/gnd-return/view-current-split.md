@@ -6,7 +6,9 @@
 
 **「1. 铜层分流 & 交越」** 视图（对应组 1 核心图表卡片）从导电路径与阻抗分解两个维度呈现高频地回流电流的层间迁移机理。工程师可在 **「双联」**、**「分流%」** 与 **「交越」** 三个二级子图模式之间切换，定量核查低频直流段、中频感性段与高频谐振段分别由哪一层地铜皮承担主要回流，以及主回路等效电阻 $R(f)$、感抗 $\omega L(f)$ 与容抗 $(\omega C)^{-1}$ 的交越转折位置。
 
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g1_overview" -->
 ![铜层分流与阻感交越视图及三级子图切换](../assets/gnd-return/view-current-split.png)
+<!-- docs-media:end -->
 
 ## 21.2.2 功能入口 {#功能入口}
 
@@ -24,13 +26,17 @@
 1. 完成目标 PCB 地回流扫描后，点击右侧主区顶部页签 **「1. 铜层分流 & 交越」**。
 2. 视图默认处于 **「双联」** 模式，上下同轴对齐展示「各 GND 铜层与过孔去耦回流分流占比」（纵轴线性 `%`）与「阻抗分量交越」（纵轴对数 `mΩ`），两幅子图共享同一对数频率横轴与同步游标竖线。
 
-![组 1 独占视图入口与三个二级子图切换按钮特写](../assets/gnd-return/gnd-view-current-split-step-controls.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g1_controls" -->
+![组 1 独占视图入口与子图切换按钮](../assets/gnd-return/gnd-view-current-split-step-controls.png)
+<!-- docs-media:end -->
 
 ### 21.2.3.2 切换分流占比与阻抗交越子图 {#第二步-切换分流占比与阻抗交越子图}
 
 1. 点击卡片右上角的 **「分流%」** 按钮，全高展开各 GND 铜层、缝合过孔跨层分流、去耦电容回流与层间介质位移电流的分流百分比曲线（纵轴范围固定为 `0 ~ 100%`）。
 
-![各铜层、缝合过孔与去耦电容回流分流占比曲线特写](../assets/gnd-return/gnd-view-current-split-step-action.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g1_action" -->
+![各铜层、缝合过孔与去耦电容回流分流占比曲线](../assets/gnd-return/gnd-view-current-split-step-action.png)
+<!-- docs-media:end -->
 
 2. 点击卡片右上角的 **「交越」** 按钮，全高展开总有效阻抗 `|Z_eff(f)|`、有效电阻分量 `R_eff(f)`、有效感抗分量 `ωL_eff(f)` 与有效容抗分量 `(ωC_eff(f))⁻¹` 的双对数曲线（纵轴单位 `mΩ`）。
 3. 点击 **「双联」** 按钮恢复上下对照模式。

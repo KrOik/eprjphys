@@ -6,7 +6,9 @@
 
 **「电源完整性」** 页签集中定义直流压降占比（`ΔV / Vdd`）、铜皮峰值电流密度（`|J|`）、过孔允许温升预算与负载率、基准环境温度、绝对板温（`Tmax`）与相对温升（`ΔT`）、模拟/数字地弹噪声以及自动走线加宽允许范围。上述参数决定物理预检工作区（`Alt+1`）与地回流工作台（`Alt+6`）的指标告警分级与改板加宽边界。
 
+<!-- docs-media:begin id="rules_power_and_thermal:overview" -->
 ![设计规则：电源完整性页签中的线宽、直流压降电流密度与过孔温升表](../assets/rules/power-and-thermal.png)
+<!-- docs-media:end -->
 
 > 截图展示旧版布局。当前版本按检查项分开设置，请按下方步骤选择。
 
@@ -20,14 +22,18 @@
 
 ### 11.1.3.1 配置导线线宽与压降电流密度阈值 {#第一步-配置导线线宽与压降电流密度阈值}
 
+<!-- docs-media:begin id="rules_power_and_thermal:step_controls" -->
 ![电源完整性页签与左侧子节点特写](../assets/rules/power-and-thermal-step-controls.png)
+<!-- docs-media:end -->
 
 1. 在 **「设计规则」** 弹窗顶部切换至 **「电源完整性」** 页签。
 2. 点击左侧 **「1 oz 铜厚标准」** 或 **「2 oz 大电流铜厚」**，只读对比预设值与当前草稿。要切换整套规则，请在左下角的下拉框中选择方案。切换会替换草稿中的物理参数。
 3. 打开 **「当前走线宽度」**，在 **「线宽规则」** 表中设定自动走线加宽允许的 **最小 / 默认 / 最大** 导线宽度（支持切换 `mm` / `mil`）。
 4. 分别打开「直流压降」「铜皮电流密度」，填写警告阈值、严重阈值。
 
+<!-- docs-media:begin id="rules_power_and_thermal:v2_dc_ir" -->
 ![电源完整性页签线宽与压降电流密度参数填写示例](../assets/rules/v2-rules-dc-ir.png)
+<!-- docs-media:end -->
 
 <span id="第二步-配置过孔载流温升与环境温度参数"></span>
 
@@ -50,7 +56,9 @@
 
 ### 11.1.4.1 线宽规则表 {#线宽规则表}
 
+<!-- docs-media:begin id="rules_power_and_thermal:step_action" -->
 ![线宽规则表最小、默认与最大导线宽度配置](../assets/rules/power-and-thermal-step-action.png)
+<!-- docs-media:end -->
 
 | 规则项 | 最小（1 oz 默认） | 默认（1 oz 默认） | 最大（1 oz 默认） | 2 oz 预设最大线宽 | 单位 | 参数说明 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -58,7 +66,9 @@
 
 ### 11.1.4.2 直流压降与电流密度判定线表 {#直流压降与电流密度判定线表}
 
+<!-- docs-media:begin id="rules_power_and_thermal:step_result" -->
 ![直流压降与电流密度判定线及 IPC-2152 参考说明](../assets/rules/power-and-thermal-step-result.png)
+<!-- docs-media:end -->
 
 | 检查项 | 警告阈值（1 oz 默认） | 严重阈值（1 oz 默认） | 2 oz 预设（警告 / 严重） | 单位 | 参数说明 |
 | --- | --- | --- | --- | --- | --- |

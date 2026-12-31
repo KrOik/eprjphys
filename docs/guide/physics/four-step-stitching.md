@@ -8,7 +8,9 @@
 
 初次展开抽屉时默认勾选 **「③ 换层回流」**。其中的 **「检查覆盖」**、**「规划选中步骤」** 与 **「评估当前方案」** 均在内存中只读运行；点击琥珀色按钮 **「一键 DRC 剪枝应用」** 时，系统才会向嘉立创 EDA 画布写入规划图元并执行重铺铜与原生 DRC 剪枝校验。
 
+<!-- docs-media:begin id="physics_four_step_stitching:overview" -->
 ![四步缝合与扇出抽屉布局与四步规划范围](../assets/physics/four-step-stitching.png)
+<!-- docs-media:end -->
 
 ## 15.2.2 功能入口 {#功能入口}
 
@@ -27,7 +29,9 @@
 2. 如需聚焦特定高速网络，展开底部的 **「高级缝合参数」**，将 **「回流范围」** 设为 **`仅高速网络`**，或在 **「限定网络」** 中填入逗号分隔的目标网络名。
 3. 点击 **「检查覆盖」**；计算完成后，在 **「缝合覆盖图层」** 下拉框中选择目标网络与铜层，2.5D 画布随即切换为沿铜皮测地距离的覆盖热图。调整覆盖范围会清除旧覆盖图层，已规划的预览孔位保持不变。
 
-![四步缝合与扇出控件栏、覆盖距离与高级缝合参数特写](../assets/physics/four-step-stitching-step-controls.png)
+<!-- docs-media:begin id="physics_four_step_stitching:step_controls" -->
+![四步缝合与扇出控件栏、覆盖距离与高级缝合参数](../assets/physics/four-step-stitching-step-controls.png)
+<!-- docs-media:end -->
 
 <span id="生成分步补孔预览"></span>
 
@@ -62,7 +66,9 @@
 
 ### 15.2.4.2 缝合覆盖热图视觉图例 {#缝合覆盖热图视觉图例}
 
-![回流测地距离覆盖热图：紫纹、灰纹、粉环、叉号图例与 0-1.50 mm 色阶](../assets/physics/four-step-stitching-step-result.png)
+<!-- docs-media:begin id="physics_four_step_stitching:step_result" -->
+![回流与铺铜覆盖检查结果及画布覆盖热图](../assets/physics/four-step-stitching-step-result.png)
+<!-- docs-media:end -->
 
 当 **「缝合覆盖图层」** 选定任意测地覆盖图层时，2.5D 画布底栏色阶切换为 **`0 mm`** 至 **`阈值 X.XX mm`**，并叠加以下 4 类图例标记：
 

@@ -6,7 +6,9 @@
 
 **「布线规则」** 页签定义了自动规划算法生成的地回流缝合过孔与电源并联载流过孔的钻孔直径、焊盘外径，外层铜皮安全间距、钻孔到异网铜皮距离、内层反焊盘净空与板边退缩距离，以及自动走线加宽目标倍率与单类补丁推荐上限。上述几何限值共同构成改板建议选址与四步缝合规划器的空间避让边界。
 
+<!-- docs-media:begin id="rules_impedance_and_via:via_overview" -->
 ![设计规则：布线规则页签中的过孔尺寸与安全间距反焊盘表](../assets/rules/via-and-clearance.png)
+<!-- docs-media:end -->
 
 > 截图展示旧版布局。当前版本按检查项分开设置，请按下方步骤选择。
 
@@ -20,14 +22,18 @@
 
 ### 11.5.3.1 设置过孔尺寸 {#第一步-设置缝合与并联载流过孔几何尺寸}
 
+<!-- docs-media:begin id="rules_impedance_and_via:via_controls" -->
 ![布线规则页签与左侧规则树节点特写](../assets/rules/via-and-clearance-step-controls.png)
+<!-- docs-media:end -->
 
 1. 打开「设计规则 → 布线规则」，分别选择「缝合过孔」「载流过孔」。
 2. 按目标板厂常规免费制板工艺设置两类自动补孔的几何参数（以嘉立创常规 `0.30 mm` 免费最小钻孔工艺为例）：
    - **地回流缝合过孔**：钻孔直径设为 `0.30 mm`，焊盘外径设为 `0.55 mm`（或 `0.60 mm`）；
    - **电源并联载流过孔**：钻孔直径设为 `0.30 mm`，焊盘外径设为 `0.60 mm`。
 
+<!-- docs-media:begin id="rules_impedance_and_via:v2_via_size" -->
 ![缝合与载流过孔尺寸填写 0.30/0.55 mm 与 0.30/0.60 mm 示例](../assets/rules/v2-rules-via-size.png)
+<!-- docs-media:end -->
 
 <span id="第二步-设置安全间距与反焊盘净空"></span>
 
@@ -41,7 +47,9 @@
 
 ### 11.5.4.1 缝合与并联过孔尺寸表 {#缝合与并联过孔尺寸表}
 
+<!-- docs-media:begin id="rules_impedance_and_via:via_action" -->
 ![缝合与并联过孔钻孔直径与焊盘外径配置表](../assets/rules/via-and-clearance-step-action.png)
+<!-- docs-media:end -->
 
 | 过孔用途类别 | 钻孔直径（1 oz 默认） | 焊盘外径（1 oz 默认） | 2 oz 电源板预设 | 严苛高速板预设 | 单位 | 参数说明 |
 | --- | --- | --- | --- | --- | --- | --- |

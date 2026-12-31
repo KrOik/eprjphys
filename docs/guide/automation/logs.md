@@ -9,7 +9,9 @@
 
 也可点击扩展面板底栏左侧引擎徽章，在 **「本地计算引擎 → 技术详情」** 折叠区直接查看当前实例的日志路径与进程 `PID`。
 
-![本地计算引擎弹窗中的重新连接按钮与技术详情日志目录](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:begin id="automation_engine_mcp_and_status:step_action" -->
+![本地引擎状态弹窗：面板、MCP 与 CLI 活跃计数、MCP 配置命令与运行参数](../assets/automation/cli-mcp-and-faq-step-action.png)
+<!-- docs-media:end -->
 
 ## 34.2.2 关键界面提示与日志文件速查表
 

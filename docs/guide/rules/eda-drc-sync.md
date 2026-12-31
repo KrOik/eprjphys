@@ -6,7 +6,9 @@
 
 为保持物理预检生成的自动补孔、走线加宽与四步缝合方案符合当前 PCB 在嘉立创 EDA 专业版中设定的原生 DRC 工艺底线，「设计规则」弹窗内置了 **「从 EDA 同步」** 功能。同步并保存后，系统自动清理旧结果缓存，并按当前偏好设置更新激活工作区的物理检查结论。
 
-![设计规则窗口中的从 EDA 同步按钮与单位切换栏](../assets/rules/rule-management-step-action.png)
+<!-- docs-media:begin id="rules_management_and_sync:step_action" -->
+![方案名称、默认复位按钮与长度单位切换控件](../assets/rules/rule-management-step-action.png)
+<!-- docs-media:end -->
 
 ## 10.2.2 功能入口 {#功能入口}
 
@@ -30,7 +32,9 @@
 
 ### 10.2.3.3 应用规则与视图热重载 {#第三步-应用规则与视图热重载}
 
+<!-- docs-media:begin id="rules_management_and_sync:drc_sync_result" -->
 ![从 EDA 同步 DRC 约束与右下角应用确认按钮区](../assets/rules/via-and-clearance-step-result.png)
+<!-- docs-media:end -->
 
 1. 点击弹窗右下角的 **「应用」**（保持规则窗口打开以便继续查看其他页签）或 **「确认」**（保存配置并关闭规则窗口）。
 2. 保存时系统自动清空与当前板卡关联的旧客户端计算缓存：

@@ -37,7 +37,9 @@ rails:
 2. 在顶部参数条的 **「网络」** 下拉框中选择待评估电源轨（如 `+3V3` 或 `+5V0`），确认 **电流 (A)** 输入框处于留空状态（灰色占位符显示 `自动反推`）。
 3. 点击右上角 **「同步并检查」** 启动求解。
 
-![顶部电流输入框留空显示「自动反推」与总览顶部账单联动](../assets/physics/tab-overview-step-controls.png)
+<!-- docs-media:begin id="physics_tab_overview:step_controls" -->
+![顶部电流输入框留空显示「自动反推」与支路载流估算卡片联动](../assets/physics/tab-overview-step-controls.png)
+<!-- docs-media:end -->
 
 ### 14.1.3.2 审阅支路上限与瓶颈坐标 {#审阅支路上限与瓶颈坐标}
 
@@ -78,7 +80,9 @@ rails:
 
 ## 14.1.5 结果解读 {#结果解读与导出联动}
 
-![「支路铜路载流估算」在「问题总览」顶部的整体布局位置](../assets/physics/tab-overview.png)
+<!-- docs-media:begin id="physics_tab_overview:overview" -->
+![「问题总览」视图：供电能力卡片、健康状态筛选与问题总览表](../assets/physics/tab-overview.png)
+<!-- docs-media:end -->
 
 <span id="daplink-3v3-实测账单解读示例"></span> <!-- eds-allow: copy -->
 ### 14.1.5.1 估算账单示例

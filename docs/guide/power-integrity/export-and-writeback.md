@@ -8,7 +8,9 @@
 
 为保证离线归档数据与界面展示的参数严格对应，导出按钮内置了 **参数一致性防过期锁定机制**：仅当当前参数组合已完成求解且此后未发生任何表单或配置改动时开放导出。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:export_overview" -->
 ![电源完整性工具栏中的「导出结果」按钮位置](../assets/power-integrity/export-and-writeback-overview.png)
+<!-- docs-media:end -->
 
 ## 17.8.2 功能入口 {#功能入口}
 
@@ -26,7 +28,9 @@
 2. 核对当前表单与器件表参数后点击 **「计算」**。
 3. 待求解返回并渲染完图表与数据表后，工具栏右侧的 **「导出结果」** 按钮从灰色禁用态切换为可点击就绪态。
 
+<!-- docs-media:begin id="pi_impedance_and_step:export_active" -->
 ![计算完成后「导出结果」按钮激活并与当前页签绑定](../assets/power-integrity/export-and-writeback-step-action.png)
+<!-- docs-media:end -->
 
 ### 17.8.3.2 下载对应页签的结构化 JSON 文件 {#下载对应页签的结构化-json-文件}
 
@@ -48,7 +52,9 @@
 
 ### 17.8.4.2 三类导出 JSON 文件的数据结构说明 {#三类导出-json-文件的数据结构说明}
 
+<!-- docs-media:begin id="pi_voltage_margin:export_diag" -->
 ![导出 JSON 所涵盖的初筛诊断提示与逐引脚明细视图](../assets/power-integrity/export-and-writeback-step-result.png)
+<!-- docs-media:end -->
 
 | 所属页签 | 导出文件名 | 核心结构化字段内容 |
 | --- | --- | --- |

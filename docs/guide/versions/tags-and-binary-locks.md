@@ -10,7 +10,9 @@
 - **多档租期申请与正常归还**：支持按改板规模选择 `30 分钟` 至 `24 小时` 的锁定时长并一键 **「锁定当前板卡」**，完成提交后点击 **「解除锁定」** 归还租约；
 - **冲突保护与二次确认清理**：当板卡被其他协作者锁定时自动锁定版本提交按钮并点亮导航栏红色 `锁` 角标；遇到离线残留租约时提供带原地二次确认的 **「强制解除锁定」** 清理流程。
 
-![二进制板文件独占锁签出状态与剩余租期实拍](../assets/versions/v2-lock-acquired.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:lock_acquired" -->
+![二进制板文件独占锁签出状态与剩余租期](../assets/versions/v2-lock-acquired.png)
+<!-- docs-media:end -->
 
 > 图中展示签出二进制协作锁后的状态横幅与锁卡片，清晰标识当前持锁人标识、剩余租期计时以及右侧 **「解除锁定」** 归还按钮。
 
@@ -34,7 +36,9 @@
 4. 单击协作锁卡片空白处，右侧对象检查器展开 **「板卡协作锁」** 概要（锁定状态、剩余时间、锁定说明、锁定时间）与 **「锁技术详情」**（锁编号、持有者标识、锁定目标路径、到期时间戳与租期秒数）。
 5. 完成版图编辑与快照提交后，点击锁卡片、工具条或右侧检查器中的 **「解除锁定」** 释放租约。
 
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:lock_chip_result" -->
 ![顶栏实时锁芯片、左侧侧边栏与右侧检查器联动特写](../assets/versions/tags-and-binary-locks-step-result.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 工作台顶栏右上角绿色实时锁状态芯片、`②` 左侧版本管理边栏、`③` 右侧检查器状态面板。
 
@@ -47,7 +51,9 @@
    - 卡片原地展开 **「确认强制解锁」** 与 **「取消」** 二次确认按钮；
    - 核实无并发编辑后点击 **「确认强制解锁」** 清理该条残留锁记录（点击 **「取消」** 可中止操作）。
 
-![版本管理工作空间中的协作锁卡片与完整控件布局](../assets/versions/tags-and-binary-locks.png)
+<!-- docs-media:begin id="versions_branches_commits_tags_locks:tag_form" -->
+![版本管理工作空间展开的发布版本表单、协作锁卡片与左侧发布版本列表](../assets/versions/tags-and-binary-locks.png)
+<!-- docs-media:end -->
 
 ## 31.4.4 参数说明 {#参数与界面说明}
 

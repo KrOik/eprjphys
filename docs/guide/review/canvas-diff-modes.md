@@ -10,7 +10,13 @@
 - 支持按 **顶层 / 底层 / 内层 / 过孔 / 焊盘 / 板框** 独立控制显隐，支持配置 **位移忽略容差** 过滤细微坐标偏移，并统计新增、删除、修改三类几何变更总数；
 - 支持以鼠标指针为中心无级缩放、拖拽平移、悬停图元弹出信息提示卡，以及底部物理坐标与缩放比例状态联动。
 
+<!-- docs-media:begin id="review_diff_and_tables:overlay_v2" -->
 ![设计审查 Overlay 二维叠加对比视图](../assets/review/v2-diff-overlay.png)
+<!-- docs-media:end -->
+
+<!-- docs-media:begin id="review_diff_flow_video" -->
+<DocDemoVideo src="../assets/review/review-diff-flow.webm" poster="../assets/review/review-diff-flow-poster.png" caption="设计审查双版本对比：Overlay / Swipe 切换、ECN 定位与物理归因联动演示（Tier 2 实算）" />
+<!-- docs-media:end -->
 
 > 图中展示「立创·DAPLINK仿真下载器」改板前快照 `c40a9a9f` 与改板后快照 `5cb74a07`（加宽 `+3V3` 走线 `0.279 mm → 0.406 mm`）的 `Overlay` 叠加对比视图，顶部汇总 `+0 / -0 / ~7` 共 7 项几何变更。
 
@@ -33,7 +39,9 @@
 3. 通过右侧 **「目标 B」** 下拉框选择待核查快照（如 `5cb74a07`）或当前工作区。
 4. 点击顶部工作区工具条右侧主按钮 **「运行对比」**；尚未连接工程时主按钮显示 **「选择对比基线」** 用以引导工程连接，当前存在对比结果时可点击次按钮 **「重新对比」** 刷新。
 
+<!-- docs-media:begin id="review_diff_and_tables:controls" -->
 ![设计审查顶部控件特写：基线选择、对比模式、辅助按钮与铜层筛选](../assets/review/canvas-diff-modes-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 基线 A 与目标 B 下拉选择器、`②` 三种二维对比模式、`③` 适配视图 / 仅变更 / 位号按钮、`④` 6 项铜层显隐复选框与增删改计数芯片。
 
@@ -46,9 +54,13 @@
    - 拖动 **频率滑块**（`0.5 Hz`–`4.0 Hz`，步进 `0.5 Hz`，默认 `1.5 Hz`）调节切换频率；
    - 查看右侧角标 **`A`** / **`B`** 识别当前帧所属版本。
 
+<!-- docs-media:begin id="review_diff_and_tables:swipe" -->
 ![Swipe 卷帘对比视图](../assets/review/canvas-diff-modes.png)
+<!-- docs-media:end -->
 
+<!-- docs-media:begin id="review_diff_and_tables:blink" -->
 ![Blink 闪烁交替对比视图](../assets/review/canvas-diff-modes-step-action.png)
+<!-- docs-media:end -->
 
 ### 29.1.3.3 配置位移容差与图层筛选 {#配置位移容差与图层筛选}
 
@@ -59,7 +71,9 @@
 5. 在第二行筛选条勾选或取消 **「顶层」**、**「底层」**、**「内层」**、**「过孔」**、**「焊盘」**、**「板框」**，按层别过滤画布渲染内容。
 6. 使用鼠标滚轮缩放、左键或中键拖拽平移；悬停在变更图元或器件框上方可查看浮动提示卡，单击图元可选中对应条目并在右侧对象检查器展示属性详情。
 
+<!-- docs-media:begin id="review_diff_and_tables:layer_filter" -->
 ![开启仅变更、位号与铜层过滤后的二维差异视图](../assets/review/v2-diff-layer-filter.png)
+<!-- docs-media:end -->
 
 ## 29.1.4 参数说明 {#参数与界面说明}
 

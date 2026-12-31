@@ -6,7 +6,9 @@
 
 板级拓扑工作台是独立全宽工作台，可在本地读取当前嘉立创 EDA 工程（本文以**立创·DAPLINK仿真下载器**为例）的器件库属性与网表连接关系，自动识别主控、供电、时钟源、接口芯片、连接器、存储与其他外设，并生成以主控为中心的系统级功能框图。本页介绍工作台入口、**「全板总览」** 视图、底栏统计指标以及画布右上角全部 **17 项交互工具控件** 的配置方法。
 
+<!-- docs-media:begin id="topology_overview_and_canvas:overview" -->
 ![板级拓扑全板总览与画布交互工具栏](../assets/topology/overview-and-canvas.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 顶部 5 个视图模式切换（默认「全板总览」）、`②` 右上角「导出 ▾」与「解析板级拓扑 / 重新解析」、`③` 画布右上角 17 项交互工具栏、`④` 右侧级联通路与器件目录检查器、`⑤` 底栏统计指标与按域图例筛选控制。
 
@@ -28,7 +30,9 @@
 2. 点击右上角主按钮 **「解析板级拓扑」**；解析完成后，控制栏状态文字从「正在解析器件与网络…」切换为工程名称与数据来源（如 `原理图 + PCB` 或 `PCB 焊盘`），主按钮文字切换为 **「重新解析」**。
 3. 顶部视图栏默认选中 **「全板总览」**，同屏展示整板电源、数据与时钟三类通路及全部核心器件；左侧导航栏「拓扑」图标徽标同步显示已识别的核心器件总数。
 
-![板级拓扑顶部控制栏与 17 项画布工具栏特写](../assets/topology/overview-and-canvas-step-controls.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_controls" -->
+![板级拓扑顶部控制栏与画布工具栏特写](../assets/topology/overview-and-canvas-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 5 个拓扑视图模式切换、`②` 「穿透串联无源」与「全部类目」下拉筛选、`③` 「导出 ▾」与「重新解析」、`④` 画布右上角 17 项交互工具栏。
 
@@ -42,7 +46,9 @@
    - 使用鼠标滚轮或点击 **「缩小」**、**「`1:1`」**（恢复 `100%` 缩放比例）、**「放大」**、**「适配全图」** 调整视口范围，底栏右侧同步显示当前缩放百分比；
    - 选中任一器件或通路后，点击 **「聚焦选中器件或通路」** 可将其居中放大；聚焦单器件子图后，点击画布左上角 **「‹ 返回全图」** 恢复当前视图范围。
 
-![主控中心框图布局与画布交互工具条特写](../assets/topology/overview-and-canvas-step-action.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_action" -->
+![主控中心框图布局与多域连线画布渲染](../assets/topology/overview-and-canvas-step-action.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 选择、抓手、框选、缩放、布局与小地图工具栏、`②` 主控 `U1` 居中（上方时钟、下方供电、左侧输入、右侧输出）、`③` `USB1` 接口经合并线束连接至主控。
 
@@ -56,7 +62,9 @@
    - 点击 **「导航小地图」** 在右下角开启缩略视口（节点超过 `24` 颗时默认开启），支持点击或拖动视口框漫游；
    - 点击 **「清除拓扑高亮」** 取消当前选中与域高亮；点击 **「切换右侧检查器」** 折叠或展开右侧面板；点击 **「最大化画布」** 进入全屏画布模式（按 `Esc` 键退出全屏）。
 
-![DAPLINK 全板拓扑总览实拍](../assets/topology/v2-topo-overview-12ic.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:v2_overview" -->
+![板级全板拓扑总览实算图](../assets/topology/v2-topo-overview-12ic.png)
+<!-- docs-media:end -->
 
 > 图中展示 **立创·DAPLINK仿真下载器** 执行「解析板级拓扑」后的系统框图，共识别出 `12` 颗核心器件、`5` 条电源轨与 `15` 条数据通路。
 
@@ -86,7 +94,9 @@
 
 ### 24.1.4.2 底栏统计指标说明 {#底栏统计指标说明}
 
-![画布底栏统计指标与解析详情特写](../assets/topology/overview-and-canvas-step-result.png)
+<!-- docs-media:begin id="topology_overview_and_canvas:step_result" -->
+![画布底栏统计指标与图例线型配色对照](../assets/topology/overview-and-canvas-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 核心器件、电源轨、数据通路与选中数量统计、`②` 底栏按电源、数据、时钟显隐与高亮控制、`③` 缩放百分比读数、`④` 右下角「解析详情」折叠区。
 

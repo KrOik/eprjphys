@@ -10,7 +10,9 @@
 2. **宽频段阻抗对比曲线（`Ω` vs `Hz`）**：在对数频率坐标轴上同屏绘制 **「负载端」** 等效 PDN 阻抗曲线与 **「目标」** 阻抗掩模参考线。
 3. **去耦电容与安装回路电感表**：逐颗列出关联去耦电容的位号、偏压降额后的有效容值（`nF`）以及包含焊盘扇出走线与过孔在内的总安装回路电感（`nH`）。
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:pdn_overview" -->
 ![「去耦与目标阻抗」曲线与电容回路电感表](../assets/signal-integrity/study-decoupling-ztarget-overview.png)
+<!-- docs-media:end -->
 
 ## 19.6.2 功能入口 {#功能入口}
 
@@ -28,7 +30,9 @@
 1. 在运行本分析前，可先通过 [高速分析参数准备度](study-readiness.md) 或打开 [供电与负载意图配置](../interface/power-intent.md) 抽屉，确认目标电源轨（如 `+3V3`）已配置**额定电压**、**负载端位号**与**阶跃/最大工作电流**。
 2. 当工程尚未配置上述供电约束时，点击运行后结果区将提示：`请先补充电源电压、负载位号与阶跃电流。`。
 
-![前置供电参数缺失提示与顶部「供电与负载」补齐入口](../assets/signal-integrity/study-decoupling-ztarget-step-action.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:pdn_action" -->
+![供电参数提示与去耦评估入口](../assets/signal-integrity/study-decoupling-ztarget-step-action.png)
+<!-- docs-media:end -->
 
 ### 19.6.3.2 启动去耦与目标阻抗计算 {#第二步-启动去耦与目标阻抗计算}
 
@@ -36,7 +40,9 @@
 2. 点击 **「去耦与目标阻抗」** 按钮。求解引擎自动提取全板已具备完整供电条件的电源轨及关联去耦电容路径，并逐个负载芯片输出阻抗曲线与电容表（面板顶部的信号 **「网络」** 下拉框不限制电源轨扫描范围）。
 3. 如需调整纹波容差百分比、阶跃电流斜率、扫频范围或自定义分段掩模，可在展开的目标阻抗参数栏中填写对应参数后点击 **「重算目标阻抗」**。
 
-![「网络」下拉框与「去耦与目标阻抗」触发按钮特写](../assets/signal-integrity/study-decoupling-ztarget-step-controls.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:pdn_controls" -->
+![「去耦与目标阻抗」参数栏与触发按钮特写](../assets/signal-integrity/study-decoupling-ztarget-step-controls.png)
+<!-- docs-media:end -->
 
 ### 19.6.3.3 核查目标阻抗峰值比与电容参数 {#第三步-核查目标阻抗峰值比与电容参数}
 
@@ -61,7 +67,9 @@
 
 ### 19.6.4.2 负载芯片区块与曲线图元素 {#负载芯片区块与曲线图元素}
 
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:pdn_result" -->
 ![负载端总阻抗与去耦电容对数频响曲线特写](../assets/signal-integrity/study-decoupling-ztarget-step-result.png)
+<!-- docs-media:end -->
 
 | 界面元素 | 展示格式 | 物理与工程含义 |
 | --- | --- | --- |
@@ -86,7 +94,9 @@
 - **负载端峰值阻抗与目标阻抗对比**：`+3V3` 电源轨下 9 组负载节点在评估频段内的负载端峰值阻抗分布在 **`0.497 ~ 0.530 Ω`** 区间；以 `+3V3 / LED1` 节点为例，负载端峰值阻抗为 **`0.530 Ω`**，对应目标阻抗 **`1.49 Ω`**，**`峰值比 0.36`**，全频段处于目标掩模以下并留有近 3 倍阻抗裕量。
 - **8 颗去耦电容安装回路电感分布**：各颗去耦电容的 **「回路 nH」** 分布在 **`2.15 ~ 3.66 nH`** 区间，满足 `12 / 48 MHz` 全速调试器工况需求；对于工作频率更高的百兆级高速 MCU 或 FPGA 核心电源，可将回路电感高于 `3.00 nH` 的电容移近芯片电源引脚，并在电容焊盘侧边紧贴打孔接入内层参考地平面以进一步压低高频感抗。
 
-![立创·DAPLINK 仿真下载器 B「去耦与目标阻抗」实拍曲线图](../assets/signal-integrity/study-decoupling-ztarget-step-live.png)
+<!-- docs-media:begin id="si_crosstalk_pdn_and_sparam:pdn_live" -->
+![立创·DAPLINK 仿真下载器「去耦与目标阻抗」实算曲线图](../assets/signal-integrity/study-decoupling-ztarget-step-live.png)
+<!-- docs-media:end -->
 
 ### 19.6.5.2 优化建议 {#指标分析与优化建议}
 

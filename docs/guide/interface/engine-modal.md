@@ -6,7 +6,9 @@
 
 **「本地计算引擎」弹窗** 是工作台内置的求解器后台服务监控与运维窗口。在嘉立创 EDA 专业版内单击底栏引擎胶囊，即可查看当前守护进程版本、运行时长、多端在线连接计数（扩展面板 / MCP / CLI）与任务队列进度，并支持复制本机部署命令、生成 AI 助手配置、取消当前面板发起的只读计算任务以及重启或停止本机引擎。
 
+<!-- docs-media:begin id="interface_engine_modal_and_daemon:modal_overview" -->
 ![本地计算引擎弹窗：运行状态、部署与修复、计算任务队列与更新管理](../assets/interface/engine-modal.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 底部状态栏引擎胶囊入口、`②` 顶部当前运行阶段与多客户端统计条、`③` 「部署与修复」命令复制与操作按钮组、`④` 「计算任务」「更新与离线管理」与「技术详情」折叠面板。
 
@@ -23,7 +25,9 @@
 
 ### 7.1.3.1 检查引擎连接 {#第一步-查看引擎生命周期阶段与多客户端连接数}
 
+<!-- docs-media:begin id="interface_engine_modal_and_daemon:modal_controls" -->
 ![本地计算引擎状态阶段与多客户端连接统计特写](../assets/interface/engine-modal-step-controls.png)
+<!-- docs-media:end -->
 
 1. 单击底部状态栏左侧的 **引擎状态胶囊** 打开管理弹窗。
 2. 在弹窗顶部状态区核对两项运行指标：

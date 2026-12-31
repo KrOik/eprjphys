@@ -6,7 +6,9 @@
 
 完成板级拓扑解析后，板级拓扑工作台顶部视图栏的 **「电源树」** 专项视图会过滤非电源信号连线，仅保留供电网络与受电节点，并将右侧检查器列表切换为分级 **「电源轨」** 清单。该视图适用于梳理外部供电入口、LDO / DC-DC 稳压转换级联关系、各电源轨去耦电容配置以及未识别供电源的电源网络。
 
+<!-- docs-media:begin id="topology_view_power_data_clock:power_v2" -->
 ![电源树拓扑视图与右侧分级电源轨清单](../assets/topology/v2-topo-power-data-clock.png)
+<!-- docs-media:end -->
 
 > 图中展示 **立创·DAPLINK仿真下载器** 的「电源树」专项视图：画布仅保留供电网络与关联器件，右侧列出 `5` 条电源轨的供电级次、标称电压、去耦电容数量与负载器件数量。
 
@@ -26,7 +28,9 @@
 1. 在板级拓扑工作台完成整板解析后，点击顶部视图栏的 **「电源树」** 按钮。
 2. 画布自动隐藏普通数据与时钟连线，仅保留供电干线、合并电源线束（如 `电源 ×4`）及受电芯片卡片；右侧检查器列表标题同步切换为 **「电源轨」** 并显示识别到的电源轨总数。
 
-![顶部专项视图切换控件特写](../assets/topology/view-power-data-clock-step-controls.png)
+<!-- docs-media:begin id="topology_view_power_data_clock:step_controls" -->
+![顶部专项视图切换控件与穿透串联无源开关](../assets/topology/view-power-data-clock-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 「电源树 / 数据流级联 / 时钟与晶振」专项视图切换按钮、`②` 「穿透串联无源」复选框、`③` 「全部类目」器件筛选下拉框。
 
@@ -35,7 +39,9 @@
 1. 在右侧 **「电源轨」** 列表中逐条核对供电层级，每条记录按 `上级电源轨 → 供电芯片/保护件 → 当前电源轨` 格式排列（如 `USB_IN_+5V → F1 → +5V0`），下方摘要行依次列出**标称电压**、**供电级次**（如 `第 1 级`、`第 2 级` 或 `供电源未识别`）、**去耦电容数量** 与 **负载器件数量**。
 2. 在画布中查看虚拟电源轨卡片：对于带有受电负载但未匹配到明确稳压输出引脚的命名电源网络（如 `+3V3`），画布会生成标注 **「供电源未识别」** 的只读电源轨卡片，集中汇集该轨挂载的去耦与负载统计。
 
+<!-- docs-media:begin id="topology_view_power_data_clock:step_action" -->
 ![电源树画布与只读电源轨节点特写](../assets/topology/view-power-data-clock-step-action.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 主控 `U1` 中心受电节点、`②` 标注「供电源未识别」的 `+3V3` 只读电源轨节点、`③` `USB1` 接口输出的 `+5V0` 输入供电线束。
 
@@ -45,7 +51,9 @@
 2. 在右侧下方 **「选择详情」** 面板核对四类供电明细位号清单：**电感 / 磁珠**、**保护**（保险丝、TVS、防反接器件）、**去耦** 与 **负载**。
 3. 点击 **「在 EDA 定位」** 可在嘉立创 EDA 画布中同步缩放并高亮该电源轨关联器件与铜皮网络。
 
-![右侧分级电源轨列表与选择详情特写](../assets/topology/view-power-data-clock-step-result.png)
+<!-- docs-media:begin id="topology_view_power_data_clock:step_result" -->
+![右侧分级电源轨列表与选择详情](../assets/topology/view-power-data-clock-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 电源轨总数与「器件目录」切换按钮、`②` 逐级电源轨卡片（标称电压、供电级次、去耦与负载统计）、`③` 下方「选择详情」与「在 EDA 定位」按钮。
 

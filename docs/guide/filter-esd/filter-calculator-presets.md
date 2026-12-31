@@ -6,7 +6,13 @@
 
 滤波计算与端口 ESD 防护工作台的 **「滤波计算器」** 模式面向模拟采样抗混叠、PWM 转直流、按键硬件消抖、交流工频陷波与开关电源 EMI 滤波场景。工作台内置 **11 个典型工程预设** 与 **9 种无源电路拓扑**，采用复频域精确传递函数与耦合梯形状态空间方程求解，支持配置源内阻、后端负载以及电容等效串联电阻（`ESR`）和等效串联电感（`ESL`）开展正向响应计算。
 
-![滤波计算器主界面与参数配置区](../assets/filter-esd/filter-calculator-presets.png)
+<!-- docs-media:begin id="filter_calculator_presets:overview" -->
+![滤波计算器主界面、预设网格与参数配置区](../assets/filter-esd/filter-calculator-presets.png)
+<!-- docs-media:end -->
+
+<!-- docs-media:begin id="filter_design_and_e24_video" -->
+<DocDemoVideo src="../assets/filter-esd/filter-design-and-e24.webm" poster="../assets/filter-esd/filter-design-and-e24-poster.png" caption="滤波器预设选择、10 kHz 反算、E24 BOM 应用与 ESD 端口识别联动演示" />
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 顶栏「滤波计算器 / 端口与 ESD 防护」模式切换与「快捷预设」下拉框、`②` 顶部目标频率反算上下文条、`③` 左侧 11 个内置滤波预设、「+ 自定义配置」入口与「拓扑与器件参数」表单、`④` 右侧核心时频指标与波特图/阶跃响应图、`⑤` E24 标准值推荐 BOM 与电路原理图。
 
@@ -25,7 +31,9 @@
 
 1. 打开工作台（`Alt+9`），确认顶栏模式切换按钮处于 **「滤波计算器」**。
 
-![滤波计算器顶栏模式切换与快捷预设下拉特写](../assets/filter-esd/filter-calculator-presets-step-controls.png)
+<!-- docs-media:begin id="filter_calculator_presets:step_controls" -->
+![滤波计算器顶栏模式切换与按目标频率反算上下文条](../assets/filter-esd/filter-calculator-presets-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶栏「滤波计算器 / 端口与 ESD 防护」模式切换与「快捷预设」下拉框、`②` 目标频率反算上下文条。
 
@@ -43,7 +51,9 @@
    - **电容 ESL (nH)**（步进 `0.1 nH`，默认 `0`）：评估超过电容自谐振频率（SRF）后的高频阻抗回升特性。
 3. 修改任一数值或单位后，顶栏 **「当前方案」** 摘要及右侧时频指标、曲线、推荐 BOM 与原理图同步重算刷新。
 
-![11 个内置滤波预设网格与 9 种拓扑器件参数表单特写](../assets/filter-esd/filter-calculator-presets-step-action.png)
+<!-- docs-media:begin id="filter_calculator_presets:step_action" -->
+![11 个内置滤波预设网格与 9 种拓扑器件参数表单](../assets/filter-esd/filter-calculator-presets-step-action.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 左侧 11 个内置预设卡片网格与「+ 自定义配置」入口、`②` 9 种滤波拓扑下拉框与按拓扑动态显示的器件参数和单位表单。
 

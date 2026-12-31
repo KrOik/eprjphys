@@ -4,15 +4,21 @@
 
 1. 查看顶部完成提示条与 4 张核心电热指标卡：**最大压降**、**峰值电流密度 |J|**、**最高温度 Tmax** 与 **最大温升 ΔT**。
 
+<!-- docs-media:begin id="getting_started_results:step5_kpis" -->
 ![查看检查完成横幅与 4 张核心电热指标卡](../assets/getting-started/quickstart-step5-kpis.png)
+<!-- docs-media:end -->
 
 2. 在 2.5D 热力图左上角切换铜层标签（`顶层`、`GND`、`VCC`、`底层`），在右上角切换 **「压降」**、**「电流密度」** 或 **「温度」** 场量视图，鼠标悬停画布可读取任意坐标的场量数值。
 
+<!-- docs-media:begin id="getting_started_results:step6_heatmap" -->
 ![切换铜层、场量视图与图元叠加高亮](../assets/getting-started/quickstart-step6-heatmap.png)
+<!-- docs-media:end -->
 
 3. 在底部结果表中 **单击** 任意行可在热图高亮对应位置并在右侧 **「检查器」** 展开详细参数；**双击** 任意行或点击 **「定位」** 按钮可在嘉立创 EDA 画布中居中并高亮该图元。
 
-![单击查看右侧检查器详情或双击定位至嘉立创 EDA 画布](../assets/getting-started/quickstart-step7-locate.png)
+<!-- docs-media:begin id="getting_started_results:step7_locate" -->
+![单击查看右侧检查器详情或双击定位至画布热点](../assets/getting-started/quickstart-step7-locate.png)
+<!-- docs-media:end -->
 
 ## 3.2.2 优化建议
 

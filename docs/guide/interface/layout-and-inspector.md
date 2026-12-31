@@ -6,7 +6,9 @@
 
 EprjPhys 扩展工作台采用统一的五区工程界面结构。在物理预检、设计审查、硬件预检、版本与锁、质量趋势等主工作区之间切换时，顶部设计上下文条、右上角主操作按钮位置、底部引擎状态栏与右侧对象检查器保持一致的视觉与交互结构。
 
+<!-- docs-media:begin id="interface_layout_and_inspector:overview" -->
 ![工作台五区布局、顶部上下文条与底部状态栏总览](../assets/interface/layout-and-inspector.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 左侧 `48 px` 导航栏（9 个工作区与底部「规则」入口）、`②` 顶部 `36 px` 设计上下文条、`③` `32 px` 工作区工具栏与右对齐主操作按钮、`④` 右侧可折叠对象检查器、`⑤` 底部 `22 px` 状态栏与界面缩放控件。
 
@@ -40,7 +42,9 @@ EprjPhys 扩展工作台采用统一的五区工程界面结构。在物理预�
 
 ### 5.1.3.2 核对顶部设计上下文条状态 {#第二步-核对顶部设计上下文条状态}
 
+<!-- docs-media:begin id="interface_layout_and_inspector:context_bar" -->
 ![顶部设计上下文条 7 个状态位特写](../assets/interface/layout-and-inspector-step-controls.png)
+<!-- docs-media:end -->
 
 从左至右查看顶部 `36 px` 设计上下文条，可确认当前分析绑定的工程版本与物理工况：
 

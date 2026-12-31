@@ -8,7 +8,9 @@
 
 本页涉及的参数配置与求解操作均在本地只读运行，不会向当前 PCB 文件写入改动。
 
-![顶部参数条、核心指标卡与求解入口](../assets/physics/advanced-solver-params-step-controls.png)
+<!-- docs-media:begin id="physics_rail_condition_bar:step_controls" -->
+![顶部参数条、核心指标卡与求解入口总览](../assets/physics/advanced-solver-params-step-controls.png)
+<!-- docs-media:end -->
 
 ## 13.1.2 功能入口 {#功能入口}
 
@@ -40,7 +42,9 @@
 2. 如需修改工况参数后重新计算，点击主按钮旁的 **「取消」** 即可中止当前求解任务。
 3. 当嘉立创 EDA 画布中的版图几何发生编辑后，参数条左侧会显示 **「画布已改」** 状态标签；再次点击 **「同步并检查」** 时，系统会重新读取最新 PCB 几何并绕过旧缓存执行复检。
 
-![顶栏「导出引脚表」「打开文件…」「同步并检查」按钮与就绪态](../assets/physics/advanced-solver-params-step-action.png)
+<!-- docs-media:begin id="physics_rail_condition_bar:step_action" -->
+![顶栏供电网络选择、参数条与「同步并检查」按钮就绪态](../assets/physics/advanced-solver-params-step-action.png)
+<!-- docs-media:end -->
 
 ## 13.1.4 参数说明 {#参数与界面说明}
 
@@ -72,7 +76,9 @@
 | **最高温度 Tmax** | `°C` | 开启温升评估时的板面稳态峰值温度；未开启温升评估时显示 `未开启` |
 | **最大温升 ΔT** | `K` | 峰值温度相对设定环境温度的温升幅度（`Tmax - Tamb`） |
 
+<!-- docs-media:begin id="physics_rail_condition_bar:step_result" -->
 ![求解完成后顶部四项核心指标卡与结果联动状态](../assets/physics/advanced-solver-params-step-result.png)
+<!-- docs-media:end -->
 
 ## 13.1.5 结果解读 {#结果解读与导出联动}
 

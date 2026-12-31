@@ -8,7 +8,9 @@
 
 所有候选补丁采用显式勾选（Opt-in）机制：**初始状态默认全部未勾选**，你可以在审阅规格、跨窗定位核查空间并完成虚拟试算后，自主勾选拟应用的修改条目。
 
-![「改板建议」标签页：工具栏、候选补丁主表与底部手动优化建议](../assets/physics/tab-patches-and-confirm.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:patches_overview" -->
+![「改板建议」标签页：工具栏、候选补丁主表与优化建议](../assets/physics/tab-patches-and-confirm.png)
+<!-- docs-media:end -->
 
 ## 16.3.2 功能入口 {#功能入口}
 
@@ -30,7 +32,9 @@
 
 1. **单击** 建议表中的任意行，[右侧对象检查器](../interface/object-inspector.md) 同步展开该补丁的对象概要、物理原因与规格详情，[二维半物理场热图](heatmap-and-layers.md) 同步突出显示对应的补孔圆标、偏心让位走廊或咽喉补铜轮廓。
 
-![单击改板建议行后，右侧对象检查器同步展示选中补丁概要与修改说明](../assets/physics/tab-patches-and-confirm-step-extra.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:patches_extra" -->
+![单击改板建议行后右侧对象检查器同步展示选中补丁说明](../assets/physics/tab-patches-and-confirm-step-extra.png)
+<!-- docs-media:end -->
 
 2. 点击目标行右侧 **操作** 列的 **「定位」** 按钮（或 **双击** 该行），嘉立创 EDA 专业版主画布会自动居中缩放聚焦至该补丁所在铜层与坐标，便于核对周边走线与器件封装净空。
 
@@ -39,7 +43,9 @@
 1. 在确认空间合理的目标行左侧 **「选」** 列勾选复选框（所有行初始默认未勾选）。
 2. 勾选后，页签工具栏动态更新 **`已选 N 项建议`** 计数，2.5D 热图上的对应 `P1`/`P2` 标记同步切换为已勾选高亮样式，同时激活工具栏中的 **「预览压降」**、**「先试算」** 与（在线同步状态下）**「应用所选修改（DRC 校验）…」** 按钮。
 
-![勾选建议后工具栏已选计数更新与试算/应用按钮就绪状态](../assets/physics/tab-patches-and-confirm-step-controls.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:patches_controls" -->
+![勾选改板建议后工具栏已选计数与试算/应用按钮就绪状态](../assets/physics/tab-patches-and-confirm-step-controls.png)
+<!-- docs-media:end -->
 
 ## 16.3.4 参数说明 {#参数与界面说明}
 
@@ -56,7 +62,9 @@
 
 ### 16.3.4.2 改板建议主表字段说明 {#改板建议主表字段说明}
 
-![改板建议主表实拍：加宽走线、P10 局部咽喉补铜与散热过孔列表](../assets/physics/v2-patches-t8-strap.png)
+<!-- docs-media:begin id="physics_joint_budget_and_whatif:patches_v2" -->
+![改板建议主表与可执行过孔/走线优化条目](../assets/physics/v2-patches-t8-strap.png)
+<!-- docs-media:end -->
 
 | 列名 | 含义与显示格式 |
 | --- | --- |

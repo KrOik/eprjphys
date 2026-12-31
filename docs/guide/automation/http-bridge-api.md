@@ -10,7 +10,9 @@
 - **面板图形化端口配置与探测**：扩展界面底部状态栏与设置抽屉内置服务地址配置与 **「检测服务」** 连通性自检；
 - **全功能版本化 REST 路由**：提供健康检查、诊断遥测、缓存清理、电热 / PI / SI / 地回流求解、拓扑引脚提取、硬件版本控制、多阶段 CI 签核与 Streamable MCP 统一端点。
 
+<!-- docs-media:begin id="automation_settings_bridge:overview" -->
 ![扩展面板设置抽屉中的求解器引擎端口与检测服务入口](../assets/automation/cli-mcp-and-faq.png)
+<!-- docs-media:end -->
 
 > 图中依次标出：`①` 底部状态栏引擎就绪指示与缓存统计、`②` 设置抽屉中的求解器引擎端口（`http://127.0.0.1:49620`）与 **「检测服务」** 按钮、`③` 构建标识与技术详情折叠区。
 
@@ -39,7 +41,9 @@ eprjphys daemon status
 
 2. 在嘉立创 EDA 扩展面板右下角点击 **「设置」**，确认 **「求解器引擎端口」** 输入框为 `http://127.0.0.1:49620`（若命令行启动时更换了自定义端口则同步修改为对应端口），点击 **「检测服务」** 刷新连接徽章为 `就绪`。
 
+<!-- docs-media:begin id="automation_settings_bridge:step_controls" -->
 ![设置抽屉特写：求解器引擎端口输入框与检测服务按钮](../assets/automation/cli-mcp-and-faq-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 求解器引擎地址栏与 **「检测服务」** 按钮、`②` 界面主题选择、`③` 隐式水印配置、`④` 清理本地缓存与工程仓库管理按钮。
 

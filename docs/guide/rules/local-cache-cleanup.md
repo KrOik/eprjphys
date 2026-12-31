@@ -6,7 +6,9 @@
 
 本机引擎会缓存分析结果和板卡解析数据，便于重复查询。需要释放缓存空间或重新计算时，在设置抽屉中选择 **「清理本地缓存」**。
 
+<!-- docs-media:begin id="rules_watermark_and_cache:cache_result" -->
 ![设置抽屉中的本地缓存清理区域、细分复选框与底部保存栏](../assets/rules/telemetry-and-watermark-step-result.png)
+<!-- docs-media:end -->
 
 ## 12.4.2 功能入口 {#功能入口}
 

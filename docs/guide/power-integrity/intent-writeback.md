@@ -8,7 +8,9 @@
 
 配置回写至 `power-intent.yaml` 后，不仅下次打开电源完整性窗口时自动加载全部预算与器件模型，物理预检工作空间（`Alt+1`）的供电与负载抽屉、全板电源批量扫描以及硬件预检（`Alt+3`）与命令行 CI 门禁也会自动复用同一套验收口径。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:writeback_controls" -->
 ![「计算 / 保存配置到意图 / 导入功率树与模型 / 导出结果」工具栏与高级配置区](../assets/power-integrity/export-and-writeback-step-controls.png)
+<!-- docs-media:end -->
 
 ## 17.9.2 功能入口 {#功能入口}
 
@@ -32,7 +34,9 @@
 2. 系统通过前置语法与字段配对校验后，按三层优先级合并 `intent` 与 `analysis` 配置块并写入工程 `power-intent.yaml`（`schema_version: "0.2"`）。
 3. 保存完成后，按钮显示 **`已保存 ✓`** 状态反馈，并自动按最新持久化的配置重新触发当前页签计算以刷新图表与判定结果。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:writeback_layout" -->
 ![电源完整性配置回写与参数联动整体视图](../assets/power-integrity/export-and-writeback.png)
+<!-- docs-media:end -->
 
 <span id="在物理预检与硬件签核中复用已回写配置"></span> <!-- eds-allow: copy -->
 ### 17.9.3.3 在物理预检与硬件预检中复用已回写配置

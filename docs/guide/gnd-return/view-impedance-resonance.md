@@ -6,7 +6,9 @@
 
 **「2. 阻抗与谐振」** 视图（对应组 2 图表卡片）用于定量呈现目标参考地网络的宽频段阻抗频率响应。图表采用双对数坐标同时绘制主攻击源注入端口看入地平面的自阻抗 $|Z_{11}(f)|$ 以及各 `攻击源 → 敏感端` 端口对之间的公共地转移阻抗 $|Z_{21}(f)|$；在执行补偿地回流过孔或去耦电容参数试算后，本视图自动叠绘虚线 **「预览 |Z_loop|」** 与 **「预览最大 |Z21|」**，便于在修改版图前直观比对各频段的阻抗抑制幅度与谐振峰偏移情况。
 
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g2_overview" -->
 ![端口自阻抗与转移阻抗谐振谱视图](../assets/gnd-return/view-impedance-resonance.png)
+<!-- docs-media:end -->
 
 ## 21.4.2 功能入口 {#功能入口}
 
@@ -23,7 +25,9 @@
 
 1. 完成目标 PCB 地回流扫描后，点击右侧主区顶部页签 **「2. 阻抗与谐振」**。
 
-![组 2 阻抗与谐振视图栏、快捷游标与还原按钮特写](../assets/gnd-return/gnd-view-impedance-resonance-step-controls.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g2_controls" -->
+![组 2 阻抗与谐振视图栏、快捷游标与还原按钮](../assets/gnd-return/gnd-view-impedance-resonance-step-controls.png)
+<!-- docs-media:end -->
 
 2. 沿对数频率轴自左向右核查阻抗谱分区分段特征：低频平直区间对应直流铜阻 $Z_{\text{DC}}$；越过 `f_RL 交越` 垂线后进入约 `+20 dB/dec` 的感性爬升区；在 `去耦 SRF` 处形成局部串联谐振阻抗谷；在 `谐振峰` 处呈现平面电容与回路电感并联形成的高阻抗反谐振尖峰。
 
@@ -55,7 +59,9 @@
 - **高频反谐振尖峰治理**：当 `谐振峰` 幅值突出且恰好与板载时钟倍频重合时，可在 [地孔与去耦电容试算](tab-vias-decoupling.md) 中通过增配高频小容值低 ESL 去耦电容将反谐振频点推高移出工作带宽，或选择适度 `ESR` 提供并联阻尼降低峰值品质因数。
 - **评估增量试算虚线的全频段收益**：有效的优化方案通常使虚线 **「预览 |Z_loop|」** 与 **「预览最大 |Z21|」** 在目标干扰频带内整体低于原始实线；若某处频点压低的同时在相邻频段激发出更高的次生反谐振虚线峰（顶部预览条提示 `峰值 |Z|` 为 `Δ 升`），建议调整候选地孔位置或重新组合并联容值阶梯。
 
-![低频直流阻性段与高频感性谐振爬升区间特写](../assets/gnd-return/gnd-view-impedance-resonance-step-result.png)
+<!-- docs-media:begin id="gnd_views_quad_split_impedance:g2_result" -->
+![低频直流阻性段与高频感性谐振区间](../assets/gnd-return/gnd-view-impedance-resonance-step-result.png)
+<!-- docs-media:end -->
 
 - **复数阻抗数据导出联动**：通过 [地回流曲线数据导出](curve-csv-export.md) 下载的 `eprjphys_gnd_return_curves.csv` 中，除导出本图所示的 `|Z11|(mOhm)` 与各端口 `|Z21|_<敏感端>(mOhm)` 模值列外，同时输出带相角符号的实部 `Re Z21` 与虚部 `Im Z21` 列，并可在试算激活状态下附带试算前后对比阻抗列。
 

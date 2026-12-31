@@ -8,7 +8,13 @@
 
 关于顶栏 **「导出曲线」** 按钮的频域曲线与时域地弹双模式数据格式说明，可参阅 [地回流曲线数据导出](curve-csv-export.md)。
 
+<!-- docs-media:begin id="gnd_controls_and_sweep:overview" -->
 ![顶栏工具条、扫频参数栏与四张核心指标卡片](../assets/gnd-return/gnd-controls-and-sweep.png)
+<!-- docs-media:end -->
+
+<!-- docs-media:begin id="gnd_sweep_and_via_trial_video" -->
+<DocDemoVideo src="../assets/gnd-return/gnd-sweep-and-via-trial.webm" poster="../assets/gnd-return/gnd-sweep-and-via-trial-poster.png" caption="GND 300 MHz 频域扫描、四组曲线切换与虚拟地孔 Δ|J| 对比演示（Tier 2 实算，计算阶段 3× 加速）" />
+<!-- docs-media:end -->
 
 ## 20.1.2 功能入口 {#功能入口}
 
@@ -27,7 +33,9 @@
 2. 点击左侧导航栏 **「地回流」** 进入独立工作台。首次进入时系统自动对主地网络执行端口识别与默认频段扫描。
 3. 在参数栏最左侧的 **「目标地网络」** 下拉框中核对目标参考地网络（如 `GND`、`AGND`）；切换地网络后系统重新识别该网络上的端口并刷新扫描结果。
 
+<!-- docs-media:begin id="gnd_controls_and_sweep:step_controls" -->
 ![顶栏操作按钮与扫频参数下拉特写](../assets/gnd-return/gnd-controls-and-sweep-step-controls.png)
+<!-- docs-media:end -->
 
 ### 20.1.3.2 设置扫频范围与物理模型 {#第二步-设置扫频范围与物理模型}
 
@@ -36,19 +44,27 @@
 3. 按分析需求勾选或取消 **「层间分布电容 jωC」**、**「去耦电容回路」** 与 **「走线互感收拢」** 三个物理模型复选框。
 4. 如需自定义起始频率、任意终止频率、频点数、环境温度、反焊盘净空或切换降阶加速求解器，可点击参数栏下方的 **「高级交流求解参数」** 折叠抽屉按需配置。
 
+<!-- docs-media:begin id="gnd_controls_and_sweep:step_switches" -->
 ![三大物理模型开关与网格状态条特写](../assets/gnd-return/gnd-controls-and-sweep-step-switches.png)
+<!-- docs-media:end -->
 
 ### 20.1.3.3 运行频域与噪声扫描 {#第三步-运行频域与噪声扫描}
 
 1. 点击右上角主按钮 **「运行频域与噪声扫描」** 启动计算（求解期间按钮显示 `2.5D 频域扫描中…`）。
 
-![扫描运行态：左侧导航角标与底栏引擎计算进度](../assets/gnd-return/gnd-controls-and-sweep-step-action.png)
+<!-- docs-media:begin id="gnd_controls_and_sweep:step_action" -->
+![扫描完成状态与主区联动视图](../assets/gnd-return/gnd-controls-and-sweep-step-action.png)
+<!-- docs-media:end -->
 
 2. 求解完成后，参数栏右侧状态条刷新网格统计（如 `网格 dx=1.50 mm · GND 格数 · 腔体格数`），下方四张核心指标卡片同步更新关键特征频点与最差地弹读数。
 
-![立创·DAPLINK 300 MHz 地回流扫描实拍](../assets/gnd-return/v2-gnd-sweep-300mhz.png)
+<!-- docs-media:begin id="gnd_controls_and_sweep:sweep_300" -->
+![300 MHz 地回流扫描实算结果与曲线导出就绪态](../assets/gnd-return/v2-gnd-sweep-300mhz.png)
+<!-- docs-media:end -->
 
-![立创·DAPLINK 500 MHz 扩展扫频实拍](../assets/gnd-return/v2-gnd-500mhz-035a-sync.png)
+<!-- docs-media:begin id="gnd_controls_and_sweep:sweep_500" -->
+![500 MHz 扩展扫频实算结果](../assets/gnd-return/v2-gnd-500mhz-035a-sync.png)
+<!-- docs-media:end -->
 
 ## 20.1.4 参数说明 {#参数与界面说明}
 

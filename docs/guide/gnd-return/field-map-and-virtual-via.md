@@ -8,7 +8,9 @@
 
 关于在二维铜面画布上交互点选放置候选地孔及查看 `改前 / 改后 / Δ|J|` 差分对比热图的完整操作，可参阅 [地回流过孔补偿试算](virtual-via-trial.md)。
 
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:field_overview" -->
 ![二维回流场图：场图设置、色标控制与扫频回放面板](../assets/gnd-return/field-map-and-virtual-via.png)
+<!-- docs-media:end -->
 
 ## 23.1.2 功能入口 {#功能入口}
 
@@ -27,21 +29,27 @@
 2. 在左侧停靠栏 **「场图设置」** 中选择目标 **「铜层」**、**「场量」**（`电流密度 |J|` 或 `地弹 |V|`）以及 **「叠加」** 模式（`流动箭头`、`电流矢量` 或 `仅幅值`），按需勾选 `等值线`、`过孔`、`端口`、`参考走线` 与 `器件轮廓` 辅助图层。
 3. 如需在切换不同频点时固定统一颜色标尺以直观对比幅值绝对高低，可在 **「色标范围」** 区块取消勾选 **「自动」**，填入手动 **「上限」** 与 **「下限」** 后点击 **「应用」**（或按 `Enter` 键确认；点击 **「恢复默认」** 还原自动量程）。
 
-![左侧停靠栏：场图设置与色标范围控件特写](../assets/gnd-return/gnd-field-map-virtual-via-step-controls.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:dock_controls" -->
+![左侧停靠栏：场图设置与色标范围控件](../assets/gnd-return/gnd-field-map-virtual-via-step-controls.png)
+<!-- docs-media:end -->
 
 ### 23.1.3.2 控制全频段扫频回放 {#第二步-控制全频段扫频回放}
 
 1. 拖动画布底部的 **「频率」** 滑块（或使用键盘左右方向键微调）可沿频率轴平滑插值观察电流由低频整面铺展向高频走线下方收拢的连续演化过程，松开鼠标后自动吸附对齐至最近的已求解频点；也可直接在左侧 **「求解频点」** 列表中单击指定频点切换。
 2. 在 **「求解频点」** 区块设定回放的 **「起始」** 与 **「终止」** 频点，点击 **「播放扫频」** 按钮即可自动循环回放扫频场演化动画（回放期间按钮变为 **「停止扫频」**，点击后定格在当前频点）。
 
-![左侧停靠栏：已求解频点列表与扫频动画控制特写](../assets/gnd-return/gnd-field-map-virtual-via-step-action.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:dock_action" -->
+![左侧停靠栏：已求解频点列表与扫频回放控制](../assets/gnd-return/gnd-field-map-virtual-via-step-action.png)
+<!-- docs-media:end -->
 
 ### 23.1.3.3 探测地过孔跨层分流 {#第三步-探测地过孔跨层分流}
 
 1. 当 **「叠加」** 选为 `电流矢量` 或 `流动箭头` 时，画布以 `6 秒/周期` 自动演进 `0° ~ 360°` 交流稳态相位 $\varphi$，动态呈现正弦稳态电流 $\text{Re}\{\mathbf{J}\,e^{j\varphi}\}$ 的流向脉动。可点击底部 **「暂停相位」** 并手动拖动 **「相位」** 滑块定格在任意相角审视。
 2. 将鼠标悬停在铜面任意位置可实时读取 `(X, Y)` 坐标与局部场强值；悬停或**鼠标左键单击任意地过孔**时，四角选中框锁定该过孔，并在画布左上角信息浮层展示其跨接铜层、分流电流幅值、占总跨层电流百分比、相角以及当前相位下的垂直流向（`入孔` / `出孔` / `近零`）。单击画布空白处取消过孔锁定。
 
-![底部图例栏、连续频率插值滑块与相位控制栏特写](../assets/gnd-return/gnd-field-map-virtual-via-step-extra.png)
+<!-- docs-media:begin id="gnd_field_map_and_virtual_via:dock_extra" -->
+![底部图例栏、连续频率插值滑块与相位控制栏](../assets/gnd-return/gnd-field-map-virtual-via-step-extra.png)
+<!-- docs-media:end -->
 
 ## 23.1.4 参数说明 {#参数与界面说明}
 

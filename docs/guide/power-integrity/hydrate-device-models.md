@@ -10,7 +10,9 @@
 - 导入完成后自动展开 **「电源树器件表」**，通过 6 组结构化交互表格增删改稳压器、负载电流、串联器件/磁珠、电容模型库、多开关干扰源与受扰信号线，无需手工编写复杂 JSON；
 - 同时保留底部 **「高级 JSON」** 折叠区用于批量粘贴自定义目标阻抗掩模或审阅原始配置结构。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:hydrate_table" -->
 ![「导入功率树与模型」工具栏、电源树器件表与高级 JSON 折叠区](../assets/power-integrity/modal-and-hydrate-step-result.png)
+<!-- docs-media:end -->
 
 ## 17.2.2 功能入口 {#功能入口}
 
@@ -34,7 +36,9 @@
 1. 在展开的 **「电源树器件表」** 中浏览 6 组分类卡片，核对自动导入的器件位号、网络归属与电气参数。
 2. 如需手工补充尚未包含在外部模型文件中的板载器件（例如手动添加一颗 LDO 的转换效率、某颗芯片的稳态电流或某颗去耦电容的 `容值 / ESR / ESL`），直接在对应分表内新增行或修改单元格数值；所有表格编辑会同步映射到高级 JSON 草稿中。
 
+<!-- docs-media:begin id="pi_modal_and_hydrate:modal_layout" -->
 ![电源完整性窗口表单、器件表与结果联动布局](../assets/power-integrity/modal-and-hydrate.png)
+<!-- docs-media:end -->
 
 ### 17.2.3.3 结合顶部表单覆盖值执行试算或持久化保存 {#结合顶部表单覆盖值执行试算或持久化保存}
 

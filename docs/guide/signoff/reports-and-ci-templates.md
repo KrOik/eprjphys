@@ -11,7 +11,9 @@
 - **三类平台集成产物**：通过 **「更多 ▾」** 菜单支持 **「复制 PR 评审汇总」**（Markdown 剪贴板复制）、**「下载 SARIF 2.1.0」**（`.sarif.json` 静态扫描格式）与 **「下载 JUnit XML」**（`.junit.xml` 单元测试报告格式）；
 - **跨批次签核报告比对**：配合 CLI `eprjphys ci diff` 命令可对比前后两份签核 JSON 报告，量化新增违例、已消除违例与核心物理指标变化。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:more_menu" -->
 ![硬件预检工具条导出预检报告按钮与更多产物下拉菜单](../assets/signoff/reports-and-ci-templates.png)
+<!-- docs-media:end -->
 
 > 图中顶部工具条展示：`①` 「重新预检」与主按钮「导出预检报告」、`②` 「更多 ▾」菜单中的签核产物分组（复制 PR 评审汇总、下载 SARIF 2.1.0、下载 JUnit XML）。
 
@@ -42,7 +44,9 @@
 2. **「下载 SARIF 2.1.0」**（标签 `.sarif`）：下载符合 OASIS SARIF 2.1.0 规范的 `eprjphys-ci.sarif.json` 文件，支持上传至 GitHub Code Scanning 等静态代码分析面板按规则代码追踪违例生命周期。
 3. **「下载 JUnit XML」**（标签 `.xml`）：下载标准 `eprjphys-ci.junit.xml` 文件，支持 Jenkins、GitLab CI、GitHub Actions 等构建平台的测试报告解析器统计阶段通过率与执行耗时。
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:more_controls" -->
 ![更多菜单中的签核产物导出项特写](../assets/signoff/reports-and-ci-templates-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中特写标出：`①` 工具条 **「更多 ▾」** 按钮、`②` 「复制 PR 评审汇总 (MD)」、`③` 「下载 SARIF 2.1.0 (.sarif)」、`④` 「下载 JUnit XML (.xml)」。
 
@@ -73,7 +77,9 @@ eprjphys ci diff baseline-report.json ci-artifacts/signoff-report.json --pretty
 
 ### 30.4.4.2 右侧检查器签核概要字段说明 {#右侧检查器签核概要字段说明}
 
+<!-- docs-media:begin id="signoff_pipeline_and_reports:inspector_summary" -->
 ![右侧对象检查器本次签核概要、全板物理摘要与技术详情特写](../assets/signoff/reports-and-ci-templates-step-result.png)
+<!-- docs-media:end -->
 
 > 图中特写展示：`①` 本次签核概要（签核目标 `投板终审`、已执行 `6 / 6`、阻断策略 `severity>=error`、总耗时 `27.77 s`）、`②` 全板物理摘要（最大压降 `18.647 mV`）、`③` 「技术详情」折叠区。
 

@@ -6,7 +6,9 @@
 
 除 37 个内置标准矢量标识外，合规认证与丝印标识工作台的 **「自定义图片」** 模式支持导入本地 `PNG`、`JPG` 或 `SVG` 徽标、团队标识、接口线序示意图与板面插画。工作台内置 **3 种单色转换算法**、**原图与丝印二值化左右对比预览**，以及 **容差、简化、平滑、去斑、白色作为背景色、反相** 共 6 项矢量轮廓转换参数，可将栅格图像拟合成干净的 PCB 丝印矢量轮廓。
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:overview" -->
 ![自定义图片转单色丝印与矢量转换参数界面](../assets/silkscreen/custom-image-vectorize.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 顶栏「自定义图片」模式切换按钮、`②` 中央拖拽或「选择本地图片（PNG / JPG / SVG）」上传区、`③` 下方「自定义图片转单色丝印」面板（转换算法下拉与黑白阈值滑块）、`④` 右侧「矢量转换参数」滑块与开关。
 
@@ -26,7 +28,9 @@
 2. 将本地 `PNG`、`JPG` 或 `SVG` 文件拖入虚线框内，或点击 **「选择本地图片（PNG / JPG / SVG）」** 选取文件（也可通过下方参数区的 **「选择图片」** 文件选择框载入）。
 3. 载入完成后，预览区顶部工具条显示 **「更换图片」** 与 **「← 返回标识库」** 按钮，支持随时替换源素材或切回内置标准标识库。
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:step_controls" -->
 ![本地图片拖拽上传面板特写](../assets/silkscreen/custom-image-vectorize-step-controls.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 中央虚线拖拽上传区域、`②` 「选择本地图片（PNG / JPG / SVG）」文件选取按钮、`③` 「← 返回标识库」切换按钮。
 
@@ -38,13 +42,17 @@
    - **「Atkinson 抖动」**：高反差局部误差扩散算法，亮暗部层次分明、中灰调点阵疏朗，适用于板面复古装饰画与中型徽章。
 2. 拖动 **「黑白阈值」** 滑块（`0`–`255`，步进 `1`，默认 `128`），观察画布中前景丝印笔画的粗细与镂空保留情况。
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:vec_logo" -->
 ![三种单色转换算法与矢量拟合参数调节实拍](../assets/silkscreen/v2-silk-custom-logo-vec.png)
+<!-- docs-media:end -->
 
 ### 26.3.3.3 双栏对比预览与矢量转换参数微调 {#双栏对比预览与矢量转换参数微调}
 
 1. 点击顶栏右侧 **「对比预览」** 按钮，中央画布切换为左右并排的 **「原图」** 与 **「丝印二值化预览」** 双视口（均衬以透明棋盘格底纹），便于逐处比对细小笔画是否断裂或粘连；再次点击 **「对比预览」** 返回实板仿真画布。
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:mask_compare" -->
 ![黑油阻焊配色下的原图与 Atkinson 抖动二值化双栏对比预览实拍](../assets/silkscreen/v2-silk-mask-preview.png)
+<!-- docs-media:end -->
 
 > 图中展示 `256 × 256 px` 自定义图像在开启「对比预览」后的原图与二值化并排视图，右侧矢量转换参数设为容差 `0.35`、简化 `0.40`、平滑 `0.30`、去斑 `1.0`。
 
@@ -58,7 +66,9 @@
 
 ## 26.3.4 参数说明 {#参数与界面说明}
 
+<!-- docs-media:begin id="silkscreen_custom_vectorize:vec_params" -->
 ![右侧矢量转换参数滑块与背景反相复选框特写](../assets/silkscreen/custom-image-vectorize-step-result.png)
+<!-- docs-media:end -->
 
 > 图中标出：`①` 容差（`0.40`）、简化（`0.46`）、平滑（`0.00`）、去斑（`0.0`）四项拟合滑块、`②` 「白色作为背景色」与「反相」复选框。
 
