@@ -89,7 +89,7 @@ uv run eprjphys signal crosstalk $board --rise-ps 100 --roughness smooth --lossl
 
 通道与网表默认使用 `hvlp` 和 `huray`。Huray 通过球半径和面积比描述铜箔，不能直接代入 RMS 粗糙度。`groisse` 和 `hammerstad` 接受以微米为单位的 `rq_um`，实测值优先。省略实测值时，`smooth`、`hvlp` 和 `standard_ed` 分别采用 0、0.35 和 1.5 µm 的名义值。检查输出中的 `copper_model`，确认参数确实生效。
 
-[Groiss 模型](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/HFSS/Content/HFSS/GroissModel.htm)原始形式给出表面电阻的实数增益。这里按[两种 RMS 损耗公式](https://www.oldfriend.url.tw/article/IEEE_paper/roughness/5_TH3Slides_EFFECTIVE_CONDUCTIVITYCONCEPTFORMODELLING.pdf#page=4)计算电阻增量，再通过色散积分补足电抗，介质仍采用宽带弛豫模型。这样可以用同一组参数计算频响和时域响应。不同工具的相位和损耗仍可能有差异。
+Groiss 表面粗糙度模型（S. Groiss 等，IEEE Trans. Magn. 1996）原始形式给出表面电阻的实数增益。这里按[两种 RMS 损耗公式](https://www.oldfriend.url.tw/article/IEEE_paper/roughness/5_TH3Slides_EFFECTIVE_CONDUCTIVITYCONCEPTFORMODELLING.pdf#page=4)计算电阻增量，再通过色散积分补足电抗，介质仍采用宽带弛豫模型。这样可以用同一组参数计算频响和时域响应。不同工具的相位和损耗仍可能有差异。
 
 ### 过孔残桩与引出线
 
@@ -187,6 +187,6 @@ gates:
 
 ## 公开依据
 
-损耗和介质模型参考 [Ansys 对因果 Huray 模型及 Bracken 的说明](https://ansyshelp.ansys.com/public/Views/Secured/Electronics/v242/en/Subsystems/Q3DExtractor/Content/HFSS/HurayModel.htm) 和 [Djordjević 等关于 FR-4 宽带介电响应的论文](https://mtt.etf.bg.ac.rs/Mikrotalasna.Tehnika/Clanci/FR4_EMC_2001.pdf)。过孔径向近似参考[平行板过孔建模文献](https://www.waves.utoronto.ca/prof/gelefth/Backup_Old/jpub/00954773Ramesh.pdf)。偏压降额原理参考 [Murata MLCC 技术资料](https://www.murata.com/-/media/webrenewal/campaign/events/asean/2025/may25_-mlcc-trouble-shoot/presentation-may-webinar-5may.ashx?cvid=20250508091321000000&la=en-sg#page=70)。封装级系数是项目估计值。
+损耗和介质模型参考 Huray 雪球表面粗糙度理论与 Bracken 因果色散近似、以及 [Djordjević 等关于 FR-4 宽带介电响应的论文](https://mtt.etf.bg.ac.rs/Mikrotalasna.Tehnika/Clanci/FR4_EMC_2001.pdf)。过孔径向近似参考[平行板过孔建模文献](https://www.waves.utoronto.ca/prof/gelefth/Backup_Old/jpub/00954773Ramesh.pdf)。偏压降额原理参考 [Murata MLCC 技术资料](https://www.murata.com/-/media/webrenewal/campaign/events/asean/2025/may25_-mlcc-trouble-shoot/presentation-may-webinar-5may.ashx?cvid=20250508091321000000&la=en-sg#page=70)。封装级系数是项目估计值。
 
 格式以 [IBIS Touchstone](https://www.ibis.org/specs/specs.htm) 为依据。接口速率和模式可查阅 [USB 2.0](https://www.usb.org/node/214)、[USB 3.2](https://www.usb.org/usb-32-0)、[PCI-SIG](https://pcisig.com/sites/default/files/2026-01/PCI-SIG%20Cabling%20Webinar_FINAL.pdf#page=4)、[IEEE 802.3](https://www.ieee802.org/3/dj/public/24_09/ran_3dj_02_2409.pdf#page=3)、[HDMI](https://hdmi.org/download/savefile?fileKey=Marketing%2FHDMI-LA-CES-New-Spec-Press-Conference-20250106_All_Languages.pdf#page=11)、[MIPI](https://mipi.org/sites/default/files/Hsinchu-Mixel-C-PHY-D-PHY-Combo-Implementation.pdf#page=3)、[Micron DDR](https://assets.micron.com/adobe/assets/urn%3Aaaid%3Aaem%3A4c7ee063-8a72-45c3-90c8-a0254083ccc7/original/as/numsdrammod.pdf#page=2)、[SD Association](https://www.sdcard.org/cms/wp-content/themes/sdcard-org/dl.php?f=Part1_Physical_Layer_Simplified_Specification_Ver6.00.pdf#page=20) 和 [TI LVDS](https://www.ti.com/lit/ds/symlink/cdclvd2104.pdf#page=12)。
