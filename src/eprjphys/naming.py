@@ -656,6 +656,13 @@ COMMANDS = (
         ("STEP", "封装热接触", "接触热阻"),
     ),
     CommandName(
+        "power",
+        "multiphysics",
+        _BOTH,
+        "Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal PCB workflows.",
+        ("多物理场", "三维体素", "稳态热", "瞬态热", "直流压降", "电热耦合"),
+    ),
+    CommandName(
         "patch",
         "propose",
         _BOTH,

@@ -828,6 +828,55 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
         sc.add_argument("--out-json", type=Path, default=None)
         add_pretty_arg(sc)
 
+    if action_filter in (None, "multiphysics"):
+        mp = power_sub.add_parser(
+            "multiphysics",
+            help="Run unified 3D voxel steady/transient thermal, DC IR, and electrothermal workflows.",
+        )
+        mp.add_argument("board", metavar="BOARD_PATH", type=Path)
+        mp.add_argument(
+            "--workflow",
+            choices=("steady_thermal", "transient_thermal", "dc_ir", "electrothermal", "bundle3d"),
+            default=None,
+        )
+        mp.add_argument(
+            "--power",
+            type=str,
+            default=None,
+            help="Scalar power_w (float) or explicit component powers (e.g. U1=1.2,U2=0.5).",
+        )
+        mp.add_argument("--heat-sources-json", type=str, default=None)
+        mp.add_argument("--ports-json", type=str, default=None)
+        mp.add_argument("--materials-json", type=str, default=None)
+        mp.add_argument("--nx", type=int, default=None)
+        mp.add_argument("--ny", type=int, default=None)
+        mp.add_argument("--t-end-s", type=float, default=None)
+        mp.add_argument("--n-steps", type=int, default=None)
+        mp.add_argument(
+            "--time-scheme",
+            choices=("backward_euler", "crank_nicolson"),
+            default=None,
+        )
+        mp.add_argument(
+            "--waveform",
+            choices=("step", "pulse", "cooling", "piecewise"),
+            default=None,
+        )
+        mp.add_argument("--t-on-s", type=float, default=None)
+        mp.add_argument("--current-a", type=float, default=None)
+        mp.add_argument("--h-top", type=float, default=None)
+        mp.add_argument("--h-bot", type=float, default=None)
+        mp.add_argument("--t-amb-c", type=float, default=None)
+        mp.add_argument("--t-init-c", type=float, default=None)
+        mp.add_argument("--demo-synthetic", action="store_true", default=None)
+        mp.add_argument("--allow-auto-ports", action="store_true", default=None)
+        mp.add_argument("--memory-budget-mb", type=float, default=None)
+        mp.add_argument("--low-precision-opt-in", action="store_true", default=None)
+        mp.add_argument("--case-in", type=Path, default=None)
+        mp.add_argument("--case-out", type=Path, default=None)
+        mp.add_argument("--format", choices=("json", "md"), default="json")
+        add_pretty_arg(mp)
+
 
 def register_signal(signal_sub: Any, *, action_filter: str | None = None) -> None:
     if action_filter in (None, "coverage"):
@@ -1848,6 +1897,119 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
             surface="cli",
         )
         print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
+    if args.command == "multiphysics":
+        def _load_json_arg(raw_val: str | None, flag: str) -> Any:
+            if raw_val is None:
+                return None
+            txt = raw_val.strip()
+            if not txt:
+                return None
+            if txt.startswith(("[", "{")):
+                return json.loads(txt)
+            p = Path(txt)
+            if not p.is_file():
+                raise FileNotFoundError(f"JSON input file not found for {flag}: {p}")
+            return json.loads(p.read_text(encoding="utf-8-sig"))
+
+        if args.case_out is not None:
+            inputs_to_check = [args.board]
+            if args.case_in is not None:
+                inputs_to_check.append(args.case_in)
+            resolve("validate_distinct_outputs")(inputs_to_check, [args.case_out])
+
+        service = resolve("power_service")
+        if args.case_in is not None:
+            result = service.recompute_power_multiphysics_case(
+                args.board,
+                args.case_in,
+                surface="cli",
+            )
+        else:
+            power_w_arg: float | None = None
+            comp_powers_arg: dict[str, float] | None = None
+            if args.power is not None:
+                raw_p = args.power.strip()
+                if "=" in raw_p:
+                    comp_powers_arg = _parse_device_powers_cli([raw_p], flag="--power")
+                else:
+                    power_w_arg = float(raw_p)
+            heat_sources_arg = _load_json_arg(args.heat_sources_json, "--heat-sources-json")
+            ports_arg = _load_json_arg(args.ports_json, "--ports-json")
+            materials_arg = _load_json_arg(args.materials_json, "--materials-json")
+            result = service.run_power_multiphysics(
+                args.board,
+                workflow=args.workflow,
+                component_powers_w=comp_powers_arg,
+                heat_sources=heat_sources_arg,
+                power_w=power_w_arg,
+                demo_synthetic=args.demo_synthetic,
+                current_a=args.current_a,
+                ports=ports_arg,
+                port_mode="auto_exploratory" if args.allow_auto_ports else "explicit",
+                allow_auto_ports=args.allow_auto_ports,
+                t_amb_c=args.t_amb_c,
+                t_init_c=args.t_init_c,
+                h_top_w_m2k=args.h_top,
+                h_bot_w_m2k=args.h_bot,
+                waveform=args.waveform,
+                t_end_s=args.t_end_s,
+                n_steps=args.n_steps,
+                t_on_s=args.t_on_s,
+                time_scheme=args.time_scheme,
+                nx=args.nx,
+                ny=args.ny,
+                memory_budget_mb=args.memory_budget_mb,
+                low_precision_opt_in=args.low_precision_opt_in,
+                materials=materials_arg,
+                surface="cli",
+            )
+
+        if args.case_out is not None and result.get("case_spec"):
+            res_inner = result.get("result") or {}
+            bundle = {
+                "schema_version": "eprjphys.multiphysics_case_bundle.v1",
+                "case_digest": result.get("case_digest"),
+                "case_spec": result.get("case_spec"),
+                "result_summary": {
+                    k: res_inner.get(k)
+                    for k in (
+                        "peak_temp_c",
+                        "temp_rise_k",
+                        "t_rise_k",
+                        "t_max_voxel_c",
+                        "t_end_max_c",
+                        "t_max_c",
+                        "v_drop_v",
+                        "r_dc_ohm",
+                        "p_joule_w",
+                        "energy_err_rel",
+                        "kcl_err_rel",
+                        "converged",
+                    )
+                    if res_inner.get(k) is not None
+                },
+            }
+            args.case_out.parent.mkdir(parents=True, exist_ok=True)
+            args.case_out.write_text(
+                dumps_canonical(bundle, pretty=True) + "\n",
+                encoding="utf-8",
+            )
+
+        if args.format == "md":
+            res_inner = result.get("result") or {}
+            md_lines = [
+                f"# EprjPhys 3D Multiphysics (`{result.get('workflow')}`) — `{result.get('board')}`",
+                "",
+                f"- `run_state`: `{result.get('run_state')}` | `converged`: `{result.get('converged')}` | `completeness`: `{result.get('completeness')}` | `verification_basis`: `{result.get('verification_basis')}`",
+                f"- `case_digest`: `{result.get('case_digest')}`",
+                f"- `t_max_c`: `{res_inner.get('t_max_c')}` | `t_rise_k`: `{res_inner.get('t_rise_k')}` | `v_drop_v`: `{res_inner.get('v_drop_v')}` | `p_joule_w`: `{res_inner.get('p_joule_w')}`",
+                f"- `hotspot_mm`: `{res_inner.get('hotspot_mm')}` | `energy_err_rel`: `{res_inner.get('energy_err_rel')}` | `kcl_err_rel`: `{res_inner.get('kcl_err_rel')}`",
+                f"- `warnings`: `{result.get('warnings')}`",
+            ]
+            print("\n".join(md_lines))
+        else:
+            print(dumps_canonical(result, pretty=pretty))
         return exit_fn(result)
     for study in naming.BOARD_STUDIES:
         if (args.domain, args.cli_action) == study.cli_path:
