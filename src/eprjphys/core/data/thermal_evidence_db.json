@@ -4304,7 +4304,7 @@
       "sources": [
         {
           "source_type": "manufacturer_datasheet",
-          "document_id": "Microne ME6211 V30",
+          "document_id": "Microne ME6211 V30 (manufacturer datasheet evidence)",
           "revision": "V30",
           "page_or_table": "pp. 4, 5, 6, 11, 24 (SOT23-5: theta_ja=210 K/W, PD=0.60W; SOT23-3: 300mW; SOT89-3: Pin2/Tab=VIN)",
           "url": "https://atta.szlcsc.com/upload/public/pdf/source/20250530/60CE153C45E33CC3B9EA78DF6714D2EA.pdf#page=6",

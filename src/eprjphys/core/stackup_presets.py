@@ -27,7 +27,7 @@ from eprjphys.core.units import MIL_TO_MM, MM_TO_METERS
 JLC_IMPEDANCE_SOURCE_URL: str = "https://jlcpcb.com/impedance"
 JLC_CAPABILITIES_SOURCE_URL: str = "https://jlcpcb.com/capabilities/pcb-capabilities"
 
-# Published JLCPCB solder mask reference parameters (Polar Si9000 / JLC Impedance Calculator)
+# Published JLCPCB solder mask reference parameters (JLC Impedance Calculator)
 JLC_SOLDERMASK_ER: float = 3.8
 JLC_SOLDERMASK_OVER_SUBSTRATE_MM: float = 1.2 * MIL_TO_MM  # C1 = 1.2 mil = 0.03048 mm
 JLC_SOLDERMASK_OVER_TRACE_MM: float = 0.6 * MIL_TO_MM  # C2 = 0.6 mil = 0.01524 mm

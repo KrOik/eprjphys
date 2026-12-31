@@ -118,7 +118,6 @@ def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
     with zipfile.ZipFile(out_eext, "r") as zf:
         names = set(zf.namelist())
         assert "bundle/manifest.json" in names
-        assert f"bundle/{fake_whl.name}" in names
         manifest = json.loads(zf.read("bundle/manifest.json").decode("utf-8"))
         extension = json.loads(zf.read("extension.json"))
         assert manifest["extension_version"] == manifest["version"] == extension["version"]
@@ -127,16 +126,40 @@ def test_packaged_eext_minified_scripts_parse_cleanly_and_embed_wheel_under_5mb(
         assert manifest["filename"] == fake_whl.name
         assert manifest["sha256"] == expected_sha
         assert manifest["universal"] is True
-        assert zf.read(f"bundle/{fake_whl.name}") == fake_whl.read_bytes()
+        assert manifest["solid"] is True
 
-        # Verify Skills & MCP bundle is also embedded and hash-verified
+        # Solid LZMA1 archive stores deduplicated wheel + skills without raw duplicate archives
+        solid_pack = manifest["solid_pack"]
+        assert solid_pack["format"] == "eprjphys-solid-lzma1-v1"
+        pack_arc = f"bundle/{solid_pack['filename']}"
+        assert pack_arc in names
+        assert f"bundle/{fake_whl.name}" not in names
+        pack_raw = zf.read(pack_arc)
+        assert len(pack_raw) == solid_pack["size_bytes"]
+        assert hashlib.sha256(pack_raw).hexdigest() == solid_pack["sha256"]
+
+        reconstructed_whl = be.reconstruct_bundled_wheel_bytes(zf)
+        be.validate_engine_wheel(reconstructed_whl, version)
+        with (
+            zipfile.ZipFile(fake_whl, "r") as z_orig,
+            zipfile.ZipFile(tmp_path / "recon.whl", "w") as _,
+        ):
+            (tmp_path / "recon.whl").write_bytes(reconstructed_whl)
+            with zipfile.ZipFile(tmp_path / "recon.whl", "r") as z_rec:
+                assert z_rec.namelist() == z_orig.namelist()
+                for member in z_orig.namelist():
+                    assert z_rec.read(member) == z_orig.read(member), member
+
+        reconstructed_stored = be.reconstruct_bundled_wheel_bytes(
+            zf, compression=zipfile.ZIP_STORED, compresslevel=None
+        )
+        assert hashlib.sha256(reconstructed_stored).hexdigest() == solid_pack["stored_wheel_sha256"]
+
+        # Verify Skills & MCP bundle is also deduplicated into solid pack and hash-verified
         skills_info = manifest["skills_mcp"]
-        skills_arc = f"bundle/{skills_info['filename']}"
-        assert skills_arc in names
-        skills_raw = zf.read(skills_arc)
-        assert hashlib.sha256(skills_raw).hexdigest() == skills_info["sha256"]
-        with zipfile.ZipFile(Path(tmp_path / "skills_check.zip"), "w") as _:
-            pass
+        assert skills_info["solid"] is True
+        assert f"bundle/{skills_info['filename']}" not in names
+        skills_raw = be.reconstruct_bundled_skills_zip_bytes(zf)
         (tmp_path / "skills_check.zip").write_bytes(skills_raw)
         with zipfile.ZipFile(tmp_path / "skills_check.zip", "r") as szf:
             snames = set(szf.namelist())

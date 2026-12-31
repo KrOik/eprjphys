@@ -1578,6 +1578,165 @@ class BoardController(DomainController):
 
     def _handle_impedance(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
+        if "foil_ac" in data:
+            from eprjphys.solvers.foil_ac import foil_ac
+
+            if set(data) - {"foil_ac", "performance_mode", "resource_budget_ratio"}:
+                raise BridgeValidationError("截面试算不能混用板卡参数")
+            try:
+                result = foil_ac(data["foil_ac"])
+            except ValueError as exc:
+                raise BridgeValidationError(str(exc)) from exc
+            response = seal_structured_dict(
+                {"ok": True, "foil_ac": result}, build_watermark_payload(surface="ext_ui")
+            )
+            self._send_json(HTTPStatus.OK, response)
+            return response
+        entry = self._require_cached_entry(data.get("board_token"))
+        if "foil_ac_2d" in data:
+            from eprjphys.services.signal_service import run_signal_foil_ac_on_board
+
+            allowed_top = {
+                "board_token",
+                "foil_ac_2d",
+                "net",
+                "frequency_hz",
+                "current_rms_a",
+                "temp_c",
+                "roughness_model",
+                "roughness",
+                "rq_um",
+                "include_nearby_conductors",
+                "include_fields",
+                "include_convergence",
+                "coupled_thermal",
+                "ambient_c",
+                "h_top_w_m2k",
+                "h_bot_w_m2k",
+                "stackup_preset",
+                "performance_mode",
+                "resource_budget_ratio",
+                "target_client_id",
+                "target_document_uuid",
+            }
+            unknown_top = set(data) - allowed_top
+            if unknown_top:
+                raise BridgeValidationError(
+                    "二维截面涡流模式不支持这些参数：" + ", ".join(sorted(unknown_top))
+                )
+            cfg_raw = data.get("foil_ac_2d")
+            if isinstance(cfg_raw, Mapping):
+                cfg = dict(cfg_raw)
+            elif cfg_raw is True:
+                cfg = {}
+            else:
+                raise BridgeValidationError("foil_ac_2d 必须是对象或 true。")
+            net = str(cfg.get("net", data.get("net", "")) or "").strip()
+            if not net:
+                raise BridgeValidationError("二维截面涡流求解需要指定 net。")
+            freq = _parse_finite_float(
+                cfg.get("frequency_hz", data.get("frequency_hz", 1e7)),
+                "frequency_hz",
+                min_val=0.0,
+                max_val=1e11,
+            )
+            current_rms = _parse_finite_float(
+                cfg.get("current_rms_a", data.get("current_rms_a", 1.0)),
+                "current_rms_a",
+                min_val=0.0,
+                exclusive_min=True,
+                max_val=1e4,
+            )
+            temp_c = _parse_finite_float(
+                cfg.get("temp_c", data.get("temp_c", 25.0)),
+                "temp_c",
+                min_val=-55.0,
+                max_val=250.0,
+            )
+            roughness_model = str(
+                cfg.get("roughness_model", data.get("roughness_model", "huray"))
+            ).strip()
+            roughness = str(cfg.get("roughness", data.get("roughness", "hvlp"))).strip()
+            rq_raw = cfg.get("rq_um", data.get("rq_um"))
+            rq_um = (
+                _parse_finite_float(rq_raw, "rq_um", min_val=0.0, max_val=100.0)
+                if rq_raw is not None
+                else None
+            )
+            raw_preset = cfg.get("stackup_preset", data.get("stackup_preset"))
+            eff_preset = (
+                str(raw_preset).strip()
+                if isinstance(raw_preset, str) and raw_preset.strip()
+                else (entry.intent.stackup_preset if entry.intent else None)
+            )
+            eff_board = (
+                apply_stackup_preset(entry.board, eff_preset)
+                if eff_preset and entry.board.stackup_preset != eff_preset
+                else entry.board
+            )
+            perf_enabled, perf_ratio = self._resolve_performance_mode(data, eff_board)
+            with (
+                self._maybe_enforce_session_routing(data),
+                performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+                self.server.solve_semaphore,
+            ):
+                resp = run_signal_foil_ac_on_board(
+                    eff_board,
+                    net=net,
+                    frequency_hz=freq,
+                    current_rms_a=current_rms,
+                    temp_c=temp_c,
+                    roughness_model=roughness_model,
+                    roughness=roughness,
+                    rq_um=rq_um,
+                    include_nearby_conductors=bool(
+                        cfg.get(
+                            "include_nearby_conductors",
+                            data.get("include_nearby_conductors", True),
+                        )
+                    ),
+                    include_fields=bool(
+                        cfg.get("include_fields", data.get("include_fields", True))
+                    ),
+                    include_convergence=bool(
+                        cfg.get("include_convergence", data.get("include_convergence", False))
+                    ),
+                    coupled_thermal=bool(
+                        cfg.get("coupled_thermal", data.get("coupled_thermal", False))
+                    ),
+                    ambient_c=float(cfg.get("ambient_c", data.get("ambient_c", 25.0))),
+                    h_top_w_m2k=float(cfg.get("h_top_w_m2k", data.get("h_top_w_m2k", 10.0))),
+                    h_bot_w_m2k=float(cfg.get("h_bot_w_m2k", data.get("h_bot_w_m2k", 10.0))),
+                    surface="ext_ui",
+                )
+            resp["board_token"] = entry.board_token
+            _stamp_performance_metadata(resp, perf_budget)
+            self._send_json(HTTPStatus.OK, resp)
+            return resp
+        if "route_probe" in data:
+            from eprjphys.solvers.route_probe import route_probe
+
+            if set(data) - {
+                "board_token", "geometry_hash", "revision", "route_probe",
+                "performance_mode", "resource_budget_ratio",
+            }:
+                raise BridgeValidationError("走线试算不能混用其他模式")
+            revision = data.get("revision")
+            if not entry.geometry_hash or data.get("geometry_hash") != entry.geometry_hash:
+                raise BridgeValidationError("快照几何已变化，请重新同步")
+            if type(revision) is not int or not 0 <= revision <= 2**53 - 1:
+                raise BridgeValidationError("候选版本无效")
+            try:
+                probe = route_probe(entry.board, data["route_probe"])
+            except ValueError as exc:
+                raise BridgeValidationError(str(exc)) from exc
+            response = seal_structured_dict(
+                dict(ok=True, board_token=entry.board_token, geometry_hash=entry.geometry_hash,
+                     revision=revision, route_probe=probe),
+                build_watermark_payload(surface="ext_ui"),
+            )
+            self._send_json(HTTPStatus.OK, response)
+            return response
         entry = self._require_cached_entry(data.get("board_token"))
         rules = (
             data.get("rule_overrides")
@@ -2131,6 +2290,4084 @@ class BoardController(DomainController):
             resp["freq_hz"] = freq_val
         self._send_json(HTTPStatus.OK, resp)
         return {"ok": True, "scan_id": scan_id, "freq_index": idx}
+
+
+    def _handle_study_ibis_boundary(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ibis_boundary_on_board
+
+        data = self._decode_json_object(body)
+        token_raw = str(data.get("board_token") or "").strip()
+        entry = self._require_cached_entry(token_raw) if token_raw else None
+        board = _study_board(entry) if entry is not None else None
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        corners_raw = data.get("corners")
+        if corners_raw is not None:
+            if not isinstance(corners_raw, list) or not corners_raw:
+                raise BridgeValidationError("corners must be a non-empty list of min/typ/max.")
+            corners = tuple(str(c) for c in corners_raw)
+        else:
+            corners = ("min", "typ", "max")
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_signal_ibis_boundary_on_board(
+                    board,
+                    net=data.get("net"),
+                    ibis_path=data.get("ibis_path"),
+                    ibis_text=data.get("ibis_text"),
+                    model_name=data.get("model_name"),
+                    component_name=data.get("component_name"),
+                    pin_name=data.get("pin_name"),
+                    receiver_ibis_path=data.get("receiver_ibis_path"),
+                    receiver_ibis_text=data.get("receiver_ibis_text"),
+                    receiver_model_name=data.get("receiver_model_name"),
+                    corners=corners,
+                    corner=data.get("corner"),
+                    load_ohm=float(data.get("load_ohm", 50.0)),
+                    load_v=float(data.get("load_v", 0.0)),
+                    frequency_hz=float(data.get("frequency_hz", 1e8)),
+                    rx_ohm=float(data["rx_ohm"]) if data.get("rx_ohm") is not None else None,
+                    include_package=bool(data.get("include_package", True)),
+                    temp_c=float(data.get("temp_c", 20.0)),
+                    vih_v=float(data["vih_v"]) if data.get("vih_v") is not None else None,
+                    vil_v=float(data["vil_v"]) if data.get("vil_v") is not None else None,
+                    include_transient=bool(data.get("include_transient", False)),
+                    include_prbs_eye=bool(data.get("include_prbs_eye", False)),
+                    bit_rate_gbps=float(data.get("bit_rate_gbps", 1.0)),
+                    edge=str(data.get("edge", "rising")),
+                    line_model=str(data.get("line_model", "bergeron")),
+                    series_r_ohm=float(data.get("series_r_ohm", 0.0)),
+                    time_step_check=bool(data.get("time_step_check", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError, FileNotFoundError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        if entry is not None:
+            resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    @staticmethod
+    def _parse_int_key_float_map(raw: Any, field_name: str) -> dict[int, float] | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping):
+            raise BridgeValidationError(
+                f"Parameter '{field_name}' must map integer layer indices to numbers.",
+                error_code="INVALID_PARAM",
+            )
+        out: dict[int, float] = {}
+        for k, v in raw.items():
+            if isinstance(k, bool):
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}' has invalid boolean layer index.",
+                    error_code="INVALID_PARAM",
+                )
+            if isinstance(k, int):
+                idx = k
+            elif isinstance(k, str):
+                text = k.strip()
+                if not text:
+                    raise BridgeValidationError(
+                        f"Parameter '{field_name}' has empty layer index key.",
+                        error_code="INVALID_PARAM",
+                    )
+                try:
+                    idx = int(text, 10)
+                except ValueError as exc:
+                    raise BridgeValidationError(
+                        f"Parameter '{field_name}' has non-integer layer index {k!r}.",
+                        error_code="INVALID_PARAM",
+                    ) from exc
+            else:
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}' has invalid layer index {k!r}.",
+                    error_code="INVALID_PARAM",
+                )
+            if isinstance(v, bool):
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}[{idx}]' must be a finite number.",
+                    error_code="INVALID_PARAM",
+                )
+            try:
+                val = float(v)
+            except (TypeError, ValueError) as exc:
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}[{idx}]' must be a finite number.",
+                    error_code="INVALID_PARAM",
+                ) from exc
+            if not math.isfinite(val):
+                raise BridgeValidationError(
+                    f"Parameter '{field_name}[{idx}]' must be finite.",
+                    error_code="INVALID_PARAM",
+                )
+            out[idx] = val
+        return out
+
+    def _handle_study_via_3d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_via_3d_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        levels_raw = data.get("levels", [1, 2, 4])
+        if not isinstance(levels_raw, list) or not levels_raw:
+            raise BridgeValidationError("levels must be a non-empty list of integers in 1..4.")
+        try:
+            if any(isinstance(n, bool) for n in levels_raw):
+                raise ValueError("levels must be integers, not booleans.")
+            levels = tuple(int(n) for n in levels_raw)
+        except (TypeError, ValueError) as exc:
+            raise BridgeValidationError(
+                "levels must be a non-empty list of integers in 1..4."
+            ) from exc
+
+        port_currents_a = self._parse_int_key_float_map(
+            data.get("port_currents_a"), "port_currents_a"
+        )
+        port_voltages_v = self._parse_int_key_float_map(
+            data.get("port_voltages_v"), "port_voltages_v"
+        )
+        if isinstance(data.get("via_index"), bool):
+            raise BridgeValidationError("via_index must be an integer, not boolean.")
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_via_3d_on_board(
+                    board,
+                    via_index=(
+                        int(data["via_index"]) if data.get("via_index") is not None else None
+                    ),
+                    net=data.get("net"),
+                    assumed_plating_um=(
+                        float(data["assumed_plating_um"])
+                        if data.get("assumed_plating_um") is not None
+                        else None
+                    ),
+                    assumed_barrel_s_m=float(data.get("assumed_barrel_s_m", 5.8e7)),
+                    assume_nominal_copper=bool(data.get("assume_nominal_copper", False)),
+                    current_a=(
+                        float(data["current_a"]) if data.get("current_a") is not None else None
+                    ),
+                    port_currents_a=port_currents_a,
+                    port_voltages_v=port_voltages_v,
+                    levels=levels,
+                    assumed_contact_rho_ohm_m2=data.get("assumed_contact_rho_ohm_m2", 0.0),
+                    unconnected_inner_pads=str(data.get("unconnected_inner_pads", "antipad")),
+                    assumed_fill_sigma_s_per_m=(
+                        float(data["assumed_fill_sigma_s_per_m"])
+                        if data.get("assumed_fill_sigma_s_per_m") is not None
+                        else None
+                    ),
+                    assumed_fill_k_w_per_mk=(
+                        float(data["assumed_fill_k_w_per_mk"])
+                        if data.get("assumed_fill_k_w_per_mk") is not None
+                        else None
+                    ),
+                    coupled_thermal=bool(data.get("coupled_thermal", False)),
+                    thermal_model=str(data.get("thermal_model", "network")),
+                    pulse_duration_ms=(
+                        float(data["pulse_duration_ms"])
+                        if data.get("pulse_duration_ms") is not None
+                        else None
+                    ),
+                    ambient_temp_c=float(data.get("ambient_temp_c", 25.0)),
+                    h_conv_w_per_m2k=float(data.get("h_conv_w_per_m2k", 10.0)),
+                    thermal_outer_radius_mm=float(data.get("thermal_outer_radius_mm", 10.0)),
+                    fields=bool(data.get("fields", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_volume(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_volume_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        levels_raw = data.get("levels", [1, 2, 3])
+        if not isinstance(levels_raw, list) or not levels_raw:
+            raise BridgeValidationError("levels must be a non-empty list of integers.")
+        levels = tuple(int(n) for n in levels_raw)
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_thermal_volume_on_board(
+                    board,
+                    refdes=data.get("refdes"),
+                    pins=data.get("pins"),
+                    bounds_mm=data.get("bounds_mm"),
+                    side_mm=float(data.get("side_mm", 6.0)),
+                    power_w=float(data.get("power_w", 0.5)),
+                    pad_powers_w=data.get("pad_powers_w"),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    top_h_w_m2k=float(data.get("top_h_w_m2k", 10.0)),
+                    bottom_h_w_m2k=float(data.get("bottom_h_w_m2k", 10.0)),
+                    bottom_isothermal=bool(data.get("bottom_isothermal", False)),
+                    emissivity=float(data.get("emissivity", 0.85)),
+                    include_radiation=bool(data.get("include_radiation", True)),
+                    lateral_bc=str(data.get("lateral_bc", "robin_25d")),
+                    global_dx_mm=float(data.get("global_dx_mm", 0.5)),
+                    levels=levels,
+                    nx_base=int(data.get("nx_base", 12)),
+                    max_cells=int(data.get("max_cells", 150_000)),
+                    nominal_copper_385=bool(data.get("nominal_copper_385", False)),
+                    assume_nominal_materials=bool(data.get("assume_nominal_materials", False)),
+                    include_vias=bool(data.get("include_vias", True)),
+                    fields=bool(data.get("fields", False)),
+                    transient=bool(data.get("transient", False)),
+                    duration_s=float(data.get("duration_s", 5.0)),
+                    dt_s=float(data.get("dt_s", 0.25)),
+                    time_scheme=str(data.get("time_scheme", "crank_nicolson")),
+                    waveform=str(data.get("waveform", "step")),
+                    heat_s=(
+                        float(data["heat_s"]) if data.get("heat_s") is not None else None
+                    ),
+                    period_s=(
+                        float(data["period_s"]) if data.get("period_s") is not None else None
+                    ),
+                    duty_cycle=(
+                        float(data["duty_cycle"]) if data.get("duty_cycle") is not None else None
+                    ),
+                    optimize_epad_vias=bool(data.get("optimize_epad_vias", False)),
+                    target_delta_t_k=float(data.get("target_delta_t_k", 30.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_step_contact(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import (
+            OcpNotInstalledError,
+            run_power_step_contact_on_board,
+        )
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        refdes = str(data.get("refdes") or "").strip()
+        if not refdes:
+            raise BridgeValidationError("Missing required field 'refdes'.")
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_step_contact_on_board(
+                    board,
+                    refdes=refdes,
+                    step_path=data.get("step_path"),
+                    step_base64=data.get("step_base64"),
+                    pre_extracted_faces=data.get("pre_extracted_faces"),
+                    pins=data.get("pins"),
+                    yaw_deg=(
+                        float(data["yaw_deg"]) if data.get("yaw_deg") is not None else None
+                    ),
+                    x_mm=float(data["x_mm"]) if data.get("x_mm") is not None else None,
+                    y_mm=float(data["y_mm"]) if data.get("y_mm") is not None else None,
+                    z_mm=float(data["z_mm"]) if data.get("z_mm") is not None else None,
+                    mirror_y=(
+                        bool(data["mirror_y"]) if data.get("mirror_y") is not None else None
+                    ),
+                    bond_material=str(data.get("bond_material", "solder")),
+                    bond_thickness_um=float(data.get("bond_thickness_um", 50.0)),
+                    bond_k_w_mk=float(data.get("bond_k_w_mk", 50.0)),
+                    void_fraction=float(data.get("void_fraction", 0.0)),
+                    specific_m2k_w=float(data.get("specific_m2k_w", 0.0)),
+                    power_w=float(data.get("power_w", 1.0)),
+                    solid_pins=data.get("solid_pins"),
+                    allow_partial_pins=bool(data.get("allow_partial_pins", False)),
+                    allow_curved_edges=bool(data.get("allow_curved_edges", True)),
+                    deflection_mm=float(data.get("deflection_mm", 0.002)),
+                    pad_temps_c=data.get("pad_temps_c"),
+                    package_temp_c=(
+                        float(data["package_temp_c"])
+                        if data.get("package_temp_c") is not None
+                        else None
+                    ),
+                    run_3d_thermal=bool(data.get("run_3d_thermal", False)),
+                    transient_3d=bool(data.get("transient_3d", False)),
+                    package_capacitance_j_per_k=float(
+                        data.get("package_capacitance_j_per_k", 0.05)
+                    ),
+                    duration_s=float(data.get("duration_s", 5.0)),
+                    dt_s=float(data.get("dt_s", 0.25)),
+                    side_mm=float(data.get("side_mm", 6.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    lateral_bc=str(data.get("lateral_bc", "robin_25d")),
+                    surface="ext_ui",
+                )
+            except OcpNotInstalledError:
+                raise
+            except (ValueError, TypeError, FileNotFoundError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_stress(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_stress_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_thermal_stress_on_board(
+                    board,
+                    delta_t_k=float(data.get("delta_t_k", 75.0)),
+                    ref_temp_c=float(data.get("ref_temp_c", 25.0)),
+                    tg_c=float(data.get("tg_c", 140.0)),
+                    cte_pkg_ppm_per_k=float(data.get("cte_pkg_ppm_per_k", 6.5)),
+                    standoff_mm=float(data.get("standoff_mm", 0.35)),
+                    target_cycles=int(data.get("target_cycles", 1000)),
+                    bow_limit_pct=float(data.get("bow_limit_pct", 0.75)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_copper_neck(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_copper_neck_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_copper_neck_on_board(
+                    board,
+                    net=(str(data["net"]).strip() if data.get("net") else None),
+                    layer=(str(data["layer"]).strip() if data.get("layer") else None),
+                    current_a=float(data.get("current_a", 2.0)),
+                    max_temp_c=float(data.get("max_temp_c", 105.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    neck_width_mm=(
+                        float(data["neck_width_mm"])
+                        if data.get("neck_width_mm") is not None
+                        else None
+                    ),
+                    wide_width_mm=(
+                        float(data["wide_width_mm"])
+                        if data.get("wide_width_mm") is not None
+                        else None
+                    ),
+                    neck_length_mm=float(data.get("neck_length_mm", 2.0)),
+                    pulse_duration_s=(
+                        float(data["pulse_duration_s"])
+                        if data.get("pulse_duration_s") is not None
+                        else None
+                    ),
+                    pulse_current_a=(
+                        float(data["pulse_current_a"])
+                        if data.get("pulse_current_a") is not None
+                        else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_diff_mode(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_diff_mode_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        pos_net = str(data.get("pos_net") or "").strip()
+        neg_net = str(data.get("neg_net") or "").strip()
+        if not pos_net or not neg_net:
+            raise BridgeValidationError("Missing required fields 'pos_net' and 'neg_net'.")
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_signal_diff_mode_on_board(
+                    board,
+                    pos_net=pos_net,
+                    neg_net=neg_net,
+                    f_min_hz=float(data.get("f_min_hz", 1.0e8)),
+                    f_max_hz=float(data.get("f_max_hz", 1.0e10)),
+                    n_points=int(data.get("n_points", 100)),
+                    s_cd21_limit_db=float(data.get("s_cd21_limit_db", -20.0)),
+                    f_nyquist_hz=(
+                        float(data["f_nyquist_hz"])
+                        if data.get("f_nyquist_hz") is not None
+                        else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_signoff_dossier(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.multiphysics_signoff import (
+            build_multiphysics_signoff_dossier,
+            render_signoff_markdown,
+        )
+        from eprjphys.services.power_service import (
+            run_power_copper_neck_on_board,
+            run_power_thermal_stress_on_board,
+        )
+        from eprjphys.services.signal_service import run_signal_diff_mode_on_board
+
+        data = self._decode_json_object(body)
+        explicit_studies = data.get("studies")
+        board_token = data.get("board_token")
+        board_name = str(data.get("board_name") or "").strip()
+
+        if explicit_studies is not None:
+            if not isinstance(explicit_studies, Mapping) or not explicit_studies:
+                raise BridgeValidationError("'studies' must be a non-empty JSON object.")
+            try:
+                dossier = build_multiphysics_signoff_dossier(
+                    board_name or "board", explicit_studies, surface="ext_ui"
+                )
+                md = render_signoff_markdown(dossier)
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+            resp: dict[str, Any] = {"ok": True, "dossier": dossier, "markdown": md}
+            if board_token:
+                resp["board_token"] = str(board_token)
+            self._send_json(HTTPStatus.OK, resp)
+            return resp
+
+        if not board_token:
+            raise BridgeValidationError(
+                "Provide either non-empty 'studies' or 'board_token'."
+            )
+        entry = self._require_cached_entry(board_token)
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                studies_map: dict[str, Any] = {
+                    "thermal_stress": run_power_thermal_stress_on_board(
+                        board,
+                        delta_t_k=float(data.get("delta_t_k", 75.0)),
+                        surface="ext_ui",
+                    ),
+                    "copper_neck": run_power_copper_neck_on_board(
+                        board,
+                        net=(str(data["net"]).strip() if data.get("net") else None),
+                        current_a=float(data.get("current_a", 1.5)),
+                        max_temp_c=float(data.get("max_temp_c", 125.0)),
+                        surface="ext_ui",
+                    ),
+                }
+                pos_net = str(data.get("pos_net") or "").strip()
+                neg_net = str(data.get("neg_net") or "").strip()
+                if pos_net and neg_net:
+                    studies_map["diff_mode"] = run_signal_diff_mode_on_board(
+                        board,
+                        pos_net=pos_net,
+                        neg_net=neg_net,
+                        surface="ext_ui",
+                    )
+                    if bool(data.get("include_emi", False)):
+                        from eprjphys.services.signal_service import (
+                            run_signal_emi_radiated_on_board,
+                        )
+
+                        studies_map["emi_radiated"] = run_signal_emi_radiated_on_board(
+                            board,
+                            pos_net=pos_net,
+                            neg_net=neg_net,
+                            surface="ext_ui",
+                        )
+                if bool(data.get("include_cavity", False)):
+                    from eprjphys.services.power_service import run_power_pdn_cavity_on_board
+
+                    studies_map["pdn_cavity"] = run_power_pdn_cavity_on_board(
+                        board, surface="ext_ui"
+                    )
+                if bool(data.get("include_mlcc_derating", False)):
+                    from eprjphys.services.power_service import run_power_mlcc_derating_on_board
+
+                    rail_v = data.get("rail_voltages_v")
+                    if isinstance(rail_v, Mapping) and rail_v:
+                        studies_map["mlcc_derating"] = run_power_mlcc_derating_on_board(
+                            board,
+                            rail_voltages_v={str(k): float(v) for k, v in rail_v.items()},
+                            surface="ext_ui",
+                        )
+                if bool(data.get("include_copper_fusing", False)):
+                    from eprjphys.services.power_service import run_power_copper_fusing_on_board
+
+                    fault_i = data.get("net_fault_currents_a")
+                    if isinstance(fault_i, Mapping) and fault_i:
+                        studies_map["copper_fusing"] = run_power_copper_fusing_on_board(
+                            board,
+                            net_fault_currents_a={str(k): float(v) for k, v in fault_i.items()},
+                            surface="ext_ui",
+                        )
+                if bool(data.get("include_stencil_dfm", False)):
+                    from eprjphys.services.power_service import run_power_stencil_dfm_on_board
+
+                    studies_map["stencil_dfm"] = run_power_stencil_dfm_on_board(
+                        board, surface="ext_ui"
+                    )
+                if bool(data.get("include_hv_creepage", False)):
+                    from eprjphys.services.power_service import run_power_hv_creepage_on_board
+
+                    hv_v = data.get("hv_net_voltages_v")
+                    if isinstance(hv_v, Mapping) and len(hv_v) >= 2:
+                        studies_map["hv_creepage"] = run_power_hv_creepage_on_board(
+                            board,
+                            net_voltages_v={str(k): float(v) for k, v in hv_v.items()},
+                            surface="ext_ui",
+                        )
+                dossier = build_multiphysics_signoff_dossier(
+                    board_name or str(getattr(board, "name", "board")),
+                    studies_map,
+                    surface="ext_ui",
+                )
+                md = render_signoff_markdown(dossier)
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp = {
+            "ok": True,
+            "board_token": entry.board_token,
+            "dossier": dossier,
+            "markdown": md,
+        }
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pdn_cavity(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pdn_cavity_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_pdn_cavity_on_board(
+                    board,
+                    f_min_hz=float(data.get("f_min_hz", 1.0e7)),
+                    f_max_hz=float(data.get("f_max_hz", 3.0e9)),
+                    n_points=int(data.get("n_points", 120)),
+                    max_mode_m=int(data.get("max_mode_m", 8)),
+                    max_mode_n=int(data.get("max_mode_n", 8)),
+                    tan_delta=float(data.get("tan_delta", 0.018)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_compact_rc(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_compact_rc
+
+        data = self._decode_json_object(body)
+        times_s = data.get("times_s")
+        z_th_k_w = data.get("z_th_k_w")
+        if not isinstance(times_s, list) or not isinstance(z_th_k_w, list) or not times_s:
+            raise BridgeValidationError(
+                "Fields 'times_s' and 'z_th_k_w' must be non-empty arrays."
+            )
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_compact_rc(
+                    times_s=[float(x) for x in times_s],
+                    z_th_k_w=[float(x) for x in z_th_k_w],
+                    n_stages=int(data.get("n_stages", 5)),
+                    subckt_name=str(data.get("subckt_name") or "EPRJPHYS_THERMAL"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_emi_radiated(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_emi_radiated_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+
+        pos_net = str(data.get("pos_net") or "").strip()
+        neg_net = str(data.get("neg_net") or "").strip()
+        if not pos_net or not neg_net:
+            raise BridgeValidationError("Missing required fields 'pos_net' and 'neg_net'.")
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_signal_emi_radiated_on_board(
+                    board,
+                    pos_net=pos_net,
+                    neg_net=neg_net,
+                    diff_voltage_v=float(data.get("diff_voltage_v", 0.4)),
+                    z_diff_ohm=float(data.get("z_diff_ohm", 100.0)),
+                    cable_length_mm=float(data.get("cable_length_mm", 150.0)),
+                    loop_area_mm2=float(data.get("loop_area_mm2", 20.0)),
+                    standard=str(data.get("standard", "cispr32_class_b_3m")),
+                    f_min_hz=float(data.get("f_min_hz", 30.0e6)),
+                    f_max_hz=float(data.get("f_max_hz", 1.0e9)),
+                    n_points=int(data.get("n_points", 80)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_si_equalization(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_equalization
+
+        data = self._decode_json_object(body)
+        raw_temps = data.get("temps_c")
+        temps_c = (
+            [float(t) for t in raw_temps]
+            if isinstance(raw_temps, list) and raw_temps
+            else (25.0, 85.0, 105.0)
+        )
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_equalization(
+                    length_mm=float(data.get("length_mm", 150.0)),
+                    bit_rate_hz=float(data.get("bit_rate_hz", 16.0e9)),
+                    temps_c=temps_c,
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    er=float(data.get("er", 4.2)),
+                    eps_eff=float(data.get("eps_eff", 3.3)),
+                    tan_delta=float(data.get("tan_delta", 0.018)),
+                    roughness=str(data.get("roughness", "hvlp")),
+                    dfe_taps=int(data.get("dfe_taps", 1)),
+                    dfe_limit_v=float(data.get("dfe_limit_v", 0.12)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_hv_creepage(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_hv_creepage_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        raw_volts = data.get("net_voltages_v")
+        if not isinstance(raw_volts, Mapping) or len(raw_volts) < 2:
+            raise BridgeValidationError(
+                "Field 'net_voltages_v' must map at least 2 net names to voltages."
+            )
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                net_volts = {str(k): float(v) for k, v in raw_volts.items()}
+                resp = run_power_hv_creepage_on_board(
+                    board,
+                    net_voltages_v=net_volts,
+                    standard=str(data.get("standard", "iec60664")),
+                    conductor_class=str(data.get("conductor_class", "external_coated")),
+                    pollution_degree=int(data.get("pollution_degree", 2)),
+                    material_group=str(data.get("material_group", "IIIa")),
+                    insulation=str(data.get("insulation", "basic")),
+                    altitude_m=float(data.get("altitude_m", 2000.0)),
+                    min_slot_width_mm=float(data.get("min_slot_width_mm", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_peec_loop(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_peec_loop_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        power_net = str(data.get("power_net") or "").strip()
+        if not power_net:
+            raise BridgeValidationError("Missing required field 'power_net'.")
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_peec_loop_on_board(
+                    board,
+                    power_net=power_net,
+                    return_net=str(data.get("return_net") or "GND").strip(),
+                    max_segments=int(data.get("max_segments", 36)),
+                    di_dt_a_per_ns=(
+                        float(data["di_dt_a_per_ns"])
+                        if data.get("di_dt_a_per_ns") is not None
+                        else None
+                    ),
+                    c_oss_pf=(
+                        float(data["c_oss_pf"]) if data.get("c_oss_pf") is not None else None
+                    ),
+                    v_bus_v=(
+                        float(data["v_bus_v"]) if data.get("v_bus_v") is not None else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_vector_fit(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_vector_fit
+
+        data = self._decode_json_object(body)
+        f_hz = data.get("f_hz")
+        re_v = data.get("response_re")
+        im_v = data.get("response_im")
+        if (
+            not isinstance(f_hz, list)
+            or not isinstance(re_v, list)
+            or not isinstance(im_v, list)
+            or not f_hz
+        ):
+            raise BridgeValidationError(
+                "Fields 'f_hz', 'response_re', and 'response_im' must be non-empty arrays."
+            )
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_vector_fit(
+                    f_hz=[float(x) for x in f_hz],
+                    response_re=[float(x) for x in re_v],
+                    response_im=[float(x) for x in im_v],
+                    n_poles=int(data.get("n_poles", 8)),
+                    domain=str(data.get("domain", "s")),
+                    extract_delay=bool(data.get("extract_delay", True)),
+                    subckt_name=str(data.get("subckt_name") or "EPRJPHYS_VF"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mlcc_derating(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_mlcc_derating_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        raw_rails = data.get("rail_voltages_v")
+        if not isinstance(raw_rails, Mapping) or not raw_rails:
+            raise BridgeValidationError("Field 'rail_voltages_v' must be a non-empty object.")
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_mlcc_derating_on_board(
+                    board,
+                    rail_voltages_v={str(k): float(v) for k, v in raw_rails.items()},
+                    temp_c=float(data.get("temp_c", 65.0)),
+                    default_dielectric=str(data.get("default_dielectric", "X7R")),
+                    default_rated_v=float(data.get("default_rated_v", 16.0)),
+                    max_voltage_ratio=float(data.get("max_voltage_ratio", 0.8)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_copper_fusing(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_copper_fusing_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        raw_faults = data.get("net_fault_currents_a")
+        if not isinstance(raw_faults, Mapping) or not raw_faults:
+            raise BridgeValidationError(
+                "Field 'net_fault_currents_a' must be a non-empty object."
+            )
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_copper_fusing_on_board(
+                    board,
+                    net_fault_currents_a={str(k): float(v) for k, v in raw_faults.items()},
+                    fault_duration_s=float(data.get("fault_duration_s", 0.01)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    max_temp_c=float(data.get("max_temp_c", 105.0)),
+                    safety_factor=float(data.get("safety_factor", 1.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_smps_stability(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_smps_stability
+
+        data = self._decode_json_object(body)
+        for req in ("l_f_h", "c_f_f", "v_in_v", "p_out_w"):
+            if data.get(req) is None:
+                raise BridgeValidationError(f"Missing required field {req!r}.")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_smps_stability(
+                    l_f_h=float(data["l_f_h"]),
+                    c_f_f=float(data["c_f_f"]),
+                    v_in_v=float(data["v_in_v"]),
+                    p_out_w=float(data["p_out_w"]),
+                    r_l_ohm=float(data.get("r_l_ohm", 0.02)),
+                    r_c_ohm=float(data.get("r_c_ohm", 0.01)),
+                    c_d_f=float(data.get("c_d_f", 0.0)),
+                    r_d_ohm=float(data.get("r_d_ohm", 0.0)),
+                    efficiency=float(data.get("efficiency", 0.90)),
+                    f_bw_hz=float(data.get("f_bw_hz", 50.0e3)),
+                    target_margin_db=float(data.get("target_margin_db", 6.0)),
+                    auto_design_damper=bool(data.get("auto_design_damper", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_stencil_dfm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_stencil_dfm_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_stencil_dfm_on_board(
+                    board,
+                    stencil_thickness_mm=float(data.get("stencil_thickness_mm", 0.12)),
+                    ar_min=float(data.get("ar_min", 0.66)),
+                    asp_min=float(data.get("asp_min", 1.50)),
+                    epad_min_dim_mm=float(data.get("epad_min_dim_mm", 2.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_impedance_yield(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_impedance_yield
+
+        data = self._decode_json_object(body)
+        for req in ("topology", "target_ohm"):
+            if data.get(req) is None:
+                raise BridgeValidationError(f"Missing required field {req!r}.")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_impedance_yield(
+                    topology=str(data["topology"]),
+                    target_ohm=float(data["target_ohm"]),
+                    tolerance_pct=float(data.get("tolerance_pct", 10.0)),
+                    w_mm=float(data.get("w_mm", 0.2)),
+                    h_mm=float(data.get("h_mm", 0.1)),
+                    t_mm=float(data.get("t_mm", 0.035)),
+                    er=float(data.get("er", 4.2)),
+                    s_mm=float(data.get("s_mm", 0.15)),
+                    w_tol_mm=float(data.get("w_tol_mm", 0.015)),
+                    h_tol_pct=float(data.get("h_tol_pct", 10.0)),
+                    t_tol_pct=float(data.get("t_tol_pct", 10.0)),
+                    er_tol_pct=float(data.get("er_tol_pct", 4.0)),
+                    s_tol_mm=float(data.get("s_tol_mm", 0.015)),
+                    n_samples=int(data.get("n_samples", 2000)),
+                    seed=int(data.get("seed", 42)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ibis_multidrop(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ibis_multidrop
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_ibis_multidrop(
+                    ibis_text=str(data.get("ibis_text") or ""),
+                    topology=str(data.get("topology", "tbranch")),
+                    model_name=data.get("model_name"),
+                    edge=str(data.get("edge", "rising")),
+                    corner=str(data.get("corner", "typ")),
+                    series_r_ohm=float(data.get("series_r_ohm", 0.0)),
+                    trunk=data.get("trunk"),
+                    branches=data.get("branches"),
+                    segments=data.get("segments"),
+                    drops=data.get("drops"),
+                    dt_s=float(data["dt_s"]) if data.get("dt_s") is not None else None,
+                    t_stop_s=float(data["t_stop_s"]) if data.get("t_stop_s") is not None else None,
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_via_reliability(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_via_reliability
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_via_reliability(
+                    drill_mm=float(data.get("drill_mm", 0.30)),
+                    plating_mm=float(data.get("plating_mm", 0.025)),
+                    pad_mm=float(data.get("pad_mm", 0.60)),
+                    layer_thicknesses_mm=data.get("layer_thicknesses_mm", [0.035, 0.035]),
+                    dielectric_gaps_mm=data.get("dielectric_gaps_mm", [1.50]),
+                    current_a=float(data.get("current_a", 2.0)),
+                    refinement=int(data.get("refinement", 1)),
+                    thermal_model=str(data.get("thermal_model", "network")),
+                    ambient_temp_c=float(data.get("ambient_temp_c", 25.0)),
+                    h_conv_w_per_m2k=float(data.get("h_conv_w_per_m2k", 15.0)),
+                    thermal_outer_radius_mm=float(data.get("thermal_outer_radius_mm", 8.0)),
+                    tg_c=float(data.get("tg_c", 150.0)),
+                    cte_z_below_tg_ppm_per_k=float(data.get("cte_z_below_tg_ppm_per_k", 65.0)),
+                    cte_z_above_tg_ppm_per_k=float(data.get("cte_z_above_tg_ppm_per_k", 250.0)),
+                    target_cycles=int(data.get("target_cycles", 1000)),
+                    t_low_c=float(data["t_low_c"]) if data.get("t_low_c") is not None else None,
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_step_compact_rc(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import (
+            OcpNotInstalledError,
+            run_power_step_contact_on_board,
+        )
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        refdes = str(data.get("refdes") or "").strip()
+        if not refdes:
+            raise BridgeValidationError("Missing required field 'refdes'.")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_step_contact_on_board(
+                    board,
+                    refdes=refdes,
+                    step_path=data.get("step_path"),
+                    step_base64=data.get("step_base64"),
+                    pre_extracted_faces=data.get("pre_extracted_faces"),
+                    pins=data.get("pins"),
+                    solid_pins=data.get("solid_pins"),
+                    bond_material=str(data.get("bond_material", "solder")),
+                    bond_thickness_um=float(data.get("bond_thickness_um", 50.0)),
+                    bond_k_w_mk=float(data.get("bond_k_w_mk", 50.0)),
+                    void_fraction=float(data.get("void_fraction", 0.0)),
+                    specific_m2k_w=float(data.get("specific_m2k_w", 0.0)),
+                    power_w=float(data.get("power_step_w", data.get("power_w", 0.5))),
+                    compact_rc=True,
+                    n_stages=int(data.get("n_stages", 4)),
+                    subckt_name=str(data.get("subckt_name", "STEP_PKG_THERMAL")),
+                    assume_nominal_materials=bool(data.get("assume_nominal_materials", False)),
+                    package_capacitance_j_per_k=float(
+                        data.get("package_capacitance_j_per_k", 0.05)
+                    ),
+                    duration_s=float(data.get("duration_s", 2.0)),
+                    dt_s=float(data.get("dt_s", 0.25)),
+                    side_mm=float(data.get("side_mm", 8.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    lateral_bc=str(data.get("lateral_bc", "robin_25d")),
+                    surface="ext_ui",
+                )
+            except OcpNotInstalledError:
+                raise
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_homogenization(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_homogenization
+
+        data = self._decode_json_object(body)
+        token_raw = str(data.get("board_token") or "").strip()
+        board = _study_board(self._require_cached_entry(token_raw)) if token_raw else None
+        roi_raw = data.get("roi_bounds_mm")
+        roi_bounds = (
+            tuple(float(v) for v in roi_raw)
+            if isinstance(roi_raw, list) and len(roi_raw) == 4
+            else None
+        )
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_homogenization(
+                    board=board,
+                    layers=data.get("layers"),
+                    roi_bounds_mm=roi_bounds,  # type: ignore[arg-type]
+                    via_count=int(data.get("via_count", 0)),
+                    via_drill_mm=float(data.get("via_drill_mm", 0.30)),
+                    via_plating_mm=float(data.get("via_plating_mm", 0.025)),
+                    roi_area_mm2=float(data.get("roi_area_mm2", 100.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mtl_crosstalk(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_mtl_crosstalk
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_mtl_crosstalk(
+                    f_start_ghz=float(data.get("f_start_ghz", 0.1)),
+                    f_stop_ghz=float(data.get("f_stop_ghz", 5.0)),
+                    n_points=int(data.get("n_points", 25)),
+                    length_m=float(data.get("length_m", 0.05)),
+                    n_lines=int(data.get("n_lines", 4)),
+                    width_mm=float(data.get("width_mm", 0.15)),
+                    spacing_mm=float(data.get("spacing_mm", 0.20)),
+                    height_mm=float(data.get("height_mm", 0.12)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    er=float(data.get("er", 4.3)),
+                    tan_d=float(data.get("tan_d", 0.02)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    victim_index=int(data.get("victim_index", 0)),
+                    freqs_ghz=data.get("freqs_ghz"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_surge_copper(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_surge_copper
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_surge_copper(
+                    v_surge_v=float(data.get("v_surge_v", 1000.0)),
+                    r_gen_ohm=float(data.get("r_gen_ohm", 2.0)),
+                    waveform=str(data.get("waveform", "1_2_50us")),
+                    trace_width_mm=float(data.get("trace_width_mm", 0.50)),
+                    trace_thickness_mm=float(data.get("trace_thickness_mm", 0.035)),
+                    trace_length_mm=float(data.get("trace_length_mm", 25.0)),
+                    clamp_v_br_v=float(data.get("clamp_v_br_v", 24.0)),
+                    clamp_r_dyn_ohm=float(data.get("clamp_r_dyn_ohm", 0.5)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    max_temp_c=float(data.get("max_temp_c", 125.0)),
+                    fusing_margin_factor=float(data.get("fusing_margin_factor", 0.50)),
+                    duration_us=float(data.get("duration_us", 150.0)),
+                    dt_us=float(data.get("dt_us", 0.1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ibis_ssn(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ibis_ssn
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_ibis_ssn(
+                    ibis_text=str(data.get("ibis_text") or ""),
+                    n_aggressors=int(data.get("n_aggressors", 4)),
+                    edge=str(data.get("edge", "falling")),
+                    victim_state=str(data.get("victim_state", "low")),
+                    corner=str(data.get("corner", "typ")),
+                    r_vdd_ohm=float(data.get("r_vdd_ohm", 0.05)),
+                    l_vdd_nh=float(data.get("l_vdd_nh", 1.5)),
+                    r_gnd_ohm=float(data.get("r_gnd_ohm", 0.05)),
+                    l_gnd_nh=float(data.get("l_gnd_nh", 1.5)),
+                    c_pkg_nf=float(data.get("c_pkg_nf", 0.2)),
+                    r_load_ohm=float(data.get("r_load_ohm", 50.0)),
+                    v_term_v=float(data.get("v_term_v", 0.0)),
+                    c_load_pf=float(data.get("c_load_pf", 5.0)),
+                    dt_s=float(data["dt_s"]) if data.get("dt_s") is not None else None,
+                    t_stop_s=float(data["t_stop_s"]) if data.get("t_stop_s") is not None else None,
+                    model_name=data.get("model_name"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_placement(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_placement
+
+        data = self._decode_json_object(body)
+        bounds_raw = data.get("board_bounds_mm", [0.0, 0.0, 40.0, 40.0])
+        bounds = (
+            tuple(float(v) for v in bounds_raw)
+            if isinstance(bounds_raw, list) and len(bounds_raw) == 4
+            else (0.0, 0.0, 40.0, 40.0)
+        )
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_placement(
+                    devices=data.get("devices"),
+                    board_bounds_mm=bounds,  # type: ignore[arg-type]
+                    min_clearance_mm=float(data.get("min_clearance_mm", 2.0)),
+                    k_sheet_w_k=float(data.get("k_sheet_w_k", 0.05)),
+                    h_total_w_m2k=float(data.get("h_total_w_m2k", 20.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    optimize=bool(data.get("optimize", True)),
+                    max_iters=int(data.get("max_iters", 60)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_power_sequencing(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_sequencing
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_sequencing(
+                    rails=data.get("rails"),
+                    v_bus_v=float(data.get("v_bus_v", 5.0)),
+                    r_bus_ohm=float(data.get("r_bus_ohm", 0.15)),
+                    c_bus_uf=float(data.get("c_bus_uf", 220.0)),
+                    uvlo_v=float(data.get("uvlo_v", 4.5)),
+                    duration_ms=float(data.get("duration_ms", 10.0)),
+                    dt_ms=float(data.get("dt_ms", 0.02)),
+                    optimize=bool(data.get("optimize", False)),
+                    stagger_step_ms=float(data.get("stagger_step_ms", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_return_via_spacing(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_return_via_spacing
+
+        data = self._decode_json_object(body)
+        token_raw = str(data.get("board_token") or "").strip()
+        board = _study_board(self._require_cached_entry(token_raw)) if token_raw else None
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_return_via_spacing(
+                    board=board,
+                    net=data.get("net"),
+                    f_max_ghz=float(data.get("f_max_ghz", 5.0)),
+                    er=float(data.get("er", 4.3)),
+                    via_height_mm=float(data.get("via_height_mm", 1.6)),
+                    via_drill_mm=float(data.get("via_drill_mm", 0.30)),
+                    stitch_distance_mm=float(data.get("stitch_distance_mm", 1.5)),
+                    n_stitch_vias=int(data.get("n_stitch_vias", 1)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    guard_divisor=float(data.get("guard_divisor", 10.0)),
+                    gnd_net=data.get("gnd_net"),
+                    max_stitch_dist_mm=(
+                        float(data["max_stitch_dist_mm"])
+                        if data.get("max_stitch_dist_mm") is not None
+                        else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_parallel_bus(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_parallel_bus
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_parallel_bus(
+                    paths=data.get("paths"),
+                    total_current_a=float(data.get("total_current_a", 4.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    coupling_matrix_k_w=data.get("coupling_matrix_k_w"),
+                    evaluate_contingency=bool(data.get("evaluate_contingency", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_serpentine_delay(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_serpentine_delay
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_serpentine_delay(
+                    n_legs=int(data.get("n_legs", 4)),
+                    leg_length_mm=float(data.get("leg_length_mm", 10.0)),
+                    width_mm=float(data.get("width_mm", 0.15)),
+                    spacing_mm=float(data.get("spacing_mm", 0.20)),
+                    height_mm=float(data.get("height_mm", 0.12)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    er=float(data.get("er", 4.3)),
+                    tan_d=float(data.get("tan_d", 0.02)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    freqs_ghz=data.get("freqs_ghz"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_soldermask_effect(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_soldermask_effect
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_soldermask_effect(
+                    width_mm=float(data.get("width_mm", 0.20)),
+                    height_mm=float(data.get("height_mm", 0.12)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    er_sub=float(data.get("er_sub", 4.3)),
+                    soldermask_thickness_um=float(data.get("soldermask_thickness_um", 20.0)),
+                    soldermask_er=float(data.get("soldermask_er", 3.8)),
+                    soldermask_k_w_mk=float(data.get("soldermask_k_w_mk", 0.22)),
+                    coating_type=str(data.get("coating_type", "acrylic")),
+                    coating_thickness_um=float(data.get("coating_thickness_um", 50.0)),
+                    h_conv_w_m2k=float(data.get("h_conv_w_m2k", 10.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_esd_models(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_esd_models
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_esd_models(
+                    hbm_v=float(data.get("hbm_v", 2000.0)),
+                    cdm_v=float(data.get("cdm_v", 500.0)),
+                    mm_v=float(data.get("mm_v", 200.0)),
+                    dut_v_hold_v=float(data.get("dut_v_hold_v", 5.0)),
+                    dut_r_on_ohm=float(data.get("dut_r_on_ohm", 2.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_relief(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_relief
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_relief(
+                    pad_diameter_mm=float(data.get("pad_diameter_mm", 1.2)),
+                    antipad_gap_mm=float(data.get("antipad_gap_mm", 0.35)),
+                    spoke_width_mm=float(data.get("spoke_width_mm", 0.30)),
+                    copper_thickness_mm=float(data.get("copper_thickness_mm", 0.035)),
+                    current_a=float(data.get("current_a", 3.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    r_th_plane_k_w=float(data.get("r_th_plane_k_w", 25.0)),
+                    max_temp_c=float(data.get("max_temp_c", 105.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_fiber_weave(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_fiber_weave
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_fiber_weave(
+                    glass_style=str(data.get("glass_style", "1080")),
+                    length_mm=float(data.get("length_mm", 150.0)),
+                    pair_pitch_mm=float(data.get("pair_pitch_mm", 0.35)),
+                    routing_angle_deg=float(data.get("routing_angle_deg", 0.0)),
+                    data_rate_gbps=float(data.get("data_rate_gbps", 10.0)),
+                    max_skew_ui=float(data.get("max_skew_ui", 0.10)),
+                    z_diff_ohm=float(data.get("z_diff_ohm", 100.0)),
+                    z_comm_ohm=float(data.get("z_comm_ohm", 25.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_channel_loss(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_channel_loss
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_channel_loss(
+                    length_mm=float(data.get("length_mm", 150.0)),
+                    width_mm=float(data.get("width_mm", 0.15)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    z_actual_ohm=float(data.get("z_actual_ohm", 50.0)),
+                    f_nyq_ghz=float(data.get("f_nyq_ghz", 5.0)),
+                    laminate_tier=str(data.get("laminate_tier", "standard_fr4")),
+                    roughness_model=str(data.get("roughness_model", "huray")),
+                    n_vias=int(data.get("n_vias", 2)),
+                    loss_per_via_db=float(data.get("loss_per_via_db", 0.35)),
+                    connector_loss_db=float(data.get("connector_loss_db", 1.0)),
+                    budget_db=float(data.get("budget_db", 12.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_via_fill(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_via_fill
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_via_fill(
+                    drill_mm=float(data.get("drill_mm", 0.30)),
+                    plating_mm=float(data.get("plating_mm", 0.025)),
+                    pad_mm=float(data.get("pad_mm", 0.60)),
+                    board_thickness_mm=float(data.get("board_thickness_mm", 1.60)),
+                    copper_thickness_mm=float(data.get("copper_thickness_mm", 0.035)),
+                    current_a=float(data.get("current_a", 3.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    h_conv_w_per_m2k=float(data.get("h_conv_w_per_m2k", 15.0)),
+                    refinement=int(data.get("refinement", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_emi_filter(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_emi_filter
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_emi_filter(
+                    l_cm_mh=float(data.get("l_cm_mh", 2.0)),
+                    l_leak_uh=float(data.get("l_leak_uh", 20.0)),
+                    r_dc_ohm=float(data.get("r_dc_ohm", 0.15)),
+                    c_winding_pf=float(data.get("c_winding_pf", 15.0)),
+                    c_x1_uf=float(data.get("c_x1_uf", 0.22)),
+                    c_x2_uf=float(data.get("c_x2_uf", 0.22)),
+                    c_y_nf=float(data.get("c_y_nf", 2.2)),
+                    esr_x_ohm=float(data.get("esr_x_ohm", 0.05)),
+                    esr_y_ohm=float(data.get("esr_y_ohm", 0.10)),
+                    esl_cap_nh=float(data.get("esl_cap_nh", 5.0)),
+                    v_mains_rms=float(data.get("v_mains_rms", 230.0)),
+                    f_mains_hz=float(data.get("f_mains_hz", 50.0)),
+                    leakage_limit_ma=float(data.get("leakage_limit_ma", 0.75)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_heatsink_fin(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_heatsink_fin
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_heatsink_fin(
+                    base_length_mm=float(data.get("base_length_mm", 50.0)),
+                    base_width_mm=float(data.get("base_width_mm", 50.0)),
+                    base_thickness_mm=float(data.get("base_thickness_mm", 4.0)),
+                    fin_height_mm=float(data.get("fin_height_mm", 25.0)),
+                    fin_thickness_mm=float(data.get("fin_thickness_mm", 1.5)),
+                    fin_count=int(data.get("fin_count", 10)),
+                    k_material_w_mk=float(data.get("k_material_w_mk", 205.0)),
+                    power_w=float(data.get("power_w", 15.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    air_velocity_m_s=float(data.get("air_velocity_m_s", 0.0)),
+                    emissivity=float(data.get("emissivity", 0.85)),
+                    contact_r_k_w=float(data.get("contact_r_k_w", 0.0)),
+                    source_x_mm=(
+                        float(data["source_x_mm"])
+                        if data.get("source_x_mm") is not None
+                        else None
+                    ),
+                    source_y_mm=(
+                        float(data["source_y_mm"])
+                        if data.get("source_y_mm") is not None
+                        else None
+                    ),
+                    optimize=bool(data.get("optimize", True)),
+                    min_fins=int(data.get("min_fins", 3)),
+                    max_fins=int(data.get("max_fins", 30)),
+                    min_spacing_mm=float(data.get("min_spacing_mm", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_tdr_profile(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_tdr_profile
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_tdr_profile(
+                    segments=data.get("segments"),
+                    z_ref_ohm=float(data.get("z_ref_ohm", 50.0)),
+                    rise_time_ps=float(data.get("rise_time_ps", 35.0)),
+                    f_max_ghz=float(data.get("f_max_ghz", 40.0)),
+                    load_ohm=float(data.get("load_ohm", 50.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_inductor_loss(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_inductor_loss
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_inductor_loss(
+                    inductance_uh=float(data.get("inductance_uh", 4.7)),
+                    dcr_25c_mohm=float(data.get("dcr_25c_mohm", 25.0)),
+                    i_dc_a=float(data.get("i_dc_a", 5.0)),
+                    delta_i_a=float(data.get("delta_i_a", 1.5)),
+                    f_sw_khz=float(data.get("f_sw_khz", 500.0)),
+                    i_sat_a=float(data.get("i_sat_a", 10.0)),
+                    r_th_k_w=float(data.get("r_th_k_w", 22.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    core_volume_cm3=float(data.get("core_volume_cm3", 0.6)),
+                    core_material=str(data.get("core_material", "ferrite_power")),
+                    ac_resistance_ratio=float(data.get("ac_resistance_ratio", 2.0)),
+                    duty_cycle=float(data.get("duty_cycle", 0.5)),
+                    t_max_c=float(data.get("t_max_c", 125.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_planar_spiral(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_planar_spiral
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                gnd = data.get("ground_distance_mm")
+                resp = run_signal_planar_spiral(
+                    n_turns=int(data.get("n_turns", 4)),
+                    outer_diameter_mm=float(data.get("outer_diameter_mm", 12.0)),
+                    trace_width_mm=float(data.get("trace_width_mm", 0.35)),
+                    trace_spacing_mm=float(data.get("trace_spacing_mm", 0.25)),
+                    copper_thickness_mm=float(data.get("copper_thickness_mm", 0.035)),
+                    n_layers=int(data.get("n_layers", 1)),
+                    layer_gap_mm=float(data.get("layer_gap_mm", 0.20)),
+                    substrate_er=float(data.get("substrate_er", 4.4)),
+                    ground_distance_mm=float(gnd) if gnd is not None else None,
+                    freq_mhz=float(data.get("freq_mhz", 13.56)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    roughness_grade=str(data.get("roughness_grade", "standard_ed")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_spreading(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_spreading
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                cx = data.get("source_cx_mm")
+                cy = data.get("source_cy_mm")
+                kz = data.get("k_z_w_mk")
+                resp = run_power_thermal_spreading(
+                    plate_x_mm=float(data.get("plate_x_mm", 40.0)),
+                    plate_y_mm=float(data.get("plate_y_mm", 40.0)),
+                    thickness_mm=float(data.get("thickness_mm", 2.0)),
+                    source_x_mm=float(data.get("source_x_mm", 6.0)),
+                    source_y_mm=float(data.get("source_y_mm", 6.0)),
+                    source_cx_mm=float(cx) if cx is not None else None,
+                    source_cy_mm=float(cy) if cy is not None else None,
+                    k_xy_w_mk=float(data.get("k_xy_w_mk", 205.0)),
+                    k_z_w_mk=float(kz) if kz is not None else None,
+                    h_bottom_w_m2k=float(data.get("h_bottom_w_m2k", 50.0)),
+                    bottom_isothermal=bool(data.get("bottom_isothermal", False)),
+                    power_w=float(data.get("power_w", 10.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    n_terms=int(data.get("n_terms", 80)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_decap_synth(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_decap_synth
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_decap_synth(
+                    z_target_ohm=float(data.get("z_target_ohm", 0.05)),
+                    r_vrm_ohm=float(data.get("r_vrm_ohm", 0.005)),
+                    l_vrm_nh=float(data.get("l_vrm_nh", 80.0)),
+                    c_plane_pf=float(data.get("c_plane_pf", 500.0)),
+                    f_min_hz=float(data.get("f_min_hz", 1.0e4)),
+                    f_max_hz=float(data.get("f_max_hz", 2.0e8)),
+                    max_total_caps=int(data.get("max_total_caps", 40)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_channel_eye(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_channel_eye
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_channel_eye(
+                    data_rate_gbps=float(data.get("data_rate_gbps", 10.0)),
+                    length_mm=float(data.get("length_mm", 150.0)),
+                    loss_db_per_cm_at_5ghz=float(data.get("loss_db_per_cm_at_5ghz", 0.35)),
+                    er_nominal=float(data.get("er_nominal", 3.8)),
+                    loss_tangent=float(data.get("loss_tangent", 0.008)),
+                    tx_amplitude_v=float(data.get("tx_amplitude_v", 0.8)),
+                    tx_rise_time_ps=float(data.get("tx_rise_time_ps", 25.0)),
+                    tx_ffe_taps=data.get("tx_ffe_taps"),
+                    ctle_dc_gain_db=float(data.get("ctle_dc_gain_db", 0.0)),
+                    dfe_taps=int(data.get("dfe_taps", 0)),
+                    noise_rms_mv=float(data.get("noise_rms_mv", 3.0)),
+                    rj_rms_ps=float(data.get("rj_rms_ps", 1.5)),
+                    target_ber=float(data.get("target_ber", 1.0e-12)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_busbar_lorentz(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_busbar_lorentz
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                ipk = data.get("i_peak_a")
+                resp = run_power_busbar_lorentz(
+                    i_peak_a=float(ipk) if ipk is not None else None,
+                    i_rms_sym_a=float(data.get("i_rms_sym_a", 5000.0)),
+                    r_over_x=float(data.get("r_over_x", 0.1)),
+                    bar_thickness_mm=float(data.get("bar_thickness_mm", 3.0)),
+                    bar_height_mm=float(data.get("bar_height_mm", 15.0)),
+                    spacing_mm=float(data.get("spacing_mm", 10.0)),
+                    span_mm=float(data.get("span_mm", 80.0)),
+                    support_type=str(data.get("support_type", "fixed_fixed")),
+                    fault_duration_ms=float(data.get("fault_duration_ms", 10.0)),
+                    mains_freq_hz=float(data.get("mains_freq_hz", 50.0)),
+                    temper=str(data.get("temper", "half_hard")),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pcb_vibration(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pcb_vibration
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                ey = data.get("e_y_gpa")
+                qval = data.get("damping_q")
+                resp = run_power_pcb_vibration(
+                    length_x_mm=float(data.get("length_x_mm", 100.0)),
+                    width_y_mm=float(data.get("width_y_mm", 80.0)),
+                    thickness_mm=float(data.get("thickness_mm", 1.6)),
+                    e_x_gpa=float(data.get("e_x_gpa", 22.0)),
+                    e_y_gpa=float(ey) if ey is not None else None,
+                    nu_xy=float(data.get("nu_xy", 0.14)),
+                    density_kg_m3=float(data.get("density_kg_m3", 1900.0)),
+                    component_mass_g=float(data.get("component_mass_g", 0.0)),
+                    boundary=str(data.get("boundary", "ssss")),
+                    psd_g2_hz=float(data.get("psd_g2_hz", 0.04)),
+                    damping_q=float(qval) if qval is not None else None,
+                    component_length_mm=float(data.get("component_length_mm", 15.0)),
+                    component_type=str(data.get("component_type", "bga")),
+                    switching_freqs_khz=data.get("switching_freqs_khz"),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_efield_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_efield_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_efield_2d(
+                    voltage_v=float(data.get("voltage_v", 500.0)),
+                    gap_mm=float(data.get("gap_mm", 0.5)),
+                    trace_width_mm=float(data.get("trace_width_mm", 1.0)),
+                    copper_thickness_mm=float(data.get("copper_thickness_mm", 0.035)),
+                    substrate_thickness_mm=float(data.get("substrate_thickness_mm", 1.6)),
+                    er_substrate=float(data.get("er_substrate", 4.4)),
+                    soldermask_thickness_mm=float(data.get("soldermask_thickness_mm", 0.025)),
+                    er_soldermask=float(data.get("er_soldermask", 3.8)),
+                    altitude_m=float(data.get("altitude_m", 0.0)),
+                    refinement=int(data.get("refinement", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_dcdc_bode(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_dcdc_bode
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                fc = data.get("target_crossover_khz")
+                resp = run_power_dcdc_bode(
+                    v_in_v=float(data.get("v_in_v", 12.0)),
+                    v_out_v=float(data.get("v_out_v", 3.3)),
+                    i_load_a=float(data.get("i_load_a", 3.0)),
+                    f_sw_khz=float(data.get("f_sw_khz", 500.0)),
+                    l_uh=float(data.get("l_uh", 4.7)),
+                    dcr_mohm=float(data.get("dcr_mohm", 20.0)),
+                    c_out_uf=float(data.get("c_out_uf", 100.0)),
+                    esr_mohm=float(data.get("esr_mohm", 10.0)),
+                    control_mode=str(data.get("control_mode", "voltage_mode")),
+                    current_sense_gain_ohm=float(data.get("current_sense_gain_ohm", 0.2)),
+                    slope_comp_factor=float(data.get("slope_comp_factor", 1.5)),
+                    target_crossover_khz=float(fc) if fc is not None else None,
+                    target_phase_margin_deg=float(data.get("target_phase_margin_deg", 55.0)),
+                    compensator_type=str(data.get("compensator_type", "type3")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_enclosure_thermal(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_enclosure_thermal
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_enclosure_thermal(
+                    power_w=float(data.get("power_w", 15.0)),
+                    box_x_mm=float(data.get("box_x_mm", 150.0)),
+                    box_y_mm=float(data.get("box_y_mm", 100.0)),
+                    box_z_mm=float(data.get("box_z_mm", 40.0)),
+                    wall_thickness_mm=float(data.get("wall_thickness_mm", 2.0)),
+                    wall_material=str(data.get("wall_material", "aluminum")),
+                    pcb_area_cm2=float(data.get("pcb_area_cm2", 100.0)),
+                    eps_pcb=float(data.get("eps_pcb", 0.85)),
+                    eps_wall_in=float(data.get("eps_wall_in", 0.85)),
+                    eps_wall_out=float(data.get("eps_wall_out", 0.85)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    ext_air_velocity_m_s=float(data.get("ext_air_velocity_m_s", 0.0)),
+                    vent_airflow_cfm=float(data.get("vent_airflow_cfm", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_rf_match(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_rf_match
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_rf_match(
+                    r_load_ohm=float(data.get("r_load_ohm", 20.0)),
+                    x_load_ohm=float(data.get("x_load_ohm", -15.0)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    freq_mhz=float(data.get("freq_mhz", 2440.0)),
+                    q_inductor=float(data.get("q_inductor", 45.0)),
+                    q_capacitor=float(data.get("q_capacitor", 200.0)),
+                    f_span_ratio=float(data.get("f_span_ratio", 0.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_trace_fuse_1d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_trace_fuse_1d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                nw = data.get("neck_width_mm")
+                resp = run_power_trace_fuse_1d(
+                    length_mm=float(data.get("length_mm", 20.0)),
+                    width_mm=float(data.get("width_mm", 0.5)),
+                    neck_width_mm=float(nw) if nw is not None else None,
+                    neck_length_mm=float(data.get("neck_length_mm", 4.0)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    current_a=float(data.get("current_a", 20.0)),
+                    duration_ms=float(data.get("duration_ms", 10.0)),
+                    dt_ms=float(data.get("dt_ms", 0.2)),
+                    n_cells=int(data.get("n_cells", 40)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    end_bc=str(data.get("end_bc", "isothermal")),
+                    h_sub_w_m2k=float(data.get("h_sub_w_m2k", 25.0)),
+                    include_latent_heat=bool(data.get("include_latent_heat", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mixed_mode_sparam(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_mixed_mode
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_mixed_mode(
+                    length_mm=float(data.get("length_mm", 100.0)),
+                    width_mm=float(data.get("width_mm", 0.15)),
+                    spacing_mm=float(data.get("spacing_mm", 0.20)),
+                    height_mm=float(data.get("height_mm", 0.12)),
+                    er=float(data.get("er", 3.8)),
+                    loss_tangent=float(data.get("loss_tangent", 0.01)),
+                    skew_ps=float(data.get("skew_ps", 5.0)),
+                    z_diff_ohm=float(data.get("z_diff_ohm", 100.0)),
+                    f_min_ghz=float(data.get("f_min_ghz", 0.1)),
+                    f_max_ghz=float(data.get("f_max_ghz", 20.0)),
+                    n_freqs=int(data.get("n_freqs", 50)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_planar_transformer(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_planar_transformer
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_planar_transformer(
+                    layer_sequence=data.get("layer_sequence"),
+                    turns_per_layer_p=int(data.get("turns_per_layer_p", 2)),
+                    turns_per_layer_s=int(data.get("turns_per_layer_s", 2)),
+                    copper_thickness_mm=float(data.get("copper_thickness_mm", 0.070)),
+                    insulation_thickness_mm=float(data.get("insulation_thickness_mm", 0.15)),
+                    winding_width_mm=float(data.get("winding_width_mm", 8.0)),
+                    mean_turn_length_mm=float(data.get("mean_turn_length_mm", 45.0)),
+                    freq_khz=float(data.get("freq_khz", 250.0)),
+                    dv_dt_v_ns=float(data.get("dv_dt_v_ns", 20.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mosfet_soa(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_mosfet_soa
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_mosfet_soa(
+                    v_ds_v=float(data.get("v_ds_v", 48.0)),
+                    i_d_a=float(data.get("i_d_a", 5.0)),
+                    pulse_width_ms=float(data.get("pulse_width_ms", 10.0)),
+                    t_case_c=float(data.get("t_case_c", 45.0)),
+                    t_j_max_c=float(data.get("t_j_max_c", 150.0)),
+                    rds_on_max_ohm=float(data.get("rds_on_max_ohm", 0.020)),
+                    i_pkg_max_a=float(data.get("i_pkg_max_a", 80.0)),
+                    v_ds_max_v=float(data.get("v_ds_max_v", 100.0)),
+                    spirito_alpha_a_per_k=float(data.get("spirito_alpha_a_per_k", 0.02)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_magnetic_shield(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_magnetic_shield
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_magnetic_shield(
+                    layers=data.get("layers"),
+                    field_type=str(data.get("field_type", "near_magnetic")),
+                    distance_mm=float(data.get("distance_mm", 10.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_solder_fatigue(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_solder_fatigue
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_solder_fatigue(
+                    pkg_length_mm=float(data.get("pkg_length_mm", 15.0)),
+                    pkg_width_mm=float(data.get("pkg_width_mm", 15.0)),
+                    solder_standoff_mm=float(data.get("solder_standoff_mm", 0.25)),
+                    cte_pcb_ppm_k=float(data.get("cte_pcb_ppm_k", 16.0)),
+                    cte_pkg_ppm_k=float(data.get("cte_pkg_ppm_k", 7.0)),
+                    t_min_c=float(data.get("t_min_c", -40.0)),
+                    t_max_c=float(data.get("t_max_c", 125.0)),
+                    cycles_per_day=float(data.get("cycles_per_day", 24.0)),
+                    solder_alloy=str(data.get("solder_alloy", "sac305")),
+                    target_field_years=float(data.get("target_field_years", 10.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_board_audit(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.adapters import load_board
+        from eprjphys.demo import demo_board_path
+        from eprjphys.services.power_service import run_board_multiphysics_audit_service
+
+        data = self._decode_json_object(body)
+        token = str(data.get("board_token") or "").strip()
+        if token:
+            entry = self.server.board_cache.get(token)
+            if entry is None:
+                raise BoardTokenNotFoundError(
+                    f"Unknown or expired board_token: {token}. Call /api/v1/inspect first."
+                )
+            board = entry.board
+        else:
+            board = load_board(demo_board_path())
+
+        with self.server.solve_semaphore:
+            try:
+                resp = run_board_multiphysics_audit_service(
+                    board,
+                    device_powers_w=data.get("device_powers_w"),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    dx_mm=float(data.get("dx_mm", 1.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_touchstone_validate(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_touchstone_validate
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_touchstone_validate(
+                    touchstone_text=data.get("touchstone_text"),
+                    n_lines=int(data.get("n_lines", 2)),
+                    length_mm=float(data.get("length_mm", 50.0)),
+                    fmt=str(data.get("fmt", "RI")),
+                    n_freqs=int(data.get("n_freqs", 24)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_tline_fvm_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_tline_fvm_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_tline_fvm_2d(
+                    topology=str(data.get("topology", "microstrip")),
+                    width_mm=float(data.get("width_mm", 0.35)),
+                    height_mm=float(data.get("height_mm", 0.2)),
+                    height_top_mm=(
+                        float(data["height_top_mm"])
+                        if data.get("height_top_mm") is not None
+                        else None
+                    ),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    spacing_mm=float(data.get("spacing_mm", 0.25)),
+                    er=float(data.get("er", 4.2)),
+                    soldermask_thickness_mm=float(data.get("soldermask_thickness_mm", 0.0)),
+                    er_soldermask=float(data.get("er_soldermask", 3.8)),
+                    refinement=int(data.get("refinement", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_bms_thermal(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_bms_thermal
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_bms_thermal(
+                    n_parallel=int(data.get("n_parallel", 4)),
+                    total_current_a=float(data.get("total_current_a", 80.0)),
+                    topology=str(data.get("topology", "c_config")),
+                    r_cell_mohm=float(data.get("r_cell_mohm", 15.0)),
+                    r_bus_mohm=float(data.get("r_bus_mohm", 0.5)),
+                    r_th_cell_k_w=float(data.get("r_th_cell_k_w", 8.0)),
+                    r_th_neighbor_k_w=float(data.get("r_th_neighbor_k_w", 25.0)),
+                    t_ambient_c=float(data.get("t_ambient_c", 25.0)),
+                    ea_r_k=float(data.get("ea_r_k", 1800.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_led_thermal(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_led_thermal
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_led_thermal(
+                    i_drive_a=float(data.get("i_drive_a", 0.7)),
+                    vf_ref_v=float(data.get("vf_ref_v", 3.0)),
+                    dvf_dt_mv_k=float(data.get("dvf_dt_mv_k", -2.0)),
+                    rs_ohm=float(data.get("rs_ohm", 0.35)),
+                    eta_wpe_ref=float(data.get("eta_wpe_ref", 0.45)),
+                    droop_k=float(data.get("droop_k", 0.18)),
+                    thermal_droop_k_inv=float(data.get("thermal_droop_k_inv", 0.0022)),
+                    r_th_jc_k_w=float(data.get("r_th_jc_k_w", 4.0)),
+                    r_th_cs_k_w=float(data.get("r_th_cs_k_w", 1.5)),
+                    r_th_sa_k_w=float(data.get("r_th_sa_k_w", 6.0)),
+                    t_ambient_c=float(data.get("t_ambient_c", 25.0)),
+                    tj_max_c=float(data.get("tj_max_c", 125.0)),
+                    n_series=int(data.get("n_series", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_cable_shield(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_cable_shield
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_cable_shield(
+                    shield_type=str(data.get("shield_type", "braid_85pct")),
+                    outer_radius_mm=float(data.get("outer_radius_mm", 3.0)),
+                    thickness_mm=float(data.get("thickness_mm", 0.12)),
+                    length_m=float(data.get("length_m", 1.0)),
+                    pigtail_length_mm=float(data.get("pigtail_length_mm", 0.0)),
+                    custom_mt_nh_m=(
+                        float(data["custom_mt_nh_m"])
+                        if data.get("custom_mt_nh_m") is not None
+                        else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ldo_psrr(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_ldo_psrr
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_ldo_psrr(
+                    v_in_v=float(data.get("v_in_v", 5.0)),
+                    v_out_v=float(data.get("v_out_v", 3.3)),
+                    i_out_a=float(data.get("i_out_a", 0.5)),
+                    i_q_ma=float(data.get("i_q_ma", 1.5)),
+                    v_dropout_v=float(data.get("v_dropout_v", 0.35)),
+                    v_ripple_in_mv_pp=float(data.get("v_ripple_in_mv_pp", 100.0)),
+                    f_ripple_hz=float(data.get("f_ripple_hz", 500.0e3)),
+                    psrr_dc_db=float(data.get("psrr_dc_db", 70.0)),
+                    f_psrr_pole_hz=float(data.get("f_psrr_pole_hz", 10.0e3)),
+                    c_out_uf=float(data.get("c_out_uf", 10.0)),
+                    esr_mohm=float(data.get("esr_mohm", 20.0)),
+                    esl_nh=float(data.get("esl_nh", 1.0)),
+                    r_th_ja_k_w=float(data.get("r_th_ja_k_w", 45.0)),
+                    t_ambient_c=float(data.get("t_ambient_c", 25.0)),
+                    tj_max_c=float(data.get("tj_max_c", 125.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_crystal_margin(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_crystal_margin
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_crystal_margin(
+                    freq_mhz=float(data.get("freq_mhz", 24.0)),
+                    r_m_ohm=float(data.get("r_m_ohm", 40.0)),
+                    c_m_ff=float(data.get("c_m_ff", 12.0)),
+                    c_0_pf=float(data.get("c_0_pf", 3.5)),
+                    c_load_pf=float(data.get("c_load_pf", 12.0)),
+                    c_1_pf=float(data.get("c_1_pf", 18.0)),
+                    c_2_pf=float(data.get("c_2_pf", 18.0)),
+                    c_stray_pf=float(data.get("c_stray_pf", 3.0)),
+                    gm_ms=float(data.get("gm_ms", 10.0)),
+                    r_ext_ohm=float(data.get("r_ext_ohm", 0.0)),
+                    v_osc_pp_v=float(data.get("v_osc_pp_v", 1.2)),
+                    dl_max_uw=float(data.get("dl_max_uw", 100.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ntc_budget(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_ntc_budget
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_ntc_budget(
+                    r25_ohm=float(data.get("r25_ohm", 10000.0)),
+                    beta_k=float(data.get("beta_k", 3950.0)),
+                    r_pullup_ohm=float(data.get("r_pullup_ohm", 10000.0)),
+                    v_supply_v=float(data.get("v_supply_v", 3.3)),
+                    adc_bits=int(data.get("adc_bits", 12)),
+                    adc_inl_lsb=float(data.get("adc_inl_lsb", 1.5)),
+                    r_tol_pct=float(data.get("r_tol_pct", 1.0)),
+                    beta_tol_pct=float(data.get("beta_tol_pct", 1.0)),
+                    r_pullup_tol_pct=float(data.get("r_pullup_tol_pct", 0.1)),
+                    dissipation_mw_k=float(data.get("dissipation_mw_k", 2.0)),
+                    t_min_c=float(data.get("t_min_c", -20.0)),
+                    t_max_c=float(data.get("t_max_c", 105.0)),
+                    t_mid_c=float(data.get("t_mid_c", 25.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_shunt_kelvin(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_shunt_kelvin
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_shunt_kelvin(
+                    r_shunt_mohm=float(data.get("r_shunt_mohm", 2.0)),
+                    i_nom_a=float(data.get("i_nom_a", 30.0)),
+                    tcr_ppm_k=float(data.get("tcr_ppm_k", 50.0)),
+                    alloy=str(data.get("alloy", "manganin")),
+                    r_th_ja_k_w=float(data.get("r_th_ja_k_w", 35.0)),
+                    t_ambient_c=float(data.get("t_ambient_c", 25.0)),
+                    delta_t_pads_k=float(data.get("delta_t_pads_k", 3.0)),
+                    copper_oz=float(data.get("copper_oz", 1.0)),
+                    pad_shared_squares=float(data.get("pad_shared_squares", 0.35)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_gate_ringing(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_gate_ringing
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_gate_ringing(
+                    v_drv_v=float(data.get("v_drv_v", 12.0)),
+                    v_gs_max_v=float(data.get("v_gs_max_v", 20.0)),
+                    v_gs_th_v=float(data.get("v_gs_th_v", 2.5)),
+                    l_gate_nh=float(data.get("l_gate_nh", 15.0)),
+                    r_g_ext_ohm=float(data.get("r_g_ext_ohm", 2.2)),
+                    r_g_int_ohm=float(data.get("r_g_int_ohm", 1.5)),
+                    c_iss_nf=float(data.get("c_iss_nf", 2.5)),
+                    c_gd_pf=float(data.get("c_gd_pf", 150.0)),
+                    dv_dt_v_ns=float(data.get("dv_dt_v_ns", 10.0)),
+                    r_g_off_ohm=float(data.get("r_g_off_ohm", 4.7)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_flyback_snubber(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_flyback_snubber
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_flyback_snubber(
+                    v_in_max_v=float(data.get("v_in_max_v", 375.0)),
+                    v_out_v=float(data.get("v_out_v", 12.0)),
+                    v_diode_f_v=float(data.get("v_diode_f_v", 0.6)),
+                    turns_ratio_np_ns=float(data.get("turns_ratio_np_ns", 8.0)),
+                    i_pk_a=float(data.get("i_pk_a", 3.5)),
+                    l_leak_uh=float(data.get("l_leak_uh", 18.0)),
+                    f_sw_khz=float(data.get("f_sw_khz", 65.0)),
+                    v_clamp_v=float(data.get("v_clamp_v", 150.0)),
+                    ripple_pct=float(data.get("ripple_pct", 10.0)),
+                    v_ds_rating_v=float(data.get("v_ds_rating_v", 650.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_bus_stub_reflection(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_bus_stub_reflection
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_bus_stub_reflection(
+                    protocol=str(data.get("protocol", "can_fd")),
+                    bitrate_mbps=float(data.get("bitrate_mbps", 2.0)),
+                    trunk_length_m=float(data.get("trunk_length_m", 20.0)),
+                    z0_ohm=float(data.get("z0_ohm", 120.0)),
+                    n_drops=int(data.get("n_drops", 6)),
+                    stub_length_m=float(data.get("stub_length_m", 0.3)),
+                    r_term_left_ohm=float(data.get("r_term_left_ohm", 120.0)),
+                    r_term_right_ohm=float(data.get("r_term_right_ohm", 120.0)),
+                    rise_time_ns=float(data.get("rise_time_ns", 20.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_patch_antenna(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_patch_antenna
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_patch_antenna(
+                    freq_ghz=float(data.get("freq_ghz", 2.45)),
+                    er=float(data.get("er", 4.4)),
+                    tan_d=float(data.get("tan_d", 0.02)),
+                    h_mm=float(data.get("h_mm", 1.6)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    delta_t_c=float(data.get("delta_t_c", 40.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_wilkinson_divider(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_wilkinson_divider
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_wilkinson_divider(
+                    freq_ghz=float(data.get("freq_ghz", 2.45)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    alpha_db_per_m=float(data.get("alpha_db_per_m", 0.0)),
+                    p_in_w=float(data.get("p_in_w", 10.0)),
+                    r_th_iso_k_w=float(data.get("r_th_iso_k_w", 120.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_adc_settling(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_adc_settling
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_adc_settling(
+                    adc_bits=int(data.get("adc_bits", 16)),
+                    v_ref_v=float(data.get("v_ref_v", 3.3)),
+                    t_acq_ns=float(data.get("t_acq_ns", 400.0)),
+                    c_sh_pf=float(data.get("c_sh_pf", 30.0)),
+                    r_sw_ohm=float(data.get("r_sw_ohm", 40.0)),
+                    r_filt_ohm=float(data.get("r_filt_ohm", 22.0)),
+                    c_filt_pf=float(data.get("c_filt_pf", 680.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_via_stub(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_via_stub
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_via_stub(
+                    board_thickness_mm=float(data.get("board_thickness_mm", 1.6)),
+                    active_depth_mm=float(data.get("active_depth_mm", 0.4)),
+                    backdrill_remaining_mm=float(data.get("backdrill_remaining_mm", 0.2)),
+                    er=float(data.get("er", 4.0)),
+                    tan_d=float(data.get("tan_d", 0.015)),
+                    nyquist_ghz=float(data.get("nyquist_ghz", 14.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_branchline_90(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_branchline_90
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_branchline_90(
+                    freq_ghz=float(data.get("freq_ghz", 2.45)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    alpha_db_per_m=float(data.get("alpha_db_per_m", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_poe_magnetics(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_poe_magnetics
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_poe_magnetics(
+                    poe_class=str(data.get("poe_class", "at_30w")),
+                    v_pse_v=float(data.get("v_pse_v", 50.0)),
+                    cable_loop_ohm=float(data.get("cable_loop_ohm", 12.5)),
+                    unbalance_pct=float(data.get("unbalance_pct", 5.0)),
+                    bridge_type=str(data.get("bridge_type", "diode")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pfc_bulk(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pfc_bulk
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_pfc_bulk(
+                    p_out_w=float(data.get("p_out_w", 300.0)),
+                    v_ac_rms_v=float(data.get("v_ac_rms_v", 115.0)),
+                    v_bus_v=float(data.get("v_bus_v", 400.0)),
+                    v_bus_min_v=float(data.get("v_bus_min_v", 300.0)),
+                    c_bulk_uf=float(data.get("c_bulk_uf", 220.0)),
+                    esr_mohm=float(data.get("esr_mohm", 350.0)),
+                    t_ambient_c=float(data.get("t_ambient_c", 45.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_opamp_cload(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_opamp_cload
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_opamp_cload(
+                    gbw_mhz=float(data.get("gbw_mhz", 10.0)),
+                    a_dc_db=float(data.get("a_dc_db", 100.0)),
+                    open_loop_pm_deg=float(data.get("open_loop_pm_deg", 65.0)),
+                    noise_gain=float(data.get("noise_gain", 1.0)),
+                    r_out_ohm=float(data.get("r_out_ohm", 50.0)),
+                    c_load_pf=float(data.get("c_load_pf", 1000.0)),
+                    r_iso_ohm=float(data.get("r_iso_ohm", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_usb_pd_thermal(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_usb_pd_thermal
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_usb_pd_thermal(
+                    v_source_v=float(data.get("v_source_v", 20.0)),
+                    i_load_a=float(data.get("i_load_a", 5.0)),
+                    n_vbus_pins=int(data.get("n_vbus_pins", 4)),
+                    degraded_pin_factor=float(data.get("degraded_pin_factor", 1.0)),
+                    trace_width_mm=float(data.get("trace_width_mm", 2.5)),
+                    copper_oz=float(data.get("copper_oz", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_rogowski_coil(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_rogowski_coil
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_rogowski_coil(
+                    n_turns=int(data.get("n_turns", 40)),
+                    r_in_mm=float(data.get("r_in_mm", 6.0)),
+                    r_out_mm=float(data.get("r_out_mm", 14.0)),
+                    pcb_thickness_mm=float(data.get("pcb_thickness_mm", 1.6)),
+                    f_test_khz=float(data.get("f_test_khz", 50.0)),
+                    i_rms_a=float(data.get("i_rms_a", 100.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_fuse_coordination(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_fuse_coordination
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_fuse_coordination(
+                    v_pack_v=float(data.get("v_pack_v", 48.0)),
+                    r_fault_mohm=float(data.get("r_fault_mohm", 80.0)),
+                    fuse_rated_a=float(data.get("fuse_rated_a", 15.0)),
+                    fuse_i2t_melt_a2s=float(data.get("fuse_i2t_melt_a2s", 35.0)),
+                    fuse_i2t_clear_a2s=float(data.get("fuse_i2t_clear_a2s", 95.0)),
+                    trace_width_mm=float(data.get("trace_width_mm", 2.0)),
+                    copper_oz=float(data.get("copper_oz", 1.0)),
+                    upstream_i2t_melt_a2s=(
+                        float(data["upstream_i2t_melt_a2s"])
+                        if data.get("upstream_i2t_melt_a2s") is not None
+                        else None
+                    ),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mlcc_acoustic(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_mlcc_acoustic
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_mlcc_acoustic(
+                    dielectric=str(data.get("dielectric", "x7r")),
+                    v_ripple_pp_v=float(data.get("v_ripple_pp_v", 2.0)),
+                    f_ripple_khz=float(data.get("f_ripple_khz", 4.0)),
+                    board_length_mm=float(data.get("board_length_mm", 100.0)),
+                    board_width_mm=float(data.get("board_width_mm", 80.0)),
+                    mirrored_pair=bool(data.get("mirrored_pair", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_2d_pde(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_2d_pde
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_2d_pde(
+                    length_x_mm=float(data.get("length_x_mm", 80.0)),
+                    width_y_mm=float(data.get("width_y_mm", 60.0)),
+                    k_x_w_mk=float(data.get("k_x_w_mk", 25.0)),
+                    k_y_w_mk=float(data.get("k_y_w_mk", 25.0)),
+                    power_w=float(data.get("power_w", 4.0)),
+                    t_end_s=float(data.get("t_end_s", 30.0)),
+                    n_steps=int(data.get("n_steps", 40)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_coupled_filter(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_coupled_filter
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_coupled_filter(
+                    f0_ghz=float(data.get("f0_ghz", 2.45)),
+                    fbw=float(data.get("fbw", 0.10)),
+                    order=int(data.get("order", 3)),
+                    ripple_db=float(data.get("ripple_db", 0.1)),
+                    alpha_db_per_m=float(data.get("alpha_db_per_m", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_buck_ripple(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_buck_ripple
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_buck_ripple(
+                    v_in_v=float(data.get("v_in_v", 12.0)),
+                    v_out_v=float(data.get("v_out_v", 3.3)),
+                    delta_i_step_a=float(data.get("delta_i_step_a", 2.5)),
+                    f_sw_khz=float(data.get("f_sw_khz", 500.0)),
+                    l_uh=float(data.get("l_uh", 4.7)),
+                    c_out_uf=float(data.get("c_out_uf", 44.0)),
+                    esr_mohm=float(data.get("esr_mohm", 8.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_enclosure_slot_se(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_enclosure_slot_se
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_enclosure_slot_se(
+                    enclosure_x_mm=float(data.get("enclosure_x_mm", 200.0)),
+                    enclosure_y_mm=float(data.get("enclosure_y_mm", 150.0)),
+                    enclosure_z_mm=float(data.get("enclosure_z_mm", 60.0)),
+                    slot_length_mm=float(data.get("slot_length_mm", 30.0)),
+                    wall_thickness_mm=float(data.get("wall_thickness_mm", 1.5)),
+                    n_apertures=int(data.get("n_apertures", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_via_array(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_via_array
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_via_array(
+                    pad_x_mm=float(data.get("pad_x_mm", 5.0)),
+                    pad_y_mm=float(data.get("pad_y_mm", 5.0)),
+                    via_grid_n=int(data.get("via_grid_n", 4)),
+                    fill_type=str(data.get("fill_type", "air")),
+                    solder_void_pct=float(data.get("solder_void_pct", 15.0)),
+                    power_w=float(data.get("power_w", 3.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ddr_flyby(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ddr_flyby
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_ddr_flyby(
+                    data_rate_mtps=float(data.get("data_rate_mtps", 3200.0)),
+                    vddq_v=float(data.get("vddq_v", 1.2)),
+                    n_chips=int(data.get("n_chips", 4)),
+                    chip_pitch_mm=float(data.get("chip_pitch_mm", 14.0)),
+                    c_pin_pf=float(data.get("c_pin_pf", 1.2)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_tvs_surge_8_20(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_tvs_surge_8_20
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_tvs_surge_8_20(
+                    v_oc_kv=float(data.get("v_oc_kv", 2.0)),
+                    r_gen_ohm=float(data.get("r_gen_ohm", 2.0)),
+                    v_br_v=float(data.get("v_br_v", 28.0)),
+                    r_series_ohm=float(data.get("r_series_ohm", 2.2)),
+                    p_ppm_10_1000_w=float(data.get("p_ppm_10_1000_w", 600.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_inverter_3ph(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_inverter_3ph
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_inverter_3ph(
+                    v_bus_v=float(data.get("v_bus_v", 48.0)),
+                    i_phase_rms_a=float(data.get("i_phase_rms_a", 25.0)),
+                    f_pwm_khz=float(data.get("f_pwm_khz", 20.0)),
+                    rds_on_25c_mohm=float(data.get("rds_on_25c_mohm", 4.5)),
+                    t_ambient_c=float(data.get("t_ambient_c", 40.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_coaxial_via(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_coaxial_via
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_coaxial_via(
+                    drill_mil=float(data.get("drill_mil", 10.0)),
+                    antipad_mil=float(data.get("antipad_mil", 28.0)),
+                    board_thickness_mm=float(data.get("board_thickness_mm", 1.6)),
+                    er=float(data.get("er", 3.8)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_class_d_filter(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_class_d_filter
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_class_d_filter(
+                    v_bus_v=float(data.get("v_bus_v", 24.0)),
+                    f_pwm_khz=float(data.get("f_pwm_khz", 400.0)),
+                    inductance_uh=float(data.get("inductance_uh", 10.0)),
+                    capacitance_uf=float(data.get("capacitance_uf", 0.68)),
+                    r_load_ohm=float(data.get("r_load_ohm", 4.0)),
+                    mod_scheme=str(data.get("mod_scheme", "bd")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_solar_string(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_solar_string
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_solar_string(
+                    i_sc_a=float(data.get("i_sc_a", 9.5)),
+                    v_oc_v=float(data.get("v_oc_v", 40.0)),
+                    irradiance_w_m2=float(data.get("irradiance_w_m2", 1000.0)),
+                    t_cell_c=float(data.get("t_cell_c", 45.0)),
+                    shaded_fraction=float(data.get("shaded_fraction", 0.8)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_rat_race_180(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_rat_race
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_rat_race(
+                    freq_ghz=float(data.get("freq_ghz", 2.45)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    alpha_db_per_m=float(data.get("alpha_db_per_m", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_llc_fha(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_llc_fha
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_llc_fha(
+                    v_in_v=float(data.get("v_in_v", 400.0)),
+                    v_out_v=float(data.get("v_out_v", 48.0)),
+                    p_out_w=float(data.get("p_out_w", 500.0)),
+                    f_sw_khz=float(data.get("f_sw_khz", 100.0)),
+                    l_r_uh=float(data.get("l_r_uh", 35.0)),
+                    l_m_uh=float(data.get("l_m_uh", 175.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_wpt_coils(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_wpt_coils
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_wpt_coils(
+                    v_tx_rms_v=float(data.get("v_tx_rms_v", 24.0)),
+                    freq_khz=float(data.get("freq_khz", 100.0)),
+                    coupling_k=float(data.get("coupling_k", 0.25)),
+                    r_load_ohm=float(data.get("r_load_ohm", 8.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_rtd_pt100(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_rtd_pt100
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_rtd_pt100(
+                    r0_ohm=float(data.get("r0_ohm", 100.0)),
+                    temp_c=float(data.get("temp_c", 100.0)),
+                    wiring=str(data.get("wiring", "3wire")),
+                    r_lead_ohm=float(data.get("r_lead_ohm", 0.5)),
+                    i_exc_ma=float(data.get("i_exc_ma", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermocouple_cjc(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermocouple_cjc
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermocouple_cjc(
+                    tc_type=str(data.get("tc_type", "K")),
+                    t_hot_c=float(data.get("t_hot_c", 250.0)),
+                    t_cj_c=float(data.get("t_cj_c", 25.0)),
+                    cjc_err_c=float(data.get("cjc_err_c", 0.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_bga_ir_em(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_bga_ir_em
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_bga_ir_em(
+                    n_balls=int(data.get("n_balls", 16)),
+                    n_crowded=int(data.get("n_crowded", 4)),
+                    crowd_factor=float(data.get("crowd_factor", 1.6)),
+                    i_total_a=float(data.get("i_total_a", 12.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_stepper_chopper(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_stepper_chopper
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_stepper_chopper(
+                    v_bus_v=float(data.get("v_bus_v", 24.0)),
+                    i_target_a=float(data.get("i_target_a", 1.5)),
+                    f_chop_khz=float(data.get("f_chop_khz", 32.0)),
+                    decay_mode=str(data.get("decay_mode", "mixed")),
+                    rpm_target=float(data.get("rpm_target", 600.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_tvs_cap_eye(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_tvs_eye
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_tvs_eye(
+                    data_rate_gbps=float(data.get("data_rate_gbps", 10.0)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    c_tvs_pf=float(data.get("c_tvs_pf", 0.35)),
+                    rise_time_ps=float(data.get("rise_time_ps", 35.0)),
+                    il_budget_db=float(data.get("il_budget_db", 0.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_flex_bend(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_flex_bend
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_flex_bend(
+                    bend_radius_mm=float(data.get("bend_radius_mm", 2.0)),
+                    total_thickness_mm=float(data.get("total_thickness_mm", 0.15)),
+                    cu_thickness_um=float(data.get("cu_thickness_um", 18.0)),
+                    foil_type=str(data.get("foil_type", "ra")),
+                    mode=str(data.get("mode", "dynamic")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_multicond_fvm_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_multicond_fvm_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_multicond_fvm_2d(
+                    n_conductors=int(data.get("n_conductors", 3)),
+                    topology=str(data.get("topology", "stripline")),
+                    width_mm=float(data.get("width_mm", 0.2)),
+                    spacing_mm=float(data.get("spacing_mm", 0.2)),
+                    er=float(data.get("er", 4.2)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pdn_cavity_eigen(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_pdn_cavity_eigen
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_pdn_cavity_eigen(
+                    length_x_mm=float(data.get("length_x_mm", 100.0)),
+                    width_y_mm=float(data.get("width_y_mm", 60.0)),
+                    er=float(data.get("er", 4.2)),
+                    n_modes=int(data.get("n_modes", 5)),
+                    with_center_vias=bool(data.get("with_center_vias", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_electrothermal_2d_fvm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_electrothermal_2d_fvm
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_electrothermal_2d_fvm(
+                    geometry=str(data.get("geometry", "neck")),
+                    current_a=float(data.get("current_a", 5.0)),
+                    width_mm=float(data.get("width_mm", 4.0)),
+                    neck_width_mm=float(data.get("neck_width_mm", 1.6)),
+                    cu_thickness_um=float(data.get("cu_thickness_um", 35.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_3d_axi(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_3d_axi
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_3d_axi(
+                    die_radius_mm=float(data.get("die_radius_mm", 2.0)),
+                    board_radius_mm=float(data.get("board_radius_mm", 20.0)),
+                    power_w=float(data.get("power_w", 5.0)),
+                    has_thermal_via=bool(data.get("has_thermal_via", True)),
+                    t_end_s=float(data.get("t_end_s", 30.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mna_pdn_transient(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_mna_pdn_transient
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_mna_pdn_transient(
+                    v_nom_v=float(data.get("v_nom_v", 1.0)),
+                    c_bulk_uf=float(data.get("c_bulk_uf", 220.0)),
+                    c_dec_uf=float(data.get("c_dec_uf", 22.0)),
+                    i_step_a=float(data.get("i_step_a", 8.0)),
+                    l_plane_nh=float(data.get("l_plane_nh", 1.2)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_eddy_skin_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_eddy_skin_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_eddy_skin_2d(
+                    width_mm=float(data.get("width_mm", 0.5)),
+                    thickness_um=float(data.get("thickness_um", 70.0)),
+                    gap_mm=float(data.get("gap_mm", 0.25)),
+                    freq_khz=float(data.get("freq_khz", 5000.0)),
+                    mode=str(data.get("mode", "opposite")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_peec_3d_inductance(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_peec_3d_inductance
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_peec_3d_inductance(
+                    n_bars=int(data.get("n_bars", 4)),
+                    length_mm=float(data.get("length_mm", 25.0)),
+                    width_mm=float(data.get("width_mm", 1.0)),
+                    pitch_mm=float(data.get("pitch_mm", 2.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_stress_2d_fem(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_stress_2d_fem
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_stress_2d_fem(
+                    length_mm=float(data.get("length_mm", 12.0)),
+                    h_fr4_mm=float(data.get("h_fr4_mm", 0.8)),
+                    h_cu_mm=float(data.get("h_cu_mm", 0.1)),
+                    delta_t_c=float(data.get("delta_t_c", 100.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_fdtd_1d_tdr(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_fdtd_tdr
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_fdtd_tdr(
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    z_disc_ohm=float(data.get("z_disc_ohm", 35.0)),
+                    er_eff=float(data.get("er_eff", 3.2)),
+                    load_type=str(data.get("load_type", "matched")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_hv_creepage_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_hv_creepage_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_hv_creepage_2d(
+                    voltage_v=float(data.get("voltage_v", 1000.0)),
+                    gap_mm=float(data.get("gap_mm", 1.0)),
+                    mask_thickness_um=float(data.get("mask_thickness_um", 0.0)),
+                    er_substrate=float(data.get("er_substrate", 4.2)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_rectifier_periodic(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_rectifier_periodic
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_rectifier_periodic(
+                    v_ac_rms_v=float(data.get("v_ac_rms_v", 12.0)),
+                    topology=str(data.get("topology", "bridge")),
+                    c_out_uf=float(data.get("c_out_uf", 1000.0)),
+                    r_load_ohm=float(data.get("r_load_ohm", 20.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_bessel_skin(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_bessel_skin
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_bessel_skin(
+                    radius_mm=float(data.get("radius_mm", 0.25)),
+                    freq_mhz=float(data.get("freq_mhz", 500.0)),
+                    mu_r=float(data.get("mu_r", 1.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_krylov_thermal_rom(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_krylov_thermal_rom
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_krylov_thermal_rom(
+                    nx=int(data.get("nx", 20)),
+                    ny=int(data.get("ny", 20)),
+                    power_w=float(data.get("power_w", 4.0)),
+                    rom_order=int(data.get("rom_order", 10)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_board_stackup_pde(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_board_stackup_pde
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_board_stackup_pde(
+                    board_x_mm=float(data.get("board_x_mm", 100.0)),
+                    board_y_mm=float(data.get("board_y_mm", 60.0)),
+                    er=float(data.get("er", 4.2)),
+                    n_conductors=int(data.get("n_conductors", 3)),
+                    stitch_via_count=int(data.get("stitch_via_count", 3)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_lhs_si_yield(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_lhs_si_yield
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_lhs_si_yield(
+                    topology=str(data.get("topology", "microstrip")),
+                    z_target_ohm=float(data.get("z_target_ohm", 50.0)),
+                    width_mm=float(data.get("width_mm", 0.35)),
+                    height_mm=float(data.get("height_mm", 0.2)),
+                    er=float(data.get("er", 4.2)),
+                    n_samples=int(data.get("n_samples", 400)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_redheffer_cascade(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_redheffer_cascade
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_redheffer_cascade(
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    len1_mm=float(data.get("len1_mm", 40.0)),
+                    len2_mm=float(data.get("len2_mm", 40.0)),
+                    c_via_pf=float(data.get("c_via_pf", 0.3)),
+                    l_pkg_nh=float(data.get("l_pkg_nh", 0.5)),
+                    f_max_ghz=float(data.get("f_max_ghz", 20.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mag_gap_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_mag_gap_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_mag_gap_2d(
+                    pole_width_mm=float(data.get("pole_width_mm", 8.0)),
+                    gap_mm=float(data.get("gap_mm", 1.0)),
+                    window_height_mm=float(data.get("window_height_mm", 12.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_serdes_eq_ber(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_serdes_eq_ber
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_serdes_eq_ber(
+                    data_rate_gbps=float(data.get("data_rate_gbps", 28.0)),
+                    il_nyq_db=float(data.get("il_nyq_db", 14.0)),
+                    ctle_boost_db=float(data.get("ctle_boost_db", 6.0)),
+                    dfe_taps=int(data.get("dfe_taps", 2)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_gan_commutation(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_gan_commutation
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_gan_commutation(
+                    v_bus_v=float(data.get("v_bus_v", 400.0)),
+                    i_load_a=float(data.get("i_load_a", 15.0)),
+                    l_loop_nh=float(data.get("l_loop_nh", 8.0)),
+                    t_fall_ns=float(data.get("t_fall_ns", 4.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_homog_3d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_homog_3d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_homog_3d(
+                    pitch_mm=float(data.get("pitch_mm", 1.0)),
+                    cu_plane_fraction=float(data.get("cu_plane_fraction", 0.08)),
+                    via_radius_mm=float(data.get("via_radius_mm", 0.15)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pwm_emi_spectrum(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pwm_emi_spectrum
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_pwm_emi_spectrum(
+                    v_bus_v=float(data.get("v_bus_v", 48.0)),
+                    f_sw_khz=float(data.get("f_sw_khz", 200.0)),
+                    duty=float(data.get("duty", 0.5)),
+                    t_rise_ns=float(data.get("t_rise_ns", 10.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_siw_waveguide(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_siw_waveguide
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_siw_waveguide(
+                    width_siw_mm=float(data.get("width_siw_mm", 12.0)),
+                    height_mm=float(data.get("height_mm", 0.5)),
+                    er=float(data.get("er", 3.55)),
+                    freq_ghz=float(data.get("freq_ghz", 12.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_moisture_caf(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_moisture_caf
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_moisture_caf(
+                    thickness_mm=float(data.get("thickness_mm", 1.6)),
+                    exposure_hours=float(data.get("exposure_hours", 168.0)),
+                    temp_c=float(data.get("temp_c", 85.0)),
+                    rh_pct=float(data.get("rh_pct", 85.0)),
+                    bias_v=float(data.get("bias_v", 12.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_battery_2rc_ecm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_battery_2rc_ecm
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_battery_2rc_ecm(
+                    capacity_ah=float(data.get("capacity_ah", 3.0)),
+                    soc_init=float(data.get("soc_init", 0.8)),
+                    i_pulse_a=float(data.get("i_pulse_a", 9.0)),
+                    t_pulse_s=float(data.get("t_pulse_s", 120.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_enclosure_radiosity(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_enclosure_radiosity
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_enclosure_radiosity(
+                    plate_x_mm=float(data.get("plate_x_mm", 100.0)),
+                    plate_y_mm=float(data.get("plate_y_mm", 80.0)),
+                    gap_z_mm=float(data.get("gap_z_mm", 15.0)),
+                    t_pcb_c=float(data.get("t_pcb_c", 85.0)),
+                    t_lid_c=float(data.get("t_lid_c", 35.0)),
+                    t_wall_c=float(data.get("t_wall_c", 40.0)),
+                    eps_pcb=float(data.get("eps_pcb", 0.90)),
+                    eps_lid=float(data.get("eps_lid", 0.25)),
+                    eps_wall=float(data.get("eps_wall", 0.35)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_cmos_runaway(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_cmos_runaway
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_cmos_runaway(
+                    v_dd_v=float(data.get("v_dd_v", 0.9)),
+                    f_clk_ghz=float(data.get("f_clk_ghz", 1.8)),
+                    c_eff_nf=float(data.get("c_eff_nf", 3.0)),
+                    p_leak_ref_w=float(data.get("p_leak_ref_w", 1.2)),
+                    t_ambient_c=float(data.get("t_ambient_c", 45.0)),
+                    r_th_ja_k_w=float(data.get("r_th_ja_k_w", 2.5)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_meander_delay(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_meander_delay
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_meander_delay(
+                    leg_length_mm=float(data.get("leg_length_mm", 8.0)),
+                    n_legs=int(data.get("n_legs", 8)),
+                    spacing_mm=float(data.get("spacing_mm", 0.25)),
+                    dielectric_h_mm=float(data.get("dielectric_h_mm", 0.2)),
+                    er_eff=float(data.get("er_eff", 3.5)),
+                    rise_time_ps=float(data.get("rise_time_ps", 80.0)),
+                    z0_ohm=float(data.get("z0_ohm", 50.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_soldermask_fvm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_soldermask_fvm
+
+        data = self._decode_json_object(body)
+        raw_target = data.get("target_z0_ohm")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_soldermask_fvm(
+                    topology=str(data.get("topology", "microstrip")),
+                    width_mm=float(data.get("width_mm", 0.35)),
+                    height_mm=float(data.get("height_mm", 0.20)),
+                    thickness_mm=float(data.get("thickness_mm", 0.035)),
+                    spacing_mm=float(data.get("spacing_mm", 0.25)),
+                    er_substrate=float(data.get("er_substrate", 4.2)),
+                    soldermask_thickness_mm=float(data.get("soldermask_thickness_mm", 0.025)),
+                    er_soldermask=float(data.get("er_soldermask", 3.8)),
+                    target_z0_ohm=None if raw_target in (None, "") else float(raw_target),
+                    refinement=int(data.get("refinement", 1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_board_via_fix(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_board_via_fix
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_board_via_fix(
+                    n_vias=int(data.get("n_vias", 2)),
+                    drill_mm=float(data.get("drill_mm", 0.25)),
+                    plating_um=float(data.get("plating_um", 20.0)),
+                    board_thickness_mm=float(data.get("board_thickness_mm", 1.6)),
+                    current_a=float(data.get("current_a", 4.0)),
+                    power_thermal_w=float(data.get("power_thermal_w", 1.5)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    add_vias_delta=int(data.get("add_vias_delta", 4)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_3d_transient(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_3d_transient
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_3d_transient(
+                    power_w=float(data.get("power_w", 4.0)),
+                    tim_thickness_mm=float(data.get("tim_thickness_mm", 0.25)),
+                    k_tim=float(data.get("k_tim", 3.0)),
+                    duration_s=float(data.get("duration_s", 5.0)),
+                    h_bot_w_m2k=float(data.get("h_bot_w_m2k", 450.0)),
+                    nx=int(data.get("nx", 8)),
+                    ny=int(data.get("ny", 8)),
+                    n_steps=int(data.get("n_steps", 25)),
+                    uniform_1d_check=bool(data.get("uniform_1d_check", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ac_proximity_fvm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ac_proximity_fvm
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_ac_proximity_fvm(
+                    width_mm=float(data.get("width_mm", 0.50)),
+                    thickness_mm=float(data.get("thickness_mm", 0.070)),
+                    spacing_mm=float(data.get("spacing_mm", 0.25)),
+                    freq_mhz=float(data.get("freq_mhz", 1.0)),
+                    mode=str(data.get("mode", "anti_phase")),
+                    nx=int(data.get("nx", 8)),
+                    ny=int(data.get("ny", 4)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ibis_lossy_eye(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_ibis_lossy_eye
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_ibis_lossy_eye(
+                    v_dd_v=float(data.get("v_dd_v", 1.8)),
+                    line_length_mm=float(data.get("line_length_mm", 150.0)),
+                    data_rate_gbps=float(data.get("data_rate_gbps", 4.0)),
+                    r_term_ohm=float(data.get("r_term_ohm", 50.0)),
+                    c_load_pf=float(data.get("c_load_pf", 0.25)),
+                    alpha_skin_db_per_m_sqrt_ghz=float(
+                        data.get("alpha_skin_db_per_m_sqrt_ghz", 8.0)
+                    ),
+                    alpha_diel_db_per_m_ghz=float(data.get("alpha_diel_db_per_m_ghz", 14.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_adaptive_gci_2d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_adaptive_gci_2d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_adaptive_gci_2d(
+                    length_mm=float(data.get("length_mm", 4.0)),
+                    width_mm=float(data.get("width_mm", 2.0)),
+                    neck_length_mm=float(data.get("neck_length_mm", 1.0)),
+                    neck_width_mm=float(data.get("neck_width_mm", 0.6)),
+                    copper_thickness_um=float(data.get("copper_thickness_um", 35.0)),
+                    nx_coarse=int(data.get("nx_coarse", 12)),
+                    ny_coarse=int(data.get("ny_coarse", 6)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pulsed_copper_fvm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pulsed_copper_fvm
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_pulsed_copper_fvm(
+                    length_mm=float(data.get("length_mm", 20.0)),
+                    width_mm=float(data.get("width_mm", 0.50)),
+                    thickness_um=float(data.get("thickness_um", 35.0)),
+                    pulse_current_a=float(data.get("pulse_current_a", 18.0)),
+                    pulse_ms=float(data.get("pulse_ms", 10.0)),
+                    h_sub_w_m2k=float(data.get("h_sub_w_m2k", 250.0)),
+                    adiabatic_ends=bool(data.get("adiabatic_ends", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pdn_decap_opt(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pdn_decap_opt
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_pdn_decap_opt(
+                    z_target_ohm=float(data.get("z_target_ohm", 0.050)),
+                    l_spread_nh=float(data.get("l_spread_nh", 0.35)),
+                    max_added=int(data.get("max_added", 10)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_step_tim_void_3d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_step_tim_void_3d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_step_tim_void_3d(
+                    power_w=float(data.get("power_w", 12.0)),
+                    tim_thickness_mm=float(data.get("tim_thickness_mm", 0.20)),
+                    k_tim=float(data.get("k_tim", 3.5)),
+                    void_area_fraction=float(data.get("void_area_fraction", 0.15)),
+                    pressure_kpa=float(data.get("pressure_kpa", 100.0)),
+                    uniform_1d_check=bool(data.get("uniform_1d_check", False)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_via_3d_gci(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_via_3d_gci
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_via_3d_gci(
+                    pitch_mm=float(data.get("pitch_mm", 1.2)),
+                    board_thickness_mm=float(data.get("board_thickness_mm", 1.6)),
+                    drill_radius_mm=float(data.get("drill_radius_mm", 0.15)),
+                    plating_um=float(data.get("plating_um", 25.0)),
+                    n_base=int(data.get("n_base", 6)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_foster_cauer_rc(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_foster_cauer_rc
+
+        data = self._decode_json_object(body)
+        rp = data.get("r_poles_k_w", [0.45, 1.20, 2.80, 4.50])
+        tp = data.get("tau_poles_s", [0.002, 0.035, 0.40, 5.0])
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_foster_cauer_rc(
+                    r_poles_k_w=tuple(float(x) for x in rp),
+                    tau_poles_s=tuple(float(x) for x in tp),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_electrothermal_3d(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_electrothermal_3d
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_electrothermal_3d(
+                    v_drop_v=float(data.get("v_drop_v", 0.025)),
+                    cu_thickness_um=float(data.get("cu_thickness_um", 70.0)),
+                    h_bot_w_m2k=float(data.get("h_bot_w_m2k", 120.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_board_signoff_bundle(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_signoff_bundle
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_signoff_bundle(
+                    trace_width_mm=float(data.get("trace_width_mm", 0.35)),
+                    dielectric_h_mm=float(data.get("dielectric_h_mm", 0.20)),
+                    er=float(data.get("er", 4.2)),
+                    via_current_a=float(data.get("via_current_a", 4.0)),
+                    pkg_power_w=float(data.get("pkg_power_w", 10.0)),
+                    tim_void_fraction=float(data.get("tim_void_fraction", 0.10)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_impedance_tune_fvm(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_impedance_tune_fvm
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_impedance_tune_fvm(
+                    topology=str(data.get("topology", "microstrip")),
+                    target_z0_ohm=float(data.get("target_z0_ohm", 50.0)),
+                    initial_width_mm=float(data.get("initial_width_mm", 0.25)),
+                    height_mm=float(data.get("height_mm", 0.20)),
+                    er=float(data.get("er", 4.2)),
+                    soldermask_thickness_mm=float(data.get("soldermask_thickness_mm", 0.020)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_mixed_mode_4p(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_mixed_mode_4p
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_mixed_mode_4p(
+                    length_mm=float(data.get("length_mm", 50.0)),
+                    z_even_ohm=float(data.get("z_even_ohm", 62.0)),
+                    z_odd_ohm=float(data.get("z_odd_ohm", 42.0)),
+                    freq_ghz=float(data.get("freq_ghz", 5.0)),
+                    skew_ps=float(data.get("skew_ps", 0.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_thermal_place_opt(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_thermal_place_opt
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_thermal_place_opt(
+                    board_x_mm=float(data.get("board_x_mm", 80.0)),
+                    board_y_mm=float(data.get("board_y_mm", 60.0)),
+                    h_conv_w_m2k=float(data.get("h_conv_w_m2k", 25.0)),
+                    k_xy_w_mk=float(data.get("k_xy_w_mk", 22.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_buck_switch_ode(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_buck_switch_ode
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_buck_switch_ode(
+                    v_in_v=float(data.get("v_in_v", 12.0)),
+                    duty=float(data.get("duty", 0.275)),
+                    f_sw_khz=float(data.get("f_sw_khz", 500.0)),
+                    r_load_ohm=float(data.get("r_load_ohm", 1.65)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_switching_loss(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_switching_loss
+
+        data = self._decode_json_object(body)
+        for req in ("v_in_v", "v_out_v", "i_out_a", "f_sw_hz", "inductance_h"):
+            if data.get(req) is None:
+                raise BridgeValidationError(f"Missing required field {req!r}.")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_switching_loss(
+                    v_in_v=float(data["v_in_v"]),
+                    v_out_v=float(data["v_out_v"]),
+                    i_out_a=float(data["i_out_a"]),
+                    f_sw_hz=float(data["f_sw_hz"]),
+                    inductance_h=float(data["inductance_h"]),
+                    rds_on_25c_ohm=float(data.get("rds_on_25c_ohm", 0.015)),
+                    qg_c=float(data.get("qg_c", 15.0e-9)),
+                    c_oss_f=float(data.get("c_oss_f", 200.0e-12)),
+                    t_rise_s=float(data.get("t_rise_s", 10.0e-9)),
+                    t_fall_s=float(data.get("t_fall_s", 10.0e-9)),
+                    r_th_ja_k_w=float(data.get("r_th_ja_k_w", 40.0)),
+                    dcr_25c_ohm=float(data.get("dcr_25c_ohm", 0.015)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    sweep_f_sw=bool(data.get("sweep_f_sw", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_diff_via_pair(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_diff_via_pair
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_diff_via_pair(
+                    pitch_mm=float(data.get("pitch_mm", 0.80)),
+                    drill_mm=float(data.get("drill_mm", 0.25)),
+                    pad_mm=float(data.get("pad_mm", 0.45)),
+                    antipad_mm=float(data.get("antipad_mm", 0.90)),
+                    active_length_mm=float(data.get("active_length_mm", 0.80)),
+                    stub_length_mm=float(data.get("stub_length_mm", 0.60)),
+                    er=float(data.get("er", 4.0)),
+                    tan_delta=float(data.get("tan_delta", 0.015)),
+                    n_planes=int(data.get("n_planes", 4)),
+                    n_gnd_stitch_vias=int(data.get("n_gnd_stitch_vias", 2)),
+                    gnd_stitch_radius_mm=float(data.get("gnd_stitch_radius_mm", 1.0)),
+                    z_diff_ref_ohm=float(data.get("z_diff_ref_ohm", 100.0)),
+                    f_nyquist_hz=float(data.get("f_nyquist_hz", 14.0e9)),
+                    optimize_antipad=bool(data.get("optimize_antipad", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_ac_harmonic_loss(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_ac_harmonic_loss
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_ac_harmonic_loss(
+                    waveform=str(data.get("waveform", "triangular")),
+                    width_mm=float(data.get("width_mm", 2.0)),
+                    thickness_um=float(data.get("thickness_um", 70.0)),
+                    gap_um=float(data.get("gap_um", 200.0)),
+                    i_dc_a=float(data.get("i_dc_a", 0.0)),
+                    i_peak_a=float(data.get("i_peak_a", 1.0)),
+                    f_sw_hz=float(data.get("f_sw_hz", 500.0e3)),
+                    duty_cycle=float(data.get("duty_cycle", 0.5)),
+                    rise_frac=float(data.get("rise_frac", 0.02)),
+                    n_harmonics=int(data.get("n_harmonics", 15)),
+                    temp_c=float(data.get("temp_c", 25.0)),
+                    foil_mode=str(data.get("foil_mode", "analytical_1d")),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_panel_thermal(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_panel_thermal
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_panel_thermal(
+                    nx=int(data.get("nx", 3)),
+                    ny=int(data.get("ny", 3)),
+                    board_width_mm=float(data.get("board_width_mm", 40.0)),
+                    board_height_mm=float(data.get("board_height_mm", 40.0)),
+                    board_power_w=float(data.get("board_power_w", 2.5)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    h_conv_w_m2k=float(data.get("h_conv_w_m2k", 12.0)),
+                    emissivity=float(data.get("emissivity", 0.85)),
+                    tab_conductance_w_k=float(data.get("tab_conductance_w_k", 0.08)),
+                    edge_cooling_factor=float(data.get("edge_cooling_factor", 1.15)),
+                    max_board_temp_c=float(data.get("max_board_temp_c", 85.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_board_thermal_rc(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_board_thermal_rc_on_board
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        refdes = str(data.get("refdes") or "").strip()
+        if not refdes:
+            raise BridgeValidationError("Field 'refdes' is required.")
+        board = _study_board(entry)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_board_thermal_rc_on_board(
+                    board,
+                    refdes=refdes,
+                    power_w=float(data.get("power_w", 0.5)),
+                    side_mm=float(data.get("side_mm", 6.0)),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    duration_s=float(data.get("duration_s", 5.0)),
+                    dt_s=float(data.get("dt_s", 0.25)),
+                    n_stages=int(data.get("n_stages", 4)),
+                    lateral_bc=str(data.get("lateral_bc", "robin_25d")),
+                    assume_nominal_materials=bool(data.get("assume_nominal_materials", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        resp["board_token"] = entry.board_token
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_tim_stack(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_tim_stack
+
+        data = self._decode_json_object(body)
+        layers = data.get("layers")
+        if not isinstance(layers, list) or not layers:
+            raise BridgeValidationError("Field 'layers' must be a non-empty array.")
+        if data.get("power_w") is None:
+            raise BridgeValidationError("Missing required field 'power_w'.")
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_tim_stack(
+                    layers=layers,
+                    power_w=float(data["power_w"]),
+                    ambient_c=float(data.get("ambient_c", 25.0)),
+                    heatsink_area_mm2=float(data.get("heatsink_area_mm2", 2500.0)),
+                    heatsink_base_mm=float(data.get("heatsink_base_mm", 3.0)),
+                    heatsink_k_w_mk=float(data.get("heatsink_k_w_mk", 200.0)),
+                    h_sink_w_m2k=float(data.get("h_sink_w_m2k", 40.0)),
+                    tj_max_c=float(data.get("tj_max_c", 125.0)),
+                    include_airflow_sweep=bool(data.get("include_airflow_sweep", True)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError, KeyError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_esd_tvs_clamp(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.signal_service import run_signal_esd_tvs_clamp
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_signal_esd_tvs_clamp(
+                    v_charge_kv=float(data.get("v_charge_kv", 8.0)),
+                    tvs_v_br_v=float(data.get("tvs_v_br_v", 5.5)),
+                    tvs_r_dyn_ohm=float(data.get("tvs_r_dyn_ohm", 0.25)),
+                    tvs_l_stub_nh=float(data.get("tvs_l_stub_nh", 1.5)),
+                    r_series_ohm=float(data.get("r_series_ohm", 10.0)),
+                    l_series_nh=float(data.get("l_series_nh", 2.0)),
+                    ic_v_clamp_v=float(data.get("ic_v_clamp_v", 7.0)),
+                    ic_r_dyn_ohm=float(data.get("ic_r_dyn_ohm", 1.5)),
+                    ic_c_pin_pf=float(data.get("ic_c_pin_pf", 5.0)),
+                    ic_max_peak_v=float(data.get("ic_max_peak_v", 18.0)),
+                    ic_max_peak_a=float(data.get("ic_max_peak_a", 3.5)),
+                    duration_ns=float(data.get("duration_ns", 100.0)),
+                    dt_ns=float(data.get("dt_ns", 0.1)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_bga_escape(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_bga_escape
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_bga_escape(
+                    rows=int(data.get("rows", 16)),
+                    cols=int(data.get("cols", 16)),
+                    pitch_mm=float(data.get("pitch_mm", 0.80)),
+                    pad_mm=float(data.get("pad_mm", 0.40)),
+                    trace_width_mm=float(data.get("trace_width_mm", 0.10)),
+                    clearance_mm=float(data.get("clearance_mm", 0.10)),
+                    dogbone_via_pad_mm=float(data.get("dogbone_via_pad_mm", 0.45)),
+                    dogbone_via_drill_mm=float(data.get("dogbone_via_drill_mm", 0.20)),
+                    pwr_gnd_ratio=float(data.get("pwr_gnd_ratio", 0.25)),
+                    depop_rows=int(data.get("depop_rows", 0)),
+                    depop_cols=int(data.get("depop_cols", 0)),
+                    hdi_microvia_pad_mm=float(data.get("hdi_microvia_pad_mm", 0.25)),
+                    hdi_microvia_drill_mm=float(data.get("hdi_microvia_drill_mm", 0.10)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_pdn_droop(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_pdn_droop
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_pdn_droop(
+                    v_nom_v=float(data.get("v_nom_v", 1.2)),
+                    droop_limit_pct=float(data.get("droop_limit_pct", 5.0)),
+                    c_bulk_f=float(data.get("c_bulk_f", 220.0e-6)),
+                    c_cer_f=float(data.get("c_cer_f", 47.0e-6)),
+                    esl_cer_h=float(data.get("esl_cer_h", 0.15e-9)),
+                    i_base_a=float(data.get("i_base_a", 0.5)),
+                    i_step_a=float(data.get("i_step_a", 6.0)),
+                    t_rise_s=float(data.get("t_rise_s", 10.0e-9)),
+                    duration_s=float(data.get("duration_s", 12.0e-6)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_reliability(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.services.power_service import run_power_reliability
+
+        data = self._decode_json_object(body)
+        with self.server.solve_semaphore:
+            try:
+                resp = run_power_reliability(
+                    tj_use_c=float(data.get("tj_use_c", 85.0)),
+                    tj_rated_c=float(data.get("tj_rated_c", 125.0)),
+                    ic_base_life_hours=float(data.get("ic_base_life_hours", 50_000.0)),
+                    cap_temp_c=float(data.get("cap_temp_c", 65.0)),
+                    cap_rated_c=float(data.get("cap_rated_c", 105.0)),
+                    cap_base_hours=float(data.get("cap_base_hours", 5_000.0)),
+                    trace_j_use_a_mm2=float(data.get("trace_j_use_a_mm2", 150.0)),
+                    trace_j_ref_a_mm2=float(data.get("trace_j_ref_a_mm2", 300.0)),
+                    trace_temp_c=float(data.get("trace_temp_c", 75.0)),
+                    target_life_hours=float(data.get("target_life_hours", 40_000.0)),
+                    surface="ext_ui",
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
 
 
 _BoardHandlersMixin = BoardController

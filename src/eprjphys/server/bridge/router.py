@@ -40,6 +40,160 @@ _SOLVE_CANCEL_PATHS: frozenset[str] = frozenset(
         "/api/v1/integrity",
         "/api/v1/gnd-return/scan",
         "/api/v1/gnd-return/identify",
+        "/api/v1/study/ibis-boundary",
+        "/api/v1/study/via-3d",
+        "/api/v1/study/thermal-volume",
+        "/api/v1/study/step-contact",
+        "/api/v1/study/thermal-stress",
+        "/api/v1/study/copper-neck",
+        "/api/v1/study/diff-mode",
+        "/api/v1/study/signoff-dossier",
+        "/api/v1/study/pdn-cavity",
+        "/api/v1/study/emi-radiated",
+        "/api/v1/study/si-equalization",
+        "/api/v1/study/hv-creepage",
+        "/api/v1/study/peec-loop",
+        "/api/v1/study/vector-fit",
+        "/api/v1/study/mlcc-derating",
+        "/api/v1/study/copper-fusing",
+        "/api/v1/study/smps-stability",
+        "/api/v1/study/stencil-dfm",
+        "/api/v1/study/impedance-yield",
+        "/api/v1/study/switching-loss",
+        "/api/v1/study/diff-via-pair",
+        "/api/v1/study/ac-harmonic-loss",
+        "/api/v1/study/panel-thermal",
+        "/api/v1/study/board-thermal-rc",
+        "/api/v1/study/tim-stack",
+        "/api/v1/study/esd-tvs-clamp",
+        "/api/v1/study/bga-escape",
+        "/api/v1/study/pdn-droop",
+        "/api/v1/study/reliability",
+        "/api/v1/study/ibis-multidrop",
+        "/api/v1/study/via-reliability",
+        "/api/v1/study/step-compact-rc",
+        "/api/v1/study/mtl-crosstalk",
+        "/api/v1/study/surge-copper",
+        "/api/v1/study/ibis-ssn",
+        "/api/v1/study/thermal-placement",
+        "/api/v1/study/power-sequencing",
+        "/api/v1/study/parallel-bus",
+        "/api/v1/study/serpentine-delay",
+        "/api/v1/study/soldermask-effect",
+        "/api/v1/study/esd-models",
+        "/api/v1/study/thermal-relief",
+        "/api/v1/study/fiber-weave",
+        "/api/v1/study/channel-loss",
+        "/api/v1/study/via-fill",
+        "/api/v1/study/emi-filter",
+        "/api/v1/study/heatsink-fin",
+        "/api/v1/study/tdr-profile",
+        "/api/v1/study/inductor-loss",
+        "/api/v1/study/planar-spiral",
+        "/api/v1/study/thermal-spreading",
+        "/api/v1/study/decap-synth",
+        "/api/v1/study/channel-eye",
+        "/api/v1/study/busbar-lorentz",
+        "/api/v1/study/pcb-vibration",
+        "/api/v1/study/efield-2d",
+        "/api/v1/study/dcdc-bode",
+        "/api/v1/study/enclosure-thermal",
+        "/api/v1/study/rf-match",
+        "/api/v1/study/trace-fuse-1d",
+        "/api/v1/study/mixed-mode-sparam",
+        "/api/v1/study/planar-transformer",
+        "/api/v1/study/mosfet-soa",
+        "/api/v1/study/magnetic-shield",
+        "/api/v1/study/solder-fatigue",
+        "/api/v1/study/board-audit",
+        "/api/v1/study/touchstone-validate",
+        "/api/v1/study/tline-fvm-2d",
+        "/api/v1/study/bms-thermal",
+        "/api/v1/study/led-thermal",
+        "/api/v1/study/cable-shield",
+        "/api/v1/study/ldo-psrr",
+        "/api/v1/study/crystal-margin",
+        "/api/v1/study/ntc-budget",
+        "/api/v1/study/shunt-kelvin",
+        "/api/v1/study/gate-ringing",
+        "/api/v1/study/flyback-snubber",
+        "/api/v1/study/bus-stub-reflection",
+        "/api/v1/study/patch-antenna",
+        "/api/v1/study/wilkinson-divider",
+        "/api/v1/study/adc-settling",
+        "/api/v1/study/via-stub",
+        "/api/v1/study/branchline-90",
+        "/api/v1/study/poe-magnetics",
+        "/api/v1/study/pfc-bulk",
+        "/api/v1/study/opamp-cload",
+        "/api/v1/study/usb-pd-thermal",
+        "/api/v1/study/rogowski-coil",
+        "/api/v1/study/fuse-coordination",
+        "/api/v1/study/mlcc-acoustic",
+        "/api/v1/study/thermal-2d-pde",
+        "/api/v1/study/coupled-filter",
+        "/api/v1/study/buck-ripple",
+        "/api/v1/study/enclosure-slot-se",
+        "/api/v1/study/thermal-via-array",
+        "/api/v1/study/ddr-flyby",
+        "/api/v1/study/tvs-surge-8-20",
+        "/api/v1/study/inverter-3ph",
+        "/api/v1/study/coaxial-via",
+        "/api/v1/study/class-d-filter",
+        "/api/v1/study/solar-string",
+        "/api/v1/study/rat-race-180",
+        "/api/v1/study/llc-fha",
+        "/api/v1/study/wpt-coils",
+        "/api/v1/study/rtd-pt100",
+        "/api/v1/study/thermocouple-cjc",
+        "/api/v1/study/bga-ir-em",
+        "/api/v1/study/stepper-chopper",
+        "/api/v1/study/tvs-cap-eye",
+        "/api/v1/study/flex-bend",
+        "/api/v1/study/multicond-fvm-2d",
+        "/api/v1/study/pdn-cavity-eigen",
+        "/api/v1/study/electrothermal-2d-fvm",
+        "/api/v1/study/thermal-3d-axi",
+        "/api/v1/study/mna-pdn-transient",
+        "/api/v1/study/eddy-skin-2d",
+        "/api/v1/study/peec-3d-inductance",
+        "/api/v1/study/thermal-stress-2d-fem",
+        "/api/v1/study/fdtd-1d-tdr",
+        "/api/v1/study/hv-creepage-2d",
+        "/api/v1/study/rectifier-periodic",
+        "/api/v1/study/bessel-skin",
+        "/api/v1/study/krylov-thermal-rom",
+        "/api/v1/study/board-stackup-pde",
+        "/api/v1/study/lhs-si-yield",
+        "/api/v1/study/redheffer-cascade",
+        "/api/v1/study/mag-gap-2d",
+        "/api/v1/study/serdes-eq-ber",
+        "/api/v1/study/gan-commutation",
+        "/api/v1/study/thermal-homog-3d",
+        "/api/v1/study/pwm-emi-spectrum",
+        "/api/v1/study/siw-waveguide",
+        "/api/v1/study/moisture-caf",
+        "/api/v1/study/battery-2rc-ecm",
+        "/api/v1/study/enclosure-radiosity",
+        "/api/v1/study/cmos-runaway",
+        "/api/v1/study/meander-delay",
+        "/api/v1/study/soldermask-fvm",
+        "/api/v1/study/board-via-fix",
+        "/api/v1/study/thermal-3d-transient",
+        "/api/v1/study/ac-proximity-fvm",
+        "/api/v1/study/ibis-lossy-eye",
+        "/api/v1/study/adaptive-gci-2d",
+        "/api/v1/study/pulsed-copper-fvm",
+        "/api/v1/study/pdn-decap-opt",
+        "/api/v1/study/step-tim-void-3d",
+        "/api/v1/study/via-3d-gci",
+        "/api/v1/study/foster-cauer-rc",
+        "/api/v1/study/electrothermal-3d",
+        "/api/v1/study/board-signoff-bundle",
+        "/api/v1/study/impedance-tune-fvm",
+        "/api/v1/study/mixed-mode-4p",
+        "/api/v1/study/thermal-place-opt",
+        "/api/v1/study/buck-switch-ode",
         "/api/v1/gate/collision",
         "/api/v1/vcs/diff",
     }
@@ -804,6 +958,160 @@ def build_bridge_route_table() -> RouteTable:
         _post("/api/v1/gnd-return/scan", _post_gnd_return_scan),
         _post("/api/v1/study/dc-via/preview", _post_study_preview),
         _post("/api/v1/study/return/preview", _post_study_preview),
+        _post("/api/v1/study/ibis-boundary", _post_study_ibis_boundary),
+        _post("/api/v1/study/via-3d", _post_study_via_3d),
+        _post("/api/v1/study/thermal-volume", _post_study_thermal_volume),
+        _post("/api/v1/study/step-contact", _post_study_step_contact),
+        _post("/api/v1/study/thermal-stress", _post_study_thermal_stress),
+        _post("/api/v1/study/copper-neck", _post_study_copper_neck),
+        _post("/api/v1/study/diff-mode", _post_study_diff_mode),
+        _post("/api/v1/study/signoff-dossier", _post_study_signoff_dossier),
+        _post("/api/v1/study/pdn-cavity", _post_study_pdn_cavity),
+        _post("/api/v1/study/emi-radiated", _post_study_emi_radiated),
+        _post("/api/v1/study/si-equalization", _post_study_si_equalization),
+        _post("/api/v1/study/hv-creepage", _post_study_hv_creepage),
+        _post("/api/v1/study/peec-loop", _post_study_peec_loop),
+        _post("/api/v1/study/vector-fit", _post_study_vector_fit),
+        _post("/api/v1/study/mlcc-derating", _post_study_mlcc_derating),
+        _post("/api/v1/study/copper-fusing", _post_study_copper_fusing),
+        _post("/api/v1/study/smps-stability", _post_study_smps_stability),
+        _post("/api/v1/study/stencil-dfm", _post_study_stencil_dfm),
+        _post("/api/v1/study/impedance-yield", _post_study_impedance_yield),
+        _post("/api/v1/study/switching-loss", _post_study_switching_loss),
+        _post("/api/v1/study/diff-via-pair", _post_study_diff_via_pair),
+        _post("/api/v1/study/ac-harmonic-loss", _post_study_ac_harmonic_loss),
+        _post("/api/v1/study/panel-thermal", _post_study_panel_thermal),
+        _post("/api/v1/study/board-thermal-rc", _post_study_board_thermal_rc),
+        _post("/api/v1/study/tim-stack", _post_study_tim_stack),
+        _post("/api/v1/study/esd-tvs-clamp", _post_study_esd_tvs_clamp),
+        _post("/api/v1/study/bga-escape", _post_study_bga_escape),
+        _post("/api/v1/study/pdn-droop", _post_study_pdn_droop),
+        _post("/api/v1/study/reliability", _post_study_reliability),
+        _post("/api/v1/study/ibis-multidrop", _post_study_ibis_multidrop),
+        _post("/api/v1/study/via-reliability", _post_study_via_reliability),
+        _post("/api/v1/study/step-compact-rc", _post_study_step_compact_rc),
+        _post("/api/v1/study/mtl-crosstalk", _post_study_mtl_crosstalk),
+        _post("/api/v1/study/surge-copper", _post_study_surge_copper),
+        _post("/api/v1/study/ibis-ssn", _post_study_ibis_ssn),
+        _post("/api/v1/study/thermal-placement", _post_study_thermal_placement),
+        _post("/api/v1/study/power-sequencing", _post_study_power_sequencing),
+        _post("/api/v1/study/parallel-bus", _post_study_parallel_bus),
+        _post("/api/v1/study/serpentine-delay", _post_study_serpentine_delay),
+        _post("/api/v1/study/soldermask-effect", _post_study_soldermask_effect),
+        _post("/api/v1/study/esd-models", _post_study_esd_models),
+        _post("/api/v1/study/thermal-relief", _post_study_thermal_relief),
+        _post("/api/v1/study/fiber-weave", _post_study_fiber_weave),
+        _post("/api/v1/study/channel-loss", _post_study_channel_loss),
+        _post("/api/v1/study/via-fill", _post_study_via_fill),
+        _post("/api/v1/study/emi-filter", _post_study_emi_filter),
+        _post("/api/v1/study/heatsink-fin", _post_study_heatsink_fin),
+        _post("/api/v1/study/tdr-profile", _post_study_tdr_profile),
+        _post("/api/v1/study/inductor-loss", _post_study_inductor_loss),
+        _post("/api/v1/study/planar-spiral", _post_study_planar_spiral),
+        _post("/api/v1/study/thermal-spreading", _post_study_thermal_spreading),
+        _post("/api/v1/study/decap-synth", _post_study_decap_synth),
+        _post("/api/v1/study/channel-eye", _post_study_channel_eye),
+        _post("/api/v1/study/busbar-lorentz", _post_study_busbar_lorentz),
+        _post("/api/v1/study/pcb-vibration", _post_study_pcb_vibration),
+        _post("/api/v1/study/efield-2d", _post_study_efield_2d),
+        _post("/api/v1/study/dcdc-bode", _post_study_dcdc_bode),
+        _post("/api/v1/study/enclosure-thermal", _post_study_enclosure_thermal),
+        _post("/api/v1/study/rf-match", _post_study_rf_match),
+        _post("/api/v1/study/trace-fuse-1d", _post_study_trace_fuse_1d),
+        _post("/api/v1/study/mixed-mode-sparam", _post_study_mixed_mode_sparam),
+        _post("/api/v1/study/planar-transformer", _post_study_planar_transformer),
+        _post("/api/v1/study/mosfet-soa", _post_study_mosfet_soa),
+        _post("/api/v1/study/magnetic-shield", _post_study_magnetic_shield),
+        _post("/api/v1/study/solder-fatigue", _post_study_solder_fatigue),
+        _post("/api/v1/study/board-audit", _post_study_board_audit),
+        _post("/api/v1/study/touchstone-validate", _post_study_touchstone_validate),
+        _post("/api/v1/study/tline-fvm-2d", _post_study_tline_fvm_2d),
+        _post("/api/v1/study/bms-thermal", _post_study_bms_thermal),
+        _post("/api/v1/study/led-thermal", _post_study_led_thermal),
+        _post("/api/v1/study/cable-shield", _post_study_cable_shield),
+        _post("/api/v1/study/ldo-psrr", _post_study_ldo_psrr),
+        _post("/api/v1/study/crystal-margin", _post_study_crystal_margin),
+        _post("/api/v1/study/ntc-budget", _post_study_ntc_budget),
+        _post("/api/v1/study/shunt-kelvin", _post_study_shunt_kelvin),
+        _post("/api/v1/study/gate-ringing", _post_study_gate_ringing),
+        _post("/api/v1/study/flyback-snubber", _post_study_flyback_snubber),
+        _post("/api/v1/study/bus-stub-reflection", _post_study_bus_stub_reflection),
+        _post("/api/v1/study/patch-antenna", _post_study_patch_antenna),
+        _post("/api/v1/study/wilkinson-divider", _post_study_wilkinson_divider),
+        _post("/api/v1/study/adc-settling", _post_study_adc_settling),
+        _post("/api/v1/study/via-stub", _post_study_via_stub),
+        _post("/api/v1/study/branchline-90", _post_study_branchline_90),
+        _post("/api/v1/study/poe-magnetics", _post_study_poe_magnetics),
+        _post("/api/v1/study/pfc-bulk", _post_study_pfc_bulk),
+        _post("/api/v1/study/opamp-cload", _post_study_opamp_cload),
+        _post("/api/v1/study/usb-pd-thermal", _post_study_usb_pd_thermal),
+        _post("/api/v1/study/rogowski-coil", _post_study_rogowski_coil),
+        _post("/api/v1/study/fuse-coordination", _post_study_fuse_coordination),
+        _post("/api/v1/study/mlcc-acoustic", _post_study_mlcc_acoustic),
+        _post("/api/v1/study/thermal-2d-pde", _post_study_thermal_2d_pde),
+        _post("/api/v1/study/coupled-filter", _post_study_coupled_filter),
+        _post("/api/v1/study/buck-ripple", _post_study_buck_ripple),
+        _post("/api/v1/study/enclosure-slot-se", _post_study_enclosure_slot_se),
+        _post("/api/v1/study/thermal-via-array", _post_study_thermal_via_array),
+        _post("/api/v1/study/ddr-flyby", _post_study_ddr_flyby),
+        _post("/api/v1/study/tvs-surge-8-20", _post_study_tvs_surge_8_20),
+        _post("/api/v1/study/inverter-3ph", _post_study_inverter_3ph),
+        _post("/api/v1/study/coaxial-via", _post_study_coaxial_via),
+        _post("/api/v1/study/class-d-filter", _post_study_class_d_filter),
+        _post("/api/v1/study/solar-string", _post_study_solar_string),
+        _post("/api/v1/study/rat-race-180", _post_study_rat_race_180),
+        _post("/api/v1/study/llc-fha", _post_study_llc_fha),
+        _post("/api/v1/study/wpt-coils", _post_study_wpt_coils),
+        _post("/api/v1/study/rtd-pt100", _post_study_rtd_pt100),
+        _post("/api/v1/study/thermocouple-cjc", _post_study_thermocouple_cjc),
+        _post("/api/v1/study/bga-ir-em", _post_study_bga_ir_em),
+        _post("/api/v1/study/stepper-chopper", _post_study_stepper_chopper),
+        _post("/api/v1/study/tvs-cap-eye", _post_study_tvs_cap_eye),
+        _post("/api/v1/study/flex-bend", _post_study_flex_bend),
+        _post("/api/v1/study/multicond-fvm-2d", _post_study_multicond_fvm_2d),
+        _post("/api/v1/study/pdn-cavity-eigen", _post_study_pdn_cavity_eigen),
+        _post("/api/v1/study/electrothermal-2d-fvm", _post_study_electrothermal_2d_fvm),
+        _post("/api/v1/study/thermal-3d-axi", _post_study_thermal_3d_axi),
+        _post("/api/v1/study/mna-pdn-transient", _post_study_mna_pdn_transient),
+        _post("/api/v1/study/eddy-skin-2d", _post_study_eddy_skin_2d),
+        _post("/api/v1/study/peec-3d-inductance", _post_study_peec_3d_inductance),
+        _post("/api/v1/study/thermal-stress-2d-fem", _post_study_thermal_stress_2d_fem),
+        _post("/api/v1/study/fdtd-1d-tdr", _post_study_fdtd_1d_tdr),
+        _post("/api/v1/study/hv-creepage-2d", _post_study_hv_creepage_2d),
+        _post("/api/v1/study/rectifier-periodic", _post_study_rectifier_periodic),
+        _post("/api/v1/study/bessel-skin", _post_study_bessel_skin),
+        _post("/api/v1/study/krylov-thermal-rom", _post_study_krylov_thermal_rom),
+        _post("/api/v1/study/board-stackup-pde", _post_study_board_stackup_pde),
+        _post("/api/v1/study/lhs-si-yield", _post_study_lhs_si_yield),
+        _post("/api/v1/study/redheffer-cascade", _post_study_redheffer_cascade),
+        _post("/api/v1/study/mag-gap-2d", _post_study_mag_gap_2d),
+        _post("/api/v1/study/serdes-eq-ber", _post_study_serdes_eq_ber),
+        _post("/api/v1/study/gan-commutation", _post_study_gan_commutation),
+        _post("/api/v1/study/thermal-homog-3d", _post_study_thermal_homog_3d),
+        _post("/api/v1/study/pwm-emi-spectrum", _post_study_pwm_emi_spectrum),
+        _post("/api/v1/study/siw-waveguide", _post_study_siw_waveguide),
+        _post("/api/v1/study/moisture-caf", _post_study_moisture_caf),
+        _post("/api/v1/study/battery-2rc-ecm", _post_study_battery_2rc_ecm),
+        _post("/api/v1/study/enclosure-radiosity", _post_study_enclosure_radiosity),
+        _post("/api/v1/study/cmos-runaway", _post_study_cmos_runaway),
+        _post("/api/v1/study/meander-delay", _post_study_meander_delay),
+        _post("/api/v1/study/soldermask-fvm", _post_study_soldermask_fvm),
+        _post("/api/v1/study/board-via-fix", _post_study_board_via_fix),
+        _post("/api/v1/study/thermal-3d-transient", _post_study_thermal_3d_transient),
+        _post("/api/v1/study/ac-proximity-fvm", _post_study_ac_proximity_fvm),
+        _post("/api/v1/study/ibis-lossy-eye", _post_study_ibis_lossy_eye),
+        _post("/api/v1/study/adaptive-gci-2d", _post_study_adaptive_gci_2d),
+        _post("/api/v1/study/pulsed-copper-fvm", _post_study_pulsed_copper_fvm),
+        _post("/api/v1/study/pdn-decap-opt", _post_study_pdn_decap_opt),
+        _post("/api/v1/study/step-tim-void-3d", _post_study_step_tim_void_3d),
+        _post("/api/v1/study/via-3d-gci", _post_study_via_3d_gci),
+        _post("/api/v1/study/foster-cauer-rc", _post_study_foster_cauer_rc),
+        _post("/api/v1/study/electrothermal-3d", _post_study_electrothermal_3d),
+        _post("/api/v1/study/board-signoff-bundle", _post_study_board_signoff_bundle),
+        _post("/api/v1/study/impedance-tune-fvm", _post_study_impedance_tune_fvm),
+        _post("/api/v1/study/mixed-mode-4p", _post_study_mixed_mode_4p),
+        _post("/api/v1/study/thermal-place-opt", _post_study_thermal_place_opt),
+        _post("/api/v1/study/buck-switch-ode", _post_study_buck_switch_ode),
         _post("/api/v1/recheck", _post_recheck),
         _post("/api/recheck", _post_recheck),
         _post("/api/v1/report/comparison", _post_report_comparison),
@@ -914,6 +1222,1855 @@ def build_bridge_route_table() -> RouteTable:
         routes.append(_post(vcs_path, _post_vcs_or_ci, host_exempt=True))
 
     return RouteTable(tuple(routes))
+
+
+
+def _post_study_ibis_boundary(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ibis_boundary"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ibis_boundary",
+            lambda: ctx.board._handle_study_ibis_boundary(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_via_3d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via_3d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_via_3d",
+            lambda: ctx.board._handle_study_via_3d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_volume(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_volume"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_volume",
+            lambda: ctx.board._handle_study_thermal_volume(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_step_contact(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_step_contact"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_step_contact",
+            lambda: ctx.board._handle_study_step_contact(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_stress(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_stress"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_stress",
+            lambda: ctx.board._handle_study_thermal_stress(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_copper_neck(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_copper_neck"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_copper_neck",
+            lambda: ctx.board._handle_study_copper_neck(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_diff_mode(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_diff_mode"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_diff_mode",
+            lambda: ctx.board._handle_study_diff_mode(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_signoff_dossier(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_signoff_dossier"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_signoff_dossier",
+            lambda: ctx.board._handle_study_signoff_dossier(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pdn_cavity(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pdn_cavity"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pdn_cavity",
+            lambda: ctx.board._handle_study_pdn_cavity(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_emi_radiated(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_emi_radiated"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_emi_radiated",
+            lambda: ctx.board._handle_study_emi_radiated(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_si_equalization(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_si_equalization"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_si_equalization",
+            lambda: ctx.board._handle_study_si_equalization(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_hv_creepage(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_hv_creepage"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_hv_creepage",
+            lambda: ctx.board._handle_study_hv_creepage(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_peec_loop(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_peec_loop"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_peec_loop",
+            lambda: ctx.board._handle_study_peec_loop(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_vector_fit(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_vector_fit"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_vector_fit",
+            lambda: ctx.board._handle_study_vector_fit(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mlcc_derating(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mlcc_derating"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mlcc_derating",
+            lambda: ctx.board._handle_study_mlcc_derating(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_copper_fusing(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_copper_fusing"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_copper_fusing",
+            lambda: ctx.board._handle_study_copper_fusing(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_smps_stability(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_smps_stability"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_smps_stability",
+            lambda: ctx.board._handle_study_smps_stability(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_stencil_dfm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_stencil_dfm"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_stencil_dfm",
+            lambda: ctx.board._handle_study_stencil_dfm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_impedance_yield(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_impedance_yield"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_impedance_yield",
+            lambda: ctx.board._handle_study_impedance_yield(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_switching_loss(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_switching_loss"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_switching_loss",
+            lambda: ctx.board._handle_study_switching_loss(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_diff_via_pair(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_diff_via_pair"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_diff_via_pair",
+            lambda: ctx.board._handle_study_diff_via_pair(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ac_harmonic_loss(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ac_harmonic_loss"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ac_harmonic_loss",
+            lambda: ctx.board._handle_study_ac_harmonic_loss(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_panel_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_panel_thermal"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_panel_thermal",
+            lambda: ctx.board._handle_study_panel_thermal(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_board_thermal_rc(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_board_thermal_rc"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_board_thermal_rc",
+            lambda: ctx.board._handle_study_board_thermal_rc(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_tim_stack(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tim_stack"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_tim_stack",
+            lambda: ctx.board._handle_study_tim_stack(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_esd_tvs_clamp(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_esd_tvs_clamp"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_esd_tvs_clamp",
+            lambda: ctx.board._handle_study_esd_tvs_clamp(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_bga_escape(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bga_escape"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_bga_escape",
+            lambda: ctx.board._handle_study_bga_escape(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pdn_droop(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pdn_droop"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pdn_droop",
+            lambda: ctx.board._handle_study_pdn_droop(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_reliability(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_reliability"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_reliability",
+            lambda: ctx.board._handle_study_reliability(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ibis_multidrop(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ibis_multidrop"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ibis_multidrop",
+            lambda: ctx.board._handle_study_ibis_multidrop(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_via_reliability(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via_reliability"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_via_reliability",
+            lambda: ctx.board._handle_study_via_reliability(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_step_compact_rc(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_step_compact_rc"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_step_compact_rc",
+            lambda: ctx.board._handle_study_step_compact_rc(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mtl_crosstalk(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mtl_crosstalk"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mtl_crosstalk",
+            lambda: ctx.board._handle_study_mtl_crosstalk(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_surge_copper(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_surge_copper"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_surge_copper",
+            lambda: ctx.board._handle_study_surge_copper(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ibis_ssn(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ibis_ssn"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ibis_ssn",
+            lambda: ctx.board._handle_study_ibis_ssn(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_placement(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_placement"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_placement",
+            lambda: ctx.board._handle_study_thermal_placement(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_power_sequencing(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_power_sequencing"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_power_sequencing",
+            lambda: ctx.board._handle_study_power_sequencing(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_parallel_bus(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_parallel_bus"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_parallel_bus",
+            lambda: ctx.board._handle_study_parallel_bus(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_serpentine_delay(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_serpentine_delay"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_serpentine_delay",
+            lambda: ctx.board._handle_study_serpentine_delay(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_soldermask_effect(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_soldermask_effect"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_soldermask_effect",
+            lambda: ctx.board._handle_study_soldermask_effect(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_esd_models(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_esd_models"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_esd_models",
+            lambda: ctx.board._handle_study_esd_models(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_relief(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_relief"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_relief",
+            lambda: ctx.board._handle_study_thermal_relief(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_fiber_weave(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_fiber_weave"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_fiber_weave",
+            lambda: ctx.board._handle_study_fiber_weave(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_channel_loss(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_channel_loss"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_channel_loss",
+            lambda: ctx.board._handle_study_channel_loss(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_via_fill(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via_fill"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_via_fill",
+            lambda: ctx.board._handle_study_via_fill(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_emi_filter(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_emi_filter"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_emi_filter",
+            lambda: ctx.board._handle_study_emi_filter(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_heatsink_fin(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_heatsink_fin"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_heatsink_fin",
+            lambda: ctx.board._handle_study_heatsink_fin(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_tdr_profile(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tdr_profile"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_tdr_profile",
+            lambda: ctx.board._handle_study_tdr_profile(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_inductor_loss(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_inductor_loss"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_inductor_loss",
+            lambda: ctx.board._handle_study_inductor_loss(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_planar_spiral(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_planar_spiral"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_planar_spiral",
+            lambda: ctx.board._handle_study_planar_spiral(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_spreading(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_spreading"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_spreading",
+            lambda: ctx.board._handle_study_thermal_spreading(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_decap_synth(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_decap_synth"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_decap_synth",
+            lambda: ctx.board._handle_study_decap_synth(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_channel_eye(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_channel_eye"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_channel_eye",
+            lambda: ctx.board._handle_study_channel_eye(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_busbar_lorentz(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_busbar_lorentz"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_busbar_lorentz",
+            lambda: ctx.board._handle_study_busbar_lorentz(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pcb_vibration(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pcb_vibration"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pcb_vibration",
+            lambda: ctx.board._handle_study_pcb_vibration(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_efield_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_efield_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_efield_2d",
+            lambda: ctx.board._handle_study_efield_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_dcdc_bode(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_dcdc_bode"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_dcdc_bode",
+            lambda: ctx.board._handle_study_dcdc_bode(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_enclosure_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_enclosure_thermal"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_enclosure_thermal",
+            lambda: ctx.board._handle_study_enclosure_thermal(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_rf_match(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_rf_match"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_rf_match",
+            lambda: ctx.board._handle_study_rf_match(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_trace_fuse_1d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_trace_fuse_1d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_trace_fuse_1d",
+            lambda: ctx.board._handle_study_trace_fuse_1d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mixed_mode_sparam(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mixed_mode_sparam"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mixed_mode_sparam",
+            lambda: ctx.board._handle_study_mixed_mode_sparam(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_planar_transformer(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_planar_transformer"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_planar_transformer",
+            lambda: ctx.board._handle_study_planar_transformer(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mosfet_soa(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mosfet_soa"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mosfet_soa",
+            lambda: ctx.board._handle_study_mosfet_soa(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_magnetic_shield(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_magnetic_shield"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_magnetic_shield",
+            lambda: ctx.board._handle_study_magnetic_shield(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_solder_fatigue(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_solder_fatigue"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_solder_fatigue",
+            lambda: ctx.board._handle_study_solder_fatigue(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_board_audit(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_board_audit"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_board_audit",
+            lambda: ctx.board._handle_study_board_audit(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_touchstone_validate(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_touchstone_val"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_touchstone_validate",
+            lambda: ctx.board._handle_study_touchstone_validate(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_tline_fvm_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tline_fvm_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_tline_fvm_2d",
+            lambda: ctx.board._handle_study_tline_fvm_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_bms_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bms_thermal"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_bms_thermal",
+            lambda: ctx.board._handle_study_bms_thermal(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_led_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_led_thermal"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_led_thermal",
+            lambda: ctx.board._handle_study_led_thermal(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_cable_shield(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_cable_shield"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_cable_shield",
+            lambda: ctx.board._handle_study_cable_shield(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ldo_psrr(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ldo_psrr"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ldo_psrr",
+            lambda: ctx.board._handle_study_ldo_psrr(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_crystal_margin(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_crystal_margin"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_crystal_margin",
+            lambda: ctx.board._handle_study_crystal_margin(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ntc_budget(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ntc_budget"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ntc_budget",
+            lambda: ctx.board._handle_study_ntc_budget(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_shunt_kelvin(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_shunt_kelvin"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_shunt_kelvin",
+            lambda: ctx.board._handle_study_shunt_kelvin(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_gate_ringing(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_gate_ringing"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_gate_ringing",
+            lambda: ctx.board._handle_study_gate_ringing(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_flyback_snubber(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_flyback_snubber"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_flyback_snubber",
+            lambda: ctx.board._handle_study_flyback_snubber(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_bus_stub_reflection(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bus_stub"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_bus_stub_reflection",
+            lambda: ctx.board._handle_study_bus_stub_reflection(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_patch_antenna(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_patch_antenna"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_patch_antenna",
+            lambda: ctx.board._handle_study_patch_antenna(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_wilkinson_divider(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_wilkinson"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_wilkinson_divider",
+            lambda: ctx.board._handle_study_wilkinson_divider(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_adc_settling(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_adc_settling"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_adc_settling",
+            lambda: ctx.board._handle_study_adc_settling(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_via_stub(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via_stub"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_via_stub",
+            lambda: ctx.board._handle_study_via_stub(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_branchline_90(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_branchline_90"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_branchline_90",
+            lambda: ctx.board._handle_study_branchline_90(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_poe_magnetics(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_poe_magnetics"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_poe_magnetics",
+            lambda: ctx.board._handle_study_poe_magnetics(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pfc_bulk(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pfc_bulk"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pfc_bulk",
+            lambda: ctx.board._handle_study_pfc_bulk(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_opamp_cload(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_opamp_cload"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_opamp_cload",
+            lambda: ctx.board._handle_study_opamp_cload(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_usb_pd_thermal(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_usb_pd"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_usb_pd_thermal",
+            lambda: ctx.board._handle_study_usb_pd_thermal(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_rogowski_coil(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_rogowski"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_rogowski_coil",
+            lambda: ctx.board._handle_study_rogowski_coil(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_fuse_coordination(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_fuse_coord"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_fuse_coordination",
+            lambda: ctx.board._handle_study_fuse_coordination(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mlcc_acoustic(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mlcc_acoustic"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mlcc_acoustic",
+            lambda: ctx.board._handle_study_mlcc_acoustic(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_2d_pde(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_thermal_2d_pde"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_2d_pde",
+            lambda: ctx.board._handle_study_thermal_2d_pde(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_coupled_filter(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_coupled_filter"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_coupled_filter",
+            lambda: ctx.board._handle_study_coupled_filter(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_buck_ripple(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_buck_ripple"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_buck_ripple",
+            lambda: ctx.board._handle_study_buck_ripple(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_enclosure_slot_se(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_enclosure_slot"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_enclosure_slot_se",
+            lambda: ctx.board._handle_study_enclosure_slot_se(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_via_array(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th_via_array"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_via_array",
+            lambda: ctx.board._handle_study_thermal_via_array(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ddr_flyby(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ddr_flyby"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ddr_flyby",
+            lambda: ctx.board._handle_study_ddr_flyby(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_tvs_surge_8_20(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tvs_surge"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_tvs_surge_8_20",
+            lambda: ctx.board._handle_study_tvs_surge_8_20(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_inverter_3ph(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_inverter_3ph"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_inverter_3ph",
+            lambda: ctx.board._handle_study_inverter_3ph(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_coaxial_via(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_coaxial_via"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_coaxial_via",
+            lambda: ctx.board._handle_study_coaxial_via(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_class_d_filter(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_class_d_filter"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_class_d_filter",
+            lambda: ctx.board._handle_study_class_d_filter(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_solar_string(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_solar_string"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_solar_string",
+            lambda: ctx.board._handle_study_solar_string(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_rat_race_180(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_rat_race_180"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_rat_race_180",
+            lambda: ctx.board._handle_study_rat_race_180(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_llc_fha(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_llc_fha"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_llc_fha",
+            lambda: ctx.board._handle_study_llc_fha(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_wpt_coils(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_wpt_coils"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_wpt_coils",
+            lambda: ctx.board._handle_study_wpt_coils(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_rtd_pt100(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_rtd_pt100"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_rtd_pt100",
+            lambda: ctx.board._handle_study_rtd_pt100(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermocouple_cjc(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tc_cjc"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermocouple_cjc",
+            lambda: ctx.board._handle_study_thermocouple_cjc(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_bga_ir_em(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bga_ir_em"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_bga_ir_em",
+            lambda: ctx.board._handle_study_bga_ir_em(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_stepper_chopper(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_stepper_chop"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_stepper_chopper",
+            lambda: ctx.board._handle_study_stepper_chopper(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_tvs_cap_eye(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tvs_cap_eye"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_tvs_cap_eye",
+            lambda: ctx.board._handle_study_tvs_cap_eye(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_flex_bend(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_flex_bend"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_flex_bend",
+            lambda: ctx.board._handle_study_flex_bend(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_multicond_fvm_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mc_fvm_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_multicond_fvm_2d",
+            lambda: ctx.board._handle_study_multicond_fvm_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pdn_cavity_eigen(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pdn_eigen"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pdn_cavity_eigen",
+            lambda: ctx.board._handle_study_pdn_cavity_eigen(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_electrothermal_2d_fvm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_et_2d_fvm"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_electrothermal_2d_fvm",
+            lambda: ctx.board._handle_study_electrothermal_2d_fvm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_3d_axi(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th_3d_axi"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_3d_axi",
+            lambda: ctx.board._handle_study_thermal_3d_axi(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mna_pdn_transient(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mna_pdn"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mna_pdn_transient",
+            lambda: ctx.board._handle_study_mna_pdn_transient(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_eddy_skin_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_eddy_skin_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_eddy_skin_2d",
+            lambda: ctx.board._handle_study_eddy_skin_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_peec_3d_inductance(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_peec_3d_ind"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_peec_3d_inductance",
+            lambda: ctx.board._handle_study_peec_3d_inductance(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_stress_2d_fem(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th_stress_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_stress_2d_fem",
+            lambda: ctx.board._handle_study_thermal_stress_2d_fem(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_fdtd_1d_tdr(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_fdtd_1d_tdr"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_fdtd_1d_tdr",
+            lambda: ctx.board._handle_study_fdtd_1d_tdr(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_hv_creepage_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_hv_creep_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_hv_creepage_2d",
+            lambda: ctx.board._handle_study_hv_creepage_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_rectifier_periodic(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_rect_per"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_rectifier_periodic",
+            lambda: ctx.board._handle_study_rectifier_periodic(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_bessel_skin(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bessel_skin"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_bessel_skin",
+            lambda: ctx.board._handle_study_bessel_skin(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_krylov_thermal_rom(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_krylov_rom"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_krylov_thermal_rom",
+            lambda: ctx.board._handle_study_krylov_thermal_rom(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_board_stackup_pde(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_board_pde"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_board_stackup_pde",
+            lambda: ctx.board._handle_study_board_stackup_pde(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_lhs_si_yield(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_lhs_yield"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_lhs_si_yield",
+            lambda: ctx.board._handle_study_lhs_si_yield(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_redheffer_cascade(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_redheffer"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_redheffer_cascade",
+            lambda: ctx.board._handle_study_redheffer_cascade(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mag_gap_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mag_gap_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mag_gap_2d",
+            lambda: ctx.board._handle_study_mag_gap_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_serdes_eq_ber(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_serdes_eq"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_serdes_eq_ber",
+            lambda: ctx.board._handle_study_serdes_eq_ber(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_gan_commutation(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_gan_comm"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_gan_commutation",
+            lambda: ctx.board._handle_study_gan_commutation(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_homog_3d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th_homog_3d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_homog_3d",
+            lambda: ctx.board._handle_study_thermal_homog_3d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pwm_emi_spectrum(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pwm_emi"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pwm_emi_spectrum",
+            lambda: ctx.board._handle_study_pwm_emi_spectrum(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_siw_waveguide(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_siw_wg"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_siw_waveguide",
+            lambda: ctx.board._handle_study_siw_waveguide(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_moisture_caf(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_moist_caf"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_moisture_caf",
+            lambda: ctx.board._handle_study_moisture_caf(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_battery_2rc_ecm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_bat_2rc"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_battery_2rc_ecm",
+            lambda: ctx.board._handle_study_battery_2rc_ecm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_enclosure_radiosity(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_enc_rad"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_enclosure_radiosity",
+            lambda: ctx.board._handle_study_enclosure_radiosity(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_cmos_runaway(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_cmos_runaway"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_cmos_runaway",
+            lambda: ctx.board._handle_study_cmos_runaway(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_meander_delay(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_meander_delay"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_meander_delay",
+            lambda: ctx.board._handle_study_meander_delay(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_soldermask_fvm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_sm_fvm"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_soldermask_fvm",
+            lambda: ctx.board._handle_study_soldermask_fvm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_board_via_fix(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via_fix"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_board_via_fix",
+            lambda: ctx.board._handle_study_board_via_fix(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_3d_transient(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th3d_trans"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_3d_transient",
+            lambda: ctx.board._handle_study_thermal_3d_transient(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ac_proximity_fvm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ac_prox_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ac_proximity_fvm",
+            lambda: ctx.board._handle_study_ac_proximity_fvm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_ibis_lossy_eye(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_ibis_lossy"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_ibis_lossy_eye",
+            lambda: ctx.board._handle_study_ibis_lossy_eye(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_adaptive_gci_2d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_gci_2d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_adaptive_gci_2d",
+            lambda: ctx.board._handle_study_adaptive_gci_2d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pulsed_copper_fvm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_pulse_cu"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pulsed_copper_fvm",
+            lambda: ctx.board._handle_study_pulsed_copper_fvm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_pdn_decap_opt(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_decap_opt"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_pdn_decap_opt",
+            lambda: ctx.board._handle_study_pdn_decap_opt(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_step_tim_void_3d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_tim_void_3d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_step_tim_void_3d",
+            lambda: ctx.board._handle_study_step_tim_void_3d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_via_3d_gci(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_via3d_gci"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_via_3d_gci",
+            lambda: ctx.board._handle_study_via_3d_gci(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_foster_cauer_rc(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_foster_cauer"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_foster_cauer_rc",
+            lambda: ctx.board._handle_study_foster_cauer_rc(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_electrothermal_3d(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_et3d"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_electrothermal_3d",
+            lambda: ctx.board._handle_study_electrothermal_3d(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_board_signoff_bundle(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_signoff_bundle"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_board_signoff_bundle",
+            lambda: ctx.board._handle_study_board_signoff_bundle(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_impedance_tune_fvm(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_imp_tune"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_impedance_tune_fvm",
+            lambda: ctx.board._handle_study_impedance_tune_fvm(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_mixed_mode_4p(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_mm_4p"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_mixed_mode_4p",
+            lambda: ctx.board._handle_study_mixed_mode_4p(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_thermal_place_opt(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_th_place"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_thermal_place_opt",
+            lambda: ctx.board._handle_study_thermal_place_opt(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_buck_switch_ode(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_buck_ode"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_buck_switch_ode",
+            lambda: ctx.board._handle_study_buck_switch_ode(req.body),
+            "interactive",
+        )
+        return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
 
 
 BRIDGE_ROUTE_TABLE: RouteTable = build_bridge_route_table()

@@ -698,6 +698,10 @@ def test_core_watermark_and_telemetry_honor_nuitka_and_layer_purity() -> None:
         "src/eprjphys/core/telemetry_endpoint.py",
     ):
         imports = _collect_imported_modules(REPO_ROOT / rel_path)
+        if rel_path.endswith("telemetry_endpoint.py"):
+            root_names = {m.split(".", 1)[0] for m in imports}
+            assert "cryptography" not in root_names
+            assert (root_names - {"_relay_config"}) <= __import__("sys").stdlib_module_names
         for mod in imports:
             root_mod = mod.split(".", 1)[0]
             assert root_mod not in _FORBIDDEN_NUITKA_ROOT_MODULES, (
@@ -709,3 +713,25 @@ def test_core_watermark_and_telemetry_honor_nuitka_and_layer_purity() -> None:
                     assert parts[1] not in _UPPER_LAYERS, (
                         f"{rel_path} violates unidirectional layering by importing {mod!r}"
                     )
+
+
+def test_public_telemetry_endpoint_standalone_isolated_import() -> None:
+    import subprocess
+    import sys
+
+    src_dir = REPO_ROOT / "src"
+    code = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); "
+        "from eprjphys.core.telemetry_endpoint import unseal_endpoint_config; "
+        "print(json.dumps(unseal_endpoint_config()))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(src_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        check=True,
+    )
+    assert json.loads(proc.stdout) is None
+

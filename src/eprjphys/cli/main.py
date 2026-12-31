@@ -648,6 +648,27 @@ def main(argv: list[str] | None = None) -> int:
     _bind_internal_command(args)
     pretty = bool(getattr(args, "pretty", False))
 
+    from eprjphys.core.sentry_setup import (
+        capture_cli_exception,
+        flush_sentry,
+        init_sentry,
+        register_environment_resolver,
+    )
+
+    def _sentry_env() -> str:
+        from eprjphys.server.build_info import get_build_info
+        from eprjphys.server.release_trust import get_runtime_build_trust
+
+        info = get_build_info()
+        trust = get_runtime_build_trust(
+            version=str(info.get("version") or __version__),
+            build_stamp=str(info.get("build_stamp") or "source"),
+        )
+        return "development" if trust.is_dev else "production"
+
+    register_environment_resolver(_sentry_env)
+    init_sentry(surface="daemon" if args.domain == "daemon" else "cli")
+
     started_ns = time.perf_counter_ns()
     exit_code = 1
     err_code: str | None = None
@@ -671,6 +692,12 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = _dispatch_cli_args(args, pretty=pretty)
         return exit_code
     except Exception as exc:
+        capture_cli_exception(
+            exc,
+            domain=str(args.domain),
+            action=getattr(args, "cli_action", None),
+        )
+        flush_sentry(timeout=2.0)
         err_code = getattr(exc, "error_code", None) or getattr(exc, "code", None)
         if not isinstance(err_code, str) or not err_code:
             err_code = type(exc).__name__

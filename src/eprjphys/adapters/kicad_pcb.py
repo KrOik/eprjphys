@@ -417,6 +417,10 @@ def _build_stackup(
                     kind="copper",
                     thickness_m=mm_to_m(thick_mm) if thick_mm > 0.0 else DEFAULT_COPPER_THICKNESS_M,
                     assumed=() if thick_mm > 0.0 else ("thickness_m",),
+                    foil_record=(
+                        _child_str(entry, "material") or ltype or None,
+                        mm_to_m(thick_mm) if thick_mm > 0.0 else None,
+                    ),
                     layer_id=layer_ids.get(name),
                 )
             )

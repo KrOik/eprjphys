@@ -30,6 +30,7 @@ from eprjphys.core.observability import (
 )
 from eprjphys.core.payload import dumps_canonical, sanitize_error_text
 from eprjphys.core.performance_mode import performance_budget_scope
+from eprjphys.core.sentry_setup import capture_bridge_exception, start_bridge_span
 from eprjphys.core.vault_crypto import VaultDecryptionError, hkdf_sha256, vault_key_scope
 from eprjphys.report.summary import translate_bridge_error
 from eprjphys.server.broker_lease import LeaseRoutingError, routing_context

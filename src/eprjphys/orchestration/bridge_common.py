@@ -202,7 +202,7 @@ _CORS_ALLOW_HEADERS: str = (
     "X-EprjPhys-Document-Uuid, X-EprjPhys-Expose-Raw, X-EprjPhys-Envelope, "
     "X-EprjPhys-Target-Client-Id, X-EprjPhys-Target-Document-Uuid, X-Request-Id, "
     "X-EprjPhys-Vault-Key, X-EprjPhys-Host-Eda-Version, X-EprjPhys-Instance-Id, "
-    "X-EprjPhys-Bridge-Token"
+    "X-EprjPhys-Bridge-Token, sentry-trace, baggage"
 )
 
 

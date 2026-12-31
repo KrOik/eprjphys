@@ -744,6 +744,90 @@ def register_power(power_sub: Any, *, action_filter: str | None = None) -> None:
 
         register_probes({"power": power_sub})
 
+    if action_filter in (None, "via-3d"):
+        v3d = power_sub.add_parser(
+            "via-3d",
+            help="Solve multilayer 3D via conduction FEM with optional self-heating.",
+        )
+        v3d.add_argument("board", metavar="BOARD_PATH", type=Path)
+        v3d.add_argument("--via-index", type=int, default=None, help="0-based via index.")
+        v3d.add_argument("--net", type=str, default=None, help="Target net name.")
+        v3d.add_argument("--current-a", type=float, default=None, help="Via current (A).")
+        v3d.add_argument("--assumed-plating-um", type=float, default=None)
+        v3d.add_argument("--assumed-barrel-s-m", type=float, default=5.8e7)
+        v3d.add_argument("--assume-nominal-copper", action="store_true")
+        v3d.add_argument("--coupled-thermal", action="store_true")
+        v3d.add_argument(
+            "--thermal-model", choices=("network", "fem_3d"), default="network"
+        )
+        v3d.add_argument("--pulse-duration-ms", type=float, default=None)
+        v3d.add_argument("--ambient-c", type=float, default=25.0)
+        v3d.add_argument("--h-conv", type=float, default=10.0)
+        v3d.add_argument("--levels", type=str, default="1,2,4")
+        v3d.add_argument(
+            "--unconnected-inner-pads", choices=("antipad", "nfp"), default="antipad"
+        )
+        v3d.add_argument("--fields", action="store_true")
+        v3d.add_argument("--out-json", type=Path, default=None)
+        add_pretty_arg(v3d)
+
+    if action_filter in (None, "thermal-volume"):
+        tv = power_sub.add_parser(
+            "thermal-volume",
+            help="Solve multilayer 3D steady thermal conduction with vias and 2.5D coupling.",
+        )
+        tv.add_argument("board", metavar="BOARD_PATH", type=Path)
+        tv.add_argument("--refdes", type=str, default=None, help="Target component refdes.")
+        tv.add_argument("--pins", type=str, default=None, help="Comma-separated pins.")
+        tv.add_argument(
+            "--bounds-mm", type=str, default=None, help="Comma-separated x0,y0,x1,y1."
+        )
+        tv.add_argument("--side-mm", type=float, default=6.0)
+        tv.add_argument("--power-w", type=float, default=0.5)
+        tv.add_argument("--ambient-c", type=float, default=25.0)
+        tv.add_argument(
+            "--lateral-bc",
+            choices=("adiabatic", "robin_25d", "dirichlet_25d"),
+            default="robin_25d",
+        )
+        tv.add_argument("--emissivity", type=float, default=0.85)
+        tv.add_argument("--no-radiation", action="store_true")
+        tv.add_argument("--no-vias", action="store_true")
+        tv.add_argument("--assume-nominal-materials", action="store_true")
+        tv.add_argument("--levels", type=str, default="1,2,3")
+        tv.add_argument("--fields", action="store_true")
+        tv.add_argument("--transient", action="store_true")
+        tv.add_argument("--duration-s", type=float, default=5.0)
+        tv.add_argument("--dt-s", type=float, default=0.25)
+        tv.add_argument(
+            "--time-scheme", choices=("crank_nicolson", "backward_euler"), default="crank_nicolson"
+        )
+        tv.add_argument("--out-json", type=Path, default=None)
+        add_pretty_arg(tv)
+
+    if action_filter in (None, "step-contact"):
+        sc = power_sub.add_parser(
+            "step-contact",
+            help="Analyze STEP package-to-pad thermal contact conductance and heat splitting.",
+        )
+        sc.add_argument("board", metavar="BOARD_PATH", type=Path)
+        sc.add_argument("--refdes", type=str, required=True, help="Target component refdes.")
+        sc.add_argument("--step-path", type=Path, default=None, help="STEP file path.")
+        sc.add_argument("--pins", type=str, default=None, help="Comma-separated pins.")
+        sc.add_argument(
+            "--solid-pins", type=str, default=None, help="Comma-separated solid_id=pin pairs."
+        )
+        sc.add_argument("--bond-material", choices=("solder", "tim"), default="solder")
+        sc.add_argument("--bond-thickness-um", type=float, default=50.0)
+        sc.add_argument("--bond-k", type=float, default=50.0)
+        sc.add_argument("--void-fraction", type=float, default=0.0)
+        sc.add_argument("--power-w", type=float, default=1.0)
+        sc.add_argument("--allow-partial-pins", action="store_true")
+        sc.add_argument("--no-curved-edges", action="store_true")
+        sc.add_argument("--run-3d-thermal", action="store_true")
+        sc.add_argument("--out-json", type=Path, default=None)
+        add_pretty_arg(sc)
+
 
 def register_signal(signal_sub: Any, *, action_filter: str | None = None) -> None:
     if action_filter in (None, "coverage"):
@@ -997,6 +1081,55 @@ def register_signal(signal_sub: Any, *, action_filter: str | None = None) -> Non
         from eprjphys.cli.board_studies import register_studies
 
         register_studies({"signal": signal_sub})
+
+    if action_filter in (None, "foil-ac"):
+        fa = signal_sub.add_parser(
+            "foil-ac",
+            help="Solve 2D MQS eddy-current AC copper loss and proximity effect on a routed net.",
+        )
+        fa.add_argument("board", metavar="BOARD_PATH", type=Path)
+        fa.add_argument("--net", type=str, required=True, help="Target routed net.")
+        fa.add_argument("--frequency-hz", type=float, default=1e7)
+        fa.add_argument("--current-rms-a", type=float, default=1.0)
+        fa.add_argument("--temp-c", type=float, default=25.0)
+        fa.add_argument(
+            "--roughness-model",
+            choices=("huray", "groisse", "hammerstad", "smooth"),
+            default="huray",
+        )
+        fa.add_argument(
+            "--roughness", choices=("smooth", "hvlp", "standard_ed"), default="hvlp"
+        )
+        fa.add_argument("--include-fields", action="store_true")
+        fa.add_argument("--include-convergence", action="store_true")
+        fa.add_argument("--coupled-thermal", action="store_true")
+        fa.add_argument("--out-json", type=Path, default=None)
+        add_pretty_arg(fa)
+
+    if action_filter in (None, "ibis-boundary"):
+        ib = signal_sub.add_parser(
+            "ibis-boundary",
+            help="Solve non-linear IBIS DC load-line operating points and AC channel boundaries.",
+        )
+        ib.add_argument("board", metavar="BOARD_PATH", nargs="?", type=Path, default=None)
+        ib.add_argument("--net", type=str, default=None, help="Target routed signal net.")
+        ib.add_argument("--ibis-path", type=Path, required=True, help="IBIS .ibs file path.")
+        ib.add_argument("--model-name", type=str, default=None)
+        ib.add_argument("--corners", type=str, default="min,typ,max")
+        ib.add_argument("--load-ohm", type=float, default=50.0)
+        ib.add_argument("--load-v", type=float, default=0.0)
+        ib.add_argument("--frequency-hz", type=float, default=1e8)
+        ib.add_argument("--temp-c", type=float, default=20.0)
+        ib.add_argument("--no-package", action="store_true")
+        ib.add_argument("--include-transient", action="store_true")
+        ib.add_argument("--edge", choices=("rising", "falling"), default="rising")
+        ib.add_argument(
+            "--line-model",
+            choices=("bergeron", "rlgc", "lossy_causal"),
+            default="bergeron",
+        )
+        ib.add_argument("--out-json", type=Path, default=None)
+        add_pretty_arg(ib)
 
 
 def register_patch(patch_sub: Any, *, action_filter: str | None = None) -> None:
@@ -1628,6 +1761,94 @@ def dispatch_power(args: argparse.Namespace, *, pretty: bool, resolve: Resolver)
         return exit_fn(result)
     if args.command == "viastudy":
         return _dispatch_field_study(args, pretty=pretty, resolve=resolve)
+    if args.command == "via-3d":
+        levels = tuple(int(x.strip()) for x in args.levels.split(",") if x.strip())
+        result = resolve("power_service").run_power_via_3d(
+            args.board,
+            via_index=args.via_index,
+            net=args.net,
+            assumed_plating_um=args.assumed_plating_um,
+            assumed_barrel_s_m=args.assumed_barrel_s_m,
+            assume_nominal_copper=bool(args.assume_nominal_copper),
+            current_a=args.current_a,
+            levels=levels,
+            unconnected_inner_pads=args.unconnected_inner_pads,
+            coupled_thermal=bool(args.coupled_thermal),
+            thermal_model=args.thermal_model,
+            pulse_duration_ms=args.pulse_duration_ms,
+            ambient_temp_c=args.ambient_c,
+            h_conv_w_per_m2k=args.h_conv,
+            fields=bool(args.fields),
+            out_json=args.out_json,
+            pretty=pretty,
+            surface="cli",
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
+    if args.command == "thermal-volume":
+        levels = tuple(int(x.strip()) for x in args.levels.split(",") if x.strip())
+        bounds = (
+            [float(x.strip()) for x in args.bounds_mm.split(",") if x.strip()]
+            if args.bounds_mm
+            else None
+        )
+        result = resolve("power_service").run_power_thermal_volume(
+            args.board,
+            refdes=args.refdes,
+            pins=parse_csv_refs(args.pins) if args.pins else None,
+            bounds_mm=bounds,
+            side_mm=args.side_mm,
+            power_w=args.power_w,
+            ambient_c=args.ambient_c,
+            lateral_bc=args.lateral_bc,
+            emissivity=args.emissivity,
+            include_radiation=not bool(args.no_radiation),
+            include_vias=not bool(args.no_vias),
+            assume_nominal_materials=bool(args.assume_nominal_materials),
+            levels=levels,
+            fields=bool(args.fields),
+            transient=bool(args.transient),
+            duration_s=args.duration_s,
+            dt_s=args.dt_s,
+            time_scheme=args.time_scheme,
+            out_json=args.out_json,
+            pretty=pretty,
+            surface="cli",
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
+    if args.command == "step-contact":
+        solid_pins_list: list[tuple[int, str]] | None = None
+        if args.solid_pins:
+            solid_pins_list = []
+            for tok in args.solid_pins.split(","):
+                part = tok.strip()
+                if not part:
+                    continue
+                if "=" not in part:
+                    raise ValueError(f"Expected SOLID_ID=PIN in --solid-pins, got {part!r}.")
+                sid_s, pin_s = part.split("=", 1)
+                solid_pins_list.append((int(sid_s.strip()), pin_s.strip()))
+        result = resolve("power_service").run_power_step_contact(
+            args.board,
+            refdes=args.refdes,
+            step_path=args.step_path,
+            pins=parse_csv_refs(args.pins) if args.pins else None,
+            solid_pins=solid_pins_list,
+            bond_material=args.bond_material,
+            bond_thickness_um=args.bond_thickness_um,
+            bond_k_w_mk=args.bond_k,
+            void_fraction=args.void_fraction,
+            power_w=args.power_w,
+            allow_partial_pins=bool(args.allow_partial_pins),
+            allow_curved_edges=not bool(args.no_curved_edges),
+            run_3d_thermal=bool(args.run_3d_thermal),
+            out_json=args.out_json,
+            pretty=pretty,
+            surface="cli",
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
     for study in naming.BOARD_STUDIES:
         if (args.domain, args.cli_action) == study.cli_path:
             from eprjphys.cli.board_studies import run
@@ -1697,6 +1918,46 @@ def dispatch_signal(args: argparse.Namespace, *, pretty: bool, resolve: Resolver
         return exit_fn(result)
     if args.command == "loopstudy":
         return _dispatch_field_study(args, pretty=pretty, resolve=resolve)
+    if args.command == "foil-ac":
+        result = resolve("signal_service").run_signal_foil_ac(
+            args.board,
+            net=args.net,
+            frequency_hz=args.frequency_hz,
+            current_rms_a=args.current_rms_a,
+            temp_c=args.temp_c,
+            roughness_model=args.roughness_model,
+            roughness=args.roughness,
+            include_fields=bool(args.include_fields),
+            include_convergence=bool(args.include_convergence),
+            coupled_thermal=bool(args.coupled_thermal),
+            out_json=args.out_json,
+            pretty=pretty,
+            surface="cli",
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
+    if args.command == "ibis-boundary":
+        corners = tuple(c.strip() for c in args.corners.split(",") if c.strip())
+        result = resolve("signal_service").run_signal_ibis_boundary(
+            args.board,
+            net=args.net,
+            ibis_path=args.ibis_path,
+            model_name=args.model_name,
+            corners=corners or ("min", "typ", "max"),
+            load_ohm=args.load_ohm,
+            load_v=args.load_v,
+            frequency_hz=args.frequency_hz,
+            include_package=not bool(args.no_package),
+            temp_c=args.temp_c,
+            include_transient=bool(args.include_transient),
+            edge=args.edge,
+            line_model=args.line_model,
+            out_json=args.out_json,
+            pretty=pretty,
+            surface="cli",
+        )
+        print(dumps_canonical(result, pretty=pretty))
+        return exit_fn(result)
     if args.command == "gndnoise":
         result = resolve("signal_service").run_gnd_noise(
             args.board,

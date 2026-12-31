@@ -839,6 +839,25 @@ def run_bridge_server(
     telemetry_tracker: TelemetryTracker | None = None,
 ) -> int:
     """Start the local HTTP bridge server and block until interrupted (Ctrl+C)."""
+    from eprjphys import __version__
+    from eprjphys.core.sentry_setup import (
+        flush_sentry,
+        init_sentry,
+        register_environment_resolver,
+    )
+    from eprjphys.server.build_info import get_build_info
+    from eprjphys.server.release_trust import get_runtime_build_trust
+
+    def _sentry_env() -> str:
+        info = get_build_info()
+        trust = get_runtime_build_trust(
+            version=str(info.get("version") or __version__),
+            build_stamp=str(info.get("build_stamp") or "source"),
+        )
+        return "development" if trust.is_dev else "production"
+
+    register_environment_resolver(_sentry_env)
+    init_sentry(surface="daemon")
     resolved_cache_dir = _default_disk_cache_dir() if cache_dir is None else Path(cache_dir)
     server = create_bridge_server(
         host=host,
@@ -893,4 +912,5 @@ def run_bridge_server(
         pass
     finally:
         server.server_close()
+        flush_sentry(timeout=2.0)
     return 0

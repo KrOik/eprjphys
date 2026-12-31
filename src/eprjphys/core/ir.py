@@ -30,6 +30,9 @@ class StackupLayer:
     tcr_per_c: float | None = None
     coverage: float = 1.0
     assumed: tuple[str, ...] = ()
+    # Raw conductor material and thickness in metres. None for a canonical, explicitly
+    # constructed layer; an imported tuple containing None is *not* measured evidence.
+    foil_record: tuple[str | None, float | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

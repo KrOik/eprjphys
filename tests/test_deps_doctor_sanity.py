@@ -30,6 +30,7 @@ SRC_ROOT = REPO_ROOT / "src" / "eprjphys"
 DEMO_BOARD = SRC_ROOT / "demo" / "eprjphys_demo.epro2"
 
 _IMPORT_TO_DIST: dict[str, str] = {
+    "OCP": "cadquery-ocp-novtk",
     "anyio": "anyio",
     "httpx2": "httpx2",
     "mcp": "mcp",

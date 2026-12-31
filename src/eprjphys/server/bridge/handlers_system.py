@@ -103,6 +103,11 @@ class SystemController(DomainController):
             payload["watermark_spec"] = build_frontend_watermark_spec(wm_payload)
         if isinstance(dist_seal, str) and dist_seal.strip():
             payload["distribution_seal"] = dist_seal.strip()
+        from eprjphys.core.sentry_setup import get_extension_sentry_config
+
+        sentry_cfg = get_extension_sentry_config()
+        if sentry_cfg is not None:
+            payload["sentry"] = sentry_cfg
         return payload
 
     def _handle_telemetry_config_get(self) -> dict[str, Any]:

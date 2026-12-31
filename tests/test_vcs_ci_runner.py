@@ -211,7 +211,7 @@ def test_default_and_starter_manifest_roundtrip(tmp_path: Path) -> None:
 def test_validate_manifest_reports_invalid_fields() -> None:
     bad = default_manifest()
     bad.schema_version = "eprjphys/manifest/v99"
-    bad.project.backend = "altium"
+    bad.project.backend = "unsupported_backend"
     bad.targets["custom"] = bad.targets["pr-fast"]
     bad.targets["pr-fast"].stages = ["integrity", "bogus_stage"]
     bad.gates.max_ir_drop_mv = -5.0

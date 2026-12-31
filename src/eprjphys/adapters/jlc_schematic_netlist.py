@@ -44,7 +44,7 @@ def _host_pin_number(item: Mapping[str, Any]) -> str:
 def parse_protel2_netlist_pins(
     netlist_text: str,
 ) -> tuple[list[PinRecord], dict[str, dict[str, str]]]:
-    """Parse EasyEDA Pro / Altium `PROTEL NETLIST 2.0` text into PinRecords & device metadata."""
+    """Parse EasyEDA Pro / standard `PROTEL NETLIST 2.0` text into PinRecords & device metadata."""
     lines = [ln.strip() for ln in netlist_text.splitlines()]
     comp_meta: dict[str, dict[str, str]] = {}
     pin_nets: dict[tuple[str, str, str], None] = {}

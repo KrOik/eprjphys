@@ -467,6 +467,22 @@ def _preview_joint(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, A
 def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, Any]:
     from eprjphys.orchestration.trial_inputs import dc_inputs, field_evidence
 
+    if "copper_pulse" in data:
+        supported = {"copper_pulse", "board_token", "net", "voltage_v", "current_a", "dx_mm",
+                     "source_refs", "sink_refs", "sink_currents", "sink_weights",
+                     "performance_mode",
+                     "resource_budget_ratio", "target_client_id", "target_document_uuid"}
+        unknown = set(data) - supported
+        if unknown:
+            raise BridgeValidationError(
+                "脉冲试算不支持这些顶层参数：" + ", ".join(sorted(unknown))
+            )
+    if "grid_review" in data and any(k in data for k in (
+        "joint_synthesis", "candidate_vias", "candidate_patches", "copper_cells", "patch_ids",
+        "reference", "bounds_mm", "grid_origin_mm", "contact_calibration", "stackup_preset",
+        "coupled", "reference_voltage_v", "gnd_net", "load_weights", "auto_coarsen",
+    )):
+        raise BridgeValidationError("网格复核仅适用于原板固定工况，请移除编辑或参考覆盖")
     if "joint_synthesis" in data:
         return _preview_joint(entry, data)
     t0 = time.perf_counter()
@@ -535,6 +551,77 @@ def _preview_dc_via(entry: CachedBoardEntry, data: dict[str, Any]) -> dict[str, 
     if port_radius_mm is not None:
         key_obj["port_radius_mm"] = conditions["port_radius_mm"] = port_radius_mm
         origins["port_radius_mm"] = "explicit"
+    if "copper_pulse" in data:
+        from eprjphys.solvers.copper_pulse import screen_pulse
+
+        if data.get("current_a") is None or port_radius_mm is not None:
+            raise BridgeValidationError("请明确指定方波电流 current_a，并清空端口等效半径")
+        # Ordinary preview can guess a source/loads by designator order. That is
+        # not evidence for assigning a high-current pulse to actual load pins.
+        rail = entry.intent.get_rail(target_net) if entry.intent else None
+        for key, selected, declared in (
+            ("source_refs", srcs, rail.source_refs if rail else ()),
+            ("sink_refs", snks, rail.load_refs if rail else ()),
+        ):
+            typed = data.get(key)
+            design = declared if entry.intent_source != "auto_draft" else ()
+            expected = typed if typed is not None else design
+            if not expected or set(expected) != set(selected):
+                raise BridgeValidationError(f"请明确核对 {key}；不使用猜测、未匹配或不完整的端口")
+        try:
+            pulse = screen_pulse(
+                board, target_net, data["copper_pulse"], current_a=current_a,
+                voltage_v=voltage_v, dx_mm=dx_mm, max_grid_cells=min(500_000, grid_limit),
+                source_refs=srcs, sink_refs=snks, sink_currents=options.get("sink_currents"),
+                sink_weights=options.get("sink_weights"),
+            )
+        except (ValueError, TypeError) as exc:
+            raise BridgeValidationError(str(exc)) from exc
+        origins.pop("temp_c", None)
+        origins["initial_c"] = "explicit"
+        return dict(
+            ok=True,
+            board_token=entry.board_token,
+            net=target_net,
+            mode="copper_pulse",
+            copper_pulse=pulse,
+            origins=origins,
+            rebuild_required=False,
+            study_cache_hit=False,
+        )
+    if "grid_review" in data:
+        from eprjphys.solvers.dc_grid_review import review_dc_grid
+
+        config = data["grid_review"]
+        if not isinstance(config, dict) or set(config) - {
+            "levels", "max_grid_cells", "relative_tolerance", "include_loop_gnd", "gnd_net"
+        }:
+            raise BridgeValidationError(
+                "grid_review 仅支持 levels、max_grid_cells、"
+                "relative_tolerance、include_loop_gnd、gnd_net"
+            )
+        if port_radius_mm is not None:
+            raise BridgeValidationError("网格复核使用原焊盘，请清空端口等效半径")
+        params = dict(config)
+        if "include_loop_gnd" in params and type(params["include_loop_gnd"]) is not bool:
+            raise BridgeValidationError("grid_review.include_loop_gnd 必须是布尔值")
+        cap = params.get("max_grid_cells", 500_000)
+        if type(cap) is not int or not 1 <= cap <= 500_000:
+            raise BridgeValidationError("单档单元预算应为 1–500000 的整数")
+        params["max_grid_cells"] = min(grid_limit, cap)
+        try:
+            report = review_dc_grid(
+                board, target_net, source_refs=srcs, sink_refs=snks, v_source=voltage_v,
+                total_current_a=current_a, sink_currents=options.get("sink_currents"),
+                sink_weights=options.get("sink_weights"), dx_mm=dx_mm, temp_c=ambient_temp_c,
+                **params,
+            )
+        except (ValueError, TypeError) as exc:
+            raise BridgeValidationError(str(exc)) from exc
+        return dict(ok=True, board_token=entry.board_token, net=target_net, mode="dc_grid_review",
+                    conditions=conditions, origins=origins, grid_review=report,
+                    rebuild_required=False, study_cache_hit=False)
+
     study_key = hashlib.sha256(
         json.dumps(key_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:24]

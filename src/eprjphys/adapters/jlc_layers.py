@@ -136,6 +136,7 @@ def _build_layers_and_stackup(
                         layer_id=phys_id,
                         color=layer_id_to_color.get(phys_id),
                         assumed=() if thick_mil else ("thickness_m",),
+                        foil_record=(pl.get("material"), thick_m if thick_mil else None),
                     )
                 )
                 seq_index += 1
@@ -219,6 +220,9 @@ def _build_layers_and_stackup(
                     layer_id=lid,
                     color=layer_id_to_color.get(lid),
                     assumed=("thickness_m",) if physical and not known_mil else (),
+                    foil_record=(
+                        physical.get(lid, {}).get("material"), thick_m if known_mil else None
+                    ),
                 )
             )
             seq_index += 1
