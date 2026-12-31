@@ -45,7 +45,7 @@
               <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
             </span>
           </div>
-          <div class="flt-preset-grid" id="fltPresetGrid" role="group" aria-label="常用滤波预设列表"></div>
+          <div class="flt-preset-grid" id="fltPresetGrid" role="list" aria-label="常用滤波预设列表"></div>
         </section>
 
         <section class="flt-card">
@@ -168,12 +168,12 @@
 
             <div class="flt-field" title="电容等效串联电阻 ESR（影响高频衰减底噪与 LC 阻尼）">
               <label for="fltCEsrMohm">电容 ESR (mΩ)</label>
-              <input type="number" id="fltCEsrMohm" step="1" min="0" value="0" placeholder="0" aria-label="电容 ESR 毫欧" />
+              <input type="number" id="fltCEsrMohm" step="any" min="0" value="0" placeholder="0" aria-label="电容 ESR 毫欧" />
             </div>
 
             <div class="flt-field" title="电容等效串联电感 ESL（影响自谐振频率以上高频抑制）">
               <label for="fltCEslNh">电容 ESL (nH)</label>
-              <input type="number" id="fltCEslNh" step="0.1" min="0" value="0" placeholder="0" aria-label="电容 ESL 纳亨" />
+              <input type="number" id="fltCEslNh" step="any" min="0" value="0" placeholder="0" aria-label="电容 ESL 纳亨" />
             </div>
           </div>
         </section>
@@ -236,6 +236,7 @@
             <h3>E24 标准值推荐 BOM</h3>
             <div class="flt-bom-actions">
               <button type="button" class="btn btn-xs" id="btnFltApplyE24">应用 E24 标准值</button>
+              <button type="button" class="btn btn-xs" id="btnFltUndoE24" disabled title="恢复上次应用 E24 前的参数和预设，修改参数后失效">撤销 E24</button>
               <button type="button" class="btn btn-xs btn-primary" id="btnFltCopyBom">复制 BOM 参数</button>
             </div>
           </div>
@@ -273,7 +274,7 @@
             <h3>端口类型预设</h3>
             <button type="button" class="btn btn-xs btn-ghost" data-flt-hide-left="1" title="收起左侧参数配置栏">收起 ◂</button>
           </div>
-          <div class="flt-preset-grid" id="fltPortPresetGrid" role="group" aria-label="端口预设列表"></div>
+          <div class="flt-preset-grid" id="fltPortPresetGrid" role="list" aria-label="端口预设列表"></div>
         </section>
 
         <section class="flt-card">
@@ -283,7 +284,7 @@
           <div class="flt-form">
             <label class="flt-field" title="器件反向截止工作电压 V_RWM（应略高于信号最高工作电压）">
               <span title="工作电压 V_RWM (V)">工作电压 V_RWM (V)</span>
-              <input type="number" id="fltEsdVoltage" value="5" step="0.1" min="1" max="60" />
+              <input type="number" id="fltEsdVoltage" value="5" step="any" min="1" max="60" />
             </label>
             <label class="flt-field" title="单线允许的最大寄生结电容 Cj">
               <span title="寄生电容上限 (pF)">寄生电容上限 (pF)</span>
@@ -334,10 +335,10 @@
           </div>
         </section>
 
-        <details class="flt-card flt-disclosure" aria-label="自定义 TVS/ESD 器件库">
-          <summary class="flt-card-head">
+        <section class="flt-card" aria-label="自定义 TVS/ESD 器件库">
+          <div class="flt-card-head">
             <h3>自定义 TVS / ESD 型号</h3>
-          </summary>
+          </div>
           <div class="flt-form">
             <div class="flt-esd-custom-grid">
               <label class="flt-esd-custom-field flt-esd-custom-field-full">
@@ -375,7 +376,7 @@
             <button type="button" class="btn btn-xs btn-primary" id="btnFltAddCustomEsd">+ 添加至选型评分</button>
             <div id="fltCustomEsdList" class="flt-custom-esd-list"></div>
           </div>
-        </details>
+        </section>
       </aside>
 
       <section class="flt-main flt-esd-main" aria-label="推荐防护器件与搜索关键词">
@@ -412,7 +413,8 @@
   </div>
 
   <!-- Custom Filter Preset Configuration Modal -->
-  <dialog id="fltCustomModal" class="eds-dialog flt-modal" aria-labelledby="fltCustomModalTitle" hidden>
+  <div id="fltCustomModal" class="flt-modal" role="dialog" aria-modal="true" aria-labelledby="fltCustomModalTitle" hidden>
+    <div class="flt-modal-backdrop" data-custom-close="1"></div>
     <div class="flt-modal-dialog">
       <div class="flt-modal-head">
         <h3 id="fltCustomModalTitle">新增自定义滤波预设</h3>
@@ -556,5 +558,5 @@
         </div>
       </form>
     </div>
-  </dialog>
+  </div>
 </section>
