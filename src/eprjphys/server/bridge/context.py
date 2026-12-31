@@ -175,6 +175,9 @@ class DomainController:
     def _send_cors_headers(self) -> None:
         self.ctx.handler._send_cors_headers()
 
+    def _request_id(self) -> str:
+        return self.ctx.handler._request_id()
+
     def _send_json(
         self,
         status: int,

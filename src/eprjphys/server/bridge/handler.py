@@ -662,22 +662,30 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         self,
         exc: Exception,
         ctx: BridgeRequestContext,
+        *,
+        req_id: str | None = None,
     ) -> RouteResult:
         """Map any bridge exception to its HTTP status, JSON envelope, and observability record."""
         if isinstance(exc, JobRejectedError):
             code = str(exc)
-            self._send_json(
-                409,
-                {
-                    "ok": False,
-                    "error_code": code,
-                    "error": code,
-                    "user_title": "本地引擎正忙",
-                    "user_message": "当前已有计算或工程事务正在执行，请稍候片刻再重试。",
-                    "hints": ["可在底部引擎状态面板中查看或取消正在进行的任务。"],
-                    "technical_detail": sanitize_error_text(code, max_chars=400),
-                },
-            )
+            is_cancel = code == "CANCELLED"
+            err_payload: dict[str, Any] = {
+                "ok": False,
+                "error_code": code,
+                "error": "求解已取消。" if is_cancel else code,
+                "user_title": "已取消" if is_cancel else "本地引擎正忙",
+                "user_message": (
+                    "求解已取消。"
+                    if is_cancel
+                    else "当前已有计算或工程事务正在执行，请稍候片刻再重试。"
+                ),
+                "hints": [] if is_cancel else ["可在底部引擎状态面板中查看或取消正在进行的任务。"],
+                "technical_detail": sanitize_error_text(code, max_chars=400),
+            }
+            if is_cancel:
+                err_payload["run_state"] = "cancelled"
+                err_payload["request_id"] = req_id
+            self._send_json(409, err_payload)
             return RouteResult(obs_status="failed", obs_error_code=code)
         if isinstance(exc, LargeProjectConfirmRequiredError):
             ctx.board._send_large_project_confirm_required(exc)
@@ -886,7 +894,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 elif raw_outcome is not None:
                     outcome = RouteResult(obs_result=raw_outcome)
         except Exception as exc:
-            outcome = self._map_exception_to_response(exc, ctx)
+            outcome = self._map_exception_to_response(exc, ctx, req_id=req_id)
         finally:
             self._decoded_json_cache = None
             self._record_observability(

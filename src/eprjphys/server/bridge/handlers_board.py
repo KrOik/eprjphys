@@ -6094,6 +6094,210 @@ class BoardController(DomainController):
         self._send_json(HTTPStatus.OK, resp)
         return resp
 
+    @staticmethod
+    def _resolve_entry_board_sha256(entry: CachedBoardEntry, board: BoardGeometry) -> str:
+        from eprjphys.services.board_voxel_3d_case import _compute_board_geometry_sha256
+
+        raw = entry.raw_bytes
+        if raw is not None:
+            return hashlib.sha256(raw).hexdigest()
+        if entry.source_sha256:
+            return str(entry.source_sha256)
+        if entry.managed_source_sha256:
+            return str(entry.managed_source_sha256)
+        if entry.geometry_hash:
+            return str(entry.geometry_hash)
+        return _compute_board_geometry_sha256(board)
+
+    def _send_multiphysics_validation_error(
+        self,
+        exc: Exception,
+        *,
+        error_code: str,
+        req_id: str,
+        board_token: str | None = None,
+    ) -> dict[str, Any]:
+        env = translate_bridge_error(
+            exc,
+            status=int(HTTPStatus.BAD_REQUEST),
+            error_code=error_code,
+            user_message=getattr(exc, "user_message", None) or str(exc),
+            recoverable=True,
+        )
+        env["run_state"] = "failed"
+        env["request_id"] = req_id
+        if board_token:
+            env["board_token"] = board_token
+        self._send_json(HTTPStatus.BAD_REQUEST, env)
+        return env
+
+    def _handle_study_multiphysics_voxel(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.server.jobs import current_request_id
+        from eprjphys.services.board_voxel_3d_case import (
+            InputValidationError,
+            MemoryBudgetExceededError,
+        )
+        from eprjphys.services.power_service import run_power_multiphysics
+
+        data = self._decode_json_object(body)
+        entry = self._require_cached_entry(data.get("board_token"))
+        board = _study_board(entry)
+        board_sha256 = self._resolve_entry_board_sha256(entry, board)
+        perf_enabled, perf_ratio = self._resolve_performance_mode(data, board)
+        req_id = current_request_id.get() or self._request_id()
+
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = run_power_multiphysics(
+                    board,
+                    workflow=data.get("workflow"),
+                    component_powers_w=data.get("component_powers_w"),
+                    heat_sources=data.get("heat_sources"),
+                    power_w=data.get("power_w"),
+                    demo_synthetic=data.get("demo_synthetic"),
+                    current_a=data.get("current_a"),
+                    ports=data.get("ports"),
+                    port_mode=data.get("port_mode"),
+                    allow_auto_ports=data.get("allow_auto_ports"),
+                    t_amb_c=data.get("t_amb_c"),
+                    t_init_c=data.get("t_init_c"),
+                    h_top_w_m2k=data.get("h_top_w_m2k"),
+                    h_bot_w_m2k=data.get("h_bot_w_m2k"),
+                    waveform=data.get("waveform"),
+                    t_end_s=data.get("t_end_s"),
+                    n_steps=data.get("n_steps"),
+                    t_on_s=data.get("t_on_s"),
+                    duty_cycle=data.get("duty_cycle"),
+                    segments=data.get("segments"),
+                    time_scheme=data.get("time_scheme"),
+                    nx=data.get("nx"),
+                    ny=data.get("ny"),
+                    memory_budget_mb=data.get("memory_budget_mb"),
+                    low_precision_opt_in=data.get("low_precision_opt_in"),
+                    materials=data.get("materials"),
+                    tolerances=data.get("tolerances"),
+                    case_spec=data.get("case_spec"),
+                    board_sha256=board_sha256,
+                    board_filename=entry.filename,
+                    board_index=0,
+                    surface="ext_ui",
+                )
+            except InputValidationError as exc:
+                return self._send_multiphysics_validation_error(
+                    exc,
+                    error_code=exc.error_code,
+                    req_id=req_id,
+                    board_token=entry.board_token,
+                )
+            except MemoryBudgetExceededError as exc:
+                return self._send_multiphysics_validation_error(
+                    exc,
+                    error_code="MEMORY_BUDGET_EXCEEDED",
+                    req_id=req_id,
+                    board_token=entry.board_token,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+
+        resp["request_id"] = req_id
+        resp["board_token"] = entry.board_token
+        resp["board_geometry_hash"] = str(getattr(entry, "geometry_hash", "") or "")
+        if resp.get("run_state") == "cancelled":
+            self._send_json(HTTPStatus.CONFLICT, resp)
+            return resp
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
+    def _handle_study_multiphysics_voxel_recompute(self, body: bytes) -> dict[str, Any]:
+        from eprjphys.server.jobs import current_request_id
+        from eprjphys.services.board_voxel_3d_case import (
+            InputValidationError,
+            MemoryBudgetExceededError,
+        )
+        from eprjphys.services.power_service import recompute_power_multiphysics_case
+
+        data = self._decode_json_object(body)
+        raw_token = str(data.get("board_token") or "").strip()
+        raw_path = str(data.get("board_path") or "").strip()
+        entry: CachedBoardEntry | None = None
+        if raw_token:
+            entry = self._require_cached_entry(raw_token)
+            board_target: Any = _study_board(entry)
+            board_sha256: str | None = self._resolve_entry_board_sha256(entry, board_target)
+            board_filename: str | None = entry.filename
+            perf_enabled, perf_ratio = self._resolve_performance_mode(data, board_target)
+        elif raw_path:
+            board_target = Path(raw_path)
+            board_sha256 = None
+            board_filename = None
+            perf_enabled, perf_ratio = False, PERFORMANCE_MODE_RATIO
+        else:
+            raise BridgeValidationError(
+                "Missing required field 'board_token' or 'board_path'."
+            )
+
+        case_payload = (
+            data.get("case_spec")
+            or data.get("case")
+            or data.get("case_bundle")
+            or data.get("case_json")
+        )
+        if case_payload is None:
+            raise BridgeValidationError(
+                "Missing required field 'case_spec'.",
+                error_code="INVALID_CASE_SPEC",
+            )
+
+        req_id = current_request_id.get() or self._request_id()
+        with (
+            self._maybe_enforce_session_routing(data),
+            performance_budget_scope(perf_enabled, ratio=perf_ratio) as perf_budget,
+            self.server.solve_semaphore,
+        ):
+            try:
+                resp = recompute_power_multiphysics_case(
+                    board_target,
+                    case_payload,
+                    original_result=data.get("original_result"),
+                    case_digest=data.get("case_digest"),
+                    board_sha256=board_sha256,
+                    board_filename=board_filename,
+                    board_index=0,
+                    surface="ext_ui",
+                )
+            except InputValidationError as exc:
+                return self._send_multiphysics_validation_error(
+                    exc,
+                    error_code=exc.error_code,
+                    req_id=req_id,
+                    board_token=entry.board_token if entry is not None else None,
+                )
+            except MemoryBudgetExceededError as exc:
+                return self._send_multiphysics_validation_error(
+                    exc,
+                    error_code="MEMORY_BUDGET_EXCEEDED",
+                    req_id=req_id,
+                    board_token=entry.board_token if entry is not None else None,
+                )
+            except (ValueError, TypeError) as exc:
+                raise BridgeValidationError(str(exc)) from exc
+
+        resp["request_id"] = req_id
+        if entry is not None:
+            resp["board_token"] = entry.board_token
+            resp["board_geometry_hash"] = str(getattr(entry, "geometry_hash", "") or "")
+        if resp.get("run_state") == "cancelled":
+            self._send_json(HTTPStatus.CONFLICT, resp)
+            return resp
+        _stamp_performance_metadata(resp, perf_budget)
+        self._send_json(HTTPStatus.OK, resp)
+        return resp
+
     def _handle_study_switching_loss(self, body: bytes) -> dict[str, Any]:
         from eprjphys.services.power_service import run_power_switching_loss
 

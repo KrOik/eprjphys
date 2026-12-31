@@ -194,6 +194,8 @@ _SOLVE_CANCEL_PATHS: frozenset[str] = frozenset(
         "/api/v1/study/mixed-mode-4p",
         "/api/v1/study/thermal-place-opt",
         "/api/v1/study/buck-switch-ode",
+        "/api/v1/study/multiphysics-voxel",
+        "/api/v1/study/multiphysics-voxel/recompute",
         "/api/v1/gate/collision",
         "/api/v1/vcs/diff",
     }
@@ -1112,6 +1114,11 @@ def build_bridge_route_table() -> RouteTable:
         _post("/api/v1/study/mixed-mode-4p", _post_study_mixed_mode_4p),
         _post("/api/v1/study/thermal-place-opt", _post_study_thermal_place_opt),
         _post("/api/v1/study/buck-switch-ode", _post_study_buck_switch_ode),
+        _post("/api/v1/study/multiphysics-voxel", _post_study_multiphysics_voxel),
+        _post(
+            "/api/v1/study/multiphysics-voxel/recompute",
+            _post_study_multiphysics_voxel_recompute,
+        ),
         _post("/api/v1/recheck", _post_recheck),
         _post("/api/recheck", _post_recheck),
         _post("/api/v1/report/comparison", _post_report_comparison),
@@ -3071,6 +3078,64 @@ def _post_study_buck_switch_ode(ctx: BridgeRequestContext, req: RouteRequest) ->
             "interactive",
         )
         return RouteResult(obs_result={"ok": bool(payload.get("ok", True))})
+
+
+def _post_study_multiphysics_voxel(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_multiphysics_voxel"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_multiphysics_voxel",
+            lambda: ctx.board._handle_study_multiphysics_voxel(req.body),
+            "interactive",
+        )
+        obs_result = {
+            "ok": bool(payload.get("ok", True)),
+            "run_state": payload.get("run_state"),
+        }
+        if payload.get("run_state") == "cancelled":
+            return RouteResult(
+                obs_status="failed",
+                obs_result=obs_result,
+                obs_error_code="CANCELLED",
+            )
+        if payload.get("ok") is False:
+            return RouteResult(
+                obs_status="failed",
+                obs_result=obs_result,
+                obs_error_code=str(payload.get("error_code") or "INVALID_INPUT"),
+            )
+        return RouteResult(obs_result=obs_result)
+
+
+def _post_study_multiphysics_voxel_recompute(
+    ctx: BridgeRequestContext, req: RouteRequest
+) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("study_multiphysics_voxel_recompute"):
+        payload = req.schedule_read(
+            req.session_id,
+            "study_multiphysics_voxel_recompute",
+            lambda: ctx.board._handle_study_multiphysics_voxel_recompute(req.body),
+            "interactive",
+        )
+        obs_result = {
+            "ok": bool(payload.get("ok", True)),
+            "run_state": payload.get("run_state"),
+        }
+        if payload.get("run_state") == "cancelled":
+            return RouteResult(
+                obs_status="failed",
+                obs_result=obs_result,
+                obs_error_code="CANCELLED",
+            )
+        if payload.get("ok") is False:
+            return RouteResult(
+                obs_status="failed",
+                obs_result=obs_result,
+                obs_error_code=str(payload.get("error_code") or "INVALID_INPUT"),
+            )
+        return RouteResult(obs_result=obs_result)
 
 
 BRIDGE_ROUTE_TABLE: RouteTable = build_bridge_route_table()
