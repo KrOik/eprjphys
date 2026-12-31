@@ -659,6 +659,9 @@ def run_power_cross_section(
 
 
 __all__ = [
+    "OcpNotInstalledError",
+    "SolverCancelledError",
+    "recompute_power_multiphysics_case",
     "run_analyze",
     "run_field_preview",
     "run_power_ac_loss",
@@ -667,6 +670,7 @@ __all__ = [
     "run_power_heatmap",
     "run_power_line_profile",
     "run_power_margins",
+    "run_power_multiphysics",
     "run_power_pdntarget",
     "run_power_probe_point",
     "run_power_resistance",
@@ -684,13 +688,10 @@ __all__ = [
 
 
 def _seal_power_payload(payload: dict[str, Any], *, surface: str) -> dict[str, Any]:
-    return seal_structured_dict(
+    return maybe_seal_structured_dict(
         payload,
-        build_watermark_payload(
-            surface=surface,
-            install_fp=get_telemetry_tracker().config.install_fp,
-            build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
-        ),
+        surface=surface,
+        build_stamp=build_info_mod.get_build_info().get("build_stamp", ""),
     )
 
 
@@ -5247,3 +5248,950 @@ def run_power_buck_switch_ode(
     res = solve_buck_switch_ode(spec)
     out: dict[str, Any] = {"ok": True, **res}
     return seal_structured_dict(out, build_wm_payload(surface=surface, carrier="struct_seal"))
+
+
+_MULTIPHYSICS_USAGE_LIMITS = (
+    "仅整板分析，不可签核；不含器件封装结温模型；结果仅供分析，不写入 PCB"
+)
+
+
+class SolverCancelledError(RuntimeError):
+    """Raised when an active multiphysics solve is cancelled via request/job control."""
+
+    error_code = "CANCELLED"
+
+
+def _is_finite_real_mp(val: Any) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def _normalize_mp_heat_sources(
+    workflow: str,
+    component_powers_w: Mapping[str, float] | None,
+    heat_sources: Sequence[Mapping[str, Any]] | None,
+    demo_synthetic: bool | None,
+    power_w: float | None,
+) -> tuple[Mapping[str, float] | None, Sequence[Mapping[str, Any]] | None, bool | None, float]:
+    p_scalar = 3.0 if power_w is None else float(power_w)
+    if component_powers_w is not None and heat_sources is not None:
+        hs_list = [dict(item) for item in heat_sources]
+        if len(component_powers_w) == 0 and len(hs_list) == 0:
+            if workflow in {"dc_ir", "electrothermal"}:
+                return None, None, demo_synthetic, p_scalar
+            return component_powers_w, None, demo_synthetic, p_scalar
+        if len(hs_list) == 0:
+            return component_powers_w, None, demo_synthetic, p_scalar
+        if all(str(item.get("provenance") or "") == "explicit_component" for item in hs_list):
+            derived = {
+                str(item.get("refdes") or ""): item.get("power_w")
+                for item in hs_list
+                if item.get("refdes")
+            }
+            if len(derived) == len(hs_list) and derived == dict(component_powers_w):
+                return component_powers_w, None, demo_synthetic, p_scalar
+    if workflow in {"dc_ir", "electrothermal"} and component_powers_w is None and heat_sources is not None:
+        if len(heat_sources) == 0:
+            return None, None, demo_synthetic, p_scalar
+    return component_powers_w, heat_sources, demo_synthetic, p_scalar
+
+
+def _normalize_mp_ports(
+    ports: Sequence[Mapping[str, Any]] | None,
+    port_mode: str | None,
+    allow_auto_ports: bool | None,
+) -> tuple[Sequence[Mapping[str, Any]] | None, bool]:
+    mode = str(port_mode or "").strip().lower()
+    if mode == "auto_exploratory":
+        # Preserve auto_exploratory semantics on recompute: never upgrade
+        # previously auto-picked coordinates into explicit user ports.
+        return None, True
+    if mode == "explicit":
+        auto = False
+    else:
+        auto = bool(allow_auto_ports) if allow_auto_ports is not None else False
+
+    if auto and (ports is None or (isinstance(ports, Sequence) and not isinstance(ports, (str, bytes)) and len(ports) == 0)):
+        return None, True
+    if ports is None:
+        return None, auto
+    return [dict(p) for p in ports], auto
+
+
+def _build_unified_mp_result(
+    workflow: str,
+    raw: dict[str, Any],
+    *,
+    t_amb_c: float,
+) -> tuple[dict[str, Any], bool, str, str, list[str]]:
+    res = dict(raw)
+    warnings = list(dict.fromkeys(str(w) for w in (raw.get("warnings") or [])))
+
+    if workflow == "steady_thermal":
+        t_max = float(raw["t_max_voxel_c"])
+        t_rise = float(t_max - t_amb_c)
+        res["t_max_c"] = t_max
+        res["peak_temp_c"] = t_max
+        res["t_rise_k"] = t_rise
+        res["temp_rise_k"] = t_rise
+        res.setdefault("v_drop_v", None)
+        res.setdefault("r_dc_ohm", None)
+        res.setdefault("p_joule_w", None)
+        res.setdefault("kcl_err_rel", None)
+        res["linear_iterations"] = int(raw.get("pcg_iters", 0))
+        converged = bool(raw.get("converged", False))
+        cons_passed = bool((raw.get("provenance") or {}).get("conservation", {}).get("passed", False))
+        conf_level = str((raw.get("provenance") or {}).get("confidence_level", "screen_only"))
+    elif workflow == "transient_thermal":
+        t_end = float(raw["t_end_max_c"])
+        t_peak = float(max(raw.get("t_curve_c") or [t_end]))
+        t_rise = float(t_end - t_amb_c)
+        res["t_max_c"] = t_end
+        res["peak_temp_c"] = t_peak
+        res["t_rise_k"] = t_rise
+        res["temp_rise_k"] = t_rise
+        res.setdefault("v_drop_v", None)
+        res.setdefault("r_dc_ohm", None)
+        res.setdefault("p_joule_w", None)
+        res.setdefault("kcl_err_rel", None)
+        avg_iters = float(raw.get("avg_pcg_iters", 0.0))
+        n_steps_val = int(raw.get("applied_params", {}).get("n_steps", 1))
+        res["pcg_iters"] = int(round(avg_iters))
+        res["linear_iterations"] = int(round(avg_iters * n_steps_val))
+        converged = bool(raw.get("converged", False))
+        cons_passed = bool((raw.get("provenance") or {}).get("conservation", {}).get("passed", False))
+        conf_level = str((raw.get("provenance") or {}).get("confidence_level", "screen_only"))
+    elif workflow == "dc_ir":
+        res["t_max_c"] = None
+        res["peak_temp_c"] = None
+        res["t_rise_k"] = None
+        res["temp_rise_k"] = None
+        res.setdefault("energy_err_rel", None)
+        res["linear_iterations"] = int(raw.get("pcg_iters", 0))
+        converged = bool(raw.get("converged", False))
+        cons_passed = bool((raw.get("provenance") or {}).get("conservation", {}).get("passed", False))
+        conf_level = str((raw.get("provenance") or {}).get("confidence_level", "screen_only"))
+    elif workflow == "electrothermal":
+        t_max = float(raw["t_max_c"])
+        t_rise = float(t_max - t_amb_c)
+        res["peak_temp_c"] = t_max
+        res["t_rise_k"] = t_rise
+        res["temp_rise_k"] = t_rise
+        res["v_drop_v"] = float(raw["v_drop_hot_v"])
+        res["r_dc_ohm"] = float(raw["r_hot_ohm"])
+        res["picard_iterations"] = int(raw.get("picard_iters", 0))
+        res.setdefault("pcg_iters", int(raw.get("picard_iters", 0)))
+        converged = bool(raw.get("converged", False))
+        cons_passed = bool((raw.get("provenance") or {}).get("conservation", {}).get("passed", False))
+        conf_level = str((raw.get("provenance") or {}).get("confidence_level", "screen_only"))
+    else:  # bundle3d
+        steady = raw["steady"]
+        et = raw["electrothermal"]
+        t_max = float(steady["t_max_voxel_c"])
+        t_rise = float(t_max - t_amb_c)
+        res["t_max_c"] = t_max
+        res["t_max_voxel_c"] = t_max
+        res["peak_temp_c"] = t_max
+        res["t_rise_k"] = t_rise
+        res["temp_rise_k"] = t_rise
+        res["hotspot_mm"] = steady["hotspot_mm"]
+        res["hotspot_region"] = steady["hotspot_region"]
+        res["v_drop_v"] = float(et["v_drop_hot_v"])
+        res["r_dc_ohm"] = float(et["r_hot_ohm"])
+        res["p_joule_w"] = float(et["p_joule_w"])
+        res["energy_err_rel"] = float(steady["energy_err_rel"])
+        res["kcl_err_rel"] = float(et["kcl_err_rel"])
+        res["pcg_iters"] = int(steady["pcg_iters"])
+        res["stage_timings_s"] = dict(steady.get("stage_timings_s") or {})
+        converged = bool(raw.get("all_passed", False))
+        cons_passed = converged
+        conf_level = "verified" if converged else "unverified"
+        if steady.get("source_mode") == "demo_synthetic" or et.get("port_mode") == "auto_exploratory":
+            if conf_level == "verified":
+                conf_level = "screen_only"
+
+    if not converged or not cons_passed:
+        if not converged and "non_converged" not in warnings:
+            warnings.append("non_converged")
+        verification_basis = "unverified"
+    elif conf_level == "screen_only":
+        verification_basis = "screen_only"
+    else:
+        verification_basis = "numerical_conservation"
+
+    res["converged"] = bool(converged and cons_passed)
+    res["warnings"] = warnings
+    res["verification_basis"] = verification_basis
+    return res, bool(converged and cons_passed), verification_basis, conf_level, warnings
+
+
+def run_power_multiphysics(
+    board_or_path: str | Path | Any,
+    *,
+    workflow: str | None = None,
+    component_powers_w: Mapping[str, float] | None = None,
+    heat_sources: Sequence[Mapping[str, Any]] | None = None,
+    power_w: float | None = None,
+    demo_synthetic: bool | None = None,
+    current_a: float | None = None,
+    ports: Sequence[Mapping[str, Any]] | None = None,
+    port_mode: str | None = None,
+    allow_auto_ports: bool | None = None,
+    t_amb_c: float | None = None,
+    t_init_c: float | None = None,
+    h_top_w_m2k: float | None = None,
+    h_bot_w_m2k: float | None = None,
+    waveform: str | None = None,
+    t_end_s: float | None = None,
+    n_steps: int | None = None,
+    t_on_s: float | None = None,
+    duty_cycle: float | None = None,
+    segments: Sequence[Mapping[str, Any]] | None = None,
+    time_scheme: str | None = None,
+    nx: int | None = None,
+    ny: int | None = None,
+    grids: tuple[tuple[int, int], ...] | None = None,
+    memory_budget_mb: float | None = None,
+    low_precision_opt_in: bool | None = None,
+    materials: Mapping[str, Any] | None = None,
+    tolerances: Mapping[str, Any] | None = None,
+    comparison_regions: Sequence[Mapping[str, Any]] | None = None,
+    case_spec: Mapping[str, Any] | None = None,
+    board_sha256: str | None = None,
+    board_filename: str | None = None,
+    board_index: int = 0,
+    surface: str = "mcp",
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Run unified 3D voxel steady/transient thermal, DC IR, electrothermal, or bundle3d workflow."""
+    import json
+
+    from eprjphys.services.board_3d_multiphysics_bundle import run_board_3d_multiphysics_bundle
+    from eprjphys.services.board_voxel_3d_case import (
+        VALID_WORKFLOWS,
+        InputValidationError,
+        MemoryBudgetExceededError,
+        MultiphysicsCaseSpec,
+        _require_positive_finite,
+        resolve_board_input,
+    )
+    from eprjphys.services.board_voxel_3d_electrothermal import (
+        solve_board_voxel_3d_dc_ir,
+        solve_board_voxel_3d_electrothermal,
+    )
+    from eprjphys.services.board_voxel_3d_mesh import solve_board_voxel_3d_thermal
+    from eprjphys.services.board_voxel_3d_transient import solve_board_voxel_3d_transient
+    from eprjphys.solvers.worker_runner import SolverWorkerError
+
+    spec_obj: MultiphysicsCaseSpec | None = None
+    if case_spec is not None:
+        spec_obj = MultiphysicsCaseSpec.from_dict(case_spec)
+
+    eff_workflow = str(
+        workflow if workflow is not None else (spec_obj.workflow if spec_obj else "steady_thermal")
+    ).strip().lower()
+    if eff_workflow not in VALID_WORKFLOWS:
+        raise InputValidationError(
+            f"Unsupported workflow {eff_workflow!r}; expected one of {sorted(VALID_WORKFLOWS)}",
+            error_code="INVALID_WORKFLOW",
+        )
+
+    spec_mat = dict(spec_obj.materials) if spec_obj else {}
+    mat_merged = {**spec_mat, **(dict(materials) if materials is not None else {})}
+    k_cu = float(mat_merged.get("k_cu_w_mk", mat_merged.get("k_cu", 385.0)))
+    k_fr4_xy = float(mat_merged.get("k_fr4_xy_w_mk", mat_merged.get("k_fr4_xy", 0.8)))
+    k_fr4_z = float(mat_merged.get("k_fr4_z_w_mk", mat_merged.get("k_fr4_z", 0.35)))
+    rho_cp_cu = float(mat_merged.get("rho_cp_cu_j_m3k", mat_merged.get("rho_cp_cu", 3.45e6)))
+    rho_cp_fr4 = float(mat_merged.get("rho_cp_fr4_j_m3k", mat_merged.get("rho_cp_fr4", 1.8e6)))
+    sigma_cu_s_m = float(mat_merged.get("sigma_cu_s_m", 5.8e7))
+    sigma_fr4_s_m = float(mat_merged.get("sigma_fr4_s_m", 1.0e-12))
+    tcr_cu_per_k = float(mat_merged.get("tcr_cu_per_k", 0.00393))
+    t_ref_c = float(mat_merged.get("t_ref_c", 25.0))
+    copper_thickness_scale = float(mat_merged.get("copper_thickness_scale", 1.0))
+    material_basis = str(mat_merged.get("material_basis", "nominal_assumed") or "nominal_assumed")
+
+    spec_tol = dict(spec_obj.tolerances) if spec_obj else {}
+    tol_merged = {**spec_tol, **(dict(tolerances) if tolerances is not None else {})}
+    linear_tol = float(tol_merged.get("linear_tol", 1e-11 if eff_workflow in {"steady_thermal", "transient_thermal"} else 1e-12))
+    linear_max_iter = int(tol_merged.get("linear_max_iter", 1200))
+    picard_tol_k = float(tol_merged.get("picard_tol_k", 1e-4))
+    max_picard = int(tol_merged.get("max_picard", 20))
+    picard_damping = float(tol_merged.get("picard_damping", 0.5))
+    energy_rel_tol = float(tol_merged.get("energy_rel_tol", 1e-10))
+    kcl_rel_tol = float(tol_merged.get("kcl_rel_tol", 1e-10))
+
+    spec_tb = dict(spec_obj.thermal_boundaries) if spec_obj else {}
+    eff_t_amb = float(t_amb_c if t_amb_c is not None else spec_tb.get("t_amb_c", 25.0))
+    eff_t_init = (
+        float(t_init_c)
+        if t_init_c is not None
+        else (float(spec_tb["t_init_c"]) if spec_tb.get("t_init_c") is not None else eff_t_amb)
+    )
+    eff_h_top = float(h_top_w_m2k if h_top_w_m2k is not None else spec_tb.get("h_top_w_m2k", 18.0))
+    eff_h_bot = float(h_bot_w_m2k if h_bot_w_m2k is not None else spec_tb.get("h_bot_w_m2k", 18.0))
+
+    spec_wf = dict(spec_obj.waveform) if spec_obj else {}
+    eff_waveform = str(waveform if waveform is not None else spec_wf.get("kind", "step"))
+    if t_end_s is not None:
+        eff_t_end = _require_positive_finite(t_end_s, "t_end_s", error_code="INVALID_TIME_END")
+    elif eff_workflow in {"transient_thermal", "bundle3d"} and spec_wf.get("t_end_s") is not None:
+        eff_t_end = _require_positive_finite(
+            spec_wf.get("t_end_s"), "t_end_s", error_code="INVALID_TIME_END"
+        )
+    else:
+        eff_t_end = 12.0
+
+    if n_steps is not None:
+        if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
+            raise InputValidationError(
+                f"n_steps must be an integer >= 1, got {n_steps!r}",
+                error_code="INVALID_TIME_STEPS",
+            )
+        eff_n_steps = int(n_steps)
+    elif eff_workflow in {"transient_thermal", "bundle3d"} and spec_wf.get("n_steps") is not None:
+        raw_spec_steps = spec_wf.get("n_steps")
+        if isinstance(raw_spec_steps, bool) or not isinstance(raw_spec_steps, int) or raw_spec_steps < 1:
+            raise InputValidationError(
+                f"n_steps must be an integer >= 1, got {raw_spec_steps!r}",
+                error_code="INVALID_TIME_STEPS",
+            )
+        eff_n_steps = int(raw_spec_steps)
+    else:
+        eff_n_steps = 12
+    eff_t_on = t_on_s if t_on_s is not None else spec_wf.get("t_on_s")
+    eff_duty = duty_cycle if duty_cycle is not None else spec_wf.get("duty_cycle")
+    eff_segments = segments if segments is not None else (spec_wf.get("segments") or None)
+
+    spec_mesh = dict(spec_obj.mesh) if spec_obj else {}
+    eff_nx = int(nx if nx is not None else spec_mesh.get("nx", 24 if eff_workflow != "bundle3d" else 12))
+    eff_ny = int(ny if ny is not None else spec_mesh.get("ny", 24 if eff_workflow != "bundle3d" else 12))
+    eff_time_scheme = str(
+        time_scheme if time_scheme is not None else spec_mesh.get("time_scheme", "backward_euler")
+    )
+    eff_mem_budget = float(
+        memory_budget_mb if memory_budget_mb is not None else spec_mesh.get("memory_budget_mb", 2048.0)
+    )
+    eff_low_prec = bool(
+        low_precision_opt_in
+        if low_precision_opt_in is not None
+        else spec_mesh.get("low_precision_opt_in", False)
+    )
+
+    spec_el = dict(spec_obj.electrical) if spec_obj else {}
+    eff_current = float(
+        current_a
+        if current_a is not None
+        else spec_el.get("current_a", 2.0 if eff_workflow in {"dc_ir", "electrothermal", "bundle3d"} else 0.0)
+    )
+    eff_port_mode = port_mode if port_mode is not None else spec_el.get("port_mode")
+    raw_ports = ports if ports is not None else spec_el.get("ports")
+    eff_ports, eff_allow_auto_ports = _normalize_mp_ports(raw_ports, eff_port_mode, allow_auto_ports)
+    eff_comparison_regions: Sequence[Mapping[str, Any]] | None = (
+        [dict(r) for r in comparison_regions]
+        if comparison_regions is not None
+        else (
+            [dict(r) for r in spec_obj.comparison_regions]
+            if spec_obj is not None and spec_obj.comparison_regions
+            else None
+        )
+    )
+
+    eff_comp_powers = component_powers_w
+    eff_heat_sources = heat_sources
+    eff_demo_synthetic = demo_synthetic
+    eff_power_w = power_w
+    if eff_comp_powers is None and eff_heat_sources is None and spec_obj is not None:
+        if spec_obj.heat_sources:
+            eff_heat_sources = [dict(item) for item in spec_obj.heat_sources]
+            if all(str(item.get("provenance") or "") == "demo_synthetic" for item in eff_heat_sources):
+                if eff_demo_synthetic is None:
+                    eff_demo_synthetic = True
+                if eff_power_w is None and eff_heat_sources[0].get("power_w") is not None:
+                    eff_power_w = float(eff_heat_sources[0]["power_w"])
+            elif eff_demo_synthetic is None:
+                eff_demo_synthetic = False
+        elif eff_workflow in {"dc_ir", "electrothermal"} or eff_waveform == "cooling":
+            eff_heat_sources = []
+
+    eff_comp_powers, eff_heat_sources, eff_demo_synthetic, eff_power_scalar = _normalize_mp_heat_sources(
+        eff_workflow,
+        eff_comp_powers,
+        eff_heat_sources,
+        eff_demo_synthetic,
+        eff_power_w,
+    )
+
+    req_params_snapshot = {
+        "workflow": eff_workflow,
+        "nx": eff_nx,
+        "ny": eff_ny,
+        "power_w": eff_power_scalar,
+        "current_a": eff_current,
+        "t_amb_c": eff_t_amb,
+        "t_init_c": eff_t_init,
+        "h_top_w_m2k": eff_h_top,
+        "h_bot_w_m2k": eff_h_bot,
+        "waveform": eff_waveform,
+        "t_end_s": eff_t_end,
+        "n_steps": eff_n_steps,
+        "time_scheme": eff_time_scheme,
+        "memory_budget_mb": eff_mem_budget,
+        "low_precision_opt_in": eff_low_prec,
+    }
+
+    try:
+        if eff_workflow == "steady_thermal":
+            raw = solve_board_voxel_3d_thermal(
+                board_or_path,
+                nx=eff_nx,
+                ny=eff_ny,
+                power_w=eff_power_scalar,
+                h_top_w_m2k=eff_h_top,
+                h_bot_w_m2k=eff_h_bot,
+                t_amb_c=eff_t_amb,
+                k_cu=k_cu,
+                k_fr4_xy=k_fr4_xy,
+                k_fr4_z=k_fr4_z,
+                copper_thickness_scale=copper_thickness_scale,
+                component_powers_w=eff_comp_powers,
+                heat_sources=eff_heat_sources,
+                demo_synthetic=eff_demo_synthetic,
+                linear_tol=linear_tol,
+                linear_max_iter=linear_max_iter,
+                energy_rel_tol=energy_rel_tol,
+                memory_budget_mb=eff_mem_budget,
+                low_precision_opt_in=eff_low_prec,
+                comparison_regions=eff_comparison_regions,
+                board_sha256=board_sha256,
+                board_filename=board_filename,
+                board_index=board_index,
+                material_basis=material_basis,
+            )
+            out_case_spec = raw["case_spec"]
+        elif eff_workflow == "transient_thermal":
+            raw = solve_board_voxel_3d_transient(
+                board_or_path,
+                nx=eff_nx,
+                ny=eff_ny,
+                power_w=eff_power_scalar,
+                t_end_s=eff_t_end,
+                n_steps=eff_n_steps,
+                h_top_w_m2k=eff_h_top,
+                h_bot_w_m2k=eff_h_bot,
+                t_amb_c=eff_t_amb,
+                t_init_c=eff_t_init,
+                k_cu=k_cu,
+                k_fr4_xy=k_fr4_xy,
+                k_fr4_z=k_fr4_z,
+                rho_cp_cu=rho_cp_cu,
+                rho_cp_fr4=rho_cp_fr4,
+                copper_thickness_scale=copper_thickness_scale,
+                component_powers_w=eff_comp_powers,
+                heat_sources=eff_heat_sources,
+                demo_synthetic=eff_demo_synthetic,
+                waveform=eff_waveform,
+                duty_cycle=eff_duty,
+                t_on_s=eff_t_on,
+                segments=eff_segments,
+                time_scheme=eff_time_scheme,
+                linear_tol=linear_tol,
+                linear_max_iter=linear_max_iter,
+                energy_rel_tol=energy_rel_tol,
+                memory_budget_mb=eff_mem_budget,
+                low_precision_opt_in=eff_low_prec,
+                comparison_regions=eff_comparison_regions,
+                board_sha256=board_sha256,
+                board_filename=board_filename,
+                board_index=board_index,
+                material_basis=material_basis,
+            )
+            out_case_spec = raw["case_spec"]
+        elif eff_workflow == "dc_ir":
+            raw = solve_board_voxel_3d_dc_ir(
+                board_or_path,
+                nx=eff_nx,
+                ny=eff_ny,
+                current_a=eff_current,
+                t_ref_c=t_ref_c,
+                sigma_cu_s_m=sigma_cu_s_m,
+                sigma_fr4_s_m=sigma_fr4_s_m,
+                copper_thickness_scale=copper_thickness_scale,
+                ports=eff_ports,
+                allow_auto_ports=eff_allow_auto_ports,
+                linear_tol=linear_tol,
+                linear_max_iter=linear_max_iter,
+                kcl_rel_tol=kcl_rel_tol,
+                memory_budget_mb=eff_mem_budget,
+                low_precision_opt_in=eff_low_prec,
+                comparison_regions=eff_comparison_regions,
+                board_sha256=board_sha256,
+                board_filename=board_filename,
+                board_index=board_index,
+                material_basis=material_basis,
+            )
+            out_case_spec = raw["case_spec"]
+        elif eff_workflow == "electrothermal":
+            raw = solve_board_voxel_3d_electrothermal(
+                board_or_path,
+                nx=eff_nx,
+                ny=eff_ny,
+                current_a=eff_current,
+                h_top_w_m2k=eff_h_top,
+                h_bot_w_m2k=eff_h_bot,
+                t_amb_c=eff_t_amb,
+                t_ref_c=t_ref_c,
+                tcr_cu_per_k=tcr_cu_per_k,
+                k_cu=k_cu,
+                k_fr4_xy=k_fr4_xy,
+                k_fr4_z=k_fr4_z,
+                sigma_cu_s_m=sigma_cu_s_m,
+                sigma_fr4_s_m=sigma_fr4_s_m,
+                copper_thickness_scale=copper_thickness_scale,
+                component_powers_w=eff_comp_powers,
+                heat_sources=eff_heat_sources,
+                demo_synthetic=bool(eff_demo_synthetic) if eff_demo_synthetic is not None else False,
+                ports=eff_ports,
+                allow_auto_ports=eff_allow_auto_ports,
+                max_picard=max_picard,
+                tol_t_k=picard_tol_k,
+                picard_damping=picard_damping,
+                linear_tol=linear_tol,
+                linear_max_iter=linear_max_iter,
+                energy_rel_tol=energy_rel_tol,
+                kcl_rel_tol=kcl_rel_tol,
+                memory_budget_mb=eff_mem_budget,
+                low_precision_opt_in=eff_low_prec,
+                comparison_regions=eff_comparison_regions,
+                board_sha256=board_sha256,
+                board_filename=board_filename,
+                board_index=board_index,
+                material_basis=material_basis,
+            )
+            out_case_spec = raw["case_spec"]
+        else:  # bundle3d
+            raw = run_board_3d_multiphysics_bundle(
+                board_or_path,
+                nx=eff_nx,
+                ny=eff_ny,
+                power_w=eff_power_scalar,
+                current_a=eff_current,
+                t_end_s=eff_t_end,
+                n_steps=eff_n_steps,
+                grids=grids,
+                h_top_w_m2k=eff_h_top,
+                h_bot_w_m2k=eff_h_bot,
+                t_amb_c=eff_t_amb,
+                t_init_c=eff_t_init,
+                k_cu=k_cu,
+                k_fr4_xy=k_fr4_xy,
+                k_fr4_z=k_fr4_z,
+                rho_cp_cu=rho_cp_cu,
+                rho_cp_fr4=rho_cp_fr4,
+                sigma_cu_s_m=sigma_cu_s_m,
+                sigma_fr4_s_m=sigma_fr4_s_m,
+                tcr_cu_per_k=tcr_cu_per_k,
+                t_ref_c=t_ref_c,
+                copper_thickness_scale=copper_thickness_scale,
+                component_powers_w=eff_comp_powers,
+                heat_sources=eff_heat_sources,
+                demo_synthetic=eff_demo_synthetic,
+                ports=eff_ports,
+                allow_auto_ports=eff_allow_auto_ports,
+                waveform=eff_waveform,
+                t_on_s=eff_t_on,
+                duty_cycle=eff_duty,
+                segments=eff_segments,
+                time_scheme=eff_time_scheme,
+                linear_tol=linear_tol,
+                linear_max_iter=linear_max_iter,
+                picard_tol_k=picard_tol_k,
+                max_picard=max_picard,
+                picard_damping=picard_damping,
+                energy_rel_tol=energy_rel_tol,
+                kcl_rel_tol=kcl_rel_tol,
+                memory_budget_mb=eff_mem_budget,
+                low_precision_opt_in=eff_low_prec,
+                board_sha256=board_sha256,
+                board_filename=board_filename,
+                board_index=board_index,
+                material_basis=material_basis,
+            )
+            out_case_spec = raw["case_spec"]
+    except (SolverCancelledError, SolverWorkerError) as exc:
+        if isinstance(exc, SolverCancelledError) or getattr(exc, "error_code", None) == "CANCELLED":
+            return _seal_power_payload(
+                {
+                    "ok": False,
+                    "run_state": "cancelled",
+                    "workflow": eff_workflow,
+                    "error_code": "CANCELLED",
+                    "error": "求解已取消。",
+                    "user_message": "求解已取消。",
+                    "converged": False,
+                    "completeness": "partial",
+                    "verification_basis": "unverified",
+                    "usage_limits": _MULTIPHYSICS_USAGE_LIMITS,
+                    "warnings": ["solver_cancelled"],
+                    "case_spec": dict(case_spec) if case_spec is not None else {},
+                    "case_digest": str((case_spec or {}).get("case_digest") or ""),
+                    "requested_params": req_params_snapshot,
+                    "applied_params": {},
+                    "result": {},
+                },
+                surface=surface,
+            )
+        raise
+    except MemoryBudgetExceededError as exc:
+        exc.error_code = "MEMORY_BUDGET_EXCEEDED"  # type: ignore[attr-defined]
+        exc.user_message = str(exc)  # type: ignore[attr-defined]
+        raise
+    except InputValidationError as exc:
+        if not hasattr(exc, "user_message"):
+            exc.user_message = str(exc)  # type: ignore[attr-defined]
+        raise
+
+    unified_result, converged, verification_basis, _conf, warnings = _build_unified_mp_result(
+        eff_workflow, raw, t_amb_c=eff_t_amb
+    )
+    case_digest = str(out_case_spec.get("case_digest") or "")
+
+    src_mode = str(raw.get("source_mode") or (raw.get("steady") or {}).get("source_mode") or "")
+    p_mode = str(raw.get("port_mode") or (raw.get("electrothermal") or {}).get("port_mode") or "")
+    if (
+        src_mode == "demo_synthetic"
+        or p_mode == "auto_exploratory"
+        or material_basis == "nominal_assumed"
+        or "low_precision_opt_in_applied" in warnings
+    ):
+        completeness = "partial"
+    else:
+        completeness = "complete"
+
+    unified_result["case_spec"] = out_case_spec
+    unified_result["case_digest"] = case_digest
+    unified_result["completeness"] = completeness
+
+    payload = {
+        "ok": True,
+        "run_state": "completed",
+        "workflow": eff_workflow,
+        "board": raw.get("board"),
+        "converged": converged,
+        "completeness": completeness,
+        "verification_basis": verification_basis,
+        "usage_limits": _MULTIPHYSICS_USAGE_LIMITS,
+        "warnings": warnings,
+        "case_spec": out_case_spec,
+        "case_digest": case_digest,
+        "requested_params": dict(raw.get("requested_params") or req_params_snapshot),
+        "applied_params": dict(raw.get("applied_params") or {}),
+        "result": unified_result,
+    }
+    sealed = _seal_power_payload(payload, surface=surface)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(sealed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return sealed
+
+
+def _coerce_float_if_num(val: Any) -> Any:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return val
+
+
+def _normalize_case_spec_json_types(raw_spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Restore Python float types on whole-number floats stripped by JS JSON.stringify."""
+    out = dict(raw_spec)
+    if isinstance(out.get("board"), Mapping):
+        b = dict(out["board"])
+        if isinstance(b.get("bounds_mm"), list):
+            b["bounds_mm"] = [_coerce_float_if_num(v) for v in b["bounds_mm"]]
+        if isinstance(b.get("stackup"), list):
+            b["stackup"] = [
+                {**ly, "thickness_m": _coerce_float_if_num(ly.get("thickness_m"))}
+                if isinstance(ly, Mapping)
+                else ly
+                for ly in b["stackup"]
+            ]
+        out["board"] = b
+
+    if isinstance(out.get("materials"), Mapping):
+        mat = dict(out["materials"])
+        for k in (
+            "k_cu_w_mk",
+            "k_fr4_xy_w_mk",
+            "k_fr4_z_w_mk",
+            "rho_cp_cu_j_m3k",
+            "rho_cp_fr4_j_m3k",
+            "sigma_cu_s_m",
+            "sigma_fr4_s_m",
+            "tcr_cu_per_k",
+            "t_ref_c",
+            "copper_thickness_scale",
+        ):
+            if k in mat:
+                mat[k] = _coerce_float_if_num(mat[k])
+        out["materials"] = mat
+
+    if isinstance(out.get("heat_sources"), list):
+        hs_out = []
+        for item in out["heat_sources"]:
+            if isinstance(item, Mapping):
+                d = dict(item)
+                for k in ("power_w", "x_mm", "y_mm", "width_mm", "height_mm", "radius_mm", "x0_mm", "y0_mm", "x1_mm", "y1_mm"):
+                    if k in d:
+                        d[k] = _coerce_float_if_num(d[k])
+                hs_out.append(d)
+            else:
+                hs_out.append(item)
+        out["heat_sources"] = hs_out
+
+    if isinstance(out.get("electrical"), Mapping):
+        el = dict(out["electrical"])
+        if "current_a" in el:
+            el["current_a"] = _coerce_float_if_num(el["current_a"])
+        if isinstance(el.get("ports"), list):
+            ports_out = []
+            for p in el["ports"]:
+                if isinstance(p, Mapping):
+                    pd = dict(p)
+                    for k in ("x_mm", "y_mm"):
+                        if k in pd:
+                            pd[k] = _coerce_float_if_num(pd[k])
+                    ports_out.append(pd)
+                else:
+                    ports_out.append(p)
+            el["ports"] = ports_out
+        out["electrical"] = el
+
+    if isinstance(out.get("thermal_boundaries"), Mapping):
+        tb = dict(out["thermal_boundaries"])
+        for k in ("t_amb_c", "t_init_c", "h_top_w_m2k", "h_bot_w_m2k"):
+            if k in tb:
+                tb[k] = _coerce_float_if_num(tb[k])
+        out["thermal_boundaries"] = tb
+
+    if isinstance(out.get("waveform"), Mapping):
+        wf = dict(out["waveform"])
+        for k in ("t_end_s", "duty_cycle", "t_on_s"):
+            if k in wf and wf[k] is not None:
+                wf[k] = _coerce_float_if_num(wf[k])
+        if isinstance(wf.get("segments"), list):
+            segs_out = []
+            for seg in wf["segments"]:
+                if isinstance(seg, Mapping):
+                    sd = dict(seg)
+                    for k in ("t_start_s", "t_end_s", "power_w", "scale"):
+                        if k in sd:
+                            sd[k] = _coerce_float_if_num(sd[k])
+                    segs_out.append(sd)
+                else:
+                    segs_out.append(seg)
+            wf["segments"] = segs_out
+        out["waveform"] = wf
+
+    if isinstance(out.get("mesh"), Mapping):
+        m = dict(out["mesh"])
+        if "memory_budget_mb" in m:
+            m["memory_budget_mb"] = _coerce_float_if_num(m["memory_budget_mb"])
+        out["mesh"] = m
+
+    if isinstance(out.get("tolerances"), Mapping):
+        tol = dict(out["tolerances"])
+        for k in ("linear_tol", "picard_tol_k", "picard_damping", "energy_rel_tol", "kcl_rel_tol"):
+            if k in tol:
+                tol[k] = _coerce_float_if_num(tol[k])
+        out["tolerances"] = tol
+
+    if isinstance(out.get("comparison_regions"), list):
+        regs_out = []
+        for reg in out["comparison_regions"]:
+            if isinstance(reg, Mapping):
+                rd = dict(reg)
+                for k in ("x_mm", "y_mm", "radius_mm"):
+                    if k in rd:
+                        rd[k] = _coerce_float_if_num(rd[k])
+                regs_out.append(rd)
+            else:
+                regs_out.append(reg)
+        out["comparison_regions"] = regs_out
+
+    return out
+
+
+def recompute_power_multiphysics_case(
+    board_or_path: str | Path | Any,
+    case_payload: Mapping[str, Any] | str | Path,
+    *,
+    original_result: Mapping[str, Any] | None = None,
+    case_digest: str | None = None,
+    board_sha256: str | None = None,
+    board_filename: str | None = None,
+    board_index: int | None = None,
+    surface: str = "mcp",
+    out_json: Path | None = None,
+    pretty: bool = False,
+) -> dict[str, Any]:
+    """Recompute an exported MultiphysicsCaseSpec and compare side-by-side without mixing cases."""
+    import json
+    import re
+
+    from eprjphys.services.board_voxel_3d_case import (
+        InputValidationError,
+        MultiphysicsCaseSpec,
+        resolve_board_input,
+    )
+
+    parsed_payload: Mapping[str, Any]
+    if isinstance(case_payload, Path):
+        if not case_payload.is_file():
+            raise InputValidationError(f"Case file not found: {case_payload}", error_code="CASE_NOT_FOUND")
+        try:
+            loaded = json.loads(case_payload.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InputValidationError(f"Corrupt case file JSON: {exc}", error_code="INVALID_CASE_SPEC") from exc
+        if not isinstance(loaded, Mapping):
+            raise InputValidationError("Case payload JSON must be an object", error_code="INVALID_CASE_SPEC")
+        parsed_payload = loaded
+    elif isinstance(case_payload, str):
+        stripped = case_payload.strip()
+        if not stripped:
+            raise InputValidationError("Empty case payload", error_code="INVALID_CASE_SPEC")
+        if stripped.startswith(("{", "[")):
+            try:
+                loaded = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise InputValidationError(f"Corrupt case JSON: {exc}", error_code="INVALID_CASE_SPEC") from exc
+            if not isinstance(loaded, Mapping):
+                raise InputValidationError("Case payload JSON must be an object", error_code="INVALID_CASE_SPEC")
+            parsed_payload = loaded
+        else:
+            p = Path(case_payload)
+            if not p.is_file():
+                raise InputValidationError(f"Case file not found: {p}", error_code="CASE_NOT_FOUND")
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise InputValidationError(f"Corrupt case file JSON: {exc}", error_code="INVALID_CASE_SPEC") from exc
+            if not isinstance(loaded, Mapping):
+                raise InputValidationError("Case payload JSON must be an object", error_code="INVALID_CASE_SPEC")
+            parsed_payload = loaded
+    elif isinstance(case_payload, Mapping):
+        parsed_payload = case_payload
+    else:
+        raise InputValidationError("Invalid case payload type", error_code="INVALID_CASE_SPEC")
+
+    if not parsed_payload:
+        raise InputValidationError("Empty case payload", error_code="INVALID_CASE_SPEC")
+
+    raw_case_spec = parsed_payload.get("case_spec") if isinstance(parsed_payload.get("case_spec"), Mapping) else parsed_payload
+    normalized_case_spec = _normalize_case_spec_json_types(raw_case_spec) if raw_case_spec else raw_case_spec
+    orig_spec = MultiphysicsCaseSpec.from_dict(normalized_case_spec)
+    expected_canonical_digest = orig_spec.compute_digest()
+    raw_digest_candidate = (
+        case_digest
+        if case_digest is not None
+        else (parsed_payload.get("case_digest") or raw_case_spec.get("case_digest") or "")
+    )
+    orig_digest_raw = str(raw_digest_candidate).strip()
+
+    eff_board_index = int(orig_spec.board.get("board_index", 0) or 0) if board_index is None else int(board_index)
+    board_obj, board_meta = resolve_board_input(
+        board_or_path,
+        board_sha256=board_sha256,
+        board_filename=board_filename,
+        board_index=eff_board_index,
+    )
+    actual_board_sha = str(board_meta.get("file_sha256") or "")
+    expected_board_sha = str(orig_spec.board.get("file_sha256") or "")
+    board_sha256_match = bool(
+        expected_board_sha and actual_board_sha and expected_board_sha == actual_board_sha
+    )
+
+    orig_port_mode = str(orig_spec.electrical.get("port_mode") or "").strip().lower()
+    recompute_allow_auto = True if orig_port_mode == "auto_exploratory" else None
+    recompute_ports = None if orig_port_mode == "auto_exploratory" else orig_spec.electrical.get("ports")
+
+    recomputed_env = run_power_multiphysics(
+        board_obj,
+        case_spec=orig_spec.to_dict(),
+        ports=recompute_ports,
+        port_mode=orig_spec.electrical.get("port_mode"),
+        allow_auto_ports=recompute_allow_auto,
+        board_sha256=actual_board_sha,
+        board_filename=board_meta["filename"],
+        board_index=eff_board_index,
+        surface=surface,
+    )
+    if recomputed_env.get("run_state") == "cancelled" or not recomputed_env.get("ok"):
+        return recomputed_env
+
+    recomputed_res = dict(recomputed_env["result"])
+    new_digest = str(recomputed_env["case_digest"])
+    is_sha256 = bool(re.fullmatch(r"[0-9a-fA-F]{64}", orig_digest_raw))
+    matches_digest = (
+        is_sha256
+        and (orig_digest_raw.lower() == expected_canonical_digest.lower() == new_digest.lower())
+        and board_sha256_match
+    )
+
+    orig_summary = dict(
+        original_result
+        or parsed_payload.get("result_summary")
+        or parsed_payload.get("result")
+        or {}
+    )
+    metric_keys = (
+        "peak_temp_c",
+        "temp_rise_k",
+        "t_rise_k",
+        "t_max_voxel_c",
+        "t_end_max_c",
+        "t_max_c",
+        "delta_t_max_k",
+        "v_drop_v",
+        "v_drop_hot_v",
+        "r_dc_ohm",
+        "r_hot_ohm",
+        "p_joule_w",
+        "total_power_w",
+        "energy_err_rel",
+        "kcl_err_rel",
+    )
+    recomputed_summary = {
+        k: recomputed_res[k]
+        for k in metric_keys
+        if k in recomputed_res and recomputed_res[k] is not None
+    }
+    deltas: dict[str, float] = {}
+    for k in metric_keys:
+        if k in orig_summary and k in recomputed_summary:
+            v0 = orig_summary[k]
+            v1 = recomputed_summary[k]
+            if _is_finite_real_mp(v0) and _is_finite_real_mp(v1):
+                deltas[k] = float(v1) - float(v0)
+
+    warnings = list(recomputed_env.get("warnings") or [])
+    if not board_sha256_match and "board_sha256_mismatch" not in warnings:
+        warnings.append("board_sha256_mismatch")
+    if not matches_digest and "non_comparable_case" not in warnings:
+        warnings.append("non_comparable_case")
+
+    comparison = {
+        "original_digest": orig_digest_raw,
+        "recomputed_digest": new_digest,
+        "matches_digest": bool(matches_digest),
+        "board_sha256_match": bool(board_sha256_match),
+        "board_sha256_matches": bool(board_sha256_match),
+        "original": orig_summary,
+        "recomputed": recomputed_summary,
+        "deltas": deltas,
+    }
+    out = dict(recomputed_env)
+    out["warnings"] = warnings
+    out["result"] = {**recomputed_res, "warnings": warnings}
+    out["comparison"] = comparison
+    sealed = _seal_power_payload(out, surface=surface)
+    _write_out_json(sealed, out_json, pretty=pretty)
+    return sealed
