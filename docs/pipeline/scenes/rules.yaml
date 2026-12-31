@@ -1,0 +1,305 @@
+schema_version: 1
+module: rules
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: rules_management_and_sync
+    title: "设计规则管理、单位切换、从 EDA 同步与预设导入导出"
+    chapter: "10.1"
+    doc_pages:
+      - "docs/guide/rules/rule-management.md"
+      - "docs/guide/rules/eda-drc-sync.md"
+      - "docs/guide/rules/rule-import-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "rules" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/rules/rule-management.png"
+        alt: "设计规则弹窗：分类页签、左侧规则树与底部预设方案"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/rules/rule-management-step-controls.png"
+        alt: "顶部规则分类页签与左侧分组规则树特写"
+        selector: "#rulesModalBackdrop .jlc-rules-dialog"
+      - action: click
+        args: { selector: "#rulesTreePane .jlc-tree-item" }
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/rules/rule-management-step-action.png"
+        alt: "方案名称、默认复位按钮与长度单位切换控件"
+        selector: "#rulesEditorPane"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/rules/rule-management-step-result.png"
+        alt: "设计规则底栏：规则优先级提示、预设下拉框、JSON 导入导出与应用确认按钮"
+        selector: "#rulesModalBackdrop .jlc-rules-foot"
+      - action: switch_tab
+        args: { group: "rules", tab: "via" }
+      - action: capture_screenshot
+        name: drc_sync_result
+        output: "docs/guide/assets/rules/via-and-clearance-step-result.png"
+        alt: "从 EDA 同步 DRC 约束与右下角应用确认按钮区"
+        selector: "#rulesModalBackdrop .jlc-rules-dialog"
+
+  - id: rules_power_and_thermal
+    title: "电源布线规则、直流压降与过孔温升配置"
+    chapter: "11.1"
+    doc_pages:
+      - "docs/guide/rules/power-and-thermal.md"
+      - "docs/guide/rules/temp.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "rules" }
+      - action: switch_tab
+        args: { group: "rules", tab: "power" }
+      - action: click
+        args: { selector: "#rulesTreePane .jlc-tree-item" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/rules/power-and-thermal.png"
+        alt: "设计规则：电源完整性页签中的线宽、直流压降电流密度与过孔温升表"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/rules/power-and-thermal-step-controls.png"
+        alt: "电源完整性页签与左侧子节点特写"
+        selector: "#rulesTreePane"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/rules/power-and-thermal-step-action.png"
+        alt: "线宽规则表最小、默认与最大导线宽度配置"
+        selector: "#rulesEditorPane"
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='drop']" }
+      - action: fill_params
+        args:
+          fields:
+            "#rulesEditorPane input[data-rkey='dropWarnPct']": "2.5"
+            "#rulesEditorPane input[data-rkey='dropErrorPct']": "4.5"
+      - action: capture_screenshot
+        name: v2_dc_ir
+        output: "docs/guide/assets/rules/v2-rules-dc-ir.png"
+        alt: "电源完整性页签线宽与压降电流密度参数填写示例"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/rules/power-and-thermal-step-result.png"
+        alt: "直流压降与电流密度判定线及 IPC-2152 参考说明"
+        selector: "#rulesEditorPane"
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='thermal_setup']" }
+      - action: fill_params
+        args:
+          fields:
+            "#rulesEditorPane input[data-rkey='ambientTempC']": "35"
+      - action: capture_screenshot
+        name: v2_via_thermal
+        output: "docs/guide/assets/rules/v2-rules-via-thermal.png"
+        alt: "过孔载流与电热耦合表配置 35 °C 装壳环境温度示例"
+
+  - id: rules_impedance_and_via
+    title: "信号完整性阻抗规则与过孔净空配置"
+    chapter: "11.3"
+    doc_pages:
+      - "docs/guide/rules/impedance-and-return.md"
+      - "docs/guide/rules/via-and-clearance.md"
+      - "docs/guide/rules/clear.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "rules" }
+      - action: switch_tab
+        args: { group: "rules", tab: "signal" }
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='diff_z']" }
+      - action: capture_screenshot
+        name: imp_overview
+        output: "docs/guide/assets/rules/impedance-and-return.png"
+        alt: "设计规则：信号完整性页签中的单端与差分阻抗规则表"
+      - action: capture_screenshot
+        name: imp_controls
+        output: "docs/guide/assets/rules/impedance-and-return-step-controls.png"
+        alt: "信号完整性页签与左侧分类树节点特写"
+        selector: "#rulesTreePane"
+      - action: capture_screenshot
+        name: imp_action
+        output: "docs/guide/assets/rules/impedance-and-return-step-action.png"
+        alt: "单端与差分阻抗规则表目标值与允许公差上限"
+        selector: "#rulesEditorPane"
+      - action: fill_params
+        args:
+          fields:
+            "#rulesEditorPane input[data-rkey='dpTargetZdiffOhm']": "90"
+            "#rulesEditorPane input[data-rkey='maxSkewPs']": "12"
+      - action: capture_screenshot
+        name: v2_imp
+        output: "docs/guide/assets/rules/v2-rules-impedance.png"
+        alt: "信号完整性规则表配置 90 Ω 差分阻抗与 12 ps 偏斜上限"
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='impedance']" }
+      - action: capture_screenshot
+        name: imp_result
+        output: "docs/guide/assets/rules/impedance-and-return-step-result.png"
+        alt: "常见接口标准阻抗参考卡片与预设方案入口"
+        selector: "#rulesEditorPane"
+      - action: switch_tab
+        args: { group: "rules", tab: "via" }
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='via_size']" }
+      - action: capture_screenshot
+        name: via_overview
+        output: "docs/guide/assets/rules/via-and-clearance.png"
+        alt: "设计规则：布线规则页签中的过孔尺寸与安全间距反焊盘表"
+      - action: capture_screenshot
+        name: via_controls
+        output: "docs/guide/assets/rules/via-and-clearance-step-controls.png"
+        alt: "布线规则页签与左侧规则树节点特写"
+        selector: "#rulesTreePane"
+      - action: fill_params
+        args:
+          fields:
+            "#rulesEditorPane input[data-rdim='stitchViaDrillMm']": "0.30"
+            "#rulesEditorPane input[data-rdim='stitchViaPadMm']": "0.55"
+      - action: capture_screenshot
+        name: v2_via_size
+        output: "docs/guide/assets/rules/v2-rules-via-size.png"
+        alt: "缝合与载流过孔尺寸填写 0.30/0.55 mm 与 0.30/0.60 mm 示例"
+      - action: capture_screenshot
+        name: via_action
+        output: "docs/guide/assets/rules/via-and-clearance-step-action.png"
+        alt: "缝合与并联过孔钻孔直径与焊盘外径配置表"
+        selector: "#rulesEditorPane"
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='clearance']" }
+      - action: fill_params
+        args:
+          fields:
+            "#rulesEditorPane input[data-rdim='clearanceMm']": "0.18"
+      - action: capture_screenshot
+        name: v2_clearance
+        output: "docs/guide/assets/rules/v2-rules-clearance.png"
+        alt: "安全间距与反焊盘净空参数填写示例"
+
+  - id: rules_topology_style
+    title: "拓扑样式页签与自定义配色方案管理"
+    chapter: "12.1"
+    doc_pages:
+      - "docs/guide/rules/topology-style.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "rules" }
+      - action: switch_tab
+        args: { group: "rules", tab: "topology" }
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='topo_cards']" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/rules/topology-style.png"
+        alt: "设计规则：拓扑样式页签中的器件与角标表、通路与线束表及配色管理"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/rules/topology-style-step-controls.png"
+        alt: "拓扑样式页签、双子节点与另存为按钮特写"
+        selector: "#rulesTreePane"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/rules/topology-style-step-action.png"
+        alt: "器件与角标 7 列样式配置表与右侧 SVG 预览列"
+        selector: "#rulesEditorPane"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/rules/topology-style-step-result.png"
+        alt: "角标大小、选中边框色及底部配色方案管理栏"
+        selector: "#rulesModalBackdrop .jlc-rules-foot"
+      - action: click
+        args: { selector: "#rulesTreePane button[data-rule-node='topo_lines']" }
+      - action: capture_screenshot
+        name: v2_style
+        output: "docs/guide/assets/rules/v2-rules-topology-style.png"
+        alt: "将自定义拓扑配色另存为 DAPLINK高对比方案"
+
+  - id: rules_watermark_and_cache
+    title: "导出隐式水印、安全设置与本地缓存清理"
+    chapter: "12.2"
+    doc_pages:
+      - "docs/guide/rules/telemetry-and-watermark.md"
+      - "docs/guide/rules/telemetry-settings.md"
+      - "docs/guide/rules/local-cache-cleanup.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "connect" }
+      - action: fill_params
+        args:
+          fields:
+            "#cfgOwner": "demo-hw-eng"
+      - action: capture_screenshot
+        name: off_safe
+        output: "docs/guide/assets/rules/v2-watermark-off-safe.png"
+        alt: "设置抽屉中隐式水印的默认关闭状态与隐私保护区"
+      - action: capture_screenshot
+        name: wm_controls
+        output: "docs/guide/assets/rules/telemetry-and-watermark-step-controls.png"
+        alt: "隐式水印总开关与生效范围说明特写"
+        selector: "#cfgWatermarkSection"
+      - action: set_checkbox
+        args: { selector: "#cfgWatermarkEnabled", checked: true }
+      - action: fill_params
+        args:
+          fields:
+            "#cfgWmAuthor": "demo-engineer"
+            "#cfgWmProject": "daplink-rev2"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/rules/telemetry-and-watermark.png"
+        alt: "连接与设置抽屉中的隐式水印配置区"
+      - action: capture_screenshot
+        name: wm_action
+        output: "docs/guide/assets/rules/telemetry-and-watermark-step-action.png"
+        alt: "隐式盲水印 5 个可编码载荷输入框特写"
+        selector: "#cfgWatermarkFields"
+      - action: capture_screenshot
+        name: cache_result
+        output: "docs/guide/assets/rules/telemetry-and-watermark-step-result.png"
+        alt: "设置抽屉中的本地缓存清理区域、细分复选框与底部保存栏"
+        selector: "#edsConnectBackdrop .eds-drawer"

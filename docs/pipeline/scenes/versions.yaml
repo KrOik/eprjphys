@@ -1,0 +1,104 @@
+schema_version: 1
+module: versions
+default_tier: tier2-backend
+default_demo_project: revision_pair
+
+scenes:
+  - id: versions_branches_commits_tags_locks
+    title: "工程版本分支、快照时间线、发布标签与协作锁"
+    chapter: "31.1"
+    doc_pages:
+      - "docs/guide/versions/repo-branches-snapshots.md"
+      - "docs/guide/versions/snapshots-and-timeline.md"
+      - "docs/guide/versions/release-tags.md"
+      - "docs/guide/versions/tags-and-binary-locks.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized_v2.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: revision_pair
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "revision_pair", seed_ledger: true }
+      - action: switch_workspace
+        args: { ws: "versions" }
+      - action: capture_screenshot
+        name: baseline_init
+        output: "docs/guide/assets/versions/repo-branches-snapshots-step-action.png"
+        alt: "版本管理主分支初始化后的工作台与保护分支状态"
+      - action: capture_screenshot
+        name: commit_baseline
+        output: "docs/guide/assets/versions/v2-commit-baseline.png"
+        alt: "提交初始基线快照时间线实算"
+      - action: click
+        args: { selector: "#btnWsvNewBranch" }
+      - action: fill_params
+        args:
+          fields:
+            "#wsvBranchNameInput": "feat/pdn-via-opt"
+      - action: click
+        args: { selector: "#btnWsvSubmitBranch" }
+        wait:
+          selector: ".wsv-sidebar"
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: branch_opt
+        output: "docs/guide/assets/versions/v2-branch-opt.png"
+        alt: "创建并切换至设计分支 feat/pdn-via-opt"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/versions/repo-branches-snapshots.png"
+        alt: "版本管理工作空间：顶部工具条、左侧分支侧边栏与工程分支状态"
+      - action: capture_screenshot
+        name: timeline_result
+        output: "docs/guide/assets/versions/repo-branches-snapshots-step-result.png"
+        alt: "版本快照泳道时间线与右侧当前工作区检查器特写"
+        selector: "#wsPanelVersions .wsv-graph-pane"
+      - action: capture_screenshot
+        name: commit_after_patch
+        output: "docs/guide/assets/versions/v2-commit-after-patch.png"
+        alt: "双版本提交形成连续泳道时间线"
+      - action: click
+        args: { selector: "#btnWsvAcquireLock" }
+      - action: wait
+        args: { ms: 300 }
+      - action: capture_screenshot
+        name: lock_acquired
+        output: "docs/guide/assets/versions/v2-lock-acquired.png"
+        alt: "二进制板文件独占锁签出状态与剩余租期"
+      - action: capture_screenshot
+        name: lock_chip_result
+        output: "docs/guide/assets/versions/tags-and-binary-locks-step-result.png"
+        alt: "顶栏实时锁芯片、左侧侧边栏与右侧检查器联动特写"
+        selector: "#edsContextBar"
+      - action: click
+        args: { selector: "#btnWsvNewTag" }
+      - action: fill_params
+        args:
+          fields:
+            "#wsvTagNameInput": "v1.1.0-fab"
+      - action: set_checkbox
+        args: { selector: "#chkWsvTagWaiver", checked: true }
+        optional: true
+      - action: fill_params
+        args:
+          fields:
+            "#wsvTagWaiverBy": "demo_engineer"
+            "#wsvTagWaiverReason": "tutorial_demo_waiver"
+      - action: capture_screenshot
+        name: tag_form
+        output: "docs/guide/assets/versions/tags-and-binary-locks.png"
+        alt: "版本管理工作空间展开的发布版本表单、协作锁卡片与左侧发布版本列表"
+      - action: click
+        args: { selector: "#btnWsvSubmitTag" }
+      - action: wait
+        args: { ms: 300 }
+      - action: capture_screenshot
+        name: tag_waiver_fab
+        output: "docs/guide/assets/versions/v2-tag-waiver-fab.png"
+        alt: "登记豁免签批审计记录并创建发布版本 v1.1.0-fab"

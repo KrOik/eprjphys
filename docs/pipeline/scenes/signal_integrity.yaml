@@ -1,0 +1,348 @@
+schema_version: 1
+module: signal-integrity
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: si_impedance_and_readiness
+    title: "阻抗与差分检查及信道参数准备度审计"
+    chapter: "18.1"
+    doc_pages:
+      - "docs/guide/signal-integrity/impedance-tables.md"
+      - "docs/guide/signal-integrity/study-readiness.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_tab
+        args: { group: "right", tab: "impedance" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: false }
+      - action: click
+        args: { selector: "#btnRescanImpedance" }
+        wait:
+          network_idle_api: "/api/v1/impedance"
+          selector: "#rightBody .si-study"
+      - action: capture_screenshot
+        name: imp_overview
+        output: "docs/guide/assets/signal-integrity/impedance-tables.png"
+        alt: "「阻抗与差分」标签页总览"
+      - action: capture_screenshot
+        name: imp_live
+        output: "docs/guide/assets/signal-integrity/impedance-tables-step-live.png"
+        alt: "立创·DAPLINK 仿真下载器「阻抗与差分」实算图"
+      - action: capture_screenshot
+        name: imp_controls
+        output: "docs/guide/assets/signal-integrity/impedance-tables-step-controls.png"
+        alt: "「阻抗与差分」页签角标、隐藏开关与汇总状态条"
+        selector: ".ws-phy-issues .pane-head"
+      - action: capture_screenshot
+        name: imp_action
+        output: "docs/guide/assets/signal-integrity/impedance-tables-step-action.png"
+        alt: "单端阻抗表参考标记与行尾「定位」操作特写"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: imp_result
+        output: "docs/guide/assets/signal-integrity/impedance-tables-step-result.png"
+        alt: "Z0 / 目标、偏差、长度/时延与说明列数据特写"
+        selector: "#rightBody"
+      - action: expand_drawer
+        args: { drawer: "#rightBody details.si-study", open: true }
+      - action: capture_screenshot
+        name: readiness_controls
+        output: "docs/guide/assets/signal-integrity/study-readiness-step-controls.png"
+        alt: "展开「信道与制板检查」时的准备度与网络选择器"
+        selector: "#rightBody details.si-study"
+      - action: click
+        args: { selector: "#rightBody button[data-study='readiness']" }
+        wait:
+          selector: "#rightBody .si-results table.si-readiness-table"
+      - action: capture_screenshot
+        name: readiness_overview
+        output: "docs/guide/assets/signal-integrity/study-readiness.png"
+        alt: "「准备度」视图与待补参数表"
+      - action: capture_screenshot
+        name: readiness_action
+        output: "docs/guide/assets/signal-integrity/study-readiness-step-action.png"
+        alt: "执行准备度审计后状态徽章更新视图"
+        selector: "#rightBody details.si-study summary"
+      - action: capture_screenshot
+        name: readiness_result
+        output: "docs/guide/assets/signal-integrity/study-readiness-step-result.png"
+        alt: "「对象 / 待补参数」双列审计明细表特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: readiness_live
+        output: "docs/guide/assets/signal-integrity/study-readiness-step-live.png"
+        alt: "立创·DAPLINK 仿真下载器「准备度」实算清单"
+        selector: "#rightBody"
+
+  - id: si_fabband_and_cross_section
+    title: "制程公差带、叠层对比与二维横截面场"
+    chapter: "18.3"
+    doc_pages:
+      - "docs/guide/signal-integrity/study-fabband-section.md"
+      - "docs/guide/signal-integrity/study-cross-section.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_tab
+        args: { group: "right", tab: "impedance" }
+      - action: click
+        args: { selector: "#btnRescanImpedance" }
+        wait:
+          network_idle_api: "/api/v1/impedance"
+          selector: "#rightBody .si-study"
+      - action: expand_drawer
+        args: { drawer: "#rightBody details.si-study", open: true }
+      - action: click
+        args: { selector: "#rightBody button[data-study='fabband']" }
+        wait:
+          selector: "#rightBody .si-results .si-section canvas"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/signal-integrity/study-fabband-section.png"
+        alt: "「公差带与截面场」完整视图"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-controls.png"
+        alt: "「公差带与截面场」按钮与「制程合成」下拉控件特写"
+        selector: "#rightBody [data-study-bar='fabband']"
+      - action: capture_screenshot
+        name: action
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-action.png"
+        alt: "制程公差带 4 列判定表特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: live_wc
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-live-wc.png"
+        alt: "「公差带与截面场」最坏情况公差带判定与默认电势分布"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: result_stackup
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-result.png"
+        alt: "叠层标称阻抗对照表与兼容叠层对比"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: live_stackup
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-live-stackup.png"
+        alt: "「公差带与截面场」兼容叠层对比实算图"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: cross_extra
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-extra.png"
+        alt: "二维横截面场下拉切换与场分布画布特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: cross_field
+        output: "docs/guide/assets/signal-integrity/study-fabband-section-step-live-field.png"
+        alt: "二维横截面电磁场分布实算图"
+        selector: "#rightBody"
+
+  - id: si_tdr_and_eye
+    title: "TDR 反射、接收机均衡与统计眼图"
+    chapter: "19.1"
+    doc_pages:
+      - "docs/guide/signal-integrity/study-tdr-eye.md"
+      - "docs/guide/signal-integrity/eq.md"
+      - "docs/guide/signal-integrity/eyes.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_tab
+        args: { group: "right", tab: "impedance" }
+      - action: click
+        args: { selector: "#btnRescanImpedance" }
+        wait:
+          network_idle_api: "/api/v1/impedance"
+          selector: "#rightBody .si-study"
+      - action: expand_drawer
+        args: { drawer: "#rightBody details.si-study", open: true }
+      - action: click
+        args: { selector: "#rightBody button[data-study='channel']" }
+        wait:
+          network_idle_api: "/api/v1/signal/channel"
+          selector: "#rightBody .si-results"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/signal-integrity/study-tdr-eye-overview.png"
+        alt: "「TDR 与统计眼图」参数栏与信道卡片"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/signal-integrity/study-tdr-eye-step-controls.png"
+        alt: "「TDR 与统计眼图」接收机均衡与抖动设置栏控件特写"
+        selector: "#rightBody .si-eq-bar"
+      - action: capture_screenshot
+        name: action
+        output: "docs/guide/assets/signal-integrity/study-tdr-eye-step-action.png"
+        alt: "RJ / DJ 抖动输入框、目标误码率下拉与「重算眼图」按钮特写"
+        selector: "#rightBody .si-eq-bar"
+      - action: fill_params
+        args:
+          fields:
+            "#rightBody [data-eq='equalization']": "off"
+            "#rightBody [data-eq='rj_ps']": "2.0"
+      - action: click
+        args: { selector: "#rightBody [data-eq-run='1']" }
+        wait:
+          network_idle_api: "/api/v1/signal/channel"
+          selector: "#rightBody .si-results"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: v2_badge
+        output: "docs/guide/assets/signal-integrity/v2-si-tdr-zh-badge.png"
+        alt: "「TDR 与统计眼图」接口规范徽标与配置重算结果"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: swclk
+        output: "docs/guide/assets/signal-integrity/study-tdr-eye-step-swclk.png"
+        alt: "关闭均衡与自定义抖动配置下的通道统计眼图实算"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: result
+        output: "docs/guide/assets/signal-integrity/study-tdr-eye-step-result.png"
+        alt: "通道响应与线性信道统计眼图预检声明特写"
+        selector: "#rightBody .si-results"
+
+  - id: si_crosstalk_pdn_and_sparam
+    title: "邻线串扰、去耦目标阻抗与 S 参数/SPICE 导出"
+    chapter: "19.5"
+    doc_pages:
+      - "docs/guide/signal-integrity/study-crosstalk.md"
+      - "docs/guide/signal-integrity/study-decoupling-ztarget.md"
+      - "docs/guide/signal-integrity/study-sparam-spice.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_tab
+        args: { group: "right", tab: "impedance" }
+      - action: click
+        args: { selector: "#btnRescanImpedance" }
+        wait:
+          network_idle_api: "/api/v1/impedance"
+          selector: "#rightBody .si-study"
+      - action: expand_drawer
+        args: { drawer: "#rightBody details.si-study", open: true }
+      - action: click
+        args: { selector: "#rightBody button[data-study='xtalk']" }
+        wait:
+          selector: "#rightBody .si-results p"
+      - action: capture_screenshot
+        name: xt_overview
+        output: "docs/guide/assets/signal-integrity/study-crosstalk.png"
+        alt: "「邻线串扰」扫描结果表与定位"
+      - action: capture_screenshot
+        name: xt_controls
+        output: "docs/guide/assets/signal-integrity/study-crosstalk-step-controls.png"
+        alt: "选择目标网络并点击「邻线串扰」执行扫描特写"
+        selector: "#rightBody [data-study-bar='xtalk']"
+      - action: capture_screenshot
+        name: xt_action
+        output: "docs/guide/assets/signal-integrity/study-crosstalk-step-action.png"
+        alt: "邻线耦合段明细行特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: xt_result
+        output: "docs/guide/assets/signal-integrity/study-crosstalk-step-result.png"
+        alt: "邻线串扰耦合段明细表特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: xt_live
+        output: "docs/guide/assets/signal-integrity/study-crosstalk-step-live.png"
+        alt: "立创·DAPLINK 仿真下载器「邻线串扰」实算结果图"
+        selector: "#rightBody"
+      - action: click
+        args: { selector: "#rightBody button[data-study='pdntarget']" }
+        wait:
+          selector: "#rightBody .si-results > *"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: pdn_overview
+        output: "docs/guide/assets/signal-integrity/study-decoupling-ztarget-overview.png"
+        alt: "「去耦与目标阻抗」曲线与电容回路电感表"
+      - action: capture_screenshot
+        name: pdn_controls
+        output: "docs/guide/assets/signal-integrity/study-decoupling-ztarget-step-controls.png"
+        alt: "「去耦与目标阻抗」参数栏与触发按钮特写"
+        selector: "#rightBody [data-study-bar='pdntarget']"
+      - action: capture_screenshot
+        name: pdn_action
+        output: "docs/guide/assets/signal-integrity/study-decoupling-ztarget-step-action.png"
+        alt: "供电参数提示与去耦评估入口"
+        selector: "#rightBody .si-actions"
+      - action: capture_screenshot
+        name: pdn_result
+        output: "docs/guide/assets/signal-integrity/study-decoupling-ztarget-step-result.png"
+        alt: "负载端总阻抗与去耦电容对数频响曲线特写"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: pdn_live
+        output: "docs/guide/assets/signal-integrity/study-decoupling-ztarget-step-live.png"
+        alt: "立创·DAPLINK 仿真下载器「去耦与目标阻抗」实算曲线图"
+        selector: "#rightBody"
+      - action: click
+        args: { selector: "#rightBody button[data-study='netlist']" }
+        wait:
+          selector: "#rightBody .si-results table"
+      - action: capture_screenshot
+        name: nl_controls
+        output: "docs/guide/assets/signal-integrity/study-sparam-spice-step-controls.png"
+        alt: "「下载 S 参数与 SPICE」参数配置与导出按钮特写"
+        selector: "#rightBody [data-study-bar='netlist']"
+      - action: capture_screenshot
+        name: nl_action
+        output: "docs/guide/assets/signal-integrity/study-sparam-spice-step-action.png"
+        alt: "通道模型导出参数栏与回算状态反馈区特写"
+        selector: "#rightBody .si-actions"
+      - action: capture_screenshot
+        name: nl_result
+        output: "docs/guide/assets/signal-integrity/study-sparam-spice-step-result.png"
+        alt: "「下载 S 参数与 SPICE」回算偏差表与导出"
+        selector: "#rightBody .si-results"
+      - action: capture_screenshot
+        name: nl_live
+        output: "docs/guide/assets/signal-integrity/study-sparam-spice-step-live.png"
+        alt: "立创·DAPLINK 仿真下载器「下载 S 参数与 SPICE」回算偏差实算图"
+        selector: "#rightBody"
+      - action: capture_screenshot
+        name: nl_err
+        output: "docs/guide/assets/signal-integrity/v2-si-sparam-err-detail.png"
+        alt: "通道模型导出校验提示与偏差明细"
+        selector: "#rightBody"

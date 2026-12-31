@@ -1,0 +1,128 @@
+schema_version: 1
+module: signoff
+default_tier: tier2-backend
+default_demo_project: revision_pair
+
+scenes:
+  - id: signoff_pipeline_and_reports
+    title: "六阶段硬件签核流水线、DFM 与报告模板"
+    chapter: "30.1"
+    doc_pages:
+      - "docs/guide/signoff/pipeline-and-stages.md"
+      - "docs/guide/signoff/dfm-single-checks.md"
+      - "docs/guide/signoff/clearance-3d-check.md"
+      - "docs/guide/signoff/reports-and-ci-templates.md"
+      - "docs/guide/signoff/ci-pipeline-templates.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: revision_pair
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "revision_pair", seed_ledger: true }
+      - action: switch_workspace
+        args: { ws: "signoff" }
+      - action: fill_params
+        args:
+          fields:
+            "#soTargetSelect": "pr-fast"
+      - action: click
+        args: { selector: "#wsSoEmptyRunBtn, #edsWsPrimarySlot button" }
+        wait:
+          network_idle_api: "/api/v1/ci/run"
+          selector: "#wsPanelSignoff .so-verdict-banner"
+          timeout_ms: 45000
+      - action: wait
+        args: { ms: 400 }
+      - action: capture_screenshot
+        name: pr_fast
+        output: "docs/guide/assets/signoff/v2-pr-fast.png"
+        alt: "硬件签核快速检查模式视图"
+      - action: fill_params
+        args:
+          fields:
+            "#soTargetSelect": "tapeout-signoff"
+      - action: click
+        args: { selector: "#btnSoRerun, #edsWsPrimarySlot button" }
+        wait:
+          network_idle_api: "/api/v1/ci/run"
+          selector: "#wsPanelSignoff .so-stage-grid .eds-stage-card"
+          timeout_ms: 60000
+      - action: wait
+        args: { ms: 400 }
+      - action: capture_screenshot
+        name: tapeout_overview
+        output: "docs/guide/assets/signoff/v2-tapeout-overview.png"
+        alt: "硬件签核投板终审六阶段总览视图"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/signoff/pipeline-and-stages.png"
+        alt: "硬件签核顶部工具条中的 3D 实体干涉核验入口与签核工作台"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/signoff/pipeline-and-stages-step-controls.png"
+        alt: "硬件签核顶部目标选择器、主按钮与分级结论横幅特写"
+        selector: "#wsPanelSignoff .so-verdict-banner"
+      - action: capture_screenshot
+        name: dfm_action
+        output: "docs/guide/assets/signoff/pipeline-and-stages-step-action.png"
+        alt: "硬件签核工作空间中的单项制板检查入口与阶段卡片视图"
+        selector: "#wsPanelSignoff .so-stage-grid"
+      - action: capture_screenshot
+        name: findings_result
+        output: "docs/guide/assets/signoff/pipeline-and-stages-step-result.png"
+        alt: "发现与阻断项清单的指标对照与跨空间定位操作特写"
+        selector: "#wsPanelSignoff .so-finding-list"
+      - action: click
+        args: { selector: "#wsPanelSignoff .eds-stage-card[data-stage-id='S3:physics']" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: s3_inspector
+        output: "docs/guide/assets/signoff/v2-s3-physics-inspector.png"
+        alt: "S3 物理签核阶段检查器详情实算"
+      - action: click
+        args: { selector: "#wsPanelSignoff .eds-stage-card[data-stage-id='S5:native_drc']" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: s5_drc
+        output: "docs/guide/assets/signoff/v2-s5-native-drc.png"
+        alt: "S5 原生 DRC 阶段检查器详情实算"
+      - action: inspect_item
+        args: { selector: "#wsPanelSignoff .so-finding-row", index: 0 }
+        optional: true
+      - action: capture_screenshot
+        name: s4_blocker
+        output: "docs/guide/assets/signoff/v2-s4-blocker-locate.png"
+        alt: "签核阻断项定位与右侧检查器详情"
+      - action: capture_screenshot
+        name: inspector_summary
+        output: "docs/guide/assets/signoff/reports-and-ci-templates-step-result.png"
+        alt: "右侧对象检查器本次签核概要、全板物理摘要与技术详情特写"
+        selector: "#edsInspector"
+      - action: click
+        args: { selector: "#btnSoMoreMenu" }
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: more_menu
+        output: "docs/guide/assets/signoff/reports-and-ci-templates.png"
+        alt: "硬件签核工具条导出签核报告按钮与更多产物下拉菜单"
+      - action: capture_screenshot
+        name: more_controls
+        output: "docs/guide/assets/signoff/reports-and-ci-templates-step-controls.png"
+        alt: "更多菜单中的签核产物导出项特写"
+        selector: "#soMoreMenuPop"
+      - action: capture_screenshot
+        name: ci_templates
+        output: "docs/guide/assets/signoff/reports-and-ci-templates-step-action.png"
+        alt: "更多菜单中的生成 CI 配置模板入口特写"
+        selector: "#soMoreMenuPop"

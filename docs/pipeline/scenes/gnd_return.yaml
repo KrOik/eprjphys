@@ -1,0 +1,506 @@
+schema_version: 1
+module: gnd-return
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: gnd_controls_and_sweep
+    title: "地回流工作台顶栏、扫频参数与核心指标"
+    chapter: "20.1"
+    doc_pages:
+      - "docs/guide/gnd-return/controls-and-sweep.md"
+      - "docs/guide/gnd-return/curve-csv-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/gnd-return/gnd-controls-and-sweep-step-controls.png"
+        alt: "顶栏操作按钮与扫频参数下拉特写"
+        selector: "#gndWorkbenchPanel .gnd-wb-toolbar"
+      - action: capture_screenshot
+        name: step_switches
+        output: "docs/guide/assets/gnd-return/gnd-controls-and-sweep-step-switches.png"
+        alt: "三大物理模型开关与网格状态条特写"
+        selector: "#gndWorkbenchPanel .gnd-wb-ctrl-row"
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/gnd-return/gnd-controls-and-sweep.png"
+        alt: "顶栏工具条、扫频参数栏与四张核心指标卡片"
+        annotations:
+          - type: box
+            target: "#gndKpiStrip"
+            label: "① 四项核心地回流指标卡"
+            placement: bottom-outside
+          - type: box
+            target: "#btnGndRunScan"
+            label: "② 频域与噪声扫描入口"
+            placement: left-outside
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/gnd-return/gnd-controls-and-sweep-step-action.png"
+        alt: "扫描完成状态与主区联动视图"
+      - action: capture_screenshot
+        name: sweep_300
+        output: "docs/guide/assets/gnd-return/v2-gnd-sweep-300mhz.png"
+        alt: "300 MHz 地回流扫描实算结果与曲线导出就绪态"
+      - action: fill_params
+        args:
+          fields:
+            "#gndFmaxSelect": "500"
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: sweep_500
+        output: "docs/guide/assets/gnd-return/v2-gnd-500mhz-035a-sync.png"
+        alt: "500 MHz 扩展扫频实算结果"
+
+  - id: gnd_tab_aggressors_and_victims
+    title: "噪声注入源与敏感端探针配置"
+    chapter: "20.2"
+    doc_pages:
+      - "docs/guide/gnd-return/tab-aggressors.md"
+      - "docs/guide/gnd-return/tab-victims.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "gnd_console", tab: "aggressors" }
+      - action: capture_screenshot
+        name: agg_overview
+        output: "docs/guide/assets/gnd-return/gnd-tab-aggressors.png"
+        alt: "噪声注入源端口卡片与手动添加栏"
+        selector: "#gndConsolePane"
+      - action: capture_screenshot
+        name: agg_action
+        output: "docs/guide/assets/gnd-return/gnd-tab-aggressors-step-action.png"
+        alt: "底部手动选择 GND 焊盘添加自定义注入源操作栏"
+        selector: "#gndAddPortBar"
+      - action: capture_screenshot
+        name: agg_q1
+        output: "docs/guide/assets/gnd-return/v2-gnd-aggressor-q1.png"
+        alt: "噪声注入源波形与电流/边沿参数配置视图"
+      - action: capture_screenshot
+        name: agg_result
+        output: "docs/guide/assets/gnd-return/gnd-tab-aggressors-step-result.png"
+        alt: "二维回流场图中的注入源标注与激励基准"
+        selector: "#gndMapPane .gnd-plot-window"
+      - action: switch_tab
+        args: { group: "gnd_console", tab: "victims" }
+      - action: capture_screenshot
+        name: vic_overview
+        output: "docs/guide/assets/gnd-return/gnd-tab-victims.png"
+        alt: "敏感端探针卡片与噪声预算设置"
+        selector: "#gndConsolePane"
+      - action: capture_screenshot
+        name: vic_action
+        output: "docs/guide/assets/gnd-return/gnd-tab-victims-step-action.png"
+        alt: "敏感端探针卡片与底部手动添加探针栏"
+        selector: "#gndWbLeft"
+      - action: capture_screenshot
+        name: vic_25mv
+        output: "docs/guide/assets/gnd-return/v2-gnd-victim-25mv.png"
+        alt: "敏感端噪声预算与全板观测探针列表"
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group3" }
+      - action: capture_screenshot
+        name: vic_result
+        output: "docs/guide/assets/gnd-return/gnd-tab-victims-step-result.png"
+        alt: "敏感端感应地弹曲线与预算参考线"
+        selector: "#gndChartsHost"
+
+  - id: gnd_views_quad_split_impedance
+    title: "四组联动视图、铜层分流与阻抗谐振谱"
+    chapter: "21.1"
+    doc_pages:
+      - "docs/guide/gnd-return/view-quad-linked.md"
+      - "docs/guide/gnd-return/view-current-split.md"
+      - "docs/guide/gnd-return/cross.md"
+      - "docs/guide/gnd-return/view-impedance-resonance.md"
+      - "docs/guide/gnd-return/ports.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "grid" }
+      - action: capture_screenshot
+        name: quad_overview
+        output: "docs/guide/assets/gnd-return/gnd-view-quad-linked.png"
+        alt: "四组联动曲线矩阵与同步游标快捷栏"
+        annotations:
+          - type: box
+            target: "#gndViewTabs"
+            label: "① 主区 6 视图标签"
+            placement: bottom-outside
+          - type: box
+            target: ".gnd-cursor-bar"
+            label: "② 同步游标与快捷跳转"
+            placement: bottom-outside
+      - action: capture_screenshot
+        name: quad_controls
+        output: "docs/guide/assets/gnd-return/gnd-view-quad-linked-step-controls.png"
+        alt: "主区 6 视图标签栏与同步频率游标快捷栏"
+        selector: ".gnd-view-bar"
+      - action: click
+        args: { selector: "#btnGndJumpRl" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: quad_action
+        output: "docs/guide/assets/gnd-return/gnd-view-quad-linked-step-action.png"
+        alt: "四组联动跨图游标对齐与交越频率联动"
+      - action: capture_screenshot
+        name: quad_result
+        output: "docs/guide/assets/gnd-return/gnd-view-quad-linked-step-result.png"
+        alt: "四组联动曲线组3地弹与组4空间剖面卡片"
+        selector: "#gndChartsHost"
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group1" }
+      - action: capture_screenshot
+        name: g1_overview
+        output: "docs/guide/assets/gnd-return/view-current-split.png"
+        alt: "铜层分流与阻感交越视图及三级子图切换"
+      - action: capture_screenshot
+        name: g1_controls
+        output: "docs/guide/assets/gnd-return/gnd-view-current-split-step-controls.png"
+        alt: "组 1 独占视图入口与子图切换按钮"
+        selector: "#gndChartsHost"
+      - action: click
+        args: { selector: "#gndChartsHost button[data-g1sub='layers']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: g1_action
+        output: "docs/guide/assets/gnd-return/gnd-view-current-split-step-action.png"
+        alt: "各铜层、缝合过孔与去耦电容回流分流占比曲线"
+        selector: "#gndChartsHost"
+      - action: click
+        args: { selector: "#gndChartsHost button[data-g1sub='components']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: g1_result
+        output: "docs/guide/assets/gnd-return/gnd-view-current-split-step-result.png"
+        alt: "阻抗分量与 f_RL 交越曲线读数"
+        selector: "#gndChartsHost"
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group2" }
+      - action: capture_screenshot
+        name: g2_overview
+        output: "docs/guide/assets/gnd-return/view-impedance-resonance.png"
+        alt: "端口自阻抗与转移阻抗谐振谱视图"
+      - action: capture_screenshot
+        name: g2_controls
+        output: "docs/guide/assets/gnd-return/gnd-view-impedance-resonance-step-controls.png"
+        alt: "组 2 阻抗与谐振视图栏、快捷游标与还原按钮"
+      - action: capture_screenshot
+        name: g2_action
+        output: "docs/guide/assets/gnd-return/gnd-view-impedance-resonance-step-action.png"
+        alt: "自阻抗与多端口转移阻抗曲线及图例"
+        selector: "#gndChartsHost"
+      - action: click
+        args: { selector: "#btnGndJumpRes" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: g2_result
+        output: "docs/guide/assets/gnd-return/gnd-view-impedance-resonance-step-result.png"
+        alt: "低频直流阻性段与高频感性谐振区间"
+        selector: "#gndChartsHost"
+
+  - id: gnd_views_noise_spatial_matrix
+    title: "地弹噪声注入、边沿扫描与耦合矩阵"
+    chapter: "22.1"
+    doc_pages:
+      - "docs/guide/gnd-return/view-noise-tr-sweep.md"
+      - "docs/guide/gnd-return/edge.md"
+      - "docs/guide/gnd-return/view-spatial-and-matrix.md"
+      - "docs/guide/gnd-return/density.md"
+      - "docs/guide/gnd-return/view-coupling-matrix.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group3" }
+      - action: capture_screenshot
+        name: g3_overview
+        output: "docs/guide/assets/gnd-return/view-noise-tr-sweep.png"
+        alt: "噪声注入、时域地弹波形与边沿扫描视图"
+      - action: capture_screenshot
+        name: g3_controls
+        output: "docs/guide/assets/gnd-return/gnd-view-noise-tr-sweep-step-controls.png"
+        alt: "噪声注入子图切换按钮与地弹波形端口选择"
+        selector: ".gnd-wb-right"
+      - action: click
+        args: { selector: "#gndChartsHost button[data-g3sub='time']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: g3_action
+        output: "docs/guide/assets/gnd-return/gnd-view-noise-tr-sweep-step-action.png"
+        alt: "单周期带限时域地弹振铃波形与峰值摘要"
+        selector: "#gndChartsHost"
+      - action: click
+        args: { selector: "#gndChartsHost button[data-g3sub='tr_sweep']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: g3_result
+        output: "docs/guide/assets/gnd-return/gnd-view-noise-tr-sweep-step-result.png"
+        alt: "上升时间 t_r 敏感度扫描曲线与敏感端预算线"
+        selector: "#gndChartsHost"
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group4" }
+      - action: capture_screenshot
+        name: g4_controls
+        output: "docs/guide/assets/gnd-return/gnd-view-spatial-and-matrix-step-controls.png"
+        alt: "空间剖面二级子图切换与比例尺控件"
+        selector: "#gndChartsHost"
+      - action: capture_screenshot
+        name: g4_overview
+        output: "docs/guide/assets/gnd-return/view-spatial-and-matrix.png"
+        alt: "空间剖面与耦合矩阵主区页签入口对照"
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "matrix" }
+      - action: capture_screenshot
+        name: matrix_overview
+        output: "docs/guide/assets/gnd-return/gnd-view-spatial-and-matrix.png"
+        alt: "局部缝合孔试算表、公共阻抗耦合矩阵与自动诊断建议总览"
+      - action: capture_screenshot
+        name: matrix_action
+        output: "docs/guide/assets/gnd-return/gnd-view-spatial-and-matrix-step-action.png"
+        alt: "耦合矩阵视图中的局部回流过孔试算区"
+        selector: ".gnd-wb-right"
+      - action: capture_screenshot
+        name: matrix_result
+        output: "docs/guide/assets/gnd-return/gnd-view-spatial-and-matrix-step-result.png"
+        alt: "注入源 × 敏感端公共阻抗与地弹耦合矩阵"
+        selector: "#gndChartsHost"
+      - action: capture_screenshot
+        name: matrix_extra
+        output: "docs/guide/assets/gnd-return/gnd-view-spatial-and-matrix-step-extra.png"
+        alt: "自动诊断与降噪建议卡片列表"
+        selector: "#gndChartsHost"
+
+  - id: gnd_field_map_and_virtual_via
+    title: "二维回流场图、去耦试算与虚拟地孔前后对比"
+    chapter: "23.1"
+    doc_pages:
+      - "docs/guide/gnd-return/field-map-and-virtual-via.md"
+      - "docs/guide/gnd-return/tab-vias-decoupling.md"
+      - "docs/guide/gnd-return/via.md"
+      - "docs/guide/gnd-return/virtual-via-trial.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: click
+        args: { selector: "#btnGndExpand" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: dock_controls
+        output: "docs/guide/assets/gnd-return/gnd-field-map-virtual-via-step-controls.png"
+        alt: "左侧停靠栏：场图设置与色标范围控件"
+        selector: "#gndMapPane .gnd-result-dock"
+      - action: capture_screenshot
+        name: dock_action
+        output: "docs/guide/assets/gnd-return/gnd-field-map-virtual-via-step-action.png"
+        alt: "左侧停靠栏：已求解频点列表与扫频回放控制"
+        selector: "#gndMapPane .gnd-plot-sweep"
+      - action: capture_screenshot
+        name: dock_extra
+        output: "docs/guide/assets/gnd-return/gnd-field-map-virtual-via-step-extra.png"
+        alt: "底部图例栏、连续频率插值滑块与相位控制栏"
+        selector: "#gndMapPane .gnd-freq-control"
+      - action: capture_screenshot
+        name: field_overview
+        output: "docs/guide/assets/gnd-return/field-map-and-virtual-via.png"
+        alt: "二维回流场图：场图设置、色标控制与扫频回放面板"
+      - action: click
+        args: { selector: "#btnGndPlaceVia" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: trial_bar
+        output: "docs/guide/assets/gnd-return/field-map-and-virtual-via-step-action.png"
+        alt: "地回流过孔补偿试算模式工具条与二维回流场画布"
+      - action: click
+        args: { selector: "#btnGndTrialExit" }
+      - action: click
+        args: { selector: "#btnGndExpand" }
+      - action: switch_tab
+        args: { group: "gnd_console", tab: "decaps" }
+      - action: capture_screenshot
+        name: decap_overview
+        output: "docs/guide/assets/gnd-return/tab-vias-decoupling.png"
+        alt: "地孔与去耦电容列表、容值预设与虚拟地孔试算区"
+        selector: "#gndConsolePane"
+      - action: capture_screenshot
+        name: decap_controls
+        output: "docs/guide/assets/gnd-return/gnd-tab-vias-decoupling-step-controls.png"
+        alt: "去耦电容寄生参数与容值预设控件"
+        selector: "#gndPortListHost"
+      - action: click
+        args: { selector: "#btnGndAddPreviewVia" }
+      - action: click
+        args: { selector: "#btnGndRunReturnStudy" }
+        wait:
+          network_idle_api: "/api/v1/study/return/preview"
+          canvas_settled: true
+          timeout_ms: 45000
+      - action: capture_screenshot
+        name: decap_study
+        output: "docs/guide/assets/gnd-return/v2-gnd-decap-virtual-via.png"
+        alt: "虚拟地孔全频段试算与曲线前后对比结果"
+      - action: capture_screenshot
+        name: decap_result
+        output: "docs/guide/assets/gnd-return/gnd-tab-vias-decoupling-step-result.png"
+        alt: "嵌入式回流场对比条（改前 / 改后 / Δ|J|）与画布联动"
+        selector: "#gndMapPane"
+      - action: click
+        args: { selector: "#gndCompare button[data-field-view='delta']" }
+        wait: { canvas_settled: true }
+      - action: click
+        args: { selector: "#btnGndExpand" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: delta_j_field
+        output: "docs/guide/assets/gnd-return/v2-gnd-delta-j-field.png"
+        alt: "地回流过孔补偿试算 Δ|J| 差分场图实算结果"
+
+  - id: gnd_sweep_and_via_trial
+    title: "地回流扫频、联动曲线与虚拟地孔补偿演示"
+    chapter: "20.1"
+    doc_pages:
+      - "docs/guide/gnd-return/controls-and-sweep.md"
+      - "docs/guide/gnd-return/virtual-via-trial.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+      requires_ffmpeg: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "gnd" }
+      - action: run_primary_action
+        args: { selector: "#btnGndRunScan" }
+        wait:
+          network_idle_api: "/api/v1/gnd-return/scan"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group1" }
+      - action: wait
+        args: { ms: 400 }
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "group3" }
+      - action: wait
+        args: { ms: 400 }
+      - action: switch_tab
+        args: { group: "gnd_view", tab: "grid" }
+      - action: switch_tab
+        args: { group: "gnd_console", tab: "decaps" }
+      - action: click
+        args: { selector: "#btnGndAddPreviewVia" }
+      - action: click
+        args: { selector: "#btnGndRunReturnStudy" }
+        wait:
+          network_idle_api: "/api/v1/study/return/preview"
+          canvas_settled: true
+          timeout_ms: 45000
+      - action: click
+        args: { selector: "#gndCompare button[data-field-view='delta']" }
+        wait: { canvas_settled: true }
+      - action: click
+        args: { selector: "#btnGndExpand" }
+      - action: canvas_interact
+        args: { selector: "#gndFieldCanvas", kind: "hover", x_frac: 0.65, y_frac: 0.35, hold_ms: 450 }
+      - action: wait
+        args: { ms: 450 }
+    video:
+      id: gnd_sweep_and_via_trial_video
+      enabled: true
+      fps: 15
+      min_duration_s: 5.5
+      max_duration_s: 20.0
+      formats: ["webm"]
+      poster_output: "docs/guide/assets/gnd-return/gnd-sweep-and-via-trial-poster.png"
+      output_base: "docs/guide/assets/gnd-return/gnd-sweep-and-via-trial"
+      caption: "GND 300 MHz 频域扫描、四组曲线切换与虚拟地孔 Δ|J| 对比演示（Tier 2 实算，计算阶段 3× 加速）"
+      segments:
+        - { step_index: 3, mode: "speedup", badge: "GND 扫频 3× 加速", max_wait_display_s: 1.5 }
+        - { step_index: 11, mode: "speedup", badge: "虚拟地孔试算 3× 加速", max_wait_display_s: 1.5 }
+        - { step_index: 13, mode: "realtime", click_ripple: true, hold_ms: 500 }

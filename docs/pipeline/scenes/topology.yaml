@@ -1,0 +1,262 @@
+schema_version: 1
+module: topology
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: topology_overview_and_canvas
+    title: "板级拓扑全板总览、画布工具栏与图例"
+    chapter: "24.1"
+    doc_pages:
+      - "docs/guide/topology/overview-and-canvas.md"
+      - "docs/guide/topology/canvas-color-picker.md"
+      - "docs/guide/topology/filters-directory-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "topology" }
+      - action: run_primary_action
+        args: { selector: "#btnTopoExtract" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/topology/overview-and-canvas.png"
+        alt: "板级拓扑全板总览与画布交互工具栏"
+        annotations:
+          - type: box
+            target: "#topoModes"
+            label: "① 五大拓扑专项视图"
+            placement: bottom-outside
+          - type: box
+            target: "#topoTools"
+            label: "② 画布交互与布局工具条"
+            placement: bottom-outside
+          - type: box
+            target: "#topoInspector"
+            label: "③ 级联通路与详情检查器"
+            placement: left-outside
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/topology/overview-and-canvas-step-controls.png"
+        alt: "板级拓扑顶部控制栏与画布工具栏特写"
+        selector: "#topologyWorkbenchPanel .topo-bar"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/topology/overview-and-canvas-step-action.png"
+        alt: "主控中心框图布局与多域连线画布渲染"
+        selector: "#topologyWorkbenchPanel .topo-viewport"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/topology/overview-and-canvas-step-result.png"
+        alt: "画布底栏统计指标与图例线型配色对照"
+        selector: "#topologyWorkbenchPanel .topo-graph footer.topo-bar"
+      - action: capture_screenshot
+        name: v2_overview
+        output: "docs/guide/assets/topology/v2-topo-overview-12ic.png"
+        alt: "板级全板拓扑总览实算图"
+
+  - id: topology_view_power_data_clock
+    title: "电源树、数据流级联与时钟晶振专项视图"
+    chapter: "24.2"
+    doc_pages:
+      - "docs/guide/topology/view-power-data-clock.md"
+      - "docs/guide/topology/view-data-flow.md"
+      - "docs/guide/topology/view-clock-tree.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "topology" }
+      - action: run_primary_action
+        args: { selector: "#btnTopoExtract" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "topo_mode", tab: "power" }
+      - action: capture_screenshot
+        name: power_v2
+        output: "docs/guide/assets/topology/v2-topo-power-data-clock.png"
+        alt: "电源树拓扑视图与右侧分级电源轨清单"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/topology/view-power-data-clock-step-controls.png"
+        alt: "顶部专项视图切换控件与穿透串联无源开关"
+        selector: "#topoModes"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/topology/view-power-data-clock-step-action.png"
+        alt: "电源树画布与只读电源轨节点特写"
+        selector: "#topologyWorkbenchPanel .topo-viewport"
+      - action: click
+        args: { selector: "#topoPaths button" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/topology/view-power-data-clock-step-result.png"
+        alt: "右侧分级电源轨列表与选择详情"
+        selector: "#topoInspector"
+      - action: switch_tab
+        args: { group: "topo_mode", tab: "data" }
+      - action: capture_screenshot
+        name: data_clock_overview
+        output: "docs/guide/assets/topology/view-power-data-clock.png"
+        alt: "数据流级联与时钟晶振专项视图及右侧通路详情联动"
+
+  - id: topology_view_pathfinding_and_export
+    title: "通路寻路（单跳/多跳）与拓扑报告导出"
+    chapter: "24.5"
+    doc_pages:
+      - "docs/guide/topology/view-pathfinding.md"
+      - "docs/guide/topology/topology-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "topology" }
+      - action: run_primary_action
+        args: { selector: "#btnTopoExtract" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: switch_tab
+        args: { group: "topo_mode", tab: "query" }
+      - action: fill_params
+        args:
+          fields:
+            "#topoFromSelect": "USB1"
+            "#topoToSelect": "U1"
+            "#topoHops": "1"
+      - action: click
+        args: { selector: "#topoQuery button[type='submit']" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: one_hop
+        output: "docs/guide/assets/topology/dikouxing-one-hop.png"
+        alt: "示例板上 USB1 至 U1 的单跳通路和引脚对详情"
+      - action: fill_params
+        args:
+          fields:
+            "#topoFromSelect": "USB1"
+            "#topoToSelect": "H2"
+            "#topoHops": "2"
+      - action: click
+        args: { selector: "#topoQuery button[type='submit']" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: two_hop
+        output: "docs/guide/assets/topology/dikouxing-two-hop.png"
+        alt: "示例板上经过 U1 到 H2 的两跳候选通路"
+      - action: fill_params
+        args:
+          fields:
+            "#topoFromSelect": "USB1"
+            "#topoToSelect": "U1"
+            "#topoHops": "1"
+      - action: click
+        args: { selector: "#topoQuery button[type='submit']" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: click
+        args: { selector: "#btnTopoExport" }
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: export_open
+        output: "docs/guide/assets/topology/dikouxing-one-export.png"
+        alt: "示例板 USB1 到 U1 查询完成后展开导出菜单"
+      - action: capture_screenshot
+        name: export_menu
+        output: "docs/guide/assets/topology/dikouxing-menu-detail.png"
+        alt: "导出菜单中的 Markdown、CSV 和 JSON 格式选项"
+        selector: "#topoExportMenu"
+
+  - id: topology_filters_and_directory
+    title: "图例域筛选与器件目录多号检索"
+    chapter: "25.1"
+    doc_pages:
+      - "docs/guide/topology/filters-directory-export.md"
+      - "docs/guide/topology/device-directory.md"
+      - "docs/guide/topology/canvas-color-picker.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "topology" }
+      - action: run_primary_action
+        args: { selector: "#btnTopoExtract" }
+        wait:
+          network_idle_api: "/api/v1/topology/extract"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: legend_controls
+        output: "docs/guide/assets/topology/filters-directory-export-step-controls.png"
+        alt: "画布底栏按域图例筛选与恢复控件"
+        selector: "#topologyWorkbenchPanel .topo-graph footer.topo-bar"
+      - action: click
+        args: { selector: "#btnTopoDirectory" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: directory_overview
+        output: "docs/guide/assets/topology/filters-directory-export.png"
+        alt: "拓扑器件目录检索、图例筛选与交叉定位界面"
+      - action: capture_screenshot
+        name: directory_action
+        output: "docs/guide/assets/topology/filters-directory-export-step-action.png"
+        alt: "右侧器件目录列表与返回通路切换按钮"
+        selector: "#topoInspector"
+      - action: fill_params
+        args:
+          fields:
+            "#topoSearchInput": "U1、USB1、H2"
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: directory_multi
+        output: "docs/guide/assets/topology/device-directory-multi.png"
+        alt: "在器件目录中用顿号同时检索多个位号"
+      - action: click
+        args: { selector: "#topoPaths button" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: directory_result
+        output: "docs/guide/assets/topology/filters-directory-export-step-result.png"
+        alt: "选中器件属性、设为中心、EDA 定位与三列引脚表"
+        selector: "#topoDetails"

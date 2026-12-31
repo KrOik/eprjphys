@@ -1,0 +1,759 @@
+schema_version: 1
+module: physics
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: physics_rail_condition_bar
+    title: "选网、工况参数条与核心指标联动"
+    chapter: "13.1"
+    doc_pages:
+      - "docs/guide/physics/rail-condition-bar.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: tutorial_daplink
+    initial_state:
+      workspace: physics
+      rail: "+3V3"
+      voltage_v: 3.3
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "tutorial_daplink" }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/advanced-solver-params-step-action.png"
+        alt: "顶栏供电网络选择、参数条与「同步并检查」按钮就绪态"
+        selector: "#edsContextBar"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/advanced-solver-params-step-controls.png"
+        alt: "顶部参数条、核心指标卡与求解入口总览"
+        annotations:
+          - type: box
+            target: ".ws-phy-params"
+            label: "① 网络与工况参数条"
+            placement: bottom-outside
+          - type: box
+            target: "#phyKpiStrip"
+            label: "② 四项核心指标卡"
+            placement: bottom-outside
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "1.2"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/physics/advanced-solver-params-step-result.png"
+        alt: "求解完成后顶部四项核心指标卡与结果联动状态"
+        annotations:
+          - type: highlight
+            target: "#kpiCardDrop"
+            label: "压降指标更新"
+            placement: bottom-outside
+          - type: highlight
+            target: "#kpiCardTmax"
+            label: "温升与峰值温度"
+            placement: bottom-outside
+
+  - id: physics_advanced_solver_params
+    title: "高级求解选项与双向电热耦合"
+    chapter: "13.2"
+    doc_pages:
+      - "docs/guide/physics/advanced-solver-params.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: expand_drawer
+        args: { drawer: "advBar", open: true }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/advanced-solver-params.png"
+        alt: "高级求解参数抽屉与物理场开关总览"
+        annotations:
+          - type: box
+            target: "#advBar"
+            label: "① 高级求解选项与网格精度"
+            placement: bottom-outside
+      - action: expand_drawer
+        args: { drawer: "#phyAdvParamsDrawer", open: true }
+      - action: set_checkbox
+        args: { selector: "coupled", checked: true }
+      - action: set_checkbox
+        args: { selector: "loop_gnd", checked: true }
+      - action: set_checkbox
+        args: { selector: "roi_zoom", checked: true }
+      - action: set_checkbox
+        args: { selector: "calibrate_vias", checked: true }
+      - action: fill_params
+        args:
+          fields:
+            "#dxSelect": "0.25"
+            "#phyAdvAmbientTempC": "35"
+      - action: capture_screenshot
+        name: all_on
+        output: "docs/guide/assets/physics/v2-adv-params-all-on.png"
+        alt: "高级求解抽屉全开：0.25 mm 精细网格、电热耦合、地回路压降、双向精算与过孔接触校准"
+      - action: select_rail
+        args: { net: "+5V" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "2.5"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardTmax"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: expand_drawer
+        args: { drawer: "advBar", open: false }
+      - action: capture_screenshot
+        name: rail_5v0
+        output: "docs/guide/assets/physics/v2-5v0-thermal-82c-fixed.png"
+        alt: "+5V 35 °C 环境双向电热耦合实算结果"
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "2.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: rail_3v3
+        output: "docs/guide/assets/physics/v2-3v3-thermal-82c-fixed.png"
+        alt: "3V3 35 °C 环境双向电热耦合实算结果与压降读数"
+
+  - id: physics_heatmap_layers
+    title: "2.5D 热图与铜层、物理场切换"
+    chapter: "13.3"
+    doc_pages:
+      - "docs/guide/physics/heatmap-and-layers.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "2.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/heatmap-and-layers.png"
+        alt: "2.5D 热图视口、铜层页签、物理场切换与画布工具栏"
+        annotations:
+          - type: box
+            target: "#layerTabs"
+            label: "① 铜层切换"
+            placement: bottom-outside
+          - type: box
+            target: "#modeTabs"
+            label: "② 物理场切换"
+            placement: left-outside
+          - type: box
+            target: "#pcbCanvasToolbar"
+            label: "③ 画布叠加与高亮工具栏"
+            placement: bottom-outside
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/heatmap-and-layers-step-controls.png"
+        alt: "铜层页签、补孔叠加、物理场切换与画布工具栏特写"
+        selector: "#phyDropView .ws-phy-hero .pane-head"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/physics/heatmap-and-layers-step-result.png"
+        alt: "「压降」物理场热图渲染、过孔标记与底栏色阶图例"
+        selector: "#phyDropView .ws-phy-hero"
+      - action: click
+        args: { selector: "#layerTabs button.tab:nth-child(2)" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/heatmap-and-layers-step-action.png"
+        alt: "切换至底层铜层后的 2.5D 铜皮与过孔高亮视图"
+
+  - id: physics_quickstart_flow
+    title: "物理预检与热图交互工作流演示"
+    chapter: "13.3"
+    doc_pages:
+      - "docs/guide/physics/heatmap-and-layers.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+      requires_ffmpeg: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "2.5"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: canvas_interact
+        args: { selector: "#heatmapCanvas", kind: "hover", x_frac: 0.42, y_frac: 0.48, hold_ms: 450 }
+      - action: switch_tab
+        args: { group: "mode", tab: "j_a_mm2" }
+      - action: wait
+        args: { ms: 500 }
+      - action: switch_tab
+        args: { group: "mode", tab: "temp_c" }
+      - action: wait
+        args: { ms: 500 }
+      - action: click
+        args: { selector: "#layerTabs button.tab:nth-child(2)" }
+        wait: { canvas_settled: true }
+      - action: canvas_interact
+        args: { selector: "#heatmapCanvas", kind: "wheel_zoom", x_frac: 0.5, y_frac: 0.5, delta_y: -140, steps: 4 }
+      - action: canvas_interact
+        args: { selector: "#heatmapCanvas", kind: "hover", x_frac: 0.58, y_frac: 0.52, hold_ms: 450 }
+      - action: click
+        args: { selector: "#btnCanvasFit" }
+        wait: { canvas_settled: true }
+    video:
+      id: physics_quickstart_flow_video
+      enabled: true
+      fps: 15
+      min_duration_s: 5.5
+      max_duration_s: 20.0
+      formats: ["webm"]
+      poster_output: "docs/guide/assets/physics/physics-flow-poster.png"
+      output_base: "docs/guide/assets/physics/physics-quickstart-flow"
+      caption: "首次物理预检与热图切层/物理场切换演示（Tier 2 实算，计算阶段 3× 加速）"
+      segments:
+        - { step_index: 4, mode: "speedup", badge: "电热求解 3× 加速", max_wait_display_s: 1.5 }
+        - { step_index: 6, mode: "realtime", click_ripple: true, hold_ms: 400 }
+        - { step_index: 10, mode: "realtime", click_ripple: true, hold_ms: 400 }
+
+  - id: physics_tab_overview
+    title: "问题总览与支路铜路载流估算"
+    chapter: "13.4"
+    doc_pages:
+      - "docs/guide/physics/tab-overview.md"
+      - "docs/guide/physics/safe-current-envelope.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#safeCurrentEnvelopeCard"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/tab-overview-step-controls.png"
+        alt: "顶部电流输入框留空显示「自动反推」与支路载流估算卡片联动"
+        annotations:
+          - type: box
+            target: "#inputCurrent"
+            label: "① 自动反推工况电流"
+            placement: bottom-outside
+          - type: box
+            target: "#safeCurrentEnvelopeCard"
+            label: "② 供电能力与支路裕量"
+            placement: top-outside
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "5.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#rightBody"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/tab-overview.png"
+        alt: "「问题总览」视图：供电能力卡片、健康状态筛选与问题总览表"
+      - action: expand_result_details
+        args: { selector: "#rightBody tr.row-clickable" }
+      - action: capture_screenshot
+        name: step_extra
+        output: "docs/guide/assets/physics/tab-overview-step-extra.png"
+        alt: "展开问题明细列表与右侧对象检查器联动定位区"
+
+  - id: physics_tab_all_rails
+    title: "全板电源扫描与多轨风险排序"
+    chapter: "13.5"
+    doc_pages:
+      - "docs/guide/physics/tab-all-rails.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "rails" }
+      - action: click
+        args: { selector: "#btnQuickScanRails" }
+        wait:
+          network_idle_api: "/api/v1/scan-rails"
+          selector: "#rightBody table"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/tab-all-rails-step-controls.png"
+        alt: "「全板电源」页签、扫描全部电源轨按钮与风险统计汇总条"
+        selector: ".ws-phy-issues .pane-head"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/tab-all-rails.png"
+        alt: "「全板电源」标签页与全板电源轨扫描排序表"
+      - action: capture_screenshot
+        name: v2_scan
+        output: "docs/guide/assets/physics/v2-all-rails-scan.png"
+        alt: "全板电源轨扫描实算结果：多轨风险排序表与压降/温升列"
+      - action: inspect_item
+        args: { selector: "#rightBody tr.row-clickable", index: 1 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/tab-all-rails-step-action.png"
+        alt: "单击全板电源行后顶部网络下拉框与右侧检查器同步切换"
+
+  - id: physics_thermal_study
+    title: "发热源分析与强制风冷对比"
+    chapter: "13.6"
+    doc_pages:
+      - "docs/guide/physics/thermal-study.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: expand_drawer
+        args: { drawer: "thermalStudy", open: true }
+      - action: fill_params
+        args:
+          fields:
+            "#thAmbient": "35"
+      - action: click
+        args: { selector: "#thSolve" }
+        wait:
+          network_idle_api: "/api/v1/board/thermal"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: baseline
+        output: "docs/guide/assets/physics/thermal-board-baseline.png"
+        alt: "35 °C 自然对流基准热检板温分布与指标栏"
+      - action: click
+        args: { selector: "#thCompareAir" }
+        wait:
+          network_idle_api: "/api/v1/board/thermal"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: air_compare
+        output: "docs/guide/assets/physics/thermal-board-air.png"
+        alt: "切换风冷后对比基准温差与板温分布变化"
+
+  - id: physics_tab_ir_ampacity
+    title: "压降与载流热点排查"
+    chapter: "14.2"
+    doc_pages:
+      - "docs/guide/physics/tab-ir-ampacity.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "5.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "hotspots" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: false }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/tab-ir-ampacity.png"
+        alt: "「压降与载流」标签页与热点排查列表"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/tab-ir-ampacity-step-controls.png"
+        alt: "「压降与载流」页签、「隐藏已通过」开关与采样点统计条"
+        selector: ".ws-phy-issues .pane-head"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/physics/tab-ir-ampacity-step-result.png"
+        alt: "压降与载流热点表与逐行定位操作按钮"
+        selector: "#rightBody"
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "0.02"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "hotspots" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/tab-ir-ampacity-step-action.png"
+        alt: "勾选「隐藏已通过」且全部采样点通过时的空态界面"
+
+  - id: physics_tab_via_ampacity
+    title: "过孔载流核查表"
+    chapter: "14.3"
+    doc_pages:
+      - "docs/guide/physics/tab-via-ampacity.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "5.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "vias" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: false }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/tab-via-ampacity.png"
+        alt: "「过孔载流」标签页与逐孔载流核查表"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/tab-via-ampacity-step-controls.png"
+        alt: "「过孔载流」页签角标、「隐藏已通过」开关与过孔统计条"
+        selector: ".ws-phy-issues .pane-head"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/physics/tab-via-ampacity-step-result.png"
+        alt: "过孔载流核查表与逐行定位操作按钮"
+        selector: "#rightBody"
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "0.02"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "vias" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/tab-via-ampacity-step-action.png"
+        alt: "勾选「隐藏已通过」且全部过孔安全通过时的空态界面"
+
+  - id: physics_tab_split_plane
+    title: "地平面跨分割明细与热图联动"
+    chapter: "15.1"
+    doc_pages:
+      - "docs/guide/physics/tab-split-plane.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "splits" }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/tab-split-plane.png"
+        alt: "「地平面跨分割」标签页、跨分割明细表与独立地回流扫描台联动按钮"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/tab-split-plane-step-controls.png"
+        alt: "「地平面跨分割」页签角标与独立地回流扫描台跳转入口"
+        selector: ".ws-phy-issues .pane-head"
+      - action: inspect_item
+        args: { selector: "#rightBody tr.row-clickable", index: 0 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/tab-split-plane-step-action.png"
+        alt: "2.5D 热图上高亮的跨分割位置及底栏读数"
+      - action: capture_screenshot
+        name: v2_splits
+        output: "docs/guide/assets/physics/v2-split-plane-33.png"
+        alt: "地平面跨分割明细表与参考层/跨距信息"
+        selector: "#rightBody"
+
+  - id: physics_four_step_stitching
+    title: "四步缝合与扇出规划及覆盖热图"
+    chapter: "15.2"
+    doc_pages:
+      - "docs/guide/physics/four-step-stitching.md"
+      - "docs/guide/physics/stitch.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: expand_drawer
+        args: { drawer: "stitchDrawer", open: true }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/physics/four-step-stitching.png"
+        alt: "四步缝合与扇出抽屉布局与四步规划范围"
+        annotations:
+          - type: box
+            target: "#stitchDrawer .stitch-row-scope"
+            label: "① 四步规划范围勾选"
+            placement: bottom-outside
+      - action: expand_drawer
+        args: { drawer: "#stitchAdvDrawer", open: true }
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/physics/four-step-stitching-step-controls.png"
+        alt: "四步缝合与扇出控件栏、覆盖距离与高级缝合参数"
+        selector: "#stitchDrawer"
+      - action: expand_drawer
+        args: { drawer: "#stitchAdvDrawer", open: false }
+      - action: click
+        args: { selector: "#btnStitchAll" }
+      - action: click
+        args: { selector: "#btnStitchPlan" }
+        wait:
+          network_idle_api: "/api/v1/stitch/plan"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/physics/four-step-stitching-step-action.png"
+        alt: "四步缝合规划执行状态与 2.5D 画布预览过孔/短线叠加"
+      - action: click
+        args: { selector: "#btnStitchScan" }
+        wait:
+          network_idle_api: "/api/v1/stitch/coverage"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/physics/four-step-stitching-step-result.png"
+        alt: "回流与铺铜覆盖检查结果及画布覆盖热图"
+
+  - id: physics_joint_budget_and_whatif
+    title: "联合预算寻优、先试算与改板建议"
+    chapter: "16.1"
+    doc_pages:
+      - "docs/guide/physics/joint-budget-and-whatif.md"
+      - "docs/guide/physics/whatif-preview.md"
+      - "docs/guide/physics/tab-patches-and-confirm.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputCurrent": "5.0"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait: { canvas_settled: true }
+      - action: switch_tab
+        args: { group: "right", tab: "patches" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: patches_overview
+        output: "docs/guide/assets/physics/tab-patches-and-confirm.png"
+        alt: "「改板建议」标签页：工具栏、候选补丁主表与优化建议"
+      - action: capture_screenshot
+        name: patches_v2
+        output: "docs/guide/assets/physics/v2-patches-t8-strap.png"
+        alt: "改板建议主表与可执行过孔/走线优化条目"
+        selector: "#rightBody"
+      - action: inspect_item
+        args: { selector: "#rightBody tr.row-clickable", index: 0 }
+      - action: capture_screenshot
+        name: patches_extra
+        output: "docs/guide/assets/physics/tab-patches-and-confirm-step-extra.png"
+        alt: "单击改板建议行后右侧对象检查器同步展示选中补丁说明"
+      - action: click
+        args: { selector: "#btnJointToggle" }
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: joint_controls
+        output: "docs/guide/assets/physics/joint-budget-and-whatif-step-controls.png"
+        alt: "联合预算寻优表单控件与 K/W/M 预算输入区"
+        selector: "#jointSynthDrawer"
+      - action: click
+        args: { selector: "#btnRunJointSynth" }
+        wait:
+          selector: "#jointSynthCard"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: joint_overview
+        output: "docs/guide/assets/physics/joint-budget-and-whatif.png"
+        alt: "联合预算寻优抽屉表单、协同对比卡片与优化步骤表"
+      - action: capture_screenshot
+        name: joint_v2
+        output: "docs/guide/assets/physics/v2-joint-budget-opt.png"
+        alt: "联合预算寻优实算结果与 PDN 阻抗峰对比指标"
+        selector: "#jointSynthCard"
+      - action: click
+        args: { selector: "#btnSelectJointGeom" }
+        optional: true
+      - action: click
+        args: { selector: "#rightBody input.chk-patch:not(:disabled)" }
+        optional: true
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: patches_controls
+        output: "docs/guide/assets/physics/tab-patches-and-confirm-step-controls.png"
+        alt: "勾选改板建议后工具栏已选计数与试算/应用按钮就绪状态"
+        selector: "#rightBody .patch-toolbar"
+      - action: capture_screenshot
+        name: whatif_action
+        output: "docs/guide/assets/physics/joint-budget-and-whatif-step-action.png"
+        alt: "「改板建议」工具栏中的「预览压降」与「先试算」入口"
+        selector: "#rightBody .patch-toolbar .pane-head-actions"
+      - action: click
+        args: { selector: "#btnWhatIf" }
+        wait:
+          network_idle_api: "/api/v1/what-if"
+          selector: "#rightBody .compare-card"
+        optional: true
+      - action: capture_screenshot
+        name: whatif_result
+        output: "docs/guide/assets/physics/joint-budget-and-whatif-step-result.png"
+        alt: "试算前后多指标对比卡片与改板收益摘要"
+        selector: "#rightBody"

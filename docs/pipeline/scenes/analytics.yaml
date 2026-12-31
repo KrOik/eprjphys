@@ -1,0 +1,73 @@
+schema_version: 1
+module: analytics
+default_tier: tier2-backend
+default_demo_project: revision_pair
+
+scenes:
+  - id: analytics_qor_trends_and_compare
+    title: "质量趋势多版本折线图、分类筛选与 A/B 回归对比"
+    chapter: "32.1"
+    doc_pages:
+      - "docs/guide/analytics/trends-and-filters.md"
+      - "docs/guide/analytics/ab-compare-and-export.md"
+      - "docs/guide/analytics/qor-csv-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized_v2.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: revision_pair
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "revision_pair", seed_ledger: true }
+      - action: switch_workspace
+        args: { ws: "analytics" }
+        wait:
+          selector: "#wsPanelAnalytics .wsa-chart-wrap"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: qor_trends
+        output: "docs/guide/assets/analytics/v2-qor-trends.png"
+        alt: "质量趋势工作空间多版本折线图与下方对比表总览"
+      - action: capture_screenshot
+        name: filter_controls
+        output: "docs/guide/assets/analytics/trends-and-filters-step-controls.png"
+        alt: "质量趋势顶部筛选栏特写：五类指标分类标签、按版本合并开关与工具条"
+        selector: "#wsPanelAnalytics .wsa-bar"
+      - action: capture_screenshot
+        name: chart_grid
+        output: "docs/guide/assets/analytics/trends-and-filters-step-action.png"
+        alt: "QoR 指标趋势卡片网格特写：最大压降、约束违例上限与元件数中性计数"
+        selector: "#wsPanelAnalytics .wsa-chart-grid"
+      - action: click
+        args: { selector: "#wsPanelAnalytics .wsa-chart-wrap" }
+        optional: true
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: inspector_result
+        output: "docs/guide/assets/analytics/trends-and-filters-step-result.png"
+        alt: "右侧对象检查器最新指标概览、质量极性与版本演进明细特写"
+        selector: "#edsInspector"
+      - action: capture_screenshot
+        name: ab_overview
+        output: "docs/guide/assets/analytics/ab-compare-and-export.png"
+        alt: "质量趋势工作空间中的版本间回归对比表与工具栏全貌"
+      - action: capture_screenshot
+        name: ab_controls
+        output: "docs/guide/assets/analytics/ab-compare-and-export-step-controls.png"
+        alt: "回归对比表工具栏特写：基线 A/B 选择器、基线交换按钮与前往审查 2D 对比"
+        selector: "#wsPanelAnalytics .wsa-cmp-toolbar"
+      - action: capture_screenshot
+        name: ab_result
+        output: "docs/guide/assets/analytics/ab-compare-and-export-step-result.png"
+        alt: "五列回归对比表实算数值特写：压降、违例计数与中性规模指标"
+        selector: "#wsPanelAnalytics .wsa-table-wrap"
+      - action: capture_screenshot
+        name: export_toolbar
+        output: "docs/guide/assets/analytics/ab-compare-and-export-step-action.png"
+        alt: "质量趋势工作空间顶部工具条刷新与导出 CSV 按钮特写"
+        selector: "#edsWsToolbar"

@@ -1,0 +1,106 @@
+schema_version: 1
+module: automation
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: automation_settings_bridge
+    title: "本地 HTTP 服务端口配置与检测服务"
+    chapter: "33.4"
+    doc_pages:
+      - "docs/guide/automation/http-bridge-api.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: open_modal
+        args: { modal: "connect" }
+      - action: click
+        args: { selector: "#btnToggleRepoMask" }
+      - action: click
+        args: { selector: "#btnToggleBoardMask" }
+      - action: fill_params
+        args:
+          fields:
+            "#cfgOwner": "demo-hw-eng"
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/automation/cli-mcp-and-faq.png"
+        alt: "扩展面板设置抽屉中的求解器引擎端口与检测服务入口"
+        annotations:
+          - type: box
+            target: "#bridgeUrl"
+            label: "① 引擎服务地址与检测"
+            placement: bottom-outside
+          - type: box
+            target: "#btnSaveConnectDrawer"
+            label: "② 保存并连接"
+            placement: top-outside
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/automation/cli-mcp-and-faq-step-controls.png"
+        alt: "设置抽屉特写：求解器引擎端口输入框与检测服务按钮"
+        selector: "#edsConnectBackdrop .eds-drawer"
+
+  - id: automation_engine_mcp_and_status
+    title: "本地计算引擎 MCP 计数、任务队列与状态栏"
+    chapter: "33.2"
+    doc_pages:
+      - "docs/guide/automation/cli-reference.md"
+      - "docs/guide/automation/mcp-integration.md"
+      - "docs/guide/automation/dag-macro-runner.md"
+      - "docs/guide/automation/troubleshooting-faq.md"
+      - "docs/guide/automation/logs.md"
+      - "docs/guide/agent-mcp-architecture.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/automation/cli-mcp-and-faq-step-result.png"
+        alt: "扩展面板底部状态栏：引擎状态徽章、缓存统计、界面缩放与设置入口"
+        selector: "#edsStatusBar"
+      - action: open_modal
+        args: { modal: "engine" }
+      - action: expand_drawer
+        args: { drawer: "#engineAgentSetup", open: true }
+      - action: expand_drawer
+        args: { drawer: "#engineJobsDetails", open: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/automation/cli-mcp-and-faq-step-action.png"
+        alt: "本地引擎状态弹窗：面板、MCP 与 CLI 活跃计数、MCP 配置命令与运行参数"
+        selector: "#engineDrawer"

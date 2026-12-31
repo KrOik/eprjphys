@@ -1,0 +1,422 @@
+schema_version: 1
+module: interface
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: interface_layout_and_inspector
+    title: "五区主界面布局、上下文条与右侧对象检查器"
+    chapter: "5.1"
+    doc_pages:
+      - "docs/guide/interface/layout-and-inspector.md"
+      - "docs/guide/interface/object-inspector.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "+5V" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/interface/layout-and-inspector.png"
+        alt: "工作台五区布局、顶部上下文条与底部状态栏总览"
+        annotations:
+          - type: box
+            target: "#edsRail"
+            label: "① 左侧导航栏"
+            placement: right-outside
+          - type: box
+            target: "#edsContextBar"
+            label: "② 顶部设计上下文条"
+            placement: bottom-outside
+          - type: box
+            target: "#edsInspector"
+            label: "③ 右侧对象检查器"
+            placement: left-outside
+          - type: box
+            target: "#edsStatusBar"
+            label: "④ 底部状态栏"
+            placement: top-outside
+      - action: capture_screenshot
+        name: context_bar
+        output: "docs/guide/assets/interface/layout-and-inspector-step-controls.png"
+        alt: "顶部设计上下文条 7 个状态位特写"
+        selector: "#edsContextBar"
+      - action: capture_screenshot
+        name: inspector_summary
+        output: "docs/guide/assets/interface/layout-and-inspector-step-action.png"
+        alt: "未选中单条问题时的当前网络摘要与耦合信息"
+        selector: "#edsInspector"
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: false }
+      - action: inspect_item
+        args: { selector: "#rightBody tr.row-clickable:visible", index: 0 }
+      - action: capture_screenshot
+        name: inspector_selected
+        output: "docs/guide/assets/interface/layout-and-inspector-step-result.png"
+        alt: "右侧对象检查器选中问题条目时的完整详情面板"
+        selector: "#edsInspector"
+
+  - id: interface_preferences_and_local
+    title: "面板偏好设置与关联本地工程目录"
+    chapter: "5.4"
+    doc_pages:
+      - "docs/guide/interface/panel-preferences.md"
+      - "docs/guide/interface/local.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "connect" }
+      - action: click
+        args: { selector: "#btnToggleRepoMask" }
+      - action: click
+        args: { selector: "#btnToggleBoardMask" }
+      - action: fill_params
+        args:
+          fields:
+            "#cfgOwner": "demo-hw-eng"
+      - action: capture_screenshot
+        name: prefs
+        output: "docs/guide/assets/interface/connect-and-sync-step-action.png"
+        alt: "协作者标识、求解器端口、界面主题与自动检查配置区"
+        selector: "#edsConnectBackdrop .eds-drawer"
+      - action: click
+        args: { selector: "#btnTogglePathLock" }
+      - action: capture_screenshot
+        name: local_controls
+        output: "docs/guide/assets/interface/connect-and-sync-step-controls.png"
+        alt: "版本签名信息与工程目录及板文件路径编辑区"
+        selector: "#edsConnectBackdrop .eds-drawer"
+      - action: capture_screenshot
+        name: local_result
+        output: "docs/guide/assets/interface/connect-and-sync-step-result.png"
+        alt: "初始化工程仓库、技术详情与保存连接底栏"
+        selector: "#edsConnectBackdrop .eds-drawer-foot"
+
+  - id: interface_theme_light
+    title: "浅色工作台外观主题"
+    chapter: "5.5"
+    doc_pages:
+      - "docs/guide/interface/theme.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    theme: light
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: light
+        output: "docs/guide/assets/interface/v2-theme-light.png"
+        alt: "界面主题切换效果：浅色工作台"
+
+  - id: interface_theme_dark
+    title: "深色工作台外观主题"
+    chapter: "5.5"
+    doc_pages:
+      - "docs/guide/interface/theme.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    theme: dark
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: dark
+        output: "docs/guide/assets/interface/v2-theme-dark.png"
+        alt: "界面主题切换效果：深色工作台"
+
+  - id: interface_engine_modal_and_daemon
+    title: "本地计算引擎弹窗、守护进程就绪与 AI 接入"
+    chapter: "7.1"
+    doc_pages:
+      - "docs/guide/interface/engine-modal.md"
+      - "docs/guide/getting-started/daemon.md"
+      - "docs/guide/interface/update.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: open_modal
+        args: { modal: "engine" }
+      - action: capture_screenshot
+        name: daemon_ready
+        output: "docs/guide/assets/getting-started/install-step-engine-ready.png"
+        alt: "本地计算引擎连接成功并显示求解器引擎就绪状态"
+      - action: expand_drawer
+        args: { drawer: "#engineSetup", open: true }
+      - action: expand_drawer
+        args: { drawer: "#engineJobsDetails", open: true }
+      - action: capture_screenshot
+        name: modal_overview
+        output: "docs/guide/assets/interface/engine-modal.png"
+        alt: "本地计算引擎弹窗：运行状态、部署与修复、计算任务队列与更新管理"
+        selector: "#engineDrawer"
+      - action: capture_screenshot
+        name: modal_controls
+        output: "docs/guide/assets/interface/engine-modal-step-controls.png"
+        alt: "本地计算引擎状态阶段与多客户端连接统计特写"
+        selector: "#engineDrawer > section"
+      - action: expand_drawer
+        args: { drawer: "#engineAgentSetup", open: true }
+      - action: expand_drawer
+        args: { drawer: "#engineManualConfig", open: true }
+      - action: capture_screenshot
+        name: agent_setup
+        output: "docs/guide/assets/interface/engine-agent-setup.png"
+        alt: "引擎弹窗中的 AI 助手安装说明与 MCP 配置生成命令"
+        selector: "#engineAgentSetup"
+      - action: capture_screenshot
+        name: update_action
+        output: "docs/guide/assets/interface/engine-modal-step-action.png"
+        alt: "部署与修复按钮组、计算任务列表与技术详情"
+        selector: "#engineDrawer"
+
+  - id: interface_engine_queue_busy
+    title: "计算任务队列运行中状态与底栏进度条"
+    chapter: "7.4"
+    doc_pages:
+      - "docs/guide/interface/queue.md"
+    tier: tier1-fixture
+    data_source: "fixture:tests/fixtures/public/tutorial_demo/tier1_fixtures.json#engine.jobs_busy"
+    prerequisites:
+      requires_backend: false
+    demo_project: builtin_demo
+    api_overrides:
+      "/health": "fixture:engine.jobs_busy"
+      "/api/v1/jobs/list": "fixture:engine.jobs_busy"
+    steps:
+      - action: open_panel
+      - action: open_modal
+        args: { modal: "engine" }
+      - action: expand_drawer
+        args: { drawer: "#engineJobsDetails", open: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: queue_result
+        output: "docs/guide/assets/interface/engine-modal-step-result.png"
+        alt: "引擎正在计算阶段与底栏计算进度条联动（队列状态夹具）"
+
+  - id: interface_power_intent
+    title: "供电与负载意图配置抽屉及器件发热功耗"
+    chapter: "8.1"
+    doc_pages:
+      - "docs/guide/interface/power-intent.md"
+      - "docs/guide/interface/roles.md"
+      - "docs/guide/interface/heat.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: expand_drawer
+        args: { drawer: "intentDrawer", open: true }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/interface/power-intent.png"
+        alt: "供电与负载配置抽屉：自动推断电源树摘要、源载角色切换与器件发热功耗列表"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/interface/power-intent-step-controls.png"
+        alt: "供电与负载工具栏：来源徽标、路径输入框与加载保存按钮"
+        selector: "#intentDrawer .intent-toolbar"
+      - action: capture_screenshot
+        name: roles
+        output: "docs/guide/assets/interface/power-intent-step-action.png"
+        alt: "当前网络供电端与用电端三态角色切换及独立负载电流录入"
+        selector: "#secRoleEditor"
+      - action: capture_screenshot
+        name: heat
+        output: "docs/guide/assets/interface/v2-intent-power-devices.png"
+        alt: "在供电与负载抽屉中录入器件发热功耗列表"
+        selector: "#secDevicePower"
+
+  - id: interface_pinout_modal
+    title: "工程引脚连接表预览与 CSV/JSON 导出"
+    chapter: "9.1"
+    doc_pages:
+      - "docs/guide/interface/pinout-modal.md"
+      - "docs/guide/interface/csv.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: capture_screenshot
+        name: toolbar_entry
+        output: "docs/guide/assets/interface/pinout-modal-step-controls.png"
+        alt: "物理工作区工具栏导出引脚表入口特写"
+        selector: "#edsWsToolbar"
+      - action: open_modal
+        args: { modal: "pinout" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: modal_overview
+        output: "docs/guide/assets/interface/pinout-modal.png"
+        alt: "工程引脚连接表预览与导出弹窗"
+      - action: capture_screenshot
+        name: table_preview
+        output: "docs/guide/assets/interface/pinout-modal-step-result.png"
+        alt: "5 列工程引脚连接明细预览表特写"
+        selector: "#pinoutPreviewDialog .pinout-preview-table-wrap"
+      - action: capture_screenshot
+        name: export_actions
+        output: "docs/guide/assets/interface/pinout-modal-step-action.png"
+        alt: "工程引脚连接表汇总统计与导出按钮特写"
+        selector: "#pinoutPreviewDialog .pinout-preview-head"
+
+  - id: interface_export_3d_and_panel_drawing
+    title: "关于页板卡工具、STEP 检查与顶/背板图纸导出"
+    chapter: "9.4"
+    doc_pages:
+      - "docs/guide/interface/export-3d.md"
+      - "docs/guide/interface/panel-drawing.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "about" }
+      - action: capture_screenshot
+        name: about_tools
+        output: "docs/guide/assets/interface/board-export-tools.png"
+        alt: "关于页的板卡工具与 3D 导出入口"
+      - action: open_modal
+        args: { modal: "export3d" }
+      - action: upload_file
+        args: { selector: "#export3dFile", path: "tests/fixtures/public/thermal_feet.step" }
+        wait:
+          selector: "#export3dInspection:not([hidden])"
+          timeout_ms: 15000
+      - action: capture_screenshot
+        name: export_3d_step
+        output: "docs/guide/assets/interface/export-3d-step.png"
+        alt: "本地 STEP 模型的闭壳检查与实体统计结果"
+        selector: "#export3dModal .jlc-rules-dialog"
+      - action: close_modal
+      - action: open_modal
+        args: { modal: "panel_drawing" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: panel_top
+        output: "docs/guide/assets/interface/panel-drawing-top.png"
+        alt: "地阔星顶板的 9 项开口、线框预览与 SVG 导出格式"
+        selector: "#panelExportModal .jlc-rules-dialog"
+      - action: click
+        args: { selector: "#btnAboutSideBottom" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: panel_bottom
+        output: "docs/guide/assets/interface/panel-drawing-bottom.png"
+        alt: "地阔星示例板的背板外视镜像与轮廓预览"
+        selector: "#panelExportModal .jlc-rules-dialog"
+
+  - id: interface_export_3d_unbound_host_mock
+    title: "当前 PCB 3D 模型登记状态筛选（模拟宿主接口）"
+    chapter: "9.4"
+    doc_pages:
+      - "docs/guide/interface/export-3d.md"
+    tier: tier1-fixture
+    data_source: "fixture:tests/fixtures/public/tutorial_demo/tier1_fixtures.json#host_contract"
+    simulated_host: true
+    prerequisites:
+      requires_backend: false
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: switch_workspace
+        args: { ws: "about" }
+      - action: open_modal
+        args: { modal: "export3d" }
+      - action: expand_drawer
+        args: { drawer: "#export3dInventory", open: true }
+      - action: click
+        args: { selector: "#export3dModal [data-e3d-filter='missing']" }
+      - action: wait
+        args: { ms: 150 }
+      - action: capture_screenshot
+        name: export_3d_unbound
+        output: "docs/guide/assets/interface/export-3d-unbound.png"
+        alt: "筛选未绑定或异常 3D 模型并复制器件清单（模拟宿主清单元）"
+        selector: "#export3dModal .jlc-rules-dialog"

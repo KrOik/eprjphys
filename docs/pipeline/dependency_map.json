@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "description": "Public-safe mapping between logical product modules, tutorial chapters, CLI domains, and pipeline scenes.",
+  "global_trigger_groups": [
+    "shell-layout",
+    "shell-theme",
+    "design-tokens",
+    "router-chrome",
+    "shared-components"
+  ],
+  "modules": {
+    "getting-started": {
+      "title": "认识、安装、快速上手与精度对标",
+      "chapters": ["1", "2", "3", "4"],
+      "doc_dirs": ["docs/guide/getting-started"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/getting-started"],
+      "cli_domains": ["kit", "engine", "daemon", "power"],
+      "workspace_ids": ["wsPanelPhysics", "engineDrawer"],
+      "scene_files": ["docs/pipeline/scenes/getting_started.yaml"],
+      "trigger_groups": ["shell-chrome", "engine-drawer", "power-workspace"]
+    },
+    "interface": {
+      "title": "工作界面、工程连接、引擎管理、供电意图与导出",
+      "chapters": ["5", "6", "7", "8", "9"],
+      "doc_dirs": ["docs/guide/interface"],
+      "doc_pages": ["docs/guide/getting-started/daemon.md"],
+      "asset_dirs": ["docs/guide/assets/interface", "docs/guide/assets/getting-started"],
+      "cli_domains": ["board", "engine", "daemon", "intent"],
+      "workspace_ids": ["edsInspector", "engineDrawer", "intentDrawer", "pinoutModal", "aboutWorkbenchPanel"],
+      "scene_files": ["docs/pipeline/scenes/interface.yaml"],
+      "trigger_groups": ["shell-chrome", "engine-drawer", "intent-drawer", "pinout-modal", "about-panel"]
+    },
+    "rules": {
+      "title": "规则管理、电气规则与工作台设置",
+      "chapters": ["10", "11", "12"],
+      "doc_dirs": ["docs/guide/rules"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/rules"],
+      "cli_domains": ["ci", "telemetry", "watermark"],
+      "workspace_ids": ["rulesModalBackdrop"],
+      "scene_files": ["docs/pipeline/scenes/rules.yaml"],
+      "trigger_groups": ["rules-modal", "telemetry-settings"]
+    },
+    "physics": {
+      "title": "物理预检、载流能力、回流缝合与改板流程",
+      "chapters": ["13", "14", "15", "16"],
+      "doc_dirs": ["docs/guide/physics"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/physics"],
+      "cli_domains": ["power", "patch", "board"],
+      "workspace_ids": ["wsPanelPhysics", "thermalStudy", "stitchDrawer"],
+      "scene_files": ["docs/pipeline/scenes/physics.yaml"],
+      "trigger_groups": ["power-workspace", "thermal-study", "stitch-drawer", "canvas-viewport"]
+    },
+    "power-integrity": {
+      "title": "电源完整性与 PDN 分析",
+      "chapters": ["17"],
+      "doc_dirs": ["docs/guide/power-integrity"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/power-integrity"],
+      "cli_domains": ["power", "intent"],
+      "workspace_ids": ["piModalBackdrop"],
+      "scene_files": ["docs/pipeline/scenes/power_integrity.yaml"],
+      "trigger_groups": ["pi-modal", "power-workspace"]
+    },
+    "signal-integrity": {
+      "title": "传输线阻抗与高速信号通道分析",
+      "chapters": ["18", "19"],
+      "doc_dirs": ["docs/guide/signal-integrity"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/signal-integrity"],
+      "cli_domains": ["signal"],
+      "workspace_ids": ["siWorkbench", "ibisStudyDialog"],
+      "scene_files": ["docs/pipeline/scenes/signal_integrity.yaml"],
+      "trigger_groups": ["si-studies", "impedance-tables"]
+    },
+    "gnd-return": {
+      "title": "地回流与噪声分析",
+      "chapters": ["20", "21", "22", "23"],
+      "doc_dirs": ["docs/guide/gnd-return"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/gnd-return"],
+      "cli_domains": ["signal"],
+      "workspace_ids": ["gndWorkbenchPanel"],
+      "scene_files": ["docs/pipeline/scenes/gnd_return.yaml"],
+      "trigger_groups": ["gnd-workbench", "gnd-charts"]
+    },
+    "topology": {
+      "title": "板级拓扑与连接寻路",
+      "chapters": ["24", "25"],
+      "doc_dirs": ["docs/guide/topology"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/topology"],
+      "cli_domains": ["board"],
+      "workspace_ids": ["topologyWorkbenchPanel"],
+      "scene_files": ["docs/pipeline/scenes/topology.yaml"],
+      "trigger_groups": ["topology-workbench", "topology-filters"]
+    },
+    "silkscreen": {
+      "title": "合规认证与丝印标识",
+      "chapters": ["26"],
+      "doc_dirs": ["docs/guide/silkscreen"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/silkscreen"],
+      "cli_domains": ["workbench"],
+      "workspace_ids": ["silkscreenWorkbenchPanel"],
+      "scene_files": ["docs/pipeline/scenes/silkscreen.yaml"],
+      "trigger_groups": ["silkscreen-workbench"]
+    },
+    "filter-esd": {
+      "title": "滤波器设计与端口 ESD 防护",
+      "chapters": ["27", "28"],
+      "doc_dirs": ["docs/guide/filter-esd"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/filter-esd"],
+      "cli_domains": ["board"],
+      "workspace_ids": ["filterWorkbenchPanel"],
+      "scene_files": ["docs/pipeline/scenes/filter_esd.yaml"],
+      "trigger_groups": ["filter-workbench"]
+    },
+    "review": {
+      "title": "设计审查与版图对比",
+      "chapters": ["29"],
+      "doc_dirs": ["docs/guide/review"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/review"],
+      "cli_domains": ["board"],
+      "workspace_ids": ["wsPanelReview"],
+      "scene_files": ["docs/pipeline/scenes/review.yaml"],
+      "trigger_groups": ["review-workspace", "revision-client"]
+    },
+    "signoff": {
+      "title": "硬件签核流水线",
+      "chapters": ["30"],
+      "doc_dirs": ["docs/guide/signoff"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/signoff"],
+      "cli_domains": ["ci"],
+      "workspace_ids": ["wsPanelSignoff"],
+      "scene_files": ["docs/pipeline/scenes/signoff.yaml"],
+      "trigger_groups": ["signoff-workspace"]
+    },
+    "versions": {
+      "title": "版本分支、快照与协作锁",
+      "chapters": ["31"],
+      "doc_dirs": ["docs/guide/versions"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/versions"],
+      "cli_domains": ["board"],
+      "workspace_ids": ["wsPanelVersions"],
+      "scene_files": ["docs/pipeline/scenes/versions.yaml"],
+      "trigger_groups": ["versions-workspace", "revision-client"]
+    },
+    "analytics": {
+      "title": "质量趋势与回归对比",
+      "chapters": ["32"],
+      "doc_dirs": ["docs/guide/analytics"],
+      "doc_pages": [],
+      "asset_dirs": ["docs/guide/assets/analytics"],
+      "cli_domains": ["ci"],
+      "workspace_ids": ["wsPanelAnalytics"],
+      "scene_files": ["docs/pipeline/scenes/analytics.yaml"],
+      "trigger_groups": ["analytics-workspace", "revision-client"]
+    },
+    "automation": {
+      "title": "自动化接口与故障排查",
+      "chapters": ["33", "34"],
+      "doc_dirs": ["docs/guide/automation"],
+      "doc_pages": ["docs/guide/agent-mcp-architecture.md"],
+      "asset_dirs": ["docs/guide/assets/automation"],
+      "cli_domains": ["kit", "plan", "daemon", "workbench"],
+      "workspace_ids": ["engineDrawer"],
+      "scene_files": ["docs/pipeline/scenes/automation.yaml"],
+      "trigger_groups": ["engine-drawer", "cli-surface"]
+    },
+    "notes": {
+      "title": "规范说明与开发随笔",
+      "chapters": ["35"],
+      "doc_dirs": ["docs/guide/notes"],
+      "doc_pages": [
+        "docs/guide/disclaimer.md",
+        "docs/guide/backend-disclaimer.md",
+        "docs/guide/telemetry-policy.md"
+      ],
+      "asset_dirs": [],
+      "cli_domains": [],
+      "workspace_ids": [],
+      "scene_files": [],
+      "trigger_groups": ["text-only-docs"]
+    }
+  }
+}

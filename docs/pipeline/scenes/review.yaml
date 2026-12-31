@@ -1,0 +1,156 @@
+schema_version: 1
+module: review
+default_tier: tier2-backend
+default_demo_project: revision_pair
+
+scenes:
+  - id: review_diff_and_tables
+    title: "设计审查二维对比模式、ECN、物理归因与 BOM/网表"
+    chapter: "29.1"
+    doc_pages:
+      - "docs/guide/review/canvas-diff-modes.md"
+      - "docs/guide/review/tab-ecn.md"
+      - "docs/guide/review/tab-physics-attribution.md"
+      - "docs/guide/review/tab-bom-netlist.md"
+      - "docs/guide/review/props.md"
+      - "docs/guide/review/offline-review-report.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized_v2.epro2"
+    prerequisites:
+      requires_backend: true
+      requires_ffmpeg: true
+    demo_project: revision_pair
+    edition: advanced
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "revision_pair", leave_v2_uncommitted: true }
+      - action: switch_workspace
+        args: { ws: "review" }
+      - action: click
+        args: { selector: "#wsRevEmptyRunBtn" }
+        wait:
+          selector: "#wsRevDrawerBody tr[data-ecn-id]"
+          canvas_settled: true
+          timeout_ms: 30000
+      - action: capture_screenshot
+        name: overlay_v2
+        output: "docs/guide/assets/review/v2-diff-overlay.png"
+        alt: "设计审查 Overlay 二维叠加对比视图"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/review/canvas-diff-modes-step-controls.png"
+        alt: "设计审查顶部控件特写：基线选择、对比模式、辅助按钮与铜层筛选"
+        selector: "#wsPanelReview .ws-rev-bar"
+      - action: switch_tab
+        args: { group: "rev_mode", tab: "swipe" }
+      - action: capture_screenshot
+        name: swipe
+        output: "docs/guide/assets/review/canvas-diff-modes.png"
+        alt: "Swipe 卷帘对比视图"
+      - action: switch_tab
+        args: { group: "rev_mode", tab: "blink" }
+      - action: capture_screenshot
+        name: blink
+        output: "docs/guide/assets/review/canvas-diff-modes-step-action.png"
+        alt: "Blink 闪烁交替对比视图"
+      - action: switch_tab
+        args: { group: "rev_mode", tab: "overlay" }
+      - action: click
+        args: { selector: "#wsRevDiffOnly" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: layer_filter
+        output: "docs/guide/assets/review/v2-diff-layer-filter.png"
+        alt: "开启仅变更、位号与铜层过滤后的二维差异视图"
+      - action: click
+        args: { selector: "#wsRevDiffOnly" }
+      - action: capture_screenshot
+        name: ecn_overview
+        output: "docs/guide/assets/review/tab-ecn.png"
+        alt: "设计审查底部 ECN 变更表、严重度筛选芯片与右侧变更概要检查器"
+      - action: capture_screenshot
+        name: ecn_toolbar
+        output: "docs/guide/assets/review/tab-ecn-step-action.png"
+        alt: "顶部工具条对比基线摘要与导出 ECN 按钮特写"
+        selector: "#edsWsToolbar"
+      - action: fill_params
+        args:
+          fields:
+            "#wsRevEcnSearch": "3V3"
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: ecn_filter
+        output: "docs/guide/assets/review/v2-ecn-3v3-filter.png"
+        alt: "在 ECN 变更页签检索 3V3 并过滤变更条目"
+      - action: fill_params
+        args:
+          fields:
+            "#wsRevEcnSearch": ""
+      - action: wait
+        args: { ms: 250 }
+      - action: inspect_item
+        args: { selector: "#wsRevDrawerBody tr[data-ecn-id]", index: 0 }
+      - action: capture_screenshot
+        name: ecn_inspector
+        output: "docs/guide/assets/review/tab-ecn-step-result.png"
+        alt: "右侧对象检查器变更详情与关联物理归因面板"
+        selector: "#edsInspector"
+      - action: switch_tab
+        args: { group: "review", tab: "physics" }
+      - action: capture_screenshot
+        name: phys_overview
+        output: "docs/guide/assets/review/tab-physics-attribution.png"
+        alt: "设计审查底部物理归因页签、疑似 ECN 定位芯片与打开物理热图入口"
+      - action: capture_screenshot
+        name: phys_v2
+        output: "docs/guide/assets/review/v2-physics-attribution.png"
+        alt: "物理归因双版本实算对照：+3V3 压降变化"
+      - action: capture_screenshot
+        name: phys_action
+        output: "docs/guide/assets/review/tab-physics-attribution-step-action.png"
+        alt: "物理归因卡片溯源标签与打开物理热图按钮特写"
+        selector: "#wsRevDrawerBody"
+      - action: capture_screenshot
+        name: phys_result
+        output: "docs/guide/assets/review/tab-physics-attribution-step-result.png"
+        alt: "右侧对象检查器物理归因指标详情特写"
+        selector: "#edsInspector"
+      - action: switch_tab
+        args: { group: "review", tab: "bom" }
+      - action: capture_screenshot
+        name: bom_overview
+        output: "docs/guide/assets/review/tab-bom-netlist.png"
+        alt: "设计审查底部 BOM 与网表子表及右侧变更前后属性对比表"
+      - action: capture_screenshot
+        name: bom_v2
+        output: "docs/guide/assets/review/v2-bom-ecn004.png"
+        alt: "BOM 与网表页签及变更前后属性对照实算"
+      - action: capture_screenshot
+        name: props_inspector
+        output: "docs/guide/assets/review/tab-bom-netlist-step-result.png"
+        alt: "右侧对象检查器属性对照面板与顶栏锁状态芯片特写"
+        selector: "#edsInspector"
+      - action: capture_screenshot
+        name: offline_report
+        output: "docs/guide/assets/review/tab-bom-netlist-step-action.png"
+        alt: "顶部上下文条与重新对比、导出离线报告按钮特写"
+        selector: "#edsWsToolbar"
+    video:
+      id: review_diff_flow_video
+      enabled: true
+      fps: 15
+      min_duration_s: 5.0
+      max_duration_s: 20.0
+      formats: ["webm"]
+      poster_output: "docs/guide/assets/review/review-diff-flow-poster.png"
+      output_base: "docs/guide/assets/review/review-diff-flow"
+      caption: "设计审查双版本对比：Overlay / Swipe 切换、ECN 定位与物理归因联动演示（Tier 2 实算）"
+      segments:
+        - { step_index: 3, mode: "speedup", badge: "版图差异计算 3× 加速", max_wait_display_s: 1.5 }
+        - { step_index: 6, mode: "realtime", click_ripple: true, hold_ms: 500 }
+        - { step_index: 19, mode: "realtime", click_ripple: true, hold_ms: 500 }

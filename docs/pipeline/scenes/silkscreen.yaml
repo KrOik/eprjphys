@@ -1,0 +1,226 @@
+schema_version: 1
+module: silkscreen
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: silkscreen_single_and_parametric
+    title: "丝印单标模式、内置标识库、QC 印章与二维码"
+    chapter: "26.1"
+    doc_pages:
+      - "docs/guide/silkscreen/library-and-single-mode.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "silkscreen" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/silkscreen/library-and-single-mode.png"
+        alt: "合规认证与丝印标识工作台单标模式与内置标识库"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/silkscreen/library-and-single-mode-step-controls.png"
+        alt: "单标模式、关键字搜索框与分类页签特写"
+        selector: "#silkLibraryPane"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/silkscreen/library-and-single-mode-step-action.png"
+        alt: "内置标识库卡片网格与组合追加按钮特写"
+        selector: "#silkMarkGrid"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/silkscreen/library-and-single-mode-step-result.png"
+        alt: "单标实板预览选框与底部标准代号摘要特写"
+        selector: "#silkscreenWorkbenchPanel .silk-center"
+      - action: click
+        args: { selector: "#silkMarkGrid [data-mark-id='qc_pass']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: qc_pass
+        output: "docs/guide/assets/silkscreen/v2-silk-qc-pass.png"
+        alt: "单标模式 QC PASS 参数化圆章预览实拍"
+      - action: click
+        args: { selector: "#silkCatTabs [data-cat='code_label']" }
+      - action: click
+        args: { selector: "#silkMarkGrid [data-mark-id='qr_code']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: qr_barcode
+        output: "docs/guide/assets/silkscreen/v2-silk-qr-barcode.png"
+        alt: "资产铭牌二维码与 Code 128 条形码参数编辑实拍"
+
+  - id: silkscreen_strip_and_presets
+    title: "组合丝印条编排、行业预设与排版历史"
+    chapter: "26.2"
+    doc_pages:
+      - "docs/guide/silkscreen/strip-mode-and-presets.md"
+      - "docs/guide/silkscreen/placement-history.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "silkscreen" }
+      - action: switch_tab
+        args: { group: "silk_mode", tab: "strip" }
+      - action: click
+        args: { selector: "#silkPresetPills [data-preset='eu_consumer']" }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/silkscreen/strip-mode-and-presets.png"
+        alt: "组合丝印条编排、6 类行业预设与实板预览界面"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/silkscreen/strip-mode-and-presets-step-controls.png"
+        alt: "组合丝印条模式与 6 类行业合规预设入口特写"
+        selector: "#silkLibraryPane .silk-presets-box"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/silkscreen/strip-mode-and-presets-step-action.png"
+        alt: "组合丝印条四标等高对齐实板预览与总尺寸读数特写"
+        selector: "#silkPreviewStage"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/silkscreen/strip-mode-and-presets-step-result.png"
+        alt: "组合丝印条槽位排序、移除、清空与排版参数特写"
+        selector: "#silkStripPanel"
+      - action: fill_params
+        args:
+          fields:
+            "#silkStripOrient": "grid_2x2"
+      - action: set_checkbox
+        args: { selector: "#chkSilkStripBorder", checked: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: eu_strip_2x2
+        output: "docs/guide/assets/silkscreen/v2-silk-eu-strip-2x2.png"
+        alt: "欧盟消费电子 4 标组合 2×2 矩形四角外框排版实拍"
+
+  - id: silkscreen_custom_vectorize
+    title: "自定义图片转单色丝印、双栏对比与矢量拟合"
+    chapter: "26.3"
+    doc_pages:
+      - "docs/guide/silkscreen/custom-image-vectorize.md"
+      - "docs/guide/silkscreen/silkscreen-file-export.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "silkscreen" }
+      - action: switch_tab
+        args: { group: "silk_mode", tab: "custom" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/silkscreen/custom-image-vectorize.png"
+        alt: "自定义图片转单色丝印与矢量转换参数界面"
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/silkscreen/custom-image-vectorize-step-controls.png"
+        alt: "本地图片拖拽上传面板特写"
+        selector: "#silkDropzone"
+      - action: upload_file
+        args: { selector: "#silkCustomFile", synthetic_png: true, filename: "demo_badge.png", size: 256 }
+        wait:
+          selector: "#btnSilkChangeFile:not([hidden])"
+          canvas_settled: true
+      - action: expand_drawer
+        args: { drawer: "#silkVecDetails", open: true }
+      - action: fill_params
+        args:
+          fields:
+            "#silkCustomMode": "atkinson"
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: vec_logo
+        output: "docs/guide/assets/silkscreen/v2-silk-custom-logo-vec.png"
+        alt: "三种单色转换算法与矢量拟合参数调节实拍"
+      - action: capture_screenshot
+        name: export_ready
+        output: "docs/guide/assets/silkscreen/v2-silk-custom-export-ready.png"
+        alt: "丝印标识矢量化完成与顶栏导出 SVG 和导出 PNG 按钮实拍"
+      - action: capture_screenshot
+        name: vec_params
+        output: "docs/guide/assets/silkscreen/custom-image-vectorize-step-result.png"
+        alt: "右侧矢量转换参数滑块与背景反相复选框特写"
+        selector: "#silkVecDetails"
+      - action: click
+        args: { selector: "#silkMaskThemes button[data-mask='matte_black']" }
+      - action: click
+        args: { selector: "#btnSilkCompare" }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: mask_compare
+        output: "docs/guide/assets/silkscreen/v2-silk-mask-preview.png"
+        alt: "黑油阻焊配色下的原图与 Atkinson 抖动二值化双栏对比预览实拍"
+
+  - id: silkscreen_preview_and_extlink
+    title: "阻焊色板仿真、来源外链确认与放置参数检查器"
+    chapter: "26.4"
+    doc_pages:
+      - "docs/guide/silkscreen/preview-export-and-extlink.md"
+      - "docs/guide/silkscreen/silkscreen-file-export.md"
+      - "docs/guide/silkscreen/placement-history.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "silkscreen" }
+      - action: click
+        args: { selector: "#silkMarkGrid [data-mark-id='ce']" }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/silkscreen/preview-export-and-extlink-step-controls.png"
+        alt: "7 种 PCB 阻焊色板切换按钮与网格开关特写"
+        selector: "#silkscreenWorkbenchPanel .silk-stage-bar"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/silkscreen/preview-export-and-extlink-step-result.png"
+        alt: "右侧参数面板与来源参考外链入口特写"
+        selector: "#silkInspectorPane"
+      - action: click
+        args: { selector: "#btnSilkSourceLink" }
+      - action: wait
+        args:
+          selector: "#silkExtLinkModal:not([hidden])"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/silkscreen/preview-export-and-extlink.png"
+        alt: "7 种阻焊色板仿真、实板画布与外部链接安全确认弹窗"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/silkscreen/preview-export-and-extlink-step-action.png"
+        alt: "外部链接提示安全确认弹窗特写"
+        selector: "#silkExtLinkModal .silk-modal"

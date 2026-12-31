@@ -1,0 +1,270 @@
+schema_version: 1
+module: filter-esd
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: filter_calculator_presets
+    title: "滤波计算器预设、反算频率与波特图/阶跃响应"
+    chapter: "27.1"
+    doc_pages:
+      - "docs/guide/filter-esd/filter-calculator-presets.md"
+      - "docs/guide/filter-esd/filter-frequency-synthesis.md"
+      - "docs/guide/filter-esd/filter-response-analysis.md"
+      - "docs/guide/filter-esd/transient.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "filter" }
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/filter-esd/filter-calculator-presets.png"
+        alt: "滤波计算器主界面、预设网格与参数配置区"
+        annotations:
+          - type: box
+            target: "#fltFilterContextBar"
+            label: "① 目标截止频率反算栏"
+            placement: bottom-outside
+          - type: box
+            target: "#fltPresetGrid"
+            label: "② 常用滤波预设网格"
+            placement: right-outside
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/filter-esd/filter-calculator-presets-step-controls.png"
+        alt: "滤波计算器顶栏模式切换与按目标频率反算上下文条"
+        selector: "#fltViewFilter .flt-context-bar"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/filter-esd/filter-calculator-presets-step-action.png"
+        alt: "11 个内置滤波预设网格与 9 种拓扑器件参数表单"
+        selector: "#fltViewFilter .flt-left"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/filter-esd/filter-calculator-presets-step-result.png"
+        alt: "5 项核心时频指标与幅相频波特图和阶跃响应双图"
+        selector: "#fltViewFilter .flt-main"
+      - action: fill_params
+        args:
+          fields:
+            "#fltTopology": "pi_clc"
+            "#fltTargetFreqVal": "10"
+            "#fltTargetFreqUnit": "1000"
+      - action: click
+        args: { selector: "#btnFltSolveTarget" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: clc_10khz
+        output: "docs/guide/assets/filter-esd/v2-filter-clc-10khz.png"
+        alt: "示例板上的 10 kHz π 型 CLC 反算结果、谐振尖峰提示与 E24 器件清单"
+
+  - id: filter_custom_and_e24_bom
+    title: "自定义滤波预设与 E24 标准值 BOM"
+    chapter: "27.6"
+    doc_pages:
+      - "docs/guide/filter-esd/filter-custom-presets.md"
+      - "docs/guide/filter-esd/filter-custom-e24-bom.md"
+      - "docs/guide/filter-esd/filter-response-analysis.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "filter" }
+      - action: click
+        args: { selector: "[data-testid='flt-preset-adc_antialias']" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: kpi_16bit
+        output: "docs/guide/assets/filter-esd/filter-custom-e24-bom-step-result.png"
+        alt: "5 项核心时频指标与 12-bit 建立时间读数卡片"
+        selector: "#fltViewFilter .flt-main .flt-card:first-child"
+      - action: click
+        args: { selector: "#btnFltApplyE24" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: e24_bom_action
+        output: "docs/guide/assets/filter-esd/filter-custom-e24-bom-step-action.png"
+        alt: "E24 标准值推荐 BOM 卡片与实时参数标注电路原理图"
+        selector: "#fltViewFilter .flt-bom-card"
+      - action: click
+        args: { selector: "#btnFltAddCustom" }
+        wait:
+          selector: "#fltCustomModal:not([hidden])"
+      - action: click
+        args: { selector: "#btnFltCustomFromCurrent" }
+      - action: fill_params
+        args:
+          fields:
+            "#fltCustomName": "1 kHz 音频低通"
+            "#fltCustomDesc": "示例自定义二阶 RC 预设"
+      - action: capture_screenshot
+        name: custom_modal
+        output: "docs/guide/assets/filter-esd/filter-custom-e24-bom.png"
+        alt: "自定义滤波器配置弹窗与参数表单"
+      - action: capture_screenshot
+        name: custom_controls
+        output: "docs/guide/assets/filter-esd/filter-custom-e24-bom-step-controls.png"
+        alt: "新增自定义滤波预设弹窗表单特写"
+        selector: "#fltCustomModal .flt-modal-dialog"
+      - action: click
+        args: { selector: "#btnFltCustomSave" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: custom_saved
+        output: "docs/guide/assets/filter-esd/v2-filter-custom-rc.png"
+        alt: "自定义滤波预设保存后挂载至左侧预设网格并刷新响应"
+
+  - id: esd_auto_detect_and_presets
+    title: "端口自动识别、ESD 器件选型与搜索关键词"
+    chapter: "28.1"
+    doc_pages:
+      - "docs/guide/filter-esd/esd-auto-detect-and-layout.md"
+      - "docs/guide/filter-esd/esd-port-presets.md"
+      - "docs/guide/filter-esd/esd-part-search-keywords.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "filter" }
+      - action: switch_tab
+        args: { group: "flt_mode", tab: "esd" }
+      - action: click
+        args: { selector: ".flt-port-pill[data-detected-idx='0']" }
+        wait: { canvas_settled: true }
+      - action: capture_screenshot
+        name: auto_detect_ports
+        output: "docs/guide/assets/filter-esd/v2-esd-auto-detect-ports.png"
+        alt: "示例板识别 USB1 端口后的选型条件、走线估算与布局建议"
+      - action: capture_screenshot
+        name: presets_overview
+        output: "docs/guide/assets/filter-esd/esd-port-presets.png"
+        alt: "端口与 ESD 防护主界面：端口预设与推荐防护方案"
+        annotations:
+          - type: box
+            target: "#fltDetectedPortsBar"
+            label: "① 当前 PCB 识别端口"
+            placement: bottom-outside
+          - type: box
+            target: "#fltPortPresetGrid"
+            label: "② 端口类型预设"
+            placement: right-outside
+      - action: capture_screenshot
+        name: presets_controls
+        output: "docs/guide/assets/filter-esd/esd-port-presets-step-controls.png"
+        alt: "内置硬件端口类型预设卡片网格"
+        selector: "#fltPortPresetGrid"
+      - action: click
+        args: { selector: "#fltPortPresetGrid [data-port-preset='usb2']" }
+      - action: fill_params
+        args:
+          fields:
+            "#fltEsdCap": "1.0"
+      - action: set_checkbox
+        args: { selector: "#chkFltSeriesR", checked: true }
+      - action: set_checkbox
+        args: { selector: "#chkFltCmc", checked: true }
+      - action: wait
+        args: { ms: 200 }
+      - action: capture_screenshot
+        name: presets_action
+        output: "docs/guide/assets/filter-esd/esd-port-presets-step-action.png"
+        alt: "防护选型条件指标与限流电阻/共模电感开关"
+        selector: "#fltViewEsd .flt-left"
+      - action: capture_screenshot
+        name: usb2_1pf
+        output: "docs/guide/assets/filter-esd/v2-esd-usb2-1pf.png"
+        alt: "USB 2.0 收紧结电容至 1.0 pF 并附加串阻与共模电感选型"
+      - action: capture_screenshot
+        name: presets_result
+        output: "docs/guide/assets/filter-esd/esd-port-presets-step-result.png"
+        alt: "推荐防护器件方案与辅助器件卡片"
+        selector: "#fltEsdRecList"
+      - action: capture_screenshot
+        name: keywords_overview
+        output: "docs/guide/assets/filter-esd/esd-auto-detect-and-layout.png"
+        alt: "端口与 ESD 防护右侧布局建议与搜索关键词面板"
+        selector: "#fltViewEsd .flt-esd-main"
+      - action: capture_screenshot
+        name: keywords_detail
+        output: "docs/guide/assets/filter-esd/esd-auto-detect-and-layout-step-result.png"
+        alt: "搜索关键词属性芯片、编辑预览框与一键复制入口"
+        selector: "#fltLcKeywordBar"
+
+  - id: filter_design_and_e24
+    title: "滤波器预设、目标频率反算与 E24 标准值 BOM 演示"
+    chapter: "27.1"
+    doc_pages:
+      - "docs/guide/filter-esd/filter-calculator-presets.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+      requires_ffmpeg: true
+    demo_project: builtin_demo
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: switch_workspace
+        args: { ws: "filter" }
+      - action: click
+        args: { selector: "[data-testid='flt-preset-buck_lc']" }
+      - action: wait
+        args: { ms: 450 }
+      - action: fill_params
+        args:
+          fields:
+            "#fltTopology": "pi_clc"
+            "#fltTargetFreqVal": "10"
+            "#fltTargetFreqUnit": "1000"
+      - action: click
+        args: { selector: "#btnFltSolveTarget" }
+      - action: wait
+        args: { ms: 500 }
+      - action: click
+        args: { selector: "#btnFltApplyE24" }
+      - action: wait
+        args: { ms: 500 }
+      - action: switch_tab
+        args: { group: "flt_mode", tab: "esd" }
+      - action: click
+        args: { selector: ".flt-port-pill[data-detected-idx='0']" }
+      - action: wait
+        args: { ms: 550 }
+      - action: switch_tab
+        args: { group: "flt_mode", tab: "filter" }
+      - action: wait
+        args: { ms: 500 }
+    video:
+      id: filter_design_and_e24_video
+      enabled: true
+      fps: 15
+      min_duration_s: 5.0
+      max_duration_s: 20.0
+      formats: ["webm"]
+      poster_output: "docs/guide/assets/filter-esd/filter-design-and-e24-poster.png"
+      output_base: "docs/guide/assets/filter-esd/filter-design-and-e24"
+      caption: "滤波器预设选择、10 kHz 反算、E24 BOM 应用与 ESD 端口识别联动演示"
+      segments:
+        - { step_index: 3, mode: "realtime", click_ripple: true, hold_ms: 400 }
+        - { step_index: 6, mode: "realtime", click_ripple: true, hold_ms: 500 }
+        - { step_index: 8, mode: "realtime", click_ripple: true, hold_ms: 500 }

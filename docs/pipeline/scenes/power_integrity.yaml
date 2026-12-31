@@ -1,0 +1,287 @@
+schema_version: 1
+module: power-integrity
+default_tier: tier2-backend
+default_demo_project: tutorial_daplink
+
+scenes:
+  - id: pi_modal_and_hydrate
+    title: "电源完整性分析窗口与导入功率树模型"
+    chapter: "17.1"
+    doc_pages:
+      - "docs/guide/power-integrity/modal-and-hydrate.md"
+      - "docs/guide/power-integrity/hydrate-device-models.md"
+      - "docs/guide/power-integrity/export-and-writeback.md"
+      - "docs/guide/power-integrity/intent-writeback.md"
+    tier: tier2-backend
+    data_source: "real_solver:tests/fixtures/public/tutorial_demo/daplink_sanitized.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: tutorial_daplink
+    initial_state:
+      workspace: physics
+      rail: "+3V3"
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "tutorial_daplink" }
+      - action: capture_screenshot
+        name: entry_controls
+        output: "docs/guide/assets/power-integrity/modal-and-hydrate-step-controls.png"
+        alt: "物理预检顶部参数条中的电源完整性窗口快捷入口"
+        selector: ".ws-phy-params"
+      - action: open_modal
+        args: { modal: "zprofile" }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: modal_overview
+        output: "docs/guide/assets/power-integrity/modal-and-hydrate-overview.png"
+        alt: "电源完整性独立窗口与自动电源树识别横幅"
+      - action: capture_screenshot
+        name: modal_layout
+        output: "docs/guide/assets/power-integrity/modal-and-hydrate.png"
+        alt: "电源完整性窗口表单、器件表与结果联动布局"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: modal_tabs
+        output: "docs/guide/assets/power-integrity/modal-and-hydrate-step-action.png"
+        alt: "电源完整性窗口顶栏三大页签与自动电源树识别横幅"
+        selector: "dialog.pi-dialog header"
+      - action: capture_screenshot
+        name: hydrate_table
+        output: "docs/guide/assets/power-integrity/modal-and-hydrate-step-result.png"
+        alt: "「导入功率树与模型」工具栏、电源树器件表与高级 JSON 折叠区"
+        selector: "dialog.pi-dialog form#piParameters"
+      - action: capture_screenshot
+        name: writeback_controls
+        output: "docs/guide/assets/power-integrity/export-and-writeback-step-controls.png"
+        alt: "「计算 / 保存配置到意图 / 导入功率树与模型 / 导出结果」工具栏与高级配置区"
+        selector: "dialog.pi-dialog footer.pi-actions-row"
+      - action: capture_screenshot
+        name: export_overview
+        output: "docs/guide/assets/power-integrity/export-and-writeback-overview.png"
+        alt: "电源完整性工具栏中的「导出结果」按钮位置"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: writeback_layout
+        output: "docs/guide/assets/power-integrity/export-and-writeback.png"
+        alt: "电源完整性配置回写与参数联动整体视图"
+
+  - id: pi_impedance_and_step
+    title: "电源阻抗扫频与负载阶跃瞬态响应"
+    chapter: "17.3"
+    doc_pages:
+      - "docs/guide/power-integrity/tab-impedance-step.md"
+      - "docs/guide/power-integrity/step.md"
+      - "docs/guide/power-integrity/export-and-writeback.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      rail: "3V3"
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "zprofile" }
+      - action: switch_tab
+        args: { group: "pi", tab: "zprofile" }
+      - action: fill_params
+        args:
+          fields:
+            "dialog.pi-dialog [name=dx_mm]": "0.5"
+            "dialog.pi-dialog [name=step_a]": "0.5"
+            "dialog.pi-dialog [name=slew_a_per_us]": "1.0"
+            "dialog.pi-dialog [name=loop_bandwidth_hz]": "100"
+      - action: capture_screenshot
+        name: form_controls
+        output: "docs/guide/assets/power-integrity/tab-impedance-step-step-controls.png"
+        alt: "「阻抗与阶跃」参数表单控件与「计算」提交按钮特写"
+        selector: "dialog.pi-dialog .pi-groups"
+      - action: capture_screenshot
+        name: form_filled
+        output: "docs/guide/assets/power-integrity/tab-impedance-step-step-filled.png"
+        alt: "「阻抗与阶跃」填入 DAPLINK 工程参数后的表单状态"
+        selector: "dialog.pi-dialog"
+      - action: click
+        args: { selector: "dialog.pi-dialog button.pi-run" }
+        wait:
+          network_idle_api: "/api/v1/integrity"
+          selector: "dialog.pi-dialog .pi-main .pi-section"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/power-integrity/tab-impedance-step.png"
+        alt: "「阻抗与阶跃」表单、核心指标卡与同步游标曲线"
+      - action: capture_screenshot
+        name: v2_zprofile
+        output: "docs/guide/assets/power-integrity/v2-pi-zprofile-355mv.png"
+        alt: "DAPLINK +3V3 轨全频段驱动点阻抗与阶跃瞬态曲线实算"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/power-integrity/tab-impedance-step-step-action.png"
+        alt: "负载与带宽切换栏及四项核心指标卡特写"
+        selector: "dialog.pi-dialog .pi-nums"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/power-integrity/tab-impedance-step-step-result.png"
+        alt: "时域同步游标、负载阶跃电流与闭环电压偏移波形特写"
+        selector: "dialog.pi-dialog .pi-main"
+      - action: capture_screenshot
+        name: export_active
+        output: "docs/guide/assets/power-integrity/export-and-writeback-step-action.png"
+        alt: "计算完成后「导出结果」按钮激活并与当前页签绑定"
+        selector: "dialog.pi-dialog footer.pi-actions-row"
+
+  - id: pi_switching_crosstalk
+    title: "开关电源近场噪声耦合与接收端谐波"
+    chapter: "17.6"
+    doc_pages:
+      - "docs/guide/power-integrity/tab-switching-crosstalk.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "crosstalk" }
+      - action: fill_params
+        args:
+          fields:
+            "dialog.pi-dialog [name=switch_net]": "3V3"
+            "dialog.pi-dialog [name=victim_net]": "PA14/SWCLK"
+            "dialog.pi-dialog [name=topology]": "buck"
+            "dialog.pi-dialog [name=family]": "cmos"
+      - action: fill_params
+        args:
+          fields:
+            "dialog.pi-dialog [name=vin_v]": "5"
+            "dialog.pi-dialog [name=vout_v]": "3.3"
+            "dialog.pi-dialog [name=current_a]": "0.5"
+            "dialog.pi-dialog [name=frequency_hz]": "500"
+            "dialog.pi-dialog [name=rise_ns]": "4"
+            "dialog.pi-dialog [name=fall_ns]": "6"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-step-controls.png"
+        alt: "「开关电源噪声耦合」表单输入与下拉控件特写"
+        selector: "dialog.pi-dialog .pi-groups"
+      - action: click
+        args: { selector: "dialog.pi-dialog button.pi-run" }
+        wait:
+          network_idle_api: "/api/v1/integrity"
+          selector: "dialog.pi-dialog .pi-main .pi-section"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: filled
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-step-filled.png"
+        alt: "「开关电源噪声耦合」完整参数填入及求解界面"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-overview.png"
+        alt: "「开关电源噪声耦合」二维近场切片与受扰走线分段归因视图"
+      - action: capture_screenshot
+        name: metrics
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-step-action.png"
+        alt: "结果区切换下拉框与三项核心指标卡特写"
+        selector: "dialog.pi-dialog .pi-nums"
+      - action: capture_screenshot
+        name: curves
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-step-result.png"
+        alt: "「接收端谐波」与「接收端噪声」四分量双同步游标曲线特写"
+        selector: "dialog.pi-dialog .pi-main"
+      - action: capture_screenshot
+        name: low_h
+        output: "docs/guide/assets/power-integrity/tab-switching-crosstalk-step-low-h.png"
+        alt: "开关电源噪声近场切片与受扰分段归因实算界面"
+        selector: "dialog.pi-dialog"
+
+  - id: pi_voltage_margin
+    title: "供电电压双侧容差与逐引脚跌落分析"
+    chapter: "17.7"
+    doc_pages:
+      - "docs/guide/power-integrity/tab-voltage-margin.md"
+      - "docs/guide/power-integrity/export-and-writeback.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      rail: "3V3"
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: open_modal
+        args: { modal: "zprofile" }
+      - action: switch_tab
+        args: { group: "pi", tab: "margins" }
+      - action: fill_params
+        args:
+          fields:
+            "dialog.pi-dialog [name=dx_mm]": "0.5"
+            "dialog.pi-dialog [name=total_tolerance]": "165"
+            "dialog.pi-dialog [name=dc_tolerance]": "100"
+            "dialog.pi-dialog [name=ac_tolerance]": "65"
+            "dialog.pi-dialog [name=dc_accuracy_pct_or_v]": "2%"
+            "dialog.pi-dialog [name=ripple_mv]": "15"
+            "dialog.pi-dialog [name=load_line_ohm]": "25"
+      - action: capture_screenshot
+        name: controls
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-step-controls.png"
+        alt: "「供电电压裕量分析」参数表单与核心容差输入框特写"
+        selector: "dialog.pi-dialog .pi-groups"
+      - action: click
+        args: { selector: "dialog.pi-dialog button.pi-run" }
+        wait:
+          network_idle_api: "/api/v1/integrity"
+          selector: "dialog.pi-dialog .pi-main .pi-section"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: filled
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-step-filled.png"
+        alt: "「供电电压裕量分析」填入容差参数后的表单与求解界面"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-overview.png"
+        alt: "「供电电压裕量分析」页签与核心签核数据表总览"
+      - action: capture_screenshot
+        name: v2_pass
+        output: "docs/guide/assets/power-integrity/v2-pi-margins-pass.png"
+        alt: "DAPLINK +3V3 双侧电压容差实算结果"
+        selector: "dialog.pi-dialog"
+      - action: capture_screenshot
+        name: verdict_bar
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-step-action.png"
+        alt: "判定状态徽章、容差参数提示条与汇总指标卡特写"
+        selector: "dialog.pi-dialog .pi-nums"
+      - action: capture_screenshot
+        name: budget_table
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-step-result.png"
+        alt: "「双侧电压容差 · mV」预算与双侧裕量表特写"
+        selector: "dialog.pi-dialog .pi-main"
+      - action: capture_screenshot
+        name: pins_table
+        output: "docs/guide/assets/power-integrity/tab-voltage-margin-step-extra.png"
+        alt: "「负载引脚」逐引脚电压跌落与判定表特写"
+        selector: "dialog.pi-dialog .pi-main .pi-section:last-child"
+      - action: capture_screenshot
+        name: export_diag
+        output: "docs/guide/assets/power-integrity/export-and-writeback-step-result.png"
+        alt: "导出 JSON 所涵盖的初筛诊断提示与逐引脚明细视图"
+        selector: "dialog.pi-dialog .pi-main"

@@ -1,0 +1,243 @@
+schema_version: 1
+module: getting-started
+default_tier: tier2-backend
+default_demo_project: builtin_demo
+
+scenes:
+  - id: getting_started_overview
+    title: "工作台架构总览与电热预检示例"
+    chapter: "1.1"
+    doc_pages:
+      - "docs/guide/getting-started/overview.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "+5V" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/getting-started/overview.png"
+        alt: "EprjPhys 工作台架构与立创·DAPLINK仿真下载器总览"
+      - action: capture_screenshot
+        name: overview_result
+        output: "docs/guide/assets/getting-started/overview-step-result.png"
+        alt: "2.5D 物理场热图、核心指标卡与支路安全承载力列表"
+        selector: "#wsPanelPhysics"
+
+  - id: getting_started_engine_disconnected
+    title: "未连接求解器引擎时的部署引导面板"
+    chapter: "2.1"
+    doc_pages:
+      - "docs/guide/getting-started/engine-setup.md"
+    tier: tier1-fixture
+    data_source: "fixture:tests/fixtures/public/tutorial_demo/tier1_fixtures.json#engine.health_disconnected"
+    prerequisites:
+      requires_backend: false
+    demo_project: builtin_demo
+    api_overrides:
+      "/health": { "abort": "connectionrefused" }
+      "/status": { "abort": "connectionrefused" }
+    success_criteria:
+      zero_console_errors: false
+      zero_http_4xx_5xx: false
+    steps:
+      - action: open_panel
+      - action: open_modal
+        args: { modal: "engine" }
+      - action: wait
+        args: { ms: 250 }
+      - action: capture_screenshot
+        name: disconnected
+        output: "docs/guide/assets/getting-started/install-step-engine-disconnected.png"
+        alt: "未连接引擎时的三步部署引导与命令复制面板（离线状态夹具）"
+
+  - id: getting_started_quickstart
+    title: "首次物理预检与参数配置"
+    chapter: "3.1"
+    doc_pages:
+      - "docs/guide/getting-started/quickstart.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "+5V" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step3_initial
+        output: "docs/guide/assets/getting-started/quickstart-step3-initial.png"
+        alt: "确认底栏引擎就绪并执行同步检查"
+      - action: capture_screenshot
+        name: overview
+        output: "docs/guide/assets/getting-started/quickstart-overview.png"
+        alt: "在立创·DAPLINK仿真下载器上执行首次物理预检总览"
+        annotations:
+          - type: box
+            target: "#edsRail"
+            label: "① 左侧工作区栏"
+            placement: right-outside
+          - type: box
+            target: "#railSelect"
+            label: "② 选择电源网络"
+            placement: bottom-outside
+          - type: box
+            target: "#phyKpiStrip"
+            label: "③ 电热核心指标卡"
+            placement: bottom-outside
+          - type: box
+            target: "#rightBody"
+            label: "④ 问题列表与定位"
+            placement: top-outside
+      - action: expand_drawer
+        args: { drawer: "advBar", open: true }
+      - action: select_rail
+        args: { net: "3V3" }
+      - action: fill_params
+        args:
+          fields:
+            "#inputVoltage": "3.3"
+            "#inputCurrent": "0.5"
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step4_params
+        output: "docs/guide/assets/getting-started/quickstart-step4-params.png"
+        alt: "核对上下文条并配置 3V3 网络电压与电流参数"
+
+  - id: getting_started_results
+    title: "查看预检结果、热图切换与对象定位"
+    chapter: "3.2"
+    doc_pages:
+      - "docs/guide/getting-started/results.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    edition: advanced
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: select_rail
+        args: { net: "+5V" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: step5_kpis
+        output: "docs/guide/assets/getting-started/quickstart-step5-kpis.png"
+        alt: "查看检查完成横幅与 4 张核心电热指标卡"
+        selector: "#wsPanelPhysics"
+      - action: switch_tab
+        args: { group: "mode", tab: "j_a_mm2" }
+      - action: capture_screenshot
+        name: step6_heatmap
+        output: "docs/guide/assets/getting-started/quickstart-step6-heatmap.png"
+        alt: "切换铜层、场量视图与图元叠加高亮"
+        selector: "#phyDropView .field-viewport"
+      - action: switch_tab
+        args: { group: "mode", tab: "drop_mv" }
+      - action: set_checkbox
+        args: { selector: "hide_passed", checked: false }
+      - action: inspect_item
+        args: { selector: "#rightBody tr.row-clickable:visible", index: 0 }
+      - action: capture_screenshot
+        name: step7_locate
+        output: "docs/guide/assets/getting-started/quickstart-step7-locate.png"
+        alt: "单击查看右侧检查器详情或双击定位至画布热点"
+
+  - id: getting_started_shortcuts_and_menus
+    title: "常用快捷键映射与菜单工具栏速查"
+    chapter: "3.3"
+    doc_pages:
+      - "docs/guide/getting-started/shortcuts.md"
+      - "docs/guide/getting-started/menus.md"
+    tier: tier2-backend
+    data_source: "real_solver:src/eprjphys/demo/eprjphys_demo.epro2"
+    prerequisites:
+      requires_backend: true
+    demo_project: builtin_demo
+    initial_state:
+      workspace: physics
+      coupled: true
+    steps:
+      - action: open_panel
+      - action: load_demo_board
+        args: { source: "builtin_demo" }
+      - action: run_primary_action
+        args: { selector: "#edsWsPrimarySlot button" }
+        wait:
+          selector: "#kpiCardDrop"
+          text_regex: "\\d"
+          canvas_settled: true
+      - action: capture_screenshot
+        name: cheatsheet
+        output: "docs/guide/assets/getting-started/shortcuts-cheatsheet.png"
+        alt: "EprjPhys 左侧工作区快捷键、底栏缩放与画布交互总览"
+        annotations:
+          - type: box
+            target: "#edsRail"
+            label: "① Alt+1..9 工作区切换"
+            placement: right-outside
+          - type: box
+            target: "#heatmapCanvas"
+            label: "② 画布缩放与交互"
+            placement: bottom-outside
+          - type: box
+            target: "#edsStatusBar"
+            label: "③ 界面缩放 Ctrl+-/0/+"
+            placement: top-outside
+      - action: capture_screenshot
+        name: step_controls
+        output: "docs/guide/assets/getting-started/shortcuts-step-controls.png"
+        alt: "左侧导航栏 Alt+1 至 Alt+9 工作区映射"
+        selector: "#edsRail"
+      - action: capture_screenshot
+        name: step_result
+        output: "docs/guide/assets/getting-started/shortcuts-step-result.png"
+        alt: "底栏界面缩放控件与设置按钮"
+        selector: "#edsStatusBar"
+      - action: capture_screenshot
+        name: step_action
+        output: "docs/guide/assets/getting-started/shortcuts-step-action.png"
+        alt: "二维画布工具栏与图层叠加高亮开关"
+        selector: "#pcbCanvasToolbar"
