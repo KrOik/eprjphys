@@ -9,6 +9,7 @@ import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from eprjphys.cli.physics import cmd_scan_rails
@@ -36,6 +37,7 @@ from eprjphys.server.http_bridge import BridgeServer
 from eprjphys.services.power_service import run_power_triage
 from eprjphys.solvers import BoardDiscretization, RailSolveSpec, solve_multirail_pdn
 from eprjphys.solvers.operator_cache import CachedDiscretization
+from eprjphys.solvers.pdn_multirail import _masked_rail_thermal_peaks
 from eprjphys.solvers.worker_runner import SolverWorkerError
 from eprjphys.vcs.ci.context import CiDependencies, CiRunContext, StageRun
 from eprjphys.vcs.ci.gates import _evaluate_rail_gates
@@ -749,3 +751,194 @@ def test_http_scan_rails_peak_j_matches_analyze_endpoint():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def _make_hot_and_cool_shared_ground_board() -> tuple[BoardGeometry, PowerIntent]:
+    """Two rails sharing a solid GND plane: hot 6.0 A 5V_HIGH and cool 0.05 A 3V3_LOW."""
+    stackup = [
+        StackupLayer("TopLayer", 0, "copper", 35e-6),
+        StackupLayer("Core", 1, "dielectric", 1.53e-3),
+        StackupLayer("BottomLayer", 2, "copper", 35e-6),
+    ]
+    polygons = [
+        CopperPolygon("GND", "BottomLayer", _rect(0.0, 0.0, 60.0, 40.0)),
+    ]
+    traces = [
+        # Narrow 0.75 mm 5V_HIGH trace carrying 6.0 A -> strong Joule heating (>40 K rise)
+        TraceSegment("5V_HIGH", "TopLayer", (6.0, 32.0), (54.0, 32.0), width_mm=0.75),
+        # Physically separated 3V3_LOW trace carrying 0.05 A -> negligible self-heating
+        TraceSegment("3V3_LOW", "TopLayer", (6.0, 8.0), (54.0, 8.0), width_mm=2.0),
+    ]
+    # Ample GND vias at J1, U_HOT, and U_COOL so GND vias are not overloaded
+    vias = [
+        Via("GND", 6.0, 20.0 + dy, drill_mm=0.6, pad_mm=1.0, start_layer="TopLayer", end_layer="BottomLayer")
+        for dy in (-2.0, -1.0, 0.0, 1.0, 2.0)
+    ] + [
+        Via("GND", 54.0, 28.0 + dy, drill_mm=0.6, pad_mm=1.0, start_layer="TopLayer", end_layer="BottomLayer")
+        for dy in (-1.5, -0.5, 0.5, 1.5)
+    ] + [
+        Via("GND", 54.0, 12.0 + dy, drill_mm=0.6, pad_mm=1.0, start_layer="TopLayer", end_layer="BottomLayer")
+        for dy in (-0.5, 0.5)
+    ]
+    pads = [
+        Pad("J1", "1", "5V_HIGH", "TopLayer", 6.0, 32.0, 2.0, 2.0),
+        Pad("J1", "2", "3V3_LOW", "TopLayer", 6.0, 8.0, 2.0, 2.0),
+        Pad("J1", "3", "GND", "TopLayer", 6.0, 20.0, 2.5, 6.0),
+        Pad("U_HOT", "1", "5V_HIGH", "TopLayer", 54.0, 32.0, 2.0, 2.0),
+        Pad("U_HOT", "2", "GND", "TopLayer", 54.0, 28.0, 2.5, 5.0),
+        Pad("U_COOL", "1", "3V3_LOW", "TopLayer", 54.0, 8.0, 2.0, 2.0),
+        Pad("U_COOL", "2", "GND", "TopLayer", 54.0, 12.0, 2.5, 3.0),
+    ]
+    components = [
+        Component("J1", "CONN_3", "TopLayer", 6.0, 20.0),
+        Component("U_HOT", "IC_5V", "TopLayer", 54.0, 32.0),
+        Component("U_COOL", "IC_3V3", "TopLayer", 54.0, 8.0),
+    ]
+    board = BoardGeometry(
+        name="hot_and_cool_shared_gnd",
+        stackup=stackup,
+        polygons=polygons,
+        traces=traces,
+        vias=vias,
+        pads=pads,
+    )
+    board.components = components
+    intent = PowerIntent(
+        rails=[
+            PowerRailIntent(
+                net="5V_HIGH",
+                nominal_voltage_v=5.0,
+                max_current_a=6.0,
+                source_refs=["J1"],
+                load_refs=["U_HOT"],
+                max_ir_drop_mv=500.0,
+                confirmed=True,
+                return_gnd_net="GND",
+                budget_explicit=True,
+            ),
+            PowerRailIntent(
+                net="3V3_LOW",
+                nominal_voltage_v=3.3,
+                max_current_a=0.05,
+                source_refs=["J1"],
+                load_refs=["U_COOL"],
+                max_ir_drop_mv=100.0,
+                confirmed=True,
+                return_gnd_net="GND",
+                budget_explicit=True,
+            ),
+        ],
+        ground_nets=["GND"],
+    )
+    return board, intent
+
+
+def test_cool_sibling_rail_uses_local_masked_thermal_peak_and_passes_gates():
+    board, intent = _make_hot_and_cool_shared_ground_board()
+
+    report = scan_all_rails(
+        board,
+        intent=intent,
+        dx_mm=1.0,
+        coupled=True,
+        include_loop_gnd=True,
+    )
+
+    assert report.shared_ground is not None
+    by_net = {r.net: r for r in report.rails}
+    hot = by_net["5V_HIGH"]
+    cool = by_net["3V3_LOW"]
+
+    assert hot.peak_temp_rise_c is not None
+    assert cool.peak_temp_rise_c is not None
+    assert report.shared_ground.peak_temp_rise_c is not None
+    assert report.shared_ground.peak_temp_c is not None
+
+    # Hot rail drives the board thermal peak and fails health; cool sibling stays ok.
+    assert hot.peak_temp_rise_c >= 40.0
+    assert hot.health_level == "error"
+    assert cool.peak_temp_rise_c < 20.0
+    assert cool.peak_temp_rise_c < hot.peak_temp_rise_c
+    assert cool.health_level == "ok"
+    # SharedGroundSummary preserves board-wide peak temperature.
+    assert report.shared_ground.peak_temp_rise_c >= hot.peak_temp_rise_c - 1e-6
+
+    # CI thermal gate fails the hot rail and emits no thermal finding for the cool rail.
+    findings, _metrics = _evaluate_rail_gates(
+        report,
+        GatesConfig(max_temp_rise_c=30.0),
+        "S3:physics",
+    )
+    temp_findings = [f for f in findings if f["rule_id"] == "GATE_MAX_TEMP_RISE_C"]
+    assert [f["net"] for f in temp_findings] == ["5V_HIGH"]
+
+
+def test_solve_multirail_pdn_populates_per_rail_masked_thermal_peaks():
+    board, _ = _make_hot_and_cool_shared_ground_board()
+    specs = [
+        RailSolveSpec("5V_HIGH", 5.0, 6.0, ("J1",), ("U_HOT",), 500.0, return_net="GND"),
+        RailSolveSpec("3V3_LOW", 3.3, 0.05, ("J1",), ("U_COOL",), 100.0, return_net="GND"),
+    ]
+
+    coupled = solve_multirail_pdn(
+        board,
+        specs,
+        ground_net="GND",
+        include_gnd=True,
+        coupled_thermal=True,
+        dx_mm=1.0,
+    )
+    assert coupled.thermal_result is not None
+    assert coupled.peak_temp_c is not None
+    assert coupled.board_peak_temp_c == coupled.peak_temp_c
+
+    by_net = {r.net: r for r in coupled.rail_results}
+    for net, rloop in by_net.items():
+        mask = coupled.net_results[net].copper_mask
+        expected_temp = float(np.max(coupled.thermal_result.temperature_c[mask]))
+        expected_rise = float(np.max(coupled.thermal_result.temp_rise_c[mask]))
+        assert rloop.peak_temp_c == pytest.approx(expected_temp)
+        assert rloop.peak_temp_rise_c == pytest.approx(expected_rise)
+
+    assert by_net["3V3_LOW"].peak_temp_rise_c is not None
+    assert by_net["5V_HIGH"].peak_temp_rise_c is not None
+    assert by_net["3V3_LOW"].peak_temp_rise_c < by_net["5V_HIGH"].peak_temp_rise_c
+
+    uncoupled = solve_multirail_pdn(
+        board,
+        specs,
+        ground_net="GND",
+        include_gnd=True,
+        coupled_thermal=False,
+        dx_mm=1.0,
+    )
+    assert uncoupled.thermal_result is None
+    assert uncoupled.peak_temp_c is None
+    assert uncoupled.board_peak_temp_c is None
+    assert uncoupled.peak_temp_rise_c is None
+    for rloop in uncoupled.rail_results:
+        assert rloop.peak_temp_c is None
+        assert rloop.peak_temp_rise_c is None
+
+
+def test_masked_rail_thermal_peaks_handles_invalid_masks_and_missing_thermal():
+    class _DummyThermal:
+        def __init__(self, temp: np.ndarray, rise: np.ndarray) -> None:
+            self.temperature_c = temp
+            self.temp_rise_c = rise
+
+    mask = np.zeros((2, 3, 4), dtype=bool)
+    temp = np.full((2, 3, 4), 50.0)
+    rise = np.full((2, 3, 4), 25.0)
+    th = _DummyThermal(temp, rise)
+
+    # None thermal_result
+    assert _masked_rail_thermal_peaks(mask, None) == (None, None)
+    # Empty copper_mask
+    assert _masked_rail_thermal_peaks(mask, th) == (None, None)
+    # Shape mismatch
+    assert _masked_rail_thermal_peaks(np.ones((1, 3, 4), dtype=bool), th) == (None, None)
+    # Non-finite values only inside copper_mask
+    mask[0, 1, 2] = True
+    nan_th = _DummyThermal(np.full((2, 3, 4), np.nan), np.full((2, 3, 4), np.inf))
+    assert _masked_rail_thermal_peaks(mask, nan_th) == (None, None)

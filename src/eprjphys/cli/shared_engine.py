@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import importlib
 import json
 import sys
 import uuid
@@ -16,8 +15,11 @@ from eprjphys.cli.common import (
     DEFAULT_DAEMON_HOST,
     DEFAULT_DAEMON_PORT,
     add_engine_args,
+    resolve_lazy_attr,
     validate_distinct_outputs,
 )
+
+DEFAULT_CLI_HEARTBEAT_INTERVAL_S: float = 15.0
 
 _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
     "anyio": ("anyio", None),
@@ -34,14 +36,7 @@ _LAZY_ATTRS: dict[str, tuple[str, str | None]] = {
 
 
 def __getattr__(name: str) -> Any:
-    target = _LAZY_ATTRS.get(name)
-    if target is not None:
-        module_name, attr_name = target
-        mod = importlib.import_module(module_name)
-        value = mod if attr_name is None else getattr(mod, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 def __dir__() -> list[str]:
@@ -49,9 +44,7 @@ def __dir__() -> list[str]:
 
 
 def _lazy(name: str) -> Any:
-    if name in globals():
-        return globals()[name]
-    return __getattr__(name)
+    return resolve_lazy_attr(name, globals(), _LAZY_ATTRS, module_name=__name__)
 
 
 def engine_target(
@@ -110,16 +103,36 @@ def tool_payload(result: Any) -> dict[str, Any]:
     return payload
 
 
+async def _cli_heartbeat_loop(
+    client: Any,
+    lifecycle_url: str,
+    interval_s: float,
+) -> None:
+    anyio_mod = _lazy("anyio")
+    while True:
+        await anyio_mod.sleep(interval_s)
+        with contextlib.suppress(Exception):
+            await client.post(lifecycle_url + "heartbeat", json={"kind": "cli"}, timeout=5)
+
+
 async def _call_via_daemon_http(
     cfg: Any,
     instance: str,
     tool: str,
     arguments: dict[str, Any],
+    *,
+    heartbeat_interval_s: float | None = None,
 ) -> dict[str, Any]:
+    anyio_mod = _lazy("anyio")
     httpx2_mod = _lazy("httpx2")
     client_session_cls = _lazy("ClientSession")
     streamable_client = _lazy("streamable_http_client")
     unpack = _lazy("unpack_envelope")
+    interval_s = (
+        DEFAULT_CLI_HEARTBEAT_INTERVAL_S
+        if heartbeat_interval_s is None
+        else heartbeat_interval_s
+    )
     headers = {
         "X-EprjPhys-Client-Id": "cli-" + uuid.uuid4().hex,
         "X-EprjPhys-Instance-Id": instance,
@@ -138,33 +151,41 @@ async def _call_via_daemon_http(
             lease = unpack(registration.json())
             if lease.get("ok") is not True or lease.get("instance_id") != instance:
                 raise RuntimeError("Daemon instance changed during registration.")
-            async with (
-                streamable_client(
-                    cfg.base_url + "/mcp/static",
-                    http_client=client,
-                    terminate_on_close=True,
-                ) as (read_stream, write_stream),
-                client_session_cls(
-                    read_stream, write_stream, validate_tool_results=True
-                ) as session,
-            ):
-                await session.initialize()
-                # Dispatch the canonical command exactly once, including writes.
-                data = tool_payload(await session.call_tool(tool, arguments))
-                if data.get("ok") is False or data.get("truncated") is not True:
-                    return data
-                uri = data.get("resource_uri") or data.get("artifact_uri")
-                if not uri:
-                    raise ValueError("Truncated MCP result has no artifact URI.")
-                response = await session.read_resource(str(uri))
-                text = getattr(response.contents[0], "text", "") if response.contents else ""
-                if not text or not isinstance(full := json.loads(text), dict):
-                    raise ValueError("MCP artifact did not contain a JSON object.")
-                return full
+            async with anyio_mod.create_task_group() as tg:
+                if interval_s > 0:
+                    tg.start_soon(_cli_heartbeat_loop, client, lifecycle, interval_s)
+                try:
+                    async with (
+                        streamable_client(
+                            cfg.base_url + "/mcp/static",
+                            http_client=client,
+                            terminate_on_close=True,
+                        ) as (read_stream, write_stream),
+                        client_session_cls(
+                            read_stream, write_stream, validate_tool_results=True
+                        ) as session,
+                    ):
+                        await session.initialize()
+                        # Dispatch the canonical command exactly once, including writes.
+                        data = tool_payload(await session.call_tool(tool, arguments))
+                        if data.get("ok") is False or data.get("truncated") is not True:
+                            return data
+                        uri = data.get("resource_uri") or data.get("artifact_uri")
+                        if not uri:
+                            raise ValueError("Truncated MCP result has no artifact URI.")
+                        response = await session.read_resource(str(uri))
+                        text = (
+                            getattr(response.contents[0], "text", "") if response.contents else ""
+                        )
+                        if not text or not isinstance(full := json.loads(text), dict):
+                            raise ValueError("MCP artifact did not contain a JSON object.")
+                        return full
+                finally:
+                    tg.cancel_scope.cancel()
         finally:
             # Registration may have taken effect even if its response was lost.
             # Release only this invocation's unique lease, including on cancellation.
-            with _lazy("anyio").move_on_after(5, shield=True), contextlib.suppress(Exception):
+            with anyio_mod.move_on_after(5, shield=True), contextlib.suppress(Exception):
                 await client.post(lifecycle + "release", json={"kind": "cli"}, timeout=5)
 
 
