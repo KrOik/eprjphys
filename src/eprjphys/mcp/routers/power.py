@@ -562,7 +562,14 @@ def handle_power_thermal_solve(
         mode="json",
         exclude_none=True,
         exclude_unset=True,
-        exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
+        exclude={
+            "board_path",
+            "board_ref",
+            "board_token",
+            "intent_path",
+            "include_fields",
+            "response_detail",
+        },
     )
     if any(raw.get(k) for k in ("step_path", "obj_path", "kicad_3dmodel_dirs")):
         import tempfile

@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from eprjphys import pipeline
+from eprjphys.core import build_info as build_info_mod
 from eprjphys.core.payload import dumps_canonical, normalize_path_str
 from eprjphys.orchestration.board_studies import file_study
 from eprjphys.services.pipeline_dispatch import call_supported
 from eprjphys.services.power_service import run_field_preview
-from eprjphys.server import build_info as build_info_mod
 from eprjphys.solvers.foil_ac_2d import (
     board_trace_ac_study,
     board_trace_ac_thermal_study,
