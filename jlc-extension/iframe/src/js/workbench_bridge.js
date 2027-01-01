@@ -213,7 +213,7 @@
                 typeof eda.pcb_Document?.save !== 'function') {
               throw new Error('无法安全恢复当前 PCB，请检查前台文档与宿主接口。');
             }
-            state.txRunning = true;
+            AppStore.patchUi({ txRunning: true });
             let attempted = false;
             let savedSource;
             let acceptedCopper;
@@ -277,7 +277,7 @@
               }
               assertBinding(command, await readEdaProjectContext());
             } finally {
-              state.txRunning = false;
+              AppStore.patchUi({ txRunning: false });
               if (attempted) markCanvasDirty();
             }
             const binding = { ...command, accepted_copper: acceptedCopper };
@@ -357,7 +357,7 @@
               throw new Error('ESD 豁免选项必须为布尔值。');
             }
             let write, changed = false;
-            state.txRunning = true;
+            AppStore.patchUi({ txRunning: true });
             try {
               write = await beginCanvasWrite(() => currentToken(ctx) === token);
               const { task } = write;
@@ -429,7 +429,7 @@
               throw error;
             } finally {
               try { write?.release(); } finally {
-                state.txRunning = false;
+                AppStore.patchUi({ txRunning: false });
                 if (changed && token === state.boardToken) markCanvasDirty();
               }
             }

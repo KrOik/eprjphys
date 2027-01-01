@@ -1397,13 +1397,15 @@
       });
       if (!ok) return;
     }
-    if ($('cfgRepoRoot')) state.vcs.repoRoot = nextRepo;
-    if ($('cfgBoardPath')) state.vcs.boardPath = nextBoard;
+    const vcsPatch = {};
+    if ($('cfgRepoRoot')) vcsPatch.repoRoot = nextRepo;
+    if ($('cfgBoardPath')) vcsPatch.boardPath = nextBoard;
+    if (Object.keys(vcsPatch).length) AppStore.patchVcs(vcsPatch);
     if (pathChanged && typeof vcsBoardDiffChanged === 'function') vcsBoardDiffChanged();
     if ($('cfgOwner')) {
       const nextOwner = $('cfgOwner').value.trim() || state.defaultOwner || 'human:engineer';
-      if (nextOwner !== prevOwner) state.ownerCustomized = true;
-      state.vcs.owner = nextOwner;
+      if (nextOwner !== prevOwner) AppStore.patchUi({ ownerCustomized: true }, { silent: true });
+      AppStore.patchVcs({ owner: nextOwner });
     }
     const matchesManaged = Boolean(
       state.vcs.managedRepoRoot &&
@@ -1554,7 +1556,7 @@
       }
     }
     if ($('cfgAutoAnalyze')) {
-      state.autoAnalyzeOnLoad = Boolean($('cfgAutoAnalyze').checked);
+      AppStore.patchUi({ autoAnalyzeOnLoad: Boolean($('cfgAutoAnalyze').checked) }, { silent: true });
       try {
         window.localStorage.setItem(AUTO_ANALYZE_STORAGE_KEY, state.autoAnalyzeOnLoad ? '1' : '0');
       } catch (_e) {
@@ -1566,14 +1568,14 @@
       if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.setAutoReload === 'function') {
         EpConfigBus.setAutoReload(hotOn);
       } else {
-        state.autoHotReloadOnConfigChange = hotOn;
+        AppStore.patchUi({ autoHotReloadOnConfigChange: hotOn }, { silent: true });
       }
     }
     if ($('cfgBridgeTimeoutSec')) {
       const rawSec = Number($('cfgBridgeTimeoutSec').value);
       if (Number.isFinite(rawSec)) {
         const clamped = Math.max(15, Math.min(600, Math.round(rawSec)));
-        state.bridgeTimeoutSec = clamped;
+        AppStore.patchUi({ bridgeTimeoutSec: clamped }, { silent: true });
         try {
           window.localStorage.setItem(BRIDGE_TIMEOUT_STORAGE_KEY, String(clamped));
         } catch (_e) {
@@ -1582,7 +1584,7 @@
       }
     }
     if ($('cfgPerfModeEnabled')) {
-      state.perfModeEnabled = Boolean(nextPerfMode);
+      AppStore.patchUi({ perfModeEnabled: Boolean(nextPerfMode) }, { silent: true });
       try {
         window.localStorage.setItem(PERF_MODE_STORAGE_KEY, state.perfModeEnabled ? '1' : '0');
       } catch (_e) {
@@ -2188,7 +2190,7 @@
       });
       if (!ok) return;
       this.disabled = true;
-      state.clearingVault = true;
+      AppStore.patchUi({ clearingVault: true }, { silent: true });
       try {
         const clearBoards = $('cfgClearBoards') ? Boolean($('cfgClearBoards').checked) : true;
         const clearWorkspaces = Boolean($('cfgClearWorkspaces')?.checked);
@@ -2203,7 +2205,7 @@
       } catch (err) {
         showErrorBanner(err, '清理本地缓存失败');
       } finally {
-        state.clearingVault = false;
+        AppStore.patchUi({ clearingVault: false }, { silent: true });
         this.disabled = false;
       }
     });
@@ -2382,9 +2384,11 @@
     }
     if ($('btnDrawerInitRepo')) {
       $('btnDrawerInitRepo').addEventListener('click', async () => {
-        if ($('cfgRepoRoot')) state.vcs.repoRoot = $('cfgRepoRoot').value.trim();
-        if ($('cfgBoardPath')) state.vcs.boardPath = $('cfgBoardPath').value.trim();
-        if ($('cfgOwner')) state.vcs.owner = $('cfgOwner').value.trim() || 'human:engineer';
+        const initPatch = {};
+        if ($('cfgRepoRoot')) initPatch.repoRoot = $('cfgRepoRoot').value.trim();
+        if ($('cfgBoardPath')) initPatch.boardPath = $('cfgBoardPath').value.trim();
+        if ($('cfgOwner')) initPatch.owner = $('cfgOwner').value.trim() || 'human:engineer';
+        if (Object.keys(initPatch).length) AppStore.patchVcs(initPatch);
         persistVcsInputs();
         closeConnectDrawer();
         await vcsInitRepo();

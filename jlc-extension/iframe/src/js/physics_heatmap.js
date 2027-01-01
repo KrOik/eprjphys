@@ -536,8 +536,7 @@
   }
 
   function pickPhysicsLayer(layer, pickedNet) {
-    state.userPickedLayerNet = pickedNet;
-    state.activeLayer = layer;
+    AppStore.patchCanvas({ userPickedLayerNet: pickedNet, activeLayer: layer }, { silent: true });
     const field = $('stitchField');
     const maps = state.stitchReport?.maps;
     const current = field && maps?.[field.value];
@@ -647,7 +646,7 @@
     const { primary, stats } = physicsTabProfile(activeNet, scene, layers, heatmaps);
     const displays = new Map(heatmaps.map(hm => [hm.layer, hm.layer_display]));
     if (!state.activeLayer || (!layers.includes(state.activeLayer) && !state.analysisProgress)) {
-      state.activeLayer = primary || layers[0];
+      AppStore.patchCanvas({ activeLayer: primary || layers[0] }, { silent: true });
     }
     const engine = getPcbCanvasEngine();
     let active;
@@ -820,7 +819,7 @@
   }
 
   function setPcbOverlayVisible(visible) {
-    state.showHeatmapOverlay = Boolean(visible);
+    AppStore.patchCanvas({ showHeatmapOverlay: Boolean(visible) }, { silent: true });
     const engine = getPcbCanvasEngine();
     if (engine) engine.setOverlayVisible(state.showHeatmapOverlay);
     scheduleHeatmapRender();
@@ -1704,11 +1703,13 @@
     const engine = getPcbCanvasEngine();
     const standard = typeof PhysicsPanel !== 'undefined' && PhysicsPanel.active();
     const previousField = state.plotRect?.fieldArr;
-    state.plotRect = renderPcbViewport(canvas, {
-      layer: state.activeLayer, theme, target: state.activeTarget,
-      highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
-      plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
-    });
+    AppStore.patchCanvas({
+      plotRect: renderPcbViewport(canvas, {
+        layer: state.activeLayer, theme, target: state.activeTarget,
+        highlights: standard ? PhysicsPanel.highlights(thermal) : buildPcbHighlightsFromState(thermal),
+        plot: plot && { ...plot, visible: !m && state.showHeatmapOverlay && !(standard && drawer), contours: $('chkFieldContours').checked },
+      }),
+    }, { silent: true });
     syncPhysicsCanvasExportButton(Boolean(state.plotRect && (state.analysis || m)));
     syncCurrentVectorsToggle(!m ? thermal : null);
     syncPhysicsProbeReadout();
@@ -1735,7 +1736,7 @@
         EpWatermark.applyToCanvas(canvas);
       }
     }
-    state.canvasPatchHitboxes = state.plotRect ? engine.getPatchHitboxes() : [];
+    AppStore.patchCanvas({ canvasPatchHitboxes: state.plotRect ? engine.getPatchHitboxes() : [] }, { silent: true });
     if (!state.plotRect) {
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = theme.text;

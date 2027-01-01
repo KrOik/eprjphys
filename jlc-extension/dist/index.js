@@ -325,25 +325,25 @@ var edaEsbuildExportName = (() => {
       return null;
     }
 
-    function sameEditorSourceStreamingStep(a, b, state, maxChars) {
-      let ca = state.ca;
-      let cb = state.cb;
-      let compared = state.compared;
+    function sameEditorSourceStreamingStep(a, b, cursorState, maxChars) {
+      let ca = cursorState.ca;
+      let cb = cursorState.cb;
+      let compared = cursorState.compared;
       const startCa = ca;
       const startCb = cb;
       while (true) {
         const ra = nextNonVolatileLine(a, ca);
         const rb = nextNonVolatileLine(b, cb);
         if (!ra && !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: compared > 0 };
         }
         if (!ra || !rb) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: true, result: false };
         }
         ca = ra.next;
@@ -361,9 +361,9 @@ var edaEsbuildExportName = (() => {
           }
         }
         if (maxChars > 0 && ((ca - startCa) >= maxChars || (cb - startCb) >= maxChars)) {
-          state.ca = ca;
-          state.cb = cb;
-          state.compared = compared;
+          cursorState.ca = ca;
+          cursorState.cb = cb;
+          cursorState.compared = compared;
           return { done: false, result: null };
         }
       }

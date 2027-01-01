@@ -327,36 +327,44 @@
   }
 
   function clearBoardPowerIntent() {
-    state.intentData = null;
-    state.intentPath = '';
-    state.intentSource = 'draft';
-    state.intentDirty = false;
-    state.railRolesByNet = {};
-    state.devicePowers = [];
+    AppStore.patchIntent({
+      intentData: null,
+      intentPath: '',
+      intentSource: 'draft',
+      intentDirty: false,
+      railRolesByNet: {},
+      devicePowers: [],
+    });
     const pathInput = $('intentPathInput');
     if (pathInput) pathInput.value = '';
   }
 
   function applyIntentResponseToState(resp, targetNet) {
     if (!resp || typeof resp !== 'object') return;
-    state.intentSource = resp.source || 'draft';
+    AppStore.patchIntent({ intentSource: resp.source || 'draft' }, { silent: true });
     if (typeof resp.intent_path === 'string' && resp.intent_path) {
-      state.intentPath = resp.intent_path;
+      AppStore.patchIntent({ intentPath: resp.intent_path }, { silent: true });
       const pathEl = $('intentPathInput');
       if (pathEl && !pathEl.value.trim()) {
         pathEl.value = resp.intent_path;
       }
     }
     if (resp.intent && typeof resp.intent === 'object') {
-      state.intentData = resp.intent;
+      const intentPatch = { intentData: resp.intent };
       if (Array.isArray(resp.intent.rails)) {
         const fromIntent = seedRailRolesFromRails(resp.intent.rails);
+        const nextRoles = Object.assign({}, state.railRolesByNet);
+        let rolesChanged = false;
         for (const [n, comps] of Object.entries(fromIntent)) {
-          if (comps.length > 0) state.railRolesByNet[n] = comps;
+          if (comps.length > 0) {
+            nextRoles[n] = comps;
+            rolesChanged = true;
+          }
         }
+        if (rolesChanged) intentPatch.railRolesByNet = nextRoles;
       }
       if (Array.isArray(resp.intent.devices)) {
-        state.devicePowers = resp.intent.devices.map((d) => {
+        intentPatch.devicePowers = resp.intent.devices.map((d) => {
           const numOrNull = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
           const fp = Array.isArray(d.footprint_size_mm) && d.footprint_size_mm.length >= 2
             ? [Number(d.footprint_size_mm[0]), Number(d.footprint_size_mm[1])]
@@ -392,6 +400,7 @@
           });
         });
       }
+      AppStore.patchIntent(intentPatch, { silent: true });
     }
     const ar = resp.active_rail_roles;
     if (ar && ar.net && Array.isArray(ar.components) && ar.components.length > 0) {
@@ -428,11 +437,11 @@
         mapped._serverSupplyBasis = ar.supply_basis;
       }
       hydrateRailRoleDefaults(ar.net, mapped, ar);
-      state.railRolesByNet[ar.net] = mapped;
+      AppStore.patchIntent({ railRolesByNet: Object.assign({}, state.railRolesByNet, { [ar.net]: mapped }) }, { silent: true });
     } else if (ar && ar.net) {
       const seeded = seedRailRolesFromRails([ar]);
       if (seeded[ar.net] && seeded[ar.net].length > 0) {
-        state.railRolesByNet[ar.net] = seeded[ar.net];
+        AppStore.patchIntent({ railRolesByNet: Object.assign({}, state.railRolesByNet, { [ar.net]: seeded[ar.net] }) }, { silent: true });
       }
     }
     for (const [n, comps] of Object.entries(state.railRolesByNet || {})) {
@@ -441,10 +450,10 @@
     if (targetNet && !state.railRolesByNet[targetNet]) {
       const r = state.rails.find((x) => x.net === targetNet);
       if (r) {
-        state.railRolesByNet[targetNet] = seedRailRolesFromRails([r])[targetNet] || [];
+        AppStore.patchIntent({ railRolesByNet: Object.assign({}, state.railRolesByNet, { [targetNet]: seedRailRolesFromRails([r])[targetNet] || [] }) }, { silent: true });
       }
     }
-    state.intentDirty = false;
+    AppStore.patchIntent({ intentDirty: false });
     if (targetNet) syncDeclaredRailTotal(targetNet, state.intentData?.rails?.find(r => r.net === targetNet));
     updateIntentToggleLabel();
     renderIntentDrawer();
@@ -883,7 +892,7 @@
           || (!o.reset && pathInput !== ($('intentPathInput')?.value.trim() || ''))) return false;
       if (o.reset) {
         clearBoardPowerIntent();
-        state.railRolesByNet = seedRailRolesFromRails(state.rails);
+        AppStore.patchIntent({ railRolesByNet: seedRailRolesFromRails(state.rails) }, { silent: true });
       }
       applyIntentResponseToState(resp, net);
       if (resp && resp.intent && Number.isFinite(Number(resp.intent.ambient_temp_c)) && typeof setCanonicalAmbientTempC === 'function') {
@@ -940,16 +949,19 @@
       const resp = await bridgeRequest('/api/v1/intent', 'POST', body, { timeoutMs: 15000 });
       if (!current()) return;
       const editedAfterSave = editVersion !== branchCurrentEditVersion;
-      state.intentDirty = editedAfterSave;
       for (const row of state.devicePowers || []) delete row._thermalTrial;
-      state.intentSource = resp.saved_path ? 'file' : 'memory';
+      const savePatch = {
+        intentDirty: editedAfterSave,
+        intentSource: resp.saved_path ? 'file' : 'memory',
+      };
       if (resp.saved_path) {
-        state.intentPath = resp.saved_path;
+        savePatch.intentPath = resp.saved_path;
         if ($('intentPathInput') && !$('intentPathInput').value.trim()) {
           $('intentPathInput').value = resp.saved_path;
         }
       }
-      if (resp.intent) state.intentData = resp.intent;
+      if (resp.intent) savePatch.intentData = resp.intent;
+      AppStore.patchIntent(savePatch);
       invalidateBoardClientCache(state.geometryHash || state.boardToken);
       updateIntentToggleLabel();
       renderIntentDrawer();
@@ -989,7 +1001,7 @@
     if (!Array.isArray(comps)) {
       const r = state.rails.find((x) => x.net === net);
       comps = r ? (seedRailRolesFromRails([r])[net] || []) : [];
-      state.railRolesByNet[net] = comps;
+      AppStore.patchIntent({ railRolesByNet: Object.assign({}, state.railRolesByNet, { [net]: comps }) }, { silent: true });
     } else {
       hydrateRailRoleDefaults(net, comps);
     }
@@ -1144,8 +1156,7 @@
 
     const markManualParamEdited = () => {
       comps._userTouched = true;
-      state.intentDirty = true;
-      state.paramsEditedSinceSolve = true;
+      AppStore.patchIntent({ intentDirty: true, paramsEditedSinceSolve: true });
       if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       updateIntentToggleLabel();
       updateSummaryInPlace();
@@ -1208,8 +1219,7 @@
           comps[idx]._clearedWeight = false;
         }
         hydrateRailRoleDefaults(net, comps);
-        state.intentDirty = true;
-        state.paramsEditedSinceSolve = true;
+        AppStore.patchIntent({ intentDirty: true, paramsEditedSinceSolve: true });
         if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
         updateIntentToggleLabel();
         renderRoleEditor();
@@ -1227,7 +1237,7 @@
         if (invalid) {
           branch._invalidCurrentInput = value;
           inp.setAttribute('aria-invalid', 'true');
-          state.intentDirty = true;
+          AppStore.patchIntent({ intentDirty: true });
           updateIntentToggleLabel();
           return;
         }
@@ -1333,8 +1343,7 @@
     }).join('');
 
     const markDeviceThermalDirty = (rerender = false) => {
-      state.intentDirty = true;
-      state.paramsEditedSinceSolve = true;
+      AppStore.patchIntent({ intentDirty: true, paramsEditedSinceSolve: true });
       if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       updateIntentToggleLabel();
       if (rerender) renderDevicePowerEditor();
@@ -1361,43 +1370,54 @@
       });
     });
 
+    const updateDevicePowerRow = (idx, mutator) => {
+      const current = state.devicePowers && state.devicePowers[idx];
+      if (!current) return false;
+      const nextList = state.devicePowers.slice();
+      const nextRow = Object.assign({}, current);
+      mutator(nextRow);
+      nextList[idx] = nextRow;
+      AppStore.patchIntent({ devicePowers: nextList }, { silent: true });
+      return true;
+    };
+
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-ref')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
-        if (!state.devicePowers[idx]) return;
-        state.devicePowers[idx].refdes = inp.value.trim();
+        if (!updateDevicePowerRow(idx, (row) => { row.refdes = inp.value.trim(); })) return;
         markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-watt')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
-        if (!state.devicePowers[idx]) return;
-        state.devicePowers[idx].dissipation_w = inp.value.trim();
-        state.devicePowers[idx]._autoEstimatedPower = false;
-        delete state.devicePowers[idx].estimated_dissipation_w;
-        state.devicePowers[idx].power_source = 'user_manual';
-        state.devicePowers[idx].power_confidence = '';
-        state.devicePowers[idx].power_basis = '用户手动输入';
+        if (!updateDevicePowerRow(idx, (row) => {
+          row.dissipation_w = inp.value.trim();
+          row._autoEstimatedPower = false;
+          delete row.estimated_dissipation_w;
+          row.power_source = 'user_manual';
+          row.power_confidence = '';
+          row.power_basis = '用户手动输入';
+        })) return;
         markDeviceThermalDirty(true);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-theta')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
-        if (!state.devicePowers[idx]) return;
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
-        state.devicePowers[idx].theta_ja_c_per_w = (raw !== '' && Number.isFinite(numVal) && numVal > 0) ? numVal : null;
+        if (!updateDevicePowerRow(idx, (row) => {
+          row.theta_ja_c_per_w = (raw !== '' && Number.isFinite(numVal) && numVal > 0) ? numVal : null;
+        })) return;
         markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-note')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
-        if (!state.devicePowers[idx]) return;
-        state.devicePowers[idx].note = inp.value.trim();
-        state.intentDirty = true;
+        if (!updateDevicePowerRow(idx, (row) => { row.note = inp.value.trim(); })) return;
+        AppStore.patchIntent({ intentDirty: true });
         updateIntentToggleLabel();
       });
     });
@@ -1405,18 +1425,19 @@
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         const k = inp.getAttribute('data-k');
-        if (!state.devicePowers[idx] || !k) return;
+        if (!k) return;
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
-        state.devicePowers[idx][k] = (raw !== '' && Number.isFinite(numVal) && numVal >= 0) ? numVal : null;
-        if (k === 'theta_jb_c_per_w' || k === 'theta_jc_c_per_w') {
-          const dev = state.devicePowers[idx];
-          if (dev.thermal_source !== 'user') {
-            dev.thermal_basis = '';
-            dev.thermal_model_source = '';
+        if (!updateDevicePowerRow(idx, (row) => {
+          row[k] = (raw !== '' && Number.isFinite(numVal) && numVal >= 0) ? numVal : null;
+          if (k === 'theta_jb_c_per_w' || k === 'theta_jc_c_per_w') {
+            if (row.thermal_source !== 'user') {
+              row.thermal_basis = '';
+              row.thermal_model_source = '';
+            }
+            row.thermal_source = 'user';
           }
-          dev.thermal_source = 'user';
-        }
+        })) return;
         markDeviceThermalDirty(false);
       });
     });
@@ -1424,8 +1445,8 @@
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         const k = inp.getAttribute('data-k');
-        if (!state.devicePowers[idx] || !k) return;
-        state.devicePowers[idx][k] = inp.value.trim();
+        if (!k) return;
+        if (!updateDevicePowerRow(idx, (row) => { row[k] = inp.value.trim(); })) return;
         markDeviceThermalDirty(false);
       });
     });
@@ -1433,8 +1454,8 @@
       sel.addEventListener('change', () => {
         const idx = Number(sel.getAttribute('data-idx'));
         const k = sel.getAttribute('data-k');
-        if (!state.devicePowers[idx] || !k) return;
-        state.devicePowers[idx][k] = sel.value || '';
+        if (!k) return;
+        if (!updateDevicePowerRow(idx, (row) => { row[k] = sel.value || ''; })) return;
         markDeviceThermalDirty(false);
       });
     });
@@ -1442,17 +1463,18 @@
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
         const icKey = inp.getAttribute('data-ic');
-        if (!state.devicePowers[idx] || !icKey) return;
-        const dev = state.devicePowers[idx];
-        const ic = Object.assign({}, dev.interconnect || {});
+        if (!icKey) return;
         const raw = inp.value.trim();
         const numVal = parseFloat(raw);
-        if (raw !== '' && Number.isFinite(numVal) && numVal >= 0 && numVal <= 1 && (icKey !== 'stencil_coverage' || numVal > 0)) {
-          ic[icKey] = numVal;
-        } else {
-          delete ic[icKey];
-        }
-        dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        if (!updateDevicePowerRow(idx, (dev) => {
+          const ic = Object.assign({}, dev.interconnect || {});
+          if (raw !== '' && Number.isFinite(numVal) && numVal >= 0 && numVal <= 1 && (icKey !== 'stencil_coverage' || numVal > 0)) {
+            ic[icKey] = numVal;
+          } else {
+            delete ic[icKey];
+          }
+          dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        })) return;
         markDeviceThermalDirty(false);
       });
     });
@@ -1460,23 +1482,25 @@
       sel.addEventListener('change', () => {
         const idx = Number(sel.getAttribute('data-idx'));
         const icKey = sel.getAttribute('data-ic');
-        if (!state.devicePowers[idx] || !icKey) return;
-        const dev = state.devicePowers[idx];
-        const ic = Object.assign({}, dev.interconnect || {});
-        if (sel.value === 'copper' || sel.value === 'alloy42') ic[icKey] = sel.value;
-        else delete ic[icKey];
-        dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        if (!icKey) return;
+        if (!updateDevicePowerRow(idx, (dev) => {
+          const ic = Object.assign({}, dev.interconnect || {});
+          if (sel.value === 'copper' || sel.value === 'alloy42') ic[icKey] = sel.value;
+          else delete ic[icKey];
+          dev.interconnect = Object.keys(ic).length > 0 ? ic : null;
+        })) return;
         markDeviceThermalDirty(false);
       });
     });
     /** @type {NodeListOf<HTMLInputElement>} */ (bodyEl.querySelectorAll('.dev-2r-fp')).forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.getAttribute('data-idx'));
-        if (!state.devicePowers[idx]) return;
         const parts = inp.value.trim().split(/[xX×,\s]+/).map(Number);
-        state.devicePowers[idx].footprint_size_mm = (parts.length >= 2 && Number.isFinite(parts[0]) && parts[0] > 0 && Number.isFinite(parts[1]) && parts[1] > 0)
-          ? [parts[0], parts[1]]
-          : null;
+        if (!updateDevicePowerRow(idx, (row) => {
+          row.footprint_size_mm = (parts.length >= 2 && Number.isFinite(parts[0]) && parts[0] > 0 && Number.isFinite(parts[1]) && parts[1] > 0)
+            ? [parts[0], parts[1]]
+            : null;
+        })) return;
         markDeviceThermalDirty(false);
       });
     });
@@ -1675,7 +1699,7 @@
         } else {
           target[key] = el.value.trim();
         }
-        state.intentDirty = true;
+        AppStore.patchIntent({ intentDirty: true });
         updateIntentToggleLabel();
       };
       el.addEventListener('change', handler);
@@ -1725,7 +1749,7 @@
       }
     }
     if (filledCount > 0) {
-      state.intentDirty = true;
+      AppStore.patchIntent({ intentDirty: true });
       renderIntentDrawer();
       if (typeof syncRailProvenanceChips === 'function') syncRailProvenanceChips();
       showBanner('已补齐供电与负载参数，保留手动配置。', 'ok');
@@ -1863,7 +1887,7 @@
     } else if (o.returnFocus) {
       intentDrawerReturnFocus = o.returnFocus;
     }
-    state.intentOpen = true;
+    AppStore.patchIntent({ intentOpen: true });
     $('intentDrawer')?.classList?.add('show');
     if (typeof EDS !== 'undefined' && EDS?.SpotlightGuide?.isActive?.()) {
       EDS.SpotlightGuide.dismiss(false);
@@ -1889,7 +1913,7 @@
   function closeIntentDrawer(opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
     if (!state.intentOpen) return;
-    state.intentOpen = false;
+    AppStore.patchIntent({ intentOpen: false });
     $('intentDrawer')?.classList?.remove('show');
     updateIntentToggleLabel();
     if (typeof PhysicsPanel !== 'undefined' && PhysicsPanel && typeof PhysicsPanel.drawer === 'function') {

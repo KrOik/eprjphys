@@ -100,7 +100,7 @@
       if (upload && upload.pad) upload.pad.fill(0);
       upload = null;
       aes = null;
-      state.lastUpload = null;
+      AppStore.patchBoard({ lastUpload: null }, { silent: true });
     }
 
     function decodeUpload(base64) {
@@ -167,7 +167,7 @@
       }
       if (upload && upload.pad) upload.pad.fill(0);
       upload = next;
-      state.lastUpload = meta;
+      AppStore.patchBoard({ lastUpload: meta }, { silent: true });
       return true;
     }
 

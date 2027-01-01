@@ -271,7 +271,7 @@
     }
 
     function clearDeferred() {
-      state.deferredSolve = null;
+      AppStore.patchUi({ deferredSolve: null }, { silent: true });
       syncStatusPill();
     }
 
@@ -363,11 +363,13 @@
     }
 
     function recordDefer(taskLabel, onResume) {
-      state.deferredSolve = {
-        taskLabel,
-        onResume: typeof onResume === 'function' ? onResume : null,
-        at: Date.now(),
-      };
+      AppStore.patchUi({
+        deferredSolve: {
+          taskLabel,
+          onResume: typeof onResume === 'function' ? onResume : null,
+          at: Date.now(),
+        },
+      }, { silent: true });
       syncStatusPill();
       const bannerOpts = typeof onResume === 'function'
         ? {
@@ -552,7 +554,7 @@
       if (!active) {
         return () => {};
       }
-      state.activePerfModeTasks = (Number(state.activePerfModeTasks) || 0) + 1;
+      AppStore.patchUi({ activePerfModeTasks: (Number(state.activePerfModeTasks) || 0) + 1 }, { silent: true });
       syncStatusPill();
       if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.observeTask === 'function') {
         EngineController.observeTask();
@@ -561,7 +563,7 @@
       return () => {
         if (released) return;
         released = true;
-        state.activePerfModeTasks = Math.max(0, (Number(state.activePerfModeTasks) || 0) - 1);
+        AppStore.patchUi({ activePerfModeTasks: Math.max(0, (Number(state.activePerfModeTasks) || 0) - 1) }, { silent: true });
         syncStatusPill();
         if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.syncComputeHud === 'function') {
           EngineController.syncComputeHud();

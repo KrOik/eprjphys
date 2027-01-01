@@ -1,61 +1,12 @@
   const PhysicsBoard = (() => {
-  let _deps = null;
-
-  function _createFallbackStore(st) {
-    const apply = (patch) => {
-      if (st && patch && typeof patch === 'object') Object.assign(st, patch);
-    };
-    const applyVcs = (patch) => {
-      if (!st || !patch || typeof patch !== 'object') return;
-      if (!st.vcs || typeof st.vcs !== 'object') st.vcs = {};
-      Object.assign(st.vcs, patch);
-    };
-    return {
-      patchBoard: apply,
-      patchAnalysis: apply,
-      patchCanvas: apply,
-      patchEngine: apply,
-      patchVcs: applyVcs,
-      patchSignoff: applyVcs,
-      clearSelection() {},
-      refresh() {},
-    };
-  }
-
-  function _buildDefaultDeps() {
-    const st = typeof state !== 'undefined' ? state : {};
-    const store = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchBoard === 'function'
-      ? AppStore
-      : _createFallbackStore(st);
-    return {
-      state: st,
-      AppStore: store,
-      $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
-      bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
-      showBanner: typeof showBanner === 'function' ? showBanner : () => {},
-      showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
-      renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : renderRailQuickBarImpl,
-      handleOpenBuiltinDemo: typeof handleOpenBuiltinDemo === 'function' ? handleOpenBuiltinDemo : handleOpenBuiltinDemoImpl,
-    };
-  }
-
-  function resolveDeps(overrides) {
-    if (overrides && typeof overrides === 'object') {
-      const base = _buildDefaultDeps();
-      const next = Object.assign({}, base, overrides);
-      if (overrides.state && !overrides.AppStore) {
-        next.AppStore = _createFallbackStore(overrides.state);
-      }
-      _deps = next;
-      return _deps;
-    }
-    if (_deps) return _deps;
-    return _buildDefaultDeps();
-  }
-
-  function resetDeps() {
-    _deps = null;
-  }
+  const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+    $: typeof $ === 'function' ? $ : (id) => (typeof document !== 'undefined' ? document.getElementById(id) : null),
+    bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
+    showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+    showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+    renderRailQuickBar: typeof renderRailQuickBar === 'function' ? renderRailQuickBar : renderRailQuickBarImpl,
+    handleOpenBuiltinDemo: typeof handleOpenBuiltinDemo === 'function' ? handleOpenBuiltinDemo : handleOpenBuiltinDemoImpl,
+  }));
 
   // Legacy bridges expose only the vector scene. Index it once, not once per
   // pill or redraw; new scenes are immutable and replace the old cache key.
@@ -1849,16 +1800,10 @@
         d.showBanner('引擎未连接，请先启动或连接求解器引擎后再体验示例板。', 'warn', {
           recovery: 'engine',
           actionLabel: '打开引擎状态',
-          onAction: () => {
-            if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-              EngineController.open({ expandSetup: true });
-            }
-          },
+          onAction: openEngineSetup,
         });
       }
-      if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-        EngineController.open({ expandSetup: true });
-      }
+      openEngineSetup();
       return null;
     }
     const autoAnalyze = o.autoAnalyze !== undefined ? Boolean(o.autoAnalyze) : true;
@@ -1867,6 +1812,12 @@
     } catch (err) {
       d.showErrorBanner(err, '打开示例板失败');
       return null;
+    }
+  }
+
+  function openEngineSetup() {
+    if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
+      EngineController.open({ expandSetup: true });
     }
   }
 
@@ -2095,11 +2046,7 @@
           {
             recovery: 'engine',
             actionLabel: '打开引擎状态',
-            onAction: () => {
-              if (typeof EngineController !== 'undefined' && EngineController && typeof EngineController.open === 'function') {
-                EngineController.open({ expandSetup: true });
-              }
-            },
+            onAction: openEngineSetup,
             secondaryActionLabel: '体验示例板',
             onSecondaryAction: () => {
               const demoFn = resolveDeps().handleOpenBuiltinDemo;

@@ -71,6 +71,12 @@ function setupRailScanEnv() {
     },
     edsNum: (n) => (n != null && Number.isFinite(Number(n)) ? Number(n) : null),
     EDS: { EmptyState: () => '', MetricAtom: () => '', VerdictBadge: String, InspectorSection: () => '' },
+    AppStore: {
+      patchAnalysis(patch) {
+        if (patch && typeof patch === 'object') Object.assign(env.state, patch);
+        return env.state;
+      },
+    },
   });
 
   for (const name of ['bridge_protocol', 'core_utils', 'core_state', 'physics_inspector', 'physics_widen']) {

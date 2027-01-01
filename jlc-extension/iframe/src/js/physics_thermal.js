@@ -493,7 +493,7 @@
       const advEl = /** @type {HTMLInputElement | null} */ ($('phyAdvAmbientTempC'));
       if (advEl && (String(advEl.value ?? '').trim() === '' || Number(advEl.value) !== amb)) {
         advEl.value = String(amb);
-        state.paramsEditedSinceSolve = true;
+        AppStore.patchIntent({ paramsEditedSinceSolve: true });
         if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       }
     }
@@ -3510,7 +3510,7 @@
       if (!eligible.length) return;
       const activeRefs=new Set(eligible.map(d=>d.ref));
       const other=(state.devicePowers||[]).filter(d=>!activeRefs.has(d.refdes));
-      state.devicePowers=other.concat(eligible.map(d=>{
+      const nextDevicePowers=other.concat(eligible.map(d=>{
         const s=d.spec;
         const previous=(state.devicePowers || []).find(row=>row.refdes===s.refdes);
         const out={refdes:s.refdes,dissipation_w:String(s.dissipation_w),
@@ -3543,13 +3543,21 @@
         }
         return out;
       }));
+      const intentPatch = {
+        devicePowers: nextDevicePowers,
+        intentDirty: true,
+        paramsEditedSinceSolve: true,
+      };
       const amb = $('thAmbient')?.valueAsNumber;
       if (Number.isFinite(amb)) {
-        if (state.intentData && typeof state.intentData === 'object') state.intentData.ambient_temp_c = amb;
+        if (state.intentData && typeof state.intentData === 'object') {
+          intentPatch.intentData = Object.assign({}, state.intentData, { ambient_temp_c: amb });
+        }
+        AppStore.patchIntent(intentPatch);
         syncAmbientToPhysics();
+      } else {
+        AppStore.patchIntent(intentPatch);
       }
-      state.intentDirty=true;
-      state.paramsEditedSinceSolve=true;
       if (typeof syncPhysicsParamStaleTag === 'function') syncPhysicsParamStaleTag();
       updateIntentToggleLabel(); renderDevicePowerEditor();
       close();

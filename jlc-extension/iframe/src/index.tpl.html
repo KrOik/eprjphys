@@ -63,7 +63,8 @@
       EXT_IS_STORE_BUILD, EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
       state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
       translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+      stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore,
+      createFallbackStore, createModuleDepsResolver
     };
   }
   const {
@@ -80,7 +81,8 @@
     EXT_IS_STORE_BUILD, EXT_IS_DEV_BUILD, EXT_EFFECTIVE_VERSION, engineSetupCommands, CLIENT_ID, emptyEngineSession,
     state, $, hasEda, tryHostUi, escapeHtml, fmtNum, formatLayerDisplay, splitTargetId,
     translateSplitKind, translatePatchKind, normalizeSeverity, severityBadgeHtml,
-    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore
+    stripStandardCitations, sha256HexFallback, VaultSecurity, Bus, edsBaseName, edsNum, AppStore,
+    createFallbackStore, createModuleDepsResolver
   } = createFoundationModule();
 @@include js/core_theme.js
 
@@ -152,7 +154,7 @@
     return {
       clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
       downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
-      vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
+      vcsValidateRefName, resolveRefToCommit, formatRefFilenameSegment, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
       vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
       vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
       vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsDeleteReviewPin, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsDeleteReviewChecklistItem, vcsRecordReviewSignoff, vcsExportReviewBundle, vcsImportReviewBundle,
@@ -165,7 +167,7 @@
   const {
     clearAutoWorkspaceBinding, applyAutoWorkspaceFromInspect, initVcsStateFromStorage,
     downloadTextBlob, vcsFormatShortTime, vcsNormalizeBase, vcsGetActiveLocks, vcsGetActiveLockState,
-    vcsValidateRefName, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
+    vcsValidateRefName, resolveRefToCommit, formatRefFilenameSegment, vcsInitRepo, vcsRefreshAll, vcsSwitchBranch, vcsCreateBranch, vcsDeleteBranch, vcsFetchRefCommit,
     vcsAcquireLock, vcsReleaseLock, vcsRevisionAction, vcsCommitSnapshot, vcsCreateReleaseTag,
     vcsRunDiff, vcsCancelDiff, vcsExportVisualDiffHtml, vcsCurrentDiff, vcsCurrentDiffError, vcsDiffScopeKey, vcsSyncDiffState, vcsBoardDiffChanged,
     vcsSetEcnReviewStatus, vcsUpsertReviewPin, vcsSetReviewPinStatus, vcsDeleteReviewPin, vcsReplyReviewPin, vcsUpdateReviewChecklist, vcsDeleteReviewChecklistItem, vcsRecordReviewSignoff, vcsExportReviewBundle, vcsImportReviewBundle,

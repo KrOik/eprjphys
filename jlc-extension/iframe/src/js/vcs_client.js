@@ -1,67 +1,17 @@
   // ===== Shared VCS & CI Bridge Client (exact http_bridge.py POST contract) =====
   var vcsDiffResultKey = null;
   const VcsClient = (() => {
-  let _deps = null;
-
-  function _createFallbackStore(st) {
-    const apply = (patch) => {
-      if (st && patch && typeof patch === 'object') Object.assign(st, patch);
-    };
-    const applyVcs = (patch) => {
-      if (!st || !patch || typeof patch !== 'object') return;
-      if (!st.vcs || typeof st.vcs !== 'object') st.vcs = {};
-      Object.assign(st.vcs, patch);
-    };
-    return {
-      selection: null,
-      patchBoard: apply,
-      patchAnalysis: apply,
-      patchCanvas: apply,
-      patchEngine: apply,
-      patchVcs: applyVcs,
-      patchSignoff: applyVcs,
-      clearSelection() {},
-      refresh() {},
-    };
-  }
-
-  function _buildDefaultDeps() {
-    const st = typeof state !== 'undefined' ? state : { vcs: {} };
-    const store = typeof AppStore !== 'undefined' && AppStore && typeof AppStore.patchVcs === 'function'
-      ? AppStore
-      : _createFallbackStore(st);
-    return {
-      state: st,
-      AppStore: store,
-      bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
-      showBanner: typeof showBanner === 'function' ? showBanner : () => {},
-      showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
-      Bus: typeof Bus !== 'undefined' ? Bus : null,
-      Router: typeof Router !== 'undefined' ? Router : null,
-      notifyVcsUpdated: typeof notifyVcsUpdated === 'function' ? notifyVcsUpdated : notifyVcsUpdatedImpl,
-      vcsShowErrorBanner: typeof vcsShowErrorBanner === 'function' ? vcsShowErrorBanner : vcsShowErrorBannerImpl,
-      ensureFreshBoardSyncedForVcs: typeof ensureFreshBoardSyncedForVcs === 'function' ? ensureFreshBoardSyncedForVcs : ensureFreshBoardSyncedForVcsImpl,
-      vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : vcsCurrentDiffImpl,
-    };
-  }
-
-  function resolveDeps(overrides) {
-    if (overrides && typeof overrides === 'object') {
-      const base = _buildDefaultDeps();
-      const next = Object.assign({}, base, overrides);
-      if (overrides.state && !overrides.AppStore) {
-        next.AppStore = _createFallbackStore(overrides.state);
-      }
-      _deps = next;
-      return _deps;
-    }
-    if (_deps) return _deps;
-    return _buildDefaultDeps();
-  }
-
-  function resetDeps() {
-    _deps = null;
-  }
+  const { resolveDeps, resetDeps } = AppStore.createDepsResolver(() => ({
+    bridgeRequest: typeof bridgeRequest === 'function' ? bridgeRequest : null,
+    showBanner: typeof showBanner === 'function' ? showBanner : () => {},
+    showErrorBanner: typeof showErrorBanner === 'function' ? showErrorBanner : () => {},
+    Bus: typeof Bus !== 'undefined' ? Bus : null,
+    Router: typeof Router !== 'undefined' ? Router : null,
+    notifyVcsUpdated: typeof notifyVcsUpdated === 'function' ? notifyVcsUpdated : notifyVcsUpdatedImpl,
+    vcsShowErrorBanner: typeof vcsShowErrorBanner === 'function' ? vcsShowErrorBanner : vcsShowErrorBannerImpl,
+    ensureFreshBoardSyncedForVcs: typeof ensureFreshBoardSyncedForVcs === 'function' ? ensureFreshBoardSyncedForVcs : ensureFreshBoardSyncedForVcsImpl,
+    vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : vcsCurrentDiffImpl,
+  }));
 
   let vcsRefreshSeq = 0;
   let vcsDiffScope = null;
