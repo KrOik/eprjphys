@@ -309,6 +309,91 @@ describe('thermal transient mode, waveforms, and scrubber', () => {
     });
     expect(lastReq.devices[0].junction_capacitance_j_per_k).toBe(0);
   });
+
+  test('pad_heat_only preserves waveforms and presets/custom selections propagate transient.waveform and joule_waveform when DC Joule is active', async () => {
+    const { calls } = await setupTransientHarness('board-tr-3');
+
+    vi.useFakeTimers();
+    try {
+      // Enable pad_heat_only on U4 and enable DC Joule heating
+      const padOnly = find('[data-spec="pad_heat_only"]');
+      expect(padOnly).toBeTruthy();
+      padOnly.checked = true;
+      padOnly.dispatchEvent(new window.Event('change', { bubbles: true }));
+
+      const jouleCb = find('#thJoule');
+      expect(jouleCb).toBeTruthy();
+      const curInput = find('#thCurrent');
+      if (curInput) curInput.value = '5';
+      jouleCb.checked = true;
+      jouleCb.dispatchEvent(new window.Event('change', { bubbles: true }));
+
+      // Switch to transient mode and apply cooldown preset
+      find('#thMode').value = 'transient';
+      find('#thMode').dispatchEvent(new window.Event('change', { bubbles: true }));
+      find('#thTransientPreset').value = 'cooldown';
+      find('#thTransientPreset').dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+
+      const cooldownReq = calls.at(-1);
+      expect(cooldownReq.joule).toBe(true);
+      expect(cooldownReq.devices[0].pad_heat_only).toBe(true);
+      expect(cooldownReq.devices[0].waveform).toMatchObject({
+        kind: 'cooldown',
+        t_off_s: 0.0,
+        scale: 1.0,
+        idle_scale: 0.0,
+      });
+      expect(cooldownReq.transient.waveform).toMatchObject({
+        kind: 'cooldown',
+        t_off_s: 0.0,
+        scale: 1.0,
+        idle_scale: 0.0,
+      });
+      expect(cooldownReq.transient.joule_waveform).toMatchObject({
+        kind: 'cooldown',
+        t_off_s: 0.0,
+        scale: 1.0,
+        idle_scale: 0.0,
+      });
+
+      // Apply pulse_50ms preset
+      find('#thTransientPreset').value = 'pulse_50ms';
+      find('#thTransientPreset').dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+
+      const pulseReq = calls.at(-1);
+      expect(pulseReq.transient.waveform).toMatchObject({
+        kind: 'pulse',
+        t_start_s: 0.01,
+        pulse_width_s: 0.05,
+        scale: 2.0,
+        idle_scale: 0.0,
+      });
+      expect(pulseReq.transient.joule_waveform).toMatchObject({
+        kind: 'pulse',
+        t_start_s: 0.01,
+        pulse_width_s: 0.05,
+        scale: 2.0,
+        idle_scale: 0.0,
+      });
+
+      // Custom per-device waveform edit propagates to joule_waveform instead of stale preset
+      const wfKind = find('[data-wf="kind"]');
+      wfKind.value = 'duty_cycle';
+      wfKind.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(400);
+
+      const customReq = calls.at(-1);
+      expect(customReq.transient.joule_waveform).toMatchObject({
+        kind: 'duty_cycle',
+        period_s: 1.0,
+        duty_cycle: 0.2,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('thermal inputs, role editor, and ROI overlay', () => {
