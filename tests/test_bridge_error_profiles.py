@@ -285,3 +285,48 @@ def test_http_bridge_vcs_and_standard_error_envelopes_over_http(tmp_path) -> Non
         assert resp.status == 400
         assert body["ok"] is False
         assert not isinstance(body.get("error"), dict)
+
+
+@pytest.mark.unit
+def test_http_bridge_lazy_import_avoids_heavy_dependencies() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, eprjphys.server.http_bridge as hb; "
+        "heavy = {'numpy', 'yaml', 'eprjphys.pipeline'} & set(sys.modules); "
+        "assert not heavy, f'Unexpected eager imports: {sorted(heavy)}'; "
+        "assert hb.TELEMETRY_INGEST_ROUTE == '/api/v1/telemetry/ingest'; "
+        "assert 'BridgeServer' in dir(hb); "
+        "assert hb.DEFAULT_HOST == '127.0.0.1'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+@pytest.mark.unit
+def test_server_package_exports_bypass_http_bridge() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; "
+        "from eprjphys.server import DEFAULT_HOST, DEFAULT_PORT, MAX_BODY_BYTES, BoardCache; "
+        "assert DEFAULT_HOST == '127.0.0.1'; "
+        "assert DEFAULT_PORT > 0 and MAX_BODY_BYTES > 0; "
+        "assert BoardCache is not None; "
+        "assert 'eprjphys.server.http_bridge' not in sys.modules"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
