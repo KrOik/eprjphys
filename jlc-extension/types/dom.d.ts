@@ -1240,6 +1240,7 @@ interface PanelTags {
   "wsPanelReview": "section";
   "wsPanelSignoff": "section";
   "wsPanelVersions": "section";
+  "wsRevBlinkStep": "button";
   "wsRevBlinkToggle": "button";
   "wsRevCanvas": "canvas";
   "wsRevCanvasA": "canvas";

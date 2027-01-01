@@ -91,6 +91,7 @@
       dragStart: { x: 0, y: 0, ox: 0, oy: 0 },
       rafId: null,
       blinkTimerId: null,
+      disposeBlinkEnvListeners: null,
       tokens: null,
       themeRev: 0,
       selectedEcnId: null,
@@ -2358,6 +2359,31 @@
       });
     }
 
+    function syncBlinkControls(panelEl) {
+      const root = panelEl || revUi.panel;
+      if (!root) return;
+      const playing = Boolean(state.vcs.blinkPlaying);
+      const toggleBtn = root.querySelector('#wsRevBlinkToggle');
+      if (toggleBtn) {
+        toggleBtn.textContent = playing ? '暂停' : '播放';
+        toggleBtn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+      }
+      const clampedHz = BlinkUtils.clampBlinkHz(state.vcs.blinkHz);
+      const hzInput = root.querySelector('#wsRevBlinkHz');
+      if (hzInput) {
+        hzInput.value = BlinkUtils.formatBlinkHzValue(clampedHz);
+      }
+      const hzVal = root.querySelector('#wsRevBlinkHzVal');
+      if (hzVal) {
+        hzVal.textContent = BlinkUtils.formatBlinkHz(clampedHz);
+      }
+      const badge = root.querySelector('#wsRevBlinkRole');
+      if (badge) {
+        badge.textContent = state.vcs.blinkShowHead ? 'B' : 'A';
+        badge.className = 'eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a');
+      }
+    }
+
     function stopBlinkLoop() {
       if (revUi.blinkTimerId != null) {
         clearInterval(revUi.blinkTimerId);
@@ -2365,19 +2391,64 @@
       }
     }
 
+    function pauseBlinkPlayback() {
+      if (state.vcs.blinkPlaying) {
+        resolveDeps().AppStore.patchVcs({ blinkPlaying: false }, { silent: true });
+      }
+      stopBlinkLoop();
+      syncBlinkControls(revUi.panel);
+    }
+
+    function stepBlinkFrame() {
+      const nextShowHead = !state.vcs.blinkShowHead;
+      resolveDeps().AppStore.patchVcs({ blinkShowHead: nextShowHead }, { silent: true });
+      syncBlinkControls(revUi.panel);
+      scheduleDraw();
+    }
+
+    function bindBlinkEnvListeners() {
+      revUi.disposeBlinkEnvListeners?.();
+      const unsubMotion = BlinkUtils.subscribeReducedMotion((matches) => {
+        if (matches) pauseBlinkPlayback();
+      });
+      const onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+        }
+      };
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+      revUi.disposeBlinkEnvListeners = () => {
+        unsubMotion();
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      };
+    }
+
     function startBlinkLoop() {
       if ((state.vcs.diffMode || 'overlay') !== 'blink' || !state.vcs.blinkPlaying) {
         stopBlinkLoop();
         return;
       }
+      if (typeof document !== 'undefined' && document.hidden) {
+        pauseBlinkPlayback();
+        return;
+      }
       if (revUi.blinkTimerId != null) return;
+      resolveDeps().AppStore.patchVcs({ lastBlinkTick: performance.now() }, { silent: true });
       revUi.blinkTimerId = setInterval(() => {
         if (Router.current() !== 'review' || state.vcs.diffMode !== 'blink' || !state.vcs.blinkPlaying) {
           stopBlinkLoop();
           return;
         }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pauseBlinkPlayback();
+          return;
+        }
         const now = performance.now();
-        const intervalMs = 500 / Math.max(0.25, state.vcs.blinkHz || 1.5);
+        const intervalMs = BlinkUtils.blinkHalfCycleMs(state.vcs.blinkHz);
         if (now - (state.vcs.lastBlinkTick || 0) >= intervalMs) {
           resolveDeps().AppStore.patchVcs({
             lastBlinkTick: now,
@@ -3495,17 +3566,19 @@
                 '<button type="button" class="ws-rev-mode-btn' + (mode === 'side-by-side' ? ' active' : '') + '" role="tab" aria-selected="' + (mode === 'side-by-side' ? 'true' : 'false') + '" tabindex="' + (mode === 'side-by-side' ? '0' : '-1') + '" data-rev-mode="side-by-side">Side-by-Side</button>' +
               '</div>' +
               '<div class="ws-rev-blink' + (mode === 'blink' ? ' show' : '') + '">' +
-                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkToggle" aria-pressed="' + (state.vcs.blinkPlaying ? 'true' : 'false') + '">' + (state.vcs.blinkPlaying ? '暂停' : '播放') + '</button>' +
+                '<button type="button" class="btn btn-xs" id="wsRevBlinkStep" title="手动切换 A/B 帧" aria-label="手动切换 A/B 帧">切换 A/B</button>' +
                 EDS.FormField({
                   id: 'wsRevBlinkHz',
                   type: 'range',
                   label: '闪烁频率',
                   srOnly: true,
-                  min: '0.5',
-                  max: '4',
-                  step: '0.5',
-                  value: String(state.vcs.blinkHz || 1.5),
+                  min: BlinkUtils.formatBlinkHzValue(BlinkUtils.MIN_HZ),
+                  max: BlinkUtils.formatBlinkHzValue(BlinkUtils.MAX_HZ),
+                  step: String(BlinkUtils.STEP_HZ),
+                  value: BlinkUtils.formatBlinkHzValue(state.vcs.blinkHz),
                 }) +
+                '<span id="wsRevBlinkHzVal" class="ws-rev-blink-hz">' + escapeHtml(BlinkUtils.formatBlinkHz(state.vcs.blinkHz)) + '</span>' +
                 '<span id="wsRevBlinkRole" class="eds-role-badge ' + (state.vcs.blinkShowHead ? 'role-b' : 'role-a') + '">' + (state.vcs.blinkShowHead ? 'B' : 'A') + '</span>' +
               '</div>' +
               '<div class="ws-rev-stepper" aria-label="ECN 变更步进">' +
@@ -3749,7 +3822,11 @@
       const applyDiffMode = (nextMode, activeBtn, preserveFocus) => {
         const d = resolveDeps();
         const prevMode = d.state.vcs.diffMode || 'overlay';
-        d.AppStore.patchVcs({ diffMode: nextMode });
+        const modePatch = { diffMode: nextMode };
+        if (nextMode === 'blink' && BlinkUtils.prefersReducedMotion()) {
+          modePatch.blinkPlaying = false;
+        }
+        d.AppStore.patchVcs(modePatch);
         revUi.invalidateRects?.();
         if ((prevMode === 'side-by-side') !== (nextMode === 'side-by-side')) {
           if (nextMode !== 'blink') stopBlinkLoop();
@@ -3783,8 +3860,12 @@
         if (swipeHandle) swipeHandle.classList.toggle('show', nextMode === 'swipe' && hasDiff);
         const modeStatus = panel.querySelector('#wsRevModeStatus');
         if (modeStatus) modeStatus.textContent = '模式 ' + nextMode.toUpperCase();
-        if (nextMode === 'blink') startBlinkLoop();
-        else stopBlinkLoop();
+        if (nextMode === 'blink') {
+          syncBlinkControls(panel);
+          startBlinkLoop();
+        } else {
+          stopBlinkLoop();
+        }
         scheduleDraw();
       };
       panel.querySelectorAll('[data-rev-mode]').forEach((btn) => {
@@ -3835,20 +3916,30 @@
         });
       }
 
+      bindBlinkEnvListeners();
+
       const blinkToggle = panel.querySelector('#wsRevBlinkToggle');
       if (blinkToggle) {
         blinkToggle.addEventListener('click', () => {
           const nextPlaying = !state.vcs.blinkPlaying;
           resolveDeps().AppStore.patchVcs({ blinkPlaying: nextPlaying }, { silent: true });
-          blinkToggle.textContent = nextPlaying ? '暂停' : '播放';
+          syncBlinkControls(panel);
           if (nextPlaying) startBlinkLoop();
           else stopBlinkLoop();
+        });
+      }
+      const blinkStep = panel.querySelector('#wsRevBlinkStep');
+      if (blinkStep) {
+        blinkStep.addEventListener('click', () => {
+          stepBlinkFrame();
         });
       }
       const blinkHz = panel.querySelector('#wsRevBlinkHz');
       if (blinkHz) {
         blinkHz.addEventListener('input', () => {
-          resolveDeps().AppStore.patchVcs({ blinkHz: parseFloat(blinkHz.value) || 1.5 }, { silent: true });
+          const clampedHz = BlinkUtils.clampBlinkHz(blinkHz.value);
+          resolveDeps().AppStore.patchVcs({ blinkHz: clampedHz }, { silent: true });
+          syncBlinkControls(panel);
         });
       }
 
@@ -4933,6 +5024,8 @@
       bindInspector: bindReviewInspector,
       unmount() {
         stopBlinkLoop();
+        revUi.disposeBlinkEnvListeners?.();
+        revUi.disposeBlinkEnvListeners = null;
         stopDiffProgressTick();
         clearWheelSettleTimer();
         revUi.dragging = false;
