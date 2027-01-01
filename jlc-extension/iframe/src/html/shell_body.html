@@ -115,7 +115,7 @@
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
       <span class="eds-ctx-seg ctx-board" id="boardInfo" title="当前加载的 PCB 设计">未加载板卡</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
-      <span class="eds-ctx-chip ctx-fixed" id="ctxRevisionChip" title="当前分支与修订版本">HEAD (未提交)</span>
+      <span class="eds-ctx-chip ctx-fixed" id="ctxRevisionChip" title="当前分支与修订版本">当前未保存修改</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
       <span class="eds-ctx-chip ctx-fixed" id="ctxBaselineChip" title="当前对比基线">基线 未选</span>
       <span class="eds-ctx-sep" aria-hidden="true">›</span>
@@ -127,7 +127,7 @@
         <span>演示预览模式 · 离线快照</span>
         <button type="button" class="btn btn-xs btn-primary eds-ctx-resync-btn" id="btnOfflineDemoConnect" title="打开本地引擎设置并升级为实时求解">连接本地引擎</button>
       </span>
-      <span class="eds-ctx-chip" id="ctxLockChip" title="二进制文件锁状态">未加锁</span>
+      <span class="eds-ctx-chip" id="ctxLockChip" title="独占文件锁状态">未加锁</span>
       <span class="eds-ctx-chip stale" id="ctxStaleChip" hidden role="status" title="画布已修改，请重新同步并检查">
         <span id="ctxStaleText">⚠ 画布已变更</span>
         <button type="button" class="btn btn-xs eds-ctx-resync-btn" id="btnCtxResync" title="重新同步当前 PCB 画布">重新同步</button>
@@ -285,7 +285,7 @@
       <div class="eds-form-row">
         <label for="cfgRepoRoot">工程目录</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgRepoRoot" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" />
+          <input id="cfgRepoRoot" type="text" readonly placeholder="例如 . 或本地工程文件夹路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" class="eds-path-masked" data-masked="1" />
           <button type="button" class="btn btn-xs btn-ghost" id="btnToggleRepoMask" aria-pressed="false" title="隐藏工程目录" aria-label="隐藏工程目录">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
@@ -297,7 +297,7 @@
       <div class="eds-form-row">
         <label for="cfgBoardPath">板文件</label>
         <div style="display:flex;gap:var(--sp-1);align-items:center;">
-          <input id="cfgBoardPath" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" />
+          <input id="cfgBoardPath" type="text" readonly placeholder="例如 board.eprj3 或相对工程目录的路径" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;" class="eds-path-masked" data-masked="1" />
           <button type="button" class="btn btn-xs btn-ghost" id="btnToggleBoardMask" aria-pressed="false" title="隐藏板文件" aria-label="隐藏板文件">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
@@ -381,7 +381,10 @@
         </div>
         <div class="eds-form-row" id="cfgWatermarkSection">
           <strong>隐式水印</strong>
-          <label><input id="cfgWatermarkEnabled" type="checkbox" /> 嵌入隐式水印</label>
+          <div style="display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;">
+              <label style="display:inline-flex;gap:4px;align-items:center;"><input id="cfgWatermarkImageEnabled" type="checkbox" /> 图片信息嵌入</label>
+              <label style="display:inline-flex;gap:4px;align-items:center;"><input id="cfgWatermarkZeroWidthEnabled" type="checkbox" /> 零宽字符嵌入</label>
+            </div>
           <label><input id="cfgWatermarkClipboardEnabled" type="checkbox" /> 启用剪贴板零宽水印</label>
           <span id="cfgWatermarkStatus" role="status"></span>
           <span class="eds-form-hint" id="cfgWatermarkHint">默认关闭。保存设置后将生效于导出文件与画布覆盖层；剪贴板零宽水印需单独开启。</span>

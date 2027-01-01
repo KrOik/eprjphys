@@ -311,7 +311,7 @@
       } else if (br || sha) {
         revEl.innerHTML = '<span class="mono">' + escapeHtml((br || 'HEAD') + (sha ? (' @' + sha) : '') + (isDirty ? '*' : '')) + '</span>';
       } else {
-        revEl.innerHTML = '<span class="mono">HEAD (未提交)</span>' + dot;
+        revEl.innerHTML = '<span class="mono">当前未保存修改</span>' + dot;
       }
     }
 
