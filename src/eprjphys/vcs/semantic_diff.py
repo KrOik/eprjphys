@@ -24,23 +24,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
+from eprjphys.vcs.semantic_diff_geometry import (
     _BOM_TRACKED_FIELDS,
-    _CRITICAL_SIGNAL_NET_RE,
-    _GROUND_NET_RE,
-    _IC_CONN_KEYWORD_RE,
-    _IC_CONN_PREFIX_RE,
-    _POWER_NET_RE,
     _SEVERITY_RANK,
     SCHEMA_DIFF_V1,
     SCHEMA_SNAPSHOT_V1,
     _angle_delta_deg,
-    _bbox_center,
-    _bbox_distance,
-    _bbox_from_points,
-    _bbox_iou,
-    _component_bboxes,
-    _component_instance_bboxes,
     _extract_meta,
     _is_critical_net,
     _is_ic_or_connector,
@@ -50,48 +39,25 @@ from eprjphys.vcs.semantic_diff_geometry import (  # noqa: F401
     _norm_str,
     _normalize_bom_item,
     _normalize_geometry,
-    _normalize_keepout,
-    _normalize_outline,
-    _normalize_pad,
-    _normalize_pour,
-    _normalize_stackup,
-    _normalize_trace,
-    _normalize_via,
-    _polygon_area,
     _q,
-    _q_opt,
-    _q_pt,
-    _stackup_copper_order,
     _union_bbox,
-    _via_layer_bucket,
     normalize_via_layers,
 )
-from eprjphys.vcs.semantic_diff_match import (  # noqa: F401
-    _canonical_ring_key,
+from eprjphys.vcs.semantic_diff_match import (
     _diff_stackup_and_outline,
-    _keepout_exact_key,
     _match_geometry_category,
-    _pad_exact_key,
-    _pair_similarity,
-    _pour_exact_key,
-    _trace_exact_key,
-    _via_exact_key,
 )
-from eprjphys.vcs.semantic_diff_physics import (  # noqa: F401
-    _build_refdes_to_nets,
-    _find_causes_for_target,
-    _normalize_physics_payload,
+from eprjphys.vcs.semantic_diff_physics import (
     attach_physics_diff,
 )
-from eprjphys.vcs.semantic_diff_render import (  # noqa: F401
-    _build_ecn_watermark_payload,
-    _md_esc,
+from eprjphys.vcs.semantic_diff_render import (
     render_ecn_csv,
     render_ecn_markdown,
     to_ai_summary,
 )
+from eprjphys.vcs.semantic_diff_schematic import compute_schematic_diff  # noqa: F401
 from eprjphys.vcs.semantic_diff_snapshot import (
-    _load_snapshot_from_path,
+    load_optional_schematic_snapshot,
     snapshot_from_board_geometry,
 )
 
@@ -110,6 +76,20 @@ __all__ = [
 
 _GEOM_KINDS: tuple[str, ...] = ("traces", "vias", "pads", "pours", "keepouts")
 
+
+
+def _load_snapshot_from_path(path: str | Path) -> dict[str, Any]:
+    target = Path(path)
+    try:
+        from eprjphys.vcs.archive import extract_board_snapshot
+
+        return extract_board_snapshot(target)
+    except ImportError:
+        from eprjphys.adapters import load_board
+
+        board = load_board(target)
+        sch_dict = load_optional_schematic_snapshot(target, board=board)
+        return snapshot_from_board_geometry(board, source_path=str(target), schematic=sch_dict)
 
 def compute_semantic_diff_from_files(
     base_path: str | Path,
@@ -531,22 +511,27 @@ def compute_semantic_diff(
         bbox_mm: list[float] | None = None,
         base_value: Any = None,
         head_value: Any = None,
+        sheet_name: str | None = None,
+        schematic_item_id: str | None = None,
     ) -> None:
-        raw_ecns.append(
-            {
-                "id": "",
-                "severity": severity,
-                "category": category,
-                "title": title,
-                "detail": detail,
-                "refdes": refdes,
-                "net": net,
-                "layer": layer,
-                "bbox_mm": bbox_mm,
-                "base_value": base_value,
-                "head_value": head_value,
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": "",
+            "severity": severity,
+            "category": category,
+            "title": title,
+            "detail": detail,
+            "refdes": refdes,
+            "net": net,
+            "layer": layer,
+            "bbox_mm": bbox_mm,
+            "base_value": base_value,
+            "head_value": head_value,
+        }
+        if sheet_name is not None:
+            entry["sheet_name"] = sheet_name
+        if schematic_item_id is not None:
+            entry["schematic_item_id"] = schematic_item_id
+        raw_ecns.append(entry)
 
     # 5a. Stackup & Outline ECNs (critical)
     if stackup_diff["outline_changed"]:
@@ -1065,6 +1050,42 @@ def compute_semantic_diff(
                 head_value=pour["id"],
             )
 
+    # 5e. Semantic schematic diff & schematic-origin ECNs
+    base_bom_first = {ref: rows[0][0] for ref, rows in base_by_ref.items() if rows}
+    head_bom_first = {ref: rows[0][0] for ref, rows in head_by_ref.items() if rows}
+    schematic_diff = compute_schematic_diff(
+        base_snapshot.get("schematic"),
+        head_snapshot.get("schematic"),
+        base_bom_by_ref=base_bom_first,
+        head_bom_by_ref=head_bom_first,
+        base_ref_bbox={ref: bb for ref, bb in base_ref_bbox.items() if bb is not None},
+        head_ref_bbox={ref: bb for ref, bb in head_ref_bbox.items() if bb is not None},
+        pad_bbox_by_pin=pad_bbox_by_pin,
+        pad_bbox_by_pin_net=pad_bbox_by_pin_net,
+        net_bboxes=net_bboxes,
+    )
+    for sch_item in schematic_diff["items"]:
+        pcb_match = sch_item.get("pcb_match") or {}
+        action_verb = (
+            "added"
+            if sch_item["change_kind"] == "added"
+            else ("removed" if sch_item["change_kind"] == "removed" else "modified")
+        )
+        _add_ecn(
+            severity=sch_item["severity"],
+            category="schematic",
+            title=f"Schematic {action_verb}: {sch_item['entity']} ({sch_item['sheet_name']})",
+            detail=sch_item["detail"],
+            refdes=sch_item.get("refdes") or pcb_match.get("refdes"),
+            net=sch_item.get("net") or pcb_match.get("net"),
+            layer=pcb_match.get("layer"),
+            bbox_mm=pcb_match.get("bbox_mm"),
+            base_value=sch_item.get("base_value"),
+            head_value=sch_item.get("head_value"),
+            sheet_name=sch_item["sheet_name"],
+            schematic_item_id=sch_item["id"],
+        )
+
     raw_ecns.sort(
         key=lambda e: (
             _SEVERITY_RANK.get(e["severity"], 9),
@@ -1076,8 +1097,13 @@ def compute_semantic_diff(
             e["detail"],
         )
     )
+    sch_ecn_by_id: dict[str, str] = {}
     for idx, item in enumerate(raw_ecns, start=1):
         item["id"] = f"ECN-{idx:03d}"
+        if item.get("schematic_item_id"):
+            sch_ecn_by_id[str(item["schematic_item_id"])] = item["id"]
+    for sch_item in schematic_diff["items"]:
+        sch_item["ecn_id"] = sch_ecn_by_id.get(sch_item["id"])
 
     risk_counts = {
         "critical": sum(1 for e in raw_ecns if e["severity"] == "critical"),
@@ -1086,6 +1112,7 @@ def compute_semantic_diff(
         "low": sum(1 for e in raw_ecns if e["severity"] == "low"),
     }
 
+    sch_summary = schematic_diff["summary"]
     total_changes = (
         len(bom_added)
         + len(bom_removed)
@@ -1101,6 +1128,7 @@ def compute_semantic_diff(
         + len(stackup_diff["added_layers"])
         + len(stackup_diff["removed_layers"])
         + len(stackup_diff["modified_layers"])
+        + sch_summary["total_changes"]
     )
 
     unchanged_canonical = total_changes == 0
@@ -1118,6 +1146,10 @@ def compute_semantic_diff(
         "geometry_added": geometry_added,
         "geometry_removed": geometry_removed,
         "geometry_modified": geometry_modified,
+        "schematic_changes": sch_summary["total_changes"],
+        "schematic_added": sch_summary["added"],
+        "schematic_removed": sch_summary["removed"],
+        "schematic_modified": sch_summary["modified"],
         "unchanged_canonical": unchanged_canonical,
     }
 
@@ -1133,6 +1165,7 @@ def compute_semantic_diff(
         "netlist_diff": netlist_diff,
         "stackup_diff": stackup_diff,
         "layer_diff": layer_diff,
+        "schematic_diff": schematic_diff,
         "ecn_items": raw_ecns,
         "base_meta": base_meta,
         "head_meta": head_meta,

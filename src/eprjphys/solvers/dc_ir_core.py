@@ -39,36 +39,9 @@ from eprjphys.solvers.mesh_geometry import (
     LayerCopperSpec,
     Point2D,
     ViaSpec,
-    board_layer_z_positions_mm,
-    coerce_layer_spec,
-    coerce_via_spec,
-    extract_polygonal,
-    iter_geom_parts,
     pad_copper_layer,
-    rasterize_geometry,
-    rasterize_part_boxes,
-    rasterize_trace_supercover,
-    resolve_layer_z_mm,
-    terminal_to_mask,
-    to_polygon_geom,
-    trace_to_polygon,
 )
 from eprjphys.solvers.parallel_linalg import ParallelSpdSolver, amg_hierarchy
-
-# Compatibility shims for legacy private geometry imports from dc_ir_core.
-_board_layer_z_positions_mm = board_layer_z_positions_mm
-_coerce_layer_spec = coerce_layer_spec
-_coerce_via_spec = coerce_via_spec
-_extract_polygonal = extract_polygonal
-_iter_geom_parts = iter_geom_parts
-_pad_copper_layer = pad_copper_layer
-_rasterize_geometry = rasterize_geometry
-_rasterize_part_boxes = rasterize_part_boxes
-_rasterize_trace_supercover = rasterize_trace_supercover
-_resolve_layer_z_mm = resolve_layer_z_mm
-_terminal_to_mask = terminal_to_mask
-_to_polygon_geom = to_polygon_geom
-_trace_to_polygon = trace_to_polygon
 
 # Preserve the existing solver facade while geometry lives in mesh_25d.
 __all__ = [
@@ -85,18 +58,6 @@ __all__ = [
     "resolve_board_terminals",
     "solve_dc_ir_25d",
     "Point2D",
-    "_board_layer_z_positions_mm",
-    "_coerce_layer_spec",
-    "_coerce_via_spec",
-    "_extract_polygonal",
-    "_iter_geom_parts",
-    "_rasterize_geometry",
-    "_rasterize_part_boxes",
-    "_rasterize_trace_supercover",
-    "_resolve_layer_z_mm",
-    "_terminal_to_mask",
-    "_to_polygon_geom",
-    "_trace_to_polygon",
 ]
 
 
@@ -222,7 +183,7 @@ def resolve_board_terminals(
                 resolved_sources.append(
                     TerminalSpec(
                         name=f"{pad.refdes}.{pad.pin}",
-                        layer=_pad_copper_layer(pad, copper_names),
+                        layer=pad_copper_layer(pad, copper_names),
                         region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                         voltage_v=v_source,
                     )
@@ -335,7 +296,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=cur,
                 )
@@ -370,7 +331,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=cur,
                 )
@@ -386,7 +347,7 @@ def resolve_board_terminals(
             resolved_sinks.append(
                 TerminalSpec(
                     name=f"{pad.refdes}.{pad.pin}",
-                    layer=_pad_copper_layer(pad, copper_names),
+                    layer=pad_copper_layer(pad, copper_names),
                     region=(pad.x_mm, pad.y_mm, pad.width_mm, pad.height_mm),
                     current_a=per_pad_current,
                 )
@@ -1084,11 +1045,10 @@ class CachedDCIRModel:
 
         joule_power_map_w = self.project_edge_power(edge_power)
 
-        j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
         if self.has_cut_cells:
-            j_mag = self._piece_current_density(cell_voltage, eg[:len(self.eu_in)])
+            j_mag, j_x, j_y = self._piece_current_density(cell_voltage, eg[:len(self.eu_in)])
         else:
-            j_mag = self._lattice_current_density(voltage_v, sigma_field)
+            j_mag, j_x, j_y = self._lattice_current_density(voltage_v, sigma_field)
 
         via_results: list[ViaCurrentResult] = []
         mean_t = float(np.mean(temp_field))
@@ -1285,6 +1245,8 @@ class CachedDCIRModel:
             active_mask=self.active_mask,
             voltage_v=voltage_v,
             current_density_a_per_mm2=j_mag,
+            current_density_x_a_per_mm2=j_x,
+            current_density_y_a_per_mm2=j_y,
             joule_power_map_w=joule_power_map_w,
             max_ir_drop_v=max_ir_drop_v,
             sink_avg_ir_drop_v=sink_avg_ir_drop_v,
@@ -1373,7 +1335,7 @@ class CachedDCIRModel:
 
     def _piece_current_density(
         self, cell_voltage: np.ndarray, conductance: np.ndarray
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """First flux moment divided by piece volume, with a face-throat lower bound (A/mm2)."""
         if self._density_stencil is None:
             self._density_stencil = self._build_density_stencil()
@@ -1382,6 +1344,7 @@ class CachedDCIRModel:
         flux = np.bincount(target, weights=sign * branch[idx], minlength=len(u))[group] * frac
         coords = self.copper_coords
         volume = self.mesh.node_area_mm2 * (self.thicknesses_m[coords[:, 0]] * 1e3)
+        comps = []
         moment = []
         throat = np.zeros(self.n_copper)
         # A split face can include a zero-width endpoint alongside an open
@@ -1395,18 +1358,37 @@ class CachedDCIRModel:
         for d in (0, 1):
             comp = np.bincount(u, weights=flux * arm_u[:, d], minlength=self.n_copper)
             comp -= np.bincount(v, weights=flux * arm_v[:, d], minlength=self.n_copper)
+            comps.append(comp)
             moment.append(comp / volume)
         magnitude = np.maximum(np.hypot(*moment), throat)
-        raster = np.full(self.copper_mask.shape, np.nan)
+        shape = self.copper_mask.shape
+        raster = np.full(shape, np.nan, dtype=np.float64)
         act = self.active_copper_flags
-        np.fmax.at(raster, tuple(coords[act].T), magnitude[act])
-        return raster
+        act_idx = tuple(coords[act].T)
+        np.fmax.at(raster, act_idx, magnitude[act])
+
+        # Volume-weighted average of signed vector components for cells with multiple pieces.
+        vol_sum = np.zeros(shape, dtype=np.float64)
+        cx_sum = np.zeros(shape, dtype=np.float64)
+        cy_sum = np.zeros(shape, dtype=np.float64)
+        np.add.at(vol_sum, act_idx, volume[act])
+        np.add.at(cx_sum, act_idx, comps[0][act])
+        np.add.at(cy_sum, act_idx, comps[1][act])
+        has_vol = vol_sum > 0.0
+        jx_raster = np.full(shape, np.nan, dtype=np.float64)
+        jy_raster = np.full(shape, np.nan, dtype=np.float64)
+        jx_raster[has_vol] = cx_sum[has_vol] / vol_sum[has_vol]
+        jy_raster[has_vol] = cy_sum[has_vol] / vol_sum[has_vol]
+        return raster, jx_raster, jy_raster
 
     def _lattice_current_density(
         self, voltage_v: np.ndarray, sigma_field: np.ndarray
-    ) -> np.ndarray:
-        j_mag = np.full((self.n_layers, self.ny, self.nx), np.nan, dtype=np.float64)
-        jx_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        shape = (self.n_layers, self.ny, self.nx)
+        j_mag = np.full(shape, np.nan, dtype=np.float64)
+        j_x = np.full(shape, np.nan, dtype=np.float64)
+        j_y = np.full(shape, np.nan, dtype=np.float64)
+        jx_sum = np.zeros(shape, dtype=np.float64)
         if np.any(self.valid_dx):
             dv_x = voltage_v[:, :, 1:] - voltage_v[:, :, :-1]
             s_harm_x = (
@@ -1419,7 +1401,7 @@ class CachedDCIRModel:
             jx_sum[:, :, :-1] += jx_edge
             jx_sum[:, :, 1:] += jx_edge
 
-        jy_sum = np.zeros((self.n_layers, self.ny, self.nx), dtype=np.float64)
+        jy_sum = np.zeros(shape, dtype=np.float64)
         if np.any(self.valid_dy):
             dv_y = voltage_v[:, 1:, :] - voltage_v[:, :-1, :]
             s_harm_y = (
@@ -1434,10 +1416,10 @@ class CachedDCIRModel:
 
         jx_cell = jx_sum / self.jx_denom
         jy_cell = jy_sum / self.jy_denom
-        j_mag[self.active_mask] = (
-            np.hypot(jx_cell[self.active_mask], jy_cell[self.active_mask]) * 1.0e-6
-        )
-        return j_mag
+        j_x[self.active_mask] = jx_cell[self.active_mask] * 1.0e-6
+        j_y[self.active_mask] = jy_cell[self.active_mask] * 1.0e-6
+        j_mag[self.active_mask] = np.hypot(j_x[self.active_mask], j_y[self.active_mask])
+        return j_mag, j_x, j_y
 
 
 def solve_dc_ir_25d(

@@ -163,7 +163,7 @@ def test_fixed_catalog_rejects_obsolete_actions_on_stdio() -> None:
 def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True, dynamic_toolsets=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         requests: list[dict[str, Any]] = [
@@ -220,7 +220,7 @@ def test_stdio_tunnel_relays_compact_calls_to_bridge() -> None:
 def test_http_bridge_streamable_http_profiles_resources_and_peers_empty_hint() -> None:
     srv = BridgeServer(("127.0.0.1", 0), quiet=True)
     port = int(srv.server_address[1])
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
 

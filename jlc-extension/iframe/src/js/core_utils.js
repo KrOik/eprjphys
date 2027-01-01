@@ -245,3 +245,119 @@
       escapeCsv,
     };
   })();
+
+  const BlinkUtils = (() => {
+    const MIN_HZ = 0.5;
+    const DEFAULT_HZ = 1.0;
+    const MAX_HZ = 2.0;
+    const STEP_HZ = 0.25;
+    const MIN_HALF_CYCLE_MS = 250;
+    const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+    /**
+     * Clamp a blink frequency (Hz) into the WCAG 2.2 SC 2.3.1 safe range [0.5, 2.0].
+     * Non-finite or non-positive values fall back to DEFAULT_HZ (1.0 Hz).
+     * @param {unknown} rawHz
+     * @returns {number}
+     */
+    function clampBlinkHz(rawHz) {
+      const n = Number(rawHz);
+      if (!Number.isFinite(n) || n <= 0) return DEFAULT_HZ;
+      return Math.min(MAX_HZ, Math.max(MIN_HZ, n));
+    }
+
+    /**
+     * Compute the safe half-cycle interval in milliseconds (minimum 250 ms for 2.0 Hz).
+     * @param {unknown} rawHz
+     * @returns {number}
+     */
+    function blinkHalfCycleMs(rawHz) {
+      return Math.max(MIN_HALF_CYCLE_MS, 500 / clampBlinkHz(rawHz));
+    }
+
+    /**
+     * Format a clamped blink frequency value string (e.g. '1.0', '0.75', '2.0').
+     * @param {unknown} rawHz
+     * @returns {string}
+     */
+    function formatBlinkHzValue(rawHz) {
+      const hz = clampBlinkHz(rawHz);
+      return Number.isInteger(hz * 2) ? hz.toFixed(1) : hz.toFixed(2);
+    }
+
+    /**
+     * Format a clamped blink frequency with Hz unit (e.g. '1.0 Hz', '1.25 Hz').
+     * @param {unknown} rawHz
+     * @returns {string}
+     */
+    function formatBlinkHz(rawHz) {
+      return formatBlinkHzValue(rawHz) + ' Hz';
+    }
+
+    /**
+     * Return true when the user prefers reduced motion via media query.
+     * @returns {boolean}
+     */
+    function prefersReducedMotion() {
+      return typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        Boolean(window.matchMedia(REDUCED_MOTION_QUERY).matches);
+    }
+
+    /**
+     * Return the initial blink playback state (paused when reduced motion is active).
+     * @returns {boolean}
+     */
+    function defaultBlinkPlaying() {
+      return !prefersReducedMotion();
+    }
+
+    /**
+     * Subscribe to prefers-reduced-motion media query changes with legacy addListener fallback.
+     * @param {(matches: boolean) => void} onChange
+     * @returns {() => void}
+     */
+    function subscribeReducedMotion(onChange) {
+      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function' || typeof onChange !== 'function') {
+        return () => {};
+      }
+      const mql = window.matchMedia(REDUCED_MOTION_QUERY);
+      if (!mql) return () => {};
+      const handler = (ev) => {
+        onChange(Boolean(ev && typeof ev.matches === 'boolean' ? ev.matches : mql.matches));
+      };
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', handler);
+        return () => {
+          if (typeof mql.removeEventListener === 'function') {
+            mql.removeEventListener('change', handler);
+          }
+        };
+      }
+      if (typeof mql.addListener === 'function') {
+        mql.addListener(handler);
+        return () => {
+          if (typeof mql.removeListener === 'function') {
+            mql.removeListener(handler);
+          }
+        };
+      }
+      return () => {};
+    }
+
+    return {
+      MIN_HZ,
+      DEFAULT_HZ,
+      MAX_HZ,
+      STEP_HZ,
+      MIN_HALF_CYCLE_MS,
+      REDUCED_MOTION_QUERY,
+      clampBlinkHz,
+      blinkHalfCycleMs,
+      formatBlinkHzValue,
+      formatBlinkHz,
+      prefersReducedMotion,
+      defaultBlinkPlaying,
+      subscribeReducedMotion,
+    };
+  })();

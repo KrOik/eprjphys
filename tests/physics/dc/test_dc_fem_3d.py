@@ -444,6 +444,401 @@ def test_benchmark_reference_3d_calibrations(
     assert filled_via.passed, f"Filled via calibration failed: {filled_via}"
 
 
+@pytest.mark.parametrize(
+    ("drill_mm", "plating_um", "expected_j"),
+    [
+        (0.30, 20.0, 1.0 / (np.pi * (0.15**2 - 0.13**2))),  # 56.84 A/mm^2
+        (0.25, 18.0, 1.0 / (np.pi * (0.125**2 - 0.107**2))),  # 76.22 A/mm^2
+    ],
+)
+@pytest.mark.parametrize("dx_mm", [0.15, 0.10, 0.05])
+def test_3d_hollow_plated_via_mid_barrel_intrinsic_j_matches_analytical(
+    drill_mm: float, plating_um: float, dx_mm: float, expected_j: float
+) -> None:
+    """Mid-barrel |J|_3D matches analytical I / A_cu within 1% across meshes while conserving R and P."""
+    pytest.importorskip("skfem")
+    t_m = oz_to_m(2.0)
+    t_mm = t_m * 1.0e3
+    h_diel_mm = 1.6
+    l_top = LayerCopperSpec("Top", t_m, polygons=[box(0.0, 0.0, 2.0, 2.0)], z_mm=0.5 * t_mm)
+    l_bot = LayerCopperSpec(
+        "Bot", t_m, polygons=[box(0.0, 0.0, 2.0, 2.0)], z_mm=t_mm + h_diel_mm + 0.5 * t_mm
+    )
+    via = ViaSpec(
+        x_mm=1.0,
+        y_mm=1.0,
+        drill_mm=drill_mm,
+        start_layer="Top",
+        end_layer="Bot",
+        pad_mm=0.7,
+        plating_m=plating_um * 1.0e-6,
+    )
+    # Symmetric full-pad top source and bottom sink to drive pure 1 A axial barrel current.
+    src = TerminalSpec("SRC", "Top", box(0.0, 0.0, 2.0, 2.0), voltage_v=1.0)
+    snk = TerminalSpec("SNK", "Bot", box(0.0, 0.0, 2.0, 2.0), current_a=1.0)
+
+    res = solve_dc_fem_3d(
+        [l_top, l_bot],
+        [via],
+        [src],
+        [snk],
+        bounds_mm=(0.0, 0.0, 2.0, 2.0),
+        temp_c=25.0,
+        config=Roi3DConfig(dx_mm=dx_mm, dy_mm=dx_mm, nz_copper=2, nz_via=6, max_dofs_3d=60_000),
+    )
+
+    _assert_balance_1e10(res)
+    # Conservation of Joule power and effective resistance (P = I^2 * R).
+    assert res.joule_power_w == pytest.approx(
+        res.total_current_a**2 * res.effective_resistance_ohm, rel=1.0e-10
+    )
+
+    # Select mid-barrel elements in the central z-slices of the dielectric gap.
+    z_mid = t_mm + 0.5 * h_diel_mm
+    z_centers = res.element_centers_mm[2]
+    mid_mask = np.abs(z_centers - z_mid) < 0.15 * h_diel_mm
+    assert np.any(mid_mask)
+    mid_barrel_j = float(np.max(res.element_j_mag_a_per_mm2[mid_mask]))
+
+    rel_err = abs(mid_barrel_j - expected_j) / expected_j
+    assert rel_err < 0.01, (
+        f"drill={drill_mm}mm plating={plating_um}um dx={dx_mm}mm: "
+        f"mid-barrel |J|={mid_barrel_j:.3f} vs analytical {expected_j:.3f} ({rel_err * 100:.2f}%)"
+    )
+
+
+def _make_diagonal_two_layer_board(orientation: str) -> BoardGeometry:
+    t_m = oz_to_m(2.0)
+    board = BoardGeometry(
+        f"diag_board_{orientation}",
+        stackup=[
+            StackupLayer("Top", 0, "copper", t_m),
+            StackupLayer("Core", 1, "dielectric", 0.8e-3),
+            StackupLayer("Bot", 2, "copper", t_m),
+        ],
+    )
+    board.polygons.append(
+        CopperPolygon("PWR", "Top", ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)))
+    )
+    board.polygons.append(
+        CopperPolygon("PWR", "Bot", ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)))
+    )
+    if orientation == "diag_a":
+        board.pads.append(Pad("J1", "1", "PWR", "Top", 1.0, 1.0, 1.0, 1.0))
+        board.pads.append(Pad("U1", "1", "PWR", "Bot", 9.0, 9.0, 1.0, 1.0))
+    else:
+        board.pads.append(Pad("J1", "1", "PWR", "Top", 1.0, 9.0, 1.0, 1.0))
+        board.pads.append(Pad("U1", "1", "PWR", "Bot", 9.0, 1.0, 1.0, 1.0))
+    board.vias.append(
+        Via(
+            net="PWR",
+            x_mm=5.0,
+            y_mm=5.0,
+            drill_mm=0.35,
+            pad_mm=0.7,
+            start_layer="Top",
+            end_layer="Bot",
+            plating_m=20.0e-6,
+        )
+    )
+    return board
+
+
+@pytest.mark.parametrize("orientation", ["diag_a", "diag_b"])
+def test_3d_diagonal_flow_roi_corner_kcl_and_zero_overwritten_outflow(
+    orientation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two-pass perimeter BC assignment leaves zero overwritten outflow DOFs and conserves raw coarse outflow."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers import dc_fem_3d as fem_mod
+    from eprjphys.solvers.dc_ir_core import resolve_board_terminals
+
+    board = _make_diagonal_two_layer_board(orientation)
+    coarse = solve_dc_ir_from_board(
+        board,
+        "PWR",
+        source_refs=("J1",),
+        sink_refs=("U1",),
+        v_source=5.0,
+        total_current_a=5.0,
+        dx_mm=0.5,
+        dy_mm=0.5,
+    )
+    layer_names = tuple(layer.name for layer in board.copper_layers())
+    sources, sinks, _ = resolve_board_terminals(
+        board, "PWR", source_refs=("J1",), sink_refs=("U1",), v_source=5.0, total_current_a=5.0, layer_names=layer_names
+    )
+
+    captured: dict[str, object] = {}
+    orig_assemble = fem_mod._assemble_and_solve_3d
+
+    def _spy_assemble(*args, **kwargs):
+        dir_mask = kwargs["dir_mask"]
+        nodal_rhs = kwargs["nodal_rhs"]
+        captured["overwritten_outflow_dofs"] = int(np.count_nonzero(dir_mask & (nodal_rhs != 0.0)))
+        captured["applied_free_outflow_a"] = float(-np.sum(nodal_rhs[(~dir_mask) & (nodal_rhs < 0.0)]))
+        captured["expected_free_outflow_a"] = kwargs.get("expected_free_outflow_a")
+        return orig_assemble(*args, **kwargs)
+
+    monkeypatch.setattr(fem_mod, "_assemble_and_solve_3d", _spy_assemble)
+
+    roi_box = RoiBox(3.0, 3.0, 7.0, 7.0, reason="diagonal_kcl")
+    fem = solve_dc_fem_3d_roi(
+        board,
+        "PWR",
+        coarse,
+        roi_box,
+        resolved_sources=sources,
+        resolved_sinks=sinks,
+        config=Roi3DConfig(dx_mm=0.25, dy_mm=0.25, nz_copper=2, nz_via=3, max_dofs_3d=40_000),
+        bc_mode="flux_matched",
+    )
+
+    assert fem is not None
+    assert fem.bc_mode == "flux_matched"
+    assert captured["overwritten_outflow_dofs"] == 0
+    expected_out = float(captured["expected_free_outflow_a"])
+    applied_out = float(captured["applied_free_outflow_a"])
+    assert expected_out > 0.0
+    assert abs(applied_out - expected_out) / expected_out < 1.0e-10
+    _assert_balance_1e10(fem)
+
+
+def test_3d_dropped_boundary_rhs_fails_balance_check() -> None:
+    """Dropped Neumann RHS on a Dirichlet DOF must fail DcBalance.passed instead of passing silently."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers import dc_fem_3d as fem_mod
+
+    layer = LayerCopperSpec(name="Top", thickness_m=oz_to_m(2.0), polygons=[box(0.0, 0.0, 2.0, 1.0)], z_mm=0.035)
+    roi_box = RoiBox(0.0, 0.0, 2.0, 1.0)
+    hex_mesh = fem_mod._build_3d_hex_mesh(
+        [layer],
+        (0.035,),
+        [],
+        roi_box,
+        dx_mm=0.5,
+        dy_mm=0.5,
+        nz_copper=2,
+        nz_via=2,
+        max_dofs_3d=10_000,
+        strict_dof_limit=False,
+    )
+    sigma_e, sigma_j = fem_mod._evaluate_element_conductivities(hex_mesh, [layer], 25.0)
+    n_dofs = hex_mesh.mesh.nvertices
+    dir_mask = np.zeros(n_dofs, dtype=bool)
+    dir_val = np.zeros(n_dofs, dtype=np.float64)
+    nodal_rhs = np.zeros(n_dofs, dtype=np.float64)
+
+    # Pin x=0 face as Dirichlet and inject outflow on x=max face, plus a corrupted load on a Dirichlet DOF.
+    left_dofs = hex_mesh.grid_to_dof[:, :, 0].ravel()
+    left_dofs = left_dofs[left_dofs >= 0]
+    right_dofs = hex_mesh.grid_to_dof[:, :, -1].ravel()
+    right_dofs = right_dofs[right_dofs >= 0]
+    dir_mask[left_dofs] = True
+    dir_val[left_dofs] = 3.3
+    nodal_rhs[right_dofs] = -1.0 / len(right_dofs)
+    nodal_rhs[left_dofs[0]] = -0.05  # Dropped on Dirichlet DOF!
+
+    res = fem_mod._assemble_and_solve_3d(
+        hex_mesh=hex_mesh,
+        sigma_e=sigma_e,
+        sigma_j=sigma_j,
+        dir_mask=dir_mask,
+        dir_val=dir_val,
+        nodal_rhs=nodal_rhs,
+        roi_box=roi_box,
+        layer_specs=[layer],
+        layer_z_mm=(0.035,),
+        nz_copper=2,
+        nz_via=2,
+        bc_mode="flux_matched",
+        expected_free_outflow_a=1.05,
+    )
+    assert res.balance.passed is False
+    assert res.balance.port_imbalance_a >= 0.049
+
+
+def test_schur_and_coupled_roi_populate_3d_fem_postpass() -> None:
+    """Schur and explicit coupled_roi modes run 3D ROI post-pass and populate fem_3d_result on every ROI."""
+    pytest.importorskip("skfem")
+    from eprjphys.solvers.dc_types import CoupledRoiConfig
+
+    board = _make_two_layer_via_board(oz=4.0)
+    roi_box = RoiBox(3.0, 0.25, 5.0, 1.75, reason="via_cluster")
+    cfg_3d = Roi3DConfig(dx_mm=0.1, dy_mm=0.1, nz_copper=3, nz_via=4, max_dofs_3d=25_000)
+
+    # 1. solve_dc_ir_from_board with roi_bc_mode="schur" and refine_3d_rois=True
+    res_schur = solve_dc_ir_from_board(
+        board,
+        "PWR",
+        source_refs=("J1",),
+        sink_refs=("U1",),
+        v_source=5.0,
+        total_current_a=8.0,
+        dx_mm=0.25,
+        dy_mm=0.25,
+        roi_bc_mode="schur",
+        refine_3d_rois=True,
+        roi_3d_config=cfg_3d,
+        rois=[roi_box],
+    )
+    assert res_schur.roi_refinement is not None
+    assert len(res_schur.roi_refinement.rois) >= 1
+    assert all(r.fem_3d_result is not None for r in res_schur.roi_refinement.rois)
+    summary_schur = res_schur.roi_refinement.to_summary_dict()
+    assert summary_schur["bc_mode"] == "schur"
+    assert summary_schur["fem_3d_roi_count"] == len(res_schur.roi_refinement.rois)
+    assert summary_schur["peak_j_3d_a_per_mm2"] > 0.0
+    assert summary_schur["fem_3d_balance_passed"] is True
+
+    # 2. solve_dc_ir_from_board with explicit coupled_roi and refine_3d_rois=True
+    res_coupled = solve_dc_ir_from_board(
+        board,
+        "PWR",
+        source_refs=("J1",),
+        sink_refs=("U1",),
+        v_source=5.0,
+        total_current_a=8.0,
+        dx_mm=0.25,
+        dy_mm=0.25,
+        coupled_roi=CoupledRoiConfig(rois=(roi_box,), factor=2),
+        refine_3d_rois=True,
+        roi_3d_config=cfg_3d,
+    )
+    assert res_coupled.roi_refinement is not None
+    assert len(res_coupled.roi_refinement.rois) >= 1
+    assert all(r.fem_3d_result is not None for r in res_coupled.roi_refinement.rois)
+
+    # 3. solve_roi_refined_ir with bc_mode="schur" and use_3d_fem=True
+    roi_schur = solve_roi_refined_ir(
+        board,
+        "PWR",
+        source_refs=("J1",),
+        sink_refs=("U1",),
+        v_source=5.0,
+        total_current_a=8.0,
+        dx_coarse_mm=0.25,
+        dy_coarse_mm=0.25,
+        bc_mode="schur",
+        use_3d_fem=True,
+        roi_3d_config=cfg_3d,
+        rois=[roi_box],
+    )
+    assert roi_schur is not None
+    assert len(roi_schur.rois) >= 1
+    assert all(r.fem_3d_result is not None for r in roi_schur.rois)
+    for r in roi_schur.rois:
+        assert r.fem_3d_result is not None
+        _assert_balance_1e10(r.fem_3d_result)
+
+
+@pytest.mark.integration
+def test_cli_service_and_mcp_refine_3d_rois_wiring(tmp_path, capsys) -> None:
+    """CLI, power_service, and MCP power tools execute 3D ROI refinement and emit 3D KPIs."""
+    pytest.importorskip("skfem")
+    import json
+    from pathlib import Path
+
+    from conftest import McpSyncTestClient
+    from eprjphys.cli.main import main
+    from eprjphys.services.power_service import run_power_heatmap, run_power_solve
+
+    board = (
+        Path(__file__).resolve().parents[3] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
+    )
+
+    # 1. CLI power solve --refine-3d-rois
+    solve_json = tmp_path / "solve_3d.json"
+    rc = main(
+        [
+            "power",
+            "solve",
+            str(board),
+            "--engine",
+            "local",
+            "--refine-3d-rois",
+            "--skip-return-path",
+            "--out-json",
+            str(solve_json),
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+    solved = json.loads(solve_json.read_text(encoding="utf-8"))
+    roi_solve = solved["roi_refinement"]
+    assert roi_solve["fem_3d_roi_count"] >= 1
+    assert roi_solve["peak_j_3d_a_per_mm2"] > 0.0
+    assert "max_vertical_drop_mv" in roi_solve
+    assert roi_solve["fem_3d_balance_passed"] is True
+
+    # 2. CLI power heatmap --refine-3d-rois
+    heatmap_html = tmp_path / "heatmap_3d.html"
+    rc_hm = main(
+        [
+            "power",
+            "heatmap",
+            str(board),
+            "--output",
+            str(heatmap_html),
+            "--refine-3d-rois",
+            "--skip-return-path",
+        ]
+    )
+    assert rc_hm == 0
+    hm_out = json.loads(capsys.readouterr().out)
+    assert hm_out["roi_refinement"]["fem_3d_roi_count"] >= 1
+    assert hm_out["roi_refinement"]["peak_j_3d_a_per_mm2"] > 0.0
+
+    # 3. power_service run_power_solve & run_power_heatmap with refine_3d_rois=True
+    svc_solve = run_power_solve(
+        board,
+        refine_3d_rois=True,
+        skip_return_path=True,
+        surface="mcp",
+    )
+    assert svc_solve["roi_refinement"]["fem_3d_roi_count"] >= 1
+    assert svc_solve["roi_refinement"]["peak_j_3d_a_per_mm2"] > 0.0
+
+    svc_hm = run_power_heatmap(
+        board,
+        tmp_path / "svc_heatmap_3d.html",
+        validate_path=False,
+        refine_3d_rois=True,
+        skip_return_path=True,
+        surface="mcp",
+    )
+    assert svc_hm["roi_refinement"]["fem_3d_roi_count"] >= 1
+    assert svc_hm["roi_refinement"]["peak_j_3d_a_per_mm2"] > 0.0
+
+    # 4. MCP eprjphys_power_solve & eprjphys_power_heatmap with refine_3d_rois=True
+    client = McpSyncTestClient()
+    mcp_solve = client.call_dict(
+        "eprjphys_power_solve",
+        {
+            "board_path": str(board),
+            "refine_3d_rois": True,
+            "skip_return_path": True,
+        },
+    )
+    assert mcp_solve["ok"], mcp_solve
+    assert mcp_solve["roi_refinement"]["fem_3d_roi_count"] >= 1
+    assert mcp_solve["roi_refinement"]["peak_j_3d_a_per_mm2"] > 0.0
+    assert mcp_solve["roi_refinement"]["fem_3d_balance_passed"] is True
+
+    mcp_hm = client.call_dict(
+        "eprjphys_power_heatmap",
+        {
+            "board_path": str(board),
+            "output_html": str(tmp_path / "mcp_heatmap_3d.html"),
+            "refine_3d_rois": True,
+            "skip_return_path": True,
+        },
+    )
+    assert mcp_hm["ok"], mcp_hm
+    assert mcp_hm["roi_refinement"]["fem_3d_roi_count"] >= 1
+    assert mcp_hm["roi_refinement"]["peak_j_3d_a_per_mm2"] > 0.0
+
+
 def test_3d_plated_via_current_density_mesh_independence() -> None:
     """Single plated through-hole via reports mesh-independent true copper barrel |J| across dxy=0.15..0.80 mm."""
     pytest.importorskip("skfem")

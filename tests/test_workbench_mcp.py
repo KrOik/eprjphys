@@ -41,7 +41,7 @@ def bridge(tmp_path, monkeypatch):
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "private"))
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
     server = create_bridge_server(port=0, quiet=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     sessions: dict[str, ClientSession] = {}
     with (

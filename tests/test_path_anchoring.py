@@ -192,7 +192,7 @@ def test_new_schema_gains_anchoring_automatically_and_startup_is_lightweight(tmp
     assert proc.returncode == 0, proc.stderr
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 def test_stdio_tunnel_anchors_patterns_audit_and_plan_steps(tmp_path: Path) -> None:
     """Verify board_patterns, board_layout_audit, plan_run, and kit dispatch anchoring."""
     # 1. eprjphys_board_patterns
@@ -524,7 +524,7 @@ def test_cross_directory_daemon_calls_anchor_all_repro_cases(
     # Start daemon while real process cwd stays at daemon_dir (empty of client files).
     monkeypatch.chdir(daemon_dir)
     server = create_bridge_server(port=0, quiet=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     class _ClientPath(type(Path())):

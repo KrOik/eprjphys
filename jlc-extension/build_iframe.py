@@ -37,6 +37,8 @@ HOST_SRC_PATH = EXT_DIR / "src" / "index.js"
 HOST_OUTPUT_PATH = EXT_DIR / "dist" / "index.js"
 BRIDGE_PROTOCOL_PATH = SRC_DIR / "js" / "bridge_protocol.js"
 BRIDGE_PROTOCOL_MARKER = "/* @@bridge-protocol */"
+BOARD_LOAD_WORKER_PATH = SRC_DIR / "js" / "board_load_worker.js"
+BOARD_LOAD_WORKER_MARKER = "/* @@board-load-worker */"
 
 INCLUDE_RE = re.compile(r"^@@include ([A-Za-z0-9_./-]+)$")
 TOKENS_DIRECTIVE = "@@eds-tokens"
@@ -65,22 +67,33 @@ def _extract_shared_section(text: str, section: str, source_label: str) -> str:
 def assemble_host(
     host_src_path: Path = HOST_SRC_PATH,
     protocol_path: Path = BRIDGE_PROTOCOL_PATH,
+    worker_path: Path = BOARD_LOAD_WORKER_PATH,
 ) -> str:
-    """Deterministically assemble ``dist/index.js`` from ``src/index.js`` + shared protocol."""
+    """Deterministically assemble ``dist/index.js`` from ``src/index.js`` + shared helpers."""
     if not host_src_path.is_file():
         raise IframeBuildError(f"Missing host entry source: {host_src_path}")
     if not protocol_path.is_file():
         raise IframeBuildError(f"Missing shared bridge protocol: {protocol_path}")
+    if not worker_path.is_file():
+        raise IframeBuildError(f"Missing shared board load worker: {worker_path}")
     host_src = _read_text_lf(host_src_path)
     if BRIDGE_PROTOCOL_MARKER not in host_src:
         raise IframeBuildError(f"Missing {BRIDGE_PROTOCOL_MARKER} marker in {host_src_path.name}")
+    if BOARD_LOAD_WORKER_MARKER not in host_src:
+        raise IframeBuildError(f"Missing {BOARD_LOAD_WORKER_MARKER} marker in {host_src_path.name}")
     protocol_body = _extract_shared_section(
         _read_text_lf(protocol_path), "bridge protocol", protocol_path.name
     )
+    worker_body = _extract_shared_section(
+        _read_text_lf(worker_path), "board load worker", worker_path.name
+    )
     out_lines: list[str] = []
     for line in host_src.split("\n"):
-        if line.strip() == BRIDGE_PROTOCOL_MARKER:
+        stripped = line.strip()
+        if stripped == BRIDGE_PROTOCOL_MARKER:
             out_lines.append(protocol_body)
+        elif stripped == BOARD_LOAD_WORKER_MARKER:
+            out_lines.append(worker_body)
         else:
             out_lines.append(line)
     return "\n".join(out_lines)
@@ -90,13 +103,14 @@ def check_host(
     output_path: Path = HOST_OUTPUT_PATH,
     host_src_path: Path = HOST_SRC_PATH,
     protocol_path: Path = BRIDGE_PROTOCOL_PATH,
+    worker_path: Path = BOARD_LOAD_WORKER_PATH,
 ) -> list[str]:
     """Return human-readable problems if ``dist/index.js`` differs from ``src/index.js``."""
     if not host_src_path.is_file():
         return []
     if not output_path.is_file():
         return [f"Missing generated host bundle: {output_path}"]
-    expected = assemble_host(host_src_path, protocol_path)
+    expected = assemble_host(host_src_path, protocol_path, worker_path)
     actual = _read_text_lf(output_path)
     if expected == actual:
         return []
@@ -105,7 +119,7 @@ def check_host(
             actual.split("\n"),
             expected.split("\n"),
             fromfile="dist/index.js (generated)",
-            tofile="dist/index.js (assembled from src/index.js + bridge_protocol.js)",
+            tofile="dist/index.js (assembled from src/index.js + bridge_protocol.js + board_load_worker.js)",
             lineterm="",
             n=1,
         )
@@ -120,11 +134,12 @@ def write_host(
     output_path: Path = HOST_OUTPUT_PATH,
     host_src_path: Path = HOST_SRC_PATH,
     protocol_path: Path = BRIDGE_PROTOCOL_PATH,
+    worker_path: Path = BOARD_LOAD_WORKER_PATH,
 ) -> bool:
     """Write ``dist/index.js`` with deterministic LF line endings. Returns True when changed."""
     if not host_src_path.is_file():
         return False
-    text = assemble_host(host_src_path, protocol_path)
+    text = assemble_host(host_src_path, protocol_path, worker_path)
     encoded = text.encode("utf-8")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.is_file() and output_path.read_bytes() == encoded:
