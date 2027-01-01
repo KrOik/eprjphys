@@ -47,7 +47,7 @@ def bridge(tmp_path, monkeypatch):
     reset_default_tracker()
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
     server = create_bridge_server(port=0, quiet=True, cache_dir=tmp_path / "cache")
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
 
     def request(route, body=None):
@@ -69,12 +69,26 @@ def bridge(tmp_path, monkeypatch):
         reset_default_tracker()
 
 
-def raw_demo(bridge):
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board_cached(demo_board_path())
+
+
+@pytest.fixture(scope="module")
+def demo_board_b64():
+    return base64.b64encode(demo_board_bytes()).decode()
+
+
+def raw_demo(bridge, content_base64: str | None = None):
     return bridge(
         "inspect",
         {
             "filename": "stm32-no-intent.epro2",
-            "content_base64": base64.b64encode(demo_board_bytes()).decode(),
+            "content_base64": (
+                content_base64
+                if content_base64 is not None
+                else base64.b64encode(demo_board_bytes()).decode()
+            ),
         },
     )
 
@@ -221,14 +235,13 @@ def test_builtin_sample_and_cold_reference(bridge):
     assert normalized["precheck"]["active_cells"] != p["active_cells"]
 
 
-def test_cold_reference_can_be_reproduced_across_crops_on_a_shared_grid():
+def test_cold_reference_can_be_reproduced_across_crops_on_a_shared_grid(demo_board):
     import math
 
     from eprjphys.core.dc_precheck import dc_reference
-    from eprjphys.pipeline import load_board
     from eprjphys.solvers.dc_ir_25d import solve_dc_ir_from_board
 
-    board = load_board(demo_board_path())
+    board = demo_board
     dx = 0.5
 
     def solve(amps, bounds):
@@ -332,13 +345,13 @@ def test_fixed_load_shares_and_worker(bridge):
     assert worker["ir_limit_a"] == pytest.approx(trial["precheck"]["ir_limit_a"], rel=1e-5)
 
 
-def test_incomplete_loads_withhold_limit():
+def test_incomplete_loads_withhold_limit(demo_board):
     import copy
 
     from eprjphys.core.ir import Pad
     from eprjphys.pipeline import bundle_to_compact_dict
 
-    board = copy.deepcopy(load_board_cached(demo_board_path()))
+    board = copy.deepcopy(demo_board)
     board.pads.append(Pad("TP_OPEN", "1", "3V3", "Top Layer", 0.5, 0.5, 0.6, 0.6))
     bundle = run_board_analysis(
         board,
@@ -353,8 +366,8 @@ def test_incomplete_loads_withhold_limit():
     assert "ir_limit_a" not in result["precheck"]
 
 
-def test_pcb_only_and_device_only_intent():
-    board = load_board_cached(demo_board_path())
+def test_pcb_only_and_device_only_intent(demo_board):
+    board = demo_board
     intent = PowerIntent(ambient_temp_c=40.0)
     b = run_board_analysis(board, net="3V3", intent=intent, coupled=True, skip_return_path=True)
     assert not intent.rails

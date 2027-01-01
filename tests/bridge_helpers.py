@@ -59,7 +59,7 @@ def running_bridge(
 
 
 @contextmanager
-def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
+def serve_bridge(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
     """Serve a caller-constructed ``BridgeServer`` on a background thread."""
     host, port = server.server_address[:2]
 
@@ -78,7 +78,10 @@ def _serve(server: BridgeServer) -> Iterator[tuple[BridgeServer, str]]:
         thread.join(timeout=5.0)
 
 
-def _http(
+_serve = serve_bridge
+
+
+def http_request(
     url: str,
     *,
     method: str = "GET",
@@ -94,6 +97,9 @@ def _http(
     except urllib.error.HTTPError as err:
         hdrs = {k.lower(): v for k, v in err.headers.items()}
         return err.code, hdrs, err.read()
+
+
+_http = http_request
 
 
 def http_json_with_headers(

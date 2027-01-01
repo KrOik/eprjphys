@@ -656,11 +656,21 @@ def _check_demo(result):
     return result["peak_temp_c"]
 
 
-def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path):
+@pytest.fixture(scope="module")
+def demo_board():
+    return load_board(demo_board_path())
+
+
+@pytest.fixture(scope="module")
+def demo_board_b64():
+    return base64.b64encode(demo_board_bytes()).decode()
+
+
+def test_builtin_import_and_explicit_watts_share_boundary_and_load(tmp_path, demo_board_b64):
     peaks = []
     upload = dict(
         filename="renamed.epro2",
-        content_base64=base64.b64encode(demo_board_bytes()).decode(),
+        content_base64=demo_board_b64,
     )
     for index, payload in enumerate(({"sample": "builtin"}, upload)):
         # Use separate inspection sessions to exclude board-token and result cache hits.
@@ -756,7 +766,7 @@ def test_board_cooling_inheritance_and_explicit_replacement():
     assert thermal_options(dict(devices=[]), intent, never)["devices"] == []
 
 
-def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
+def test_joule_only_scales_the_selected_rail_and_preserves_device_budget(demo_board):
     data = dict(
         ambient_temp_c=35,
         dx_mm=0.5,
@@ -767,7 +777,7 @@ def test_joule_only_scales_the_selected_rail_and_preserves_device_budget():
         current_a=0.004,
     )
     terminals = ("3V3", ["LDO1"], ["U1"], 3.3, 0.004)
-    board = load_board(demo_board_path())
+    board = demo_board
     old = SimpleNamespace(sink_currents={"U1": 0.5}, sink_weights={})
     scaled = joule_inputs(board, data, terminals, old)
     assert scaled["sink_currents"] == {"U1": 0.004}
@@ -907,7 +917,7 @@ def test_subcell_ground_gap_rejects_a_load_with_no_return(thermal_bridge, loads)
 
 
 @pytest.fixture
-def post(tmp_path, monkeypatch):
+def post(tmp_path, monkeypatch, demo_board, demo_board_b64):
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspace"))
     monkeypatch.setenv("EPRJPHYS_TELEMETRY", "0")
@@ -918,17 +928,13 @@ def post(tmp_path, monkeypatch):
     with _serve(server) as (_, url):
         status, meta = _post_json(
             url + "/api/v1/inspect",
-            dict(
-                filename="board.epro2", content_base64=base64.b64encode(demo_board_bytes()).decode()
-            ),
+            dict(filename="board.epro2", content_base64=demo_board_b64),
         )
         assert status == 200, meta
         token = meta["board_token"]
         with vault_key_scope(server.ephemeral_vault_key):
             board = server.board_cache.get(token).board
-            assert compute_geometry_hash(load_board(demo_board_path())) == compute_geometry_hash(
-                board
-            )
+            assert compute_geometry_hash(demo_board) == compute_geometry_hash(board)
 
         def request(watts=0.15, **kw):
             return _post_json(

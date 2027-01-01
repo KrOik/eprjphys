@@ -69,8 +69,20 @@ IFRAME_HTML = REPO_ROOT / "jlc-extension" / "iframe" / "index.html"
 
 
 
-def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
-    raw = demo_board_bytes()
+@pytest.fixture(scope="module")
+def demo_board():
+    from eprjphys.adapters import load_board
+
+    return load_board(DEMO_BOARD)
+
+
+@pytest.fixture(scope="module")
+def demo_bytes() -> bytes:
+    return demo_board_bytes()
+
+
+def test_http_bridge_gnd_return_identify_scan_and_cache(demo_bytes: bytes) -> None:
+    raw = demo_bytes
     with _running_bridge() as base_url:
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
@@ -132,7 +144,7 @@ def test_http_bridge_gnd_return_identify_scan_and_cache() -> None:
 
 
 def test_http_bridge_dc_via_study_and_return_study_preview(
-    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch, demo_bytes: bytes
 ) -> None:
     events: list[dict[str, Any]] = []
 
@@ -142,7 +154,7 @@ def test_http_bridge_dc_via_study_and_return_study_preview(
         return True
 
     monkeypatch.setattr(TelemetryTracker, "track", capture)
-    raw = demo_board_bytes()
+    raw = demo_bytes
     with _running_bridge() as base_url:
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
@@ -389,7 +401,7 @@ def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
         assert proc.returncode == 0, proc.stderr
 
 
-def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
+def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch, demo_bytes):
     from eprjphys.core.telemetry import reset_default_tracker
     from eprjphys.naming import BOARD_STUDIES
 
@@ -401,7 +413,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
         _, inspect = _http_json(
             base + "/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            data=demo_board_bytes(),
+            data=demo_bytes,
             headers={"Content-Type": "application/octet-stream"},
         )
         for cmd in BOARD_STUDIES:
@@ -465,7 +477,7 @@ def test_board_study_endpoints_and_mcp(tmp_path, monkeypatch):
     reset_default_tracker()
 
 
-def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
+def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch, demo_bytes):
     from eprjphys.core.telemetry import reset_default_tracker
 
     monkeypatch.setenv("EPRJPHYS_HOME", str(tmp_path))
@@ -475,7 +487,7 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
         _, inspect = _http_json(
             base + "/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            data=demo_board_bytes(),
+            data=demo_bytes,
             headers={"Content-Type": "application/octet-stream"},
         )
         for route in ("coverage", "plan"):
@@ -495,7 +507,7 @@ def test_stitch_endpoints_use_cached_board(tmp_path, monkeypatch):
 
 
 def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, demo_bytes: bytes
 ) -> None:
     from eprjphys.solvers import gnd_return as gnd
 
@@ -504,14 +516,14 @@ def test_http_bridge_analyze_shares_mountings_and_forwards_return_geometry(
 
     server = create_bridge_server(host="127.0.0.1", port=0)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     base_url = f"http://127.0.0.1:{port}"
     try:
         st, inspected = _http_json(
             f"{base_url}/api/v1/inspect?filename=demo.epro2",
             method="POST",
-            data=demo_board_bytes(),
+            data=demo_bytes,
             headers={"Content-Type": "application/octet-stream"},
         )
         assert st == 200 and inspected["ok"] is True
@@ -717,17 +729,13 @@ def test_geodesic_precompute_and_demand_share_exact_seeds(monkeypatch):
     assert calls == [1, 1]
 
 
-def test_solve_gnd_return_noise_scan_return_geometry_parity_and_delta_nets(monkeypatch):
-    from pathlib import Path
-
-    from eprjphys.orchestration.board_cache import load_board_cached
+def test_solve_gnd_return_noise_scan_return_geometry_parity_and_delta_nets(
+    monkeypatch, demo_board
+):
     from eprjphys.solvers import gnd_return as gnd
     from eprjphys.solvers.operator_cache import CachedDiscretization
 
-    demo_path = (
-        Path(__file__).resolve().parents[3] / "src" / "eprjphys" / "demo" / "eprjphys_demo.epro2"
-    )
-    board = load_board_cached(demo_path)
+    board = demo_board
     full_report = geometry.scan_return_geometry(board)
     assert len(full_report.scanned_nets) >= 2
     assert full_report.crossings
@@ -996,11 +1004,10 @@ def test_bridge_width_binding_cache_and_sub_millihertz(enable_trace_widening):
     assert _preview_return(entry, req)["rebuild_required"]
 
 
-def test_capacitive_modes_use_separated_complex_anchors(monkeypatch):
-    from eprjphys.adapters import load_board
+def test_capacitive_modes_use_separated_complex_anchors(monkeypatch, demo_board):
     from eprjphys.solvers import gnd_return as gnd
 
-    board = load_board("src/eprjphys/demo/eprjphys_demo.epro2")
+    board = demo_board
     cfg = gnd.GndReturnScanConfig(dx_mm=2, sweep_solver="krylov", n_points=33)
     original = gnd._assemble_and_solve_frequency
 

@@ -725,8 +725,15 @@ def test_intent_schemas_mcp_and_cli_vacuum_chassis_contracts():
     assert cli_opts["radiation_sink_temp_c"] == -150.0
 
 
+@pytest.fixture(scope="module")
+def demo_board():
+    from eprjphys.adapters import load_board
+
+    return load_board(demo_board_path())
+
+
 @pytest.mark.integration
-def test_end_to_end_demo_board_vacuum_and_chassis_solve():
+def test_end_to_end_demo_board_vacuum_and_chassis_solve(demo_board):
     """Run run_power_thermal_solve on the demo board in vacuum + chassis contact + clamp."""
     board_path = demo_board_path()
     cat = run_power_thermal_catalog(board_path, surface="mcp")
@@ -735,9 +742,7 @@ def test_end_to_end_demo_board_vacuum_and_chassis_solve():
     first_ref = comps[0]["ref"]
 
     # Pick coordinates inside the board outline
-    from eprjphys.adapters import load_board
-
-    board = load_board(board_path)
+    board = demo_board
     assert board.outline is not None
     copper_layers = [lay.name for lay in board.stackup if lay.kind == "copper"]
     top_layer_name = copper_layers[0]

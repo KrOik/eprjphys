@@ -417,7 +417,7 @@ def test_bridge_multiphysics_voxel_recompute_and_cancellation(
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "bridge_cache"
     )
     server.solve_semaphore = SolveSemaphore(1)
-    loop = threading.Thread(target=server.serve_forever, daemon=True)
+    loop = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
 
     def post(path: str, data: dict[str, object], request_id: str | None = None) -> tuple[int, dict]:

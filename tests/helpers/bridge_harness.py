@@ -1,17 +1,15 @@
-"""Reusable local HTTP bridge server and JSON client helpers for integration tests."""
+"""Compatibility shim delegating to canonical helpers in ``tests/bridge_helpers.py``."""
 
 from __future__ import annotations
 
 import json
-import threading
-import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from eprjphys.server.http_bridge import create_bridge_server
+from bridge_helpers import http_request
+from bridge_helpers import running_bridge as _canonical_running_bridge
 
 
 @contextmanager
@@ -23,34 +21,11 @@ def running_bridge(
     quiet: bool = True,
 ) -> Iterator[str]:
     """Start an ephemeral local bridge server on 127.0.0.1:0 and yield its base URL."""
-    resolved_cache = cache_dir
-    if resolved_cache is None and tmp_path is not None:
-        resolved_cache = tmp_path / "_bridge_cache"
-    kwargs: dict[str, Any] = {
-        "host": "127.0.0.1",
-        "port": 0,
-        "quiet": quiet,
-    }
-    if resolved_cache is not None:
-        kwargs["cache_dir"] = resolved_cache
+    server_kwargs: dict[str, Any] = {"quiet": quiet}
     if max_body_bytes is not None:
-        kwargs["max_body_bytes"] = max_body_bytes
-    server = create_bridge_server(**kwargs)
-    host, port = server.server_address[:2]
-
-    def _run() -> None:
-        try:
-            server.serve_forever(poll_interval=0.05)
-        finally:
-            server.server_close()
-
-    thread = threading.Thread(target=_run, daemon=True)
-    thread.start()
-    try:
-        yield f"http://{host}:{port}"
-    finally:
-        server.shutdown()
-        thread.join(timeout=5.0)
+        server_kwargs["max_body_bytes"] = max_body_bytes
+    with _canonical_running_bridge(tmp_path, cache_dir=cache_dir, **server_kwargs) as base_url:
+        yield base_url
 
 
 def http_json(
@@ -72,12 +47,12 @@ def http_json(
         payload = body
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, data=payload, headers=req_headers, method=method)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return resp.status, json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8")
-        return exc.code, json.loads(raw) if raw else {}
+    status, _hdrs, raw_bytes = http_request(
+        url,
+        method=method,
+        data=payload,
+        headers=req_headers,
+        timeout=timeout,
+    )
+    raw = raw_bytes.decode("utf-8")
+    return status, json.loads(raw) if raw else {}

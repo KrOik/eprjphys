@@ -221,7 +221,7 @@ def test_real_daemon_repo_and_file_output(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-engine")
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
     server = create_bridge_server(port=0, quiet=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         endpoint = ["--port", str(server.server_port), "--host", "127.0.0.1"]
@@ -303,7 +303,7 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
     monkeypatch.setattr(engine.httpx2.AsyncClient, "send", observe_http)
     monkeypatch.setattr(engine.ClientSession, "call_tool", observe_tool)
     server = create_bridge_server(port=0, quiet=True, dynamic_toolsets=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         cfg = daemon.DaemonConfig(port=server.server_port)

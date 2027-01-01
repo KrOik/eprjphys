@@ -381,7 +381,9 @@ class BridgeServer(ThreadingHTTPServer):
             timeout_s = 0.5 if (has_remote and tracker.spool.pending_count() > 0) else 0.0
             tracker.stop_background_worker(flush_timeout_s=timeout_s)
 
-    def serve_forever(self, poll_interval: float = 0.5) -> None:
+    def serve_forever(self, poll_interval: float | None = None) -> None:
+        if poll_interval is None:
+            poll_interval = 0.01 if getattr(self, "is_loopback_bound", False) else 0.5
         with contextlib.suppress(Exception):
             self.telemetry_tracker.start_background_worker()
         if self.ota_scheduler.enabled:

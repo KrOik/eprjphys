@@ -714,16 +714,22 @@ def _six_layer_coupon(*, dense_holes: bool = False) -> BoardGeometry:
     return board
 
 
+@pytest.fixture(scope="module")
+def demo_board():
+    from eprjphys.adapters import load_board
+
+    return load_board(demo_board_path())
+
+
 @pytest.mark.integration
-def test_cached_discretization_matches_uncached_on_demo_rails():
+def test_cached_discretization_matches_uncached_on_demo_rails(demo_board):
     import yaml
 
-    from eprjphys.adapters import load_board
     from eprjphys.core.intent import power_intent_from_dict
     from eprjphys.demo import demo_intent_text
     from eprjphys.solvers.operator_cache import CachedDiscretization
 
-    board = load_board(demo_board_path())
+    board = demo_board
     intent = power_intent_from_dict(yaml.safe_load(demo_intent_text()))
     rails = {r.net: r for r in intent.rails}
     rails["VBAT"] = PowerRailIntent(
