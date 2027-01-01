@@ -69,9 +69,13 @@ from eprjphys.solvers.benchmark_reference import (
     evaluate_calibration_suite,
     load_reference_bundle_json,
     run_2r_junction_calibration,
+    run_dowell_ac_loss_calibration,
     run_electro_thermal_fixed_point_calibration,
     run_jlc_impedance_calibration,
     run_lcorner_conduction_calibration,
+    run_proximity_2d_ac_loss_calibration,
+    run_skfem_3d_filled_via_calibration,
+    run_skfem_3d_thick_copper_calibration,
     run_skfem_busbar_calibration,
     run_straight_trace_refinement_calibration,
     run_thermal_1d_conduction_calibration,
@@ -196,9 +200,29 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         skfem_busbar = run_skfem_busbar_calibration()
         out["skfem_lshape_busbar_calibration"] = skfem_busbar.to_dict()
         overall_passed &= bool(skfem_busbar.passed)
+
+        dowell_cal = run_dowell_ac_loss_calibration()
+        out["dowell_multilayer_ac_loss_calibration"] = dowell_cal.to_dict()
+        overall_passed &= bool(dowell_cal.passed)
+
+        proximity_cal = run_proximity_2d_ac_loss_calibration()
+        out["proximity_2d_pair_ac_loss_calibration"] = proximity_cal.to_dict()
+        overall_passed &= bool(proximity_cal.passed)
+
+        thick_cu_cal = run_skfem_3d_thick_copper_calibration()
+        out["skfem_3d_thick_copper_calibration"] = thick_cu_cal.to_dict()
+        overall_passed &= bool(thick_cu_cal.passed)
+
+        filled_via_cal = run_skfem_3d_filled_via_calibration()
+        out["skfem_3d_filled_via_calibration"] = filled_via_cal.to_dict()
+        overall_passed &= bool(filled_via_cal.passed)
     except ImportError:
         out["tri_p1_ir_drop_mv"] = None
         out["skfem_lshape_busbar_calibration"] = None
+        out["dowell_multilayer_ac_loss_calibration"] = None
+        out["proximity_2d_pair_ac_loss_calibration"] = None
+        out["skfem_3d_thick_copper_calibration"] = None
+        out["skfem_3d_filled_via_calibration"] = None
 
     if reference_json is not None:
         ref_path = Path(reference_json)
