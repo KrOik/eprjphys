@@ -223,7 +223,7 @@ def bridge(tmp_path, monkeypatch, demo):
         host="127.0.0.1", port=0, quiet=True, cache_dir=tmp_path / "cache"
     )
     server.solve_semaphore = SolveSemaphore(1)
-    loop = Thread(target=server.serve_forever, daemon=True)
+    loop = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     loop.start()
 
     def post(path, body, request_id=None):

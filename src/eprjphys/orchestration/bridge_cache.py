@@ -149,6 +149,8 @@ class CachedBoardEntry:
     last_inspect_payload: dict[str, Any] | None = field(default=None, repr=False)
     last_analysis_payload: dict[str, Any] | None = field(default=None, repr=False)
     last_rp_crossings: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    last_thermal_scenario_key: str | None = field(default=None, repr=False)
+    last_thermal_geometry_hash: str = field(default="", repr=False)
     _rail_cache_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _rail_epoch: float = field(default_factory=time.monotonic, repr=False)
     port_cache: GndPortCache = field(default_factory=GndPortCache, repr=False)
@@ -164,6 +166,8 @@ class CachedBoardEntry:
     _parity_pins: ProjectPinNetlist | None = field(default=None, repr=False)
     _live_pins: tuple | None = field(default=None, repr=False)
     source_sha256: str = field(default="", repr=False)
+    kicad_bundle_info: dict[str, Any] | None = field(default=None, repr=False)
+    schematic_diag: dict[str, Any] | None = field(default=None, repr=False)
 
     def live_pins(self, project, netlist):
         """Share the latest EDA netlist across topology queries and pin exports."""

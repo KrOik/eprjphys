@@ -16,7 +16,13 @@ HTML_REPORT_CSS: str = (
     EDS_TOKENS_CSS
     + r"""
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: var(--report-nav-offset, 4.5rem);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
     body {
       margin: 0;
       padding: 18px 24px 48px;
@@ -104,6 +110,7 @@ HTML_REPORT_CSS: str = (
       border-radius: var(--radius);
       padding: 16px;
       margin-bottom: 16px;
+      scroll-margin-top: var(--report-nav-offset, 4.5rem);
     }
     .exec-head {
       display: flex;
@@ -381,6 +388,7 @@ HTML_REPORT_CSS: str = (
     button:focus-visible,
     input:focus-visible,
     summary:focus-visible,
+    .table-wrap:focus-visible,
     tbody tr.locatable:focus-visible,
     canvas#heatmap-canvas:focus-visible {
       outline: 2px solid var(--int-focus);
@@ -1267,6 +1275,23 @@ HTML_REPORT_APP_JS: str = r"""
         scheduleDraw();
       }
 
+      function prefersReducedMotion() {
+        if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+          return false;
+        }
+        const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+        return Boolean(mq && mq.matches);
+      }
+
+      function syncReportNavOffset() {
+        const nav = document.querySelector("nav.report-nav");
+        if (!nav || typeof nav.getBoundingClientRect !== "function") return;
+        const height = Math.ceil(nav.getBoundingClientRect().height);
+        if (height > 0) {
+          document.documentElement.style.setProperty("--report-nav-offset", (height + 12) + "px");
+        }
+      }
+
       function locateOnCanvas(layerName, xMm, yMm, label) {
         if (!data.layers.length) return;
         const foundIdx = data.layers.findIndex((l) => l.layer === layerName);
@@ -1296,7 +1321,10 @@ HTML_REPORT_APP_JS: str = r"""
         );
         const panel = document.getElementById("heatmap-panel");
         if (panel && typeof panel.scrollIntoView === "function") {
-          panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          panel.scrollIntoView({
+            behavior: prefersReducedMotion() ? "auto" : "smooth",
+            block: "nearest"
+          });
         }
       }
 
@@ -1506,6 +1534,9 @@ HTML_REPORT_APP_JS: str = r"""
         });
       });
 
+      syncReportNavOffset();
+      window.addEventListener("load", syncReportNavOffset);
+      window.addEventListener("resize", syncReportNavOffset);
       renderTabs();
       clampView();
       draw();

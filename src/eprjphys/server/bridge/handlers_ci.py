@@ -62,6 +62,7 @@ from .common import (
     _vcs_opt_str,
     _vcs_require_str,
     _vcs_resolve_path,
+    parse_pcb_index,
 )
 from .context import DomainController
 from .findings import _get_layout_limits_catalog
@@ -177,16 +178,7 @@ class CiController(DomainController):
         require_full_signoff = bool(data.get("require_full_signoff", False))
         async_job = bool(data.get("async_job", False))
         host_drc = _vcs_opt_dict(data, "host_drc")
-        raw_pcb_index = data.get("pcb_index")
-        pcb_index: int | None = None
-        if raw_pcb_index is not None:
-            if (
-                isinstance(raw_pcb_index, bool)
-                or not isinstance(raw_pcb_index, int)
-                or raw_pcb_index < 0
-            ):
-                raise BridgeValidationError("'pcb_index' must be a non-negative integer.")
-            pcb_index = int(raw_pcb_index)
+        pcb_index = parse_pcb_index(data)
         raw_stages = data.get("stages")
         requested_stages: list[str] | None = None
         if raw_stages is not None:

@@ -831,7 +831,7 @@
 
       const totalHs = counts.hotspots && counts.hotspots.total != null ? counts.hotspots.total : allRows.length;
       const allHsOk = baseRows.length > 0 && baseRows.every((h) => sevOfHs(h) === 'ok');
-      const hiddenHs = allRows.length - rows.length;
+      const hiddenHs = allRows.length - baseRows.length;
       const hiddenHsNote = hiddenHs > 0 ? (' · 已隐藏 ' + hiddenHs + ' 处通过项') : '';
       const toolbarHtml = tblCtrl
         ? tblCtrl.renderToolbar({
@@ -1342,7 +1342,8 @@
       const counter = body.querySelector('#splitsFeedCounter');
       const sentinel = body.querySelector('#splitsFeedSentinel');
       const search = body.querySelector('#splitsFeedSearch');
-      let visibleRows = [], total = 0, available = initialRows.length;
+      const MAX_AUTO_ADVANCE_PAGES = 5;
+      let visibleRows = [], total = 0, available = initialRows.length, fetchedOffset = 0;
       let revision = 0, loading = false, hasMore = false, failed = false, choicesLoaded = false;
       let observer, searchTimer;
 
@@ -1353,8 +1354,9 @@
         if (btnExpSplits) btnExpSplits.disabled = visibleRows.length === 0;
         if (loading) sentinel.textContent = '正在加载跨分割项…';
         else if (failed || hasMore) {
+          const remaining = Math.max(0, total - fetchedOffset);
           sentinel.innerHTML = '<button type="button" class="btn btn-xs" id="btnSplitsLoadMore">' +
-            (failed ? '加载失败，点击重试' : '加载更多（剩余 ' + (total - visibleRows.length) + ' 项）') + '</button>';
+            (failed ? '加载失败，点击重试' : '加载更多（剩余 ' + remaining + ' 项）') + '</button>';
           sentinel.querySelector('button').onclick = () => loadPage(!hasMore);
         } else if (available < totalSplits) sentinel.textContent = '仅能筛选已获取的 ' + available + ' 项，请重新运行检查以获取完整结果。';
         else if (visibleRows.length) sentinel.textContent = '已加载全部匹配项';
@@ -1367,39 +1369,55 @@
         loading = true;
         failed = false;
         updateStatus();
-        const params = new URLSearchParams({
-          board_token: token, offset: String(reset ? 0 : visibleRows.length), limit: '60',
-          hide_passed: state.hidePassed ? '1' : '0',
-        });
-        if (!choicesLoaded) params.set('facets', '1');
-        for (const key of ['kind', 'net', 'q', 'severity']) if (filter[key]) params.set(key, filter[key]);
-        if (splitSortState.sort && splitSortState.sort.key) {
-          params.set('sort_by', splitSortState.sort.key);
-          params.set('sort_dir', splitSortState.sort.dir);
-        }
+        let isReset = Boolean(reset);
+        let consecutiveEmpty = 0;
         try {
-          const resp = await bridgeRequest('/api/v1/return-violations?' + params, 'GET', null, { timeoutMs: 8000 });
-          if (current !== revision || token !== state.boardToken) return;
-          if (!Array.isArray(resp?.items) || (resp.has_more && !resp.items.length)) throw new Error('跨分割分页数据异常');
-          if (resp.kinds && resp.nets && !choicesLoaded) {
-            const setOptions = (key, options, placeholder) => {
-              const el = body.querySelector('[data-issue-filter="' + key + '"]');
-              el.innerHTML = issueOptions(options, placeholder, filter[key]);
-              el.title = el.selectedOptions[0]?.textContent || '';
-            };
-            setOptions('kind', Object.entries(resp.kinds), '全部问题类型');
-            setOptions('net', resp.nets.map(n => [n,n]), '全部网络');
-            choicesLoaded = true;
+          while (true) {
+            const requestOffset = isReset ? 0 : fetchedOffset;
+            const params = new URLSearchParams({
+              board_token: token, offset: String(requestOffset), limit: '60',
+              hide_passed: state.hidePassed ? '1' : '0',
+            });
+            if (!choicesLoaded) params.set('facets', '1');
+            for (const key of ['kind', 'net', 'q', 'severity']) if (filter[key]) params.set(key, filter[key]);
+            if (splitSortState.sort && splitSortState.sort.key) {
+              params.set('sort_by', splitSortState.sort.key);
+              params.set('sort_dir', splitSortState.sort.dir);
+            }
+            const resp = await bridgeRequest('/api/v1/return-violations?' + params, 'GET', null, { timeoutMs: 8000 });
+            if (current !== revision || token !== state.boardToken) return;
+            if (!Array.isArray(resp?.items) || (resp.has_more && !resp.items.length)) throw new Error('跨分割分页数据异常');
+            if (resp.kinds && resp.nets && !choicesLoaded) {
+              const setOptions = (key, options, placeholder) => {
+                const el = body.querySelector('[data-issue-filter="' + key + '"]');
+                el.innerHTML = issueOptions(options, placeholder, filter[key]);
+                el.title = el.selectedOptions[0]?.textContent || '';
+              };
+              setOptions('kind', Object.entries(resp.kinds), '全部问题类型');
+              setOptions('net', resp.nets.map(n => [n,n]), '全部网络');
+              choicesLoaded = true;
+            }
+            total = resp.total;
+            available = resp.available ?? totalSplits;
+            hasMore = Boolean(resp.has_more);
+            fetchedOffset = requestOffset + resp.items.length;
+            const pageItems = state.hideWaived ? resp.items.filter((s) => !splitWaiverOf(s)) : resp.items;
+            const start = isReset ? 0 : visibleRows.length;
+            visibleRows = isReset ? pageItems : visibleRows.concat(pageItems);
+            const html = pageItems.map((s,i) => renderSplitRowHtml(s, start+i)).join('');
+            if (isReset) tbodyEl.innerHTML = html;
+            else if (html) tbodyEl.insertAdjacentHTML('beforeend', html);
+            isReset = false;
+
+            if (state.hideWaived && pageItems.length === 0 && hasMore) {
+              consecutiveEmpty++;
+              if (consecutiveEmpty < MAX_AUTO_ADVANCE_PAGES) {
+                updateStatus();
+                continue;
+              }
+            }
+            break;
           }
-          total = resp.total;
-          available = resp.available ?? totalSplits;
-          hasMore = Boolean(resp.has_more);
-          const pageItems = state.hideWaived ? resp.items.filter((s) => !splitWaiverOf(s)) : resp.items;
-          const start = reset ? 0 : visibleRows.length;
-          visibleRows = reset ? pageItems : visibleRows.concat(pageItems);
-          const html = pageItems.map((s,i) => renderSplitRowHtml(s, start+i)).join('');
-          if (reset) tbodyEl.innerHTML = html;
-          else tbodyEl.insertAdjacentHTML('beforeend', html);
         } catch (_err) {
           if (current === revision) failed = true;
         } finally {
@@ -1424,6 +1442,7 @@
         clearTimeout(searchTimer);
         revision++;
         loading = hasMore = failed = false;
+        fetchedOffset = 0;
         visibleRows = localRows();
         total = visibleRows.length;
         tbodyEl.innerHTML = visibleRows.map(renderSplitRowHtml).join('');

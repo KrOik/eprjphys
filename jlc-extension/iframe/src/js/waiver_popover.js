@@ -191,10 +191,13 @@
       const prefillExpires = String(p.expires_on || defaultExpiryIsoDate()).trim();
       const prefillReason = String(p.reason || '').trim();
       const source = String(o.source || 'physics_table_waiver');
+      const isEdit = o.mode === 'edit';
+      const formTitle = String(o.title || (isEdit ? '编辑签核豁免' : '添加签核豁免'));
+      const submitLabel = String(o.submitLabel || (isEdit ? '保存修改' : '保存豁免'));
 
       container.innerHTML =
         '<div class="so-waiver-drawer-head">' +
-          '<strong id="' + esc(titleId) + '">添加签核豁免</strong>' +
+          '<strong id="' + esc(titleId) + '">' + esc(formTitle) + '</strong>' +
           '<button type="button" class="btn btn-xs btn-ghost" id="' + esc(closeBtnId) + '" aria-label="关闭豁免面板">✕</button>' +
         '</div>' +
         '<form id="' + esc(formId) + '" class="so-waiver-form">' +
@@ -218,7 +221,7 @@
           '<div id="' + esc(errorId) + '" class="so-waiver-error" role="alert" hidden></div>' +
           '<div class="so-waiver-actions">' +
             '<button type="button" class="btn btn-xs" id="' + esc(cancelBtnId) + '">取消</button>' +
-            '<button type="submit" class="btn btn-xs btn-primary" id="' + esc(saveBtnId) + '">保存豁免</button>' +
+            '<button type="submit" class="btn btn-xs btn-primary" id="' + esc(saveBtnId) + '">' + esc(submitLabel) + '</button>' +
           '</div>' +
         '</form>';
 
@@ -271,29 +274,39 @@
           if (errEl) errEl.hidden = true;
           if (saveBtn) saveBtn.disabled = true;
           try {
-            if (typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function') {
-              const res = await ManifestRulesEditor.addWaiverAndSave({
-                rule_id: ruleId,
-                scope,
-                reason,
-                approved_by: approvedBy,
-                expires_on: expiresOn || null,
-              });
-              const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
-                ? res.changedDomains
-                : ['manifest'];
-              if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
-                EpConfigBus.emitChange(domains, { source });
-              }
-              requestClose(true);
-              if (typeof o.onSaved === 'function') {
-                o.onSaved(res && res.waiver ? res.waiver : { rule_id: ruleId, scope, reason, approved_by: approvedBy, expires_on: expiresOn }, res);
-              }
-              if (typeof showBanner === 'function') {
-                showBanner(o.successBanner || ('已添加豁免（' + ruleId + ' · ' + scope + '）'), 'ok');
-              }
-            } else {
+            const payload = {
+              rule_id: ruleId,
+              scope,
+              reason,
+              approved_by: approvedBy,
+              expires_on: expiresOn || null,
+            };
+            const hasEditor = typeof ManifestRulesEditor !== 'undefined' && ManifestRulesEditor;
+            const res = isEdit
+              ? (hasEditor && typeof ManifestRulesEditor.updateWaiverAndSave === 'function'
+                  ? await ManifestRulesEditor.updateWaiverAndSave(o.match !== undefined ? o.match : p, payload)
+                  : null)
+              : (hasEditor && typeof ManifestRulesEditor.addWaiverAndSave === 'function'
+                  ? await ManifestRulesEditor.addWaiverAndSave(payload)
+                  : null);
+            if (!res) {
               throw new Error('豁免配置模块未就绪');
+            }
+            const domains = Array.isArray(res && res.changedDomains) && res.changedDomains.length
+              ? res.changedDomains
+              : ['manifest'];
+            if (typeof EpConfigBus !== 'undefined' && EpConfigBus && typeof EpConfigBus.emitChange === 'function') {
+              EpConfigBus.emitChange(domains, { source });
+            }
+            requestClose(true);
+            if (typeof o.onSaved === 'function') {
+              o.onSaved(res && res.waiver ? res.waiver : payload, res);
+            }
+            if (typeof showBanner === 'function') {
+              showBanner(
+                o.successBanner || ((isEdit ? '已更新豁免（' : '已添加豁免（') + ruleId + ' · ' + scope + '）'),
+                'ok'
+              );
             }
           } catch (err) {
             if (saveBtn) saveBtn.disabled = false;
@@ -314,6 +327,37 @@
           document.removeEventListener('keydown', onKeyDown, true);
         }
       };
+    }
+
+    function isAnchorVisible(anchorEl) {
+      if (!anchorEl || !anchorEl.isConnected || typeof anchorEl.getBoundingClientRect !== 'function') return false;
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1080;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 720;
+      const hasBox = rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0 || rect.bottom !== 0 || rect.right !== 0;
+      if (hasBox && (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw)) {
+        return false;
+      }
+      let parent = anchorEl.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        const style = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(parent)
+          : null;
+        const overflow = style ? (style.overflow || '') : '';
+        const overflowY = style ? (style.overflowY || '') : '';
+        const overflowX = style ? (style.overflowX || '') : '';
+        const clipsY = /auto|scroll|hidden|clip/.test(overflowY) || /auto|scroll|hidden|clip/.test(overflow);
+        const clipsX = /auto|scroll|hidden|clip/.test(overflowX) || /auto|scroll|hidden|clip/.test(overflow);
+        if ((clipsY || clipsX) && typeof parent.getBoundingClientRect === 'function') {
+          const pRect = parent.getBoundingClientRect();
+          if (pRect.width > 0 || pRect.height > 0) {
+            if (clipsY && (rect.bottom <= pRect.top || rect.top >= pRect.bottom)) return false;
+            if (clipsX && (rect.right <= pRect.left || rect.left >= pRect.right)) return false;
+          }
+        }
+        parent = parent.parentElement;
+      }
+      return true;
     }
 
     function positionPopover(pop, anchorEl) {
@@ -410,17 +454,40 @@
         if (t instanceof Node && (activePopover.contains(t) || (activeAnchor && activeAnchor.contains(t)))) return;
         closePopover(false);
       };
-      const onScrollOrResize = () => {
-        if (activePopover && activeAnchor && activeAnchor.isConnected) {
+      let repositionRaf = 0;
+      const runReposition = () => {
+        repositionRaf = 0;
+        if (activePopover !== pop) return;
+        if (activeAnchor) {
+          if (!activeAnchor.isConnected || !isAnchorVisible(activeAnchor)) {
+            closePopover(false);
+            return;
+          }
           positionPopover(activePopover, activeAnchor);
         }
       };
+      const onScrollOrResize = (ev) => {
+        if (activePopover !== pop) return;
+        if (ev && ev.type === 'scroll' && ev.target instanceof Node && activePopover.contains(ev.target)) return;
+        if (repositionRaf) return;
+        if (typeof requestAnimationFrame === 'function') {
+          repositionRaf = requestAnimationFrame(runReposition);
+        } else {
+          runReposition();
+        }
+      };
       document.addEventListener('mousedown', onOutsideMouseDown, true);
+      document.addEventListener('scroll', onScrollOrResize, true);
       window.addEventListener('resize', onScrollOrResize);
 
       activeCleanup = () => {
+        if (repositionRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(repositionRaf);
+        }
+        repositionRaf = 0;
         unmountForm();
         document.removeEventListener('mousedown', onOutsideMouseDown, true);
+        document.removeEventListener('scroll', onScrollOrResize, true);
         window.removeEventListener('resize', onScrollOrResize);
       };
     }

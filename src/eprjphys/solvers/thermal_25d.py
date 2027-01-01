@@ -40,6 +40,9 @@ from eprjphys.core.thermal_packages import (
     resolve_component_thermal_spec,
 )
 from eprjphys.core.units import CU_ALPHA_20C, mm_to_m
+from eprjphys.core.units import (
+    STEFAN_BOLTZMANN as STEFAN_BOLTZMANN,
+)
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
@@ -121,7 +124,6 @@ from eprjphys.solvers.via_check import ViaCheckReport, check_via_currents, via_b
 _polygon_cell_areas = polygon_cell_areas
 _rasterize_board_copper_fill = rasterize_board_copper_fill
 
-STEFAN_BOLTZMANN: float = 5.670374419e-8  # W / (m^2 * K^4)
 CELSIUS_TO_KELVIN: float = 273.15
 GRAVITY_M_PER_S2: float = 9.80665
 RHO_CP_CU_J_PER_M3K: float = 3.45e6  # J / (m^3 * K)
@@ -6460,6 +6462,9 @@ class CachedThermalModel:
                         heat_to_board_w=q_to_board,
                         heat_to_ambient_w=q_to_amb,
                         warnings=vdev.warnings,
+                        centers_mm=vdev.voxel_centers_mm,
+                        cell_sizes_mm=vdev.voxel_sizes_mm,
+                        temperatures_c=np.asarray(v_temps, dtype=np.float32),
                     )
                 )
                 device_results.append(
