@@ -94,6 +94,16 @@ class PanelMailbox:
         self._pending = {}
         self._uncertain_writes: dict[tuple[str, str], str] = {}
 
+    def pending_count(self) -> int:
+        """Return the count of in-flight panel commands across all vaults."""
+        with self._lock:
+            return len(self._pending)
+
+    def has_uncertain_writes(self) -> bool:
+        """Return True if any panel has a timed-out write awaiting reconciliation."""
+        with self._lock:
+            return bool(self._uncertain_writes)
+
     def peers(self, manager):
         manager.evict_expired()
         rows = manager.panel_rows()
