@@ -206,8 +206,9 @@ def test_secondary_net_gets_its_own_heat_and_temperature():
 
 
 def test_feedback_rejects_secondary_only_hotspot(monkeypatch):
-    from eprjphys.server import thermal_feedback as fb
     from test_thermal_feedback import trial
+
+    from eprjphys.orchestration import thermal_feedback as fb
 
     board, dc, grid, model, amb = trial.__wrapped__()
     original = model.solve_with_joule

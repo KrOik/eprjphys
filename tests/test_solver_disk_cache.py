@@ -18,8 +18,8 @@ import pytest
 
 from eprjphys.core import vault_crypto as vault
 from eprjphys.core import watermark as wm
-from eprjphys.server import solver_disk_cache as disk
-from eprjphys.server.solver_disk_cache import SolverDiskCache, resolve_cache_ttl_seconds
+from eprjphys.orchestration import solver_disk_cache as disk
+from eprjphys.orchestration.solver_disk_cache import SolverDiskCache, resolve_cache_ttl_seconds
 
 A, B = bytes(range(32)), bytes(reversed(range(32)))
 MISS = (None, "computed")
@@ -62,7 +62,7 @@ def test_key_is_stable_across_interpreters(tmp_path):
     code = """
 import hashlib, sys
 from eprjphys.core.vault_crypto import load_or_create_local_vault_key, vault_key_scope
-from eprjphys.server.solver_disk_cache import SolverDiskCache
+from eprjphys.orchestration.solver_disk_cache import SolverDiskCache
 key = load_or_create_local_vault_key()
 print(hashlib.sha256(key).hexdigest())
 with vault_key_scope(key):
