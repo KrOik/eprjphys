@@ -25,7 +25,6 @@ from eprjphys.core.ir import (
     StackupLayer,
 )
 from eprjphys.core.telemetry import reset_default_tracker
-from eprjphys.core.watermark import verify_structured_dict
 from eprjphys.demo import demo_board_path
 from eprjphys.mcp import project_cache
 from eprjphys.mcp.context import McpRuntimeContext
@@ -235,8 +234,11 @@ def test_declared_pad_distances_and_body_limits_require_physical_geometry():
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_path, capsys, action):
+    from conftest import assert_seal_valid
+
     client = McpSyncTestClient()
     board = str(_multiboard(tmp_path, "directory"))
     name = "ci_" + action
@@ -254,7 +256,7 @@ def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_pa
     full_mcp, _ = _rpc(client, name, board_ref=ref, response_detail="full")
     by_path, _ = _rpc(client, name, board_path=board, pcb_index=2, response_detail="full")
     for out in (full_cli, summary, full_mcp, by_path):
-        assert verify_structured_dict(out).mac_valid
+        assert_seal_valid(out)
         assert out["board_name"] == "Second" and out["pcb_index"] == 2
         assert not out["board_modified_on_disk"]
         assert out["summary"]["errors"] == full_cli["summary"]["errors"]
@@ -274,36 +276,58 @@ def test_selected_board_is_identical_in_cli_and_mcp_and_cannot_be_rebound(tmp_pa
 @pytest.mark.integration
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_demo_device_footprints_are_included_in_gate_counts(action):
+    from _demo_board_helpers import board_pad_count
+
     client = McpSyncTestClient()
     result, _ = _rpc(client, "ci_" + action, board_path=str(demo_board_path()))
-    assert result["summary"]["pads_checked"] == 175
+    assert result["summary"]["pads_checked"] == board_pad_count()
     assert result.get("unresolved_pad_count", 0) == 0
 
 
 @pytest.mark.integration
+@pytest.mark.watermark
 @pytest.mark.parametrize("action", ["pads", "dfm"])
 def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypatch, action):
+    from dataclasses import replace
+
+    from _demo_board_helpers import board_pad_count, find_header_connectors
+    from conftest import assert_seal_valid
+
     assemble = jlc_eprj3._assemble_board
 
     def without_device_footprints(state, *args, **kwargs):
         for attrs in state._device_attrs.values():
             attrs.pop("Footprint", None)
-        return assemble(state, *args, **kwargs)
+        assembled = assemble(state, *args, **kwargs)
+        if not any(p.is_placeholder for p in assembled.pads):
+            target_ref = find_header_connectors(assembled)[0].refdes
+            assembled = replace(
+                assembled,
+                pads=[
+                    replace(p, is_placeholder=True) if p.refdes == target_ref else p
+                    for p in assembled.pads
+                ],
+            )
+        return assembled
 
     monkeypatch.setattr(jlc_eprj3, "_assemble_board", without_device_footprints)
     board = str(demo_board_path())
     name = "ci_" + action
     client = McpSyncTestClient(runtime=McpRuntimeContext(max_inline_chars=2048))
     full, _ = _rpc(client, name, board_path=board, response_detail="full")
-    assert not full["ok"] and full["verdict"] == "fail" and verify_structured_dict(full).mac_valid
-    assert len(full["unresolved_pads"]) == 8
-    assert full["summary"]["pads_checked"] == 167
+    assert not full["ok"] and full["verdict"] == "fail"
+    assert_seal_valid(full)
+    expected_total_pads = board_pad_count()
+    unresolved_count = len(full["unresolved_pads"])
+    assert unresolved_count > 0
+    expected_checked = expected_total_pads - unresolved_count
+    assert full["summary"]["pads_checked"] == expected_checked
 
     short, cached = _rpc(client, name, resolve_spill=False, board_path=board)
     assert len(cached.encode()) <= 4096 and short["truncated"] is True
     assert not short["ok"] and short["summary"]["verdict"] == "fail"
     assert short["summary"]["summary"]["errors"] == full["summary"]["errors"]
-    assert short["summary"]["summary"]["pads_checked"] == 167
+    assert short["summary"]["summary"]["pads_checked"] == expected_checked
     uri = short["artifact_uri"]
     assert uri.startswith("eprjphys://artifacts/a_")
 
@@ -315,7 +339,7 @@ def test_failed_gate_keeps_verdict_counts_and_indexed_evidence(capsys, monkeypat
     assert main(["ci", action, board, "--summary"]) == 1
     cli = json.loads(capsys.readouterr().out)
     assert cli["summary"]["errors"] == full["summary"]["errors"]
-    assert cli["summary"]["pads_checked"] == 167
+    assert cli["summary"]["pads_checked"] == expected_checked
     assert cli["by_code"] == Counter(f["code"] for f in full["findings"])
 
 

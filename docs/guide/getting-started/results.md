@@ -42,6 +42,6 @@
   # 3. 求解指定电源轨并导出单文件 HTML 热力图报告
   eprjphys power heatmap daplink.epro2 --net 3V3 --voltage 3.3 --current 0.5 --coupled -o report.html
   ```
-- **引脚表导出**：在物理工作区顶栏选择 **「更多 ▾ → 导出引脚表」**（高级版工具栏点击 **「导出引脚表」**），可预览并导出整板器件引脚 CSV 或 JSON 文件，详见 [器件引脚连接表](../interface/pinout-modal.md)。
+- **引脚表导出**：在物理工作区顶栏选择 **「更多 ▾ → 导出引脚表」**，可预览并导出整板器件引脚 CSV 或 JSON 文件，详见 [器件引脚连接表](../interface/pinout-modal.md)。
 
 相关教程 · [3.1 首次物理预检](quickstart.md)

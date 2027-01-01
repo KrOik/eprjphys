@@ -56,7 +56,7 @@ class _FakeConfig:
 def test_non_unit_auto_exclude_markers_shared_without_duplication() -> None:
     tier_guard = conftest._load_tier_guard()
     expected = frozenset(
-        {"unit", "integration", "e2e", "node", "browser", "private_corpus", "benchmark"}
+        {"unit", "integration", "e2e", "node", "browser", "private_corpus", "benchmark", "numerical"}
     )
     assert expected == tier_guard.NON_UNIT_AUTO_EXCLUDE_MARKERS
     assert not hasattr(conftest, "_TIER_MARKERS")
@@ -64,6 +64,7 @@ def test_non_unit_auto_exclude_markers_shared_without_duplication() -> None:
     conftest_source = (REPO_ROOT / "tests" / "conftest.py").read_text(encoding="utf-8")
     assert "NON_UNIT_AUTO_EXCLUDE_MARKERS" in conftest_source
     assert "_TIER_MARKERS" not in conftest_source
+    assert "analyze_test_file" not in conftest_source
 
 
 @pytest.mark.parametrize(
@@ -145,7 +146,9 @@ def test_analyze_test_vcs_bridge_classifies_live_bridge_tests_as_integration() -
     assert len(integration_items) >= 13
 
 
-def test_collection_modifyitems_never_tags_e2e_or_benchmark_as_unit(tmp_path: Path) -> None:
+def test_collection_modifyitems_never_tags_e2e_benchmark_or_numerical_as_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     test_file = tmp_path / "test_sample_tiers.py"
     test_file.write_text(
         "\n".join(
@@ -163,15 +166,27 @@ def test_collection_modifyitems_never_tags_e2e_or_benchmark_as_unit(tmp_path: Pa
                 "def test_marked_benchmark() -> None:",
                 "    assert True",
                 "",
+                "@pytest.mark.numerical",
+                "def test_marked_numerical() -> None:",
+                "    assert True",
+                "",
             ]
         ),
         encoding="utf-8",
     )
 
+    tier_guard = conftest._load_tier_guard()
+
+    def _forbid_ast_scan(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("pytest_collection_modifyitems must not call analyze_test_file")
+
+    monkeypatch.setattr(tier_guard, "analyze_test_file", _forbid_ast_scan)
+
     pure_item = _FakeItem(test_file, "test_pure_unit")
     e2e_item = _FakeItem(test_file, "test_marked_e2e", ("e2e",))
     benchmark_item = _FakeItem(test_file, "test_marked_benchmark", ("benchmark",))
-    items: list[Any] = [pure_item, e2e_item, benchmark_item]
+    numerical_item = _FakeItem(test_file, "test_marked_numerical", ("numerical",))
+    items: list[Any] = [pure_item, e2e_item, benchmark_item, numerical_item]
 
     cfg = _FakeConfig()
     conftest.pytest_collection_modifyitems(items, config=cfg)  # type: ignore[arg-type]
@@ -181,4 +196,41 @@ def test_collection_modifyitems_never_tags_e2e_or_benchmark_as_unit(tmp_path: Pa
     assert "e2e" in e2e_item.marker_names
     assert "unit" not in benchmark_item.marker_names
     assert "benchmark" in benchmark_item.marker_names
+    assert "unit" not in numerical_item.marker_names
+    assert "numerical" in numerical_item.marker_names
     assert cfg.deselected == []
+
+
+def test_check_test_tiers_scans_nested_physics_subdirectories(tmp_path: Path) -> None:
+    tier_guard = conftest._load_tier_guard()
+    nested_dir = tmp_path / "tests" / "physics" / "sub"
+    nested_dir.mkdir(parents=True)
+    nested_file = nested_dir / "test_nested_bridge.py"
+    nested_file.write_text(
+        "from bridge_helpers import running_bridge\n\n"
+        "def test_missing_marker(tmp_path):\n"
+        "    with running_bridge(tmp_path) as url:\n"
+        "        assert url\n",
+        encoding="utf-8",
+    )
+
+    report = tier_guard.check_test_tiers(tmp_path)
+    assert report["ok"] is False
+    assert report["filesScanned"] == 1
+    assert len(report["violations"]) == 1
+    assert report["violations"][0]["path"] == "tests/physics/sub/test_nested_bridge.py"
+    assert report["violations"][0]["required_tier"] == "integration"
+
+
+def test_check_test_tiers_passes_across_repo_including_nested_physics() -> None:
+    tier_guard = conftest._load_tier_guard()
+    report = tier_guard.check_test_tiers(REPO_ROOT)
+
+    tests_dir = REPO_ROOT / "tests"
+    top_level_count = len(list(tests_dir.glob("test_*.py")))
+    nested_physics_files = list((tests_dir / "physics").rglob("test_*.py"))
+
+    assert nested_physics_files, "Expected nested test files under tests/physics/"
+    assert report["filesScanned"] >= top_level_count + len(nested_physics_files)
+    assert report["ok"] is True, report["violations"]
+    assert report["violations"] == []

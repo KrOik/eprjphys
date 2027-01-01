@@ -6,10 +6,11 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import threading
 from collections import OrderedDict, defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,7 @@ import numpy as np
 import psutil
 import shapely
 
+from eprjphys.adapters.kicad_pcb import transform_kicad_model_vertices
 from eprjphys.adapters.obj_mesh_loader import load_obj_mesh_snapshot
 from eprjphys.adapters.step_mesh_loader import load_step_solids
 from eprjphys.core.component_catalog import (
@@ -51,16 +53,23 @@ from eprjphys.demo import demo_thermal_reference
 from eprjphys.solvers.collision_3d import (
     BoardSurface3D,
     Solid3D,
+    _signed_tetrahedral_volume,
     anchors_from_board,
     attribute_solids,
+    check_solid_manifold,
     identify_board_solid,
     segment_solids,
 )
 from eprjphys.solvers.progressive_hooks import check_solver_cancelled
-from eprjphys.solvers.thermal_3d_mesh_voxel import (
+from eprjphys.solvers.thermal_3d_voxel import (
+    DEFAULT_MAX_SOLID_VOXELS,
+    SOLID_MATERIAL_PRESETS,
+    AirGapSpec,
     Solid3DThermalSpec,
+    SolidHeatPatch,
     SolidMaterialProps,
-    TimInterfaceSpec,
+    ThermalInterfaceSpec,
+    ThermalSolid3DSpec,
 )
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
@@ -1841,7 +1850,8 @@ def _stage(data, stage, include_thermal_resistance=None):
 
 def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
                   include_thermal_resistance=None, geometry_hash=None, force_refresh=False,
-                  intent: PowerIntent | None = None, scenario_key: str | None = None):
+                  intent: PowerIntent | None = None, scenario_key: str | None = None,
+                  volume_key: str | None = None):
     """Solve temperature alone or return a complete study, reusing the last working point."""
     from eprjphys.core.vault_crypto import vault_key_fingerprint
     from eprjphys.orchestration.board_cache import compute_geometry_hash
@@ -1853,7 +1863,7 @@ def thermal_trial(board, data, get_grid, dc=None, *, pinout=None, stage=None,
     geom_hash = geometry_hash or compute_geometry_hash(board)
     signature = (vault_key_fingerprint(), geom_hash,
                  _components_digest(board), _active_grid_budget())
-    resolved_scenario_key = scenario_key or compute_thermal_scenario_key(
+    resolved_scenario_key = volume_key or scenario_key or compute_thermal_scenario_key(
         board,
         data,
         dc,
@@ -2018,21 +2028,394 @@ def _trial_copper_fill(board, grid, layer_names, xx, yy, dx):
     return compute_board_thermal_copper_fill(board, layer_names, xx, yy, dx, dx)
 
 
+_KICAD_VAR_RE = re.compile(r"\$\{([^}]+)\}")
+
+
+def _coerce_material_override(raw: SolidMaterialProps | str | Mapping[str, Any]) -> SolidMaterialProps:
+    if isinstance(raw, SolidMaterialProps):
+        return raw
+    if isinstance(raw, str):
+        preset_key = raw.strip().lower()
+        if preset_key not in SOLID_MATERIAL_PRESETS:
+            raise ValueError(
+                f"Unknown 3D solid material preset {raw!r}. "
+                f"Available presets: {', '.join(sorted(SOLID_MATERIAL_PRESETS))}."
+            )
+        return SOLID_MATERIAL_PRESETS[preset_key]
+    return SolidMaterialProps(
+        name=str(raw.get("name", "custom")),
+        k_w_per_mk=float(raw["k_w_per_mk"]),
+        k_xy_w_per_mk=(
+            float(raw["k_xy_w_per_mk"]) if raw.get("k_xy_w_per_mk") is not None else None
+        ),
+        k_z_w_per_mk=(
+            float(raw["k_z_w_per_mk"]) if raw.get("k_z_w_per_mk") is not None else None
+        ),
+        rho_cp_j_per_m3k=float(raw.get("rho_cp_j_per_m3k", 2.4e6)),
+        emissivity=float(raw.get("emissivity", 0.85)),
+        is_die=bool(raw.get("is_die", False)),
+    )
+
+
+def _coerce_material_overrides(
+    raw: Mapping[str, Any] | None,
+) -> dict[str, SolidMaterialProps]:
+    if not raw:
+        return {}
+    return {str(k): _coerce_material_override(v) for k, v in raw.items()}
+
+
+def _coerce_interface_input(raw: Any) -> ThermalInterfaceSpec:
+    if raw is None:
+        return ThermalInterfaceSpec()
+    if isinstance(raw, ThermalInterfaceSpec):
+        return raw
+    if isinstance(raw, Mapping):
+        return ThermalInterfaceSpec.from_mm(
+            thickness_mm=float(raw.get("thickness_mm", 0.0)),
+            k_w_per_mk=float(raw.get("k_w_per_mk", 3.0)),
+            contact_resistance_k_per_w=float(raw.get("contact_resistance_k_per_w", 0.0)),
+            contact_resistance_m2k_per_w=float(raw.get("contact_resistance_m2k_per_w", 0.0)),
+        )
+    return ThermalInterfaceSpec.from_mm(
+        thickness_mm=float(getattr(raw, "thickness_mm", 0.0)),
+        k_w_per_mk=float(getattr(raw, "k_w_per_mk", 3.0)),
+        contact_resistance_k_per_w=float(getattr(raw, "contact_resistance_k_per_w", 0.0)),
+        contact_resistance_m2k_per_w=float(getattr(raw, "contact_resistance_m2k_per_w", 0.0)),
+    )
+
+
+def _parse_solids_3d(raw_solids: Any) -> tuple[ThermalSolid3DSpec, ...]:
+    if not raw_solids:
+        return ()
+    out: list[ThermalSolid3DSpec] = []
+    for item in raw_solids:
+        if isinstance(item, ThermalSolid3DSpec):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError("solids_3d 条目必须为对象。")
+        box = tuple(float(v) for v in item["box_mm"])
+        if len(box) != 6:
+            raise ValueError("solids_3d.box_mm 必须包含 6 个数值。")
+        vs = item.get("voxel_size_mm")
+        if isinstance(vs, (list, tuple)):
+            voxel_size: float | tuple[float, float, float] | None = (
+                float(vs[0]),
+                float(vs[1]),
+                float(vs[2]),
+            )
+        elif vs is not None:
+            voxel_size = float(vs)
+        else:
+            voxel_size = None
+        patches = tuple(
+            p
+            if isinstance(p, SolidHeatPatch)
+            else SolidHeatPatch(
+                name=str(p.get("name", f"patch_{p_i}")),
+                box_mm=tuple(float(v) for v in p["box_mm"]),  # type: ignore[arg-type]
+                power_w=float(p["power_w"]),
+            )
+            for p_i, p in enumerate(item.get("heat_patches") or ())
+        )
+        out.append(
+            ThermalSolid3DSpec(
+                name=str(item["name"]),
+                box_mm=box,  # type: ignore[arg-type]
+                k_w_per_mk=float(item.get("k_w_per_mk", 205.0)),
+                k_xy_w_per_mk=(
+                    float(item["k_xy_w_per_mk"])
+                    if item.get("k_xy_w_per_mk") is not None
+                    else None
+                ),
+                k_z_w_per_mk=(
+                    float(item["k_z_w_per_mk"])
+                    if item.get("k_z_w_per_mk") is not None
+                    else None
+                ),
+                rho_cp_j_per_m3k=float(item.get("rho_cp_j_per_m3k", 2.43e6)),
+                emissivity=float(item.get("emissivity", 0.85)),
+                voxel_size_mm=voxel_size,
+                amr_levels=int(item.get("amr_levels", 0)),
+                max_voxels=(
+                    int(item["max_voxels"]) if item.get("max_voxels") is not None else None
+                ),
+                attach_layer=item.get("attach_layer"),
+                attach_junctions=tuple(str(r) for r in (item.get("attach_junctions") or ())),
+                interface=_coerce_interface_input(item.get("interface")),
+                h_conv_w_per_m2k=(
+                    float(item["h_conv_w_per_m2k"])
+                    if item.get("h_conv_w_per_m2k") is not None
+                    else None
+                ),
+                adiabatic_faces=frozenset(item.get("adiabatic_faces") or ()),
+                fixed_temp_faces={
+                    str(k): float(v) for k, v in (item.get("fixed_temp_faces") or {}).items()
+                },
+                heat_patches=patches,
+                contact_z_tolerance_mm=float(
+                    item.get("contact_z_tolerance_mm", item.get("contact_tol_mm", 0.25))
+                ),
+            )
+        )
+    return tuple(out)
+
+
+def _parse_air_gaps(raw_gaps: Any) -> tuple[AirGapSpec, ...]:
+    if not raw_gaps:
+        return ()
+    out: list[AirGapSpec] = []
+    for item in raw_gaps:
+        if isinstance(item, AirGapSpec):
+            out.append(item)
+            continue
+        if not isinstance(item, Mapping):
+            raise ValueError("air_gaps 条目必须为对象。")
+        out.append(
+            AirGapSpec(
+                solid_a=str(item["solid_a"]),
+                solid_b=str(item["solid_b"]),
+                max_gap_mm=float(item.get("max_gap_mm", 5.0)),
+                k_air_w_per_mk=float(item.get("k_air_w_per_mk", 0.0262)),
+                emissivity_a=float(item.get("emissivity_a", 0.85)),
+                emissivity_b=float(item.get("emissivity_b", 0.85)),
+                include_radiation=bool(item.get("include_radiation", True)),
+            )
+        )
+    return tuple(out)
+
+
+
+
+def _coerce_tim_spec(raw: Any) -> ThermalInterfaceSpec:
+    return _coerce_interface_input(raw)
+
+
+def _resolve_kicad_model_path(
+    raw_path: str,
+    *,
+    board_dir: Path | None,
+    search_dirs: Sequence[Path],
+) -> Path | None:
+    norm = raw_path.strip().replace("\\", "/")
+    if not norm:
+        return None
+    env_map = dict(os.environ)
+    if board_dir is not None:
+        env_map["KIPRJMOD"] = str(board_dir)
+
+    def _expand(match: re.Match[str]) -> str:
+        var = match.group(1)
+        return env_map.get(var, match.group(0))
+
+    expanded = _KICAD_VAR_RE.sub(_expand, norm)
+    stripped_var = _KICAD_VAR_RE.sub("", norm).lstrip("/")
+    candidates: list[Path] = []
+    if "${" not in expanded:
+        p = Path(expanded).expanduser()
+        if p.is_absolute():
+            candidates.append(p)
+        else:
+            if board_dir is not None:
+                candidates.append(board_dir / p)
+            for sdir in search_dirs:
+                candidates.append(sdir / p)
+    if stripped_var:
+        rel = Path(stripped_var)
+        if board_dir is not None:
+            candidates.append(board_dir / rel)
+        for sdir in search_dirs:
+            candidates.append(sdir / rel)
+            if rel.name != str(rel):
+                candidates.append(sdir / rel.name)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        key = str(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.suffix.lower() == ".wrl":
+            for alt_ext in (".step", ".stp", ".STEP", ".STP"):
+                alt = cand.with_suffix(alt_ext)
+                if alt.is_file():
+                    return alt
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _file_source_fingerprint(source: Any) -> Any:
+    if source is None:
+        return None
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return ("bytes", hashlib.sha256(bytes(source)).hexdigest())
+    if isinstance(source, (str, Path)):
+        text = str(source).strip()
+        if not text:
+            return None
+        p = Path(text).expanduser()
+        try:
+            resolved = p.resolve()
+            st = resolved.stat()
+            return ("file", str(resolved), int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            return ("path", text)
+    return ("other", repr(source))
+
+
+def _solid_3d_cache_fingerprint(board: Any, data: Mapping[str, Any]) -> Any:
+    step_fp = _file_source_fingerprint(data.get("step_path"))
+    obj_fp = _file_source_fingerprint(data.get("obj_path"))
+    discover_kicad = bool(data.get("discover_kicad_models", False))
+    raw_dirs = data.get("kicad_3dmodel_dirs") or ()
+    norm_dirs = tuple(str(Path(d).expanduser()) for d in raw_dirs if str(d).strip())
+    kicad_files_fp: list[Any] = []
+    if discover_kicad:
+        src_path = getattr(board, "source_path", None)
+        board_dir = Path(src_path).parent if src_path else None
+        search_dirs = tuple(Path(d).expanduser() for d in norm_dirs)
+        for comp in getattr(board, "components", ()):
+            if getattr(comp, "dnp", False):
+                continue
+            m3d = getattr(comp, "model_3d", None)
+            if m3d is None or not getattr(m3d, "path", ""):
+                continue
+            resolved = _resolve_kicad_model_path(
+                m3d.path, board_dir=board_dir, search_dirs=search_dirs
+            )
+            kicad_files_fp.append((
+                comp.refdes,
+                m3d.path,
+                m3d.offset_mm,
+                m3d.scale,
+                m3d.rotate_deg,
+                _file_source_fingerprint(resolved),
+            ))
+
+    mat_ov = _coerce_material_overrides(data.get("solid_3d_material_overrides"))
+    mat_fp = tuple(
+        (
+            k,
+            v.name,
+            v.k_w_per_mk,
+            v.k_xy_w_per_mk,
+            v.k_z_w_per_mk,
+            v.rho_cp_j_per_m3k,
+            v.emissivity,
+            v.is_die,
+        )
+        for k, v in sorted(mat_ov.items())
+    )
+    tim_val = data.get("solid_3d_tim")
+    if tim_val is not None:
+        t_spec = _coerce_tim_spec(tim_val)
+        tim_fp: Any = (
+            t_spec.t_tim_m,
+            t_spec.k_tim_w_per_mk,
+            t_spec.r_c1_m2k_per_w,
+            t_spec.r_c2_m2k_per_w,
+            t_spec.contact_resistance_k_per_w,
+        )
+    else:
+        tim_fp = None
+
+    direct_specs = data.get("solid_3d_specs") or ()
+    specs_fp: list[Any] = []
+    for sp in direct_specs:
+        solids_fp = []
+        for s in sp.solids:
+            v_hash = hashlib.sha256(np.ascontiguousarray(s.vertices, dtype=np.float64).tobytes()).hexdigest()[:16]
+            f_hash = hashlib.sha256(np.ascontiguousarray(s.faces, dtype=np.int64).tobytes()).hexdigest()[:16]
+            solids_fp.append((
+                s.name, s.refdes, s.material_tag, s.color_rgb,
+                s.aabb_min, s.aabb_max, s.is_manifold, v_hash, f_hash,
+            ))
+        sp_mat_fp = tuple(
+            (
+                k,
+                v.name,
+                v.k_w_per_mk,
+                v.k_xy_w_per_mk,
+                v.k_z_w_per_mk,
+                v.rho_cp_j_per_m3k,
+                v.emissivity,
+                v.is_die,
+            )
+            for k, v in sorted(sp.material_overrides.items())
+        )
+        sp_tim = _coerce_interface_input(sp.tim)
+        specs_fp.append((
+            sp.refdes,
+            sp.power_w,
+            sp.is_powered,
+            (
+                sp_tim.t_tim_m,
+                sp_tim.k_tim_w_per_mk,
+                sp_tim.r_c1_m2k_per_w,
+                sp_tim.r_c2_m2k_per_w,
+                sp_tim.contact_resistance_k_per_w,
+            ),
+            sp_mat_fp,
+            sp.die_solid_names,
+            sp.tj_max_c,
+            sp.target_voxel_mm,
+            sp.max_voxels,
+            sp.adiabatic_exterior,
+            sp.heat_injection_mode,
+            tuple(solids_fp),
+        ))
+
+    bsurf = data.get("board_surface_3d")
+    bsurf_fp = (
+        (bsurf.top_z_mm, bsurf.bottom_z_mm, bsurf.aabb_min, bsurf.aabb_max)
+        if bsurf is not None
+        else None
+    )
+
+    if (
+        step_fp is None
+        and obj_fp is None
+        and not discover_kicad
+        and not norm_dirs
+        and not mat_fp
+        and tim_fp is None
+        and not specs_fp
+        and bsurf_fp is None
+    ):
+        return None
+    return (
+        step_fp,
+        obj_fp,
+        discover_kicad,
+        norm_dirs,
+        tuple(kicad_files_fp),
+        mat_fp,
+        tim_fp,
+        tuple(specs_fp),
+        bsurf_fp,
+    )
+
+
 def prepare_thermal_3d_solids(
     board: Any,
     *,
     step_source: Path | str | bytes | None = None,
     obj_source: Path | str | bytes | None = None,
     solids: list[Solid3D] | None = None,
-    material_overrides: Mapping[str, SolidMaterialProps] | None = None,
-    tim: TimInterfaceSpec | None = None,
+    material_overrides: Mapping[str, SolidMaterialProps | str | Mapping[str, Any]] | None = None,
+    tim: ThermalInterfaceSpec | Mapping[str, Any] | None = None,
     die_solid_names: tuple[str, ...] = (),
     identify_board: bool = True,
+    discover_kicad_models: bool = False,
+    kicad_3dmodel_dirs: Sequence[Path | str] | None = None,
+    board_dir: Path | str | None = None,
 ) -> tuple[list[Solid3DThermalSpec], dict[str, list[Solid3D]], BoardSurface3D | None, list[str]]:
-    """Load and attribute STEP or Wavefront OBJ 3D solids to PCB components for thermal FVM.
+    """Load and attribute STEP, Wavefront OBJ, or KiCad footprint 3D solids for thermal FVM.
 
-    Bridges :func:`segment_solids`, :func:`identify_board_solid`, and
-    :func:`attribute_solids` from :mod:`eprjphys.solvers.collision_3d` into
+    Bridges :func:`segment_solids`, :func:`identify_board_solid`,
+    :func:`attribute_solids`, and :func:`transform_kicad_model_vertices` into
     :class:`Solid3DThermalSpec` entries ready for :class:`CachedThermalModel`.
     """
     warnings: list[str] = []
@@ -2048,19 +2431,126 @@ def prepare_thermal_3d_solids(
         warnings.extend(mesh_snap.warnings)
         loaded_solids.extend(segment_solids(mesh_snap))
 
-    if not loaded_solids:
-        return [], {}, None, warnings
+    board_surface: BoardSurface3D | None = None
+    mapped: dict[str, list[Solid3D]] = {}
+    unmapped: list[tuple[Solid3D, float]] = []
 
-    if identify_board:
-        board_surface, component_solids = identify_board_solid(loaded_solids)
-    else:
-        board_surface, component_solids = None, list(loaded_solids)
+    if loaded_solids:
+        if identify_board:
+            board_surface, component_solids = identify_board_solid(loaded_solids)
+        else:
+            board_surface, component_solids = None, list(loaded_solids)
 
-    anchors = anchors_from_board(board)
-    mapped, unmapped = attribute_solids(component_solids, anchors, board_surface)
+        anchors = anchors_from_board(board)
+        mapped, unmapped = attribute_solids(component_solids, anchors, board_surface)
 
-    overrides = dict(material_overrides) if material_overrides else {}
-    eff_tim = tim if tim is not None else TimInterfaceSpec()
+    if discover_kicad_models:
+        eff_board_dir: Path | None = None
+        if board_dir is not None:
+            eff_board_dir = Path(board_dir).expanduser()
+        elif getattr(board, "source_path", None):
+            eff_board_dir = Path(board.source_path).expanduser().parent
+        search_dirs = tuple(
+            Path(d).expanduser() for d in (kicad_3dmodel_dirs or ()) if str(d).strip()
+        )
+        if board_surface is not None:
+            board_top_z_mm = float(board_surface.top_z_mm)
+            board_bottom_z_mm = float(board_surface.bottom_z_mm)
+        else:
+            z_map = copper_layer_z_mm(board)
+            if z_map:
+                board_top_z_mm = float(max(z_map.values()))
+                board_bottom_z_mm = float(min(z_map.values()))
+            else:
+                board_top_z_mm = 0.0
+                board_bottom_z_mm = -float(_board_thickness_mm(board))
+
+        next_solid_id = max(
+            (s.solid_id for s in loaded_solids),
+            default=-1,
+        ) + 1
+        for comp in getattr(board, "components", ()):
+            if getattr(comp, "dnp", False):
+                continue
+            m3d = getattr(comp, "model_3d", None)
+            if m3d is None or not getattr(m3d, "path", ""):
+                continue
+            if comp.refdes in mapped:
+                continue
+            resolved = _resolve_kicad_model_path(
+                m3d.path,
+                board_dir=eff_board_dir,
+                search_dirs=search_dirs,
+            )
+            if resolved is None:
+                warnings.append(
+                    f"KiCad 3D model for {comp.refdes} not found: {m3d.path}"
+                )
+                continue
+            ext = resolved.suffix.lower()
+            comp_solids: list[Solid3D] = []
+            if ext in {".step", ".stp"}:
+                step_res = load_step_solids(resolved)
+                comp_solids.extend(step_res.solids)
+                warnings.extend(step_res.warnings)
+            elif ext == ".obj":
+                mesh_snap = load_obj_mesh_snapshot(resolved)
+                warnings.extend(mesh_snap.warnings)
+                comp_solids.extend(segment_solids(mesh_snap))
+            else:
+                warnings.append(
+                    f"KiCad 3D model for {comp.refdes} has unsupported format ({ext or 'unknown'}): {resolved.name}"
+                )
+                continue
+
+            transformed_list: list[Solid3D] = []
+            for s in comp_solids:
+                t_verts = transform_kicad_model_vertices(
+                    s.vertices,
+                    comp,
+                    m3d,
+                    board_top_z_mm=board_top_z_mm,
+                    board_bottom_z_mm=board_bottom_z_mm,
+                )
+                if t_verts.size == 0:
+                    continue
+                t_faces = np.asarray(s.faces, dtype=np.int64)
+                a_min = (
+                    float(np.min(t_verts[:, 0])),
+                    float(np.min(t_verts[:, 1])),
+                    float(np.min(t_verts[:, 2])),
+                )
+                a_max = (
+                    float(np.max(t_verts[:, 0])),
+                    float(np.max(t_verts[:, 1])),
+                    float(np.max(t_verts[:, 2])),
+                )
+                is_mf, _, _ = check_solid_manifold(t_verts, t_faces)
+                transformed_list.append(
+                    Solid3D(
+                        solid_id=next_solid_id,
+                        vertices=t_verts,
+                        faces=t_faces,
+                        aabb_min=a_min,
+                        aabb_max=a_max,
+                        xy_area_mm2=max(0.0, (a_max[0] - a_min[0]) * (a_max[1] - a_min[1])),
+                        signed_volume_mm3=_signed_tetrahedral_volume(t_verts, t_faces),
+                        name=s.name or m3d.title or comp.refdes,
+                        color_rgb=s.color_rgb,
+                        material_tag=s.material_tag,
+                        refdes=comp.refdes,
+                        is_manifold=is_mf,
+                    )
+                )
+                next_solid_id += 1
+            if transformed_list:
+                mapped[comp.refdes] = transformed_list
+
+    if not mapped and not unmapped:
+        return [], {}, board_surface, warnings
+
+    overrides = _coerce_material_overrides(material_overrides)
+    eff_tim = _coerce_interface_input(tim)
     specs: list[Solid3DThermalSpec] = []
     for refdes in sorted(mapped):
         ref_solids = tuple(mapped[refdes])
@@ -2161,17 +2651,37 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
                 board_area_frac.sum() * (dx * 0.001) ** 2 / edge_perim_m.sum()
             ),
         )
+    solids_3d = _parse_solids_3d(data.get("solids_3d"))
+    air_gaps = _parse_air_gaps(data.get("air_gaps"))
+    max_solid_voxels = int(data.get("max_solid_voxels") or DEFAULT_MAX_SOLID_VOXELS)
     solid_3d_specs = data.get("solid_3d_specs", ())
     board_surface_3d = data.get("board_surface_3d")
-    if not solid_3d_specs and (data.get("step_path") or data.get("obj_path")):
-        solid_3d_specs, _mapped, board_surface_3d, _w = prepare_thermal_3d_solids(
+    prep_warnings: list[str] = []
+    if not solid_3d_specs and (
+        data.get("step_path")
+        or data.get("obj_path")
+        or data.get("discover_kicad_models")
+    ):
+        solid_3d_specs, _mapped, board_surface_3d, prep_warnings = prepare_thermal_3d_solids(
             board,
             step_source=data.get("step_path"),
             obj_source=data.get("obj_path"),
             material_overrides=data.get("solid_3d_material_overrides"),
             tim=data.get("solid_3d_tim"),
+            discover_kicad_models=bool(data.get("discover_kicad_models", False)),
+            kicad_3dmodel_dirs=data.get("kicad_3dmodel_dirs"),
         )
-    return CachedThermalModel.from_specs(
+    has_parametric_hs = any(
+        s.heatsink_fin_height_mm is not None or s.heatsink_fin_density_per_cm is not None
+        for s in sources
+    )
+    if solids_3d or solid_3d_specs or has_parametric_hs:
+        _check_thermal_workspace(
+            len(xx) * len(yy) * len(layer_names) + max_solid_voxels,
+            dx,
+            data.get("copper", True),
+        )
+    model = CachedThermalModel.from_specs(
         layers=layers,
         x_coords_mm=xx,
         y_coords_mm=yy,
@@ -2186,10 +2696,17 @@ def _build_trial_model(board, data, grid, materials, sources, ambient):
         board_area_fraction=board_area_frac,
         edge_perimeter_m=edge_perim_m if edges else None,
         board_sinks=board_sinks,
+        solids_3d=solids_3d,
+        air_gaps=air_gaps,
+        max_solid_voxels=max_solid_voxels,
         solid_3d_specs=solid_3d_specs,
         board_surface_3d=board_surface_3d,
         chassis_contacts=chassis_contacts,
     )
+    model.solid_3d_prep_warnings = tuple(prep_warnings)
+    if prep_warnings:
+        model.solid_3d_warnings = tuple(prep_warnings) + tuple(model.solid_3d_warnings)
+    return model
 
 
 def _trial_heat_sources(board, devices, raw, metadata):
@@ -2209,6 +2726,7 @@ def _trial_heat_sources(board, devices, raw, metadata):
                     "theta_jc_bottom_c_per_w", "psi_jt_c_per_w", "psi_jb_c_per_w",
                     "interconnect", "interconnect_mode",
                     "tj_max_c", "heatsink_rth_c_per_w",
+                    "heatsink_fin_height_mm", "heatsink_fin_density_per_cm",
                 )
             ):
                 raise ValueError("仅校核板温时焊盘入板功率不可叠加结温热阻、结温限制或散热器")
@@ -2231,7 +2749,11 @@ def _trial_heat_sources(board, devices, raw, metadata):
                 (dev.theta_jb_c_per_w, dev.theta_jc_c_per_w)
                 if manual else (info["theta_jb"], info["theta_jc"])
             )
-        elif dev.heatsink_rth_c_per_w is not None:
+        elif (
+            dev.heatsink_rth_c_per_w is not None
+            or item.get("heatsink_fin_height_mm") is not None
+            or item.get("heatsink_fin_density_per_cm") is not None
+        ):
             raise ValueError(f"{ref} 须提供 θJB 与 θJC 才能计算顶部散热器")
         else:
             kinds[ref] = "component_area"
@@ -2261,6 +2783,13 @@ def _trial_heat_sources(board, devices, raw, metadata):
             raise ValueError(f"{ref} 热源与 PCB 区域无重叠，请检查器件位置和外形尺寸")
         areas[ref] = float(contact.area)
         jb, jc = legs.get(ref, (None, None))
+        raw_item = raw[ref]
+        hs_fp = raw_item.get("heatsink_footprint_mm")
+        hs_fp_tuple = (
+            (float(hs_fp[0]), float(hs_fp[1]))
+            if isinstance(hs_fp, (list, tuple)) and len(hs_fp) == 2
+            else None
+        )
         dev = by_ref[ref]
         is_2r = kind == "package_2r"
         ic_mode = dev.interconnect_mode or raw[ref].get("interconnect_mode")
@@ -2299,6 +2828,44 @@ def _trial_heat_sources(board, devices, raw, metadata):
             psi_jb_c_per_w=psi_jb,
             tj_max_c=None if kind == "pad_flux" else dev.tj_max_c,
             heatsink_rth_c_per_w=dev.heatsink_rth_c_per_w,
+            heatsink_fin_height_mm=(
+                float(raw_item["heatsink_fin_height_mm"])
+                if raw_item.get("heatsink_fin_height_mm") is not None
+                else source.heatsink_fin_height_mm
+            ),
+            heatsink_fin_density_per_cm=(
+                float(raw_item["heatsink_fin_density_per_cm"])
+                if raw_item.get("heatsink_fin_density_per_cm") is not None
+                else source.heatsink_fin_density_per_cm
+            ),
+            heatsink_conductivity_w_per_mk=(
+                float(raw_item["heatsink_conductivity_w_per_mk"])
+                if raw_item.get("heatsink_conductivity_w_per_mk") is not None
+                else source.heatsink_conductivity_w_per_mk
+            ),
+            heatsink_base_thickness_mm=(
+                float(raw_item["heatsink_base_thickness_mm"])
+                if raw_item.get("heatsink_base_thickness_mm") is not None
+                else source.heatsink_base_thickness_mm
+            ),
+            heatsink_fin_thickness_mm=(
+                float(raw_item["heatsink_fin_thickness_mm"])
+                if raw_item.get("heatsink_fin_thickness_mm") is not None
+                else source.heatsink_fin_thickness_mm
+            ),
+            heatsink_footprint_mm=(
+                hs_fp_tuple if hs_fp_tuple is not None else source.heatsink_footprint_mm
+            ),
+            heatsink_h_conv_w_per_m2k=(
+                float(raw_item["heatsink_h_conv_w_per_m2k"])
+                if raw_item.get("heatsink_h_conv_w_per_m2k") is not None
+                else source.heatsink_h_conv_w_per_m2k
+            ),
+            heatsink_rho_cp_j_per_m3k=(
+                float(raw_item["heatsink_rho_cp_j_per_m3k"])
+                if raw_item.get("heatsink_rho_cp_j_per_m3k") is not None
+                else source.heatsink_rho_cp_j_per_m3k
+            ),
             jesd51_footprint_coupling=jesd51_coupling,
             epad_region=source.epad_region if is_2r else None,
             pad_groups=pad_groups,
@@ -2310,7 +2877,7 @@ def _trial_heat_sources(board, devices, raw, metadata):
 
 def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=False,
                    signature=None, projection=None, resistance=True, refresh=False,
-                   scenario_key: str | None = None):
+                   scenario_key: str | None = None, volume_key: str | None = None):
     """Map trial devices without updating the stored intent or the IR analysis."""
     for flag in (
         "radiation",
@@ -2414,13 +2981,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     connectors = data.get("connector_cooling", data.get("board_end_cooling", False))
     edges = data.get("edge_cooling", data.get("board_end_cooling", True))
     conductances = data.get("connector_conductance_w_per_k")
+    solid_3d_fp = _solid_3d_cache_fingerprint(board, data)
     key = None
+    canonical_dc = _canonical_dc_key(dc)
     if not comparison:
         key = _json_digest((
             signature, dx, xx.tobytes().hex(), yy.tobytes().hex(),
             ambient, materials, connectors, edges, conductances, raw_chassis,
             data.get("vias", True), data.get("copper", True),
-            [replace(s, power_w=1.) for s in sources], dc,
+            [replace(s, power_w=1.) for s in sources], canonical_dc,
+            solid_3d_fp,
         ))
 
     def build():
@@ -2430,7 +3000,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         model = state.model
         power = {source.name: source.power_w for source in sources}
         changed = any(
-            power[r] != w for r, w in zip(model.port_refs, model.port_power_w, strict=True)
+            power[r] != w
+            for r, w in zip(model.port_refs, model.port_power_w, strict=True)
+            if r in power
         )
         solve_mode = str(data.get("mode", "steady"))
         if solve_mode not in ("steady", "transient"):
@@ -2456,32 +3028,33 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             init_junc_temp_c: Mapping[str, float] | float | None = None
             joule_map_w: np.ndarray | None = None
             joule_ref_temp_c: np.ndarray | float | None = None
-            ground_joule_power_w = 0.0
-            return_net: str | None = None
-            return_notes: tuple[str, ...] = ()
             iterations = 0
             feedback_ok = True
             joule_power_w = 0.0
+            supply_joule_power_w = 0.0
+            ground_joule_power_w = 0.0
             drop_mv = None
+            joule_rails_summary: list[dict[str, Any]] = []
+            return_net: str | None = None
+            return_notes: tuple[str, ...] = ()
 
             if tr_opts.initial_state == "steady_preheat":
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, preheat_res, iterations, feedback_ok = solve_feedback(
-                        board, dc, grid, model, ambient
-                    )
-                    joule_map_w = (
-                        preheat_res.joule_power_map_w
-                        if preheat_res.joule_power_map_w is not None
-                        else ir.joule_power_map_w
-                    )
+                    fb = solve_feedback_rails(board, dc, grid, model, ambient)
+                    preheat_res = fb.result
+                    iterations = fb.iterations
+                    feedback_ok = fb.converged
+                    joule_map_w = np.asarray(fb.total_joule_map_w, dtype=np.float64)
                     joule_ref_temp_c = preheat_res.temperature_c
-                    ground_joule_power_w = float(preheat_res.ground_joule_power_w)
+                    joule_power_w = fb.joule_power_w
+                    supply_joule_power_w = fb.supply_joule_power_w
+                    ground_joule_power_w = fb.ground_joule_power_w
+                    drop_mv = fb.drop_mv
+                    joule_rails_summary = list(fb.rail_losses)
                     return_net = preheat_res.return_net
                     return_notes = tuple(preheat_res.return_notes)
-                    joule_power_w = float(np.sum(joule_map_w))
-                    drop_mv = 1000 * ir.max_ir_drop_v
                 else:
                     init_delta = initial_board_rise(model, sum(power.values()))
                     preheat_res = model.solve_with_joule(
@@ -2501,45 +3074,81 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     init_junc_temp_c = scalar_t0
                 if dc:
                     from eprjphys.solvers.dc_ir_25d import CachedDCIRModel
+                    from eprjphys.solvers.loop_ir import build_return_model
 
-                    dc_copy = dict(dc)
-                    include_ground = bool(dc_copy.pop("include_loop_gnd", False))
-                    ground_net = dc_copy.pop("gnd_net", None)
-                    rail = CachedDCIRModel.from_board(
-                        board,
-                        **dc_copy,
-                        dx_mm=grid.dx_mm,
-                        dy_mm=grid.dx_mm,
-                        max_grid_cells=grid.max_grid_cells,
-                        discretization=grid,
-                        ignore_disconnected_sinks=True,
-                    )
+                    from .thermal_feedback import _normalize_dc_specs
+
                     t_init_val = float(init_temp_c) if isinstance(init_temp_c, (int, float)) else ambient
-                    t_init_grid = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
-                    ir = rail.solve_with_temperature(temp_c=t_init_grid)
-                    joule_map_w = np.asarray(ir.joule_power_map_w, dtype=np.float64)
-                    if include_ground:
-                        from eprjphys.solvers.loop_ir import build_return_model
-
-                        path, ground = build_return_model(
+                    return_nets: list[str] = []
+                    return_notes_acc: list[str] = []
+                    max_drop = 0.0
+                    for raw_dc in _normalize_dc_specs(dc):
+                        dc_copy = dict(raw_dc)
+                        include_ground = bool(dc_copy.pop("include_loop_gnd", False))
+                        ground_net = dc_copy.pop("gnd_net", None)
+                        rail = CachedDCIRModel.from_board(
                             board,
-                            power=ir,
                             **dc_copy,
-                            gnd_net=ground_net,
+                            dx_mm=grid.dx_mm,
+                            dy_mm=grid.dx_mm,
                             max_grid_cells=grid.max_grid_cells,
+                            discretization=grid,
+                            ignore_disconnected_sinks=True,
                         )
-                        ground_ir = ground.solve_with_temperature(temp_c=t_init_grid)
-                        joule_map_w = joule_map_w + np.asarray(
-                            ground_ir.joule_power_map_w, dtype=np.float64
+                        temp_arr = np.full(rail.copper_mask.shape, t_init_val, dtype=float)
+                        ir = rail.solve_with_temperature(temp_c=temp_arr)
+                        rail_supply_w = float(ir.joule_power_map_w.sum())
+                        rail_drop_mv = 1000.0 * float(ir.max_ir_drop_v)
+                        max_drop = max(max_drop, rail_drop_mv)
+                        rail_map = np.asarray(ir.joule_power_map_w, dtype=np.float64)
+                        joule_map_w = rail_map if joule_map_w is None else joule_map_w + rail_map
+                        supply_joule_power_w += rail_supply_w
+                        rail_ground_w = 0.0
+                        rail_ret_net: str | None = None
+                        rail_ret_notes: tuple[str, ...] = ()
+                        if include_ground:
+                            path, ground = build_return_model(
+                                board,
+                                power=ir,
+                                **dc_copy,
+                                gnd_net=ground_net,
+                                max_grid_cells=grid.max_grid_cells,
+                            )
+                            ground_ir = ground.solve_with_temperature(temp_c=temp_arr)
+                            joule_map_w = joule_map_w + np.asarray(
+                                ground_ir.joule_power_map_w, dtype=np.float64
+                            )
+                            rail_ground_w = float(ground_ir.joule_power_w)
+                            ground_joule_power_w += rail_ground_w
+                            rail_ret_net = path.net
+                            if rail_ret_net and rail_ret_net not in return_nets:
+                                return_nets.append(rail_ret_net)
+                            rail_ret_notes = tuple(path.notes)
+                            for note in rail_ret_notes:
+                                if note not in return_notes_acc:
+                                    return_notes_acc.append(note)
+                        joule_rails_summary.append(
+                            {
+                                "net": str(dc_copy["net"]),
+                                "current_a": float(dc_copy["total_current_a"]),
+                                "supply_joule_power_w": rail_supply_w,
+                                "ground_joule_power_w": rail_ground_w,
+                                "joule_power_w": rail_supply_w + rail_ground_w,
+                                "drop_mv": rail_drop_mv,
+                                "include_loop_gnd": include_ground,
+                                "return_net": rail_ret_net,
+                                "ground_return_estimated": bool(rail_ret_notes),
+                                "return_notes": list(rail_ret_notes),
+                            }
                         )
-                        ground_joule_power_w = float(ground_ir.joule_power_w)
-                        return_net = path.net
-                        return_notes = tuple(path.notes)
-                    if not np.isfinite(joule_map_w).all():
+                    if joule_map_w is not None and not np.isfinite(joule_map_w).all():
                         raise ValueError("焦耳热功率场无效，请核对边界和电流")
                     joule_ref_temp_c = t_init_val
-                    joule_power_w = float(np.sum(joule_map_w))
-                    drop_mv = 1000 * ir.max_ir_drop_v
+                    joule_power_w = supply_joule_power_w + ground_joule_power_w
+                    drop_mv = max_drop
+                    if return_nets:
+                        return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)
+                        return_notes = tuple(return_notes_acc)
 
             default_wf = (
                 tr_opts.waveform.model_dump(mode="json", exclude_none=True)
@@ -2610,7 +3219,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     if state.result is not None:
                         initial_delta = model._last_delta_t_flat
                         if model._port_solutions is not None and not model._last_converged_clamped:
-                            delta = np.array([power[r] for r in model.port_refs]) - model.port_power_w
+                            delta = np.array([power.get(r, 0.0) for r in model.port_refs]) - model.port_power_w
                             predicted = initial_delta + np.einsum(
                                 "ij,j->i", model._port_solutions, delta
                             )
@@ -2618,13 +3227,19 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                                 initial_delta = predicted
                     model.set_device_powers(power)
                 if dc:
-                    from .thermal_feedback import solve_feedback
+                    from .thermal_feedback import solve_feedback_rails
 
-                    ir, result, state.iterations, state.feedback_ok = solve_feedback(
+                    fb = solve_feedback_rails(
                         board, dc, grid, model, ambient, initial_delta=initial_delta
                     )
-                    state.joule_power_w = float(ir.joule_power_map_w.sum()) + result.ground_joule_power_w
-                    state.drop_mv = 1000 * ir.max_ir_drop_v
+                    result = fb.result
+                    state.iterations = fb.iterations
+                    state.feedback_ok = fb.converged
+                    state.joule_power_w = fb.joule_power_w
+                    state.supply_joule_power_w = fb.supply_joule_power_w
+                    state.ground_joule_power_w = fb.ground_joule_power_w
+                    state.drop_mv = fb.drop_mv
+                    state.joule_rails_summary = fb.rail_losses
                 else:
                     if initial_delta is None:
                         initial_delta = initial_board_rise(model, sum(power.values()))
@@ -2637,6 +3252,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 result = state.result
             iterations, feedback_ok = state.iterations, state.feedback_ok
             joule_power_w, drop_mv = state.joule_power_w, state.drop_mv
+            supply_joule_power_w = state.supply_joule_power_w
+            ground_joule_power_w = state.ground_joule_power_w
+            joule_rails_summary = list(state.joule_rails_summary)
             self_rth_map = model.compute_device_self_rth_c_per_w() if resistance else {}
             matrix = None
             if resistance and model.thermal_resistance_matrix is not None:
@@ -2650,6 +3268,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 )
         board_area_frac = model.board_area_fraction
         half_short_side_m = model.half_short_side_m
+        solid_3d_prep_warnings = tuple(getattr(model, "solid_3d_prep_warnings", ()))
     if projection is not None and data.get("mesh_check"):
         projection[:] = [result]
     notes = []
@@ -2679,7 +3298,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     source_map = {s.name: s for s in sources}
     rows = []
     for device in result.device_results:
-        source = source_map[device.refdes]
+        source = source_map.get(device.refdes)
+        raw_device = raw.get(device.refdes)
+        if source is None or raw_device is None:
+            continue
         c_info = comp_meta_by_ref.get(device.refdes, {})
         role = c_info.get("role", "ic")
         is_passive = role in _PASSIVE_ROLES
@@ -2747,7 +3369,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 row["over_temp"] = bool(peak_b > source.tj_max_c)
             row["worst_margin_c"] = row["margin_c"]
             row["t_reach_tj_max_s"] = tr_res.device_t_reach_tj_max_s.get(ref)
-        _assess_device(row, c_info, raw[device.refdes], notes)
+        _assess_device(row, c_info, raw_device, notes)
         row["board_rise_c"] = row["board_temp_c"] - ambient
         row["junction_rise_c"] = (
             row["junction_temp_c"] - ambient if row["junction_temp_c"] is not None else None
@@ -2787,13 +3409,27 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
     fields = []
     displayed = result.peak_map_c if result.peak_map_c is not None else result.temperature_c
     origin_mm = [float(xx[0] - dx / 2), float(yy[0] - dx / 2)]
+    solids_data = _extract_solid_volumes(result)
     geom_key = (
         str(signature[1])
         if isinstance(signature, tuple) and len(signature) >= 2 and signature[1]
         else ""
     )
-    resolved_scenario_key = str(scenario_key or "").strip()
+    resolved_scenario_key = str(volume_key or scenario_key or "").strip()
+    resolved_volume_key: str | None = resolved_scenario_key or None
     if not comparison and resolved_scenario_key:
+        cached_snapshots: list[dict[str, Any]] | None = None
+        if tr_res is not None and tr_res.snapshots:
+            cached_snapshots = []
+            for s_time, s_res in zip(tr_res.snapshot_times_s, tr_res.snapshots, strict=True):
+                s_disp = s_res.peak_map_c if s_res.peak_map_c is not None else s_res.temperature_c
+                cached_snapshots.append(
+                    {
+                        "time_s": float(s_time),
+                        "temperature_c": np.asarray(s_disp, dtype=np.float32).copy(),
+                        "solids": _extract_solid_volumes(s_res),
+                    }
+                )
         _store_spatial_volume(
             resolved_scenario_key,
             geometry_hash=geom_key,
@@ -2803,13 +3439,15 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             dx_mm=float(dx),
             nx=len(xx),
             ny=len(yy),
-            temperature_c=np.asarray(displayed, dtype=np.float64).copy(),
+            temperature_c=np.asarray(displayed, dtype=np.float32).copy(),
             board_mask=(
                 np.asarray(board_area_frac > 0.0, dtype=bool).copy()
                 if np.any(board_area_frac > 0.0)
                 else None
             ),
             ambient_temp_c=float(ambient),
+            solids=solids_data,
+            snapshots=cached_snapshots,
         )
     for i in layer_indices:
         temp = displayed[i]
@@ -2820,10 +3458,59 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 temp_c=np.round(temp.ravel(), 4).tolist(),
             )
         )
+    solid_results_payload = {
+        s_name: dict(
+            name=s_res.name,
+            refdes=s_res.refdes or None,
+            voxel_count=int(s_res.voxel_count),
+            peak_temp_c=float(s_res.peak_temp_c),
+            mean_temp_c=float(s_res.mean_temp_c),
+            min_temp_c=float(s_res.min_temp_c),
+            total_volume_m3=float(s_res.total_volume_m3),
+            heat_capacity_j_per_k=float(s_res.heat_capacity_j_per_k),
+            power_in_w=float(s_res.power_in_w),
+            convection_heat_w=float(s_res.convection_heat_w),
+            radiation_heat_w=float(s_res.radiation_heat_w),
+            fixed_bc_heat_w=float(s_res.fixed_bc_heat_w),
+            surface_area_scale=float(s_res.surface_area_scale),
+            die_peak_temp_c=(
+                float(s_res.die_peak_temp_c) if s_res.die_peak_temp_c is not None else None
+            ),
+            pcb_contact_temp_c=(
+                float(s_res.pcb_contact_temp_c) if s_res.pcb_contact_temp_c is not None else None
+            ),
+            pcb_contact_area_mm2=float(s_res.pcb_contact_area_mm2),
+            exterior_area_mm2=float(s_res.exterior_area_mm2),
+            heat_to_board_w=float(s_res.heat_to_board_w),
+            heat_to_ambient_w=float(s_res.heat_to_ambient_w),
+            solid_names=list(s_res.solid_names),
+            warnings=list(s_res.warnings),
+        )
+        for s_name, s_res in result.solid_results.items()
+    }
+    solid_patch_power_w = math.fsum(
+        float(s_res.power_in_w)
+        for s_res in result.solid_results.values()
+        if not s_res.refdes
+    )
+    solid_3d_results_payload = []
+    for sr in getattr(result, "solid_3d_results", ()):
+        s_row = asdict(sr)
+        s_row["solid_names"] = list(sr.solid_names)
+        s_row["warnings"] = list(sr.warnings)
+        solid_3d_results_payload.append(s_row)
+    merged_solid_3d_warnings = list(
+        dict.fromkeys([
+            *solid_3d_prep_warnings,
+            *getattr(result, "solid_3d_warnings", ()),
+        ])
+    )
     out_payload = dict(
         geometry_hash=geom_key,
         scenario_key=resolved_scenario_key,
         devices=rows,
+        solid_3d_results=solid_3d_results_payload,
+        solid_3d_warnings=merged_solid_3d_warnings,
         fields=fields,
         layer_names=list(layer_names),
         layer_z_mm=layer_z_mm,
@@ -2856,12 +3543,13 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         ),
         device_power_w=device_power_w,
         joule_power_w=joule_power_w,
-        ground_joule_power_w=result.ground_joule_power_w,
-        supply_joule_power_w=joule_power_w - result.ground_joule_power_w,
+        ground_joule_power_w=ground_joule_power_w if dc else result.ground_joule_power_w,
+        supply_joule_power_w=supply_joule_power_w if dc else (joule_power_w - result.ground_joule_power_w),
+        joule_rails=joule_rails_summary,
         return_net=result.return_net,
         ground_return_estimated=bool(result.return_notes),
         return_notes=list(result.return_notes),
-        total_thermal_power_w=device_power_w + joule_power_w,
+        total_thermal_power_w=device_power_w + joule_power_w + solid_patch_power_w,
         drop_mv=drop_mv,
         stage="full" if (resistance or tr_res is not None) else "temperature",
         thermal_stage="full" if (resistance or tr_res is not None) else "temperature",
@@ -2884,6 +3572,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         clamp_total_heat_w=float(sum(result.clamp_heat_w)),
         radiation_sink_temp_c=radiation_sink_temp_c,
         top_package_heat_w=result.top_package_heat_w,
+        solid_results=solid_results_payload,
+        solid_convection_heat_w=float(result.solid_convection_heat_w),
+        solid_radiation_heat_w=float(result.solid_radiation_heat_w),
+        solid_fixed_bc_heat_w=float(result.solid_fixed_bc_heat_w),
         heat_balance_error_w=result.heat_balance_error_w,
         heat_balance_ok=heat_balance_ok,
         heat_balance_relative_error=(
@@ -2894,6 +3586,10 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         h_conv_bottom_w_per_m2k=round(result.mean_h_conv_bottom_w_per_m2k, 2),
         bottom_rayleigh=ra_down,
     )
+    if resolved_volume_key is not None:
+        out_payload["volume_key"] = resolved_volume_key
+    if solids_data and not comparison:
+        out_payload["solid_voxels"] = _serialize_solid_voxels(solids_data)
     if tr_res is not None:
         peak_over_time = float(np.max(tr_res.peak_temp_c))
         snap_payloads = []
@@ -2908,19 +3604,21 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             snap_min = min(snap_min, s_min)
             snap_max = max(snap_max, float(s_res.peak_temp_c))
             s_fields = [
-                dict(layer=layer_names[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
+                dict(layer=layer_names[i], z_mm=layer_z_mm[i], temp_c=np.round(s_disp[i].ravel(), 4).tolist())
                 for i in layer_indices
             ]
-            snap_payloads.append(
-                dict(
-                    time_s=float(s_time),
-                    peak_temp_c=float(s_res.peak_temp_c),
-                    min_temp_c=s_min,
-                    mean_temp_c=float(s_res.mean_temp_c),
-                    total_power_w=float(s_res.total_power_w),
-                    fields=s_fields,
-                )
+            s_solids = _extract_solid_volumes(s_res)
+            snap_item = dict(
+                time_s=float(s_time),
+                peak_temp_c=float(s_res.peak_temp_c),
+                min_temp_c=s_min,
+                mean_temp_c=float(s_res.mean_temp_c),
+                total_power_w=float(s_res.total_power_w),
+                fields=s_fields,
             )
+            if s_solids and not comparison:
+                snap_item["solid_voxels"] = _serialize_solid_voxels(s_solids)
+            snap_payloads.append(snap_item)
         if not math.isfinite(snap_min):
             snap_min = min_temp_c
         if not math.isfinite(snap_max):
@@ -2976,11 +3674,182 @@ _THERMAL_CACHE_LOCK = threading.Lock()
 _THERMAL_CATALOG_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _THERMAL_TRIAL_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _THERMAL_SPATIAL_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_THERMAL_SPATIAL_LATEST_BY_GEOM: dict[str, str] = {}
 _MAX_CATALOG_CACHE = 24
 _MAX_TRIAL_CACHE = 16
+_MAX_SPATIAL_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB ceiling for cached 3D/transient volumes
 _MAX_CACHED_TRIAL_FIELD_SAMPLES = 1_000_000
 MIN_SPATIAL_SAMPLES = 2
 MAX_SPATIAL_SAMPLES = 512
+
+
+def _extract_solid_volumes(res: Any) -> list[dict[str, Any]]:
+    """Extract float32 3D solid voxel arrays from both solid_results and solid_3d_results."""
+    solids: list[dict[str, Any]] = []
+    solid_map = getattr(res, "solid_results", None)
+    if isinstance(solid_map, Mapping):
+        for name, sres in solid_map.items():
+            centers = getattr(sres, "centers_mm", None)
+            sizes = getattr(sres, "cell_sizes_mm", None)
+            temps = getattr(sres, "temperatures_c", None)
+            if centers is None or sizes is None or temps is None:
+                continue
+            c_arr = np.asarray(centers, dtype=np.float32)
+            s_arr = np.asarray(sizes, dtype=np.float32)
+            t_arr = np.asarray(temps, dtype=np.float32).ravel()
+            if c_arr.ndim != 2 or c_arr.shape[1] != 3 or c_arr.shape[0] == 0 or t_arr.size != c_arr.shape[0]:
+                continue
+            half = 0.5 * s_arr
+            aabb_min = np.min(c_arr - half, axis=0)
+            aabb_max = np.max(c_arr + half, axis=0)
+            solid_name = str(getattr(sres, "name", None) or name)
+            solids.append(
+                {
+                    "solid_id": solid_name,
+                    "name": solid_name,
+                    "refdes": None,
+                    "kind": "voxel_solid",
+                    "centers_mm": c_arr.copy(),
+                    "cell_sizes_mm": s_arr.copy(),
+                    "temperatures_c": t_arr.copy(),
+                    "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                    "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                    "peak_temp_c": float(getattr(sres, "peak_temp_c", float(np.max(t_arr)))),
+                    "mean_temp_c": float(getattr(sres, "mean_temp_c", float(np.mean(t_arr)))),
+                    "min_temp_c": float(getattr(sres, "min_temp_c", float(np.min(t_arr)))),
+                }
+            )
+    mesh_list = getattr(res, "solid_3d_results", None)
+    if isinstance(mesh_list, (list, tuple)):
+        for idx, mres in enumerate(mesh_list):
+            centers = getattr(mres, "centers_mm", None)
+            sizes = getattr(mres, "cell_sizes_mm", None)
+            temps = getattr(mres, "temperatures_c", None)
+            if centers is None or sizes is None or temps is None:
+                continue
+            c_arr = np.asarray(centers, dtype=np.float32)
+            s_arr = np.asarray(sizes, dtype=np.float32)
+            t_arr = np.asarray(temps, dtype=np.float32).ravel()
+            if c_arr.ndim != 2 or c_arr.shape[1] != 3 or c_arr.shape[0] == 0 or t_arr.size != c_arr.shape[0]:
+                continue
+            half = 0.5 * s_arr
+            aabb_min = np.min(c_arr - half, axis=0)
+            aabb_max = np.max(c_arr + half, axis=0)
+            refdes = str(getattr(mres, "refdes", "") or f"SOLID3D_{idx + 1}")
+            snames = tuple(str(n) for n in (getattr(mres, "solid_names", ()) or ()))
+            solids.append(
+                {
+                    "solid_id": refdes,
+                    "name": snames[0] if len(snames) == 1 else refdes,
+                    "refdes": refdes,
+                    "solid_names": snames,
+                    "kind": "mesh_solid_3d",
+                    "centers_mm": c_arr.copy(),
+                    "cell_sizes_mm": s_arr.copy(),
+                    "temperatures_c": t_arr.copy(),
+                    "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                    "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                    "peak_temp_c": float(getattr(mres, "peak_temp_c", float(np.max(t_arr)))),
+                    "mean_temp_c": float(getattr(mres, "mean_temp_c", float(np.mean(t_arr)))),
+                    "min_temp_c": float(np.min(t_arr)),
+                }
+            )
+    return solids
+
+
+def _serialize_solid_voxels(solids: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Serialize float32 3D solid voxel volumes into compact JSON-ready dicts."""
+    out: list[dict[str, Any]] = []
+    for s in solids:
+        c_arr = np.asarray(s["centers_mm"], dtype=np.float32)
+        s_arr = np.asarray(s["cell_sizes_mm"], dtype=np.float32)
+        t_arr = np.asarray(s["temperatures_c"], dtype=np.float32).ravel()
+        out.append(
+            {
+                "solid_id": s["solid_id"],
+                "name": s["name"],
+                "refdes": s.get("refdes"),
+                "kind": s.get("kind", "voxel_solid"),
+                "voxel_count": int(t_arr.size),
+                "aabb_min_mm": [round(float(v), 4) for v in s["aabb_min_mm"]],
+                "aabb_max_mm": [round(float(v), 4) for v in s["aabb_max_mm"]],
+                "peak_temp_c": round(float(s["peak_temp_c"]), 2),
+                "mean_temp_c": round(float(s["mean_temp_c"]), 2),
+                "min_temp_c": round(float(s["min_temp_c"]), 2),
+                "centers_mm": np.round(c_arr.ravel(), 4).tolist(),
+                "cell_sizes_mm": np.round(s_arr.ravel(), 4).tolist(),
+                "temperatures_c": np.round(t_arr, 2).tolist(),
+            }
+        )
+    return out
+
+
+def _deserialize_solid_voxels(raw_list: Any) -> list[dict[str, Any]]:
+    """Reconstruct float32 3D solid voxel volumes from serialized dicts."""
+    if not isinstance(raw_list, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_list:
+        if not isinstance(item, Mapping):
+            continue
+        c_raw = item.get("centers_mm")
+        s_raw = item.get("cell_sizes_mm")
+        t_raw = item.get("temperatures_c")
+        if c_raw is None or s_raw is None or t_raw is None:
+            continue
+        t_arr = np.asarray(t_raw, dtype=np.float32).ravel()
+        n = int(t_arr.size)
+        if n == 0:
+            continue
+        c_arr = np.asarray(c_raw, dtype=np.float32).reshape(n, 3)
+        s_arr = np.asarray(s_raw, dtype=np.float32).reshape(n, 3)
+        half = 0.5 * s_arr
+        aabb_min = np.min(c_arr - half, axis=0)
+        aabb_max = np.max(c_arr + half, axis=0)
+        sid = str(item.get("solid_id") or item.get("name") or "solid")
+        out.append(
+            {
+                "solid_id": sid,
+                "name": str(item.get("name") or sid),
+                "refdes": item.get("refdes"),
+                "kind": str(item.get("kind") or "voxel_solid"),
+                "centers_mm": c_arr,
+                "cell_sizes_mm": s_arr,
+                "temperatures_c": t_arr,
+                "aabb_min_mm": (float(aabb_min[0]), float(aabb_min[1]), float(aabb_min[2])),
+                "aabb_max_mm": (float(aabb_max[0]), float(aabb_max[1]), float(aabb_max[2])),
+                "peak_temp_c": float(item.get("peak_temp_c", float(np.max(t_arr)))),
+                "mean_temp_c": float(item.get("mean_temp_c", float(np.mean(t_arr)))),
+                "min_temp_c": float(item.get("min_temp_c", float(np.min(t_arr)))),
+            }
+        )
+    return out
+
+
+def _estimate_volume_bytes(entry: Mapping[str, Any]) -> int:
+    """Estimate memory footprint in bytes for LRU ceiling enforcement."""
+    total = 0
+    temp = entry.get("temperature_c")
+    if isinstance(temp, np.ndarray):
+        total += int(temp.nbytes)
+    mask = entry.get("board_mask")
+    if isinstance(mask, np.ndarray):
+        total += int(mask.nbytes)
+    for solid in entry.get("solids") or ():
+        for k in ("centers_mm", "cell_sizes_mm", "temperatures_c"):
+            arr = solid.get(k)
+            if isinstance(arr, np.ndarray):
+                total += int(arr.nbytes)
+    for snap in entry.get("snapshots") or ():
+        stemp = snap.get("temperature_c")
+        if isinstance(stemp, np.ndarray):
+            total += int(stemp.nbytes)
+        for solid in snap.get("solids") or ():
+            for k in ("centers_mm", "cell_sizes_mm", "temperatures_c"):
+                arr = solid.get(k)
+                if isinstance(arr, np.ndarray):
+                    total += int(arr.nbytes)
+    return total
 
 
 def _store_spatial_volume(
@@ -2996,6 +3865,8 @@ def _store_spatial_volume(
     temperature_c: np.ndarray,
     board_mask: np.ndarray | None = None,
     ambient_temp_c: float = 25.0,
+    solids: list[dict[str, Any]] | None = None,
+    snapshots: list[dict[str, Any]] | None = None,
 ) -> None:
     key = str(scenario_key or "").strip()
     if not key:
@@ -3004,24 +3875,75 @@ def _store_spatial_volume(
         return
     if int(temperature_c.size) > _MAX_CACHED_TRIAL_FIELD_SAMPLES * 4:
         return
-    entry = {
+    norm_solids: list[dict[str, Any]] = []
+    for s in solids or ():
+        norm_solids.append(
+            {
+                **s,
+                "centers_mm": np.asarray(s["centers_mm"], dtype=np.float32),
+                "cell_sizes_mm": np.asarray(s["cell_sizes_mm"], dtype=np.float32),
+                "temperatures_c": np.asarray(s["temperatures_c"], dtype=np.float32).ravel(),
+            }
+        )
+    norm_snapshots: list[dict[str, Any]] = []
+    for snap in snapshots or ():
+        s_solids = [
+            {
+                **ss,
+                "centers_mm": np.asarray(ss["centers_mm"], dtype=np.float32),
+                "cell_sizes_mm": np.asarray(ss["cell_sizes_mm"], dtype=np.float32),
+                "temperatures_c": np.asarray(ss["temperatures_c"], dtype=np.float32).ravel(),
+            }
+            for ss in (snap.get("solids") or ())
+        ]
+        norm_snapshots.append(
+            {
+                "time_s": float(snap["time_s"]),
+                "temperature_c": np.asarray(snap["temperature_c"], dtype=np.float32),
+                "solids": s_solids,
+            }
+        )
+    clean_geom = str(geometry_hash or "").strip()
+    entry: dict[str, Any] = {
         "scenario_key": key,
-        "geometry_hash": str(geometry_hash or "").strip(),
+        "volume_key": key,
+        "geometry_hash": clean_geom,
         "layer_names": tuple(str(n) for n in layer_names),
         "layer_z_mm": tuple(float(z) for z in layer_z_mm),
         "origin_mm": (float(origin_mm[0]), float(origin_mm[1])),
         "dx_mm": float(dx_mm),
         "nx": int(nx),
         "ny": int(ny),
-        "temperature_c": temperature_c,
-        "board_mask": board_mask,
+        "temperature_c": np.asarray(temperature_c, dtype=np.float32),
+        "board_mask": np.asarray(board_mask, dtype=bool) if board_mask is not None else None,
         "ambient_temp_c": float(ambient_temp_c),
+        "solids": norm_solids,
+        "snapshots": norm_snapshots,
     }
+    entry["_bytes"] = _estimate_volume_bytes(entry)
     with _THERMAL_CACHE_LOCK:
         _THERMAL_SPATIAL_CACHE[key] = entry
         _THERMAL_SPATIAL_CACHE.move_to_end(key)
-        while len(_THERMAL_SPATIAL_CACHE) > _MAX_TRIAL_CACHE:
-            _THERMAL_SPATIAL_CACHE.popitem(last=False)
+        if clean_geom:
+            _THERMAL_SPATIAL_LATEST_BY_GEOM[clean_geom] = key
+        total_bytes = sum(int(v.get("_bytes", 0)) for v in _THERMAL_SPATIAL_CACHE.values())
+        while len(_THERMAL_SPATIAL_CACHE) > _MAX_TRIAL_CACHE or (
+            total_bytes > _MAX_SPATIAL_CACHE_BYTES and len(_THERMAL_SPATIAL_CACHE) > 1
+        ):
+            evicted_key, evicted_val = _THERMAL_SPATIAL_CACHE.popitem(last=False)
+            total_bytes -= int(evicted_val.get("_bytes", 0))
+            ev_geom = evicted_val.get("geometry_hash")
+            if ev_geom and _THERMAL_SPATIAL_LATEST_BY_GEOM.get(ev_geom) == evicted_key:
+                # Re-point to the newest remaining entry for this geometry if any.
+                replacement = None
+                for rk in reversed(_THERMAL_SPATIAL_CACHE):
+                    if _THERMAL_SPATIAL_CACHE[rk].get("geometry_hash") == ev_geom:
+                        replacement = rk
+                        break
+                if replacement is not None:
+                    _THERMAL_SPATIAL_LATEST_BY_GEOM[ev_geom] = replacement
+                else:
+                    _THERMAL_SPATIAL_LATEST_BY_GEOM.pop(ev_geom, None)
 
 
 def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -3067,11 +3989,48 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
             layer_z.append(float(top_z[idx]))
         else:
             layer_z.append(float(idx))
-        grids.append(np.asarray(raw, dtype=np.float64).reshape(ny, nx))
+        grids.append(np.asarray(raw, dtype=np.float32).reshape(ny, nx))
     if not grids:
         return None
+    raw_mask = payload.get("board_mask")
+    mask_arr: np.ndarray | None = None
+    if isinstance(raw_mask, np.ndarray) and raw_mask.shape == (ny, nx):
+        mask_arr = np.asarray(raw_mask, dtype=bool)
+    elif isinstance(raw_mask, (list, tuple)):
+        try:
+            cand = np.asarray(raw_mask, dtype=bool).reshape(ny, nx)
+            mask_arr = cand
+        except ValueError:
+            mask_arr = None
+    snapshots: list[dict[str, Any]] = []
+    tr_block = payload.get("transient")
+    if isinstance(tr_block, Mapping) and isinstance(tr_block.get("snapshots"), list):
+        for snap in tr_block["snapshots"]:
+            if not isinstance(snap, Mapping):
+                continue
+            s_fields = snap.get("fields")
+            if not isinstance(s_fields, list) or not s_fields:
+                continue
+            s_grids: list[np.ndarray] = []
+            for sf in s_fields:
+                if not isinstance(sf, Mapping):
+                    continue
+                sraw = sf.get("temp_c")
+                if isinstance(sraw, (list, tuple)) and len(sraw) == nx * ny:
+                    s_grids.append(np.asarray(sraw, dtype=np.float32).reshape(ny, nx))
+            if len(s_grids) == len(grids):
+                snapshots.append(
+                    {
+                        "time_s": float(snap.get("time_s", 0.0)),
+                        "temperature_c": np.stack(s_grids, axis=0),
+                        "solids": _deserialize_solid_voxels(snap.get("solid_voxels")),
+                    }
+                )
+    scen_val = str(payload.get("scenario_key") or payload.get("volume_key") or "").strip()
+    vol_val = str(payload.get("volume_key") or payload.get("scenario_key") or "").strip()
     return {
-        "scenario_key": str(payload.get("scenario_key") or "").strip(),
+        "scenario_key": scen_val,
+        "volume_key": vol_val,
         "geometry_hash": str(payload.get("geometry_hash") or "").strip(),
         "layer_names": tuple(layer_names),
         "layer_z_mm": tuple(layer_z),
@@ -3080,20 +4039,27 @@ def _volume_from_trial_payload(payload: Mapping[str, Any]) -> dict[str, Any] | N
         "nx": nx,
         "ny": ny,
         "temperature_c": np.stack(grids, axis=0),
-        "board_mask": None,
+        "board_mask": mask_arr,
         "ambient_temp_c": float(payload.get("ambient_temp_c", 25.0)),
+        "solids": _deserialize_solid_voxels(payload.get("solid_voxels")),
+        "snapshots": snapshots,
     }
 
 
 def resolve_cached_thermal_volume(
     geometry_hash: str | None = None,
     *,
+    volume_key: str | None = None,
     scenario_key: str | None = None,
 ) -> dict[str, Any] | None:
-    """Resolve the cached multilayer thermal volume by exact scenario key or strict geometry hash."""
+    """Resolve the cached multilayer/3D thermal volume by exact volume/scenario key or strict geometry hash."""
     geom = str(geometry_hash or "").strip()
-    if scenario_key is not None:
-        scen = str(scenario_key or "").strip()
+    if volume_key is not None or scenario_key is not None:
+        vk = str(volume_key or "").strip() if volume_key is not None else None
+        sk = str(scenario_key or "").strip() if scenario_key is not None else None
+        if vk is not None and sk is not None and vk != sk:
+            return None
+        scen = vk if vk is not None else (sk or "")
         if not scen:
             return None
         with _THERMAL_CACHE_LOCK:
@@ -3101,12 +4067,12 @@ def resolve_cached_thermal_volume(
             if hit is not None and (not geom or hit.get("geometry_hash") == geom):
                 _THERMAL_SPATIAL_CACHE.move_to_end(scen)
                 return hit
-            # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for exact scenario match.
+            # Fallback: inspect _THERMAL_TRIAL_CACHE (most recent first) for exact scenario/volume match.
             for key in reversed(_THERMAL_TRIAL_CACHE):
                 vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
                 if (
                     vol is not None
-                    and vol["scenario_key"] == scen
+                    and (vol["scenario_key"] == scen or vol["volume_key"] == scen)
                     and bool(vol["geometry_hash"])
                     and (not geom or vol["geometry_hash"] == geom)
                 ):
@@ -3116,6 +4082,10 @@ def resolve_cached_thermal_volume(
     if not geom:
         return None
     with _THERMAL_CACHE_LOCK:
+        latest_key = _THERMAL_SPATIAL_LATEST_BY_GEOM.get(geom)
+        if latest_key and latest_key in _THERMAL_SPATIAL_CACHE:
+            _THERMAL_SPATIAL_CACHE.move_to_end(latest_key)
+            return _THERMAL_SPATIAL_CACHE[latest_key]
         hit = _THERMAL_SPATIAL_CACHE.get(geom)
         if hit is not None:
             _THERMAL_SPATIAL_CACHE.move_to_end(geom)
@@ -3130,7 +4100,11 @@ def resolve_cached_thermal_volume(
             vol = _volume_from_trial_payload(_THERMAL_TRIAL_CACHE[key])
             if vol is None or not vol["geometry_hash"]:
                 continue
-            if vol["geometry_hash"] == geom or (vol["scenario_key"] and vol["scenario_key"] == geom):
+            if (
+                vol["geometry_hash"] == geom
+                or (vol["scenario_key"] and vol["scenario_key"] == geom)
+                or (vol["volume_key"] and vol["volume_key"] == geom)
+            ):
                 return vol
     return None
 
@@ -3206,30 +4180,354 @@ def _round_temp(val: float | None) -> float | None:
     return round(float(val), 2)
 
 
-def thermal_probe_point(
-    volume_or_trial: Mapping[str, Any],
+def _select_volume_frame(
+    vol: Mapping[str, Any],
+    *,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+) -> tuple[np.ndarray, list[dict[str, Any]], dict[str, Any] | None]:
+    """Select base or transient snapshot frame (with linear time interpolation when between snapshots)."""
+    if time_s is not None and snapshot_index is not None:
+        raise ValueError("不能同时指定 time_s 和 snapshot_index")
+    base_temps = vol["temperature_c"]
+    base_solids = list(vol.get("solids") or ())
+    if time_s is None and snapshot_index is None:
+        return base_temps, base_solids, None
+
+    snapshots = vol.get("snapshots") or ()
+    if not snapshots:
+        raise ValueError("当前热分析结果不包含瞬态快照数据")
+
+    if snapshot_index is not None:
+        if isinstance(snapshot_index, bool) or not isinstance(snapshot_index, int):
+            raise ValueError("snapshot_index 必须为整数")
+        if snapshot_index < 0 or snapshot_index >= len(snapshots):
+            raise ValueError(
+                f"snapshot_index 超出范围: {snapshot_index} (有效范围 0~{len(snapshots) - 1})"
+            )
+        snap = snapshots[snapshot_index]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "time_s": round(float(snap["time_s"]), 6),
+                "snapshot_index": snapshot_index,
+                "time_interpolation": "exact",
+            },
+        )
+
+    assert time_s is not None
+    if isinstance(time_s, bool) or not math.isfinite(float(time_s)):
+        raise ValueError("time_s 必须为有限数值")
+    t_req = float(time_s)
+    times = [float(s["time_s"]) for s in snapshots]
+    if len(snapshots) == 1 or t_req <= times[0]:
+        snap = snapshots[0]
+        mode = "exact" if abs(t_req - times[0]) <= 1e-9 else "clamped"
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(times[0], 6),
+                "snapshot_index": 0,
+                "time_interpolation": mode,
+            },
+        )
+    if t_req >= times[-1]:
+        idx = len(snapshots) - 1
+        snap = snapshots[idx]
+        mode = "exact" if abs(t_req - times[-1]) <= 1e-9 else "clamped"
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(times[-1], 6),
+                "snapshot_index": idx,
+                "time_interpolation": mode,
+            },
+        )
+    lo = 0
+    for i in range(len(times) - 1):
+        if times[i] <= t_req <= times[i + 1]:
+            lo = i
+            break
+    hi = lo + 1
+    t0, t1 = times[lo], times[hi]
+    if abs(t_req - t0) <= 1e-9:
+        snap = snapshots[lo]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(t0, 6),
+                "snapshot_index": lo,
+                "time_interpolation": "exact",
+            },
+        )
+    if abs(t_req - t1) <= 1e-9:
+        snap = snapshots[hi]
+        return (
+            snap["temperature_c"],
+            list(snap.get("solids") or ()),
+            {
+                "requested_time_s": round(t_req, 6),
+                "time_s": round(t1, 6),
+                "snapshot_index": hi,
+                "time_interpolation": "exact",
+            },
+        )
+    alpha = (t_req - t0) / max(1e-12, t1 - t0)
+    s0, s1 = snapshots[lo], snapshots[hi]
+    interp_temps = (
+        (1.0 - alpha) * np.asarray(s0["temperature_c"], dtype=np.float64)
+        + alpha * np.asarray(s1["temperature_c"], dtype=np.float64)
+    ).astype(np.float32)
+    solids0 = {s["solid_id"]: s for s in (s0.get("solids") or ())}
+    solids1 = {s["solid_id"]: s for s in (s1.get("solids") or ())}
+    interp_solids: list[dict[str, Any]] = []
+    for sid, sd0 in solids0.items():
+        sd1 = solids1.get(sid)
+        if sd1 is not None and sd0["temperatures_c"].shape == sd1["temperatures_c"].shape:
+            t_interp = (
+                (1.0 - alpha) * sd0["temperatures_c"].astype(np.float64)
+                + alpha * sd1["temperatures_c"].astype(np.float64)
+            ).astype(np.float32)
+            interp_solids.append(
+                {
+                    **sd0,
+                    "temperatures_c": t_interp,
+                    "peak_temp_c": float(np.max(t_interp)),
+                    "mean_temp_c": float(np.mean(t_interp)),
+                    "min_temp_c": float(np.min(t_interp)),
+                }
+            )
+        else:
+            interp_solids.append(sd0)
+    return (
+        interp_temps,
+        interp_solids,
+        {
+            "requested_time_s": round(t_req, 6),
+            "time_s": round(t_req, 6),
+            "snapshot_indices": [lo, hi],
+            "snapshot_times_s": [round(t0, 6), round(t1, 6)],
+            "interpolation_weight": round(float(alpha), 4),
+            "time_interpolation": "linear",
+        },
+    )
+
+
+def _sample_solid_voxel(
+    solids: list[dict[str, Any]],
     x_mm: float,
     y_mm: float,
-) -> dict[str, Any]:
-    """Sample all solved copper layers at (x_mm, y_mm) with bilinear interpolation."""
-    vol = _coerce_volume(volume_or_trial)
-    x = float(x_mm)
-    y = float(y_mm)
+    z_mm: float,
+) -> dict[str, Any] | None:
+    """Return voxel temperature and solid metadata if (x, y, z) falls inside a 3D solid voxel."""
+    if not solids:
+        return None
+    tol = 1.0e-5
+    best: tuple[float, dict[str, Any]] | None = None
+    for s in solids:
+        bmin = s["aabb_min_mm"]
+        bmax = s["aabb_max_mm"]
+        if (
+            x_mm < bmin[0] - tol
+            or x_mm > bmax[0] + tol
+            or y_mm < bmin[1] - tol
+            or y_mm > bmax[1] + tol
+            or z_mm < bmin[2] - tol
+            or z_mm > bmax[2] + tol
+        ):
+            continue
+        centers = s["centers_mm"]
+        half = 0.5 * s["cell_sizes_mm"] + tol
+        dx = np.abs(centers[:, 0] - x_mm)
+        dy = np.abs(centers[:, 1] - y_mm)
+        dz = np.abs(centers[:, 2] - z_mm)
+        hits = np.flatnonzero((dx <= half[:, 0]) & (dy <= half[:, 1]) & (dz <= half[:, 2]))
+        if hits.size == 0:
+            continue
+        dist2 = dx[hits] ** 2 + dy[hits] ** 2 + dz[hits] ** 2
+        local_idx = int(hits[int(np.argmin(dist2))])
+        d2 = float(np.min(dist2))
+        if best is None or d2 < best[0]:
+            c = centers[local_idx]
+            sz = s["cell_sizes_mm"][local_idx]
+            best = (
+                d2,
+                {
+                    "temp_c": float(s["temperatures_c"][local_idx]),
+                    "solid_id": s["solid_id"],
+                    "solid_name": s["name"],
+                    "refdes": s.get("refdes"),
+                    "voxel_index": local_idx,
+                    "voxel_center_mm": [round(float(c[0]), 4), round(float(c[1]), 4), round(float(c[2]), 4)],
+                    "voxel_size_mm": [round(float(sz[0]), 4), round(float(sz[1]), 4), round(float(sz[2]), 4)],
+                },
+            )
+    return best[1] if best is not None else None
+
+
+def _sample_board_at_z(
+    vol: Mapping[str, Any],
+    temps: np.ndarray,
+    x_mm: float,
+    y_mm: float,
+    z_mm: float,
+) -> tuple[float | None, dict[str, Any] | None]:
+    """Sample PCB copper layers at arbitrary z_mm via exact layer hit or linear Z interpolation."""
+    layer_z = [float(z) for z in vol["layer_z_mm"]]
+    layer_names = vol["layer_names"]
+    if not layer_z:
+        return None, None
+    order = sorted(range(len(layer_z)), key=lambda i: layer_z[i])
+    z_lo_all = layer_z[order[0]]
+    z_hi_all = layer_z[order[-1]]
+    tol = 1.0e-4
+    if z_mm < z_lo_all - tol or z_mm > z_hi_all + tol:
+        return None, None
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    temps = vol["temperature_c"]
+    mask = vol.get("board_mask")
+    for idx in order:
+        if abs(z_mm - layer_z[idx]) <= tol:
+            val = _bilinear_sample_grid(temps[idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+            if val is None:
+                return None, None
+            return val, {
+                "source": "pcb_layer",
+                "interpolation": "exact",
+                "layer": layer_names[idx],
+                "z_mm": round(layer_z[idx], 4),
+            }
+    lo_idx = order[0]
+    hi_idx = order[-1]
+    for a, b in zip(order, order[1:], strict=False):
+        if layer_z[a] <= z_mm <= layer_z[b]:
+            lo_idx, hi_idx = a, b
+            break
+    t_lo = _bilinear_sample_grid(temps[lo_idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+    t_hi = _bilinear_sample_grid(temps[hi_idx], nx, ny, ox, oy, dx, x_mm, y_mm, mask)
+    if t_lo is None or t_hi is None:
+        return None, None
+    dz = max(1.0e-9, layer_z[hi_idx] - layer_z[lo_idx])
+    alpha = (z_mm - layer_z[lo_idx]) / dz
+    val = (1.0 - alpha) * t_lo + alpha * t_hi
+    return val, {
+        "source": "pcb_interlayer",
+        "interpolation": "linear_z",
+        "lower_layer": layer_names[lo_idx],
+        "upper_layer": layer_names[hi_idx],
+        "lower_z_mm": round(layer_z[lo_idx], 4),
+        "upper_z_mm": round(layer_z[hi_idx], 4),
+        "weight": round(float(alpha), 4),
+    }
+
+
+def _sample_point_3d(
+    vol: Mapping[str, Any],
+    temps: np.ndarray,
+    solids: list[dict[str, Any]],
+    x_mm: float,
+    y_mm: float,
+    z_mm: float,
+) -> tuple[float | None, str, dict[str, Any] | None]:
+    """Sample a 3D point checking coupled 3D solid voxels first, then PCB layers/interlayer Z."""
+    solid_hit = _sample_solid_voxel(solids, x_mm, y_mm, z_mm)
+    if solid_hit is not None:
+        return float(solid_hit["temp_c"]), "solid_3d", solid_hit
+    board_val, board_meta = _sample_board_at_z(vol, temps, x_mm, y_mm, z_mm)
+    if board_val is not None and board_meta is not None:
+        return float(board_val), str(board_meta["source"]), board_meta
+    return None, "out_of_bounds", None
+
+
+def _sample_solids_cross_section(
+    solids: list[dict[str, Any]],
+    xs: list[float],
+    ys: list[float],
+) -> list[dict[str, Any]]:
+    """Sample 3D solid voxel slices along the vertical plane defined by (xs, ys)."""
+    if not solids or not xs:
+        return []
+    x_min_seg, x_max_seg = min(xs), max(xs)
+    y_min_seg, y_max_seg = min(ys), max(ys)
+    out: list[dict[str, Any]] = []
+    for s in solids:
+        bmin = s["aabb_min_mm"]
+        bmax = s["aabb_max_mm"]
+        if (
+            x_max_seg < bmin[0] - 1e-5
+            or x_min_seg > bmax[0] + 1e-5
+            or y_max_seg < bmin[1] - 1e-5
+            or y_min_seg > bmax[1] + 1e-5
+        ):
+            continue
+        z_levels = np.unique(np.round(s["centers_mm"][:, 2].astype(np.float64), 4))
+        rows: list[dict[str, Any]] = []
+        any_hit = False
+        for zv in z_levels:
+            z_f = float(zv)
+            row_temps: list[float | None] = []
+            row_hit = False
+            for xk, yk in zip(xs, ys, strict=True):
+                hit = _sample_solid_voxel([s], xk, yk, z_f)
+                if hit is not None:
+                    row_temps.append(_round_temp(hit["temp_c"]))
+                    row_hit = True
+                    any_hit = True
+                else:
+                    row_temps.append(None)
+            if row_hit:
+                rows.append({"z_mm": round(z_f, 4), "temp_c": row_temps})
+        if any_hit:
+            out.append(
+                {
+                    "solid_id": s["solid_id"],
+                    "solid_name": s["name"],
+                    "refdes": s.get("refdes"),
+                    "z_min_mm": round(float(bmin[2]), 4),
+                    "z_max_mm": round(float(bmax[2]), 4),
+                    "rows": rows,
+                }
+            )
+    return out
+
+
+def thermal_probe_point(
+    volume_or_trial: Mapping[str, Any],
+    x_mm: float,
+    y_mm: float,
+    *,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
+) -> dict[str, Any]:
+    """Sample all solved copper layers (and optional 3D solid / arbitrary Z / transient frame) at (x, y)."""
+    vol = _coerce_volume(volume_or_trial)
+    x = float(x_mm)
+    y = float(y_mm)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
+    ox, oy = vol["origin_mm"]
+    dx = vol["dx_mm"]
+    nx = vol["nx"]
+    ny = vol["ny"]
     mask = vol.get("board_mask")
     layers_out: list[dict[str, Any]] = []
     valid_temps: list[tuple[float, float]] = []
     for idx, lname in enumerate(vol["layer_names"]):
-        z_mm = float(vol["layer_z_mm"][idx])
+        lz_mm = float(vol["layer_z_mm"][idx])
         val = _bilinear_sample_grid(temps[idx], nx, ny, ox, oy, dx, x, y, mask)
         t_rounded = _round_temp(val)
-        layers_out.append({"layer": lname, "z_mm": round(z_mm, 4), "temp_c": t_rounded})
+        layers_out.append({"layer": lname, "z_mm": round(lz_mm, 4), "temp_c": t_rounded})
         if val is not None:
-            valid_temps.append((z_mm, val))
+            valid_temps.append((lz_mm, val))
     in_bounds = len(valid_temps) > 0
     top_temp = _round_temp(valid_temps[0][1]) if in_bounds else None
     bottom_temp = _round_temp(valid_temps[-1][1]) if in_bounds else None
@@ -3241,7 +4539,7 @@ def thermal_probe_point(
         delta_z = round(dt, 2)
         if dz > 1e-6:
             grad_z = round(dt / dz, 2)
-    return {
+    out: dict[str, Any] = {
         "x_mm": round(x, 4),
         "y_mm": round(y, 4),
         "in_bounds": in_bounds,
@@ -3251,6 +4549,25 @@ def thermal_probe_point(
         "delta_z_c": delta_z,
         "grad_z_c_per_mm": grad_z,
     }
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        val_3d, source, meta = _sample_point_3d(vol, temps, solids, x, y, zf)
+        out["z_mm"] = round(zf, 4)
+        out["temp_c"] = _round_temp(val_3d)
+        out["sample_source"] = source
+        if val_3d is not None:
+            out["in_bounds"] = True
+        if source == "solid_3d" and meta is not None:
+            out["solid"] = {k: v for k, v in meta.items() if k != "temp_c"}
+        elif meta is not None:
+            out["z_interpolation"] = meta
+    return out
 
 
 def _resolve_layer_index(layer_names: tuple[str, ...], layer: str | int | None) -> int:
@@ -3276,45 +4593,101 @@ def thermal_line_profile(
     *,
     layer: str | int | None = None,
     n_samples: int = 64,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
 ) -> dict[str, Any]:
-    """Sample a 1D temperature profile along segment (x0, y0) -> (x1, y1) on one copper layer."""
+    """Sample a 1D temperature profile along segment (x0, y0) -> (x1, y1) on one copper layer or at z_mm."""
     vol = _coerce_volume(volume_or_trial)
     n = _validate_n_samples(n_samples)
     x0, y0, x1, y1 = float(x0_mm), float(y0_mm), float(x1_mm), float(y1_mm)
-    layer_idx = _resolve_layer_index(vol["layer_names"], layer)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    grid = vol["temperature_c"][layer_idx]
     mask = vol.get("board_mask")
     length_mm = math.hypot(x1 - x0, y1 - y0)
     s_mm: list[float] = []
     temp_c: list[float | None] = []
     finite_vals: list[float] = []
-    for k in range(n):
-        u = k / (n - 1)
-        xk = x0 + (x1 - x0) * u
-        yk = y0 + (y1 - y0) * u
-        s_mm.append(round(length_mm * u, 3))
-        val = _bilinear_sample_grid(grid, nx, ny, ox, oy, dx, xk, yk, mask)
-        temp_c.append(_round_temp(val))
-        if val is not None:
-            finite_vals.append(val)
-    return {
-        "x0_mm": round(x0, 4),
-        "y0_mm": round(y0, 4),
-        "x1_mm": round(x1, 4),
-        "y1_mm": round(y1, 4),
-        "length_mm": round(length_mm, 3),
-        "n_samples": n,
-        "layer": vol["layer_names"][layer_idx],
-        "z_mm": round(float(vol["layer_z_mm"][layer_idx]), 4),
-        "s_mm": s_mm,
-        "temp_c": temp_c,
-        "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
-        "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
-    }
+    solid_ids_seen: set[str] = set()
+    sources_list: list[str] = []
+    z_interp_meta: dict[str, Any] | None = None
+
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        for k in range(n):
+            u = k / (n - 1)
+            xk = x0 + (x1 - x0) * u
+            yk = y0 + (y1 - y0) * u
+            s_mm.append(round(length_mm * u, 3))
+            val, src, meta = _sample_point_3d(vol, temps, solids, xk, yk, zf)
+            temp_c.append(_round_temp(val))
+            sources_list.append(src)
+            if val is not None:
+                finite_vals.append(val)
+            if src == "solid_3d" and meta is not None:
+                solid_ids_seen.add(str(meta["solid_id"]))
+            elif z_interp_meta is None and meta is not None and src in ("pcb_layer", "pcb_interlayer"):
+                z_interp_meta = meta
+        layer_label = (
+            str(z_interp_meta["layer"])
+            if z_interp_meta is not None and z_interp_meta.get("layer")
+            else f"z={round(zf, 4)}mm"
+        )
+        out: dict[str, Any] = {
+            "x0_mm": round(x0, 4),
+            "y0_mm": round(y0, 4),
+            "x1_mm": round(x1, 4),
+            "y1_mm": round(y1, 4),
+            "length_mm": round(length_mm, 3),
+            "n_samples": n,
+            "layer": layer_label,
+            "z_mm": round(zf, 4),
+            "s_mm": s_mm,
+            "temp_c": temp_c,
+            "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
+            "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
+            "sample_sources": sources_list,
+        }
+        if solid_ids_seen:
+            out["solid_ids"] = sorted(solid_ids_seen)
+        if z_interp_meta is not None:
+            out["z_interpolation"] = z_interp_meta
+    else:
+        layer_idx = _resolve_layer_index(vol["layer_names"], layer)
+        grid = temps[layer_idx]
+        for k in range(n):
+            u = k / (n - 1)
+            xk = x0 + (x1 - x0) * u
+            yk = y0 + (y1 - y0) * u
+            s_mm.append(round(length_mm * u, 3))
+            val = _bilinear_sample_grid(grid, nx, ny, ox, oy, dx, xk, yk, mask)
+            temp_c.append(_round_temp(val))
+            if val is not None:
+                finite_vals.append(val)
+        out = {
+            "x0_mm": round(x0, 4),
+            "y0_mm": round(y0, 4),
+            "x1_mm": round(x1, 4),
+            "y1_mm": round(y1, 4),
+            "length_mm": round(length_mm, 3),
+            "n_samples": n,
+            "layer": vol["layer_names"][layer_idx],
+            "z_mm": round(float(vol["layer_z_mm"][layer_idx]), 4),
+            "s_mm": s_mm,
+            "temp_c": temp_c,
+            "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
+            "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
+        }
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    return out
 
 
 def thermal_cross_section(
@@ -3325,16 +4698,19 @@ def thermal_cross_section(
     y1_mm: float,
     *,
     n_samples: int = 32,
+    z_mm: float | None = None,
+    time_s: float | None = None,
+    snapshot_index: int | None = None,
 ) -> dict[str, Any]:
-    """Sample a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all copper layers."""
+    """Sample a 2D T(s, z) cross-section slice along (x0, y0) -> (x1, y1) across all copper layers & 3D solids."""
     vol = _coerce_volume(volume_or_trial)
     n = _validate_n_samples(n_samples)
     x0, y0, x1, y1 = float(x0_mm), float(y0_mm), float(x1_mm), float(y1_mm)
+    temps, solids, time_meta = _select_volume_frame(vol, time_s=time_s, snapshot_index=snapshot_index)
     ox, oy = vol["origin_mm"]
     dx = vol["dx_mm"]
     nx = vol["nx"]
     ny = vol["ny"]
-    temps = vol["temperature_c"]
     mask = vol.get("board_mask")
     length_mm = math.hypot(x1 - x0, y1 - y0)
     us = [k / (n - 1) for k in range(n)]
@@ -3358,7 +4734,13 @@ def thermal_cross_section(
                 "temp_c": row,
             }
         )
-    return {
+    solids_out = _sample_solids_cross_section(solids, xs, ys)
+    for sd in solids_out:
+        for srow in sd["rows"]:
+            for tv in srow["temp_c"]:
+                if tv is not None:
+                    finite_vals.append(float(tv))
+    out: dict[str, Any] = {
         "x0_mm": round(x0, 4),
         "y0_mm": round(y0, 4),
         "x1_mm": round(x1, 4),
@@ -3370,12 +4752,58 @@ def thermal_cross_section(
         "min_temp_c": _round_temp(min(finite_vals)) if finite_vals else None,
         "max_temp_c": _round_temp(max(finite_vals)) if finite_vals else None,
     }
+    if solids_out:
+        out["solids"] = solids_out
+    if z_mm is not None:
+        if isinstance(z_mm, bool) or not math.isfinite(float(z_mm)):
+            raise ValueError("z_mm 必须为有限数值")
+        zf = float(z_mm)
+        z_temps: list[float | None] = []
+        z_sources: list[str] = []
+        z_solid_ids: set[str] = set()
+        for xk, yk in zip(xs, ys, strict=True):
+            val, src, meta = _sample_point_3d(vol, temps, solids, xk, yk, zf)
+            z_temps.append(_round_temp(val))
+            z_sources.append(src)
+            if val is not None:
+                finite_vals.append(val)
+            if src == "solid_3d" and meta is not None:
+                z_solid_ids.add(str(meta["solid_id"]))
+        out["z_mm"] = round(zf, 4)
+        out["z_slice"] = {
+            "z_mm": round(zf, 4),
+            "temp_c": z_temps,
+            "sample_sources": z_sources,
+            **({"solid_ids": sorted(z_solid_ids)} if z_solid_ids else {}),
+        }
+        out["min_temp_c"] = _round_temp(min(finite_vals)) if finite_vals else None
+        out["max_temp_c"] = _round_temp(max(finite_vals)) if finite_vals else None
+    if vol.get("volume_key"):
+        out["volume_key"] = vol["volume_key"]
+    if time_meta is not None:
+        out.update(time_meta)
+    return out
+
+
+def _clone_solid_voxels(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    return [
+        {
+            **{k: v for k, v in s.items() if k not in ("centers_mm", "cell_sizes_mm", "temperatures_c")},
+            "centers_mm": list(s.get("centers_mm") or ()),
+            "cell_sizes_mm": list(s.get("cell_sizes_mm") or ()),
+            "temperatures_c": list(s.get("temperatures_c") or ()),
+        }
+        for s in raw
+        if isinstance(s, Mapping)
+    ]
 
 
 def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Clone a cached thermal trial dict without recursive deepcopy overhead on large 2D float lists."""
     out = {
-        k: (v if k in ("fields", "transient") else copy.deepcopy(v))
+        k: (v if k in ("fields", "transient", "solid_voxels") else copy.deepcopy(v))
         for k, v in payload.items()
     }
     if isinstance(payload.get("fields"), list):
@@ -3387,6 +4815,8 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
             }
             for f in payload["fields"]
         ]
+    if isinstance(payload.get("solid_voxels"), list):
+        out["solid_voxels"] = _clone_solid_voxels(payload["solid_voxels"])
     if isinstance(payload.get("transient"), Mapping):
         tr_src = payload["transient"]
         tr_copy = {
@@ -3396,11 +4826,20 @@ def _clone_trial_response(payload: Mapping[str, Any]) -> dict[str, Any]:
         if isinstance(tr_src.get("snapshots"), list):
             tr_copy["snapshots"] = [
                 {
-                    **{sk: sv for sk, sv in snap.items() if sk != "fields"},
+                    **{sk: sv for sk, sv in snap.items() if sk not in ("fields", "solid_voxels")},
                     "fields": [
-                        {"layer": sf["layer"], "temp_c": list(sf["temp_c"])}
+                        {
+                            "layer": sf["layer"],
+                            **({"z_mm": float(sf["z_mm"])} if "z_mm" in sf and sf["z_mm"] is not None else {}),
+                            "temp_c": list(sf["temp_c"]),
+                        }
                         for sf in (snap.get("fields") or ())
                     ],
+                    **(
+                        {"solid_voxels": _clone_solid_voxels(snap["solid_voxels"])}
+                        if isinstance(snap.get("solid_voxels"), list)
+                        else {}
+                    ),
                 }
                 for snap in tr_src["snapshots"]
             ]
@@ -3474,6 +4913,7 @@ def clear_thermal_study_cache() -> None:
         _THERMAL_CATALOG_CACHE.clear()
         _THERMAL_TRIAL_CACHE.clear()
         _THERMAL_SPATIAL_CACHE.clear()
+        _THERMAL_SPATIAL_LATEST_BY_GEOM.clear()
         _OPERATORS.clear()
 
 
@@ -3512,6 +4952,20 @@ def cached_thermal_catalog(
     return computed
 
 
+def _canonical_dc_key(dc: Any) -> Any:
+    """Return an order-independent canonical representation of single- or multi-rail DC inputs."""
+    if dc is None:
+        return None
+    if isinstance(dc, Mapping):
+        return [dict(dc)]
+    if isinstance(dc, (list, tuple)):
+        return sorted(
+            (dict(r) if isinstance(r, Mapping) else r for r in dc),
+            key=lambda r: str(r.get("net") or "") if isinstance(r, Mapping) else str(r),
+        )
+    return dc
+
+
 def compute_thermal_scenario_key(
     board,
     data: Mapping[str, Any] | None = None,
@@ -3542,6 +4996,12 @@ def compute_thermal_scenario_key(
         trial_params["devices"] = sorted(
             trial_params["devices"], key=lambda d: str(d.get("refdes") or "")
         )
+    if isinstance(trial_params.get("joule_rails"), list) and all(
+        isinstance(r, Mapping) for r in trial_params["joule_rails"]
+    ):
+        trial_params["joule_rails"] = sorted(
+            trial_params["joule_rails"], key=lambda r: str(r.get("net") or "")
+        )
     return _json_digest(
         {
             "v": vault_key_fingerprint(),
@@ -3551,7 +5011,8 @@ def compute_thermal_scenario_key(
             "i": _intent_digest(intent),
             "b": _active_grid_budget(),
             "t": trial_params,
-            "dc": dc,
+            "s3d": _solid_3d_cache_fingerprint(board, data),
+            "dc": _canonical_dc_key(dc),
         }
     )
 

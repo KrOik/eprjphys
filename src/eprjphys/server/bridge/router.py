@@ -15,11 +15,11 @@ from .common import (
     _GATE_CHECK_ROUTES,
     _MCP_PATHS,
     _NULL_ORIGIN_FORBIDDEN_ROUTES,
-    _VCS_CI_ROUTES,
     _parse_performance_mode_params,
     _project_readonly,
 )
 from .context import BridgeRequestContext, RouteRequest, RouteResult
+from .errors import ErrorProfile
 
 HttpMethod = Literal["GET", "POST", "DELETE"]
 OriginMode = Literal["standard", "control_csrf"]
@@ -219,6 +219,7 @@ class RouteSpec:
     track_work_post: bool = True
     allow_solve_cancel_ticket: bool = False
     apply_post_io_timeout: bool = True
+    error_profile: ErrorProfile = "standard"
 
 
 class RouteTable:
@@ -604,6 +605,18 @@ def _post_report_comparison(ctx: BridgeRequestContext, req: RouteRequest) -> Rou
         return RouteResult(obs_result=obs_result)
 
 
+def _post_report_physics(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+    assert req.schedule_read is not None
+    with ctx.server.track_active_request(), req.collector.span("physics_report"):
+        obs_result = req.schedule_read(
+            req.session_id,
+            "物理分析报告",
+            lambda: ctx.whatif._handle_report_physics(req.body),
+            "normal",
+        )
+        return RouteResult(obs_result=obs_result)
+
+
 def _post_scan_rails(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
     assert req.schedule_read is not None
     with ctx.server.track_active_request(), req.collector.span("scan_rails"):
@@ -666,23 +679,35 @@ def _post_gate_check(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResul
     )
 
 
-def _post_vcs_or_ci(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
-    data = ctx.handler._decode_json_object(req.body, allow_empty=True)
-    enabled, ratio = _parse_performance_mode_params(data)
-    read = _project_readonly(req.path, data)
-    with performance_budget_scope(enabled, ratio=ratio):
-        obs_status, obs_result, obs_error, obs_error_code = ctx.server.scheduler.run(
-            req.session_id,
-            "签核" if req.path == "/api/v1/ci/run" else "读取工程" if read else "工程事务",
-            lambda: ctx.vcs._dispatch_vcs_or_ci(req.path, req.body, req.collector),
-            "interactive" if read else "write",
-        )
-    return RouteResult(
-        obs_status=obs_status,
-        obs_result=obs_result,
-        obs_error=obs_error,
-        obs_error_code=obs_error_code,
-    )
+def _make_vcs_ci_handler(
+    dispatch_fn: Callable[[BridgeRequestContext, bytes], dict[str, Any]],
+) -> RouteHandler:
+    """Shared adapter for VCS and CI POST endpoints preserving loopback, baseline, and scheduling."""
+
+    def _handle(ctx: BridgeRequestContext, req: RouteRequest) -> RouteResult:
+        if not ctx.vcs._check_vcs_loopback():
+            return RouteResult(
+                obs_status="failed",
+                obs_result={"ok": False},
+                obs_error_code="loopback_required",
+            )
+        data = ctx.handler._decode_json_object(req.body, allow_empty=True)
+        enabled, ratio = _parse_performance_mode_params(data)
+        read = _project_readonly(req.path, data)
+        label = "签核" if req.path == "/api/v1/ci/run" else "读取工程" if read else "工程事务"
+        lane = "interactive" if read else "write"
+
+        def _run() -> dict[str, Any]:
+            with ctx.server.track_active_request(), req.collector.span(req.path.lstrip("/")):
+                if req.body:
+                    ctx.vcs._prepare_vcs_request_baseline(req.body)
+                return dispatch_fn(ctx, req.body)
+
+        with performance_budget_scope(enabled, ratio=ratio):
+            obs_result = ctx.server.scheduler.run(req.session_id, label, _run, lane)
+        return RouteResult(obs_result=obs_result)
+
+    return _handle
 
 
 def _get(
@@ -692,6 +717,7 @@ def _get(
     prefix: bool = False,
     host_exempt: bool = False,
     draining_policy: DrainingPolicy = "default",
+    error_profile: ErrorProfile = "standard",
 ) -> RouteSpec:
     return RouteSpec(
         method="GET",
@@ -703,6 +729,7 @@ def _get(
         draining_policy=draining_policy,
         drain_body_on_error=False,
         read_body=False,
+        error_profile=error_profile,
     )
 
 
@@ -717,6 +744,7 @@ def _post(
     read_body: bool = True,
     track_work_post: bool = True,
     apply_post_io_timeout: bool = True,
+    error_profile: ErrorProfile = "standard",
 ) -> RouteSpec:
     return RouteSpec(
         method="POST",
@@ -732,6 +760,7 @@ def _post(
         track_work_post=track_work_post,
         allow_solve_cancel_ticket=path in _SOLVE_CANCEL_PATHS,
         apply_post_io_timeout=apply_post_io_timeout,
+        error_profile=error_profile,
     )
 
 
@@ -740,6 +769,7 @@ def _delete(
     handler: RouteHandler,
     *,
     draining_policy: DrainingPolicy = "default",
+    error_profile: ErrorProfile = "standard",
 ) -> RouteSpec:
     return RouteSpec(
         method="DELETE",
@@ -750,6 +780,7 @@ def _delete(
         draining_policy=draining_policy,
         drain_body_on_error=False,
         read_body=False,
+        error_profile=error_profile,
     )
 
 
@@ -791,7 +822,7 @@ def build_bridge_route_table() -> RouteTable:
         ),
         _get(
             "/api/v1/ci/progress",
-            lambda ctx, req: RouteResult(obs_result=ctx.vcs._handle_ci_progress_get(req.query)),
+            lambda ctx, req: RouteResult(obs_result=ctx.ci._handle_ci_progress_get(req.query)),
             host_exempt=True,
         ),
         _get(
@@ -1123,6 +1154,8 @@ def build_bridge_route_table() -> RouteTable:
         _post("/api/recheck", _post_recheck),
         _post("/api/v1/report/comparison", _post_report_comparison),
         _post("/api/report/comparison", _post_report_comparison),
+        _post("/api/v1/report/physics", _post_report_physics),
+        _post("/api/report/physics", _post_report_physics),
         _post("/api/v1/scan-rails", _post_scan_rails),
         _post("/api/scan-rails", _post_scan_rails),
         _post(
@@ -1224,9 +1257,113 @@ def build_bridge_route_table() -> RouteTable:
     for gate_path in sorted(_GATE_CHECK_ROUTES):
         routes.append(_post(gate_path, _post_gate_check))
 
-    # --- VCS & CI POST routes (host-exempt) ---
-    for vcs_path in sorted(_VCS_CI_ROUTES):
-        routes.append(_post(vcs_path, _post_vcs_or_ci, host_exempt=True))
+    # --- VCS & CI POST routes (host-exempt, VCS error profile) ---
+    routes.extend(
+        (
+            _post(
+                "/api/v1/vcs/init",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_init(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/status",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_status(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/log",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_log(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/commit",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_commit(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/branches",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_branches(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/tags",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_tags(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/revision",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_revision(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/checkout",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_checkout(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/locks",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_locks(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/diff",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_diff(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/visual-diff",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_visual_diff(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/ledger",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_ledger(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/vcs/reviews",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.vcs._handle_vcs_reviews(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/ci/run",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_run(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/ci/templates",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_templates(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/ci/manifest/read",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_manifest_read(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+            _post(
+                "/api/v1/ci/manifest/save",
+                _make_vcs_ci_handler(lambda ctx, body: ctx.ci._handle_ci_manifest_save(body)),
+                host_exempt=True,
+                error_profile="vcs",
+            ),
+        )
+    )
 
     return RouteTable(tuple(routes))
 

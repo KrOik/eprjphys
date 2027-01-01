@@ -271,7 +271,7 @@ def test_pipeline_legacy_aliases_backwards_compatible():
 def test_http_bridge_intent_presets_endpoint():
     server = create_bridge_server(host="127.0.0.1", port=0)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         base = f"http://127.0.0.1:{port}"

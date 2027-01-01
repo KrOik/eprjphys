@@ -653,6 +653,45 @@ def test_manifest_save_dry_run_validates_yaml_without_writing_disk(tmp_path: Pat
         assert not manifest_file.exists()
 
 
+def test_waiver_optional_audit_timestamps_round_trip() -> None:
+    legacy = WaiverEntry(
+        rule_id="PHY_VIA_LOAD",
+        scope="VCC_3V3",
+        reason="Legacy waiver without timestamps",
+        approved_by="human:engineer",
+        expires_on="2028-01-30",
+    )
+    legacy_dict = legacy.to_dict()
+    assert "created_at" not in legacy_dict
+    assert "updated_at" not in legacy_dict
+
+    audited = WaiverEntry(
+        rule_id="COLLISION3D_INTERSECTION",
+        scope="U1,C4",
+        reason="Housing clearance verified",
+        approved_by="human:lead",
+        expires_on="2028-02-15",
+        created_at="2026-12-01T10:00:00Z",
+        updated_at="2026-12-30T14:22:00Z",
+    )
+    audited_dict = audited.to_dict()
+    assert audited_dict["created_at"] == "2026-12-01T10:00:00Z"
+    assert audited_dict["updated_at"] == "2026-12-30T14:22:00Z"
+
+    manifest = _build_full_manifest()
+    manifest.waivers = [legacy, audited]
+    assert validate_manifest(manifest) == []
+
+    dumped = dump_manifest_yaml(manifest)
+    parsed = parse_manifest_dict(yaml.safe_load(dumped))
+    assert validate_manifest(parsed) == []
+    assert len(parsed.waivers) == 2
+    assert parsed.waivers[0].created_at is None
+    assert parsed.waivers[0].updated_at is None
+    assert parsed.waivers[1].created_at == "2026-12-01T10:00:00Z"
+    assert parsed.waivers[1].updated_at == "2026-12-30T14:22:00Z"
+
+
 @pytest.mark.integration
 def test_manifest_bridge_rejects_unanchored_roots_and_direct_metadata_dirs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

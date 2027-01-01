@@ -81,6 +81,48 @@ def _downsample_grid_2d(
     return out, true_w / float(out_nx), true_h / float(out_ny), sx, sy
 
 
+def _downsample_grid_2d_mean(
+    grid: np.ndarray,
+    dx_mm: float,
+    dy_mm: float,
+    max_dim: int = MAX_HEATMAP_DIM,
+) -> tuple[np.ndarray, float, float, int, int]:
+    """Vectorized block-mean downsample to `<= max_dim` per axis for signed vector fields."""
+    ny, nx = grid.shape
+    sy = max(1, math.ceil(ny / max_dim))
+    sx = max(1, math.ceil(nx / max_dim))
+    if sy == 1 and sx == 1:
+        return grid, float(dx_mm), float(dy_mm), 1, 1
+
+    true_w = float(nx) * float(dx_mm)
+    true_h = float(ny) * float(dy_mm)
+
+    if ny % sy == 0 and nx % sx == 0:
+        out_ny = ny // sy
+        out_nx = nx // sx
+        blocks = grid.reshape(out_ny, sy, out_nx, sx).transpose(0, 2, 1, 3)
+        blocks_flat = blocks.reshape(out_ny, out_nx, sy * sx)
+        finite = np.isfinite(blocks_flat)
+        counts = np.sum(finite, axis=2)
+        totals = np.sum(np.where(finite, blocks_flat, 0.0), axis=2)
+        out = np.where(counts > 0, totals / np.maximum(counts, 1), np.nan)
+        return out, float(dx_mm) * sx, float(dy_mm) * sy, sx, sy
+
+    out_ny = min(max_dim, ny) if sy > 1 else ny
+    out_nx = min(max_dim, nx) if sx > 1 else nx
+    y_starts = np.floor(np.linspace(0, ny, out_ny + 1)).astype(int)[:-1]
+    x_starts = np.floor(np.linspace(0, nx, out_nx + 1)).astype(int)[:-1]
+
+    finite = np.isfinite(grid)
+    safe = np.where(finite, grid, 0.0)
+    row_sum = np.add.reduceat(safe, y_starts, axis=0)
+    block_sum = np.add.reduceat(row_sum, x_starts, axis=1)
+    row_cnt = np.add.reduceat(finite.astype(np.int64), y_starts, axis=0)
+    block_cnt = np.add.reduceat(row_cnt, x_starts, axis=1)
+    out = np.where(block_cnt > 0, block_sum / np.maximum(block_cnt, 1), np.nan)
+    return out, true_w / float(out_nx), true_h / float(out_ny), sx, sy
+
+
 def _flatten_grid_rounded(grid: np.ndarray) -> list[float | None]:
     if grid.ndim != 2 or grid.size == 0:
         return []
@@ -144,6 +186,13 @@ def _build_heatmaps_payload(
             if idx < len(z_coords) and math.isfinite(float(z_coords[idx])):
                 layer_z_by_layer[lname] = float(z_coords[idx])
 
+    jx_all = getattr(ir_res, "current_density_x_a_per_mm2", None)
+    if jx_all is None:
+        jx_all = getattr(ir_res, "Jx", None)
+    jy_all = getattr(ir_res, "current_density_y_a_per_mm2", None)
+    if jy_all is None:
+        jy_all = getattr(ir_res, "Jy", None)
+
     heatmaps: list[dict[str, Any]] = []
     for idx, lname in enumerate(ir_res.layer_names):
         v_map = ir_res.voltage_v[idx]
@@ -156,6 +205,18 @@ def _build_heatmaps_payload(
         drop_ds, dx_ds, dy_ds, sx, sy = _downsample_grid_2d(drop_mv, ir_res.dx_mm, ir_res.dy_mm)
         j_ds, _, _, _, _ = _downsample_grid_2d(j_map, ir_res.dx_mm, ir_res.dy_mm)
         ny_ds, nx_ds = drop_ds.shape
+
+        vector_fields: dict[str, list[float | None]] = {}
+        if jx_all is not None and jy_all is not None and idx < len(jx_all) and idx < len(jy_all):
+            jx_ds, _, _, _, _ = _downsample_grid_2d_mean(
+                np.asarray(jx_all[idx], dtype=np.float64), ir_res.dx_mm, ir_res.dy_mm
+            )
+            jy_ds, _, _, _, _ = _downsample_grid_2d_mean(
+                np.asarray(jy_all[idx], dtype=np.float64), ir_res.dx_mm, ir_res.dy_mm
+            )
+            if jx_ds.shape == (ny_ds, nx_ds) and jy_ds.shape == (ny_ds, nx_ds):
+                vector_fields["jx_a_mm2"] = _flatten_grid_rounded(jx_ds)
+                vector_fields["jy_a_mm2"] = _flatten_grid_rounded(jy_ds)
 
         temp_flat: list[float | None] | None = None
         temp_null_reason: str | None = None
@@ -193,6 +254,7 @@ def _build_heatmaps_payload(
                 "dx_mm_effective": _q0(ir_res.dx_mm, 4),
                 **_drop_fields(_flatten_grid_rounded(drop_ds)),
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
+                **vector_fields,
                 "temp_c": temp_flat,
                 "temp_c_null_reason": temp_null_reason,
             }
@@ -221,6 +283,14 @@ def _build_heatmaps_payload_from_dicts(
 
     voltage_arr = _json_grid_to_ndarray(voltage_raw)
     j_arr = _json_grid_to_ndarray(j_raw)
+    jx_raw = ir_dict.get("current_density_x_a_per_mm2")
+    if jx_raw is None:
+        jx_raw = ir_dict.get("jx_a_mm2")
+    jy_raw = ir_dict.get("current_density_y_a_per_mm2")
+    if jy_raw is None:
+        jy_raw = ir_dict.get("jy_a_mm2")
+    jx_arr = _json_grid_to_ndarray(jx_raw) if jx_raw is not None else None
+    jy_arr = _json_grid_to_ndarray(jy_raw) if jy_raw is not None else None
 
     thermal_by_layer: dict[str, np.ndarray] = {}
     layer_z_by_layer: dict[str, float] = {}
@@ -246,6 +316,14 @@ def _build_heatmaps_payload_from_dicts(
         drop_ds, dx_ds, dy_ds, sx, sy = _downsample_grid_2d(drop_mv, dx_mm, dy_mm)
         j_ds, _, _, _, _ = _downsample_grid_2d(j_map, dx_mm, dy_mm)
         ny_ds, nx_ds = drop_ds.shape
+
+        vector_fields: dict[str, list[float | None]] = {}
+        if jx_arr is not None and jy_arr is not None and idx < len(jx_arr) and idx < len(jy_arr):
+            jx_ds, _, _, _, _ = _downsample_grid_2d_mean(jx_arr[idx], dx_mm, dy_mm)
+            jy_ds, _, _, _, _ = _downsample_grid_2d_mean(jy_arr[idx], dx_mm, dy_mm)
+            if jx_ds.shape == (ny_ds, nx_ds) and jy_ds.shape == (ny_ds, nx_ds):
+                vector_fields["jx_a_mm2"] = _flatten_grid_rounded(jx_ds)
+                vector_fields["jy_a_mm2"] = _flatten_grid_rounded(jy_ds)
 
         temp_flat: list[float | None] | None = None
         temp_null_reason: str | None = None
@@ -281,6 +359,7 @@ def _build_heatmaps_payload_from_dicts(
                 "dx_mm_effective": _q0(dx_mm, 4),
                 **_drop_fields(_flatten_grid_rounded(drop_ds)),
                 "j_a_mm2": _flatten_grid_rounded(j_ds),
+                **vector_fields,
                 "temp_c": temp_flat,
                 "temp_c_null_reason": temp_null_reason,
             }

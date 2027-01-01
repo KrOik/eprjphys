@@ -12,6 +12,8 @@ from eprjphys.solvers.thermal_3d_voxel import (
     SolidHeatPatch,
     ThermalSolid3DSpec,
 )
+
+from eprjphys.core.ir import ThermalEdgeClamp
 from eprjphys.solvers.thermal_25d import (
     CachedThermalModel,
     HeatSourceSpec,
@@ -595,6 +597,7 @@ def test_array_initial_temp_initializes_solids_3d_and_voxel_network() -> None:
         solids=(box_v1,),
         refdes="V1",
         power_w=0.0,
+        is_powered=True,
         material_overrides={"v1_box": SolidMaterialProps("al", k_w_per_mk=200.0, rho_cp_j_per_m3k=2.4e6)},
         target_voxel_mm=2.0,
     )
@@ -804,3 +807,206 @@ def test_solve_transient_per_step_copper_resistivity_scaling_and_guardrails() ->
             joule_power_map_w=joule_map,
             joule_ref_temp_c=True,  # type: ignore[arg-type]
         )
+
+def _make_clamped_test_model(
+    *,
+    nx: int = 16,
+    ny: int = 12,
+    include_radiation: bool = True,
+    edge_clamps: tuple[ThermalEdgeClamp, ...] | None = None,
+) -> CachedThermalModel:
+    xs = np.arange(nx, dtype=np.float64) + 0.5
+    ys = np.arange(ny, dtype=np.float64) + 0.5
+    layers = [
+        ThermalLayerSpec("TopLayer", 35e-6, 0.4, z_mm=0.0),
+        ThermalLayerSpec("BottomLayer", 35e-6, 0.6, z_mm=1.6),
+    ]
+    hs = [
+        HeatSourceSpec(
+            "U1",
+            "TopLayer",
+            (nx * 0.5, ny * 0.5, 3.0, 3.0),
+            power_w=2.0,
+            theta_jb_c_per_w=10.0,
+            theta_jc_c_per_w=8.0,
+            tj_max_c=95.0,
+            package_family="QFN",
+        ),
+    ]
+    clamps = (
+        (
+            ThermalEdgeClamp(
+                start_mm=(0.0, 0.0),
+                end_mm=(0.0, float(ny)),
+                strip_width_mm=1.2,
+                temperature_c=30.0,
+            ),
+        )
+        if edge_clamps is None
+        else edge_clamps
+    )
+    mats = ThermalMaterialProps(
+        include_radiation=include_radiation,
+        edge_clamps=clamps,
+    )
+    return CachedThermalModel.from_specs(layers, xs, ys, 1.0, 1.0, heat_sources=hs, materials=mats)
+
+
+def test_pulsed_duty_cycle_clamped_reuses_two_preconditioner_buckets() -> None:
+    """6-cycle duty_cycle waveform on a clamped board builds only 2 preconditioners (ON and OFF)."""
+    model = _make_clamped_test_model()
+    wf = {"type": "duty_cycle", "period_s": 1.0, "duty": 0.2, "on_scale": 1.0, "off_scale": 0.0}
+    tr = model.solve_transient(
+        duration_s=6.0,
+        time_grid_mode="piecewise_uniform",
+        device_waveforms={"U1": wf},
+        rad_tol_c=1.0e-4,
+        rad_max_iter=12,
+        record_snapshots=True,
+        max_snapshots=4,
+    )
+    assert tr.preconditioner_builds == 2
+    assert np.all(tr.boundary_converged)
+    for k in range(1, len(tr.times_s)):
+        tol_k = max(1.0e-7, 1.0e-4 * max(float(tr.total_power_w[k]), 1.0))
+        assert tr.heat_balance_error_w[k] <= tol_k
+    assert tr.snapshots
+    assert all(len(s.clamp_heat_w) == 1 and math.isfinite(s.clamp_heat_w[0]) for s in tr.snapshots)
+
+
+def test_multirate_transient_lru_preconditioner_cache_and_eviction() -> None:
+    """3- and 4-rate alternating step grids build <=1 preconditioner per bucket; 5-rate evicts LRU."""
+    model = _make_clamped_test_model(nx=10, ny=8)
+
+    def _build_times(dts: list[float], cycles: int) -> np.ndarray:
+        seq = dts * cycles
+        return np.concatenate(([0.0], np.cumsum(seq, dtype=np.float64)))
+
+    t3 = _build_times([0.01, 0.1, 1.0], cycles=4)
+    tr3 = model.solve_transient(time_points_s=t3, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr3.preconditioner_builds == 3
+    assert np.all(tr3.boundary_converged)
+
+    t4 = _build_times([0.005, 0.05, 0.5, 5.0], cycles=3)
+    tr4 = model.solve_transient(time_points_s=t4, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr4.preconditioner_builds == 4
+    assert np.all(tr4.boundary_converged)
+
+    # 5 distinct step-size buckets exceed the default 4-entry LRU capacity and trigger eviction.
+    t5 = _build_times([0.002, 0.02, 0.2, 2.0, 20.0], cycles=2)
+    tr5 = model.solve_transient(time_points_s=t5, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert tr5.preconditioner_builds > 5
+    assert np.all(tr5.boundary_converged)
+
+
+def test_transient_isolates_steady_state_preconditioners_and_rth_on_success_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """solve_transient preserves steady-state preconditioners and _last_converged_matrix, even on error."""
+    model = _make_clamped_test_model(nx=10, ny=8)
+    steady = model.solve_with_joule(rad_tol_c=1.0e-5, rad_max_iter=12)
+    assert steady.boundary_converged
+    saved_lu = model._lu_factor
+    saved_mat = model._last_converged_matrix
+    assert saved_lu is not None
+    assert saved_mat is not None
+    rth_before = model.compute_device_self_rth_c_per_w()
+    assert "U1" in rth_before and rth_before["U1"] > 0.0
+
+    t_alt = np.concatenate(([0.0], np.cumsum([0.02, 0.2, 0.02, 0.2])))
+    model.solve_transient(time_points_s=t_alt, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert model._lu_factor is saved_lu
+    assert model._last_converged_matrix is saved_mat
+    assert model.compute_device_self_rth_c_per_w() == pytest.approx(rth_before, rel=1e-12)
+
+    orig_solve = model.solve_with_joule
+    call_count = 0
+
+    def _fail_second_step(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count >= 2:
+            raise RuntimeError("simulated transient cancellation")
+        return orig_solve(*args, **kwargs)
+
+    monkeypatch.setattr(model, "solve_with_joule", _fail_second_step)
+    with pytest.raises(RuntimeError, match="simulated transient cancellation"):
+        model.solve_transient(time_points_s=t_alt, rad_tol_c=1.0e-4, rad_max_iter=10)
+    assert model._lu_factor is saved_lu
+    assert model._last_converged_matrix is saved_mat
+
+
+def test_edge_clamp_lazy_cache_reduced_csr_hoisting_and_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Lazy edge-clamp validation, cached CSR hoisting, transient mat_csr_solved skip, and fallback."""
+    import eprjphys.solvers.thermal_25d as t25d
+
+    # Invalid clamp must NOT raise during model construction (lazy validation on solve_with_joule).
+    bad_clamp = (
+        ThermalEdgeClamp(
+            start_mm=(0.0, 0.0),
+            end_mm=(0.0, 0.0),
+            strip_width_mm=1.0,
+            temperature_c=25.0,
+        ),
+    )
+    bad_model = _make_clamped_test_model(nx=8, ny=8, edge_clamps=bad_clamp)
+    with pytest.raises(ValueError, match="Invalid clamp dimensions"):
+        bad_model.solve_with_joule()
+
+    # Valid clamped model: np.meshgrid called only once across multiple solves.
+    model = _make_clamped_test_model(nx=12, ny=10)
+    meshgrid_calls = 0
+    orig_meshgrid = np.meshgrid
+
+    def _counting_meshgrid(*args, **kwargs):
+        nonlocal meshgrid_calls
+        meshgrid_calls += 1
+        return orig_meshgrid(*args, **kwargs)
+
+    monkeypatch.setattr(np, "meshgrid", _counting_meshgrid)
+    steady_res = model.solve_with_joule(rad_tol_c=1.0e-5, rad_max_iter=12)
+    assert meshgrid_calls == 1
+    assert model._edge_clamp_cache_value is not None
+    assert model._edge_clamp_cache_value[4] is not None  # reduced_csr_template cached
+
+    # Transient solve reuses cached edge clamps AND skips mat_csr_solved (no diags() call).
+    diags_calls = 0
+    orig_diags = t25d.diags
+
+    def _counting_diags(*args, **kwargs):
+        nonlocal diags_calls
+        diags_calls += 1
+        return orig_diags(*args, **kwargs)
+
+    monkeypatch.setattr(t25d, "diags", _counting_diags)
+    cap_vec = model._build_node_heat_capacity_j_per_k()
+    prev_dt = np.zeros(model.n_total, dtype=np.float64)
+    tr_fast = model.solve_with_joule(
+        rad_tol_c=1.0e-5,
+        rad_max_iter=12,
+        _cap_over_dt=cap_vec / 0.1,
+        _prev_delta_t=prev_dt,
+    )
+    assert meshgrid_calls == 1
+    assert diags_calls == 0
+
+    # Fallback when len(self._csr_diag_slots) != self.n_total must match bit-for-bit within tolerance.
+    fallback_model = _make_clamped_test_model(nx=12, ny=10)
+    fallback_model._csr_diag_slots = np.zeros(0, dtype=np.int64)
+    tr_fallback = fallback_model.solve_with_joule(
+        rad_tol_c=1.0e-5,
+        rad_max_iter=12,
+        _cap_over_dt=cap_vec / 0.1,
+        _prev_delta_t=prev_dt,
+    )
+    assert fallback_model._edge_clamp_cache_value is not None
+    assert fallback_model._edge_clamp_cache_value[4] is None
+    np.testing.assert_allclose(tr_fast.temperature_c, tr_fallback.temperature_c, atol=1e-9, rtol=1e-9)
+    assert tr_fast.clamp_heat_w == pytest.approx(tr_fallback.clamp_heat_w, rel=1e-9, abs=1e-9)
+    assert tr_fast.heat_balance_error_w == pytest.approx(
+        tr_fallback.heat_balance_error_w, rel=1e-7, abs=1e-9
+    )
+    assert steady_res.clamp_heat_w
+

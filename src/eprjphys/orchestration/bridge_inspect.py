@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import tarfile
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Mapping, Sequence
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from eprjphys.adapters import load_board
 from eprjphys.adapters.jlc_eprj3 import load_jlc_board
-from eprjphys.adapters.jlc_schematic import extract_project_pinout
+from eprjphys.adapters.jlc_schematic import (
+    diagnose_archive_schematic_absence,
+    extract_project_pinout,
+)
 from eprjphys.adapters.topology import complete_rail_roles
 from eprjphys.core.intent import (
     UNIT_CURRENT_A,
@@ -33,7 +37,16 @@ from eprjphys.core.performance_mode import (
     compute_performance_budget,
 )
 from eprjphys.core.vault_crypto import vault_key_fingerprint
+from eprjphys.core.zip_guard import (
+    MAX_ZIP_COMPRESSION_RATIO,
+    MAX_ZIP_MEMBER_BYTES,
+    MAX_ZIP_TOTAL_BYTES,
+    ZIP_RATIO_MIN_BYTES,
+    check_zip_archive_metadata,
+    validate_zip_member,
+)
 from eprjphys.demo import DEMO_PCB_UUID, demo_intent_text
+from eprjphys.formats.odbpp import is_odbpp_zip
 from eprjphys.pipeline import compute_geometry_hash
 from eprjphys.report.summary import layer_display_name
 
@@ -46,7 +59,10 @@ from .bridge_cache import (
 )
 from .bridge_common import (
     _BOARD_BOX,
+    KICAD_SIDECAR_EXTENSIONS,
     MAX_CURRENT_A,
+    MAX_SIDECAR_COUNT,
+    MAX_SIDECAR_TOTAL_BYTES,
     MAX_VOLTAGE_V,
     BridgeValidationError,
     _board_bbox_list,
@@ -54,6 +70,7 @@ from .bridge_common import (
     _q0,
     _sanitize_upload_filename,
     extract_upload_suffix,
+    sanitize_kicad_sidecar_filename,
 )
 from .bridge_workspace import (
     _canonical_upload_digest,
@@ -241,6 +258,195 @@ def _build_rails_payload(
     return rails_out, default_rail
 
 
+def _read_guarded_zip_member(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    total_read: int,
+    *,
+    max_member_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    max_compression_ratio: float = MAX_ZIP_COMPRESSION_RATIO,
+) -> tuple[bytes, int]:
+    """Read a ZIP member while enforcing actual byte caps and compression ratio guards."""
+    chunks: list[bytes] = []
+    member_bytes = 0
+    with zf.open(info, "r") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            total_read += len(chunk)
+            if member_bytes > max_member_bytes:
+                raise BridgeValidationError(
+                    f"ZIP member {info.filename!r} exceeds {max_member_bytes}-byte size limit.",
+                    error_code="INVALID_FILE",
+                )
+            if total_read > max_total_bytes:
+                raise BridgeValidationError(
+                    f"ZIP archive exceeds {max_total_bytes}-byte unpacked size limit.",
+                    error_code="INVALID_FILE",
+                )
+            if (
+                info.compress_type != zipfile.ZIP_STORED
+                and member_bytes > ZIP_RATIO_MIN_BYTES
+                and member_bytes > max_compression_ratio * max(info.compress_size, 1)
+            ):
+                raise BridgeValidationError(
+                    f"ZIP member {info.filename!r} exceeds compression ratio limit.",
+                    error_code="INVALID_FILE",
+                )
+            chunks.append(chunk)
+    return b"".join(chunks), total_read
+
+
+def _extract_kicad_zip_bundle(
+    raw_bytes: bytes,
+    *,
+    max_member_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+) -> tuple[str, bytes, list[tuple[str, bytes]]]:
+    """Safely extract a KiCad `.kicad_pcb` and matching sibling `.kicad_pro`/`.kicad_sch` from a ZIP."""
+    try:
+        zf_ctx = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise BridgeValidationError(
+            f"Uploaded .zip file is not a valid ZIP archive: {exc}",
+            error_code="INVALID_FILE",
+        ) from exc
+
+    with zf_ctx as zf:
+        all_infos = zf.infolist()
+        file_infos: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
+        for info in all_infos:
+            if "\x00" in info.filename:
+                raise BridgeValidationError(
+                    f"Unsafe archive member path rejected: {info.filename!r}",
+                    error_code="INVALID_FILE",
+                )
+            try:
+                validate_zip_member(info.filename)
+            except ValueError as exc:
+                raise BridgeValidationError(str(exc), error_code="INVALID_FILE") from exc
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise BridgeValidationError(
+                    f"Symlink archive member rejected: {info.filename!r}",
+                    error_code="INVALID_FILE",
+                )
+            if info.is_dir():
+                continue
+            posix = PurePosixPath(info.filename.replace("\\", "/"))
+            if any(part == "__MACOSX" for part in posix.parts) or posix.name.startswith("._"):
+                continue
+            file_infos.append((info, posix))
+
+        pcb_matches = [
+            (info, posix)
+            for info, posix in file_infos
+            if posix.suffix.lower() == ".kicad_pcb"
+        ]
+        if not pcb_matches:
+            raise BridgeValidationError(
+                "ZIP archive does not contain a .kicad_pcb board file.",
+                error_code="INVALID_FILE",
+            )
+        if len(pcb_matches) > 1:
+            raise BridgeValidationError(
+                "ZIP archive contains multiple .kicad_pcb files; please upload a single KiCad project.",
+                error_code="INVALID_FILE",
+            )
+
+        pcb_info, pcb_posix = pcb_matches[0]
+        pcb_safe_name = _sanitize_upload_filename(pcb_posix.name)
+        pcb_parent = pcb_posix.parent
+        pcb_stem_lower = pcb_posix.stem.lower()
+
+        sidecar_by_suffix: dict[str, tuple[zipfile.ZipInfo, str]] = {}
+        for info, posix in file_infos:
+            suffix = posix.suffix.lower()
+            if suffix not in KICAD_SIDECAR_EXTENSIONS:
+                continue
+            if posix.parent != pcb_parent or posix.stem.lower() != pcb_stem_lower:
+                continue
+            if suffix in sidecar_by_suffix:
+                continue
+            safe_sc = sanitize_kicad_sidecar_filename(posix.name)
+            sidecar_by_suffix[suffix] = (info, safe_sc)
+
+        selected_infos = [pcb_info, *(item[0] for item in sidecar_by_suffix.values())]
+        try:
+            check_zip_archive_metadata(
+                selected_infos,
+                max_member_bytes=max_member_bytes,
+                max_total_bytes=max_total_bytes,
+            )
+        except ValueError as exc:
+            raise BridgeValidationError(str(exc), error_code="INVALID_FILE") from exc
+
+        total_read = 0
+        pcb_bytes, total_read = _read_guarded_zip_member(
+            zf,
+            pcb_info,
+            total_read,
+            max_member_bytes=max_member_bytes,
+            max_total_bytes=max_total_bytes,
+        )
+        if not pcb_bytes:
+            raise BridgeValidationError(
+                f"KiCad board file '{pcb_safe_name}' inside ZIP archive is empty.",
+                error_code="INVALID_FILE",
+            )
+        sidecars: list[tuple[str, bytes]] = []
+        for _suffix, (sc_info, safe_sc) in sorted(sidecar_by_suffix.items()):
+            sc_bytes, total_read = _read_guarded_zip_member(
+                zf,
+                sc_info,
+                total_read,
+                max_member_bytes=max_member_bytes,
+                max_total_bytes=max_total_bytes,
+            )
+            sidecars.append((safe_sc, sc_bytes))
+        return pcb_safe_name, pcb_bytes, sidecars
+
+
+def _normalize_kicad_sidecars(
+    pcb_safe_name: str,
+    sidecar_files: Sequence[tuple[str, bytes]] | None,
+) -> list[tuple[str, bytes]]:
+    """Validate uploaded sidecar files and keep matching-stem `.kicad_pro`/`.kicad_sch` siblings."""
+    if not sidecar_files:
+        return []
+    if len(sidecar_files) > MAX_SIDECAR_COUNT:
+        raise BridgeValidationError(
+            f"Too many sidecar files ({len(sidecar_files)} > {MAX_SIDECAR_COUNT}).",
+            error_code="INVALID_FILE",
+        )
+    pcb_stem_lower = Path(pcb_safe_name).stem.lower()
+    total_bytes = 0
+    matched_by_suffix: dict[str, tuple[str, bytes]] = {}
+    for raw_sc_name, sc_bytes in sidecar_files:
+        safe_sc = sanitize_kicad_sidecar_filename(raw_sc_name)
+        if not isinstance(sc_bytes, (bytes, bytearray)):
+            raise BridgeValidationError(
+                f"Sidecar file '{safe_sc}' content must be bytes.",
+                error_code="INVALID_FILE",
+            )
+        data = bytes(sc_bytes)
+        total_bytes += len(data)
+        if total_bytes > MAX_SIDECAR_TOTAL_BYTES:
+            raise BridgeValidationError(
+                f"Total sidecar payload exceeds {MAX_SIDECAR_TOTAL_BYTES}-byte limit.",
+                error_code="INVALID_FILE",
+            )
+        sc_path = Path(safe_sc)
+        if sc_path.stem.lower() != pcb_stem_lower:
+            continue
+        suffix = sc_path.suffix.lower()
+        if suffix not in matched_by_suffix:
+            matched_by_suffix[suffix] = (safe_sc, data)
+    return sorted(matched_by_suffix.values(), key=lambda item: item[0].lower())
+
+
 def _inspect_board_bytes(
     cache: BoardCache,
     raw_bytes: bytes,
@@ -259,11 +465,43 @@ def _inspect_board_bytes(
     restore_transaction_id: str | None = None,
     accepted_copper: str | None = None,
     editor_text: str | None = None,
+    sidecar_files: Sequence[tuple[str, bytes]] | None = None,
 ) -> dict[str, Any]:
     if not raw_bytes:
         raise BridgeValidationError("Uploaded board payload is empty.", error_code="INVALID_FILE")
     safe_name = _sanitize_upload_filename(raw_filename)
     _, safe_suffix = extract_upload_suffix(safe_name)
+    kicad_source_format: str | None = None
+    resolved_sidecars: list[tuple[str, bytes]] = []
+    is_odbpp_zip_upload = False
+    if safe_suffix == ".zip":
+        with tempfile.TemporaryDirectory(prefix="eprjphys-zip-probe-") as probe_dir:
+            probe_path = Path(probe_dir) / "probe.zip"
+            probe_path.write_bytes(raw_bytes)
+            is_odbpp_zip_upload = is_odbpp_zip(probe_path)
+        if is_odbpp_zip_upload:
+            if sidecar_files:
+                raise BridgeValidationError(
+                    "sidecar_files are only supported with .kicad_pcb uploads.",
+                    error_code="INVALID_FILE",
+                )
+        else:
+            if sidecar_files:
+                raise BridgeValidationError(
+                    "Cannot combine a .zip archive upload with separate sidecar_files.",
+                    error_code="INVALID_FILE",
+                )
+            safe_name, raw_bytes, resolved_sidecars = _extract_kicad_zip_bundle(raw_bytes)
+            safe_suffix = ".kicad_pcb"
+            kicad_source_format = "zip"
+    elif safe_suffix == ".kicad_pcb":
+        resolved_sidecars = _normalize_kicad_sidecars(safe_name, sidecar_files)
+        kicad_source_format = "multi_file" if resolved_sidecars else "single_pcb"
+    elif sidecar_files:
+        raise BridgeValidationError(
+            "sidecar_files are only supported with .kicad_pcb uploads.",
+            error_code="INVALID_FILE",
+        )
     if document_uuid == DEMO_PCB_UUID:
         intent_text = demo_intent_text()
     seed = _workspace_seed(safe_name, project_uuid, document_uuid, project_name)
@@ -274,6 +512,13 @@ def _inspect_board_bytes(
         # whose previous draft could have been built from all board variants.
         token_hash.update(b"selected-pcb-pinout-v1\0")
     token_hash.update(_canonical_upload_digest(raw_bytes))
+    if resolved_sidecars:
+        token_hash.update(b"kicad-sidecars-v1\0")
+        for sc_name, sc_bytes in sorted(resolved_sidecars, key=lambda item: item[0].lower()):
+            sc_name_bytes = sc_name.lower().encode("utf-8")
+            token_hash.update(len(sc_name_bytes).to_bytes(4, "big"))
+            token_hash.update(sc_name_bytes)
+            token_hash.update(hashlib.sha256(sc_bytes).digest())
     board_token = token_hash.hexdigest()
 
     # Check the LRU after acquiring the per-token lock. Only the builder may
@@ -294,13 +539,28 @@ def _inspect_board_bytes(
         entry = None if force_refresh else cache.get(board_token)
         cache_hit = entry is not None
         if entry is None:
+            kicad_bundle_info: dict[str, Any] | None = None
+            schematic_diag: dict[str, Any] | None = None
             with tempfile.TemporaryDirectory(prefix="eprjphys_bridge_") as tmpdir:
                 tmp_path = Path(tmpdir) / safe_name
                 tmp_path.write_bytes(raw_bytes)
                 is_kicad = safe_suffix == ".kicad_pcb"
                 is_ipc2581 = safe_suffix in {".xml", ".cvg"}
-                is_odbpp = safe_suffix in {".tgz", ".tar.gz"}
+                is_odbpp = safe_suffix in {".tgz", ".tar.gz"} or is_odbpp_zip_upload
                 is_neutral_or_kicad = is_kicad or is_ipc2581 or is_odbpp or safe_suffix == ".zip"
+                staged_pro_name: str | None = None
+                staged_sch_name: str | None = None
+                if is_kicad and resolved_sidecars:
+                    for sc_name, sc_bytes in resolved_sidecars:
+                        sc_suffix = Path(sc_name).suffix.lower()
+                        # Align staged stem case with tmp_path so load_kicad_board
+                        # resolves sibling files consistently on case-sensitive filesystems.
+                        staged_path = tmp_path.with_suffix(sc_suffix)
+                        staged_path.write_bytes(sc_bytes)
+                        if sc_suffix == ".kicad_pro":
+                            staged_pro_name = sc_name
+                        elif sc_suffix == ".kicad_sch":
+                            staged_sch_name = sc_name
                 try:
                     if (
                         document_uuid
@@ -360,6 +620,34 @@ def _inspect_board_bytes(
                         ) from exc
                     raise
 
+                if is_kicad:
+                    schematic_diag = diagnose_archive_schematic_absence(tmp_path)
+                    sidecars_loaded = [
+                        name for name in (staged_pro_name, staged_sch_name) if name
+                    ]
+                    bundle_mode = (
+                        "full_project"
+                        if (staged_pro_name and staged_sch_name)
+                        else "with_schematic"
+                        if staged_sch_name
+                        else "with_project"
+                        if staged_pro_name
+                        else "pcb_only"
+                    )
+                    kicad_bundle_info = {
+                        "source_format": kicad_source_format or "single_pcb",
+                        "pcb_file": safe_name,
+                        "project_file": staged_pro_name,
+                        "schematic_file": staged_sch_name,
+                        "sidecars_loaded": sidecars_loaded,
+                        "has_project": bool(staged_pro_name),
+                        "has_schematic": bool(staged_sch_name),
+                        "bundle_mode": bundle_mode,
+                        "net_class_count": len(board.net_classes),
+                        "has_design_rules": board.design_rules is not None,
+                        "variant_count": len(board.variants),
+                    }
+
                 # Only the loaded PCB knows the selected META.board. Parsing its
                 # sheets here avoids the shared layout worker queue, cold imports
                 # and an extra archive transfer on every large upload.
@@ -395,6 +683,8 @@ def _inspect_board_bytes(
                 _sealed_raw=sealed_raw,
                 _pins=pins,
                 source_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                kicad_bundle_info=kicad_bundle_info,
+                schematic_diag=schematic_diag,
                 project_uuid=project_uuid,
                 document_uuid=document_uuid,
                 project_name=project_name,
@@ -539,6 +829,10 @@ def _inspect_board_bytes(
         git_rev = _fast_detect_git_revision(entry.managed_workspace_root)
     if git_rev is not None:
         payload["git_revision"] = git_rev
+    if entry.kicad_bundle_info is not None:
+        payload["kicad_bundle"] = dict(entry.kicad_bundle_info)
+    if entry.schematic_diag is not None:
+        payload["schematic_diag"] = dict(entry.schematic_diag)
     entry.last_inspect_payload = dict(payload)
     return payload
 

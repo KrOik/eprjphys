@@ -16,7 +16,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 _CMOS_IBS = """
 [IBIS Ver] 7.2
@@ -84,6 +88,7 @@ def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return err.code, json.loads(err.read().decode("utf-8"))
 
 
+@pytest.mark.integration
 def test_wave43_ibis_multidrop_and_validation() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -134,6 +139,7 @@ def test_wave43_ibis_multidrop_and_validation() -> None:
         assert len(res_fb["drops"]) == 2
 
 
+@pytest.mark.integration
 def test_wave43_via_reliability_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:
@@ -159,6 +165,7 @@ def test_wave43_via_reliability_endpoint() -> None:
         assert res_hi["n50_cycles"] < res_lo["n50_cycles"]
 
 
+@pytest.mark.integration
 def test_wave43_step_compact_rc_endpoint() -> None:
     server = BridgeServer(("127.0.0.1", 0))
     with _serve(server) as base_url:

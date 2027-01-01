@@ -21,6 +21,7 @@ from eprjphys.core.performance_mode import performance_budget_scope
 from eprjphys.core.vault_crypto import vault_key_fingerprint
 from eprjphys.core.watermark import maybe_seal_structured_dict
 from eprjphys.orchestration.comparison import comparison_origin as _comparison_origin
+from eprjphys.orchestration.summaries import build_html_report_data
 from eprjphys.patching.line_edits import LINE_KINDS
 from eprjphys.patching.models import PatchKind
 from eprjphys.patching.virtual_apply import apply_patches_to_geometry
@@ -43,6 +44,7 @@ from eprjphys.pipeline import (
 from eprjphys.pipeline import (
     safe_load_power_intent as _safe_load_power_intent,
 )
+from eprjphys.report.html_report import render_interactive_html_report
 from eprjphys.server.progressive_jobs import job_stages
 from eprjphys.services.output_paths import reject_protected_metadata_dirs
 from eprjphys.solvers.field_whatif import evaluate_whatif_local_roi
@@ -899,6 +901,108 @@ class WhatIfController(DomainController):
 
         self._send_html(HTTPStatus.OK, html_doc, filename=filename)
         return {"ok": True, "filename": filename, "format": "html"}
+
+    def _handle_report_physics(self, body: bytes) -> dict[str, Any]:
+        data = self._decode_json_object(body)
+        entry = self.ctx.board._require_cached_entry(
+            data.get("board_token"), field_name="board_token"
+        )
+        target_net, srcs, snks, voltage_v, current_a = _resolve_cached_rail_inputs(
+            entry, data
+        )
+        dx_mm = _parse_finite_float(
+            data.get("dx_mm", 0.5), "dx_mm", min_val=MIN_DX_MM, max_val=MAX_DX_MM
+        )
+        coupled = bool(data.get("coupled", False))
+        ambient_temp_c = _parse_finite_float(
+            data.get("ambient_temp_c", entry.intent.ambient_temp_c),
+            "ambient_temp_c",
+            min_val=MIN_AMBIENT_TEMP_C,
+            max_val=MAX_AMBIENT_TEMP_C,
+        )
+        p3 = _extract_phase3_request_options(entry, data, target_net)
+        fmt = str(data.get("format") or "html").strip().lower()
+        force_refresh = bool(data.get("force_refresh", False))
+
+        bundle = entry.get_last_bundle(target_net)
+        cache_hit = (
+            bundle is not None
+            and not force_refresh
+            and (not coupled or bundle.coupled_result is not None)
+        )
+        if not cache_hit:
+            bundle = run_board_analysis(
+                entry.board,
+                net=target_net,
+                intent=entry.intent,
+                source_refs=srcs,
+                sink_refs=snks,
+                voltage_v=voltage_v,
+                current_a=current_a,
+                sink_currents=p3["sink_currents"],
+                sink_weights=p3["sink_weights"],
+                device_powers_w=p3["device_powers_w"],
+                dx_mm=dx_mm,
+                coupled=coupled,
+                ambient_temp_c=ambient_temp_c,
+                skip_return_path=bool(data.get("skip_return_path", False)),
+                include_loop_gnd=p3["include_loop_gnd"],
+                gnd_net=p3["gnd_net"],
+                roi_zoom=p3["roi_zoom"],
+                roi_bc_mode=p3["roi_bc_mode"],
+                calibrate_vias=p3["calibrate_vias"],
+                port_radius_mm=p3["port_radius_mm"],
+                roi_dx_mm=p3["roi_dx_mm"],
+                thermal_env=p3["thermal_env"],
+                device_thermal_overrides=p3["device_thermal_overrides"],
+            )
+            entry.set_last_bundle(target_net, bundle)
+
+        assert bundle is not None
+        report_rules = (
+            data.get("rule_overrides")
+            if isinstance(data.get("rule_overrides"), dict)
+            else None
+        )
+        patch_res = _generate_bridge_patches(entry, bundle, rule_overrides=report_rules)
+        report_data = build_html_report_data(
+            bundle,
+            patch_result=patch_res,
+            ambient_temp_c=ambient_temp_c,
+        )
+        html_doc = render_interactive_html_report(report_data)
+
+        raw_board = (
+            str(entry.board.name or "").strip()
+            or Path(str(entry.filename or "board")).stem
+        )
+        safe_board = (
+            "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in raw_board)
+            or "board"
+        )
+        safe_net = (
+            "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in target_net)
+            or "rail"
+        )
+        filename = f"eprjphys_report_{safe_board}_{safe_net}.html"
+
+        if fmt == "json":
+            payload = {"ok": True, "filename": filename, "html": html_doc}
+            self._send_json(HTTPStatus.OK, payload)
+            return {
+                "ok": True,
+                "filename": filename,
+                "format": "json",
+                "cache_hit": cache_hit,
+            }
+
+        self._send_html(HTTPStatus.OK, html_doc, filename=filename)
+        return {
+            "ok": True,
+            "filename": filename,
+            "format": "html",
+            "cache_hit": cache_hit,
+        }
 
     def _handle_scan_rails(self, data: dict[str, Any]) -> dict[str, Any]:
         entry = self.ctx.board._require_cached_entry(data.get("board_token"))
