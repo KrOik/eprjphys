@@ -366,9 +366,13 @@ def test_trial_volume_key_isolation_and_unknown_key_errors() -> None:
 
 def test_mcp_and_bridge_forward_3d_and_transient_params() -> None:
     """Verify Bridge handlers and MCP tools forward volume_key, z_mm, time_s, snapshot_index."""
+    from eprjphys.orchestration.board_cache import compute_geometry_hash, load_board_cached
+
     thermal_study.clear_thermal_study_cache()
     try:
+        demo_geom_hash = compute_geometry_hash(load_board_cached(DEMO_BOARD))
         vol = _make_3d_transient_volume()
+        vol["geometry_hash"] = demo_geom_hash
         with thermal_study._THERMAL_CACHE_LOCK:
             thermal_study._THERMAL_SPATIAL_CACHE[vol["volume_key"]] = vol
             thermal_study._THERMAL_SPATIAL_LATEST_BY_GEOM[vol["geometry_hash"]] = vol["volume_key"]

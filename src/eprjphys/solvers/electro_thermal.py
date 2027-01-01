@@ -68,6 +68,8 @@ def solve_coupled_electro_thermal(
         raise ValueError("tol_c must be positive and finite.")
     if max_iter <= 0:
         raise ValueError("max_iter must be positive.")
+    if not math.isfinite(ambient_temp_c):
+        raise ValueError("ambient_temp_c must be finite.")
 
     temp_c = float(ambient_temp_c)
     last_ir: DcIrGridResult | None = None

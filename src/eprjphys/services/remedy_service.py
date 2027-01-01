@@ -527,6 +527,7 @@ def run_remedy_stitch(
 
     options: dict[str, Any] = {"apply": bool(apply)}
     for key, val in (
+        ("pcb_index", eff_pcb_index),
         ("scope", scope),
         ("nets", nets),
         ("ground_nets", ground_nets),
@@ -561,7 +562,8 @@ def _resolve_patch_refs_for_whatif(
     *,
     explicit_board: Path | None,
     explicit_net: str | None,
-) -> tuple[list[dict[str, Any]], Path | None, str | None]:
+    explicit_pcb_index: int | None = None,
+) -> tuple[list[dict[str, Any]], Path | None, str | None, int | None]:
     store = get_runtime_handle_store(runtime)
     records = []
     for raw_ref in patch_refs:
@@ -581,6 +583,7 @@ def _resolve_patch_refs_for_whatif(
     resolved_patches: list[dict[str, Any]] = []
     eff_board = explicit_board
     eff_net = explicit_net
+    eff_pcb_index = explicit_pcb_index
 
     for ref, rec in records:
         raw_patch = rec.payload.get("patch")
@@ -595,9 +598,20 @@ def _resolve_patch_refs_for_whatif(
         resolved_patches.append(patch_copy)
 
         p_board_path = rec.payload.get("board_path")
+        p_pcb_index_raw = (
+            rec.payload.get("pcb_index")
+            if rec.payload.get("pcb_index") is not None
+            else rec.metadata.get("pcb_index")
+        )
         if not p_board_path and rec.payload.get("board_ref"):
             b_rec = resolve_runtime_board_ref(runtime, str(rec.payload["board_ref"]))
             p_board_path = b_rec.payload.get("board_path")
+            if p_pcb_index_raw is None:
+                p_pcb_index_raw = b_rec.payload.get("pcb_index")
+        elif p_pcb_index_raw is None and rec.payload.get("board_ref"):
+            with contextlib.suppress(HandleStoreError, McpToolError):
+                b_rec = store.resolve(str(rec.payload["board_ref"]), expected_prefix="c")
+                p_pcb_index_raw = b_rec.payload.get("pcb_index")
 
         if isinstance(p_board_path, str) and p_board_path.strip():
             p_path = Path(p_board_path).resolve()
@@ -609,6 +623,27 @@ def _resolve_patch_refs_for_whatif(
                     details={"handle": ref, "reason": "cross_board_reference"},
                 )
             eff_board = p_path
+
+        p_pcb_index = (
+            int(p_pcb_index_raw)
+            if isinstance(p_pcb_index_raw, int) and not isinstance(p_pcb_index_raw, bool)
+            else None
+        )
+        if p_pcb_index is not None:
+            if eff_pcb_index is not None and int(eff_pcb_index) != p_pcb_index:
+                raise McpToolError(
+                    f"Explicit `pcb_index={eff_pcb_index}` conflicts with `patch_ref` {ref!r} "
+                    f"(bound to pcb_index={p_pcb_index}).",
+                    error_code="HANDLE_CONFLICT",
+                    retry_safe=False,
+                    details={
+                        "handle": ref,
+                        "reason": "pcb_index_conflict",
+                        "handle_pcb_index": p_pcb_index,
+                        "provided_pcb_index": int(eff_pcb_index),
+                    },
+                )
+            eff_pcb_index = p_pcb_index
 
         p_net = rec.metadata.get("analysis_net") or rec.metadata.get("net") or patch_copy.get("net")
         p_kind = str(patch_copy.get("kind") or rec.metadata.get("kind") or "")
@@ -629,7 +664,7 @@ def _resolve_patch_refs_for_whatif(
         ):
             eff_net = p_net
 
-    return resolved_patches, eff_board, eff_net
+    return resolved_patches, eff_board, eff_net, eff_pcb_index
 
 
 def run_remedy_whatif(
@@ -683,11 +718,12 @@ def run_remedy_whatif(
     precompiled_patches: list[dict[str, Any]] = []
     eff_net = net
     if patch_refs:
-        from_handles, explicit_board, eff_net = _resolve_patch_refs_for_whatif(
+        from_handles, explicit_board, eff_net, eff_pcb_index = _resolve_patch_refs_for_whatif(
             runtime,
             patch_refs,
             explicit_board=explicit_board,
             explicit_net=eff_net,
+            explicit_pcb_index=eff_pcb_index,
         )
         precompiled_patches.extend(from_handles)
 
@@ -726,6 +762,7 @@ def run_remedy_whatif(
     res = pipeline.run_what_if(
         explicit_board,
         vias_list,
+        pcb_index=eff_pcb_index,
         candidate_patches=precompiled_patches,
         geometry_requests=geometry_requests,
         catalog=catalog,
@@ -843,6 +880,9 @@ def run_remedy_outcome(
     board_ref: str | None = None,
     after_board_path: str | Path | None = None,
     after_board_ref: str | None = None,
+    pcb_index: int | None = None,
+    before_pcb_index: int | None = None,
+    after_pcb_index: int | None = None,
     expected_whatif_ref: str | None = None,
     expected_delta: Mapping[str, Any] | None = None,
     output_html: str | Path | None = None,
@@ -874,10 +914,13 @@ def run_remedy_outcome(
 ) -> dict[str, Any]:
     """Compare before/after PCB revisions against an `expected_whatif_ref` or `expected_delta`."""
     eff_before_ref = before_board_ref or board_ref
-    resolved_before, _ = resolve_board_selector(
+    eff_before_pcb_arg = before_pcb_index if before_pcb_index is not None else pcb_index
+    eff_after_pcb_arg = after_pcb_index if after_pcb_index is not None else pcb_index
+    resolved_before, before_pcb_idx = resolve_board_selector(
         runtime,
         board_path=before_board_path,
         board_ref=eff_before_ref,
+        pcb_index=eff_before_pcb_arg,
         required=False,
     )
     if resolved_before is None:
@@ -886,10 +929,11 @@ def run_remedy_outcome(
             error_code="INVALID_ARGUMENT",
         )
 
-    resolved_after, _ = resolve_board_selector(
+    resolved_after, after_pcb_idx = resolve_board_selector(
         runtime,
         board_path=after_board_path,
         board_ref=after_board_ref,
+        pcb_index=eff_after_pcb_arg,
         required=False,
     )
     if resolved_after is None:
@@ -925,6 +969,7 @@ def run_remedy_outcome(
 
     before_bundle = pipeline.run_board_analysis(
         resolved_before,
+        pcb_index=before_pcb_idx,
         force_refresh=True,
         stackup_preset=stackup_preset,
         net=eff_net,
@@ -967,6 +1012,7 @@ def run_remedy_outcome(
     recheck = pipeline.run_recheck(
         before_bundle,
         resolved_after,
+        pcb_index=after_pcb_idx,
         expected_prediction=prediction,
         patch_entries=patch_entries,
         stackup_preset=stackup_preset,
@@ -1002,6 +1048,7 @@ def run_remedy_outcome(
         if after_bundle is None:
             after_bundle = pipeline.run_board_analysis(
                 resolved_after,
+                pcb_index=after_pcb_idx,
                 net=before_bundle.target_net,
                 intent_path=Path(intent_path) if intent_path else None,
                 source_refs=before_bundle.source_refs,
@@ -1341,7 +1388,7 @@ def run_remedy_meander(
     if digest:
         board, document = route_source(resolved_board, eff_pcb_index)
     else:
-        board, document = pipeline.load_board_cached(resolved_board), None
+        board, document = pipeline.load_board_cached(resolved_board, pcb_index=eff_pcb_index), None
     request = dict(args, pcb_index=eff_pcb_index)
     target = args.get("target_document_uuid")
     if document:

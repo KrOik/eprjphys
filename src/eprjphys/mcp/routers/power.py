@@ -562,7 +562,14 @@ def handle_power_thermal_solve(
         mode="json",
         exclude_none=True,
         exclude_unset=True,
-        exclude={"board_path", "board_ref", "board_token", "intent_path", "include_fields"},
+        exclude={
+            "board_path",
+            "board_ref",
+            "board_token",
+            "intent_path",
+            "include_fields",
+            "response_detail",
+        },
     )
     call_ctx.report_progress_sync(
         0.3,

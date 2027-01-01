@@ -755,7 +755,7 @@ class BoardController(DomainController):
         geometry = entry.geometry_hash
         audit_key = _audit_geometry_key(geometry, entry.intent)
         rp_key = f"{audit_key}:perf" if budget else audit_key
-        if self.server.return_path_cache.get(rp_key) is not None:
+        if self.server.return_path_cache.has(rp_key):
             hits.add("return_path")
         rules = data.get("rule_overrides") or {}
         if isinstance(rules, Mapping):
@@ -767,19 +767,16 @@ class BoardController(DomainController):
                 )
                 if rules.get(k) is not None
             }
-            if self.server.impedance_cache.get(_impedance_cache_key(audit_key, **imp_options)):
+            if self.server.impedance_cache.has(_impedance_cache_key(audit_key, **imp_options)):
                 hits.add("impedance")
         board = entry.board
         if entry.intent.stackup_preset:
             board = apply_stackup_preset(board, entry.intent.stackup_preset)
         limits = _extract_layout_limit_overrides(data) or {}
-        if (
-            self.server.layout_audit_cache.get(
-                geometry,
-                _layout_input_hash(board, entry.intent),
-                canonical_json_fingerprint(limits),
-            )
-            is not None
+        if self.server.layout_audit_cache.has(
+            geometry,
+            _layout_input_hash(board, entry.intent),
+            canonical_json_fingerprint(limits),
         ):
             hits.add("layout_audit")
         return hits
@@ -1403,6 +1400,10 @@ class BoardController(DomainController):
                 ) from exc
             except (ValueError, TypeError, KeyError) as exc:
                 raise BridgeValidationError(str(exc)) from exc
+            scenario_key = result.get("scenario_key")
+            if isinstance(scenario_key, str) and scenario_key:
+                entry.last_thermal_scenario_key = scenario_key
+                entry.last_thermal_geometry_hash = geom_hash
             return dict(ok=True, board_token=entry.board_token, **result)
 
     def _require_thermal_volume(self, data):
@@ -1418,7 +1419,15 @@ class BoardController(DomainController):
         volume_key = str(raw_vk).strip() if isinstance(raw_vk, str) and raw_vk.strip() else None
         if raw_vk is not None and volume_key is None:
             raise BridgeValidationError("无效的 volume_key 参数")
-        vol = resolve_cached_thermal_volume(geom_hash, volume_key=volume_key)
+        if volume_key is not None:
+            vol = resolve_cached_thermal_volume(geom_hash, volume_key=volume_key)
+        else:
+            active_scenario_key = (
+                entry.last_thermal_scenario_key
+                if entry.last_thermal_scenario_key and entry.last_thermal_geometry_hash == geom_hash
+                else None
+            )
+            vol = resolve_cached_thermal_volume(geom_hash, scenario_key=active_scenario_key)
         if vol is None:
             if volume_key is not None:
                 raise BridgeValidationError(
