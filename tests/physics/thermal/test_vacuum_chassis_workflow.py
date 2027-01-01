@@ -30,6 +30,7 @@ from eprjphys.services.power_service import (
     run_power_thermal_solve,
 )
 from eprjphys.solvers.mesh_25d import BoardDiscretization
+from eprjphys.solvers.thermal_3d_voxel import ThermalInterfaceSpec, ThermalSolid3DSpec
 from eprjphys.solvers.thermal_25d import (
     CELSIUS_TO_KELVIN,
     STEFAN_BOLTZMANN,
@@ -154,6 +155,134 @@ def test_vacuum_radiation_with_coating_series_resistance_and_cold_start():
     assert abs(res.mean_temp_c - t_cu_exact_c) < 0.05
     assert res.face_convection_heat_w == pytest.approx(0.0, abs=1e-12)
     assert res.heat_balance_error_w < 1e-6 * power_w
+
+
+@pytest.mark.parametrize("t_rad_c", [80.0, -40.0, 25.0])
+def test_vacuum_zero_power_solids_3d_radiation_equilibrium(t_rad_c: float):
+    """Zero-power coupled 3D solid + PCB in vacuum must equilibrate to T_rad (zeroth law)."""
+    dx = 4.0
+    nx = 5
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    mats = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="vacuum",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_rad_c,
+    )
+    solid = ThermalSolid3DSpec(
+        name="plastic_housing",
+        box_mm=(4.0, 4.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=0.25,
+        rho_cp_j_per_m3k=1.5e6,
+        emissivity=0.85,
+        attach_layer="TopLayer",
+        interface=ThermalInterfaceSpec(t_tim_m=0.2e-3, k_tim_w_per_mk=1.5, r_c1_m2k_per_w=1.0e-5),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+
+    res = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        ambient_temp_c=t_amb_c,
+        materials=mats,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res.boundary_converged
+    assert abs(res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(res.mean_temp_c - t_rad_c) < 1e-3
+    s_res = res.solid_results["plastic_housing"]
+    assert abs(s_res.peak_temp_c - t_rad_c) < 1e-3
+    assert abs(s_res.mean_temp_c - t_rad_c) < 1e-3
+    assert abs(s_res.min_temp_c - t_rad_c) < 1e-3
+    assert res.solid_convection_heat_w == pytest.approx(0.0, abs=1e-12)
+    assert res.heat_balance_error_w < 1e-9
+
+
+def test_solids_3d_ambient_radiation_sink_parity():
+    """Explicit T_rad == T_amb (d_rad == 0) matches default radiation_sink_temp_c=None."""
+    dx = 4.0
+    nx = 5
+    x = np.arange(nx, dtype=np.float64) * dx + 0.5 * dx
+    y = x.copy()
+    t_amb_c = 25.0
+
+    layers = [
+        ThermalLayerSpec(name="TopLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=0.0),
+        ThermalLayerSpec(name="BottomLayer", copper_thickness_m=35e-6, copper_fill=1.0, z_mm=-1.6),
+    ]
+    solid = ThermalSolid3DSpec(
+        name="al_block",
+        box_mm=(4.0, 4.0, 0.0, 16.0, 16.0, 4.0),
+        k_w_per_mk=120.0,
+        rho_cp_j_per_m3k=2.4e6,
+        emissivity=0.85,
+        attach_layer="TopLayer",
+        interface=ThermalInterfaceSpec(t_tim_m=0.2e-3, k_tim_w_per_mk=3.0, r_c1_m2k_per_w=1.0e-5),
+        voxel_size_mm=(4.0, 4.0, 2.0),
+    )
+    joule = np.full((2, nx, nx), 1.0 / (2 * nx * nx), dtype=np.float64)
+
+    mats_default = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=None,
+    )
+    mats_explicit = build_thermal_material_props(
+        ambient_temp_c=t_amb_c,
+        convection="horizontal",
+        radiation=True,
+        emissivity=0.85,
+        radiation_sink_temp_c=t_amb_c,
+    )
+    res_default = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_default,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+    res_explicit = solve_thermal_25d(
+        layers=layers,
+        x_coords_mm=x,
+        y_coords_mm=y,
+        dx_mm=dx,
+        dy_mm=dx,
+        joule_power_map_w=joule,
+        ambient_temp_c=t_amb_c,
+        materials=mats_explicit,
+        solids_3d=(solid,),
+        rad_tol_c=1e-6,
+    )
+
+    assert res_default.boundary_converged and res_explicit.boundary_converged
+    assert res_explicit.peak_temp_c == pytest.approx(res_default.peak_temp_c, abs=1e-9)
+    assert res_explicit.solid_results["al_block"].mean_temp_c == pytest.approx(
+        res_default.solid_results["al_block"].mean_temp_c, abs=1e-9
+    )
+    assert res_explicit.solid_radiation_heat_w == pytest.approx(
+        res_default.solid_radiation_heat_w, abs=1e-9
+    )
+    assert res_explicit.heat_balance_error_w < 1e-6
 
 
 # ---------------------------------------------------------------------------

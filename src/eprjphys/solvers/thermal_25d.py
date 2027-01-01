@@ -5918,18 +5918,18 @@ class CachedThermalModel:
 
                 # Vectorized surface film balance for all exposed 3D voxel faces.
                 surf_s = u_s.copy()
-                lo_s = np.minimum(0.0, surf_s)
-                hi_s = np.maximum(0.0, surf_s)
+                lo_s = np.minimum(np.minimum(0.0, d_rad), surf_s)
+                hi_s = np.maximum(np.maximum(0.0, d_rad), surf_s)
                 has_r_s = np.any(r_s > 0.0)
                 for _ in range(60):
                     hc_s = _solid_hc(surf_s + amb)
                     ts_s = ta + surf_s
-                    hr_s = eps_sig_s * (ts_s + ta) * (ts_s * ts_s + ta * ta)
+                    hr_s = eps_sig_s * (ts_s + t_rad_k) * (ts_s * ts_s + t_rad_k * t_rad_k)
                     slope_s = hc_s + 4.0 * eps_sig_s * (ts_s ** 3)
                     if not has_r_s:
                         break
-                    err_s = surf_s + r_s * (hc_s + hr_s) * surf_s - u_s
-                    ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s))
+                    err_s = surf_s + r_s * (hc_s * surf_s + hr_s * (surf_s - d_rad)) - u_s
+                    ok_s = np.abs(err_s) <= 2.0e-12 * (1.0 + np.abs(u_s) + abs(d_rad))
                     if np.all(ok_s):
                         break
                     lo_s = np.where(err_s < 0.0, surf_s, lo_s)
@@ -5940,14 +5940,16 @@ class CachedThermalModel:
                         surf_s,
                         np.where((step_s >= lo_s) & (step_s <= hi_s), step_s, 0.5 * (lo_s + hi_s)),
                     )
+                else:
+                    raise RuntimeError("Solid 3D surface film balance did not converge")
                 sec_s = (hc_s + hr_s) / (1.0 + r_s * (hc_s + hr_s))
                 tan_s = slope_s / (1.0 + r_s * slope_s)
                 np.add.at(sec, self.solid_ext_nodes, sec_s * area_s)
                 np.add.at(jac, self.solid_ext_nodes, tan_s * area_s)
-                q_rad_f = hr_s * surf_s * area_s
-                q_tot_f = sec_s * area_s * u_s
+                q_conv_f = hc_s * surf_s * area_s
+                q_rad_f = hr_s * (surf_s - d_rad) * area_s
+                q_tot_f = q_conv_f + q_rad_f
                 np.add.at(q_b, self.solid_ext_nodes, q_tot_f)
-                q_conv_f = q_tot_f - q_rad_f
                 solid_conv_w = float(np.sum(q_conv_f))
                 solid_rad_w = float(np.sum(q_rad_f))
                 np.add.at(per_solid_conv, self.solid_ext_solid_idx, q_conv_f)
@@ -5970,29 +5972,63 @@ class CachedThermalModel:
                     u_v = rises[enodes]
                     # Evaluate convection coefficient for this orientation
                     is_bot_face = o_code == 1
-                    if o_code == 2 and temp_dep_conv:
-                        h_v = conv_fn(u_v, conv_len_m, o_name, ambient_temp_c=amb)
-                    else:
-                        h_eval = _eval_face_h_conv(amb + u_v, not is_bot_face)
-                        h_v = (
-                            np.full_like(u_v, float(h_eval))
+
+                    def _voxel_hc(
+                        surf_rise: np.ndarray,
+                        *,
+                        _o_code: int = o_code,
+                        _o_name: str = o_name,
+                        _is_bot: bool = is_bot_face,
+                    ) -> np.ndarray:
+                        if _o_code == 2 and temp_dep_conv:
+                            return np.asarray(
+                                conv_fn(surf_rise, conv_len_m, _o_name, ambient_temp_c=amb),
+                                dtype=np.float64,
+                            )
+                        h_eval = _eval_face_h_conv(amb + surf_rise, not _is_bot)
+                        return (
+                            np.full_like(surf_rise, float(h_eval))
                             if np.isscalar(h_eval)
                             else np.asarray(h_eval, dtype=np.float64)
                         )
 
                     if mats.include_radiation:
-                        # Newton-linearized radiation + convection through half-voxel series resistance
-                        t_s = amb + u_v + CELSIUS_TO_KELVIN
-                        t_a = amb + CELSIUS_TO_KELVIN
-                        h_rad_sec = eemis * STEFAN_BOLTZMANN * (t_s + t_a) * (t_s * t_s + t_a * t_a)
-                        h_rad_tan = 4.0 * eemis * STEFAN_BOLTZMANN * (t_s ** 3)
+                        # Vectorized half-voxel series film balance with affine T_rad boundary.
+                        eps_sig_v = eemis * STEFAN_BOLTZMANN
+                        surf_v = u_v.copy()
+                        lo_v = np.minimum(np.minimum(0.0, d_rad), surf_v)
+                        hi_v = np.maximum(np.maximum(0.0, d_rad), surf_v)
+                        has_r_v = bool(np.any(ehres > 0.0))
+                        for _ in range(60):
+                            h_v = _voxel_hc(surf_v)
+                            t_s = ta + surf_v
+                            h_rad_sec = eps_sig_v * (t_s + t_rad_k) * (t_s * t_s + t_rad_k * t_rad_k)
+                            h_rad_tan = 4.0 * eps_sig_v * (t_s ** 3)
+                            h_tot_tan = h_v + h_rad_tan
+                            if not has_r_v:
+                                break
+                            err_v = surf_v + ehres * (h_v * surf_v + h_rad_sec * (surf_v - d_rad)) - u_v
+                            ok_v = np.abs(err_v) <= 2.0e-12 * (1.0 + np.abs(u_v) + abs(d_rad))
+                            if np.all(ok_v):
+                                break
+                            lo_v = np.where(err_v < 0.0, surf_v, lo_v)
+                            hi_v = np.where(err_v > 0.0, surf_v, hi_v)
+                            step_v = surf_v - err_v / (1.0 + ehres * h_tot_tan)
+                            surf_v = np.where(
+                                ok_v,
+                                surf_v,
+                                np.where((step_v >= lo_v) & (step_v <= hi_v), step_v, 0.5 * (lo_v + hi_v)),
+                            )
+                        else:
+                            raise RuntimeError("Voxel surface film balance did not converge")
                         h_tot_sec = h_v + h_rad_sec
-                        h_tot_tan = h_v + h_rad_tan
                         ks_v = h_tot_sec / (1.0 + h_tot_sec * ehres)
                         kt_v = h_tot_tan / (1.0 + h_tot_tan * ehres)
-                        q_tot_v = ks_v * eareas * u_v
-                        q_rad_v = q_tot_v * (h_rad_sec / np.maximum(h_tot_sec, 1.0e-30))
+                        q_conv_v = h_v * surf_v * eareas
+                        q_rad_v = h_rad_sec * (surf_v - d_rad) * eareas
+                        q_tot_v = q_conv_v + q_rad_v
                     else:
+                        h_v = _voxel_hc(u_v)
                         ks_v = h_v / (1.0 + h_v * ehres)
                         kt_v = ks_v
                         q_tot_v = ks_v * eareas * u_v
