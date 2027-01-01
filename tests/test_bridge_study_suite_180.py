@@ -8,7 +8,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+import pytest
+
 from eprjphys.server.http_bridge import BridgeServer
+
+pytestmark = pytest.mark.integration
 
 
 def _post_json(base: str, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

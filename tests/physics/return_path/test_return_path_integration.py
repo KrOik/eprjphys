@@ -355,6 +355,7 @@ def test_cli_and_mcp_signal_gndnoise(tmp_path: Path, capsys: Any) -> None:
     assert abs(c15["capacitance_nf"] - 22.0) < 1e-6
 
 
+@pytest.mark.node
 def test_iframe_has_sidebar_gnd_workbench_and_valid_js() -> None:
     html = IFRAME_HTML.read_text(encoding="utf-8")
     for marker in (

@@ -523,6 +523,8 @@ def test_cli_doctor_init_plan_and_check_without_mutating_repo(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.browser
+@pytest.mark.integration
 def test_runner_check_only_reuses_browser_and_bridge_across_four_real_modules_and_video(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -716,6 +718,7 @@ def test_generated_multistep_videos_and_posters_meet_quality_gates(
     assert privacy.scan_png(poster_path) == []
 
 
+@pytest.mark.browser
 def test_doc_demo_video_component_gates_reduced_motion_and_mobile_layout(
     tmp_path: Path,
 ) -> None:

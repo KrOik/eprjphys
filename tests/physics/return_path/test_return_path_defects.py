@@ -363,6 +363,7 @@ def _board(*xs):
 
 
 @pytest.mark.numerical
+@pytest.mark.integration
 def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
     board = _board(5, 7, 17)
     cr = scan_return_geometry(board).crossings
@@ -403,6 +404,7 @@ def test_one_via_can_fix_two_transitions_but_not_an_adjacent_void():
 
 
 @pytest.mark.numerical
+@pytest.mark.integration
 @pytest.mark.parametrize("case", ["single", "duplicate", "isolated", "keepout", "edge", "spacing"])
 def test_blocked_or_ineffective_sites_have_no_action_or_fallback(case):
     board = _board(6)
