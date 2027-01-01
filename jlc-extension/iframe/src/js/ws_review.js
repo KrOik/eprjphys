@@ -45,6 +45,7 @@
         Bus: typeof Bus !== 'undefined' ? Bus : null,
         vcsCurrentDiff: typeof vcsCurrentDiff === 'function' ? vcsCurrentDiff : () => null,
         getCanvasControls: typeof getCanvasControls === 'function' ? getCanvasControls : null,
+        locateTarget: typeof locateTarget === 'function' ? locateTarget : null,
       };
       return o ? Object.assign(base, o) : base;
     }
@@ -64,7 +65,7 @@
 
     const revUi = {
       panel: null,
-      activeTab: 'ecn', // 'ecn' | 'physics' | 'bom' | 'reviews'
+      activeTab: 'ecn', // 'ecn' | 'schematic' | 'physics' | 'bom' | 'reviews'
       drawerCollapsed: false,
       filtersCollapsed: false,
       drawerSplitter: null,
@@ -72,6 +73,11 @@
       pinMode: false,
       pendingPin: null,
       ecnQuery: '',
+      schQuery: '',
+      schSheet: 'all',
+      schKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
+      selectedSchId: null,
+      schSearchTimer: null,
       bomQuery: '',
       bomDomain: 'all', // 'all' | 'bom' | 'placement' | 'netlist'
       bomKind: 'all', // 'all' | 'added' | 'removed' | 'modified'
@@ -802,6 +808,7 @@
     function categoryZh(cat) {
       const map = {
         bom: 'BOM',
+        schematic: '原理图',
         placement: '布局',
         netlist: '网表',
         routing: '布线',
@@ -2654,6 +2661,154 @@
         const trigger = tr.querySelector('button[data-ecn-trigger]');
         if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
       });
+      revUi.panel.querySelectorAll('tr[data-sch-id]').forEach((tr) => {
+        const isSelected = tr.getAttribute('data-sch-id') === revUi.selectedSchId;
+        tr.classList.toggle('selected', isSelected);
+        const trigger = tr.querySelector('button[data-sch-trigger]');
+        if (trigger) trigger.setAttribute('aria-pressed', String(isSelected));
+      });
+    }
+
+    function getSchematicDiffSection(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') {
+        return {
+          available: false,
+          status: 'unavailable',
+          status_reason: '当前对比版本不包含原理图（.esch2）文件。',
+          sheets: [],
+          items: [],
+          summary: { total_changes: 0, added: 0, removed: 0, modified: 0 },
+        };
+      }
+      return sd;
+    }
+
+    function getSchematicChangeCount(diff) {
+      const sd = diff && diff.schematic_diff;
+      if (!sd || typeof sd !== 'object') return 0;
+      if (sd.summary && Number.isFinite(Number(sd.summary.total_changes))) {
+        return Number(sd.summary.total_changes);
+      }
+      return Array.isArray(sd.items) ? sd.items.length : 0;
+    }
+
+    function getFilteredSchematicItems(diff) {
+      const sd = getSchematicDiffSection(diff);
+      const allItems = Array.isArray(sd.items) ? sd.items : [];
+      const sheetFilter = revUi.schSheet || 'all';
+      const kindFilter = revUi.schKind || 'all';
+      const q = String(revUi.schQuery || '').trim().toLowerCase();
+      const filtered = allItems.filter((item) => {
+        if (sheetFilter !== 'all' && item.sheet_name !== sheetFilter) return false;
+        if (kindFilter !== 'all' && item.change_kind !== kindFilter) return false;
+        if (!q) return true;
+        const matchLabel = item.pcb_match && item.pcb_match.label ? item.pcb_match.label : '';
+        return [
+          item.id,
+          item.sheet_name,
+          item.entity,
+          item.change_type,
+          item.refdes,
+          item.net,
+          item.base_value,
+          item.head_value,
+          item.detail,
+          matchLabel,
+        ].filter(Boolean).join(' ').toLowerCase().includes(q);
+      });
+      return { sd, allItems, filtered };
+    }
+
+    function schematicChangeTypeLabel(item) {
+      const map = {
+        value_modified: 'Value Modified',
+        symbol_modified: 'Symbol Modified',
+        symbol_added: 'Symbol Added',
+        symbol_removed: 'Symbol Removed',
+        power_flag_added: 'Power Added',
+        power_flag_removed: 'Power Removed',
+        pin_net_reassigned: 'Pin Net Reassigned',
+        label_added: 'Label Added',
+        label_removed: 'Label Removed',
+        port_added: 'Port Added',
+        port_removed: 'Port Removed',
+        no_connect_added: 'NC Added',
+        no_connect_removed: 'NC Removed',
+      };
+      return map[item && item.change_type] || (item && item.change_kind) || 'modified';
+    }
+
+    function selectSchematicItemById(schId, shouldFocus = true) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return false;
+
+      revUi.selectedSchId = found.id;
+      const match = found.pcb_match || {};
+      const matched = Boolean(match.matched);
+
+      let selectedEcn = false;
+      if (found.ecn_id) {
+        selectedEcn = selectEcnById(found.ecn_id, shouldFocus);
+      }
+      if (!selectedEcn && matched) {
+        const target = match.refdes || match.net || found.refdes || found.net;
+        if (target) {
+          selectedEcn = resolveDeepSelect(target);
+        }
+      }
+      if (matched) {
+        const iso = ensureIsolationState();
+        if (selectedEcn) {
+          iso.active = true;
+          iso.source = 'ecn';
+          updateIsolationUi();
+          invalidateOffscreenCaches(false);
+        }
+        if (shouldFocus && Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4) {
+          focusBbox(match.bbox_mm);
+        }
+      }
+      updateSelectedTableRow();
+      scheduleDraw();
+      return true;
+    }
+
+    function locateSchematicItemInEda(schId) {
+      const diff = vcsCurrentDiff();
+      const sd = getSchematicDiffSection(diff);
+      const items = Array.isArray(sd.items) ? sd.items : [];
+      const found = items.find((item) => item.id === schId) || null;
+      if (!found) return Promise.resolve(false);
+      const match = found.pcb_match || {};
+      if (!match.matched) return Promise.resolve(false);
+
+      const d = resolveDeps();
+      const locateFn = typeof d.locateTarget === 'function'
+        ? d.locateTarget
+        : (typeof locateTarget === 'function' ? locateTarget : null);
+      if (!locateFn) return Promise.resolve(false);
+
+      const bb = Array.isArray(match.bbox_mm) && match.bbox_mm.length === 4 ? match.bbox_mm : null;
+      const cx = bb ? 0.5 * (Number(bb[0]) + Number(bb[2])) : null;
+      const cy = bb ? 0.5 * (Number(bb[1]) + Number(bb[3])) : null;
+      const refdes = match.refdes || found.refdes || '';
+      const net = match.net || found.net || '';
+      const payload = {
+        refdes: refdes || undefined,
+        component: refdes || undefined,
+        net: net || undefined,
+        layer: match.layer || undefined,
+        bbox_mm: bb || undefined,
+        x_mm: cx != null && Number.isFinite(cx) ? cx : undefined,
+        y_mm: cy != null && Number.isFinite(cy) ? cy : undefined,
+        label: found.entity + ' (' + found.sheet_name + ')',
+      };
+      const kind = match.target_kind === 'net' ? 'net' : 'component';
+      return Promise.resolve(locateFn(payload, { kind, mode: 'eda', net }));
     }
 
     async function runReviewDiff(opts) {
@@ -2984,6 +3139,105 @@
       '</div>';
     }
 
+    function renderSchematicDrawerHtml(diff) {
+      const { sd, allItems, filtered } = getFilteredSchematicItems(diff);
+      if (sd.available === false) {
+        return EDS.EmptyState({
+          title: '原理图差异不可用',
+          description: sd.status_reason || '当前对比的版本不包含 .esch2 原理图文件，可继续在 ECN 与 BOM 标签页查看 PCB 差异。',
+        });
+      }
+      const sheets = Array.isArray(sd.sheets) ? sd.sheets : [];
+      const activeSheet = sheets.some((s) => s.sheet_name === revUi.schSheet) ? revUi.schSheet : 'all';
+      if (activeSheet !== revUi.schSheet) revUi.schSheet = activeSheet;
+      const kinds = [
+        { k: 'all', l: '全部' },
+        { k: 'added', l: '新增' },
+        { k: 'removed', l: '删除' },
+        { k: 'modified', l: '修改' },
+      ];
+      const sheetOptions =
+        '<option value="all"' + (activeSheet === 'all' ? ' selected' : '') + '>Sheet: All (' + allItems.length + ')</option>' +
+        sheets.map((s) =>
+          '<option value="' + escapeHtml(s.sheet_name) + '"' + (activeSheet === s.sheet_name ? ' selected' : '') + '>' +
+            'Sheet: ' + escapeHtml(s.sheet_name) + ' (' + Number(s.total_changes || 0) + ')' +
+          '</option>'
+        ).join('');
+
+      const filterBar =
+        '<div class="ws-rev-filter-row">' +
+          '<div class="ws-rev-group">' +
+            '<select id="wsRevSchSheet" class="ws-rev-select ws-rev-sch-sheet" aria-label="按原理图页筛选">' +
+              sheetOptions +
+            '</select>' +
+            '<span class="ws-rev-filter-sep" aria-hidden="true"></span>' +
+            '<div class="ws-rev-chip-row" role="group" aria-label="原理图变更类型筛选">' +
+              kinds.map((k) =>
+                '<button type="button" class="ws-rev-chip' + (revUi.schKind === k.k ? ' active' : '') + '" data-sch-kind="' + k.k + '" aria-pressed="' + String(revUi.schKind === k.k) + '">' + k.l + '</button>'
+              ).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="ws-rev-bom-actions">' +
+            EDS.FormField({
+              id: 'wsRevSchSearch',
+              type: 'search',
+              className: 'ws-rev-search',
+              label: '筛选原理图变更',
+              srOnly: true,
+              placeholder: '筛选图页、位号、网络、器件值…',
+              value: revUi.schQuery,
+            }) +
+            '<span class="ws-rev-bom-count" id="wsRevSchCount" role="status" aria-live="polite">显示 <strong>' + filtered.length + ' / ' + allItems.length + '</strong> 项</span>' +
+          '</div>' +
+        '</div>';
+
+      if (allItems.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无原理图变更',
+          description: '当前对比的两个版本在所有原理图页上的符号、引脚连接与网络标签均一致。',
+        });
+      }
+      if (filtered.length === 0) {
+        return filterBar + EDS.EmptyState({
+          title: '无匹配的原理图变更',
+          description: '请调整图页筛选、变更类型或清空搜索关键词。',
+        });
+      }
+
+      const rowsHtml = filtered.map((item) => {
+        const isSelected = revUi.selectedSchId === item.id;
+        const match = item.pcb_match || {};
+        const matched = Boolean(match.matched);
+        const baseStr = item.base_value != null && String(item.base_value) !== '' ? String(item.base_value) : '--';
+        const headStr = item.head_value != null && String(item.head_value) !== '' ? String(item.head_value) : '--';
+        const deltaStr = baseStr + ' → ' + headStr;
+        const matchLabel = match.label || (matched ? 'Matched' : 'Unplaced');
+        const ariaLabel = '定位原理图变更 ' + item.entity + ' (' + item.sheet_name + ')';
+        return '<tr class="clickable' + (isSelected ? ' selected' : '') + '" data-sch-id="' + escapeHtml(item.id) + '">' +
+          '<td>' + escapeHtml(item.sheet_name || '') + '</td>' +
+          '<td class="ws-rev-mono">' +
+            '<button type="button" class="ws-rev-row-trigger" data-sch-trigger="' + escapeHtml(item.id) + '" aria-label="' + escapeHtml(ariaLabel) + '" aria-pressed="' + String(isSelected) + '">' +
+              '<strong>' + escapeHtml(item.entity || '') + '</strong>' +
+            '</button>' +
+          '</td>' +
+          '<td>' + EDS.ChangeChip(item.change_kind || 'modified', schematicChangeTypeLabel(item)) + '</td>' +
+          '<td class="ws-rev-mono ws-rev-sch-delta">' + escapeHtml(deltaStr) + '</td>' +
+          '<td class="ws-rev-mono ' + (matched ? 'ws-rev-sch-match' : 'ws-rev-sch-unplaced') + '">' + escapeHtml(matchLabel) + '</td>' +
+          '<td class="ws-rev-sch-act-cell">' +
+            '<button type="button" class="btn btn-xs ws-rev-sch-locate" data-sch-locate="' + escapeHtml(item.id) + '"' + (matched ? '' : ' disabled') + '>Locate in EDA</button>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+
+      return filterBar +
+        '<table class="ws-rev-table" data-ws-rev-sch-table>' +
+          '<thead><tr>' +
+            '<th>Sheet</th><th>Entity</th><th>Change</th><th>Base → Head</th><th>PCB Match</th><th class="ws-rev-sch-act-col">Action</th>' +
+          '</tr></thead>' +
+          '<tbody>' + rowsHtml + '</tbody>' +
+        '</table>';
+    }
+
     function renderPhysicsDrawerHtml(diff, ctx) {
       const attrs = (diff && diff.physics_attribution) || [];
       if (attrs.length === 0) {
@@ -3184,6 +3438,7 @@
         '<dl class="eds-ins-kv">' +
           '<dt>编号</dt><dd class="mono">' + escapeHtml(ecn.id) + '</dd>' +
           '<dt>类别</dt><dd>' + escapeHtml(categoryZh(ecn.category)) + '</dd>' +
+          (ecn.sheet_name ? '<dt>图页</dt><dd class="mono">' + escapeHtml(ecn.sheet_name) + '</dd>' : '') +
           (ecn.refdes ? '<dt>位号</dt><dd class="mono">' + escapeHtml(ecn.refdes) + '</dd>' : '') +
           (ecn.net ? '<dt>网络</dt><dd class="mono">' + escapeHtml(ecn.net) + '</dd>' : '') +
           (ecn.layer ? '<dt>铜层</dt><dd>' + escapeHtml(formatLayerDisplay(ecn.layer)) + '</dd>' : '') +
@@ -3326,6 +3581,10 @@
         revUi.preset = null;
         revUi.pendingDeepDiff = false;
         revUi.selectedEcnId = null;
+        revUi.selectedSchId = null;
+        revUi.schQuery = '';
+        revUi.schSheet = 'all';
+        revUi.schKind = 'all';
         revUi.pendingSelect = null;
         revUi.bomQuery = '';
         revUi.bomDomain = 'all';
@@ -3397,6 +3656,7 @@
         ? vcsCurrentDiffError()
         : null;
       const ecnCount = (diff && diff.ecn_items ? diff.ecn_items.length : 0);
+      const schCount = getSchematicChangeCount(diff);
       const attrCount = (diff && diff.physics_attribution ? diff.physics_attribution.length : 0);
       const bd = (diff && diff.bom_diff) || {};
       const nd = (diff && diff.netlist_diff) || {};
@@ -3601,6 +3861,7 @@
             '<div class="ws-rev-drawer-bar">' +
               '<div class="ws-rev-tabs" role="tablist" aria-label="变更清单分类">' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'ecn' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'ecn' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'ecn' ? '0' : '-1') + '" data-rev-tab="ecn">ECN 变更 (' + ecnCount + ')</button>' +
+                '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'schematic' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'schematic' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'schematic' ? '0' : '-1') + '" data-rev-tab="schematic">原理图 (' + schCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'physics' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'physics' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'physics' ? '0' : '-1') + '" data-rev-tab="physics">物理归因 (' + attrCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'bom' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'bom' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'bom' ? '0' : '-1') + '" data-rev-tab="bom">BOM 与网表 (' + bomCount + ')</button>' +
                 '<button type="button" class="ws-rev-tab' + (revUi.activeTab === 'reviews' ? ' active' : '') + '" role="tab" aria-selected="' + (revUi.activeTab === 'reviews' ? 'true' : 'false') + '" tabindex="' + (revUi.activeTab === 'reviews' ? '0' : '-1') + '" data-rev-tab="reviews">审查与签核 (' + pinCount + ')</button>' + // eds-allow: copy
@@ -3722,6 +3983,7 @@
             });
       }
       if (revUi.activeTab === 'ecn') return renderEcnDrawerHtml(diff);
+      if (revUi.activeTab === 'schematic') return renderSchematicDrawerHtml(diff);
       if (revUi.activeTab === 'physics') return renderPhysicsDrawerHtml(diff, ctx);
       if (revUi.activeTab === 'reviews') return renderReviewsDrawerHtml();
       return renderBomDrawerHtml(diff);
@@ -4194,6 +4456,20 @@
           }, 120);
           return;
         }
+        if (input.id === 'wsRevSchSearch') {
+          revUi.schQuery = input.value;
+          clearTimeout(revUi.schSearchTimer);
+          const diff = vcsCurrentDiff();
+          revUi.schSearchTimer = setTimeout(() => {
+            if (!diff || diff !== state.vcs.diffData || !input.isConnected || !body.contains(input)) return;
+            const focus = document.activeElement === input;
+            const start = input.selectionStart, end = input.selectionEnd;
+            body.innerHTML = renderSchematicDrawerHtml(diff);
+            const next = body.querySelector('#wsRevSchSearch');
+            if (focus && next) { next.focus(); next.setSelectionRange(start, end); }
+          }, 100);
+          return;
+        }
         if (input.id === 'wsRevBomSearch') {
           revUi.bomQuery = input.value;
           clearTimeout(revUi.bomSearchTimer);
@@ -4211,6 +4487,15 @@
       });
       body.addEventListener('change', (ev) => {
         const target = ev.target;
+        if (target && target.id === 'wsRevSchSheet') {
+          clearTimeout(revUi.schSearchTimer);
+          revUi.schSheet = target.value || 'all';
+          const diff = vcsCurrentDiff();
+          if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          const nextSel = body.querySelector('#wsRevSchSheet');
+          if (nextSel && typeof nextSel.focus === 'function') nextSel.focus();
+          return;
+        }
         if (target && target.hasAttribute && target.hasAttribute('data-rev-chk')) {
           const itemId = target.getAttribute('data-rev-chk');
           if (itemId) {
@@ -4257,11 +4542,28 @@
           }
           return;
         }
-        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-bom-ref]');
+        const el = ev.target.closest('#wsRevIsolateSearch,[data-ecn-sev],[data-sch-kind],[data-sch-locate],[data-bom-domain],[data-bom-kind],#wsRevExportBomCsv,#wsRevExportBomCsvAll,[data-open-physics],[data-cause-ecn],tr[data-ecn-id],tr[data-sch-id],tr[data-bom-ref]');
         if (!el || !body.contains(el)) return;
         const diff = vcsCurrentDiff();
         const tblCtrl = typeof PhysicsTableController !== 'undefined' ? PhysicsTableController : null;
-        if (el.id === 'wsRevIsolateSearch') {
+        if (el.hasAttribute('data-sch-locate')) {
+          ev.stopPropagation();
+          locateSchematicItemInEda(el.getAttribute('data-sch-locate'));
+        } else if (el.hasAttribute('data-sch-kind')) {
+          clearTimeout(revUi.schSearchTimer);
+          const kind = el.getAttribute('data-sch-kind') || 'all';
+          revUi.schKind = kind;
+          const rerender = () => {
+            if (diff) body.innerHTML = renderSchematicDrawerHtml(diff);
+          };
+          if (tblCtrl && typeof tblCtrl.preserveFocus === 'function') {
+            tblCtrl.preserveFocus(body, '[data-sch-kind="' + kind + '"]', rerender);
+          } else {
+            rerender();
+          }
+        } else if (el.hasAttribute('data-sch-id')) {
+          selectSchematicItemById(el.getAttribute('data-sch-id'), true);
+        } else if (el.id === 'wsRevIsolateSearch') {
           const iso = ensureIsolationState();
           if (iso.active && iso.source === 'search') {
             iso.active = false;

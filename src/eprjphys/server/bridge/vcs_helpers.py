@@ -326,6 +326,12 @@ def _vcs_compute_diff_bundle(
         base_snapshot, base_board = _load_or_cache_snapshot_and_board(
             base_p, board_cache=board_cache
         )
+        if "schematic" not in base_snapshot:
+            from eprjphys.vcs.semantic_diff_snapshot import load_optional_schematic_snapshot
+
+            base_sch = load_optional_schematic_snapshot(base_p, board=base_board)
+            if base_sch is not None:
+                base_snapshot = {**base_snapshot, "schematic": base_sch}
 
     check_solver_cancelled()
     if head_ref is not None:
@@ -339,6 +345,12 @@ def _vcs_compute_diff_bundle(
         head_snapshot, head_board = _load_or_cache_snapshot_and_board(
             head_p, board_cache=board_cache
         )
+        if "schematic" not in head_snapshot:
+            from eprjphys.vcs.semantic_diff_snapshot import load_optional_schematic_snapshot
+
+            head_sch = load_optional_schematic_snapshot(head_p, board=head_board)
+            if head_sch is not None:
+                head_snapshot = {**head_snapshot, "schematic": head_sch}
 
     check_solver_cancelled()
     diff_result = compute_semantic_diff(
