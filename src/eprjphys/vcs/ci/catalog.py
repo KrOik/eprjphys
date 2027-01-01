@@ -17,8 +17,8 @@ STAGE_IDS: dict[str, str] = {
     "semantic_diff": "S2:semantic_diff",
     "physics": "S3:physics",
     "constraints": "S4:constraints",
-    "netcheck": "S6:netcheck",
     "native_drc": "S5:native_drc",
+    "netcheck": "S6:netcheck",
 }
 
 

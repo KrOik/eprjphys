@@ -452,10 +452,14 @@
         abortPending();
       }
       if (!source) return '';
+      const padTip = '核查焊盘与孔径尺寸、阻焊桥、热焊盘连接及器件封装焊盘一致性，避免虚焊、连锡或钻孔偏位。';
+      const dfmTip = '核查线宽/线距、孔环、铜皮到板边距离、丝印压焊盘等板厂加工工艺红线，降低制板与贴片风险。';
       return '<section class="so-section" data-so-geometry>' +
         '<div class="so-section-head"><h3 class="so-section-title">单项制板检查</h3>' +
-        '<div class="so-gate-actions"><button type="button" class="btn btn-xs" data-gate-run="padcheck">焊盘检查</button>' +
-        '<button type="button" class="btn btn-xs" data-gate-run="dfm">可制造性检查 (DFM)</button></div></div>' +
+        '<div class="so-gate-actions">' +
+        '<button type="button" class="btn btn-xs" data-gate-run="padcheck" data-check-tip="' + padTip + '" title="' + padTip + '" aria-label="焊盘检查：' + padTip + '">焊盘检查</button>' +
+        '<button type="button" class="btn btn-xs" data-gate-run="dfm" data-check-tip="' + dfmTip + '" title="' + dfmTip + '" aria-label="可制造性检查 (DFM)：' + dfmTip + '">可制造性检查 (DFM)</button>' +
+        '</div></div>' +
         '<div class="so-section-sub">' + (source.board_token ? '使用已同步的 PCB' : '使用工程板文件') +
         '，单独运行；点击任意条目可展开规则说明并在右侧查看详情，点击「定位 / 跳转 EDA」可在画布聚焦。</div>' +
         '<div data-gate-bar></div><div data-gate-status role="status"></div><div data-gate-list></div></section>';

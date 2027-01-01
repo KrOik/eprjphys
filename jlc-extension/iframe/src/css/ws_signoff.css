@@ -992,6 +992,54 @@ body:not(.wb-standard) #edsWsToolbar:has(#soTargetSelect) #edsWsPrimarySlot {
   gap: var(--sp-2);
   margin: var(--sp-1) 0;
   font-variant-numeric: tabular-nums;
+  overflow: visible;
+}
+
+.so-gate-actions [data-check-tip],
+.so-root [data-check-tip] {
+  position: relative;
+}
+
+.so-gate-actions [data-check-tip]::after,
+.so-root [data-check-tip]::after {
+  content: attr(data-check-tip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: min(260px, 72vw);
+  padding: 6px 8px;
+  border: 1px solid var(--border-control-hi);
+  border-radius: var(--radius);
+  background: var(--bg-recessed);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-meta);
+  font-weight: 400;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: left;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-2px);
+  transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s ease;
+}
+
+.so-gate-actions [data-check-tip-align="right"]::after,
+.so-root [data-check-tip-align="right"]::after {
+  left: auto;
+  right: 0;
+}
+
+.so-gate-actions [data-check-tip]:hover::after,
+.so-gate-actions [data-check-tip]:focus-visible::after,
+.so-root [data-check-tip]:hover::after,
+.so-root [data-check-tip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .so-gate-actions input {

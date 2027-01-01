@@ -1350,13 +1350,13 @@
     }
 
     const PROGRESS_STAGES = [
-      { id: 'S6:netcheck', name: 'netcheck', status: 'pending' },
+      { id: 'S5:native_drc', name: 'native_drc', status: 'pending' },
       { id: 'S0:integrity', name: 'integrity', status: 'pending' },
       { id: 'S1:bom_netlist', name: 'bom_netlist', status: 'pending' },
       { id: 'S2:semantic_diff', name: 'semantic_diff', status: 'pending' },
       { id: 'S3:physics', name: 'physics', status: 'pending' },
       { id: 'S4:constraints', name: 'constraints', status: 'pending' },
-      { id: 'S5:native_drc', name: 'native_drc', status: 'pending' },
+      { id: 'S6:netcheck', name: 'netcheck', status: 'pending' },
     ];
 
     function formatCiClock(prog) {
@@ -1487,8 +1487,8 @@
       { code: 'S2', name: '版图变更对比', desc: '与基线版本比对新增/删除/改动', optional: false },
       { code: 'S3', name: '物理求解', desc: '压降、温升、回流与阻抗阈值核验', optional: false },
       { code: 'S4', name: '项目规则校验', desc: '检查板框、线宽、禁布区、焊盘、BOM', optional: false },
-      { code: 'S6', name: '网络一致性', desc: '逐引脚核对原理图到 PCB 的网络连接', optional: false },
-      { code: 'S5', name: '原生 DRC', desc: '汇总设计规则违例并输出签核结论', optional: true },
+            { code: 'S5', name: '原生 DRC', desc: '汇总设计规则违例并输出签核结论', optional: true },
+{ code: 'S6', name: '网络一致性', desc: '逐引脚核对原理图到 PCB 的网络连接', optional: false },
     ];
 
     function renderPipelineGuideCard(panel) {

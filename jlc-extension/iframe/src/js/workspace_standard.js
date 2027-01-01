@@ -3,6 +3,7 @@
     // share live controls, event handlers, validation and in-progress operations.
     const standard = () => true;
     const views = new Map();
+  let lastReport = null;
     let inspectorWs = null;
     const collapsed = () => PhysicsPanel.active() ? PhysicsPanel.collapsed() : inspectorWs !== Router.current();
     function setCollapsed(value) {
@@ -103,7 +104,7 @@
       const sidebar = root.querySelector('.wsv-sidebar');
       if (!sidebar || $('wbVersionRefs')) return;
       const header = root.querySelector('.wsv-graph-header');
-      const b = toggle('wbVersionRefs','分支与标签',[sidebar]);
+      const b = toggle('wbVersionRefs','版本分支与发布标记',[sidebar]);
       header.prepend(b);
     }
     function analytics(root) {
@@ -142,7 +143,51 @@
       /** @type {HTMLButtonElement} */ (bar.querySelector('#wbTrends-compare')).disabled = !canCompare;
       picker.before(bar);
     }
-    const panels = { review, versions, analytics };
+    function signoff(root) {
+      const guide = root.querySelector('.so-guide-details,.so-guide-card');
+      const budget = root.querySelector('[data-integrity-open="margins"]');
+      if (!budget || $('wbSignoff')) return; // Leave live progress and cancellation in place.
+      if (lastReport !== state.vcs.ciReport) {
+        views.delete('wbSignoff');
+        lastReport = state.vcs.ciReport;
+      }
+      const gates = root.querySelector('[data-so-geometry]');
+      const actions = document.createElement('div');
+      actions.className = 'wb-only wb-checks';
+      const collisionTip = '基于器件 3D 封装与板框/限高区核查元器件之间及与外壳的空间碰撞干涉。';
+      const marginsTip = '估算各电源轨到用电芯片的压降与供电裕量，识别欠压、走线过细或过孔不足风险。';
+      const check = button('3D 实体干涉核验','wbCollision');
+      check.title = collisionTip;
+      check.setAttribute('data-check-tip', collisionTip);
+      check.setAttribute('data-check-tip-align', 'right');
+      check.setAttribute('aria-label', '3D 实体干涉核验：' + collisionTip);
+      check.onclick = ()=>$('btnSoCollision3d')?.click();
+      const margins = button(budget.textContent,'wbMargins');
+      margins.title = marginsTip;
+      margins.setAttribute('data-check-tip', marginsTip);
+      margins.setAttribute('data-check-tip-align', 'right');
+      margins.setAttribute('aria-label', budget.textContent + '：' + marginsTip);
+      margins.onclick = ()=>budget.click();
+      actions.append(margins,check);
+      if (gates) gates.querySelector('.so-gate-actions').append(actions);
+      else budget.after(actions);
+      const collision = root.querySelector('#soCollision3dSection');
+      const kpis = root.querySelector('.so-kpi-grid')?.closest('section');
+      const stages = root.querySelector('.so-stage-grid')?.closest('section');
+      const issues = root.querySelector('.so-findings-controls')?.closest('section');
+      const empty = root.querySelector(':scope > .eds-empty');
+      const bar = sections('wbSignoff','硬件签核视图',[
+        ['overview','签核总览',empty,stages,issues,guide],
+        ['metrics','关键指标',kpis],
+        ['checks','单项检查',actions,gates,collision],
+        ['guide','流程说明',guide],
+      ],()=>{root.scrollTop=0;});
+      root.prepend(bar);
+      if (guide?.tagName==='DETAILS') {
+        bar.querySelector('#wbSignoff-guide').addEventListener('click',()=>{guide.open=true;});
+      }
+    }
+    const panels = { review, signoff, versions, analytics };
     function mount(ws,panel) {
       if (!panels[ws]) {
         document.body.dataset.workArea = ws;
