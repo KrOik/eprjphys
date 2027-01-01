@@ -361,8 +361,23 @@
         }
       }
 
+      let copySizeButton;
+      let copySizeTimer;
+      let copySizeRequest = 0;
+
       function syncInputsFromDims(commit = false) {
         if (!hasDom) return;
+        if (copySizeButton) {
+          copySizeRequest++;
+          clearTimeout(copySizeTimer);
+          copySizeButton.textContent = '复制尺寸';
+          // The renderer supplies a placeholder rectangle when a scene has no usable bounds.
+          const bounds = previewState.rawScene?.bbox_mm;
+          const measured = previewState.hasLiveBoard && !previewState.rawScene?.gridOnly
+            && Array.isArray(bounds) && bounds.length === 4 && bounds.every(v => Number.isFinite(Number(v)))
+            && Number(bounds[2]) > Number(bounds[0]) && Number(bounds[3]) > Number(bounds[1]);
+          copySizeButton.disabled = !previewState.isCustomDims && !measured;
+        }
         const wEl = document.getElementById('inputWidthMm');
         const hEl = document.getElementById('inputHeightMm');
         const unitEl = document.getElementById('spUnitSelect');
@@ -1079,6 +1094,17 @@
         const wInput = document.getElementById('inputWidthMm');
         const hInput = document.getElementById('inputHeightMm');
         const unitSelect = document.getElementById('spUnitSelect');
+        copySizeButton = freshBackdrop.querySelector('[data-sp-copy-size]');
+        copySizeButton.addEventListener('click', async () => {
+          const { rawW, rawH, unit } = previewState;
+          const size = formatInUnit(rawW, unit) + ' × ' + formatInUnit(rawH, unit) + ' ' + unit;
+          const request = ++copySizeRequest;
+          clearTimeout(copySizeTimer);
+          const copied = await copyTextToClipboard(size, { skipWatermark: true, source: 'board_dimensions' });
+          if (request !== copySizeRequest) return;
+          copySizeButton.textContent = copied ? '已复制' : '复制失败';
+          copySizeTimer = setTimeout(() => { copySizeButton.textContent = '复制尺寸'; }, 1600);
+        });
 
         for (const input of [wInput, hInput]) {
           input.addEventListener('change', () => handleDimInputCommit(input === wInput ? 'w' : 'h'));

@@ -528,6 +528,7 @@
                 '<option value="mil">mil</option>' +
                 '<option value="in">in</option>' +
               '</select>' +
+              '<button type="button" class="btn btn-xs" data-sp-copy-size disabled aria-live="polite" title="按当前单位复制板宽 × 板高">复制尺寸</button>' +
             '</div>' +
             '<div class="v-sep"></div>' +
             '<div class="sp-group">' +
