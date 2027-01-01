@@ -52,6 +52,7 @@ class SheetSymbolBox:
     is_net_port: bool = False
     device_title: str = ""
     value: str = ""
+    part_unit: str = ""
 
 
 @dataclass(frozen=True, slots=True)

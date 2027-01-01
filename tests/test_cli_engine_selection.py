@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -221,7 +222,7 @@ def test_real_daemon_repo_and_file_output(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-engine")
     monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
     server = create_bridge_server(port=0, quiet=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         endpoint = ["--port", str(server.server_port), "--host", "127.0.0.1"]
@@ -303,7 +304,7 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
     monkeypatch.setattr(engine.httpx2.AsyncClient, "send", observe_http)
     monkeypatch.setattr(engine.ClientSession, "call_tool", observe_tool)
     server = create_bridge_server(port=0, quiet=True, dynamic_toolsets=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         cfg = daemon.DaemonConfig(port=server.server_port)
@@ -315,6 +316,148 @@ def test_dynamic_daemon_isolates_cli_calls_without_replay(tmp_path, monkeypatch)
         assert engine.run_daemon(cfg, commit, {})["error_code"] == "WRITE_REJECTED"
         assert [name for _, name, _ in calls] == [rules, rules, commit]
         assert len(owners) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.integration
+def test_daemon_http_slow_call_heartbeats_and_stops_before_release(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-heartbeat")
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    monkeypatch.setattr(engine, "DEFAULT_CLI_HEARTBEAT_INTERVAL_S", 0.05)
+
+    server = create_bridge_server(port=0, quiet=True)
+    clock = [1000.0]
+    server.life.clock = lambda: clock[0]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    lifecycle_events: list[tuple[str, dict[str, object]]] = []
+    post_dispatch_heartbeats = 0
+    tool_dispatched = threading.Event()
+    heartbeat_ready = threading.Event()
+    send = engine.httpx2.AsyncClient.send
+    call_tool = engine.ClientSession.call_tool
+
+    async def observe_http(client, request, *args, **kwargs):
+        nonlocal post_dispatch_heartbeats
+        if request.url.path.startswith("/api/v1/lifecycle/"):
+            body = json.loads(request.content.decode("utf-8")) if request.content else {}
+            lifecycle_events.append((request.url.path, body))
+            if request.url.path == "/api/v1/lifecycle/heartbeat" and tool_dispatched.is_set():
+                post_dispatch_heartbeats += 1
+                if post_dispatch_heartbeats == 1:
+                    raise TimeoutError("transient heartbeat timeout")
+                if post_dispatch_heartbeats == 2:
+                    clock[0] += 35.0
+                    server.life.draining = True
+                elif post_dispatch_heartbeats == 3:
+                    clock[0] += 35.0
+                response = await send(client, request, *args, **kwargs)
+                if post_dispatch_heartbeats >= 3:
+                    heartbeat_ready.set()
+                return response
+        return await send(client, request, *args, **kwargs)
+
+    async def slow_call_tool(session, name, arguments, *args, **kwargs):
+        result = await call_tool(session, name, arguments, *args, **kwargs)
+        tool_dispatched.set()
+        anyio_mod = engine.anyio
+        with anyio_mod.fail_after(5):
+            while not heartbeat_ready.is_set():
+                await anyio_mod.sleep(0.01)
+        snap = server.life.snapshot()
+        assert snap["clients"].get("cli") == 1
+        assert snap["lifecycle_state"] == "DRAINING"
+        return result
+
+    monkeypatch.setattr(engine.httpx2.AsyncClient, "send", observe_http)
+    monkeypatch.setattr(engine.ClientSession, "call_tool", slow_call_tool)
+    try:
+        cfg = daemon.DaemonConfig(port=server.server_port)
+        result = engine.run_daemon(cfg, "eprjphys_workbench_rules", {"repo_root": str(tmp_path)})
+        assert result["ok"] is True, result
+
+        paths = [path for path, _ in lifecycle_events]
+        assert paths[0] == "/api/v1/lifecycle/register"
+        assert paths[-1] == "/api/v1/lifecycle/release"
+        heartbeats = [body for path, body in lifecycle_events if path == "/api/v1/lifecycle/heartbeat"]
+        assert len(heartbeats) >= 3
+        assert all(body == {"kind": "cli"} for body in heartbeats)
+
+        release_idx = paths.index("/api/v1/lifecycle/release")
+        assert "/api/v1/lifecycle/heartbeat" not in paths[release_idx + 1 :]
+        count_after_return = len(lifecycle_events)
+        time.sleep(0.15)
+        assert len(lifecycle_events) == count_after_return
+        assert server.life.snapshot()["clients"].get("cli", 0) == 0
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.integration
+def test_daemon_http_heartbeat_stops_before_release_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("EPRJPHYS_ABI_FINGERPRINT", "test-cli-heartbeat-fail")
+    monkeypatch.setenv("EPRJPHYS_LOCAL_VAULT_KEY_PATH", str(tmp_path / "vault.key"))
+    monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(tmp_path / "workspaces"))
+    monkeypatch.setattr(engine, "DEFAULT_CLI_HEARTBEAT_INTERVAL_S", 0.05)
+
+    server = create_bridge_server(port=0, quiet=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    lifecycle_events: list[tuple[str, dict[str, object]]] = []
+    heartbeat_count = 0
+    heartbeat_ready = threading.Event()
+    send = engine.httpx2.AsyncClient.send
+
+    async def observe_http(client, request, *args, **kwargs):
+        nonlocal heartbeat_count
+        if request.url.path.startswith("/api/v1/lifecycle/"):
+            body = json.loads(request.content.decode("utf-8")) if request.content else {}
+            lifecycle_events.append((request.url.path, body))
+            response = await send(client, request, *args, **kwargs)
+            if request.url.path == "/api/v1/lifecycle/heartbeat":
+                heartbeat_count += 1
+                if heartbeat_count >= 2:
+                    heartbeat_ready.set()
+            return response
+        return await send(client, request, *args, **kwargs)
+
+    async def failing_call_tool(session, name, arguments, *args, **kwargs):
+        anyio_mod = engine.anyio
+        with anyio_mod.fail_after(5):
+            while not heartbeat_ready.is_set():
+                await anyio_mod.sleep(0.01)
+        assert server.life.snapshot()["clients"].get("cli") == 1
+        raise RuntimeError("simulated solve failure")
+
+    monkeypatch.setattr(engine.httpx2.AsyncClient, "send", observe_http)
+    monkeypatch.setattr(engine.ClientSession, "call_tool", failing_call_tool)
+    try:
+        cfg = daemon.DaemonConfig(port=server.server_port)
+        result = engine.run_daemon(cfg, "eprjphys_workbench_rules", {"repo_root": str(tmp_path)})
+        assert result["ok"] is False
+        assert "simulated solve failure" in result["error"]
+
+        paths = [path for path, _ in lifecycle_events]
+        assert paths[0] == "/api/v1/lifecycle/register"
+        assert paths[-1] == "/api/v1/lifecycle/release"
+        heartbeats = [body for path, body in lifecycle_events if path == "/api/v1/lifecycle/heartbeat"]
+        assert len(heartbeats) >= 2
+        assert all(body == {"kind": "cli"} for body in heartbeats)
+
+        release_idx = paths.index("/api/v1/lifecycle/release")
+        assert "/api/v1/lifecycle/heartbeat" not in paths[release_idx + 1 :]
+        count_after_return = len(lifecycle_events)
+        time.sleep(0.15)
+        assert len(lifecycle_events) == count_after_return
+        assert server.life.snapshot()["clients"].get("cli", 0) == 0
     finally:
         server.shutdown()
         server.server_close()

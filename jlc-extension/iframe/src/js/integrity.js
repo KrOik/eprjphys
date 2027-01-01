@@ -332,7 +332,7 @@
           const segCols = locate
             ? ['段号','层','起点 mm','终点 mm','贡献 mV','操作']
             : ['段号','层','起点 mm','终点 mm','贡献 mV'];
-          const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" width="800" height="240"></canvas><div class="pi-segments">'+
+          const details=wave?panel('峰值归因 · 红正蓝负','<canvas class="pi-path" role="img" aria-label="信号完整性峰值归因路径图" width="800" height="240"></canvas><div class="pi-segments">'+
               table(segCols,victim.segments.map((v,i)=>{
                 const cells = [i+1,esc(v.layer),v.start.map(x=>n(x)).join(', '),v.end.map(x=>n(x)).join(', '),n(wave.segment_mv[i],5)];
                 if (locate) cells.push('<button type="button" class="btn btn-xs pi-locate-btn" data-pi-locate-seg="'+i+'">定位</button>');
@@ -340,10 +340,16 @@
               }))+'</div>',staleTag):'';
           const units=ui.field==='e_v_m'?' V/m':' A/m';
           sections.push('<div class="pi-grid">'+details+panel('近场切片 · '+n(source.field.height_mm)+' mm · '+EDS.frequency(source.field_hz),
-            '<canvas class="pi-field" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>',staleTag)+'</div>');
+            '<canvas class="pi-field" role="img" aria-label="近场电磁分布切片图" width="640" height="480"></canvas><div class="pi-hint">0 — '+Math.max(...source.field[ui.field].flat()).toPrecision(4)+units+' · X '+n(source.field.x_mm[0])+' … '+n(source.field.x_mm.at(-1))+' mm · Y '+n(source.field.y_mm[0])+' … '+n(source.field.y_mm.at(-1))+' mm</div>',staleTag)+'</div>');
         }
         root.innerHTML=sections.join('');
         EDS.annotateTerms?.(root);
+        if (typeof EDS !== 'undefined' && EDS && typeof EDS.attachCanvasSemantics === 'function') {
+          const piPathCv = root.querySelector('.pi-path');
+          if (piPathCv) EDS.attachCanvasSemantics(piPathCv, { label: '信号完整性峰值归因路径图', focusable: false });
+          const piFieldCv = root.querySelector('.pi-field');
+          if (piFieldCv) EDS.attachCanvasSemantics(piFieldCv, { label: '近场电磁分布切片图', focusable: false });
+        }
         const recalcBtn = root.querySelector('[data-pi-recalc]');
         if (recalcBtn && onRecalc) recalcBtn.onclick = () => onRecalc();
         root.querySelectorAll('[data-pick]').forEach(sel=>sel.onchange=()=>{

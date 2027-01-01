@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import importlib.util
 import json
 import time
@@ -69,9 +70,13 @@ from eprjphys.solvers.benchmark_reference import (
     evaluate_calibration_suite,
     load_reference_bundle_json,
     run_2r_junction_calibration,
+    run_dowell_ac_loss_calibration,
     run_electro_thermal_fixed_point_calibration,
     run_jlc_impedance_calibration,
     run_lcorner_conduction_calibration,
+    run_proximity_2d_ac_loss_calibration,
+    run_skfem_3d_filled_via_calibration,
+    run_skfem_3d_thick_copper_calibration,
     run_skfem_busbar_calibration,
     run_straight_trace_refinement_calibration,
     run_thermal_1d_conduction_calibration,
@@ -87,7 +92,7 @@ from eprjphys.solvers.impedance import (
 
 
 def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
-    optional_pkgs = ("scikit_fem", "skfem", "pyamg", "pyclipper")
+    optional_pkgs = ("scikit_fem", "skfem", "pyamg")
     installed = {
         name: importlib.util.find_spec(name) is not None
         for name in ("numpy", "scipy", "shapely", "yaml", *optional_pkgs)
@@ -109,7 +114,6 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
             "numpy": installed["numpy"],
             "playwright": browser.package_installed,
             "pyamg": installed["pyamg"],
-            "pyclipper": installed["pyclipper"],
             "pyyaml": installed["yaml"],
             "scikit_fem": installed["skfem"] or installed["scikit_fem"],
             "scipy": installed["scipy"],
@@ -120,8 +124,11 @@ def run_doctor(*, verify_browser: bool = False) -> dict[str, Any]:
     }
 
 
-def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
-    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+_BUILTIN_BENCH_CACHE: tuple[dict[str, Any], bool] | None = None
+
+
+def _run_builtin_bench() -> tuple[dict[str, Any], bool]:
+    """Run the deterministic built-in analytical vs FVM, JLC impedance, and 2R calibration suites."""
     nx, ny = 51, 5
     length_mm, width_mm, current_a = 50.0, 2.0, 3.0
     dx_m = mm_to_m(length_mm) / (nx - 1)
@@ -196,9 +203,46 @@ def run_bench(*, reference_json: Path | str | None = None) -> dict[str, Any]:
         skfem_busbar = run_skfem_busbar_calibration()
         out["skfem_lshape_busbar_calibration"] = skfem_busbar.to_dict()
         overall_passed &= bool(skfem_busbar.passed)
+
+        dowell_cal = run_dowell_ac_loss_calibration()
+        out["dowell_multilayer_ac_loss_calibration"] = dowell_cal.to_dict()
+        overall_passed &= bool(dowell_cal.passed)
+
+        proximity_cal = run_proximity_2d_ac_loss_calibration()
+        out["proximity_2d_pair_ac_loss_calibration"] = proximity_cal.to_dict()
+        overall_passed &= bool(proximity_cal.passed)
+
+        thick_cu_cal = run_skfem_3d_thick_copper_calibration()
+        out["skfem_3d_thick_copper_calibration"] = thick_cu_cal.to_dict()
+        overall_passed &= bool(thick_cu_cal.passed)
+
+        filled_via_cal = run_skfem_3d_filled_via_calibration()
+        out["skfem_3d_filled_via_calibration"] = filled_via_cal.to_dict()
+        overall_passed &= bool(filled_via_cal.passed)
     except ImportError:
         out["tri_p1_ir_drop_mv"] = None
         out["skfem_lshape_busbar_calibration"] = None
+        out["dowell_multilayer_ac_loss_calibration"] = None
+        out["proximity_2d_pair_ac_loss_calibration"] = None
+        out["skfem_3d_thick_copper_calibration"] = None
+        out["skfem_3d_filled_via_calibration"] = None
+
+    return out, overall_passed
+
+
+def run_bench(
+    *,
+    reference_json: Path | str | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Run the built-in analytical vs FVM, JLC impedance, 2R junction, and optional ref suites."""
+    global _BUILTIN_BENCH_CACHE
+    if force_refresh or _BUILTIN_BENCH_CACHE is None:
+        _BUILTIN_BENCH_CACHE = _run_builtin_bench()
+
+    cached_out, cached_passed = _BUILTIN_BENCH_CACHE
+    out = copy.deepcopy(cached_out)
+    overall_passed = cached_passed
 
     if reference_json is not None:
         ref_path = Path(reference_json)
@@ -417,6 +461,7 @@ def run_analyze(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -481,6 +526,7 @@ def run_report(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -712,6 +758,7 @@ def run_patch(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,

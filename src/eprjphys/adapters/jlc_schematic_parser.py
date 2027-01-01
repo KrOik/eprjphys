@@ -21,7 +21,7 @@ from eprjphys.adapters.jlc_eprj3 import (
     _validate_zip_member,
     _ZipByteBudget,
 )
-from eprjphys.adapters.jlc_records import parse_record
+from eprjphys.adapters.jlc_records import parse_record, parse_record_checked, record_place
 from eprjphys.adapters.jlc_schematic_geom import (
     _LAYOUT_RECORDS_BY_DOCUMENT,
     _RECORDS_BY_DOCUMENT,
@@ -1170,6 +1170,7 @@ def _solve_page_connectivity(
                     is_net_port=False,
                     device_title=info.get("title") or symbol_name,
                     value=value,
+                    part_unit=part_id,
                 )
             )
 
@@ -1423,7 +1424,28 @@ def _parse_jlc_schematic_documents(
                         if part and part[2]:
                             populated_pcbs.add(doc_uuid)
                 continue
-            record = parse_record(raw_line, wanted)
+            record, parse_err = parse_record_checked(raw_line, wanted)
+            if parse_err is not None:
+                is_dochead = parse_err.rec_type == "DOCHEAD" or (
+                    not parse_err.rec_type and b"DOCHEAD" in raw_line
+                )
+                err_rtype = "DOCHEAD" if is_dochead else parse_err.rec_type
+                if is_dochead:
+                    label = f"DOCHEAD ({parse_err.code})"
+                elif err_rtype:
+                    label = f"{doc_type or 'SCH'} {err_rtype} ({parse_err.code})"
+                else:
+                    label = f"{doc_type or 'SCH'} {parse_err.code}"
+                place = record_place(member_name, line_no, err_rtype, parse_err.rec_id)
+                skipped_first.setdefault(label, f"{place}: {parse_err.reason}")
+                skipped_counts[label] = skipped_counts.get(label, 0) + 1
+                if is_dochead:
+                    doc_type = ""
+                    doc_uuid = ""
+                    cur_sym = None
+                    cur_page = None
+                    wanted = _wanted_records(doc_type, with_layout=with_layout)
+                continue
             if record is None:
                 continue
             rtype, rid, body = record

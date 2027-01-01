@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -258,15 +258,22 @@ class WaiverEntry:
     reason: str = ""
     approved_by: str = ""
     expires_on: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "rule_id": self.rule_id,
             "scope": self.scope,
             "reason": self.reason,
             "approved_by": self.approved_by,
             "expires_on": self.expires_on,
         }
+        if self.created_at:
+            out["created_at"] = self.created_at
+        if self.updated_at:
+            out["updated_at"] = self.updated_at
+        return out
 
 
 def _build_default_targets() -> dict[str, TargetConfig]:
@@ -713,14 +720,19 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
     waivers_raw = raw.get("waivers") or []
     if not isinstance(waivers_raw, list):
         raise ValueError("Manifest section 'waivers' must be a list.")
+    def _opt_iso_str(val: Any) -> str | None:
+        if val is None:
+            return None
+        if isinstance(val, (datetime, date)):
+            return val.isoformat()
+        text = str(val).strip()
+        return text or None
+
     waivers: list[WaiverEntry] = []
     for idx, item in enumerate(waivers_raw):
         if not isinstance(item, Mapping):
             raise ValueError(f"waivers[{idx}] must be a mapping.")
-        expires = item.get("expires_on")
-        expires_str: str | None = None
-        if expires is not None:
-            expires_str = expires.isoformat() if isinstance(expires, date) else str(expires).strip() or None
+        expires_str = _opt_iso_str(item.get("expires_on"))
         waivers.append(
             WaiverEntry(
                 rule_id=str(item.get("rule_id", "")).strip(),
@@ -728,6 +740,8 @@ def parse_manifest_dict(raw: Mapping[str, Any]) -> ProjectManifest:
                 reason=str(item.get("reason", "")).strip(),
                 approved_by=str(item.get("approved_by", "")).strip(),
                 expires_on=expires_str,
+                created_at=_opt_iso_str(item.get("created_at")),
+                updated_at=_opt_iso_str(item.get("updated_at")),
             )
         )
 

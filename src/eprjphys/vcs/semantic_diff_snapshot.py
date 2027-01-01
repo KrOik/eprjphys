@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from eprjphys.core.envelope import canonical_json_fingerprint
 from eprjphys.core.ir import BoardGeometry
+from eprjphys.core.schematic_ir import SchematicLayoutSnapshot
 from eprjphys.core.units import OZ_TO_METERS
 from eprjphys.vcs.semantic_diff_geometry import (
     SCHEMA_SNAPSHOT_V1,
@@ -17,10 +19,158 @@ from eprjphys.vcs.semantic_diff_geometry import (
     normalize_via_layers,
 )
 
+_SCHEMATIC_SKIP_SUFFIXES: frozenset[str] = frozenset(
+    {".kicad_pcb", ".kicad_pro", ".epcb2"}
+)
+
+
+def schematic_to_snapshot_dict(
+    schematic: SchematicLayoutSnapshot | Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Serialize a `SchematicLayoutSnapshot` (or compatible mapping) into a deterministic dict.
+
+    Returns ``None`` when no schematic pages, symbols, pins, or labels are present.
+    """
+    if schematic is None:
+        return None
+    if isinstance(schematic, Mapping):
+        if schematic.get("available") is False:
+            return None
+        pages = sorted({str(p).strip() for p in (schematic.get("pages") or ()) if str(p).strip()})
+        symbols = list(schematic.get("symbols") or ())
+        pins = list(schematic.get("pins") or ())
+        labels = list(schematic.get("labels") or ())
+        if not (pages or symbols or pins or labels):
+            return None
+        return {
+            "available": True,
+            "name": str(schematic.get("name") or ""),
+            "pages": pages,
+            "symbols": symbols,
+            "pins": pins,
+            "labels": labels,
+            "parse_warnings": sorted(
+                {str(w) for w in (schematic.get("parse_warnings") or ()) if str(w)}
+            ),
+        }
+
+    if not (schematic.pages or schematic.symbols or schematic.pins or schematic.labels):
+        return None
+
+    pages = sorted({str(p).strip() for p in schematic.pages if str(p).strip()})
+    if not pages:
+        page_set = (
+            {s.page_name for s in schematic.symbols if s.page_name}
+            | {p.page_name for p in schematic.pins if p.page_name}
+            | {lb.page_name for lb in schematic.labels if lb.page_name}
+        )
+        pages = sorted(page_set)
+
+    symbols_out: list[dict[str, Any]] = []
+    for sym in schematic.symbols:
+        symbols_out.append(
+            {
+                "page_name": str(sym.page_name or ""),
+                "refdes": str(sym.refdes or ""),
+                "part_unit": str(getattr(sym, "part_unit", "") or ""),
+                "value": str(sym.value or ""),
+                "device_title": str(sym.device_title or ""),
+                "rotation_deg": _q(sym.rotation_deg, 2),
+                "is_power_flag": bool(sym.is_power_flag),
+                "is_net_port": bool(sym.is_net_port),
+                "origin_x": _q(sym.origin_x, 2),
+                "origin_y": _q(sym.origin_y, 2),
+            }
+        )
+    symbols_out.sort(
+        key=lambda s: (
+            s["page_name"],
+            s["refdes"],
+            s["part_unit"],
+            s["is_power_flag"],
+            s["is_net_port"],
+            s["value"],
+            s["device_title"],
+            s["rotation_deg"],
+            s["origin_x"],
+            s["origin_y"],
+        )
+    )
+
+    pins_out: list[dict[str, Any]] = []
+    for pin in schematic.pins:
+        pins_out.append(
+            {
+                "page_name": str(pin.page_name or ""),
+                "refdes": str(pin.refdes or ""),
+                "pin_number": str(pin.pin_number or ""),
+                "pin_name": str(pin.pin_name or ""),
+                "net": str(pin.net or ""),
+                "no_connect": bool(pin.no_connect),
+                "electrical_type": str(pin.electrical_type or "unspecified"),
+            }
+        )
+    pins_out.sort(
+        key=lambda p: (
+            p["page_name"],
+            p["refdes"],
+            p["pin_number"],
+            p["net"],
+            p["no_connect"],
+            p["pin_name"],
+        )
+    )
+
+    labels_out: list[dict[str, Any]] = []
+    for lb in schematic.labels:
+        labels_out.append(
+            {
+                "page_name": str(lb.page_name or ""),
+                "kind": str(lb.kind or "label"),
+                "text": str(lb.text or ""),
+                "net": str(lb.net or ""),
+            }
+        )
+    labels_out.sort(key=lambda item: (item["page_name"], item["kind"], item["text"], item["net"]))
+
+    return {
+        "available": True,
+        "name": str(schematic.name or ""),
+        "pages": pages,
+        "symbols": symbols_out,
+        "pins": pins_out,
+        "labels": labels_out,
+        "parse_warnings": sorted({str(w) for w in schematic.parse_warnings if str(w)}),
+    }
+
+
+def load_optional_schematic_snapshot(
+    path: str | Path,
+    *,
+    board: BoardGeometry | None = None,
+) -> dict[str, Any] | None:
+    """Extract an optional serialized schematic snapshot from *path*, or ``None`` if unavailable."""
+    target = Path(path)
+    if not target.exists():
+        return None
+    if target.is_file() and target.suffix.lower() in _SCHEMATIC_SKIP_SUFFIXES:
+        return None
+    try:
+        from eprjphys.adapters.jlc_eprj3 import lookup_loaded_board_id
+        from eprjphys.adapters.jlc_schematic import extract_schematic_layout_snapshot
+
+        owner = lookup_loaded_board_id(target, board) if board is not None else None
+        sch_snap = extract_schematic_layout_snapshot(target, schematic_board=owner)
+    except Exception:
+        return None
+    return schematic_to_snapshot_dict(sch_snap)
+
 
 def snapshot_from_board_geometry(
     board: BoardGeometry,
     source_path: str = "",
+    *,
+    schematic: SchematicLayoutSnapshot | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convert a `BoardGeometry` IR object into canonical `eprjphys/vcs-snapshot/v1`."""
     source_basename = Path(source_path).name if source_path else ""
@@ -319,7 +469,7 @@ def snapshot_from_board_geometry(
         "geometry": geometry,
     }
 
-    return {
+    snap: dict[str, Any] = {
         "schema_version": SCHEMA_SNAPSHOT_V1,
         "source_path": source_basename,
         "source_format": board.source_eda or "board_geometry",
@@ -331,19 +481,13 @@ def snapshot_from_board_geometry(
         "netlist": netlist,
         "geometry": geometry,
     }
+    sch_dict = schematic_to_snapshot_dict(schematic)
+    if sch_dict is not None:
+        snap["schematic"] = sch_dict
+    return snap
 
-
-def _load_snapshot_from_path(path: str | Path) -> dict[str, Any]:
-    target = Path(path)
-    try:
-        from eprjphys.vcs.archive import extract_board_snapshot  # type: ignore[import-not-found]
-
-        return extract_board_snapshot(target)
-    except ImportError:
-        from eprjphys.adapters import load_board
-
-        board = load_board(target)
-        return snapshot_from_board_geometry(board, source_path=str(target))
-
-
-__all__ = ["_load_snapshot_from_path", "snapshot_from_board_geometry"]
+__all__ = [
+    "load_optional_schematic_snapshot",
+    "schematic_to_snapshot_dict",
+    "snapshot_from_board_geometry",
+]

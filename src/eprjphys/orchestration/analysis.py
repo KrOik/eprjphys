@@ -25,6 +25,7 @@ from eprjphys.core.dc_precheck import (
     resolve_precheck,
     screening_options,
 )
+from eprjphys.core.dispatch import call_supported
 from eprjphys.core.evidence import rail_origins
 from eprjphys.core.intent import PowerIntent, is_ground_net_name
 from eprjphys.core.ir import BoardGeometry, CopperPolygon
@@ -291,13 +292,7 @@ def _find_optional_solver_fn(module_candidates: Sequence[str], fn_name: str) -> 
 
 
 def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    sig = inspect.signature(fn)
-    params = sig.parameters
-    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    if accepts_var_kw:
-        return fn(*args, **kwargs)
-    filtered = {k: v for k, v in kwargs.items() if k in params}
-    return fn(*args, **filtered)
+    return call_supported(fn, *args, drop_none_for_varkw=False, **kwargs)
 
 
 def serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
@@ -552,6 +547,7 @@ def _run_roi_refinement_if_requested(
     current_a: float,
     roi_dx_mm: float | None = None,
     ambient_temp_c: float = 25.0,
+    refine_3d_rois: bool = False,
 ) -> Any | None:
     roi_fn = _find_optional_solver_fn(
         (
@@ -580,6 +576,7 @@ def _run_roi_refinement_if_requested(
             dx_fine_mm=roi_dx_mm,
             roi_dx_mm=roi_dx_mm,
             temp_c=ambient_temp_c,
+            use_3d_fem=refine_3d_rois,
         )
     except Exception as exc:
         err_msg = str(exc).strip() or type(exc).__name__
@@ -597,7 +594,7 @@ RAIL_ARGUMENTS = (
 )
 SOLVE_ARGUMENTS = (
     "dx_mm", "coupled", "ambient_temp_c", "skip_return_path", "include_loop_gnd", "gnd_net",
-    "roi_zoom", "roi_bc_mode", "calibrate_vias", "port_radius_mm", "roi_dx_mm",
+    "roi_zoom", "roi_bc_mode", "refine_3d_rois", "calibrate_vias", "port_radius_mm", "roi_dx_mm",
     "stackup_preset", "top_n",
 )
 SCREENING_ARGUMENTS = (
@@ -625,6 +622,7 @@ class _SolveSettings:
     discretization: BoardDiscretization | None
     grid_origin_mm: tuple[float, float] | None
     thermal_env: Any | None = None
+    refine_3d_rois: bool = False
 
 
 def apply_device_thermal_overrides(
@@ -662,6 +660,9 @@ def apply_device_thermal_overrides(
             "theta_ja_c_per_w",
             "theta_jb_c_per_w",
             "theta_jc_c_per_w",
+            "theta_jc_bottom_c_per_w",
+            "psi_jt_c_per_w",
+            "psi_jb_c_per_w",
             "heatsink_rth_c_per_w",
             "tj_max_c",
         ):
@@ -700,6 +701,24 @@ def apply_device_thermal_overrides(
             if tms:
                 updates["thermal_basis"] = tms
                 updates.setdefault("thermal_source", "user")
+        if "interconnect_mode" in raw_spec and raw_spec["interconnect_mode"] is not None:
+            ic_mode = raw_spec["interconnect_mode"]
+            if ic_mode not in ("auto", "legacy_2r"):
+                raise ValueError(
+                    f"device_thermal_overrides.{ref}.interconnect_mode must be 'auto' or 'legacy_2r'."
+                )
+            updates["interconnect_mode"] = ic_mode
+        if "interconnect" in raw_spec and raw_spec["interconnect"] is not None:
+            raw_ic = raw_spec["interconnect"]
+            if not isinstance(raw_ic, Mapping):
+                raise ValueError(f"device_thermal_overrides.{ref}.interconnect must be a mapping.")
+            from eprjphys.orchestration.thermal_schemas import InterconnectConfigInput
+
+            ic_clean = InterconnectConfigInput.model_validate(dict(raw_ic)).model_dump(
+                mode="json", exclude_none=True
+            )
+            if ic_clean:
+                updates["interconnect"] = ic_clean
         if "pad_heat_only" in raw_spec and raw_spec["pad_heat_only"] is not None:
             if not isinstance(raw_spec["pad_heat_only"], bool):
                 raise ValueError(f"device_thermal_overrides.{ref}.pad_heat_only must be a boolean.")
@@ -708,6 +727,11 @@ def apply_device_thermal_overrides(
                     theta_ja_c_per_w=None,
                     theta_jb_c_per_w=None,
                     theta_jc_c_per_w=None,
+                    theta_jc_bottom_c_per_w=None,
+                    psi_jt_c_per_w=None,
+                    psi_jb_c_per_w=None,
+                    interconnect_mode=None,
+                    interconnect=None,
                     heatsink_rth_c_per_w=None,
                     tj_max_c=None,
                     package_family=None,
@@ -995,6 +1019,8 @@ def _solve_rail(
         kwargs["sink_weights"] = load.sink_weights
     if settings.roi_zoom and "refine_hotspots" in accepted:
         kwargs["refine_hotspots"] = True
+    if settings.refine_3d_rois and "refine_3d_rois" in accepted:
+        kwargs["refine_3d_rois"] = True
     if settings.roi_dx_mm is not None and "roi_dx_mm" in accepted:
         kwargs["roi_dx_mm"] = float(settings.roi_dx_mm)
 
@@ -1088,6 +1114,7 @@ def run_board_analysis(
     gnd_net: str | None = None,
     roi_zoom: bool = False,
     roi_bc_mode: str = "flux_matched",
+    refine_3d_rois: bool = False,
     calibrate_vias: bool = False,
     port_radius_mm: float | None = None,
     roi_dx_mm: float | None = None,
@@ -1251,12 +1278,13 @@ def run_board_analysis(
         top_n=top_n,
         max_grid_cells=max_grid_cells,
         ambient_temp_c=ambient_temp_c,
-        roi_zoom=roi_zoom or roi_bc_mode == "schur",
+        roi_zoom=roi_zoom or refine_3d_rois or roi_bc_mode == "schur",
         roi_dx_mm=roi_dx_mm,
         adaptive=dc_options(roi_bc_mode, calibrate_vias, port_radius_mm),
         discretization=discretization,
         grid_origin_mm=dc_grid_origin_mm,
         thermal_env=eff_thermal_env,
+        refine_3d_rois=refine_3d_rois,
     )
 
     # 3. Solve: the rail itself, then the optional return-path, loop and ROI studies.
@@ -1302,6 +1330,7 @@ def run_board_analysis(
                 current_a=load.current_a,
                 roi_dx_mm=roi_dx_mm,
                 ambient_temp_c=ambient_temp_c,
+                refine_3d_rois=settings.refine_3d_rois,
             )
     _track_board_study(
         board,
