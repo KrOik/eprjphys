@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from eprjphys.core.path_anchoring import PATH_KIND_PATH_LIST, path_extra
+
 
 class _StrictInputModel(BaseModel):
     """Strict input base model matching MCP request validation semantics."""
@@ -309,6 +311,33 @@ class ThermalTrialDeviceSpec(_StrictInputModel):
     )
 
 
+class SolidMaterialOverrideInput(_StrictInputModel):
+    """Typed thermal material override for a 3D solid region."""
+
+    name: str | None = Field(default=None, min_length=1, description="Material label.")
+    k_w_per_mk: float = Field(gt=0.0, le=5000.0, description="Thermal conductivity k (W/m·K).")
+    rho_cp_j_per_m3k: float = Field(
+        default=2.0e6, gt=0.0, le=5.0e7, description="Volumetric heat capacity rho*cp (J/m^3·K)."
+    )
+    emissivity: float = Field(default=0.85, ge=0.0, le=1.0, description="Surface emissivity.")
+    is_die: bool = Field(default=False, description="Mark solid as active silicon die.")
+
+
+class Solid3DTimInput(_StrictInputModel):
+    """Thermal interface material (TIM) between 3D solids and the PCB."""
+
+    thickness_mm: float = Field(default=0.0, ge=0.0, le=50.0, description="TIM thickness (mm).")
+    k_w_per_mk: float = Field(
+        default=3.0, gt=0.0, le=500.0, description="TIM thermal conductivity (W/m·K)."
+    )
+    contact_resistance_k_per_w: float = Field(
+        default=0.0, ge=0.0, le=1000.0, description="Lumped contact resistance (K/W)."
+    )
+    contact_resistance_m2k_per_w: float = Field(
+        default=0.0, ge=0.0, le=10.0, description="Specific contact resistance (m^2·K/W)."
+    )
+
+
 class ThermalSolveOptions(_StrictInputModel):
     """Typed thermal solve options shared between CLI (`--config`) and MCP requests."""
 
@@ -380,6 +409,35 @@ class ThermalSolveOptions(_StrictInputModel):
     mesh_tolerance_c: float = Field(default=1.0, ge=0.01, le=5.0, description="Mesh tol (C).")
     all_layers: bool = Field(default=False, description="All layers.")
     include_fields: bool = Field(default=False, description="2D fields.")
+    step_path: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Board/assembly 3D STEP file path for 3D solid conduction.",
+        json_schema_extra=path_extra(),
+    )
+    obj_path: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Board/assembly Wavefront OBJ file path for 3D solid conduction.",
+        json_schema_extra=path_extra(),
+    )
+    discover_kicad_models: bool = Field(
+        default=False,
+        description="Discover, transform, and couple KiCad footprint (model ...) STEP/OBJ files.",
+    )
+    kicad_3dmodel_dirs: list[str] | None = Field(
+        default=None,
+        description="Additional search directories for KiCad footprint 3D model files.",
+        json_schema_extra=path_extra(PATH_KIND_PATH_LIST),
+    )
+    solid_3d_material_overrides: dict[str, str | SolidMaterialOverrideInput] | None = Field(
+        default=None,
+        description="Per-solid material preset name or custom thermal properties.",
+    )
+    solid_3d_tim: Solid3DTimInput | None = Field(
+        default=None,
+        description="Thermal interface material (TIM) between 3D solids and the PCB.",
+    )
 
 
 __all__ = [
@@ -387,6 +445,9 @@ __all__ = [
     "InterconnectConfigInput",
     "ThermalEdgeClampInput",
     "PowerWaveformSpec",
+    "Solid3DTimInput",
+    "SolidMaterialOverrideInput",
+    "ThermalEdgeClampInput",
     "ThermalSolveOptions",
     "ThermalTransientOptions",
     "ThermalTrialDeviceSpec",

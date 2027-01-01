@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+import os
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from eprjphys.core.intent import PowerIntent
@@ -76,6 +79,71 @@ def thermal_options(
         trial.pop("transient", None)
     if "airflow" not in trial and trial.get("airflow_m_per_s") is not None:
         trial["airflow"] = trial.pop("airflow_m_per_s")
+    for path_key in ("step_path", "obj_path"):
+        if path_key in trial:
+            raw_p = trial[path_key]
+            if raw_p is None:
+                trial.pop(path_key, None)
+            elif isinstance(raw_p, (str, Path)):
+                cleaned = str(raw_p).strip()
+                if cleaned:
+                    trial[path_key] = cleaned
+                else:
+                    trial.pop(path_key, None)
+            elif not isinstance(raw_p, bytes):
+                raise ValueError(f"{path_key} 必须为文件路径字符串。")
+    if "discover_kicad_models" in trial and not isinstance(trial["discover_kicad_models"], bool):
+        raise ValueError("discover_kicad_models 必须为布尔值。")
+    if "kicad_3dmodel_dirs" in trial:
+        raw_dirs = trial["kicad_3dmodel_dirs"]
+        if raw_dirs is None:
+            trial.pop("kicad_3dmodel_dirs", None)
+        elif isinstance(raw_dirs, (list, tuple)):
+            cleaned_dirs: list[str] = []
+            for item in raw_dirs:
+                if not isinstance(item, (str, Path)):
+                    raise ValueError("kicad_3dmodel_dirs 中的每一项必须为目录路径字符串。")
+                s = str(item).strip()
+                if s:
+                    cleaned_dirs.append(s)
+            if cleaned_dirs:
+                trial["kicad_3dmodel_dirs"] = cleaned_dirs
+            else:
+                trial.pop("kicad_3dmodel_dirs", None)
+        else:
+            raise ValueError("kicad_3dmodel_dirs 必须为目录路径列表。")
+    if "solid_3d_tim" in trial:
+        raw_tim = trial["solid_3d_tim"]
+        if raw_tim is None:
+            trial.pop("solid_3d_tim", None)
+        elif isinstance(raw_tim, Mapping):
+            from eprjphys.orchestration.thermal_schemas import Solid3DTimInput
+
+            tim_model = Solid3DTimInput.model_validate(dict(raw_tim))
+            trial["solid_3d_tim"] = tim_model.model_dump(mode="json")
+    if "solid_3d_material_overrides" in trial:
+        raw_ov = trial["solid_3d_material_overrides"]
+        if raw_ov is None:
+            trial.pop("solid_3d_material_overrides", None)
+        elif isinstance(raw_ov, Mapping):
+            from eprjphys.orchestration.thermal_schemas import SolidMaterialOverrideInput
+
+            norm_ov: dict[str, Any] = {}
+            for k, v in raw_ov.items():
+                key_s = str(k).strip()
+                if not key_s:
+                    raise ValueError("solid_3d_material_overrides 的键不能为空。")
+                if isinstance(v, str):
+                    norm_ov[key_s] = v.strip()
+                elif isinstance(v, Mapping):
+                    norm_ov[key_s] = SolidMaterialOverrideInput.model_validate(dict(v)).model_dump(
+                        mode="json", exclude_none=True
+                    )
+                else:
+                    norm_ov[key_s] = v
+            trial["solid_3d_material_overrides"] = norm_ov
+        else:
+            raise ValueError("solid_3d_material_overrides 必须为映射对象。")
     if "joule" in trial and not isinstance(trial["joule"], bool):
         raise ValueError("joule 必须为布尔值")
     if trial.get("joule"):
@@ -149,6 +217,67 @@ def thermal_options(
     if env.chassis_contacts:
         trial.setdefault("chassis_contacts", list(env.chassis_contacts))
     return trial
+
+
+def validate_thermal_3d_paths(
+    data: Mapping[str, Any],
+    *,
+    allowed_roots: Sequence[Path | str] | None = None,
+    base_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Validate 3D STEP/OBJ/KiCad model paths against allowed workspace boundaries.
+
+    Returns a shallow copy of ``data`` with validated, resolved path strings.
+    Raises :class:`ValueError` if any path escapes the allowed workspace roots.
+    """
+    roots: list[Path] = []
+    if allowed_roots:
+        for r in allowed_roots:
+            if r:
+                roots.append(Path(r).expanduser().resolve())
+    if env_root := os.environ.get("EPRJPHYS_MCP_OUTPUT_ROOT"):
+        roots.append(Path(env_root).expanduser().resolve())
+    if not roots:
+        roots.append(Path.cwd().resolve())
+        roots.append(Path(tempfile.gettempdir()).resolve())
+    dedup_roots = tuple(dict.fromkeys(roots))
+    anchor_dir = Path(base_dir).expanduser().resolve() if base_dir else dedup_roots[0]
+
+    def _check_one(raw: str, label: str, *, expect_dir: bool = False) -> str:
+        text = raw.strip()
+        if not text:
+            raise ValueError(f"{label} cannot be empty.")
+        cand = Path(text).expanduser()
+        if not cand.is_absolute():
+            cand = anchor_dir / cand
+        resolved = cand.resolve()
+        if not any(resolved == root or resolved.is_relative_to(root) for root in dedup_roots):
+            raise ValueError(
+                f"{label} {raw!r} is outside allowed workspace boundaries."
+            )
+        if expect_dir:
+            if resolved.exists() and not resolved.is_dir():
+                raise ValueError(f"{label} must be a directory: {raw!r}")
+        else:
+            if not resolved.is_file():
+                raise ValueError(f"{label} does not exist or is not a file: {raw!r}")
+        return str(resolved)
+
+    out = dict(data)
+    for key in ("step_path", "obj_path"):
+        val = out.get(key)
+        if isinstance(val, (str, Path)) and str(val).strip():
+            out[key] = _check_one(str(val), key, expect_dir=False)
+    dirs = out.get("kicad_3dmodel_dirs")
+    if isinstance(dirs, (list, tuple)):
+        validated_dirs: list[str] = []
+        for idx, d in enumerate(dirs):
+            if isinstance(d, (str, Path)) and str(d).strip():
+                validated_dirs.append(
+                    _check_one(str(d), f"kicad_3dmodel_dirs[{idx}]", expect_dir=True)
+                )
+        out["kicad_3dmodel_dirs"] = validated_dirs
+    return out
 
 
 def joule_inputs(board, data, terminals, rail, extras=None) -> dict[str, Any]:

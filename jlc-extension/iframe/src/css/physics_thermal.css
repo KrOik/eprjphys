@@ -60,6 +60,22 @@
 .th-transient-bar strong { color:var(--text-primary); }
 .th-transient-bar input[type=number] { width:64px; }
 .th-transient-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-3d-bar {
+  display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-2);
+  padding:4px var(--sp-2); flex:none;
+  border-bottom:1px solid var(--border-seam); background:var(--bg-header);
+  font-size:var(--fs-meta); color:var(--text-secondary);
+}
+.th-3d-bar strong { color:var(--text-primary); }
+.th-3d-bar input[type=text] { width:136px; }
+.th-3d-bar input[type=number] { width:56px; }
+.th-3d-bar .th-forced-h { color:var(--accent-fg); font-family:var(--font-mono); }
+.th-3d-warnings {
+  margin:0 0 6px; padding:6px 8px; border-radius:var(--radius);
+  background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35);
+  color:var(--text-primary); font-size:var(--fs-meta);
+}
+.th-3d-warnings ul { margin:4px 0 0 16px; padding:0; }
 .th-scrubber-bar {
   display:flex; align-items:center; gap:var(--sp-2);
   padding:4px var(--sp-2); flex:none;

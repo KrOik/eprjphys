@@ -3356,8 +3356,15 @@ class CachedThermalModel:
         )
         # Columns are the physical unit heat ports. Raster cell IDs differ
         # from contact nodes on split foil, and are used only for display.
+        # Passive 3D solids (e.g. unmapped heatsinks or unpowered packages) stay
+        # in the global voxel conductance matrix and solid_3d_results, while only
+        # powered 3D devices are registered as heat ports and device_results.
         voxel_devs = self.voxel_network.devices if self.voxel_network is not None else ()
-        specs = self.junction_specs + self.surface_specs + voxel_devs
+        self._powered_voxel_devices = tuple(
+            d for d in voxel_devs if d.is_powered or d.power_w > 0.0
+        )
+        self.solid_3d_prep_warnings: tuple[str, ...] = ()
+        specs = self.junction_specs + self.surface_specs + self._powered_voxel_devices
         self.port_refs = tuple(d.refdes for d in specs)
         self.port_power_w = np.array([d.power_w for d in specs], dtype=float)
         rows, cols, vals = [], [], []
@@ -3516,7 +3523,7 @@ class CachedThermalModel:
             replace(d, power_w=watts[d.refdes]) for d in self.surface_specs
         )
         if self.voxel_network is not None:
-            for d in self.voxel_network.devices:
+            for d in self._powered_voxel_devices:
                 d.power_w = float(watts[d.refdes])
         self.device_power_map_w.fill(0.)
         for d in self.surface_specs:
@@ -4100,12 +4107,13 @@ class CachedThermalModel:
             if src.name in voxel_refdes_map:
                 s_i = voxel_refdes_map[src.name]
                 cur = effective_3d_specs[s_i]
-                if cur.power_w == 0.0 and src.power_w > 0.0:
-                    effective_3d_specs[s_i] = replace(
-                        cur,
-                        power_w=float(src.power_w),
-                        tj_max_c=cur.tj_max_c if cur.tj_max_c is not None else src.tj_max_c,
-                    )
+                eff_p = float(src.power_w) if (cur.power_w == 0.0 and src.power_w > 0.0) else cur.power_w
+                effective_3d_specs[s_i] = replace(
+                    cur,
+                    power_w=eff_p,
+                    tj_max_c=cur.tj_max_c if cur.tj_max_c is not None else src.tj_max_c,
+                    is_powered=True,
+                )
                 continue
             if src.layer not in layer_idx:
                 raise ValueError(
@@ -5601,7 +5609,7 @@ class CachedThermalModel:
         solid_3d_power_w = (
             float(
                 np.sum(
-                    port_p[voxel_port_offset : voxel_port_offset + len(self.voxel_network.devices)]
+                    port_p[voxel_port_offset : voxel_port_offset + len(self._powered_voxel_devices)]
                 )
             )
             if self.voxel_network is not None
@@ -6498,7 +6506,8 @@ class CachedThermalModel:
 
         solid_3d_results: list[MeshSolid3DThermalResult] = []
         if self.voxel_network is not None:
-            for v_idx, vdev in enumerate(self.voxel_network.devices):
+            powered_v_idx = 0
+            for vdev in self.voxel_network.devices:
                 v_temps = self.ambient_temp_c + delta_t_flat[vdev.voxel_nodes]
                 v_peak = float(np.max(v_temps))
                 v_mean = float(np.mean(v_temps))
@@ -6507,7 +6516,12 @@ class CachedThermalModel:
                     if vdev.die_nodes.size > 0
                     else None
                 )
-                eff_v_p = float(port_p[voxel_port_offset + v_idx])
+                is_powered_v = bool(vdev.is_powered or vdev.power_w > 0.0)
+                if is_powered_v:
+                    eff_v_p = float(port_p[voxel_port_offset + powered_v_idx])
+                    powered_v_idx += 1
+                else:
+                    eff_v_p = 0.0
                 if vdev.contact_pcb_nodes.size > 0:
                     pcb_t = self.ambient_temp_c + delta_t_flat[vdev.contact_pcb_nodes]
                     vox_t = self.ambient_temp_c + delta_t_flat[vdev.contact_vox_nodes]
@@ -6543,22 +6557,23 @@ class CachedThermalModel:
                         temperatures_c=np.asarray(v_temps, dtype=np.float32),
                     )
                 )
-                device_results.append(
-                    DeviceThermalResult(
-                        refdes=vdev.refdes,
-                        layer=vdev.layer,
-                        power_w=eff_v_p,
-                        board_temp_c=t_pcb_eff,
-                        junction_temp_c=t_j_rep,
-                        tj_max_c=vdev.tj_max_c,
-                        margin_c=margin_c,
-                        over_temp=over_temp,
-                        heat_to_board_w=q_to_board,
-                        heat_to_top_w=q_to_amb,
-                        heat_to_board_ratio=ratio,
-                        model_kind="3d_voxel",
+                if vdev.is_powered or vdev.power_w > 0.0:
+                    device_results.append(
+                        DeviceThermalResult(
+                            refdes=vdev.refdes,
+                            layer=vdev.layer,
+                            power_w=eff_v_p,
+                            board_temp_c=t_pcb_eff,
+                            junction_temp_c=t_j_rep,
+                            tj_max_c=vdev.tj_max_c,
+                            margin_c=margin_c,
+                            over_temp=over_temp,
+                            heat_to_board_w=q_to_board,
+                            heat_to_top_w=q_to_amb,
+                            heat_to_board_ratio=ratio,
+                            model_kind="3d_voxel",
+                        )
                     )
-                )
 
         device_results.sort(key=lambda d: d.refdes)
 
@@ -7063,7 +7078,7 @@ class CachedThermalModel:
             j.refdes: np.empty(n_pts, dtype=np.float64) for j in self.junction_specs
         }
         if self.voxel_network is not None:
-            for vdev in self.voxel_network.devices:
+            for vdev in self._powered_voxel_devices:
                 dev_traj[vdev.refdes] = np.empty(n_pts, dtype=np.float64)
         board_traj = {
             name: np.empty(n_pts, dtype=np.float64) for name in self.port_refs
@@ -7094,7 +7109,7 @@ class CachedThermalModel:
                 np.sum(device.cell_weights * delta_t[contacts])
             )
         if self.voxel_network is not None:
-            for vdev in self.voxel_network.devices:
+            for vdev in self._powered_voxel_devices:
                 dev_traj[vdev.refdes][0] = self.ambient_temp_c + float(
                     np.max(delta_t[vdev.voxel_nodes])
                 )
