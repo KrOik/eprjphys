@@ -25,6 +25,7 @@ from eprjphys.core.dc_precheck import (
     resolve_precheck,
     screening_options,
 )
+from eprjphys.core.dispatch import call_supported
 from eprjphys.core.evidence import rail_origins
 from eprjphys.core.intent import PowerIntent, is_ground_net_name
 from eprjphys.core.ir import BoardGeometry, CopperPolygon
@@ -291,13 +292,7 @@ def _find_optional_solver_fn(module_candidates: Sequence[str], fn_name: str) -> 
 
 
 def _call_with_supported_kwargs(fn: Any, *args: Any, **kwargs: Any) -> Any:
-    sig = inspect.signature(fn)
-    params = sig.parameters
-    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-    if accepts_var_kw:
-        return fn(*args, **kwargs)
-    filtered = {k: v for k, v in kwargs.items() if k in params}
-    return fn(*args, **filtered)
+    return call_supported(fn, *args, drop_none_for_varkw=False, **kwargs)
 
 
 def serialize_optional_solver_result(obj: Any) -> dict[str, Any] | None:
