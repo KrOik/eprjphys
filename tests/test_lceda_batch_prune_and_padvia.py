@@ -8,7 +8,10 @@ import pytest
 
 from eprjphys.adapters.base import DrcIssue, DrcReport
 from eprjphys.adapters.lceda_cli import (
+    LCEDA_API_METHODS,
     LcedaCliAdapter,
+    LcedaCliError,
+    LcedaCliTimeoutError,
     LcedaValidationError,
     _build_patch_invoke_script,
     _saved_stub_is_connected,
@@ -290,3 +293,144 @@ def test_batch_prune_returns_uncertain_and_isolates_on_failed_undo_or_restore(
     assert res2["rollback_verified"] is False
     with pytest.raises(LcedaValidationError, match="Reconcile"):
         adapter2.apply_batch_patches_with_prune(batch())
+
+
+@pytest.mark.parametrize("failure_mode", ["timeout", "missing_group_id"])
+def test_batch_prune_fences_unconfirmed_stitch_batch_and_blocks_retries(
+    tmp_path: Path, failure_mode: str
+) -> None:
+    path = tmp_path / f"batch_{failure_mode}.epcb2"
+    original_bytes = b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"u-batch"}|\n'
+    path.write_bytes(original_bytes)
+
+    class UnconfirmedBatchClient(MockClient):
+        def __init__(self, p: Path) -> None:
+            super().__init__(p, 0, 0)
+            self.reports = iter([DrcReport(True)])
+            self.aborted: list[str] = []
+            self.closed: list[str] = []
+
+        def open_session(self, project_path, *, headless=True) -> str:
+            self.log.append("open_session")
+            return "owned-batch-1"
+
+        def close_session(self, sid: str, *, destroy: bool = True) -> bool:
+            self.closed.append(sid)
+            self.log.append("close_session")
+            return True
+
+        def abort_session(self, sid: str) -> bool:
+            self.aborted.append(sid)
+            self.log.append("abort_session")
+            return True
+
+        def invoke(self, sid, api, **kw):
+            self.log.append(api)
+            if api == "stitch:activate":
+                return SimpleNamespace(value=True)
+            if api == "patch:stitch_batch":
+                if failure_mode == "timeout":
+                    raise LcedaCliTimeoutError("stitch_batch timed out mid-flight")
+                return SimpleNamespace(value={"missingStubs": []})
+            return SimpleNamespace(value=True)
+
+    # 1. External session: uncertain, no blind undo, follow-up writes blocked
+    ext_client = UnconfirmedBatchClient(path)
+    ext_adapter = LcedaCliAdapter(ext_client, epcb2_path=path, session_id="live-ext")
+    res_ext = ext_adapter.apply_batch_patches_with_prune(batch())
+    assert res_ext["status"] == "uncertain"
+    assert res_ext["rollback_verified"] is False
+    assert res_ext["editor_rollback"] is False
+    assert ext_adapter._uncertain is True
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] not in ext_client.log
+    assert "eda.pcb_Document.rollbackCommandGroup" not in ext_client.log
+    assert path.read_bytes() == original_bytes
+
+    calls_before = len(ext_client.log)
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        ext_adapter.apply_batch_patches_with_prune(batch())
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        ext_adapter.apply_patch(batch()[0])
+    assert ext_adapter.apply_patch_transactionally(batch()[0]).status == "uncertain"
+    assert len(ext_client.log) == calls_before
+
+    # 2. Owned session: timeout uses abort_session (not close_session) and still marks uncertain
+    owned_client = UnconfirmedBatchClient(path)
+    owned_adapter = LcedaCliAdapter(owned_client, project_path=path, epcb2_path=path)
+    res_owned = owned_adapter.apply_batch_patches_with_prune(batch())
+    assert "patch:stitch_batch" in owned_client.log
+    assert res_owned["status"] == "uncertain"
+    assert res_owned["rollback_verified"] is False
+    assert res_owned["editor_rollback"] is False
+    assert owned_adapter._uncertain is True
+    assert owned_adapter.session_id is None
+    if failure_mode == "timeout":
+        assert owned_client.aborted == ["owned-batch-1"]
+        assert owned_client.closed == []
+    else:
+        assert owned_client.closed == ["owned-batch-1"]
+
+
+def test_batch_prune_owned_session_teardown_failure_marks_uncertain(tmp_path: Path) -> None:
+    path = tmp_path / "owned_teardown_fail.epcb2"
+    path.write_bytes(b'{"type":"DOCHEAD"}||{"docType":"PCB","uuid":"u-td"}|\n')
+
+    class TeardownFailClient(MockClient):
+        def __init__(self, p: Path) -> None:
+            super().__init__(p, 0, 0)
+            self.close_calls = 0
+            self.abort_calls = 0
+
+        def open_session(self, project_path, *, headless=True) -> str:
+            self.log.append("open_session")
+            return "owned-td-1"
+
+        def close_session(self, sid: str, *, destroy: bool = True) -> bool:
+            self.close_calls += 1
+            self.log.append("close_session")
+            raise LcedaCliError("close_session failed")
+
+        def abort_session(self, sid: str) -> bool:
+            self.abort_calls += 1
+            self.log.append("abort_session")
+            raise LcedaCliError("abort_session failed")
+
+        def invoke(self, sid, api, **kw):
+            self.log.append(api)
+            return SimpleNamespace(value=True)
+
+        def run_detailed_drc(self, sid):
+            raise LcedaCliError("baseline DRC crashed")
+
+    client = TeardownFailClient(path)
+    adapter = LcedaCliAdapter(client, project_path=path, epcb2_path=path)
+    res = adapter.apply_batch_patches_with_prune(batch())
+    assert res["status"] == "uncertain"
+    assert res["rollback_verified"] is False
+    assert res["editor_rollback"] is False
+    assert adapter._uncertain is True
+    assert adapter.session_id is None
+    assert client.close_calls == 1
+    assert client.abort_calls == 1
+    with pytest.raises(LcedaValidationError, match="Reconcile"):
+        adapter.apply_batch_patches_with_prune(batch())
+
+
+def test_batch_prune_pre_dispatch_baseline_drc_failure_stays_rolled_back(tmp_path: Path) -> None:
+    path = tmp_path / "pre_dispatch_fail.epcb2"
+    path.write_bytes(b"original")
+
+    class BaselineFailClient(MockClient):
+        def run_detailed_drc(self, sid):
+            raise LcedaCliError("Incomplete DRC")
+
+    client = BaselineFailClient(path, 0, 0)
+    adapter = LcedaCliAdapter(client, epcb2_path=path, session_id="live-pre")
+    res = adapter.apply_batch_patches_with_prune(batch())
+    assert res["status"] == "rolled_back"
+    assert res["rollback_verified"] is True
+    assert res["editor_rollback"] is True
+    assert adapter._uncertain is False
+    assert "patch:stitch_batch" not in client.log
+    assert LCEDA_API_METHODS["doc_undo_last_command_group"] not in client.log
+    assert path.read_bytes() == b"original"

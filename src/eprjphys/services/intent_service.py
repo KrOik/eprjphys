@@ -34,7 +34,6 @@ from eprjphys.services.board_selector import (
 from eprjphys.services.board_selector import (
     resolve_board_handle_record,
     resolve_board_source,
-    resolve_live_panel_board_path,
 )
 from eprjphys.services.output_paths import check_output_root, reject_protected_metadata_dirs
 from eprjphys.services.runtime_contracts import (
@@ -205,19 +204,6 @@ def mint_runtime_patch_refs(
     for patch_dict, p_ref in zip(patches, refs, strict=False):
         patch_dict["patch_ref"] = p_ref
     return refs
-
-
-def _resolve_live_panel_board_path(
-    runtime: McpRuntimeContext | None,
-    *,
-    target_client_id: str | None = None,
-    target_document_uuid: str | None = None,
-) -> Path | None:
-    return resolve_live_panel_board_path(
-        runtime,
-        target_client_id=target_client_id,
-        target_document_uuid=target_document_uuid,
-    )
 
 
 def resolve_board_selector(
