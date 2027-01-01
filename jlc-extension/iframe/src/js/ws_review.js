@@ -5179,30 +5179,33 @@
     }
 
     // Global mouseup/mousemove & theme/vcs bus hooks (registered once)
-    window.addEventListener('mouseup', () => {
-      const wasPanInteracting = revUi.panInteracting;
-      revUi.dragging = false;
-      revUi.panInteracting = false;
-      revUi.swipeDragging = false;
-      const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
-      if (stage) stage.classList.remove('dragging');
-      if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('mouseup', () => {
+        const wasPanInteracting = revUi.panInteracting;
+        revUi.dragging = false;
+        revUi.panInteracting = false;
+        revUi.swipeDragging = false;
+        const stage = revUi.panel && revUi.panel.querySelector('#wsRevStage');
+        if (stage) stage.classList.remove('dragging');
+        if (wasPanInteracting && !revUi.wheelInteracting && !state.vcs.diffTargetCam && Router.current() === 'review') {
+          scheduleDraw();
+        }
+      });
+      window.addEventListener('mousemove', (ev) => {
+        if (!revUi.swipeDragging || !revUi.panel) return;
+        const stage = revUi.panel.querySelector('#wsRevStage');
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        resolveDeps().AppStore.patchVcs({
+          swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
+        }, { silent: true });
         scheduleDraw();
-      }
-    });
-    window.addEventListener('mousemove', (ev) => {
-      if (!revUi.swipeDragging || !revUi.panel) return;
-      const stage = revUi.panel.querySelector('#wsRevStage');
-      if (!stage) return;
-      const rect = stage.getBoundingClientRect();
-      resolveDeps().AppStore.patchVcs({
-        swipeFrac: Math.max(0.05, Math.min(0.95, (ev.clientX - rect.left) / Math.max(rect.width, 1))),
-      }, { silent: true });
-      scheduleDraw();
-    });
+      });
+    }
 
     // Review-scoped keyboard shortcuts (ECN step, ruler, Escape clear ruler/isolation)
-    document.addEventListener('keydown', (ev) => {
+    if (typeof document !== 'undefined') {
+      document.addEventListener('keydown', (ev) => {
       if (Router.current() !== 'review') return;
       if (ev.defaultPrevented || ev.isComposing) return;
       const shortcutsApi = (typeof EDS !== 'undefined' && EDS && EDS.Shortcuts)
@@ -5278,7 +5281,8 @@
         ev.preventDefault();
         toggleRulerMode();
       }
-    });
+      });
+    }
 
     Bus.on('theme', () => {
       revUi.tokens = readReviewTokens();
