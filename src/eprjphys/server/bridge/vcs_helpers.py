@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
 import threading
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,7 @@ from eprjphys.vcs.store import HardwareRepo
 
 from .analysis import _build_provenance, _working_revision
 from .common import (
+    ALLOWED_REPO_ROOTS_ENV,
     MAX_DX_MM,
     MIN_DX_MM,
     BridgeValidationError,
@@ -36,7 +38,7 @@ from .common import (
     _vcs_opt_str,
     _vcs_resolve_path,
 )
-from .workspace import _ensure_managed_baseline
+from .workspace import _ensure_managed_baseline, _managed_workspaces_root
 
 if TYPE_CHECKING:
     from .cache import BoardCache
@@ -61,6 +63,84 @@ _SUPPORTED_CHECKOUT_PCB_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
+def _vcs_allowed_repo_roots(
+    extra_roots: Sequence[Path | str] | None = None,
+) -> tuple[Path, ...]:
+    """Return resolved allowed workspace roots for HTTP bridge VCS/CI operations.
+
+    Always includes ``_managed_workspaces_root()`` plus any explicitly configured
+    ``EPRJPHYS_ALLOWED_REPO_ROOTS`` environment entries and server-configured roots.
+    Never implicitly falls back to ``Path.cwd()`` or ``/``.
+    """
+    roots: list[Path] = [_managed_workspaces_root()]
+    env_raw = os.environ.get(ALLOWED_REPO_ROOTS_ENV, "")
+    if env_raw:
+        for item in env_raw.split(os.pathsep):
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            resolved = Path(cleaned).expanduser().resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+    if extra_roots:
+        items = (extra_roots,) if isinstance(extra_roots, (str, Path)) else extra_roots
+        for item in items:
+            cleaned = str(item).strip()
+            if not cleaned:
+                continue
+            resolved = Path(cleaned).expanduser().resolve()
+            if resolved not in roots:
+                roots.append(resolved)
+    return tuple(roots)
+
+
+def _vcs_validate_repo_root(
+    repo_root: str | Path | None,
+    *,
+    field_name: str = "repo_root",
+    context: str = "VCS",
+    allowed_roots: Sequence[Path | str] | None = None,
+) -> Path:
+    """Validate a caller-supplied ``repo_root`` against configured allowed workspace roots."""
+    if repo_root is None:
+        raise BridgeValidationError(f"{context} '{field_name}' is required.")
+    if not isinstance(repo_root, (str, Path)):
+        raise BridgeValidationError(f"{context} '{field_name}' must be a non-empty string.")
+    cleaned = str(repo_root).strip()
+    if not cleaned:
+        raise BridgeValidationError(f"{context} '{field_name}' must be a non-empty string.")
+    if "\x00" in cleaned:
+        raise BridgeValidationError(f"Invalid null byte in {context} '{field_name}'.")
+
+    candidate = Path(cleaned)
+    if ".." in candidate.parts or ".." in Path(cleaned.replace("\\", "/")).parts:
+        raise BridgeValidationError(
+            f"Path traversal ('..') is forbidden in {context} '{field_name}'."
+        )
+
+    try:
+        resolved = candidate.expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise BridgeValidationError(f"Invalid {context} '{field_name}' path.") from exc
+
+    roots = _vcs_allowed_repo_roots(extra_roots=allowed_roots)
+    matched_root = next((root for root in roots if resolved.is_relative_to(root)), None)
+    if matched_root is None:
+        raise BridgeValidationError(
+            f"{context} '{field_name}' is outside allowed workspace roots."
+        )
+
+    rel_to_root = resolved.relative_to(matched_root)
+    try:
+        reject_protected_metadata_dirs(rel_to_root, field_name)
+    except ValueError as exc:
+        raise BridgeValidationError(
+            f"{context} '{field_name}' cannot target .git or .eprjphys metadata directories."
+        ) from exc
+
+    return resolved
+
+
 def _vcs_validate_output_path(
     raw_path: str,
     *,
@@ -69,6 +149,7 @@ def _vcs_validate_output_path(
     context: str = "VCS",
     allowed_suffixes: tuple[str, ...] | frozenset[str] | None = None,
     reject_symlink: bool = False,
+    allowed_roots: Sequence[Path | str] | None = None,
 ) -> Path:
     """Validate a caller-supplied bridge output path for repository containment and safety."""
     cleaned = raw_path.strip()
@@ -89,7 +170,12 @@ def _vcs_validate_output_path(
             f"{context} '{field_name}' requires 'repo_root' to write to disk."
         )
 
-    base_root = Path(repo_root).resolve()
+    base_root = _vcs_validate_repo_root(
+        repo_root,
+        field_name="repo_root",
+        context=context,
+        allowed_roots=allowed_roots,
+    )
     raw_target = candidate if candidate.is_absolute() else (base_root / candidate)
     if reject_symlink and raw_target.is_symlink():
         raise BridgeValidationError(
@@ -103,7 +189,7 @@ def _vcs_validate_output_path(
         )
 
     try:
-        reject_protected_metadata_dirs(resolved, safe_raw)
+        reject_protected_metadata_dirs(resolved.relative_to(base_root), safe_raw)
     except ValueError as exc:
         raise BridgeValidationError(str(exc)) from exc
 
@@ -281,6 +367,7 @@ def _vcs_compute_diff_bundle(
     conditions_out: dict[str, Any] | None = None,
     intent_override: PowerIntent | None = None,
     board_cache: BoardCache | None = None,
+    allowed_roots: Sequence[Path | str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
     repo_root = _vcs_opt_str(data, "repo_root")
     base_ref = _vcs_opt_str(data, "base_ref")
@@ -305,10 +392,15 @@ def _vcs_compute_diff_bundle(
             "Parameter 'repo_root' is required when comparing repository refs."
         )
 
-    if repo_root is not None:
-        _ensure_managed_baseline(repo_root)
+    validated_root = (
+        _vcs_validate_repo_root(repo_root, allowed_roots=allowed_roots)
+        if repo_root is not None
+        else None
+    )
+    if validated_root is not None:
+        _ensure_managed_baseline(validated_root)
 
-    repo = HardwareRepo(repo_root) if repo_root is not None else None
+    repo = HardwareRepo(validated_root) if validated_root is not None else None
     repo_base = repo.root_dir if repo is not None else None
 
     check_solver_cancelled()
@@ -530,11 +622,17 @@ def _vcs_compute_diff_bundle(
     return diff_result, history_ledger
 
 
-def _vcs_ref_revision(repo_root: str | None, ref: str) -> dict[str, Any]:
+def _vcs_ref_revision(
+    repo_root: str | Path | None,
+    ref: str,
+    *,
+    allowed_roots: Sequence[Path | str] | None = None,
+) -> dict[str, Any]:
     sha: str | None = None
     if repo_root:
         with contextlib.suppress(Exception):
-            sha = HardwareRepo(repo_root).resolve_ref(ref)
+            validated_root = _vcs_validate_repo_root(repo_root, allowed_roots=allowed_roots)
+            sha = HardwareRepo(validated_root).resolve_ref(ref)
     return {"kind": "commit", "sha": sha or ref, "dirty": False, "ref": ref}
 
 
@@ -542,6 +640,8 @@ def _vcs_diff_provenance(
     data: Mapping[str, Any],
     diff_result: Mapping[str, Any],
     conditions: Mapping[str, Any],
+    *,
+    allowed_roots: Sequence[Path | str] | None = None,
 ) -> dict[str, Any]:
     """Provenance for board-scope semantic / visual diffs (always freshly solved)."""
     repo_root = _vcs_opt_str(data, "repo_root")
@@ -552,15 +652,16 @@ def _vcs_diff_provenance(
     head_canon = head_meta.get("canonical_sha256") if isinstance(head_meta, Mapping) else None
     base_canon = base_meta.get("canonical_sha256") if isinstance(base_meta, Mapping) else None
     if head_ref is not None:
-        revision = _vcs_ref_revision(repo_root, head_ref)
+        revision = _vcs_ref_revision(repo_root, head_ref, allowed_roots=allowed_roots)
     else:
         revision = _working_revision(
             repo_root,
             _vcs_opt_str(data, "head_path"),
             canonical_sha256=head_canon,
+            allowed_roots=allowed_roots,
         )
     if base_ref is not None:
-        base_revision = _vcs_ref_revision(repo_root, base_ref)
+        base_revision = _vcs_ref_revision(repo_root, base_ref, allowed_roots=allowed_roots)
     else:
         base_revision = {"kind": "working", "sha": None, "dirty": None}
     cond = dict(conditions) if conditions else {"include_physics": False}

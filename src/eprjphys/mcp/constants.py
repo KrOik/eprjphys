@@ -12,6 +12,7 @@ DEFAULT_MCP_PATH: str = "/mcp"
 DEFAULT_DYNAMIC_MCP_PATH: str = "/mcp/dynamic"
 DEFAULT_STATIC_MCP_PATH: str = "/mcp/static"
 DEFAULT_PCB_PROBES_PATH: str = "/mcp/pcb-probes"
+CLIENT_BINDING_EXPLICIT_ID_CLAIM: str = "eprjphys_explicit_client_id"
 
 
 def validate_client_info(method: str, params: Any) -> tuple[str, str] | None:

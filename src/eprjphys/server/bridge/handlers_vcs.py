@@ -106,10 +106,12 @@ from .context import DomainController
 from .findings import _get_layout_limits_catalog
 from .vcs_helpers import (
     _SUPPORTED_CHECKOUT_PCB_SUFFIXES,
+    _vcs_allowed_repo_roots,
     _vcs_compute_diff_bundle,
     _vcs_diff_provenance,
     _vcs_discover_manifest_path,
     _vcs_validate_output_path,
+    _vcs_validate_repo_root,
 )
 from .workspace import (
     _canonical_upload_digest,
@@ -156,6 +158,23 @@ class VcsController(DomainController):
 
     if TYPE_CHECKING:
         server: BridgeServer
+
+    def _allowed_repo_roots(self) -> tuple[Path, ...]:
+        return tuple(getattr(self.server, "allowed_repo_roots", ()))
+
+    def _validate_repo_root(
+        self,
+        repo_root: str | Path | None,
+        *,
+        field_name: str = "repo_root",
+        context: str = "VCS",
+    ) -> Path:
+        return _vcs_validate_repo_root(
+            repo_root,
+            field_name=field_name,
+            context=context,
+            allowed_roots=self._allowed_repo_roots(),
+        )
 
     def _handle_ci_progress_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
         if not self._check_vcs_loopback():
@@ -248,7 +267,8 @@ class VcsController(DomainController):
                         peek_root = _vcs_opt_str(peek, "repo_root")
                         peek_board = _vcs_opt_str(peek, "board_path")
                         if peek_root:
-                            _ensure_managed_baseline(peek_root, board_path=peek_board)
+                            validated_peek = self._validate_repo_root(peek_root)
+                            _ensure_managed_baseline(validated_peek, board_path=peek_board)
                         else:
                             self._resolve_board_token_fallback(peek)
                 if path == "/api/v1/vcs/init":
@@ -453,7 +473,8 @@ class VcsController(DomainController):
         out = dict(data)
         if not _vcs_opt_str(out, "repo_root") and fb_root:
             out["repo_root"] = fb_root
-        base_root = Path(out["repo_root"]).resolve() if _vcs_opt_str(out, "repo_root") else None
+        raw_repo_root = _vcs_opt_str(out, "repo_root")
+        base_root = self._validate_repo_root(raw_repo_root) if raw_repo_root else None
         if fb_board:
             for ref_key, path_key in (("base_ref", "base_path"), ("head_ref", "head_path")):
                 if _vcs_opt_str(out, ref_key):
@@ -473,8 +494,9 @@ class VcsController(DomainController):
         repo_root = _vcs_opt_str(data, "repo_root") or fb_root
         if not repo_root:
             repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         default_branch = _vcs_opt_str(data, "default_branch", "main") or "main"
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
         info = repo.init(default_branch=default_branch)
         payload = {
             "ok": True,
@@ -524,10 +546,11 @@ class VcsController(DomainController):
         repo_root = _vcs_opt_str(data, "repo_root") or fb_root
         if not repo_root:
             repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         board_path_raw = _vcs_opt_str(data, "board_path")
         manifest_path_raw = _vcs_opt_str(data, "manifest_path")
         include_git = bool(data.get("include_git", False))
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
         manifest_summary = self._build_manifest_summary(
             repo.root_dir,
             board_path=board_path_raw or fb_board,
@@ -548,7 +571,7 @@ class VcsController(DomainController):
             if manifest_summary.get("exists"):
                 payload["manifest_summary"] = manifest_summary
             if include_git:
-                payload["git_revision"] = detect_git_revision(repo_root)
+                payload["git_revision"] = detect_git_revision(validated_root)
             self._send_json(HTTPStatus.OK, payload)
             return {"ok": True, "initialized": False}
 
@@ -593,7 +616,7 @@ class VcsController(DomainController):
                 "to_sha": pending_fence.get("to_sha"),
             }
         if include_git:
-            payload["git_revision"] = detect_git_revision(repo_root)
+            payload["git_revision"] = detect_git_revision(validated_root)
         self._send_json(HTTPStatus.OK, payload)
         return {
             "ok": True,
@@ -605,13 +628,14 @@ class VcsController(DomainController):
     def _handle_vcs_log(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         ref = _vcs_opt_str(data, "ref")
         limit = (
             _parse_bounded_int(data["limit"], "limit", min_val=1, max_val=500)
             if data.get("limit") is not None
             else 50
         )
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
         commits = repo.log(ref=ref, limit=limit)
         branch = repo.current_branch()
         payload = {
@@ -628,6 +652,7 @@ class VcsController(DomainController):
         repo_root = _vcs_opt_str(data, "repo_root") or fb_root
         if not repo_root:
             repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         board_path_raw = _vcs_opt_str(data, "board_path") or fb_board
         if not board_path_raw:
             board_path_raw = _vcs_require_str(data, "board_path")
@@ -639,7 +664,7 @@ class VcsController(DomainController):
         release_lock = bool(data.get("release_lock", False))
         metadata = _vcs_opt_dict(data, "metadata")
 
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
         board_p = _vcs_resolve_path(board_path_raw, repo.root_dir)
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
@@ -676,8 +701,9 @@ class VcsController(DomainController):
     def _handle_vcs_branches(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "list") or "list").lower()
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         result: dict[str, Any] | None = None
         if action == "list":
@@ -714,8 +740,9 @@ class VcsController(DomainController):
     def _handle_vcs_tags(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "list") or "list").lower()
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         tag: dict[str, Any] | None = None
         if action == "list":
@@ -753,7 +780,8 @@ class VcsController(DomainController):
         from eprjphys.vcs.savepoint import savepoint
 
         data = self._decode_json_object(body)
-        repo = HardwareRepo(_vcs_require_str(data, "repo_root"))
+        validated_root = self._validate_repo_root(_vcs_require_str(data, "repo_root"))
+        repo = HardwareRepo(validated_root)
         action = _vcs_require_str(data, "action")
         target = repo.get_commit(_vcs_require_str(data, "ref"))
         cid = target["commit_id"]
@@ -993,9 +1021,10 @@ class VcsController(DomainController):
     def _handle_vcs_checkout(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root, context="Checkout")
         ref = _vcs_require_str(data, "ref")
         output_path_raw = _vcs_require_str(data, "output_path")
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         record = repo.get_commit(ref)
         raw_kind = (record.get("summary") or {}).get("raw_kind")
@@ -1010,6 +1039,7 @@ class VcsController(DomainController):
             context="Checkout",
             allowed_suffixes=(suffix,),
             reject_symlink=True,
+            allowed_roots=self._allowed_repo_roots(),
         )
         board_target = (repo.root_dir / str(record.get("board_relpath") or "")).resolve()
         if out_p == board_target or out_p.exists():
@@ -1038,8 +1068,9 @@ class VcsController(DomainController):
     def _handle_vcs_locks(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "list") or "list").lower()
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         lock_result: dict[str, Any] | None = None
         include_lock = False
@@ -1143,6 +1174,7 @@ class VcsController(DomainController):
             conditions_out=diff_conditions,
             intent_override=active_intent_obj,
             board_cache=self.server.board_cache,
+            allowed_roots=self._allowed_repo_roots(),
         )
 
         ecn_items = list(diff_result.get("ecn_items") or [])
@@ -1170,7 +1202,12 @@ class VcsController(DomainController):
             payload["base_geometry"] = diff_result["base_geometry"]
             payload["head_geometry"] = diff_result["head_geometry"]
         check_solver_cancelled()
-        payload["provenance"] = _vcs_diff_provenance(data, diff_result, diff_conditions)
+        payload["provenance"] = _vcs_diff_provenance(
+            data,
+            diff_result,
+            diff_conditions,
+            allowed_roots=self._allowed_repo_roots(),
+        )
 
         self._send_json(HTTPStatus.OK, payload)
         return {
@@ -1182,6 +1219,11 @@ class VcsController(DomainController):
     def _handle_vcs_visual_diff(self, body: bytes) -> dict[str, Any]:
         data = self._apply_diff_board_token_fallback(self._decode_json_object(body))
         repo_root = _vcs_opt_str(data, "repo_root")
+        validated_root: Path | None = (
+            self._validate_repo_root(repo_root, context="Visual-diff")
+            if repo_root is not None
+            else None
+        )
         base_ref = _vcs_opt_str(data, "base_ref")
         head_ref = _vcs_opt_str(data, "head_ref")
         base_path = _vcs_opt_str(data, "base_path")
@@ -1190,11 +1232,12 @@ class VcsController(DomainController):
         out_p: Path | None = (
             _vcs_validate_output_path(
                 out_path_raw,
-                repo_root=repo_root,
+                repo_root=validated_root,
                 field_name="out_path",
                 context="Visual-diff",
                 allowed_suffixes=(".html", ".htm"),
                 reject_symlink=True,
+                allowed_roots=self._allowed_repo_roots(),
             )
             if out_path_raw is not None
             else None
@@ -1211,6 +1254,7 @@ class VcsController(DomainController):
                 else None
             ),
             board_cache=self.server.board_cache,
+            allowed_roots=self._allowed_repo_roots(),
         )
 
         base_label = (
@@ -1229,7 +1273,7 @@ class VcsController(DomainController):
         )
 
         review_state: dict[str, Any] | None = None
-        if repo_root:
+        if validated_root is not None:
             base_sha = str(
                 (diff_result.get("base_meta") or {}).get("canonical_sha256") or ""
             ).strip()
@@ -1238,7 +1282,7 @@ class VcsController(DomainController):
             ).strip()
             if base_sha and head_sha:
                 with contextlib.suppress(VcsError, OSError):
-                    repo = HardwareRepo(repo_root)
+                    repo = HardwareRepo(validated_root)
                     if repo.is_initialized():
                         review_state = repo.get_review(base_sha, head_sha)
 
@@ -1298,7 +1342,12 @@ class VcsController(DomainController):
             "summary": diff_result["summary"],
             "out_path": written_out_path,
             "html_bytes": html_bytes,
-            "provenance": _vcs_diff_provenance(data, diff_result, vdiff_conditions),
+            "provenance": _vcs_diff_provenance(
+                data,
+                diff_result,
+                vdiff_conditions,
+                allowed_roots=self._allowed_repo_roots(),
+            ),
         }
         if return_html:
             payload["html"] = html_text
@@ -1313,8 +1362,9 @@ class VcsController(DomainController):
     def _handle_vcs_reviews(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "get") or "get").lower()
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         base_sha = _vcs_opt_str(data, "base_canonical_sha256")
         head_sha = _vcs_opt_str(data, "head_canonical_sha256")
@@ -1451,8 +1501,9 @@ class VcsController(DomainController):
     def _handle_vcs_ledger(self, body: bytes) -> dict[str, Any]:
         data = self._decode_json_object(body)
         repo_root = _vcs_require_str(data, "repo_root")
+        validated_root = self._validate_repo_root(repo_root)
         action = (_vcs_opt_str(data, "action", "ledger") or "ledger").lower()
-        repo = HardwareRepo(repo_root)
+        repo = HardwareRepo(validated_root)
 
         if action == "ledger":
             branch = _vcs_opt_str(data, "branch")
@@ -1563,7 +1614,13 @@ class VcsController(DomainController):
                 requested_stages = normalized_stages
         base_job_id = _vcs_opt_str(data, "base_job_id")
 
-        base_root = Path(repo_root).resolve() if repo_root is not None else None
+        base_root = (
+            self._validate_repo_root(repo_root, context="CI")
+            if repo_root is not None
+            else None
+        )
+        validated_repo_root_str = str(base_root) if base_root is not None else None
+        allowed_roots = self._allowed_repo_roots()
         board_p = _vcs_resolve_path(board_path_raw, base_root)
         if not board_p.exists() and fb_board and Path(fb_board).is_file():
             board_p = Path(fb_board)
@@ -1620,6 +1677,7 @@ class VcsController(DomainController):
                 field_name="out_dir",
                 context="CI",
                 reject_symlink=True,
+                allowed_roots=allowed_roots,
             )
             if out_dir_raw is not None
             else None
@@ -1674,7 +1732,7 @@ class VcsController(DomainController):
                     manifest=manifest_obj,
                     manifest_path=manifest_p,
                     target=target,
-                    repo_root=repo_root,
+                    repo_root=validated_repo_root_str,
                     now_date=None,
                     host_schematic=None,
                     schematic_fetch_diag=None,
@@ -1805,7 +1863,7 @@ class VcsController(DomainController):
                             manifest=manifest_obj,
                             target=target,
                             base_board=base_p,
-                            repo_root=repo_root,
+                            repo_root=validated_repo_root_str,
                             base_ref=base_ref,
                             out_dir=out_p,
                             write_visual_diff=write_visual_diff,
@@ -1831,7 +1889,11 @@ class VcsController(DomainController):
                             "dirty": None,
                         }
                     else:
-                        ci_rev_async = _working_revision(repo_root, str(board_p))
+                        ci_rev_async = _working_revision(
+                            validated_repo_root_str,
+                            str(board_p),
+                            allowed_roots=allowed_roots,
+                        )
                     prov_async = _build_provenance(
                         scope="board",
                         net=None,
@@ -1961,7 +2023,7 @@ class VcsController(DomainController):
                 manifest=manifest_obj,
                 target=target,
                 base_board=base_p,
-                repo_root=repo_root,
+                repo_root=validated_repo_root_str,
                 base_ref=base_ref,
                 out_dir=out_p,
                 write_visual_diff=write_visual_diff,
@@ -1979,7 +2041,11 @@ class VcsController(DomainController):
         if commit_id is not None:
             ci_revision: dict[str, Any] = {"kind": "commit", "sha": commit_id, "dirty": None}
         else:
-            ci_revision = _working_revision(repo_root, str(board_p))
+            ci_revision = _working_revision(
+                validated_repo_root_str,
+                str(board_p),
+                allowed_roots=allowed_roots,
+            )
         payload: dict[str, Any] = {
             "ok": True,
             "report": report,
@@ -2011,13 +2077,9 @@ class VcsController(DomainController):
 
     def _manifest_allowed_roots(self) -> tuple[Path, ...]:
         """Return resolved workspace roots authorized for CI manifest I/O."""
-        roots: list[Path] = [_managed_workspaces_root()]
-        configured = getattr(self.server, "allowed_workspace_roots", ()) or ()
-        for root in configured:
-            resolved_root = Path(root).expanduser().resolve()
-            if resolved_root not in roots:
-                roots.append(resolved_root)
-        return tuple(roots)
+        extra_roots: list[Path | str] = list(self._allowed_repo_roots())
+        extra_roots.extend(getattr(self.server, "allowed_workspace_roots", ()) or ())
+        return _vcs_allowed_repo_roots(extra_roots=extra_roots)
 
     @staticmethod
     def _reject_manifest_metadata_dirs(
@@ -2142,13 +2204,11 @@ class VcsController(DomainController):
                     "Manifest path cannot target .git or .eprjphys metadata directories.",
                     error_code="MANIFEST_INVALID",
                 )
-            try:
-                base_root: Path | None = raw_base.resolve()
-            except (OSError, ValueError) as exc:
-                raise BridgeValidationError(
-                    "Invalid manifest workspace path.",
-                    error_code="MANIFEST_INVALID",
-                ) from exc
+            base_root: Path | None = _vcs_validate_repo_root(
+                repo_root_raw,
+                context="CI",
+                allowed_roots=self._manifest_allowed_roots(),
+            )
         elif board_path_raw:
             try:
                 base_root = Path(board_path_raw).resolve().parent

@@ -660,6 +660,7 @@ def test_manifest_bridge_rejects_unanchored_roots_and_direct_metadata_dirs(
     workspaces_dir = tmp_path / ".eprjphys" / "workspaces"
     workspaces_dir.mkdir(parents=True)
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(workspaces_dir))
+    monkeypatch.delenv("EPRJPHYS_ALLOWED_REPO_ROOTS", raising=False)
 
     inside_repo = workspaces_dir / "authorized_repo"
     inside_repo.mkdir()
@@ -684,7 +685,7 @@ def test_manifest_bridge_rejects_unanchored_roots_and_direct_metadata_dirs(
         "project": {"name": "canary-write", "board": "board.epro2"},
     }
 
-    with _running_bridge(tmp_path) as base_url:
+    with _running_bridge(tmp_path, allowed_repo_roots=()) as base_url:
         # 1. Starter-manifest read with no paths still succeeds
         st_empty, empty_resp = _post_json(base_url, "/api/v1/ci/manifest/read", {})
         assert st_empty == 200
@@ -819,6 +820,7 @@ def test_manifest_bridge_respects_explicit_allowed_workspace_roots(
     workspaces_dir = tmp_path / "managed_ws"
     workspaces_dir.mkdir()
     monkeypatch.setenv("EPRJPHYS_WORKSPACES_DIR", str(workspaces_dir))
+    monkeypatch.delenv("EPRJPHYS_ALLOWED_REPO_ROOTS", raising=False)
 
     custom_allowed = tmp_path / "custom_allowed_repo"
     custom_allowed.mkdir()
@@ -832,7 +834,11 @@ def test_manifest_bridge_respects_explicit_allowed_workspace_roots(
         "project": {"name": "custom-allowed", "board": "board.epro2"},
     }
 
-    with _running_bridge(tmp_path, allowed_workspace_roots=[custom_allowed]) as base_url:
+    with _running_bridge(
+        tmp_path,
+        allowed_repo_roots=(),
+        allowed_workspace_roots=[custom_allowed],
+    ) as base_url:
         st_ok, saved = _post_json(
             base_url,
             "/api/v1/ci/manifest/save",

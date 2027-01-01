@@ -1071,7 +1071,13 @@ class WhatIfController(DomainController):
             target_path = Path(path_str)
             board = entry.board if entry is not None else None
             if target_path.resolve().is_relative_to(_managed_workspaces_root()):
-                repo = HardwareRepo(target_path.resolve().parent)
+                from .vcs_helpers import _vcs_validate_repo_root
+
+                validated_ws_root = _vcs_validate_repo_root(
+                    target_path.resolve().parent,
+                    allowed_roots=getattr(self.server, "allowed_repo_roots", ()),
+                )
+                repo = HardwareRepo(validated_ws_root)
                 if (
                     not repo.is_initialized()
                     or repo._encryption_key() is None
