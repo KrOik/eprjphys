@@ -74,7 +74,7 @@ class DCPrecheck:
         out["is_copper_stress"] = self.stress_current_a is not None
         if self.current_purpose != "operating":
             out["trial_label_zh"] = (
-                "1 A 归一化铜路试算"
+                "按 1 A 电流试算压降"
                 if self.mode == "normalized"
                 else f"{self.excitation_a:g} A 铜路压力试算"
             )
@@ -160,23 +160,17 @@ def resolve_precheck(
     # An explicit operating-current request may have exactly the same magnitude
     # as a saved stress test. Never infer its purpose by numeric equality.
     stress = current if current_purpose == "copper_stress" else None
-    # A saved copper test can include a complete split across its sinks.
-    # Only an inherited split belongs to the saved test. Independent user
-    # load declarations still take precedence over the stress total.
-    if (
-        rail
-        and rail.stress_current_a is not None
-        and (
-            source == "intent"
-            or (
-                source == "sink_currents"
-                and not loads_override
-                and current is not None
-                and math.isclose(current, rail.stress_current_a, rel_tol=1e-6, abs_tol=1e-7)
-            )
-        )
-    ):
-        stress = current
+    if rail and rail.stress_current_a is not None:
+        # A saved copper test can include a complete split across its sinks.
+        # Only an inherited split belongs to the saved test. Independent user
+        # load declarations still take precedence over the stress total.
+        if source == "intent" or (
+            source == "sink_currents"
+            and not loads_override
+            and current is not None
+            and math.isclose(current, rail.stress_current_a, rel_tol=1e-6, abs_tol=1e-7)
+        ):
+            stress = current
     if stress is not None:
         source = "copper_stress"
     state = "unknown" if current is None else "trial"
