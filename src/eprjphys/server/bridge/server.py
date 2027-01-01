@@ -141,6 +141,7 @@ class BridgeServer(ThreadingHTTPServer):
         mcp_host_factory: Callable[..., Any] | None = None,
         enable_unsafe: bool = False,
         dynamic_toolsets: bool = True,
+        allowed_workspace_roots: Sequence[Path | str] | None = None,
         allowed_repo_roots: Sequence[Path | str] | None = None,
     ) -> None:
         server_address = (str(host[0]), int(host[1])) if isinstance(host, tuple) else (str(host), int(port))
@@ -161,6 +162,14 @@ class BridgeServer(ThreadingHTTPServer):
         )
         self.cache_ttl_seconds = resolve_cache_ttl_seconds(self.is_loopback_bound)
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        raw_allowed_roots = (
+            (allowed_workspace_roots,)
+            if isinstance(allowed_workspace_roots, (str, Path))
+            else tuple(allowed_workspace_roots or ())
+        )
+        self.allowed_workspace_roots: tuple[Path, ...] = tuple(
+            Path(root).expanduser().resolve() for root in raw_allowed_roots
+        )
         if allowed_repo_roots is None:
             self.allowed_repo_roots: tuple[Path, ...] = ()
         elif isinstance(allowed_repo_roots, (str, Path)):
@@ -694,6 +703,9 @@ class BridgeServer(ThreadingHTTPServer):
         with self._ci_jobs_lock:
             async_ci = sum(j.get("status") == "running" for j in self.ci_jobs.values())
         jobs_total = self.scheduler.counts()[2]
+        panel_mailbox = getattr(self, "panel_mailbox", None)
+        panel_pending_fn = getattr(panel_mailbox, "pending_count", None)
+        panel_pending = int(panel_pending_fn()) if callable(panel_pending_fn) else 0
         return (
             max(
                 admitted,
@@ -704,6 +716,7 @@ class BridgeServer(ThreadingHTTPServer):
             )
             + async_ci
             + self.lease_manager.pending_count()
+            + panel_pending
         )
 
     def is_busy_for_upgrade(self) -> bool:
@@ -716,7 +729,10 @@ class BridgeServer(ThreadingHTTPServer):
         )
 
     def has_uncertain_state(self) -> bool:
-        return self.lease_manager.has_uncertain_peers()
+        panel_mailbox = getattr(self, "panel_mailbox", None)
+        panel_uncertain_fn = getattr(panel_mailbox, "has_uncertain_writes", None)
+        panel_uncertain = bool(panel_uncertain_fn()) if callable(panel_uncertain_fn) else False
+        return self.lease_manager.has_uncertain_peers() or panel_uncertain
 
     @contextmanager
     def track_active_request(self) -> Iterator[None]:
@@ -804,6 +820,7 @@ def create_bridge_server(
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
     telemetry_tracker: TelemetryTracker | None = None,
+    allowed_workspace_roots: Sequence[Path | str] | None = None,
     allowed_repo_roots: Sequence[Path | str] | None = None,
 ) -> BridgeServer:
     """Instantiate a configured `BridgeServer` (pass `port=0` for an ephemeral test port)."""
@@ -815,6 +832,7 @@ def create_bridge_server(
         mcp_host_factory=mcp_host_factory,
         enable_unsafe=enable_unsafe,
         dynamic_toolsets=dynamic_toolsets,
+        allowed_workspace_roots=allowed_workspace_roots,
         ota_root=ota_root,
         ota_catalog_store=ota_catalog_store,
         ota_sync_client=ota_sync_client,
@@ -857,6 +875,7 @@ def run_bridge_server(
     solver_runner: TerminableSolverRunner | None = None,
     enable_worker_isolation: bool = False,
     telemetry_tracker: TelemetryTracker | None = None,
+    allowed_workspace_roots: Sequence[Path | str] | None = None,
     allowed_repo_roots: Sequence[Path | str] | None = None,
 ) -> int:
     """Start the local HTTP bridge server and block until interrupted (Ctrl+C)."""
@@ -901,6 +920,7 @@ def run_bridge_server(
         solver_runner=solver_runner,
         enable_worker_isolation=enable_worker_isolation,
         telemetry_tracker=telemetry_tracker,
+        allowed_workspace_roots=allowed_workspace_roots,
         allowed_repo_roots=allowed_repo_roots,
     )
     bound_host, bound_port = server.server_address[:2]
