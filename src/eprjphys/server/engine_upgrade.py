@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import psutil
 
+from eprjphys.core.atomic_io import atomic_write_bytes
 from eprjphys.server.build_info import get_abi_fingerprint
 from eprjphys.server.daemon_runtime import (
     DAEMON_SERVICE_NAME,
@@ -222,26 +223,11 @@ def validate_upgrade_request(headers: Mapping[str, Any]) -> tuple[int, dict[str,
     return (200, {"ok": True})
 
 
-def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.part")
-    try:
-        with tmp.open("wb") as fh:
-            fh.write(data)
-            fh.flush()
-            with contextlib.suppress(OSError):
-                os.fsync(fh.fileno())
-        os.replace(tmp, target)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink(missing_ok=True)
-
-
 def _atomic_write_json(target: Path, payload: Mapping[str, Any]) -> None:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"
     )
-    _atomic_write_bytes(target, raw)
+    atomic_write_bytes(target, raw, ignore_fsync_oserror=True)
 
 
 def _validate_zip_member_path(name: str) -> None:
@@ -583,7 +569,7 @@ def verify_and_stage_wheel(
     )
     sdir = staging_dir if staging_dir is not None else (default_runtime_dir() / "staging")
     staged_path = sdir / f"{actual_sha}.whl"
-    _atomic_write_bytes(staged_path, bytes(wheel_bytes))
+    atomic_write_bytes(staged_path, bytes(wheel_bytes), ignore_fsync_oserror=True)
     return VerifiedWheelBundle(
         staged_path=staged_path,
         filename=clean_fname,

@@ -209,6 +209,7 @@ def solve_feedback_rails(
             rad_tol_c=5.0e-4,
             rad_max_iter=32,
         )
+        result.joule_power_map_w = np.asarray(watts, dtype=np.float64).copy()
         if return_nets:
             result.ground_joule_power_w = total_ground_w
             result.return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)

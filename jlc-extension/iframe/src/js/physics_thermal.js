@@ -2,6 +2,7 @@
     const esc = escapeHtml;
     let chassisContacts = [];
     let edgeClamps = [];
+    let transientDefaultWaveform = null;
     const thInput = id => /** @type {HTMLInputElement} */ ($(id));
     const fmt = (n, digits=1) => {
       if (!Number.isFinite(n)) return '—';
@@ -227,18 +228,23 @@
     }
     function applyTransientPreset(preset) {
       const setVal = (id, v) => { const el = $(id); if (el) el.value = String(v); };
+      let wf = null;
       if (preset === 'step') {
         setVal('thDurationS', 10); setVal('thNSteps', 40); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'step', t_start_s: 0.5, scale: 1.0, idle_scale: 0.0 };
+        wf = { kind: 'step', t_start_s: 0.5, scale: 1.0, idle_scale: 0.0 };
       } else if (preset === 'pulse_50ms') {
         setVal('thDurationS', 0.2); setVal('thNSteps', 40); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'pulse', t_start_s: 0.01, pulse_width_s: 0.05, scale: 2.0, idle_scale: 0.0 };
+        wf = { kind: 'pulse', t_start_s: 0.01, pulse_width_s: 0.05, scale: 2.0, idle_scale: 0.0 };
       } else if (preset === 'duty_20') {
         setVal('thDurationS', 5); setVal('thNSteps', 50); setVal('thInitialState', 'ambient'); setVal('thSnapshots', 10);
-        for (const d of enabled()) d.spec.waveform = { kind: 'duty_cycle', t_start_s: 0.0, period_s: 1.0, duty_cycle: 0.2, scale: 1.5, idle_scale: 0.0 };
+        wf = { kind: 'duty_cycle', t_start_s: 0.0, period_s: 1.0, duty_cycle: 0.2, scale: 1.5, idle_scale: 0.0 };
       } else if (preset === 'cooldown') {
         setVal('thDurationS', 30); setVal('thNSteps', 40); setVal('thInitialState', 'steady_preheat'); setVal('thSnapshots', 8);
-        for (const d of enabled()) d.spec.waveform = { kind: 'cooldown', t_off_s: 0.0, scale: 1.0, idle_scale: 0.0 };
+        wf = { kind: 'cooldown', t_off_s: 0.0, scale: 1.0, idle_scale: 0.0 };
+      }
+      transientDefaultWaveform = wf ? { ...wf } : null;
+      if (wf) {
+        for (const d of enabled()) d.spec.waveform = { ...wf };
       }
     }
     function stopScrubPlay() {
@@ -1019,6 +1025,7 @@
       invalidate();
       result=null; resistance=null; baseline=null; resultStale=false;
       transientSnapIdx=-1;
+      transientDefaultWaveform=null;
       lastSolveElapsedMs=0; userToggledAutoSolve=false; currentByNet.clear();
       filter='all'; table='rank'; face=0;
       closedGroups.clear();
@@ -2192,14 +2199,14 @@
           if (d.current_model==='load') out.operating_voltage_v=s.operating_voltage_v;
           if (d.current_model==='resistive') out.resistance_ohm=s.resistance_ohm;
         }
-        if (s.pad_heat_only) return {...out,pad_heat_only:true};
         if (isTransientMode()) {
           const cleanWf = cleanWaveformForRequest(s.waveform);
           if (cleanWf) out.waveform = cleanWf;
-          if (s.junction_capacitance_j_per_k != null && s.junction_capacitance_j_per_k !== '' && Number.isFinite(Number(s.junction_capacitance_j_per_k)) && Number(s.junction_capacitance_j_per_k) >= 0) {
+          if (!s.pad_heat_only && s.junction_capacitance_j_per_k != null && s.junction_capacitance_j_per_k !== '' && Number.isFinite(Number(s.junction_capacitance_j_per_k)) && Number(s.junction_capacitance_j_per_k) >= 0) {
             out.junction_capacitance_j_per_k = Number(s.junction_capacitance_j_per_k);
           }
         }
+        if (s.pad_heat_only) return {...out,pad_heat_only:true};
         if (!s.use_package_model) return out;
         out.use_package_model=true;
         if (s.theta_jb_c_per_w && s.theta_jc_c_per_w && s.thermal_model_source?.trim()) {
@@ -2241,6 +2248,22 @@
           const t0 = $('thInitialTempC')?.valueAsNumber;
           if (!Number.isFinite(t0) || t0 < -40 || t0 > 300) throw new Error('初始板温需在 -40 ~ 300 °C 之间。');
           trOpts.initial_temp_c = t0;
+        }
+        const activeTrWf = cleanWaveformForRequest(transientDefaultWaveform);
+        if (activeTrWf) {
+          trOpts.waveform = activeTrWf;
+        }
+        if (req.joule) {
+          const devWfs = devicePayload.map(d => d.waveform).filter(Boolean);
+          const jouleWf = activeTrWf || (
+            devWfs.length > 0 && devWfs.every(w => JSON.stringify(w) === JSON.stringify(devWfs[0]))
+              ? { ...devWfs[0] }
+              : null
+          );
+          if (jouleWf) {
+            trOpts.joule_waveform = jouleWf;
+            if (!trOpts.waveform) trOpts.waveform = { ...jouleWf };
+          }
         }
         req.mode = 'transient';
         req.mesh_check = false;
@@ -2696,6 +2719,7 @@
           }
           wf[wKey]=val;
         }
+        transientDefaultWaveform = null;
         if ($('thTransientPreset')) $('thTransientPreset').value='custom';
         afterParamEdit();
         if (wKey==='kind') render();

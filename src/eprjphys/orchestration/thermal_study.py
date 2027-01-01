@@ -2365,6 +2365,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             init_temp_c: np.ndarray | float | None = ambient
             init_junc_temp_c: Mapping[str, float] | float | None = None
             joule_map_w: np.ndarray | None = None
+            joule_ref_temp_c: np.ndarray | float | None = None
             iterations = 0
             feedback_ok = True
             joule_power_w = 0.0
@@ -2372,8 +2373,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             ground_joule_power_w = 0.0
             drop_mv = None
             joule_rails_summary: list[dict[str, Any]] = []
-            tr_return_net: str | None = None
-            tr_return_notes: tuple[str, ...] = ()
+            return_net: str | None = None
+            return_notes: tuple[str, ...] = ()
 
             if tr_opts.initial_state == "steady_preheat":
                 if dc:
@@ -2383,14 +2384,15 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                     preheat_res = fb.result
                     iterations = fb.iterations
                     feedback_ok = fb.converged
-                    joule_map_w = fb.total_joule_map_w
+                    joule_map_w = np.asarray(fb.total_joule_map_w, dtype=np.float64)
+                    joule_ref_temp_c = preheat_res.temperature_c
                     joule_power_w = fb.joule_power_w
                     supply_joule_power_w = fb.supply_joule_power_w
                     ground_joule_power_w = fb.ground_joule_power_w
                     drop_mv = fb.drop_mv
                     joule_rails_summary = list(fb.rail_losses)
-                    tr_return_net = preheat_res.return_net
-                    tr_return_notes = preheat_res.return_notes
+                    return_net = preheat_res.return_net
+                    return_notes = tuple(preheat_res.return_notes)
                 else:
                     init_delta = initial_board_rise(model, sum(power.values()))
                     preheat_res = model.solve_with_joule(
@@ -2436,11 +2438,8 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                         rail_supply_w = float(ir.joule_power_map_w.sum())
                         rail_drop_mv = 1000.0 * float(ir.max_ir_drop_v)
                         max_drop = max(max_drop, rail_drop_mv)
-                        joule_map_w = (
-                            ir.joule_power_map_w
-                            if joule_map_w is None
-                            else joule_map_w + ir.joule_power_map_w
-                        )
+                        rail_map = np.asarray(ir.joule_power_map_w, dtype=np.float64)
+                        joule_map_w = rail_map if joule_map_w is None else joule_map_w + rail_map
                         supply_joule_power_w += rail_supply_w
                         rail_ground_w = 0.0
                         rail_ret_net: str | None = None
@@ -2454,7 +2453,9 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                                 max_grid_cells=grid.max_grid_cells,
                             )
                             ground_ir = ground.solve_with_temperature(temp_c=temp_arr)
-                            joule_map_w = joule_map_w + ground_ir.joule_power_map_w
+                            joule_map_w = joule_map_w + np.asarray(
+                                ground_ir.joule_power_map_w, dtype=np.float64
+                            )
                             rail_ground_w = float(ground_ir.joule_power_w)
                             ground_joule_power_w += rail_ground_w
                             rail_ret_net = path.net
@@ -2478,11 +2479,14 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                                 "return_notes": list(rail_ret_notes),
                             }
                         )
+                    if joule_map_w is not None and not np.isfinite(joule_map_w).all():
+                        raise ValueError("焦耳热功率场无效，请核对边界和电流")
+                    joule_ref_temp_c = t_init_val
                     joule_power_w = supply_joule_power_w + ground_joule_power_w
                     drop_mv = max_drop
                     if return_nets:
-                        tr_return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)
-                        tr_return_notes = tuple(return_notes_acc)
+                        return_net = return_nets[0] if len(return_nets) == 1 else ", ".join(return_nets)
+                        return_notes = tuple(return_notes_acc)
 
             default_wf = (
                 tr_opts.waveform.model_dump(mode="json", exclude_none=True)
@@ -2519,6 +2523,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 joule_power_map_w=joule_map_w,
                 device_waveforms=device_waveforms or None,
                 joule_power_scale=joule_scale,
+                joule_ref_temp_c=joule_ref_temp_c,
                 initial_temp_c=init_temp_c,
                 initial_junction_temp_c=init_junc_temp_c,
                 junction_capacitance_j_per_k=junc_caps if junc_caps else None,
@@ -2529,10 +2534,18 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
                 max_snapshots=tr_opts.max_snapshots,
             )
             result = tr_res.final_result
-            if tr_return_net is not None:
-                result.ground_joule_power_w = ground_joule_power_w
-                result.return_net = tr_return_net
-                result.return_notes = tr_return_notes
+            result.ground_joule_power_w = ground_joule_power_w
+            result.return_net = return_net
+            result.return_notes = return_notes
+            all_converged = bool(np.all(tr_res.boundary_converged))
+            step_tols = np.maximum(
+                1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64)
+            )
+            step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
+            all_balanced = bool(
+                np.all(np.isfinite(step_errs)) and np.all(np.abs(step_errs) <= step_tols)
+            )
+            max_bal_err = float(np.max(np.abs(step_errs))) if step_errs.size else 0.0
             self_rth_map = {}
             matrix = None
         else:
@@ -2604,12 +2617,16 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
             notes.append(f"底面自然对流 Ra≈{ra_down:.2g}，低于关联式验证范围，换热量为外推估算")
     if connectors and conductances is None:
         notes.append("端子至环境热导为估计值")
-    if not result.boundary_converged or not feedback_ok:
+    boundary_converged = all_converged if tr_res is not None else bool(result.boundary_converged)
+    if not boundary_converged or not feedback_ok:
         notes.append("热边界或电热反馈未收敛")
-    heat_balance_ok = (
-        math.isfinite(result.heat_balance_error_w)
-        and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
-    )
+    if tr_res is not None:
+        heat_balance_ok = all_balanced
+    else:
+        heat_balance_ok = (
+            math.isfinite(result.heat_balance_error_w)
+            and abs(result.heat_balance_error_w) <= max(1e-7, 1e-4 * result.total_power_w)
+        )
     if not heat_balance_ok:
         notes.append("热平衡误差过大")
     if not np.isfinite(result.temperature_c).all():
@@ -2688,7 +2705,7 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         row["junction_rise_c"] = (
             row["junction_temp_c"] - ambient if row["junction_temp_c"] is not None else None
         )
-        if not (result.boundary_converged and feedback_ok and heat_balance_ok):
+        if not (boundary_converged and feedback_ok and heat_balance_ok):
             row["status"]["verification_status"] = "unverified"
         rows.append(row)
     if len(rows) != len(devices):
@@ -2828,11 +2845,6 @@ def _thermal_trial(board, data, get_grid, dc, metadata_board, *, comparison=Fals
         bottom_rayleigh=ra_down,
     )
     if tr_res is not None:
-        all_converged = bool(np.all(tr_res.boundary_converged))
-        step_tols = np.maximum(1.0e-7, 1.0e-4 * np.asarray(tr_res.total_power_w, dtype=np.float64))
-        step_errs = np.asarray(tr_res.heat_balance_error_w, dtype=np.float64)
-        all_balanced = bool(np.all(np.isfinite(step_errs)) and np.all(step_errs <= step_tols))
-        max_bal_err = float(np.max(step_errs)) if step_errs.size else 0.0
         peak_over_time = float(np.max(tr_res.peak_temp_c))
         snap_payloads = []
         snap_min = float("inf")
@@ -3456,7 +3468,8 @@ def cached_thermal_trial(
         for k, v in data.items()
         if k not in {
             "stage", "include_thermal_resistance", "priority", "supersede_key",
-            "board_token", "force_refresh", "target_client_id", "target_document_uuid"
+            "board_token", "force_refresh", "target_client_id", "target_document_uuid",
+            "response_detail",
         }
     }
     if "airflow" not in trial_params and "airflow_m_per_s" in trial_params:
